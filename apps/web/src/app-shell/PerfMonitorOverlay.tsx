@@ -1,10 +1,11 @@
 import {
+  memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
@@ -37,7 +38,8 @@ import {
   clearPerfBaseline,
   closePerfMonitor,
   getPerfSnapshot,
-  isPerfMonitorOpen,
+  getPublishedHudSnapshot,
+  PERF_GUARDRAIL_BUDGETS,
   pinPerfBaseline,
   resetPerfCounters,
   subscribePerfMonitor,
@@ -59,6 +61,7 @@ import {
 import { readRuntimeConnection, SESSION_AUTH_TOKEN } from "../lib/runtime-connection";
 import { isStaticPublicPreview } from "../lib/runtime-mode";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { PerfBottleneckEvidence, type PerfEvidenceRoute } from "./PerfBottleneckEvidence";
 import "./perf-monitor.css";
 
 interface BackendRouteStat {
@@ -103,7 +106,6 @@ interface CachedDevJobsConn {
   ok: true;
   endpoint: string;
   token: string;
-  path: string;
 }
 
 type Rating = "good" | "needs-improvement" | "poor" | "neutral";
@@ -213,19 +215,248 @@ function isValidBackendPerf(raw: unknown): raw is BackendPerfPayload {
   );
 }
 
-let cachedSnapshotRef: FrontendPerfSnapshot | null = null;
-function readSnapshotStore(): FrontendPerfSnapshot {
-  const next = getPerfSnapshot();
-  cachedSnapshotRef = next;
-  return cachedSnapshotRef;
+type HudPosition = { x: number; y: number };
+
+function positionHud(element: HTMLElement | null, position: HudPosition | null) {
+  if (!element) return;
+  element.style.left = position ? "0px" : "";
+  element.style.top = position ? "0px" : "";
+  element.style.translate = position ? `${position.x}px ${position.y}px` : "";
+  element.style.right = position ? "auto" : "";
 }
 
+type CachedDevJobsEntry = CachedDevJobsConn | { unavailableUntil: number } | null;
+
+const MemoBackendTelemetrySection = memo(
+  function MemoBackendTelemetrySection({
+    t,
+    pollIntervalMs,
+    selectedService,
+    onSelectService,
+    onRefresh,
+    pollingBackend,
+    activeBackend,
+    topRoutes,
+    eventLoopRating,
+  }: {
+    t: (zh: string, en: string) => string;
+    pollIntervalMs: number;
+    selectedService: "agent" | "jobs";
+    onSelectService: (service: "agent" | "jobs") => void;
+    onRefresh: () => void;
+    pollingBackend: boolean;
+    activeBackend: BackendPerfPayload | null;
+    topRoutes: BackendRouteStat[];
+    eventLoopRating: Rating;
+  }) {
+    return (
+      <section className="bm-perf-section" aria-label={t("后端运行时健康度", "Backend Runtime Health")}>
+        <div className="bm-perf-section-head">
+          <span className="bm-perf-section-title">
+            <Server size={12} aria-hidden="true" />
+            {t(
+              `后端运行时遥测 (${Math.round(pollIntervalMs / 1000)}s)`,
+              `Backend Runtime Health (${Math.round(pollIntervalMs / 1000)}s)`,
+            )}
+          </span>
+          <div className="bm-perf-section-meta">
+            <div className="bm-perf-service-tabs" role="tablist" aria-label={t("后端服务", "Backend service")}>
+              <button
+                type="button"
+                role="tab"
+                className="bm-perf-service-tab"
+                aria-selected={selectedService === "agent"}
+                onClick={() => onSelectService("agent")}
+              >
+                agent-host
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="bm-perf-service-tab"
+                aria-selected={selectedService === "jobs"}
+                onClick={() => onSelectService("jobs")}
+              >
+                job-service
+              </button>
+            </div>
+            <button
+              type="button"
+              className="bm-perf-btn bm-perf-btn-icon"
+              aria-label={t("立即刷新后端遥测", "Refresh backend telemetry")}
+              onClick={onRefresh}
+              disabled={pollingBackend}
+            >
+              <RefreshCw size={11} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {activeBackend ? (
+          <div className="bm-perf-backend-body">
+            <div className="bm-perf-kv-row">
+              <div className="bm-perf-kv">
+                <span>
+                  Event Loop{" "}
+                  <b className="bm-perf-badge" data-rating={eventLoopRating}>
+                    {ratingLabel(eventLoopRating, t)}
+                  </b>
+                </span>
+                <strong>
+                  P50 {activeBackend.eventLoop.p50Ms.toFixed(1)} · P95 {activeBackend.eventLoop.p95Ms.toFixed(1)}ms
+                </strong>
+              </div>
+              <div className="bm-perf-kv">
+                <span>{t("事件循环峰值", "Loop Max")}</span>
+                <strong>{activeBackend.eventLoop.maxMs.toFixed(1)}ms</strong>
+              </div>
+              <div className="bm-perf-kv">
+                <span>{t("进程内存 RSS / Heap", "Memory RSS / Heap")}</span>
+                <strong>
+                  {Math.round(activeBackend.memory.rssMB)} / {Math.round(activeBackend.memory.heapUsedMB)} MB
+                </strong>
+              </div>
+            </div>
+
+            {topRoutes.length > 0 && (
+              <table className="bm-perf-table">
+                <thead>
+                  <tr>
+                    <th>{t("后端路由", "Route")}</th>
+                    <th className="is-num">N</th>
+                    <th className="is-num">P50</th>
+                    <th className="is-num">P95</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {topRoutes.map(route => (
+                    <tr key={route.route}>
+                      <td title={route.route}>{route.route}</td>
+                      <td className="is-num">{route.count}</td>
+                      <td className="is-num">{route.p50Ms.toFixed(1)}ms</td>
+                      <td className="is-num">{route.p95Ms.toFixed(1)}ms</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            <div className="bm-perf-sql-list">
+              <div className="bm-perf-section-meta">
+                <Database size={11} aria-hidden="true" />
+                <span>
+                  {activeBackend.sqliteSlowQueries?.length
+                    ? t(
+                        `SQLite 慢查询 (>20ms): ${activeBackend.sqliteSlowQueries.length} 条`,
+                        `Slow SQLite (>20ms): ${activeBackend.sqliteSlowQueries.length}`,
+                      )
+                    : t("SQLite 慢查询 (>20ms): 0 条", "Slow SQLite (>20ms): 0")}
+                </span>
+              </div>
+              {/* Each read-only row displays a rank in the rolling sample. */}
+              {activeBackend.sqliteSlowQueries?.slice(0, 3).map((q, rank) => (
+                <div key={rank} className="bm-perf-sql-item">
+                  <span title={q.label}>{q.label}</span>
+                  <strong>{q.durationMs.toFixed(1)}ms</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="bm-perf-empty">
+            {pollingBackend
+              ? t("正在读取本机服务遥测…", "Loading backend telemetry…")
+              : t(
+                  "当前运行进程尚未加载 /perf 遥测端点或处于离线静态模式；点击右上角刷新重试。",
+                  "Backend /perf telemetry endpoint not active on current process; click refresh to retry.",
+                )}
+          </div>
+        )}
+      </section>
+    );
+  },
+);
+
+const MemoApiWaterfallSection = memo(
+  function MemoApiWaterfallSection({
+    t,
+    totalCalls,
+    p95DurationMs,
+    slowOver500msCount,
+    recentCalls,
+  }: {
+    t: (zh: string, en: string) => string;
+    totalCalls: number;
+    p95DurationMs: number;
+    slowOver500msCount: number;
+    recentCalls: FrontendPerfSnapshot["api"]["recent"];
+  }) {
+    return (
+      <section className="bm-perf-section" aria-label={t("前端 API 与 Server-Timing 瀑布流", "Frontend API Waterfall")}>
+        <div className="bm-perf-section-head">
+          <span className="bm-perf-section-title">
+            {t("API & Server-Timing 瀑布流", "API & Server-Timing")}
+          </span>
+          <span className="bm-perf-section-meta">
+            {totalCalls} calls · P95 {formatMs(p95DurationMs)} · &gt;500ms: {slowOver500msCount}
+          </span>
+        </div>
+        {recentCalls.length > 0 ? (
+          <table className="bm-perf-table">
+            <thead>
+              <tr>
+                <th>{t("请求路径", "Endpoint")}</th>
+                <th className="is-num">{t("状态", "Code")}</th>
+                <th className="is-num">{t("耗时", "Dur")}</th>
+                <th>Server-Timing</th>
+              </tr>
+            </thead>
+            <tbody>
+              {recentCalls.slice(0, 8).map(call => (
+                <tr key={call.id} className={call.slow ? "is-slow" : undefined}>
+                  <td title={call.url}>
+                    <span className="bm-perf-method">{call.method}</span>
+                    {call.path}
+                  </td>
+                  <td className="is-num">
+                    {call.status || "ERR"}
+                    {call.contentEncoding ? `·${call.contentEncoding}` : ""}
+                  </td>
+                  <td className="is-num">{formatMs(call.durationMs)}</td>
+                  <td>
+                    <span className="bm-perf-timing-chip">{formatServerTiming(call.serverTiming)}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <div className="bm-perf-empty">
+            {t("暂无新捕获的 API 请求。", "No recent API calls recorded yet.")}
+          </div>
+        )}
+      </section>
+    );
+  },
+  (prev, next) =>
+    prev.t === next.t &&
+    prev.totalCalls === next.totalCalls &&
+    prev.p95DurationMs === next.p95DurationMs &&
+    prev.slowOver500msCount === next.slowOver500msCount &&
+    prev.recentCalls[0]?.id === next.recentCalls[0]?.id &&
+    prev.recentCalls.length === next.recentCalls.length,
+);
+
+let cachedWallpaperHostRef: Element | null = null;
 function isLiveWallpaperActuallyActive(prefEnabled: boolean): boolean {
   if (!prefEnabled) return false;
   if (typeof document === "undefined" || typeof document.querySelector !== "function") {
     return prefEnabled;
   }
-  const wallpaperHost = document.querySelector(".os-wallpaper");
+  if (!cachedWallpaperHostRef || !cachedWallpaperHostRef.isConnected) {
+    cachedWallpaperHostRef = document.querySelector(".os-wallpaper");
+  }
+  const wallpaperHost = cachedWallpaperHostRef;
   if (!wallpaperHost) {
     // Standalone test harness without DesktopShell mounted
     return prefEnabled;
@@ -239,23 +470,42 @@ function isLiveWallpaperActuallyActive(prefEnabled: boolean): boolean {
 export function PerfMonitorOverlay() {
   const uiPrefs = useUiPreferences();
   const { t, setDesktopPreferences } = uiPrefs;
-  const open = useSyncExternalStore(subscribePerfMonitor, isPerfMonitorOpen, () => false);
+  const snap = useSyncExternalStore(subscribePerfMonitor, getPublishedHudSnapshot, () => null);
+  const open = snap !== null;
   const remediation = useSyncExternalStore(
     subscribePerfRemediation,
     getPerfRemediationState,
     getPerfRemediationState,
   );
-  const [, setTick] = useState(0);
   const [compact, setCompact] = useState(false);
   const [selectedService, setSelectedService] = useState<"agent" | "jobs">("agent");
   const [agentPerf, setAgentPerf] = useState<BackendPerfPayload | null>(null);
   const [jobsPerf, setJobsPerf] = useState<BackendPerfPayload | null>(null);
+  const topBackendRoute = useMemo(() => {
+    let top: PerfEvidenceRoute | undefined;
+    for (const payload of [agentPerf, jobsPerf]) {
+      if (!payload) continue;
+      for (const row of payload.routes) {
+        if (!Number.isFinite(row.maxMs) || row.maxMs <= PERF_GUARDRAIL_BUDGETS.slowApiMs || row.route.endsWith("/perf") || row.route.startsWith("OPTIONS ")) continue;
+        if (!top || row.maxMs > top.maxMs) top = { service: payload.service, route: row.route, maxMs: row.maxMs, count: row.count };
+      }
+    }
+    return top;
+  }, [agentPerf, jobsPerf]);
   const [agentUnsupported, setAgentUnsupported] = useState(false);
   const [jobsUnsupported, setJobsUnsupported] = useState(false);
   const [pollingBackend, setPollingBackend] = useState(false);
   const [liveWallpaperPref, setLiveWallpaperPref] = useState(() => readWallpaperLivePlay(true));
-  const [hudOffset, setHudOffset] = useState<{ x: number; y: number } | null>(null);
+  const hudOffset = useRef<HudPosition | null>(null);
   const hudRef = useRef<HTMLElement>(null);
+  const attachHud = useCallback((element: HTMLElement | null) => {
+    hudRef.current = element;
+    positionHud(element, hudOffset.current);
+  }, []);
+  const moveHud = useCallback((position: HudPosition | null) => {
+    hudOffset.current = position;
+    positionHud(hudRef.current, position);
+  }, []);
   const dragStateRef = useRef<{
     pointerId: number;
     startClientX: number;
@@ -266,8 +516,8 @@ export function PerfMonitorOverlay() {
     height: number;
   } | null>(null);
 
-  const devJobsConnRef = useRef<CachedDevJobsConn | "unavailable" | null>(null);
-  const pollInFlightRef = useRef(false);
+  const devJobsConnRef = useRef<CachedDevJobsEntry>(null);
+  const activePollRef = useRef<{ signal?: AbortSignal } | null>(null);
   const uiPrefsRef = useRef(uiPrefs);
   uiPrefsRef.current = uiPrefs;
 
@@ -317,8 +567,8 @@ export function PerfMonitorOverlay() {
     const maxY = Math.max(36, vh - Math.min(drag.height, 72) - 8);
     const nextX = Math.min(maxX, Math.max(8, Math.round(drag.originX + (event.clientX - drag.startClientX))));
     const nextY = Math.min(maxY, Math.max(36, Math.round(drag.originY + (event.clientY - drag.startClientY))));
-    setHudOffset({ x: nextX, y: nextY });
-  }, []);
+    moveHud({ x: nextX, y: nextY });
+  }, [moveHud]);
 
   const handleHeaderPointerEnd = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     const drag = dragStateRef.current;
@@ -334,28 +584,26 @@ export function PerfMonitorOverlay() {
   }, []);
 
   useEffect(() => {
-    if (!open && !remediation.autoGuard) return;
+    if (!remediation.autoGuard || remediation.tier !== "standard") return;
     return subscribePerfMonitor(() => {
-      if (open) setTick(v => v + 1);
-      if (remediation.autoGuard && remediation.tier === "standard") {
-        const snap = getPerfSnapshot();
-        const reason = evaluateAutoGuardSample(snap);
-        if (reason) {
-          enablePerfLiteMode({
-            currentPrefs: uiPrefsRef.current,
-            applyDesktopPreferences: uiPrefsRef.current.setDesktopPreferences,
-            autoReason: reason,
-          });
-        }
+      const reason = evaluateAutoGuardSample(getPublishedHudSnapshot() ?? getPerfSnapshot());
+      if (reason) {
+        enablePerfLiteMode({
+          currentPrefs: uiPrefsRef.current,
+          applyDesktopPreferences: uiPrefsRef.current.setDesktopPreferences,
+          autoReason: reason,
+        });
       }
     });
-  }, [open, remediation.autoGuard, remediation.tier]);
+  }, [remediation.autoGuard, remediation.tier]);
 
   const pollBackendHealth = useCallback(
     async (forceRetryUnsupported = false, signal?: AbortSignal) => {
-      if (isStaticPublicPreview()) return;
-      if (pollInFlightRef.current && !forceRetryUnsupported) return;
-      pollInFlightRef.current = true;
+      if (isStaticPublicPreview() || signal?.aborted) return;
+      const existing = activePollRef.current;
+      if (existing && !existing.signal?.aborted && !forceRetryUnsupported) return;
+      const currentPoll = { signal };
+      activePollRef.current = currentPoll;
       setPollingBackend(true);
       const connection = readRuntimeConnection();
 
@@ -393,10 +641,13 @@ export function PerfMonitorOverlay() {
               ok: true,
               endpoint: connection.origin,
               token: connection.sessionAuth ? SESSION_AUTH_TOKEN : connection.jobToken,
-              path: "/api/v1/jobs/perf",
             };
           } else if (import.meta.env?.DEV !== false) {
-            if (forceRetryUnsupported || devJobsConnRef.current === null) {
+            const cachedEntry = devJobsConnRef.current;
+            const cacheExpired =
+              cachedEntry === null ||
+              ("unavailableUntil" in cachedEntry && Date.now() >= cachedEntry.unavailableUntil);
+            if (forceRetryUnsupported || cacheExpired) {
               const resolved = await requestDevJobIndex(signal ?? AbortSignal.timeout(1_800))
                 .then(dev =>
                   dev && dev.ok
@@ -404,19 +655,21 @@ export function PerfMonitorOverlay() {
                         ok: true as const,
                         endpoint: dev.endpoint,
                         token: dev.token,
-                        path: "/api/v1/perf",
                       })
                     : null,
                 )
                 .catch(() => null);
-              devJobsConnRef.current = resolved ?? "unavailable";
+              if (!signal?.aborted) {
+                devJobsConnRef.current = resolved ?? { unavailableUntil: Date.now() + 10_000 };
+              }
             }
-            jobsConn = devJobsConnRef.current !== "unavailable" ? devJobsConnRef.current : null;
+            const currentEntry = devJobsConnRef.current;
+            jobsConn = currentEntry && !("unavailableUntil" in currentEntry) ? currentEntry : null;
           }
 
           if (jobsConn?.ok && jobsConn.endpoint) {
             const isSession = jobsConn.token === SESSION_AUTH_TOKEN;
-            const res = await fetch(new URL(jobsConn.path, jobsConn.endpoint), {
+            const res = await fetch(new URL("/api/v1/perf", jobsConn.endpoint), {
               method: "GET",
               ...(isSession
                 ? { credentials: "same-origin" as const }
@@ -439,8 +692,10 @@ export function PerfMonitorOverlay() {
           }
         }
       } finally {
-        pollInFlightRef.current = false;
-        setPollingBackend(false);
+        if (activePollRef.current === currentPoll) {
+          activePollRef.current = null;
+          setPollingBackend(false);
+        }
       }
     },
     [agentUnsupported, jobsUnsupported],
@@ -474,11 +729,30 @@ export function PerfMonitorOverlay() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
-  if (!open) return null;
+  const activeBackend = selectedService === "agent" ? agentPerf : jobsPerf;
+  const eventLoopRating = activeBackend ? rateMetric(activeBackend.eventLoop.p95Ms, 20, 60) : "neutral";
+  const topRoutes = useMemo(
+    () =>
+      activeBackend
+        ? [...activeBackend.routes].sort((a, b) => b.p95Ms - a.p95Ms).slice(0, 5)
+        : [],
+    [activeBackend],
+  );
+  const handleSelectService = useCallback(
+    (service: "agent" | "jobs") => {
+      setSelectedService(service);
+      if (service === "jobs" && !jobsPerf) void pollBackendHealth(true);
+    },
+    [jobsPerf, pollBackendHealth],
+  );
+  const handleRefreshBackend = useCallback(() => {
+    void pollBackendHealth(true);
+  }, [pollBackendHealth]);
 
-  const snap = readSnapshotStore();
+  if (!snap) return null;
   const baseline = snap.baseline;
-  const lcpRating = rateMetric(snap.webVitals.lcpMs, 1499.99, 2499.99);
+  const lcpEstimated = snap.diagnostics?.lcpSource === "visibility-estimate";
+  const lcpRating = lcpEstimated ? "neutral" : rateMetric(snap.webVitals.lcpMs, 1499.99, 2499.99);
   const inpRating =
     snap.webVitals.interactionCount > 0 ? rateMetric(snap.webVitals.inpMaxMs, 200, 500) : "good";
   const clsRating = rateMetric(snap.webVitals.cls, 0.1, 0.25);
@@ -486,7 +760,7 @@ export function PerfMonitorOverlay() {
   const tbtRating = rateMetric(snap.longTasks.totalBlockingTimeMs, 200, 600);
   const fpsRating = rateFps(snap.fps.currentFps, snap.fps.active);
 
-  const lcpDelta = baseline ? formatBaselineDelta(snap.webVitals.lcpMs, baseline.lcpMs, "ms") : null;
+  const lcpDelta = baseline && !lcpEstimated ? formatBaselineDelta(snap.webVitals.lcpMs, baseline.lcpMs, "ms") : null;
   const inpDelta = baseline ? formatBaselineDelta(snap.webVitals.inpMaxMs, baseline.inpMaxMs, "ms") : null;
   const fcpDelta = baseline ? formatBaselineDelta(snap.webVitals.fcpMs, baseline.fcpMs, "ms") : null;
   const tbtDelta = baseline
@@ -497,21 +771,11 @@ export function PerfMonitorOverlay() {
     ? formatBaselineDelta(snap.runtime.jsHeapUsedMB, baseline.jsHeapUsedMB, "mb")
     : null;
 
-  const activeBackend = selectedService === "agent" ? agentPerf : jobsPerf;
-  const eventLoopRating = activeBackend ? rateMetric(activeBackend.eventLoop.p95Ms, 20, 60) : "neutral";
-  const topRoutes = activeBackend
-    ? [...activeBackend.routes].sort((a, b) => b.p95Ms - a.p95Ms).slice(0, 5)
-    : [];
-
   const hasGlassBlur =
     (uiPrefs.windowBlur ?? 24) > 0 ||
     (uiPrefs.dockBlur ?? 24) > 0 ||
     (uiPrefs.wallpaperBlur ?? 0) > 0;
   const liveWallpaperPlaying = isLiveWallpaperActuallyActive(liveWallpaperPref);
-  const hudPositionStyle: CSSProperties | undefined = hudOffset
-    ? { left: `${hudOffset.x}px`, top: `${hudOffset.y}px`, right: "auto" }
-    : undefined;
-
   const recommendations = derivePerfRecommendations({
     frontend: snap,
     tier: remediation.tier,
@@ -566,7 +830,7 @@ export function PerfMonitorOverlay() {
     const payload = {
       exportedAt: new Date().toISOString(),
       performanceMode: remediation,
-      frontend: snap,
+      frontend: getPerfSnapshot(),
       backend: {
         agentHost: agentPerf,
         jobService: jobsPerf,
@@ -584,9 +848,8 @@ export function PerfMonitorOverlay() {
   if (compact) {
     return (
       <aside
-        ref={hudRef}
+        ref={attachHud}
         className="bm-perf-hud is-compact no-print"
-        style={hudPositionStyle}
         role="region"
         aria-label={t("实时性能监测面板", "Live Performance Monitor")}
         data-testid="perf-monitor-hud"
@@ -597,7 +860,7 @@ export function PerfMonitorOverlay() {
           onPointerMove={handleHeaderPointerMove}
           onPointerUp={handleHeaderPointerEnd}
           onPointerCancel={handleHeaderPointerEnd}
-          onDoubleClick={() => setHudOffset(null)}
+          onDoubleClick={() => moveHud(null)}
         >
           <div className="bm-perf-hud-title-group">
             <span className="bm-perf-hud-live-dot" data-status={snap.status} aria-hidden="true" />
@@ -651,9 +914,8 @@ export function PerfMonitorOverlay() {
 
   return (
     <aside
-      ref={hudRef}
+      ref={attachHud}
       className="bm-perf-hud no-print"
-      style={hudPositionStyle}
       role="region"
       aria-label={t("实时性能监测面板", "Live Performance Monitor")}
       data-testid="perf-monitor-hud"
@@ -664,7 +926,7 @@ export function PerfMonitorOverlay() {
         onPointerMove={handleHeaderPointerMove}
         onPointerUp={handleHeaderPointerEnd}
         onPointerCancel={handleHeaderPointerEnd}
-        onDoubleClick={() => setHudOffset(null)}
+        onDoubleClick={() => moveHud(null)}
         title={t("按住标题栏可自由拖拽位置，双击归位", "Drag header to move HUD; double-click to reset")}
       >
         <div className="bm-perf-hud-title-group">
@@ -780,6 +1042,7 @@ export function PerfMonitorOverlay() {
               ))}
             </div>
           )}
+          <PerfBottleneckEvidence snapshot={snap} backend={topBackendRoute} t={t} />
         </section>
 
         <section
@@ -843,40 +1106,39 @@ export function PerfMonitorOverlay() {
                     "Backdrop blur disabled, live video paused, WebGL DPR capped at 1x, and background polling throttled; click Restore anytime.",
                   )}
             </p>
-          ) : recommendations.length > 0 ? (
-            <div className="bm-perf-rec-list">
-              {recommendations.map(rec => (
-                <div
-                  key={rec.id}
-                  className="bm-perf-rec-item"
-                  data-testid="perf-recommendation-item"
-                  data-recommendation-id={rec.id}
-                  data-severity={rec.severity}
-                >
-                  <div className="bm-perf-rec-copy">
-                    <strong>{t(rec.titleZh, rec.titleEn)}</strong>
-                    <span>{t(rec.detailZh, rec.detailEn)}</span>
-                  </div>
-                  {rec.actionLabelZh && rec.actionLabelEn && (
-                    <button
-                      type="button"
-                      className="bm-perf-rec-action"
-                      data-testid={`perf-action-${rec.id}`}
-                      onClick={() => handleRecommendationAction(rec.id)}
-                    >
-                      {t(rec.actionLabelZh, rec.actionLabelEn)}
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
           ) : (
-            <p className="bm-perf-remediation-note">
-              {t(
-                "当前帧率与主线程响应健康；在低功耗模式、外接高分屏或重负载 WebGL 场景下可随时开启流畅降级。",
-                "Frame pacing and main thread are healthy; enable Lite mode anytime on battery or high-DPI external displays.",
-              )}
-            </p>
+            <details className="bm-perf-rec-disclosure">
+              <summary>{t("调优建议", "Tuning suggestions")}</summary>
+              <div className="bm-perf-rec-list">
+                {recommendations.length === 0 && (
+                  <p className="bm-perf-remediation-note">{t("当前帧率与主线程响应正常。", "Frame pacing and main-thread response are healthy.")}</p>
+                )}
+                {recommendations.map(rec => (
+                  <div
+                    key={rec.id}
+                    className="bm-perf-rec-item"
+                    data-testid="perf-recommendation-item"
+                    data-recommendation-id={rec.id}
+                    data-severity={rec.severity}
+                  >
+                    <div className="bm-perf-rec-copy">
+                      <strong>{t(rec.titleZh, rec.titleEn)}</strong>
+                      <span>{t(rec.detailZh, rec.detailEn)}</span>
+                    </div>
+                    {rec.actionLabelZh && rec.actionLabelEn && (
+                      <button
+                        type="button"
+                        className="bm-perf-rec-action"
+                        data-testid={`perf-action-${rec.id}`}
+                        onClick={() => handleRecommendationAction(rec.id)}
+                      >
+                        {t(rec.actionLabelZh, rec.actionLabelEn)}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </details>
           )}
         </section>
 
@@ -897,7 +1159,7 @@ export function PerfMonitorOverlay() {
               )}
             </div>
             <div className="bm-perf-card-sub" title={snap.webVitals.lcpElement}>
-              {snap.webVitals.lcpElement || "< 1500ms"}
+              {lcpEstimated ? t("后台启动估算", "Background startup estimate") : snap.webVitals.lcpElement || "< 1500ms"}
             </div>
           </div>
 
@@ -1043,201 +1305,50 @@ export function PerfMonitorOverlay() {
           </div>
         </div>
 
-        {snap.longTasks.recent.length > 0 && (
-          <section className="bm-perf-section" aria-label={t("近期主线程长任务", "Recent Long Tasks")}>
-            <div className="bm-perf-section-head">
-              <span className="bm-perf-section-title">
-                <Cpu size={12} aria-hidden="true" />
-                {t("主线程长任务 (>50ms)", "Main-Thread Long Tasks")}
-              </span>
-              <span className="bm-perf-section-meta">
-                {t(`最近 ${Math.min(6, snap.longTasks.recent.length)} 条`, `Latest ${Math.min(6, snap.longTasks.recent.length)}`)}
-              </span>
-            </div>
-            <div className="bm-perf-longtask-list">
-              {snap.longTasks.recent.slice(0, 6).map((item, idx) => (
-                <span key={`${item.startTime}-${idx}`} className="bm-perf-lt-pill">
-                  {item.workspace} · {Math.round(item.duration)}ms @{(item.startTime / 1000).toFixed(1)}s
-                </span>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <section className="bm-perf-section" aria-label={t("后端运行时健康度", "Backend Runtime Health")}>
+        <section className="bm-perf-section bm-perf-longtask-section" aria-label={t("近期主线程长任务", "Recent Long Tasks")}>
           <div className="bm-perf-section-head">
             <span className="bm-perf-section-title">
-              <Server size={12} aria-hidden="true" />
-              {t(
-                `后端运行时遥测 (${Math.round(pollIntervalMs / 1000)}s)`,
-                `Backend Runtime Health (${Math.round(pollIntervalMs / 1000)}s)`,
-              )}
-            </span>
-            <div className="bm-perf-section-meta">
-              <div className="bm-perf-service-tabs" role="tablist" aria-label={t("后端服务", "Backend service")}>
-                <button
-                  type="button"
-                  role="tab"
-                  className="bm-perf-service-tab"
-                  aria-selected={selectedService === "agent"}
-                  onClick={() => setSelectedService("agent")}
-                >
-                  agent-host
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  className="bm-perf-service-tab"
-                  aria-selected={selectedService === "jobs"}
-                  onClick={() => {
-                    setSelectedService("jobs");
-                    if (!jobsPerf) void pollBackendHealth(true);
-                  }}
-                >
-                  job-service
-                </button>
-              </div>
-              <button
-                type="button"
-                className="bm-perf-btn bm-perf-btn-icon"
-                aria-label={t("立即刷新后端遥测", "Refresh backend telemetry")}
-                onClick={() => void pollBackendHealth(true)}
-                disabled={pollingBackend}
-              >
-                <RefreshCw size={11} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          {activeBackend ? (
-            <div className="bm-perf-backend-body">
-              <div className="bm-perf-kv-row">
-                <div className="bm-perf-kv">
-                  <span>
-                    Event Loop{" "}
-                    <b className="bm-perf-badge" data-rating={eventLoopRating}>
-                      {ratingLabel(eventLoopRating, t)}
-                    </b>
-                  </span>
-                  <strong>
-                    P50 {activeBackend.eventLoop.p50Ms.toFixed(1)} · P95 {activeBackend.eventLoop.p95Ms.toFixed(1)}ms
-                  </strong>
-                </div>
-                <div className="bm-perf-kv">
-                  <span>{t("事件循环峰值", "Loop Max")}</span>
-                  <strong>{activeBackend.eventLoop.maxMs.toFixed(1)}ms</strong>
-                </div>
-                <div className="bm-perf-kv">
-                  <span>{t("进程内存 RSS / Heap", "Memory RSS / Heap")}</span>
-                  <strong>
-                    {Math.round(activeBackend.memory.rssMB)} / {Math.round(activeBackend.memory.heapUsedMB)} MB
-                  </strong>
-                </div>
-              </div>
-
-              {topRoutes.length > 0 && (
-                <table className="bm-perf-table">
-                  <thead>
-                    <tr>
-                      <th>{t("后端路由", "Route")}</th>
-                      <th className="is-num">N</th>
-                      <th className="is-num">P50</th>
-                      <th className="is-num">P95</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {topRoutes.map(route => (
-                      <tr key={route.route}>
-                        <td title={route.route}>{route.route}</td>
-                        <td className="is-num">{route.count}</td>
-                        <td className="is-num">{route.p50Ms.toFixed(1)}ms</td>
-                        <td className="is-num">{route.p95Ms.toFixed(1)}ms</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-
-              <div className="bm-perf-sql-list">
-                <div className="bm-perf-section-meta">
-                  <Database size={11} aria-hidden="true" />
-                  <span>
-                    {activeBackend.sqliteSlowQueries?.length
-                      ? t(
-                          `SQLite 慢查询 (>20ms): ${activeBackend.sqliteSlowQueries.length} 条`,
-                          `Slow SQLite (>20ms): ${activeBackend.sqliteSlowQueries.length}`,
-                        )
-                      : t("SQLite 慢查询 (>20ms): 0 条", "Slow SQLite (>20ms): 0")}
-                  </span>
-                </div>
-                {activeBackend.sqliteSlowQueries?.slice(0, 3).map((q, idx) => (
-                  <div key={`${q.timestamp}-${idx}`} className="bm-perf-sql-item">
-                    <span title={q.label}>{q.label}</span>
-                    <strong>{q.durationMs.toFixed(1)}ms</strong>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="bm-perf-empty">
-              {pollingBackend
-                ? t("正在读取本机服务遥测…", "Loading backend telemetry…")
-                : t(
-                    "当前运行进程尚未加载 /perf 遥测端点或处于离线静态模式；点击右上角刷新重试。",
-                    "Backend /perf telemetry endpoint not active on current process; click refresh to retry.",
-                  )}
-            </div>
-          )}
-        </section>
-
-        <section className="bm-perf-section" aria-label={t("前端 API 与 Server-Timing 瀑布流", "Frontend API Waterfall")}>
-          <div className="bm-perf-section-head">
-            <span className="bm-perf-section-title">
-              {t("API & Server-Timing 瀑布流", "API & Server-Timing")}
+              <Cpu size={12} aria-hidden="true" />
+              {t("主线程长任务 (>50ms)", "Main-Thread Long Tasks")}
             </span>
             <span className="bm-perf-section-meta">
-              {snap.api.totalCalls} calls · P95 {formatMs(snap.api.p95DurationMs)} · &gt;500ms: {snap.api.slowOver500msCount}
+              {t(`最近 ${Math.min(6, snap.longTasks.recent.length)} 条`, `Latest ${Math.min(6, snap.longTasks.recent.length)}`)}
             </span>
           </div>
-          {snap.api.recent.length > 0 ? (
-            <table className="bm-perf-table">
-              <thead>
-                <tr>
-                  <th>{t("请求路径", "Endpoint")}</th>
-                  <th className="is-num">{t("状态", "Code")}</th>
-                  <th className="is-num">{t("耗时", "Dur")}</th>
-                  <th>Server-Timing</th>
-                </tr>
-              </thead>
-              <tbody>
-                {snap.api.recent.slice(0, 8).map(call => (
-                  <tr key={call.id} className={call.slow ? "is-slow" : undefined}>
-                    <td title={call.url}>
-                      <span className="bm-perf-method">{call.method}</span>
-                      {call.path}
-                    </td>
-                    <td className="is-num">
-                      {call.status || "ERR"}
-                      {call.contentEncoding ? `·${call.contentEncoding}` : ""}
-                    </td>
-                    <td className="is-num">{formatMs(call.durationMs)}</td>
-                    <td>
-                      <span className="bm-perf-timing-chip">{formatServerTiming(call.serverTiming)}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ) : (
-            <div className="bm-perf-empty">
-              {t("暂无新捕获的 API 请求。", "No recent API calls recorded yet.")}
-            </div>
-          )}
+          <div className="bm-perf-longtask-list">
+            {snap.longTasks.recent.length === 0 && <span className="bm-perf-section-meta">{t("暂无长任务", "No recorded long tasks")}</span>}
+            {/* Preserve the six display slots as new tasks shift the readings. */}
+            {snap.longTasks.recent.slice(0, 6).map((item, rank) => (
+              <span key={rank} className="bm-perf-lt-pill">
+                {item.workspace} · {Math.round(item.duration)}ms @{(item.startTime / 1000).toFixed(1)}s
+              </span>
+            ))}
+          </div>
         </section>
+
+        <MemoBackendTelemetrySection
+          t={t}
+          pollIntervalMs={pollIntervalMs}
+          selectedService={selectedService}
+          onSelectService={handleSelectService}
+          onRefresh={handleRefreshBackend}
+          pollingBackend={pollingBackend}
+          activeBackend={activeBackend}
+          topRoutes={topRoutes}
+          eventLoopRating={eventLoopRating}
+        />
+
+        <MemoApiWaterfallSection
+          t={t}
+          totalCalls={snap.api.totalCalls}
+          p95DurationMs={snap.api.p95DurationMs}
+          slowOver500msCount={snap.api.slowOver500msCount}
+          recentCalls={snap.api.recent}
+        />
       </div>
 
       <footer className="bm-perf-hud-footer">
-        <span>{t("关闭面板后 RAF 采样自动归零 (0% CPU)", "RAF meter stops on close (0% CPU)")}</span>
+        <span>{t("关闭面板后停止帧率采样和后端轮询", "Frame sampling and backend polling stop on close")}</span>
         <span>Alt+Shift+P · Esc</span>
       </footer>
     </aside>

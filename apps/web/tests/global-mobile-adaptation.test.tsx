@@ -172,10 +172,13 @@ test("DesktopShell mounts cleanly at 375x812 across Light and Dark themes with a
 
     function Harness() {
       const [page, setPage] = React.useState<import("../src/components/desktop/desktop-app-registry").DesktopPage>("resume");
+      const [mainHidden, setMainHidden] = React.useState(false);
       return h(
         DesktopShell,
         {
           page,
+          mainHidden,
+          setMainHidden,
           onNavigate: setPage,
           onDesign() {},
           onHistory() {},

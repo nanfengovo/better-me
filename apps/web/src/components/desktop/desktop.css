@@ -29,13 +29,13 @@ html .os-desktop .studio-app .studio-footer{padding:7px 128px 7px 16px;font-size
 @media screen {
   .os-desktop:not([data-page="atlas"]) .os-business-window.is-maximized { background: var(--ui-canvas, var(--os-panel, #eef2f8)) !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
   .os-desktop:not([data-page="atlas"]) .os-business-window.is-maximized > .os-window-content { background-color: var(--ui-canvas, #eef2f8); }
-  .os-desktop:has(.os-business-window.is-maximized:not([data-hidden="true"])) .os-widget-stack { visibility: hidden; pointer-events: none; }
+  .os-desktop[data-main-snap="maximized"] .os-widget-stack { visibility: hidden; pointer-events: none; }
   @media screen and (min-width: 1380px) and (min-height: 560px) {
     @container desktop-stage (min-width: 1380px) {
-      .agent-layout:not(.is-agent-open) .os-desktop[data-stage-rail="true"][data-widgets="true"]:not([data-focused="true"]):has(.os-business-window.is-maximized:not([data-hidden="true"])) .os-widget-stack { visibility: visible; pointer-events: auto; }
+      .agent-layout:not(.is-agent-open) .os-desktop[data-stage-rail="true"][data-widgets="true"]:not([data-focused="true"])[data-main-snap="maximized"] .os-widget-stack { visibility: visible; pointer-events: auto; }
     }
   }
-  .os-desktop:has(.os-business-window.is-maximized:not([data-hidden="true"])) .os-wallpaper, .os-desktop:has(.os-business-window.is-maximized:not([data-hidden="true"])) .os-wallpaper > * { animation-play-state: paused !important; will-change: auto !important; }
+  .os-desktop[data-main-snap="maximized"] .os-wallpaper, .os-desktop[data-main-snap="maximized"] .os-wallpaper > * { animation-play-state: paused !important; will-change: auto !important; }
   .os-desktop:not([data-page="atlas"]) .os-window-content > :is( .studio-app, .career-coach-shell, .advisor-workspace, .mock-interview, .agent-workspace, .continuity-home ), .os-desktop:not([data-page="atlas"]) :is( .career-coach-shell, .advisor-workspace, .mock-interview, .agent-workspace, .continuity-home ) { background: transparent !important; }
   .os-desktop:not([data-page="atlas"]) :is( .career-coach-sidebar, .advisor-sidebar, .agent-task-sidebar ) { background: color-mix(in srgb, var(--ui-surface-raised) 66%, transparent) !important; }
 }

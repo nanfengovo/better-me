@@ -1,4 +1,5 @@
 import { jobServiceRuntimeDefaults } from "../../../job-service/src/runtime-defaults.js";
+import { loadOptionalCareerOperatorConfig } from "../../../agent-host/src/career-studio/operator-config.js";
 import { createLoopbackVerifiedJobResolver } from "../../../agent-host/src/career-studio/verified-jobs.js";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -139,7 +140,8 @@ async function startPackagedDesktopRuntime() {
     throw error;
   }
   const { agentToken, identity, job, jobToken, checkpointer } = bootResult;
-  const agent = createAgentServer({ careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
+  const careerOperator = smoke ? undefined : await loadOptionalCareerOperatorConfig();
+  const agent = createAgentServer({ careerOperator, careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
     checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "auto", oidc: identity.oidc,
     chatGptCredentialEncryption: createIpcCredentialEncryption(),
     pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),

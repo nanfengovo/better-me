@@ -455,6 +455,14 @@ html .knowledge-hub-workspace button:disabled {
   transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), border-color 180ms ease, box-shadow 180ms ease;
 }
 
+/* Keep offscreen sources searchable and focusable without laying out every card on entry. */
+@media screen {
+  .knowledge-hub-card {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 200px;
+  }
+}
+
 @media (hover: hover) and (pointer: fine) {
   .knowledge-hub-card:hover {
     transform: translateY(-2px);

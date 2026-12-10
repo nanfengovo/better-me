@@ -4,11 +4,13 @@ import { ChevronRight, RefreshCw, Settings } from "lucide-react";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import type { SettingsSection } from "../../lib/settings-navigation";
 import {
+  currentServiceStatuses,
   formatDurationMs,
   formatTokens,
   type DailyUsageHistory,
   type ModelUsage,
   type RecentModelCall,
+  type StartableServiceId,
   type StatusItem,
   type UsageSnapshot,
 } from "../../services/system-status-client";
@@ -58,6 +60,8 @@ export interface DynamicIslandBreakdownAndServicesProps {
   pricing: PricingCatalogSnapshot | undefined;
   refreshing: boolean;
   refreshingPricing: boolean;
+  startingService?: StartableServiceId | null;
+  serviceActionErrors?: Partial<Record<StartableServiceId, string>>;
   serviceRows: readonly StatusItem[];
   selectedItemId: string | null;
   servicesSectionRef: RefObject<HTMLElement | null>;
@@ -69,6 +73,7 @@ export interface DynamicIslandBreakdownAndServicesProps {
   onSelectUsageTab: (tab: UsageViewTab) => void;
   onSelectServiceItem: (id: string | null) => void;
   onRetryStatus: () => Promise<unknown>;
+  onStartService?: (service: StartableServiceId) => Promise<void>;
   onRefreshPricing?: (opts: { force?: boolean; reason: string }) => Promise<void>;
   onJumpToSettings: (section?: SettingsSection) => void;
 }
@@ -418,6 +423,8 @@ export function DynamicIslandServicesAndFooter({
   pricing,
   refreshing,
   refreshingPricing,
+  startingService,
+  serviceActionErrors,
   usageAvailable,
   freshness,
   isCached,
@@ -428,6 +435,7 @@ export function DynamicIslandServicesAndFooter({
   formatPricingTime,
   onSelectServiceItem,
   onRetryStatus,
+  onStartService,
   onRefreshPricing,
   onJumpToSettings,
 }: Pick<
@@ -439,6 +447,8 @@ export function DynamicIslandServicesAndFooter({
   | "pricing"
   | "refreshing"
   | "refreshingPricing"
+  | "startingService"
+  | "serviceActionErrors"
   | "usageAvailable"
   | "freshness"
   | "isCached"
@@ -449,6 +459,7 @@ export function DynamicIslandServicesAndFooter({
   | "formatPricingTime"
   | "onSelectServiceItem"
   | "onRetryStatus"
+  | "onStartService"
   | "onRefreshPricing"
   | "onJumpToSettings"
 >) {
@@ -486,11 +497,14 @@ export function DynamicIslandServicesAndFooter({
             usage={usage ?? undefined}
             pricing={pricing}
             refreshing={refreshing}
+            startingService={startingService}
+            actionError={item.id === "jobs" ? serviceActionErrors?.jobs : item.id === "host" ? serviceActionErrors?.host : undefined}
             locale={locale}
             t={t}
             onRetry={async () => {
               await onRetryStatus();
             }}
+            onStartService={onStartService}
             onJumpToSettings={onJumpToSettings}
           />
         )}
@@ -521,17 +535,20 @@ export function DynamicIslandServicesAndFooter({
             </li>
           </ul>
         ) : (
-          groups.map((group) => (
-            <div key={group.id} className="os-island-service-group">
-              <header className="os-island-section-head">
-                <h3>{group.title}</h3>
-                <span>{group.items.filter((i) => i.standby || i.health === "ok").length}/{group.items.length}</span>
-              </header>
-              <ul className="os-island-surface os-island-list">
-                {group.items.map(renderServiceRow)}
-              </ul>
-            </div>
-          ))
+          groups.map((group) => {
+            const services = currentServiceStatuses(group.items);
+            return (
+              <div key={group.id} className="os-island-service-group">
+                <header className="os-island-section-head">
+                  <h3>{group.title}</h3>
+                  {services.length > 0 && <span>{services.filter((item) => item.standby || item.health === "ok").length}/{services.length}</span>}
+                </header>
+                <ul className="os-island-surface os-island-list">
+                  {group.items.map(renderServiceRow)}
+                </ul>
+              </div>
+            );
+          })
         )}
       </section>
 

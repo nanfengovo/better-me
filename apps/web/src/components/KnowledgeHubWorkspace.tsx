@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import {
   ArrowUpRight,
   BookOpen,
@@ -85,43 +85,66 @@ export function KnowledgeHubWorkspace({
   const confirmAction = useConfirmOrFallback();
   const staticPreview = isStaticPublicPreview();
   const [tab, setTab] = useState<"sources" | "curated">(staticPreview ? "curated" : "sources");
-  const [library, setLibrary] = useState<AccountSourceLibraryItem[]>([]);
+  const [library, setLibrary] = useState<AccountSourceLibraryItem[] | null>(null);
+  const libraryCount = library?.length ?? 0;
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const pendingRead = useRef<AbortController | null>(null);
   const [credentials, setCredentials] = useState<SourceCredentialSummary[]>([]);
   const [instances, setInstances] = useState<TrustedIntranetInstance[]>([]);
   const [loading, setLoading] = useState(!staticPreview);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const loadSources = useCallback(async () => {
-    if (staticPreview) return;
+  useEffect(() => {
+    if (tab !== "sources" || staticPreview) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    pendingRead.current = controller;
     setLoading(true);
     setError("");
-    try {
-      const [lib, creds, insts] = await Promise.all([
-        sourcesClient.listLibrary(),
-        sourcesClient.listCredentials(),
-        sourcesClient.listInstances(),
-      ]);
-      setLibrary(lib);
-      setCredentials(creds);
-      setInstances(insts);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("暂时无法读取本机来源库。", "Could not load local evidence sources."));
-    } finally {
-      setLoading(false);
+    async function loadSources() {
+      try {
+        const [lib, creds, insts] = await Promise.all([
+          sourcesClient.listLibrary(signal),
+          sourcesClient.listCredentials(signal),
+          sourcesClient.listInstances(signal),
+        ]);
+        if (signal.aborted) return;
+        setLibrary(lib);
+        setCredentials(creds);
+        setInstances(insts);
+      } catch (err) {
+        if (!signal.aborted) {
+          setError(err instanceof Error ? err.message : t("暂时无法读取本机来源库。", "Could not load local evidence sources."));
+        }
+      } finally {
+        if (!signal.aborted) {
+          pendingRead.current = null;
+          setLoading(false);
+        }
+      }
     }
-  }, [staticPreview, t]);
+    void loadSources();
+    return () => {
+      controller.abort();
+      pendingRead.current = null;
+    };
+  }, [tab, staticPreview, refreshVersion, t]);
 
-  useEffect(() => {
-    if (tab === "sources" && !staticPreview) void loadSources();
-  }, [tab, staticPreview, loadSources]);
+  const restartPendingRead = () => {
+    // An earlier list response must not undo a policy change or restore a removed source.
+    if (!pendingRead.current) return;
+    pendingRead.current.abort();
+    setRefreshVersion(version => version + 1);
+  };
 
   const handleTightenLocalOnly = async (item: AccountSourceLibraryItem) => {
     setBusyId(item.id);
     setError("");
     try {
       const updated = await sourcesClient.updateLibraryPolicy(item.id, { mode: "local_only" });
-      setLibrary(prev => prev.map(entry => (entry.id === item.id ? updated : entry)));
+      restartPendingRead();
+      setLibrary(prev => prev?.map(entry => (entry.id === item.id ? updated : entry)) ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("更新出境策略失败。", "Failed to update egress policy."));
     } finally {
@@ -139,7 +162,8 @@ export function KnowledgeHubWorkspace({
     setError("");
     try {
       await sourcesClient.removeLibraryItem(item.id);
-      setLibrary(prev => prev.filter(entry => entry.id !== item.id));
+      restartPendingRead();
+      setLibrary(prev => prev?.filter(entry => entry.id !== item.id) ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("移除来源记录失败。", "Failed to remove source item."));
     } finally {
@@ -156,7 +180,7 @@ export function KnowledgeHubWorkspace({
           meta={
             <StatusPill tone="neutral">
               {tab === "sources"
-                ? t(`${library.length} 个登记来源 · ${credentials.length} 把加密凭据`, `${library.length} sources · ${credentials.length} credentials`)
+                ? t(`${libraryCount} 个登记来源 · ${credentials.length} 把加密凭据`, `${libraryCount} sources · ${credentials.length} credentials`)
                 : t("精选外部参考", "Curated references")}
             </StatusPill>
           }
@@ -198,7 +222,7 @@ export function KnowledgeHubWorkspace({
               >
                 <span className="knowledge-hub-stat-icon bm-icon-well" aria-hidden="true"><FolderGit2 size={20} strokeWidth={1.75} /></span>
                 <div>
-                  <strong className="bm-bento-kpi">{library.length}</strong>
+                  <strong className="bm-bento-kpi">{libraryCount}</strong>
                   <span>{t("账号来源条目", "Saved sources")}</span>
                 </div>
               </div>
@@ -238,7 +262,7 @@ export function KnowledgeHubWorkspace({
                   {t("资料与隔时复测", "Learning Materials")}
                 </Button>
               )}
-              <Button variant="ghost" size="sm" disabled={loading} onClick={() => void loadSources()}>
+              <Button variant="ghost" size="sm" disabled={loading || busyId !== null} onClick={() => setRefreshVersion(version => version + 1)}>
                 <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
                 {t("刷新", "Refresh")}
               </Button>
@@ -255,11 +279,11 @@ export function KnowledgeHubWorkspace({
             </div>
           )}
 
-          {loading ? (
+          {loading && library === null ? (
             <p className="knowledge-hub-empty" role="status">
               {t("正在读取账号来源库…", "Loading account source library…")}
             </p>
-          ) : library.length === 0 ? (
+          ) : !library?.length ? (
             <div
               className="knowledge-hub-empty-card bm-bento-card bm-border-beam bm-card-pattern-dots"
               onPointerMove={handleCardSpotlightMove}
@@ -289,7 +313,7 @@ export function KnowledgeHubWorkspace({
               </div>
             </div>
           ) : (
-            <div className="knowledge-hub-grid">
+            <div className="knowledge-hub-grid" aria-busy={loading}>
               {library.map((item, index) => {
                 const policy = item.contentEgressPolicy;
                 const isLocalOnly = !policy || policy.mode === "local_only";

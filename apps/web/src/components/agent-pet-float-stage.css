@@ -1,0 +1,226 @@
+/* Only the movable Agent stage uses viewport coordinates. Its settings and
+   nameplate stay in CSS pixels while the size of the drawing changes. */
+.agent-pet-dock.is-media-pet.is-agent-character[data-agent-stage] {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: var(--pet-float-width, 143px);
+  height: var(--pet-float-height, 222px);
+  transform: translate3d(var(--pet-float-x, calc(100vw - 165px)), var(--pet-float-y, calc(100dvh - 270px)), 0);
+}
+.agent-pet-dock[data-agent-stage] { --pet-label-space: 30px; }
+.agent-pet-dock[data-agent-stage]:has(.agent-pet-stage-model) { --pet-label-space: 44px; }
+@media screen {
+  .agent-pet-dock[data-agent-stage]:not([hidden]) { display: flex !important; }
+}
+
+/* Dense map/tool workspaces have a separate fixed-corner rule for classic pets. */
+html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) .agent-pet-dock.is-media-pet[data-agent-stage] {
+  inset: 0 auto auto 0;
+  width: var(--pet-float-width, 143px);
+  height: var(--pet-float-height, 222px);
+}
+.agent-pet-dock[data-agent-stage] > button.agent-sidebar-launcher.is-agent-character {
+  position: absolute;
+  inset: 0 0 var(--pet-label-space);
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: stretch;
+  width: 100% !important;
+  height: calc(100% - var(--pet-label-space)) !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0;
+  margin: 0;
+  border: 0 !important;
+  border-radius: 0;
+  background: none !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transform: none !important;
+  animation: none !important;
+  perspective: none;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  cursor: grab;
+}
+/* The nameplate provides the keyboard focus target's visible ring. */
+.agent-pet-dock[data-agent-stage] > button.agent-sidebar-launcher.is-agent-character:focus-visible {
+  outline: none !important;
+}
+.agent-pet-dock[data-agent-stage]:has(> .agent-sidebar-launcher:focus-visible) .agent-pet-stage-label {
+  outline: 2px solid #a9deff;
+  outline-offset: 3px;
+}
+.agent-pet-dock[data-agent-stage][data-pet-dragging] > .agent-sidebar-launcher { cursor: grabbing; }
+.agent-pet-dock[data-agent-stage] .agent-pet-character[data-floating] {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  align-items: end;
+  aspect-ratio: auto;
+  width: 100%;
+  height: 100%;
+}
+.agent-pet-character[data-floating] .agent-pet-character-indicator,
+.agent-pet-character[data-floating]::before { display: none; }
+.agent-pet-character[data-floating] .agent-pet-character-monogram {
+  align-self: end;
+  margin-bottom: 5px;
+  color: #fff;
+  background: color-mix(in srgb, var(--agent-character-accent) 42%, #20232f);
+  box-shadow: 0 3px 8px #10121e36;
+}
+.agent-pet-pose-stack,
+.agent-pet-idle-layers { position: absolute; inset: 0; pointer-events: none; }
+.agent-pet-pose-stack {
+  transform: rotate(var(--pet-drag-tilt, 0deg));
+  transform-origin: 50% 98%;
+  transition: transform 170ms cubic-bezier(.22, 1, .36, 1);
+}
+.agent-pet-dock[data-pet-dragging] .agent-pet-pose-stack { transition-duration: 55ms; }
+.agent-pet-pose-stack::before {
+  content: "";
+  position: absolute;
+  inset: auto 17% -3px;
+  height: 8px;
+  background: radial-gradient(ellipse at center, #1413206b, #1d152630 44%, transparent 73%);
+}
+.agent-pet-pose-stack img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.agent-pet-dock[data-agent-stage] .agent-pet-character[data-floating] .agent-pet-pose-frame {
+  opacity: 0;
+  transform: none;
+  animation: none;
+  transition: opacity 160ms var(--bm-ease-out, cubic-bezier(.23, 1, .32, 1));
+}
+.agent-pet-dock[data-agent-stage] .agent-pet-character[data-floating] .agent-pet-pose-frame[data-visible="true"] { opacity: 1; }
+.agent-pet-idle-layers { visibility: hidden; }
+.agent-pet-idle-layers[data-ready] { visibility: visible; }
+.agent-pet-pose-stack:has(> .agent-pet-idle-layers[data-ready]) .agent-pet-pose-frame {
+  visibility: hidden;
+}
+.agent-pet-idle-layers img[data-layer="idle-back"] {
+  transform-origin: 50% 24%;
+  animation: agent-pet-hair-sway 5.2s ease-in-out infinite;
+}
+@keyframes agent-pet-hair-sway {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(.7deg); }
+  74% { transform: rotate(-.45deg); }
+}
+.agent-pet-dock:is([data-pet-dragging], .is-studio-open) .agent-pet-idle-layers img {
+  animation-play-state: paused;
+}
+
+.agent-pet-dock[data-agent-stage] .agent-pet-role-indicator.agent-pet-stage-label {
+  position: absolute;
+  inset: auto auto 1px 50%;
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  width: max-content;
+  max-width: 100%;
+  min-height: 0;
+  padding: 4px 8px;
+  transform: translateX(-50%);
+  border: 1px solid #ffffff3b;
+  border-radius: 11px;
+  box-shadow: 0 2px 6px #1013223d;
+  background: #222630ee;
+  color: #fafbff;
+  text-align: center;
+  line-height: 1.15;
+  pointer-events: none;
+}
+.agent-pet-stage-label .agent-pet-stage-primary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+.agent-pet-stage-primary strong,
+.agent-pet-stage-model {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-pet-stage-primary strong { font-size: 11px; font-weight: 650; }
+.agent-pet-stage-primary small { color: #dbe5e1; font-size: 9px; font-weight: 550; }
+.agent-pet-stage-label .agent-pet-stage-model {
+  display: block;
+  max-width: 100%;
+  color: #c1c7d5;
+  font-size: 10px;
+  font-weight: 460;
+}
+.agent-pet-stage-label .agent-pet-stage-primary i { background: #a4afc1; }
+[data-agent-phase="running"] .agent-pet-stage-label .agent-pet-stage-primary i { background: #6ae7b5; }
+[data-agent-phase="attention"] .agent-pet-stage-label .agent-pet-stage-primary i { background: #ffc779; }
+
+.agent-pet-dock[data-agent-stage] > .agent-pet-wardrobe-trigger {
+  top: 0;
+  right: 0;
+  width: 28px;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  border-color: #ffffff47;
+  background: #222630e8;
+  color: #fff;
+  box-shadow: 0 1px 5px #12132335;
+  backdrop-filter: none;
+  transform: none;
+}
+.agent-pet-dock[data-agent-stage] > .agent-pet-wardrobe-trigger span { display: none; }
+.agent-pet-dock[data-agent-stage] > .agent-pet-wardrobe-trigger svg { width: 15px; height: 15px; }
+@media (hover: hover) and (pointer: fine) {
+  .agent-pet-dock[data-agent-stage]:not(:hover, :focus-within, .is-studio-open) > .agent-pet-wardrobe-trigger {
+    opacity: 0;
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  .agent-pet-dock[data-agent-stage] > .agent-pet-wardrobe-trigger { width: 36px; height: 36px; opacity: 1; }
+}
+html .agent-pet-dock.is-agent-character[data-agent-stage] .agent-pet-wardrobe[role="dialog"] {
+  inset: var(--pet-panel-y, 0) auto auto var(--pet-panel-x, 0);
+  width: min(358px, calc(100vw - 24px));
+  max-height: min(600px, calc(100dvh - 34px));
+  box-sizing: border-box;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-pet-dock[data-agent-stage] .agent-pet-character[data-floating] .agent-pet-pose-frame { transition: none; }
+  .agent-pet-dock[data-agent-stage] .agent-pet-pose-stack { transform: none; transition: none; }
+  .agent-pet-idle-layers img { animation: none !important; }
+}
+html:is([data-reduced-motion="true"], [data-reduce-motion="true"]) .agent-pet-dock[data-agent-stage] .agent-pet-pose-stack {
+  transform: none;
+  transition: none;
+}
+html:is([data-reduced-motion="true"], [data-reduce-motion="true"]) .agent-pet-dock[data-agent-stage] .agent-pet-character[data-floating] .agent-pet-pose-frame {
+  transition: none;
+}
+
+.agent-pet-dock.is-agent-character[data-agent-stage] { z-index: 86; }
+.agent-pet-dock.is-media-pet.is-agent-character[data-agent-stage][data-pet-name-hidden] { --pet-label-space: 4px; }
+.agent-pet-dock[data-pet-name-hidden] > button.agent-sidebar-launcher.is-agent-character:focus-visible {
+  outline: 2px solid #a9deff !important;
+  outline-offset: 2px;
+}
+.agent-pet-dock[data-pet-motion="off"] .agent-pet-pose-stack {
+  transition: none;
+  transform: none;
+}
+.agent-pet-dock[data-pet-motion="off"] .agent-pet-pose-frame { transition: none; }
+.agent-pet-dock[data-pet-motion="off"] .agent-pet-particles { display: none; }

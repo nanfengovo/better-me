@@ -4,16 +4,17 @@
 @import "./dynamic-island-charts.css";
 
 @media (max-width: 1120px) {
-  .os-island-anchor{position:relative;top:0;left:auto;transform:none;height:28px;align-items:flex-start;margin:0 auto;flex:0 1 auto;min-width:0}
+  .os-island-anchor:not(.is-expanded){position:relative;top:0;left:auto;transform:none;height:28px;align-items:flex-start;margin:0 auto;flex:0 1 auto;min-width:0}
+  .os-island-anchor.is-expanded{position:absolute;top:3px;left:50%;transform:translate(-50%);width:auto;height:auto;margin:0;flex:none;z-index:60}
   .os-island:not([data-state=expanded]){width:auto;min-width:148px;max-width:min(268px,calc(100vw - 260px))}
-  .os-island[data-state=expanded]{position:fixed;top:max(4px,env(safe-area-inset-top,0px));left:50%;transform:translate(-50%);z-index:96;width:min(520px,calc(100vw - 20px));border-radius:22px!important}
+  .os-island[data-state=expanded]{position:relative;top:auto;left:auto;right:auto;transform:none;z-index:60;width:min(520px,calc(100vw - 24px));width:min(520px,100cqi);border-radius:22px!important}
 }
 @media (max-width: 940px) {
   .os-island:not([data-state=expanded]){min-width:140px;max-width:min(252px,calc(100vw - 210px))}
   .os-island-chip small{display:none}
 }
 @media (max-width: 640px) {
-  .os-island-anchor{position:relative;top:0;left:auto;transform:none;height:36px;align-items:center;margin:0 auto;flex:0 1 auto;min-width:0}
+  .os-island-anchor,.os-island-anchor.is-expanded,.agent-layout.is-agent-open .os-island-anchor.is-expanded{position:static;top:auto;left:auto;transform:none;height:36px;align-items:center;margin:0 auto;flex:0 1 auto;min-width:0}
   .os-island:not([data-state=expanded]){width:auto;min-width:0;max-width:min(140px,38vw);flex:0 1 auto;border-radius:999px}
   .os-island:not([data-state=expanded]) .os-island-pill{height:34px;min-height:34px;padding:0 9px}
   .os-island[data-state=expanded],.agent-layout.is-agent-open .os-island[data-state=expanded]{position:fixed;top:max(6px,env(safe-area-inset-top,0px));left:8px;right:8px;transform:none;width:auto;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));z-index:96;border-radius:22px!important}

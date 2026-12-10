@@ -150,8 +150,8 @@ html[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not
   }
 
   /* Compact 56x56 corner park on dense spatial canvases (atlas & autopilot) so .atlas-job-locate & Node #01 stay 100% clear */
-  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-dock,
-  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-dock.is-media-pet,
+  html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) .agent-pet-dock,
+  html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) .agent-pet-dock.is-media-pet,
   html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock {
     width: 56px;
     height: 56px;
@@ -159,8 +159,8 @@ html[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not
     bottom: 8px;
   }
 
-  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-sidebar-launcher.is-3d-pet,
-  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-sidebar-launcher.is-3d-pet.is-media-pet,
+  html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) .agent-sidebar-launcher.is-3d-pet,
+  html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) .agent-sidebar-launcher.is-3d-pet.is-media-pet,
   html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock .agent-sidebar-launcher.is-3d-pet {
     width: 56px;
     height: 56px;
@@ -168,30 +168,30 @@ html[data-theme="dark"] .agent-sidebar-launcher.is-3d-pet.is-media-pet:hover:not
     min-height: 56px;
   }
 
-  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) :is(.agent-pet-media-stage, .agent-pet-media-frame),
+  html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) :is(.agent-pet-media-stage, .agent-pet-media-frame),
   html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock :is(.agent-pet-media-stage, .agent-pet-media-frame) {
     width: 56px;
     height: 56px;
   }
 
-  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-ground-shadow,
+  html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) .agent-pet-ground-shadow,
   html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock .agent-pet-ground-shadow {
     width: 40px;
     height: 9px;
   }
 
-  html .agent-layout:has(.os-desktop:is([data-page="atlas"], [data-page="autopilot"])) .agent-pet-3d-rig,
+  html .agent-layout:is([data-desktop-page="atlas"], [data-desktop-page="autopilot"]) .agent-pet-3d-rig,
   html .os-desktop:is([data-page="atlas"], [data-page="autopilot"]) ~ .agent-pet-dock .agent-pet-3d-rig {
     width: 46px;
     height: 46px;
   }
 
   /* Reserve right-side footer & preview-bottom clearance when 3D pet is visible */
-  html .agent-layout:not(:has(.os-desktop)):not(.is-agent-open) .studio-app .studio-footer {
+  html .agent-layout:not([data-desktop-page]):not(.is-agent-open) .studio-app .studio-footer {
     padding-right: 128px;
   }
 
-  html .agent-layout:not(:has(.os-desktop)):not(.is-agent-open) .studio-app .preview-bottom {
+  html .agent-layout:not([data-desktop-page]):not(.is-agent-open) .studio-app .preview-bottom {
     padding-right: 124px;
   }
 }

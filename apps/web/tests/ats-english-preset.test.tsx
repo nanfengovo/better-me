@@ -10,12 +10,14 @@ const cssHooks = registerHooks({
   },
 });
 import {
+  careerTaskSourceFingerprint,
+  createCareerTaskResume,
   createDefaultResumeView,
   createDemoFactBase,
   projectResume,
   type ResumeView,
 } from "@better-me/core";
-import { createInitialDocument } from "@better-me/storage";
+import { createInitialDocument, type BetterMeDocument } from "@better-me/storage";
 
 const dom = new Window({ url: "http://ats-preset-fixture.invalid" });
 const React = await import("react");
@@ -52,6 +54,52 @@ const { ResumePreview } = await import("../src/components/ResumePreview");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 
 let root: ReturnType<typeof createRoot> | undefined;
+function headerProps(doc: BetterMeDocument, activeResume: ResumeView): Parameters<typeof ResumeStudioHeader>[0] {
+  return {
+    t: zh => zh,
+    doc,
+    activeResume,
+    visibleFacts: doc.factBase,
+    issues: [],
+    issueNavigation: null,
+    matchReadinessReason: undefined,
+    autoSaveSettings: { enabled: true, trigger: "idle", delayMs: 1000, historyIntervalMs: 300000 },
+    setAutoSaveSettings: () => {},
+    autoSavePreferenceError: undefined,
+    status: { kind: "saved", message: "已保存", hasPendingChanges: false },
+    focused: false,
+    setFocused: () => {},
+    llmConfig: { provider: "openai-compatible", apiKey: "", baseUrl: "", model: "deepseek-chat", temperature: 0.3 },
+    isMenuOpen: false,
+    setIsMenuOpen: () => {},
+    onSelectResumeView: () => {},
+    onUpdateResume: () => {},
+    onEditDocument: () => {},
+    onFlush: () => {},
+    onNavigateToIssue: () => {},
+    onConfirmMetric: () => {},
+    onConfirmAllMetrics: () => {},
+    onSetResumeLocale: () => {},
+    onOpenResumeDiscovery: () => {},
+    onOpenJobSearch: () => {},
+    onOpenBackgroundWatch: () => {},
+    onOpenSkillAtlas: () => {},
+    onOpenInventory: () => {},
+    onOpenTranslation: () => {},
+    onOpenAtsDiagnostics: () => {},
+    onOpenHistory: () => {},
+    onOpenImportModal: () => {},
+    onRefreshJobRecommendations: () => {},
+    onExportBackup: () => {},
+    onExportJsonResume: () => {},
+    onExportInteractivePortfolio: () => {},
+    onTriggerRestoreFile: () => {},
+    onDeleteResumeView: () => {},
+    onResetDemo: () => {},
+    onSetPage: () => {},
+  };
+}
+
 async function flush(action: () => void = () => {}) {
   await act(async () => {
     action();
@@ -134,47 +182,9 @@ test("ResumeStudioHeader and ResumeDesignPanel share one-click EN ATS preset tog
       UiPreferencesProvider,
       { initialPreferences: { locale: "zh", theme: "light" } },
       h(ResumeStudioHeader, {
-        t: (zh: string) => zh,
-        doc: { ...doc, resumeViews: [view] },
-        activeResume: view,
-        visibleFacts: doc.factBase,
-        issues: [],
-        issueNavigation: null,
-        matchReadinessReason: undefined,
-        autoSaveSettings: { enabled: true, trigger: "idle", delayMs: 1000, historyIntervalMs: 300000 },
-        setAutoSaveSettings: () => {},
-        autoSavePreferenceError: undefined,
-        status: { kind: "saved", message: "已保存", hasPendingChanges: false },
-        focused: false,
-        setFocused: () => {},
-        llmConfig: { provider: "openai-compatible", apiKey: "", baseUrl: "", model: "deepseek-chat", temperature: 0.3 },
-        isMenuOpen: false,
-        setIsMenuOpen: () => {},
-        onSelectResumeView: () => {},
+        ...headerProps({ ...doc, resumeViews: [view] }, view),
         onUpdateResume: update,
-        onEditDocument: () => {},
-        onFlush: () => {},
-        onNavigateToIssue: () => {},
-        onConfirmMetric: () => {},
-        onConfirmAllMetrics: () => {},
         onSetResumeLocale: locale => update({ ...view, locale }),
-        onOpenResumeDiscovery: () => {},
-        onOpenJobSearch: () => {},
-        onOpenBackgroundWatch: () => {},
-        onOpenSkillAtlas: () => {},
-        onOpenInventory: () => {},
-        onOpenTranslation: () => {},
-        onOpenAtsDiagnostics: () => {},
-        onOpenHistory: () => {},
-        onOpenImportModal: () => {},
-        onRefreshJobRecommendations: () => {},
-        onExportBackup: () => {},
-        onExportJsonResume: () => {},
-        onExportInteractivePortfolio: () => {},
-        onTriggerRestoreFile: () => {},
-        onDeleteResumeView: () => {},
-        onResetDemo: () => {},
-        onSetPage: () => {},
       }),
       h(ResumeDesignPanel, { view, factBase: doc.factBase, onChange: update }),
     );
@@ -207,6 +217,54 @@ test("ResumeStudioHeader and ResumeDesignPanel share one-click EN ATS preset tog
   assert.equal(latestView.locale, "zh");
   assert.equal(latestView.templateId, "clean-modern");
   assert.equal(latestView.profileVisibility?.photo, true);
+});
+
+test("a saved job edition can return to its exact source and keeps both resumes", async () => {
+  const doc = createInitialDocument();
+  doc.factBase.profile.headline = { zh: "原稿标题" };
+  const source = doc.resumeViews[0]!;
+  doc.resumeViews.unshift({ ...source, id: "another-resume-with-same-name" });
+  const saved = await createCareerTaskResume(doc, {
+    taskId: "header-source-return",
+    sourceResumeId: source.id,
+    sourceFingerprint: await careerTaskSourceFingerprint(doc, source.id),
+    name: "合成岗位版",
+    job: { id: "synthetic-posting", company: "合成公司", title: "合成岗位" },
+    patches: [{
+      targetRef: { kind: "profile_headline", locale: "zh" },
+      originalText: "原稿标题",
+      proposedText: "岗位版标题",
+      evidenceIds: ["synthetic-evidence"],
+    }],
+  });
+  let latest = saved.document;
+  function Harness({ initial }: { initial: BetterMeDocument }) {
+    const [current, setCurrent] = React.useState(initial);
+    const active = current.resumeViews.find(view => view.id === current.activeResumeId)!;
+    return h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(ResumeStudioHeader, {
+      ...headerProps(current, active),
+      onSelectResumeView: id => {
+        latest = { ...current, activeResumeId: id };
+        setCurrent(latest);
+      },
+    }));
+  }
+  const host = dom.document.createElement("main");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  await flush(() => root!.render(h(Harness, { key: "complete", initial: saved.document })));
+  const action = () => [...host.querySelectorAll("button")].find(button => button.textContent?.trim() === "返回原稿");
+  const back = action();
+  assert.ok(back);
+  await flush(() => back.click());
+  assert.equal(latest.activeResumeId, source.id);
+  assert.equal(latest.resumeViews, saved.document.resumeViews);
+  assert.equal(latest.factBase, doc.factBase);
+  assert.equal(action(), undefined);
+
+  const withoutSource = { ...saved.document, resumeViews: saved.document.resumeViews.filter(view => view.id !== source.id) };
+  await flush(() => root!.render(h(Harness, { key: "missing", initial: withoutSource })));
+  assert.equal(action(), undefined);
 });
 
 test("ResumePreview shows ATS checklist and translation trigger when EN translations are missing, and keeps en-ats text selectable", async () => {

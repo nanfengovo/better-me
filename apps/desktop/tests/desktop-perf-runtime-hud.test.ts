@@ -161,7 +161,10 @@ test("packaged desktop runtime server serves Brotli/Gzip, immutable LRU chunks, 
     assert.equal(html304.body.byteLength, 0);
 
     // 7. Proxied /api/v1/* preserves upstream Server-Timing & Access-Control-Expose-Headers
-    const apiRes = await rawGet(`${baseUrl}/api/v1/perf`, {
+    const perfUrl = `${baseUrl}/api/v1/perf`;
+    assert.equal((await rawGet(perfUrl)).status, 401);
+    assert.equal((await rawGet(perfUrl, { Authorization: `Bearer ${agentToken}` })).status, 401);
+    const apiRes = await rawGet(perfUrl, {
       Authorization: `Bearer ${jobToken}`,
     });
     assert.equal(apiRes.status, 200);

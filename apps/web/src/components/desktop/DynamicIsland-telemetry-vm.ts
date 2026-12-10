@@ -1,7 +1,7 @@
 import { formatUsdCost, summarizeUsageCost } from "@better-me/core";
 import { useMemo } from "react";
 import type { UiTranslator } from "../../lib/ui-preferences";
-import { formatTokens, type RecentModelCall, type StatusItem } from "../../services/system-status-client";
+import { currentServiceStatuses, formatTokens, type RecentModelCall, type StatusItem } from "../../services/system-status-client";
 import type { useSystemStatus } from "../../lib/use-system-status";
 import {
   buildCostSparkline,
@@ -132,7 +132,8 @@ export function useDynamicIslandTelemetryViewModel({
       ? t(`${status.issues.length} 项异常`, `${status.issues.length} issue${status.issues.length > 1 ? "s" : ""}`)
       : t(zhState, enState);
   const serviceRows: StatusItem[] = status.groups.flatMap((group) => group.items);
-  const healthyServicesCount = serviceRows.filter((item) => item.standby || item.health === "ok").length;
+  const services = currentServiceStatuses(serviceRows);
+  const healthyServicesCount = services.filter((item) => item.standby || item.health === "ok").length;
   const topModel = status.usage?.models[0];
   const sinceTime = status.usage?.since
     ? new Date(status.usage.since).toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", {
@@ -337,6 +338,7 @@ export function useDynamicIslandTelemetryViewModel({
     summaryText,
     serviceRows,
     healthyServicesCount,
+    totalServicesCount: services.length,
     topModel,
     sinceTime,
     providerScopes,

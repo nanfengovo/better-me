@@ -146,6 +146,26 @@ type Props = {
   onAskAgent?: (selectedText: string) => void;
 };
 
+const pendingMountMeasureQueue = new Set<HTMLTextAreaElement>();
+let mountMeasureScheduled = false;
+
+function scheduleBatchedTextareaMountMeasure(el: HTMLTextAreaElement) {
+  pendingMountMeasureQueue.add(el);
+  if (mountMeasureScheduled) return;
+  mountMeasureScheduled = true;
+  queueMicrotask(() => {
+    mountMeasureScheduled = false;
+    const elements = [...pendingMountMeasureQueue].filter(node => node.isConnected && !node.closest("[hidden]"));
+    pendingMountMeasureQueue.clear();
+    if (elements.length === 0) return;
+    for (const node of elements) node.style.height = "auto";
+    const heights = elements.map(node => node.scrollHeight);
+    for (let i = 0; i < elements.length; i++) {
+      if (heights[i]! > 0) elements[i]!.style.height = `${heights[i]}px`;
+    }
+  });
+}
+
 export const TextFormattingField = memo(function TextFormattingField({ value, onChange, ranges = [], onStylesChange, label, placeholder, rows = 1, describedBy, writingKey, allowScaffolds = false, fieldLocale, onAskAgent }: Props) {
   const { t, locale } = useUiPreferences();
   const effectiveLocale = fieldLocale ?? locale;
@@ -154,10 +174,16 @@ export const TextFormattingField = memo(function TextFormattingField({ value, on
   const prevLenRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || el.closest("[hidden]")) return;
     const prevLen = prevLenRef.current;
     prevLenRef.current = value.length;
-    if (prevLen === null || value.length < prevLen || !el.style.height) {
+    if (prevLen === null) {
+      scheduleBatchedTextareaMountMeasure(el);
+      return () => {
+        pendingMountMeasureQueue.delete(el);
+      };
+    }
+    if (value.length < prevLen || !el.style.height) {
       el.style.height = "auto";
       if (el.scrollHeight > 0) el.style.height = `${el.scrollHeight}px`;
       return;

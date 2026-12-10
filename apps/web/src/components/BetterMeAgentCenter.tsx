@@ -66,6 +66,14 @@ export function BetterMeAgentCenter({ onNavigate }: { onNavigate: (origin: Agent
   }, [snapshot?.centerOpen, sidebar]);
   useEffect(() => { if (!goalEdited.current) setGoalDraft(snapshot?.data.goal ?? ""); }, [snapshot?.data.goal]);
   useEffect(() => { if (!shown) return; setTick(Date.now()); const timer = setInterval(() => setTick(Date.now()), 1000); return () => clearInterval(timer); }, [shown]);
+  useEffect(() => {
+    const win = typeof window !== "undefined" ? (window as Window & { __bettermeOpenTaskLedgerAt?: number }) : undefined;
+    const requestedAt = win?.__bettermeOpenTaskLedgerAt;
+    if (shown && typeof requestedAt === "number" && Date.now() - requestedAt < 2500) setTab("tasks");
+    const onOpenLedger = () => setTab("tasks");
+    win?.addEventListener("betterme:open-task-ledger", onOpenLedger);
+    return () => { win?.removeEventListener("betterme:open-task-ledger", onOpenLedger); };
+  }, [shown]);
   if (!agent || !snapshot || !sidebar && !snapshot.centerOpen) return null;
   const perform = (action: () => void | Promise<void>) => { setError(""); try { void Promise.resolve(action()).catch(failure => setError(agentStorageIssue(failure).message)); } catch (failure) { setError(agentStorageIssue(failure).message); } };
   const issue = snapshot.storageIssue ?? (snapshot.error ? agentStorageIssue(new Error(snapshot.error)) : undefined);

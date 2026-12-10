@@ -114,7 +114,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   return win;
 }
 
-export function setupNativeMenu(onToggleHud: () => void): void {
+export function setupNativeMenu(onToggleHud: () => void, onShowAgentCompanion?: () => void): void {
   const isMac = process.platform === "darwin";
 
   const macAppMenu: Electron.MenuItemConstructorOptions[] = isMac
@@ -184,6 +184,11 @@ export function setupNativeMenu(onToggleHud: () => void): void {
           accelerator: "CommandOrControl+Shift+H",
           click: onToggleHud,
         },
+        ...(onShowAgentCompanion && (isMac || process.platform === "win32") ? [{
+          label: "显示 Agent 悬浮窗",
+          accelerator: "CommandOrControl+Shift+J",
+          click: onShowAgentCompanion,
+        }] : []),
         ...windowTail,
       ],
     },

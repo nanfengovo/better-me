@@ -181,6 +181,7 @@ export function DesktopWindow({
     startY: number;
     origX: number;
     origY: number;
+    layoutOrigin: WindowLayoutState["position"];
     wasSnapped: boolean;
     hasDetached: boolean;
     rect: { width: number; height: number };
@@ -334,6 +335,7 @@ export function DesktopWindow({
       startY: event.clientY,
       origX: rect.left - bounds.x,
       origY: rect.top - bounds.y,
+      layoutOrigin: position,
       wasSnapped: snapMode !== "custom",
       hasDetached: false,
       rect,
@@ -363,6 +365,7 @@ export function DesktopWindow({
 
       d.origX = newX;
       d.origY = newY;
+      d.layoutOrigin = { x: newX, y: newY };
       d.startX = event.clientX;
       d.startY = event.clientY;
       d.rect = { width: floatWidth, height: floatHeight };
@@ -451,6 +454,10 @@ export function DesktopWindow({
     );
   }
 
+  // Move the already-laid-out surface while dragging. Updating inherited position
+  // variables on every move would invalidate the entire editor below the window.
+  const dragOrigin = dragging && snapMode === "custom" ? dragRef.current?.layoutOrigin : undefined;
+
   return (
     <>
       {snapGuide && <div className={`os-snap-guide is-${snapGuide}`} aria-hidden="true" />}
@@ -487,8 +494,9 @@ export function DesktopWindow({
         inert={hidden || inactive}
         style={
           {
-            "--window-x": `${position.x}px`,
-            "--window-y": `${position.y}px`,
+            "--window-x": `${dragOrigin?.x ?? position.x}px`,
+            "--window-y": `${dragOrigin?.y ?? position.y}px`,
+            translate: dragOrigin ? `${position.x - dragOrigin.x}px ${position.y - dragOrigin.y}px` : undefined,
             "--window-width": size ? `${size.width}px` : undefined,
             "--window-height": size ? `${size.height}px` : undefined,
             "--window-local-opacity": currentOpacity,

@@ -1,0 +1,119 @@
+.agent-pet-character {
+  position: relative;
+  display: inline-grid;
+  isolation: isolate;
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
+  container-type: inline-size;
+  aspect-ratio: 1;
+  vertical-align: middle;
+  place-items: center;
+  pointer-events: none;
+}
+
+.agent-pet-character::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: auto 14% 3% 14%;
+  block-size: 12%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--agent-character-accent) 46%, transparent), transparent 72%);
+  opacity: 0.62;
+  transition: opacity 180ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.agent-pet-character-monogram {
+  display: grid;
+  place-items: center;
+  inline-size: min(78%, 68px);
+  aspect-ratio: 1;
+  border-radius: 24%;
+  color: var(--ui-text, #273448);
+  background: color-mix(in srgb, var(--agent-character-accent) 18%, var(--ui-surface, white));
+  font-size: min(28cqi, 25px);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -0.035em;
+}
+.agent-pet-character[data-avatar] { overflow: hidden; border-radius: 20%; }
+.agent-pet-character[data-avatar]::before,
+.agent-pet-character[data-avatar] .agent-pet-character-indicator { display: none; }
+
+.agent-pet-character-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
+  user-select: none;
+  transform-origin: 50% 88%;
+  transition: transform 160ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.agent-pet-character-indicator {
+  position: absolute;
+  inset: 14% 6% auto auto;
+  inline-size: 12%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--agent-character-accent);
+  box-shadow: 0 0 0 2px var(--ui-surface, white);
+  opacity: 0;
+  transition: opacity 160ms var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.agent-pet-character[data-state="working"]::before {
+  opacity: 1;
+}
+
+.agent-sidebar-launcher .agent-pet-character[data-state="working"] .agent-pet-character-image {
+  animation: agent-character-focus 2.8s ease-in-out infinite;
+}
+
+.agent-pet-character[data-state="working"] .agent-pet-character-indicator {
+  opacity: 1;
+  animation: agent-character-signal 1.65s ease-in-out infinite;
+}
+
+.agent-pet-character[data-state="attention"] .agent-pet-character-indicator {
+  background: var(--ui-warning, #e4a032);
+  opacity: 1;
+}
+
+.agent-pet-character[data-state="happy"] .agent-pet-character-image {
+  transform: translateY(-4%) rotate(-5deg);
+}
+
+@keyframes agent-character-signal {
+  from,
+  to { opacity: 1; }
+  50% { opacity: 0.48; }
+}
+
+@keyframes agent-character-focus {
+  from,
+  to { transform: translateY(0); }
+  50% { transform: translateY(-4%); }
+}
+
+html[data-reduced-motion="true"] .agent-pet-character .agent-pet-character-indicator,
+html[data-reduced-motion="true"] .agent-sidebar-launcher .agent-pet-character .agent-pet-character-image {
+  animation: none;
+  transition: none;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-pet-character[data-state="working"] .agent-pet-character-indicator,
+  .agent-sidebar-launcher .agent-pet-character[data-state="working"] .agent-pet-character-image {
+    animation: none;
+  }
+
+  .agent-pet-character[data-state="happy"] .agent-pet-character-image {
+    transform: none;
+  }
+}

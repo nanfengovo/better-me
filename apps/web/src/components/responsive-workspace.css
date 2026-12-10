@@ -49,11 +49,11 @@
   html .studio-app.compact-chrome .document-match-action { display: none; }
   html .studio-app.compact-chrome .mobile-match-action { display: flex; }
   html .studio-app.compact-chrome .studio-notices { max-height: none; overflow: visible; padding: 12px 16px 0; }
-  html .studio-app.compact-chrome .issues-summary { align-items: flex-start; padding: 10px 12px; gap: 4px; }
+  html .studio-app.compact-chrome :where(:not(.studio-issues-popover)) > .issues-summary { align-items: flex-start; padding: 10px 12px; gap: 4px; }
   html .studio-app.compact-chrome .issues-summary-copy { flex: 1; min-width: 0; flex-wrap: wrap; gap: 4px 6px; }
   html .studio-app.compact-chrome .issues-summary-copy > svg { flex-shrink: 0; }
   html .studio-app.compact-chrome .issues-summary-copy > span:last-child { flex-basis: 100%; padding-left: 22px; line-height: 1.6; }
-  html .studio-app.compact-chrome .issues-summary > button { min-height: 44px; padding: 0 4px; }
+  html .studio-app.compact-chrome :where(:not(.studio-issues-popover)) > .issues-summary > button { min-height: 44px; padding: 0 4px; }
   html .studio-app.compact-chrome .studio-main[data-workspace-layout=single] { padding: 12px 16px 0; gap: 12px; }
   html .studio-app.compact-chrome .workspace-view-tabs { position: sticky; top: 0; z-index: 15; justify-self: stretch; display: flex; width: 100%; margin: 0; gap: 4px; padding: 4px; border: 1px solid var(--ui-border); border-radius: 14px; background: var(--ui-surface-soft); box-shadow: 0 4px 12px #00000008; }
   html .studio-app.compact-chrome .workspace-view-tabs button { flex: 1; min-height: 44px; border-radius: 10px; font-size: 13px; }

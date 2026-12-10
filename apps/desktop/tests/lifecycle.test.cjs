@@ -143,7 +143,7 @@ test("distributable packages always dispatch to the bundled runtime, never devel
   const compiled = buildSync({
     entryPoints: [path.resolve(__dirname, "../src/main/index.ts")], bundle: true,
     platform: "node", format: "cjs", target: "node22", write: false,
-    external: ["electron", "./agent-host-manager.js", "./web-server-manager.js", "./window.js", "./hud-window.js", "./isolated-qa-config.js", "./iphone-mirror-bridge.js", "./packaged.js"],
+    external: ["electron", "./agent-host-manager.js", "./web-server-manager.js", "./window.js", "./hud-window.js", "./agent-companion-window.js", "./isolated-qa-config.js", "./iphone-mirror-bridge.js", "./packaged.js"],
   }).outputFiles[0].text;
   for (const name of ["@better-me/desktop", "BetterMe", undefined]) {
     let bundledStarts = 0;
@@ -154,6 +154,7 @@ test("distributable packages always dispatch to the bundled runtime, never devel
       "./agent-host-manager.js": { AgentHostManager: unexpected },
       "./web-server-manager.js": { WebServerManager: unexpected },
       "./window.js": {}, "./hud-window.js": {},
+      "./agent-companion-window.js": { registerAgentCompanion: unexpected },
       "./isolated-qa-config.js": { resolveDesktopQaConfig: unexpected },
       "./iphone-mirror-bridge.js": { registerIphoneMirrorIpc: unexpected },
     };

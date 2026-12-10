@@ -43,6 +43,8 @@ after(async () => { hooks.deregister(); await dom.happyDOM.close(); for (const [
 
 test("renders three real component cards with evidence and safe source links, hands selected job to existing Agent", async () => {
   const { analyzed, closed } = await mount();
+  const deadline = performance.now() + 2000;
+  while (!dom.document.querySelector(".rjr-card") && performance.now() < deadline) await flush();
   assert.equal(dom.document.querySelectorAll(".rjr-card").length, 3);
   assert.match(dom.document.body.textContent!, /Redis/);
   assert.match(dom.document.body.textContent!, /在招状态待核实/);

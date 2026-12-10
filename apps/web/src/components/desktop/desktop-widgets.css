@@ -18,19 +18,19 @@
 
 /* Softly recede background desktop widgets when centered System Settings or narrow-viewport windows overlap the right widget lane */
 @media (max-width: 1360px) {
-  .os-stage:has(.os-settings-window:not([data-hidden="true"])) .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]) {
+  .os-desktop[data-settings-open="true"] .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]) {
     opacity: 0.42;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .os-stage:has(.os-settings-window:not([data-hidden="true"])) .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]):hover {
+    .os-desktop[data-settings-open="true"] .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]):hover {
       opacity: 0.92;
     }
   }
 }
 
 @media (max-width: 1179px) {
-  .os-stage:has(.os-business-window:is(.is-centered, .is-split-right, .is-top-right, .is-bottom-right):not([data-hidden="true"])) .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]) {
+  .os-desktop:is([data-main-snap="centered"], [data-main-snap="split-right"], [data-main-snap="top-right"], [data-main-snap="bottom-right"]) .os-desktop-widgets:not([data-pinned="true"]):not([data-dragging-active="true"]) {
     opacity: 0.22;
     pointer-events: none;
   }

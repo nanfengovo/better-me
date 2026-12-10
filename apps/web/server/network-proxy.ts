@@ -117,10 +117,11 @@ export async function readWindowsProxy(): Promise<SystemProxy> {
 
 export function probeProxyPort(address: string): Promise<boolean> {
   const proxy = new URL(address);
+  const host = proxy.hostname.replace(/^\[|\]$/g, "");
   return new Promise((resolve) => {
-    const socket = net.connect({ host: proxy.hostname.replace(/^\[|\]$/g, ""), port: Number(proxy.port || (proxy.protocol === "https:" ? 443 : 80)) });
+    const socket = net.connect({ host, port: Number(proxy.port || (proxy.protocol === "https:" ? 443 : 80)) });
     const finish = (reachable: boolean) => { socket.destroy(); resolve(reachable); };
-    socket.setTimeout(350, () => finish(false));
+    socket.setTimeout(loopback(host) ? 100 : 350, () => finish(false));
     socket.once("connect", () => finish(true));
     socket.once("error", () => finish(false));
   });
@@ -246,6 +247,10 @@ export function createNetworkRuntime(options: RuntimeOptions) {
   let cachedSystemProxy: { value: SystemProxy; expiresAt: number } | undefined;
   let inFlightSystemProxy: Promise<SystemProxy> | undefined;
   const SYSTEM_PROXY_CACHE_TTL_MS = 1_500;
+  let cachedDetection: { value: NetworkDetectionResult; expiresAt: number } | undefined;
+  let inFlightDetect: Promise<NetworkDetectionResult> | undefined;
+  const DETECT_CACHE_TTL_MS = 2_500;
+  const hasInjectedTestDoubles = Boolean(options.readEnv || options.readSystemProxy || options.probe);
 
   function settingsStatsKey(info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }): string {
     return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
@@ -315,6 +320,7 @@ export function createNetworkRuntime(options: RuntimeOptions) {
         await rename(temporary, options.settingsFile);
         const info = await stat(options.settingsFile, { bigint: true });
         cachedSettings = { statsKey: settingsStatsKey(info), settings };
+        cachedDetection = undefined;
       } finally { await unlink(temporary).catch(() => undefined); }
     });
     saves = operation;
@@ -366,8 +372,8 @@ export function createNetworkRuntime(options: RuntimeOptions) {
   async function getFetch(settingsOverride?: NetworkSettings): Promise<typeof fetch> {
     return (await getOperation(settingsOverride)).fetch;
   }
-  async function detect(): Promise<NetworkDetectionResult> {
-    const context = await snapshot(true);
+  async function runDetect(): Promise<NetworkDetectionResult> {
+    const context = await snapshot(hasInjectedTestDoubles);
     const candidates: NetworkDetectionResult["candidates"] = [];
     const pending = new Map<string, string>();
     for (const key of ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"]) {
@@ -393,6 +399,26 @@ export function createNetworkRuntime(options: RuntimeOptions) {
     try { autoRoute = resolveNetworkRoute(DEFAULT_NETWORK_SETTINGS, new URL(TEST_URLS["51job"]), context); }
     catch { autoRoute = { mode: "auto", source: "已发现代理配置，但格式不受支持；请改用手动代理" }; }
     return { candidates, warnings: [...new Set(context.warnings)], autoRoute };
+  }
+  async function detect(): Promise<NetworkDetectionResult> {
+    if (!hasInjectedTestDoubles && cachedDetection && cachedDetection.expiresAt > Date.now()) {
+      return structuredClone(cachedDetection.value);
+    }
+    if (inFlightDetect) {
+      return structuredClone(await inFlightDetect);
+    }
+    const pending = runDetect()
+      .then((result) => {
+        if (!hasInjectedTestDoubles) {
+          cachedDetection = { value: structuredClone(result), expiresAt: Date.now() + DETECT_CACHE_TTL_MS };
+        }
+        return result;
+      })
+      .finally(() => {
+        if (inFlightDetect === pending) inFlightDetect = undefined;
+      });
+    inFlightDetect = pending;
+    return structuredClone(await pending);
   }
   async function testConnection(
     input: unknown,

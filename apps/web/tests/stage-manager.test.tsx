@@ -78,7 +78,7 @@ test("Stage Manager works below 1180px without silent display:none and reclaims 
 
   // 4. Wide desktop 3-column showcase reveals desktop widgets when Stage Manager is ON and Agent Sidebar is CLOSED,
   //    while preserving the maximized-window widget-cull perf rule and reclaiming the 288px gap when Sidebar opens
-  assert.match(desktopCss, /\.os-desktop:has\(\.os-business-window\.is-maximized:not\(\[data-hidden="true"\]\)\)\s+\.os-widget-stack\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(desktopCss, /\.os-desktop\[data-main-snap="maximized"\]\s+\.os-widget-stack\s*\{[^}]*visibility:\s*hidden/);
   assert.match(desktopCss, /\.agent-layout:not\(\.is-agent-open\)\s+\.os-desktop\[data-stage-rail="true"\]\[data-widgets="true"\]:not\(\[data-focused="true"\]\)[\s\S]*?\.os-widget-stack\s*\{[^}]*visibility:\s*visible/);
   assert.match(desktopCss, /\.agent-layout\.is-agent-open\s+\.os-desktop\[data-stage-rail="true"\][^{]*\.os-business-window\.is-maximized/);
 
@@ -101,6 +101,8 @@ test("Stage Manager toggle in Control Center mounts rail and switches workspaces
           DesktopShell,
           {
             page: currentPage,
+            mainHidden: false,
+            setMainHidden() {},
             resumeTab: "content",
             focused: false,
             onContent: () => {},

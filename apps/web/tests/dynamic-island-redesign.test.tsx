@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test, { after, afterEach } from "node:test";
 import { registerHooks } from "node:module";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -424,14 +426,48 @@ test("Antigravity 2.0 Bento Overview renders 2x3 KPI grid, All/30d/7d range filt
 
   const bento = host.querySelector('[data-testid="os-island-antigravity-bento"]')!;
   assert.ok(bento, "Antigravity Bento Overview card must render");
-  assert.equal(bento.querySelectorAll(".os-island-ag-kpi-card").length, 6);
+  assert.equal(bento.querySelectorAll(".os-island-ag-kpi-card").length, 4);
   assert.equal(bento.querySelector('[data-kpi="top-model"] strong')?.textContent, "Gemini 4 Neon (High)");
   assert.equal(bento.querySelector('[data-kpi="efficiency"] strong')?.textContent, "93.5%");
-  assert.match(bento.querySelector(".os-island-ag-faust-main")?.textContent ?? "", /你的 Token 用量相当于 29,862 本《浮士德》。/);
+  assert.match(bento.querySelector(".os-island-ag-faust-main")?.textContent ?? "", /29,862 本《浮士德》/);
 
   // Switch range from All -> 7d: excludes October 1.6B entry and reflects trailing 7d (1.2M + 500k = 1.7M)
   const range7d = bento.querySelector<HTMLButtonElement>('[data-overview-range="7d"]')!;
   await flush(() => range7d.click());
   assert.equal(bento.querySelector('[data-kpi="active-days"] strong')?.textContent, "2");
   assert.equal(bento.querySelector('[data-kpi="tokens"] strong')?.textContent, "1.7M");
+});
+
+test("expanded DynamicIsland marks .os-island-anchor.is-expanded and CSS adapts within desktop pane without sidebar collision", () => {
+  return (async () => {
+    const host = await mount(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(DynamicIsland)));
+    const anchor = host.querySelector(".os-island-anchor")!;
+    assert.ok(anchor, "must render .os-island-anchor");
+    assert.equal(anchor.classList.contains("is-expanded"), false);
+
+    const pill = host.querySelector<HTMLButtonElement>(".os-island-pill")!;
+    await flush(() => pill.click());
+    assert.equal(anchor.classList.contains("is-expanded"), true);
+
+    await flush(() => pill.click());
+    assert.equal(anchor.classList.contains("is-expanded"), false);
+
+    const desktopDir = resolve(import.meta.dirname, "../src/components/desktop");
+    const pillCss = readFileSync(resolve(desktopDir, "dynamic-island-pill.css"), "utf8");
+    const inspectorCss = readFileSync(resolve(desktopDir, "dynamic-island-inspector.css"), "utf8");
+    const bentoCss = readFileSync(resolve(desktopDir, "dynamic-island-bento.css"), "utf8");
+    const chartsCss = readFileSync(resolve(desktopDir, "dynamic-island-charts.css"), "utf8");
+    const islandCss = readFileSync(resolve(desktopDir, "dynamic-island.css"), "utf8");
+
+    assert.match(pillCss, /\.os-island-panel-inner\{[^}]*container-type:inline-size;container-name:island-panel/);
+    assert.match(pillCss, /\.agent-layout\.is-agent-open \.os-island-anchor\.is-expanded\{[^}]*position:absolute/);
+    assert.doesNotMatch(pillCss, /\.agent-layout\.is-agent-open \.os-island\[data-state=expanded\]\{[^}]*position:fixed/);
+    assert.doesNotMatch(inspectorCss, /@container menubar \(max-width: 1260px\)\{[^}]*position:fixed/);
+    assert.doesNotMatch(inspectorCss, /@container menubar \(max-width: 640px\)\{[^}]*position:fixed/);
+    assert.doesNotMatch(islandCss, /@media \(max-width: 1120px\) \{[\s\S]*?position:fixed[\s\S]*?@media \(max-width: 940px\)/);
+    assert.match(bentoCss, /@container island-panel \(max-width: 499px\)/);
+    assert.match(bentoCss, /@container island-panel \(max-width: 410px\)/);
+    assert.match(chartsCss, /--island-hm-cell:/);
+    assert.match(chartsCss, /@container island-panel \(max-width: 410px\)/);
+  })();
 });

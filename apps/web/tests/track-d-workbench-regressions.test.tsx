@@ -380,6 +380,8 @@ test("DesktopShell opens sources and evals settings sections on betterme:open-se
             DesktopShell,
             {
               page: "resume",
+              mainHidden: false,
+              setMainHidden() {},
               onNavigate() {},
               onDesign() {},
               onHistory() {},

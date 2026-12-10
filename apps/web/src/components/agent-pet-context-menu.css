@@ -1,0 +1,88 @@
+.agent-pet-context-menu {
+  position: fixed;
+  z-index: 8000;
+  box-sizing: border-box;
+  width: 252px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  isolation: isolate;
+  border: 1px solid color-mix(in srgb, var(--ui-border, #999da8) 76%, transparent);
+  border-radius: 12px;
+  color: var(--ui-text, #1e2735);
+  background: color-mix(in srgb, var(--ui-surface, #f8fafc) 96%, transparent);
+  box-shadow: 0 14px 40px #10152130, 0 2px 8px #10152122;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  font-family: inherit;
+}
+
+.agent-pet-context-menu .agent-pet-context-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 7px;
+  width: 100%;
+  min-height: 33px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  outline-offset: -2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  text-align: start;
+  cursor: pointer;
+}
+
+.agent-pet-context-menu .agent-pet-context-item:enabled:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--ui-action, #26867c) 15%, transparent);
+}
+
+.agent-pet-context-menu .agent-pet-context-item:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.agent-pet-context-icon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--ui-text-muted, #687385);
+}
+
+.agent-pet-context-check { color: var(--ui-action, #26867c); }
+.agent-pet-context-chevron { color: var(--ui-text-muted, #687385); }
+.agent-pet-context-check,
+.agent-pet-context-chevron { grid-column: 4; }
+
+.agent-pet-context-label,
+.agent-pet-context-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent-pet-context-value {
+  max-width: 102px;
+  color: var(--ui-text-muted, #687385);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-pet-context-menu hr {
+  margin: 4px 5px;
+  border: 0;
+  border-top: 1px solid var(--ui-border, #e2e6eb);
+}
+
+@media (pointer: coarse) {
+  .agent-pet-context-menu .agent-pet-context-item { min-height: 40px; }
+}
+
+@media print {
+  .agent-pet-context-menu { display: none; }
+}

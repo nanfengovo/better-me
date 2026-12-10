@@ -450,6 +450,11 @@ body:has(.identity-screen) {
   flex-shrink: 0;
 }
 
+.login-panel-footer {
+  margin-top: auto;
+  padding-top: 10px;
+}
+
 .identity-card {
   width: min(100%, 480px);
   padding: 24px 28px;
@@ -760,7 +765,7 @@ body:has(.identity-screen) {
 }
 
 /* Social / OAuth Sign-In Grid */
-.social-login { margin-top: clamp(10px, 1.5dvh, 14px); }
+.social-login { margin-top: clamp(10px, 1.5dvh, 14px); min-height: 84px; }
 .social-login h2 { font-size: 12px; font-weight: 560; color: var(--ui-text-secondary); margin: 0 0 8px; }
 .social-login-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 

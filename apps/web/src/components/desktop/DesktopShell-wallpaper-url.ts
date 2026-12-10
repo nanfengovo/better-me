@@ -195,6 +195,11 @@ export function useDesktopWallpaperPlayback({
   useEffect(() => {
     const shellEl = shellRef.current;
     if (!shellEl) return;
+    const agentLayout = shellEl.closest<HTMLElement>(".agent-layout");
+    const clearScrollState = () => {
+      delete shellEl.dataset.scrolling;
+      if (agentLayout) delete agentLayout.dataset.workspaceScrolling;
+    };
     const clearScrollTimer = () => {
       if (scrollVideoTimerRef.current !== undefined) {
         window.clearTimeout(scrollVideoTimerRef.current);
@@ -204,7 +209,10 @@ export function useDesktopWallpaperPlayback({
     const onScrollCapture = (event: Event) => {
       const target = desktopEventElement(event.target);
       if (!target || !target.closest(".os-window-content")) return;
-      if (shellEl.dataset.scrolling !== "true") shellEl.dataset.scrolling = "true";
+      if (shellEl.dataset.scrolling !== "true") {
+        shellEl.dataset.scrolling = "true";
+        if (agentLayout) agentLayout.dataset.workspaceScrolling = "true";
+      }
       const video = videoRef.current;
       if (video && canPlayRef.current && !video.paused) {
         scrollPausedVideoRef.current = true;
@@ -215,7 +223,7 @@ export function useDesktopWallpaperPlayback({
       clearScrollTimer();
       scrollVideoTimerRef.current = window.setTimeout(() => {
         scrollVideoTimerRef.current = undefined;
-        delete shellEl.dataset.scrolling;
+        clearScrollState();
         if (!scrollPausedVideoRef.current) return;
         scrollPausedVideoRef.current = false;
         const currentVideo = videoRef.current;
@@ -231,7 +239,7 @@ export function useDesktopWallpaperPlayback({
     return () => {
       shellEl.removeEventListener("scroll", onScrollCapture, { capture: true });
       clearScrollTimer();
-      delete shellEl.dataset.scrolling;
+      clearScrollState();
       scrollPausedVideoRef.current = false;
     };
   }, [shellRef, videoRef]);

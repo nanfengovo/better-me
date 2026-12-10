@@ -236,15 +236,6 @@ if (typeof window !== "undefined") {
   });
 }
 const uiPreferences = initializeUiAppearance();
-if (shouldMountEarlyFirstRunGuide()) {
-  void loadFirstRunGuide().catch(() => {
-    /* Optional early tour preload; AccountControlsSlot remains available. */
-  });
-} else if (readPublicViewFromLocation() === null) {
-  void loadApp().catch(() => {
-    /* Deferred recovery handled by App boundary after authentication. */
-  });
-}
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -261,3 +252,38 @@ createRoot(document.getElementById("root")!).render(
     </UiPreferencesProvider>
   </StrictMode>,
 );
+
+if (typeof window !== "undefined") {
+  const schedulePreload = () => {
+    if (shouldMountEarlyFirstRunGuide()) {
+      void loadFirstRunGuide().catch(() => {
+        /* Optional early tour preload; AccountControlsSlot remains available. */
+      });
+      return;
+    }
+    if (readPublicViewFromLocation() !== null) return;
+    if (document.querySelector(".identity-screen")) {
+      const idle = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof idle === "function") {
+        idle(() => {
+          void loadApp().catch(() => {});
+        }, { timeout: 1_500 });
+      } else {
+        window.setTimeout(() => {
+          void loadApp().catch(() => {});
+        }, 800);
+      }
+    } else {
+      void loadApp().catch(() => {
+        /* Deferred recovery handled by App boundary after authentication. */
+      });
+    }
+  };
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(schedulePreload);
+    });
+  } else {
+    window.setTimeout(schedulePreload, 0);
+  }
+}

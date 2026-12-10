@@ -367,6 +367,8 @@ test("DesktopShell passive scroll capture pauses live wallpaper video during .os
           DesktopShell,
           {
             page: "resume",
+            mainHidden: false,
+            setMainHidden() {},
             onNavigate() {},
             onDesign() {},
             onHistory() {},
@@ -517,7 +519,7 @@ test("App-wide fast-scroll compositor hardening keeps promoted scrollports opaqu
   ]);
   assert.match(
     desktopCss,
-    /\.os-desktop:has\(\.os-business-window\.is-maximized:not\(\[data-hidden="true"\]\)\)\s+\.os-widget-stack\s*\{[^}]*visibility:\s*hidden/,
+    /\.os-desktop\[data-main-snap="maximized"\]\s+\.os-widget-stack\s*\{[^}]*visibility:\s*hidden/,
   );
   assert.match(
     primitivesCss,

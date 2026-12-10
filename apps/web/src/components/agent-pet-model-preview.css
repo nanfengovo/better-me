@@ -1,0 +1,95 @@
+.agent-pet-model {
+  position: relative;
+  display: inline-grid;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  vertical-align: middle;
+}
+
+.agent-pet-model[data-interactive="true"] {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.agent-pet-model-surface {
+  position: relative;
+  display: grid;
+  inline-size: 100%;
+  min-block-size: 0;
+  aspect-ratio: 1;
+  isolation: isolate;
+  place-items: center;
+  border-radius: var(--ui-radius-md, 12px);
+}
+
+:is(.agent-pet-model-scene, .agent-pet-model-dock) .agent-pet-model-surface {
+  block-size: 100%;
+  aspect-ratio: auto;
+}
+
+.agent-pet-model-surface[data-turnable="true"] {
+  background: radial-gradient(ellipse at 50% 63%, color-mix(in srgb, var(--ui-accent, #7d94d3) 18%, transparent), transparent 68%);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.agent-pet-model-surface[data-turnable="true"]:active { cursor: grabbing; }
+
+.agent-pet-model-surface:focus-visible,
+.agent-pet-3d-controls button:focus-visible {
+  outline: 2px solid var(--ui-accent, #7d94d3);
+  outline-offset: 2px;
+}
+
+.agent-pet-model-canvas,
+.agent-pet-model-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.agent-pet-model-canvas canvas {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.agent-pet-3d-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  padding-block: 4px 2px;
+}
+
+.agent-pet-3d-controls button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  min-inline-size: 31px;
+  min-block-size: 30px;
+  padding-inline: 8px;
+  border: 1px solid var(--ui-border, #a5b1c84d);
+  border-radius: 8px;
+  color: var(--ui-text, inherit);
+  background: var(--ui-surface-subtle, transparent);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-pet-3d-controls button:is(:hover, [aria-pressed="true"]) {
+  border-color: color-mix(in srgb, var(--ui-accent, #7d94d3) 52%, transparent);
+  background: color-mix(in srgb, var(--ui-accent, #7d94d3) 15%, transparent);
+}
+
+.agent-pet-3d-message {
+  padding-block: 4px;
+  color: var(--ui-text-muted, inherit);
+  text-align: center;
+  font-size: 11px;
+}

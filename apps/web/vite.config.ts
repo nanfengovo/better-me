@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv, type Plugin } from "vite";
@@ -10,6 +11,7 @@ import { atlasAssetsPlugin } from "./server/atlas-assets";
 import { atlasDevIndexPlugin } from "./server/atlas-dev-index";
 import { agentHostDevPlugin } from "./server/agent-host-dev";
 import { cesiumAssetsPlugin } from "./server/cesium-assets";
+import { localAgentArtPlugin } from "./server/local-agent-art";
 
 const SIMPLE_ICONS_VIRTUAL_QUERY = "virtual:simple-icons?";
 const SIMPLE_ICONS_RESOLVED_PREFIX = "\0virtual:simple-icons?";
@@ -31,6 +33,11 @@ function simpleIconsSubsetPlugin(): Plugin {
   return {
     name: "better-me:simple-icons-subset",
     enforce: "pre",
+    configureServer() {
+      setImmediate(() => {
+        void loadSimpleIconsCatalog().catch(() => {});
+      });
+    },
     resolveId(id) {
       if (id.startsWith(SIMPLE_ICONS_VIRTUAL_QUERY)) {
         return `\0${id}`;
@@ -98,9 +105,10 @@ const trustedHttpsDevOrigins = new Set([
   ...(configuredPublicOrigin ? [configuredPublicOrigin] : []),
 ]);
 const trustedDevProxyOrigins = new Set([...trustedLocalDevOrigins, ...trustedHttpsDevOrigins]);
+const devProxyAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
 
 export default defineConfig({
-  plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
+  plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), localAgentArtPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
   optimizeDeps: {
     exclude: [
       "simple-icons",
@@ -127,16 +135,35 @@ export default defineConfig({
   server: {
     port: 5173,
     allowedHosts: [".vercel.run", "3-web.v0.build", ...(previewOrigin ? [new URL(previewOrigin).host] : [])],
+    warmup: {
+      clientFiles: [
+        "./src/main.tsx",
+        "./src/index.css",
+        "./src/components/IdentityGate.tsx",
+        "./src/components/LoginShowcase.tsx",
+        "./src/App.tsx",
+      ],
+    },
     // S6: Restrict dev proxy Origin normalization and SameSite cookie rewrite strictly to trusted local/configured origins.
     proxy: { "/api/v1/agent": {
       target: "http://127.0.0.1:5179",
+      agent: devProxyAgent,
       changeOrigin: false,
+      ws: true,
       configure(proxy) {
-        proxy.on("proxyReq", (proxyReq, incomingReq) => {
+        const normalizeDevOrigin = (proxyReq: http.ClientRequest, incomingReq: http.IncomingMessage) => {
           const reqOrigin = incomingReq.headers.origin;
-          if (!reqOrigin || trustedDevProxyOrigins.has(reqOrigin)) {
+          const host = incomingReq.headers.host;
+          const isSameLoopbackHost = Boolean(
+            host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host) && reqOrigin === `http://${host}`,
+          );
+          if (!reqOrigin || trustedDevProxyOrigins.has(reqOrigin) || isSameLoopbackHost) {
             proxyReq.setHeader("Origin", "http://127.0.0.1:5173");
           }
+        };
+        proxy.on("proxyReq", normalizeDevOrigin);
+        proxy.on("proxyReqWs", (proxyReq, incomingReq) => {
+          normalizeDevOrigin(proxyReq, incomingReq);
         });
         proxy.on("proxyRes", (response, request) => {
           const reqOrigin = request.headers.origin;
@@ -252,6 +279,9 @@ export default defineConfig({
             normalized.includes("/apps/web/src/components/ConfirmationDialog") ||
             normalized.includes("/apps/web/src/components/ProductMark") ||
             normalized.includes("/apps/web/src/components/atlas/RecoverableModule") ||
+            // The startup character picker reads this small, runtime-independent mapping.
+            normalized.includes("/packages/agent-contracts/src/agent-character-art") ||
+            normalized.includes("/packages/agent-contracts/dist/agent-character-art") ||
             normalized.includes("/packages/agent-contracts/src/social-login") ||
             normalized.includes("/packages/agent-contracts/dist/social-login")
           ) {

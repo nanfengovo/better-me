@@ -1,3 +1,4 @@
+import type { PhoneResumeStack } from "../../lib/phone-resume-stack";
 import {
   lazy,
   memo,
@@ -49,6 +50,7 @@ export function DesktopShellStage({
   accountControls,
   children,
   desktopTelemetry,
+  phoneResumeStack,
   stageRailOpen,
   recentPages,
   swapGhost,
@@ -98,6 +100,7 @@ export function DesktopShellStage({
   accountControls?: ReactNode;
   children: ReactNode;
   desktopTelemetry?: DesktopLiveTelemetry;
+  phoneResumeStack?: PhoneResumeStack;
   stageRailOpen: boolean;
   recentPages: DesktopPage[];
   swapGhost: StageSwapGhostState | null;
@@ -265,10 +268,13 @@ export function DesktopShellStage({
           <IPhoneMirrorWindow
             open={iphoneMirrorOpen}
             genieCloaked={cloakedTarget === "iphone"}
+            resumeStack={phoneResumeStack}
+            suggestedRole={desktopTelemetry?.targetRole}
             remoteControlActive={iphoneRemoteControl}
             onToggleRemoteControl={() => setIphoneRemoteControl((v) => !v)}
             onSetRemoteControl={setIphoneRemoteControl}
             onClose={() => { setIphoneMirrorOpen(false); setIphoneRemoteControl(false); }}
+            onShow={() => setIphoneMirrorOpen(true)}
             onMinimize={minimizeIphoneMirror}
             onNavigate={navigate}
           />

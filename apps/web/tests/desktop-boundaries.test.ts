@@ -13,7 +13,7 @@ test("wide maximized business windows meet the stage, without changing floating/
 test("desktop sidebar uses one quiet divider but retains the full keyboard/pointer resize target", async () => {
   const css = await readFile(new URL("../src/components/agent-sidebar.css", import.meta.url), "utf8");
   assert.ok(/\.agent-sidebar-resizer\s*\{[^}]*flex:0 0 12px;[^}]*width:12px;[^}]*margin:0 -6px;/.test(css), "keep the existing 12px resize target");
-  assert.ok(/\.agent-layout:has\(>\.agent-layout-app \.os-desktop\)>\.agent-sidebar\s*\{[^}]*box-shadow:none;/.test(css), "docked sidebar must not cast a dark seam");
-  assert.ok(/\.agent-layout:has\(>\.agent-layout-app \.os-desktop\)>\.agent-sidebar-resizer::before\s*\{[^}]*inset:0 5\.5px;[^}]*box-shadow:none[;}]/.test(css), "quiet divider is one pixel, without an extra shadow");
+  assert.ok(/\.agent-layout\[data-desktop-page\]>\.agent-sidebar\s*\{[^}]*box-shadow:none;/.test(css), "docked sidebar must not cast a dark seam");
+  assert.ok(/\.agent-layout\[data-desktop-page\]>\.agent-sidebar-resizer::before\s*\{[^}]*inset:0 5\.5px;[^}]*box-shadow:none[;}]/.test(css), "quiet divider is one pixel, without an extra shadow");
   assert.ok(/\.agent-sidebar-resizer:focus-visible\s*\{[^}]*outline:2px solid var\(--color-accent\);/.test(css), "keyboard focus stays visible");
 });

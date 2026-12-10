@@ -1,0 +1,45 @@
+.pet-placement-controls {
+  display: grid;
+  flex: none;
+  gap: 5px;
+  padding: 2px 2px 4px;
+  color: inherit;
+}
+.pet-placement-row, .pet-placement-stepper, .pet-placement-controls button {
+  display: flex;
+  align-items: center;
+}
+.pet-placement-row { gap: 8px; font-size: 12px; font-weight: 580; }
+.pet-placement-row > span { flex: 1; }
+.pet-placement-stepper {
+  border: 1px solid var(--pet-line);
+  border-radius: 9px;
+  background: var(--pet-control);
+}
+.pet-placement-stepper output {
+  min-width: 40px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.pet-placement-controls button {
+  justify-content: center;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.pet-placement-controls .pet-placement-reset { gap: 4px; font-weight: 500; }
+.pet-placement-controls button:focus-visible { outline: 2px solid var(--ui-focus, #0ea5e9); }
+.pet-placement-controls button:disabled { opacity: .4; cursor: default; }
+.pet-placement-controls small { font-size: 11px; color: var(--pet-subtle); }
+@media (hover: hover) {
+  .pet-placement-controls button:enabled:hover { background: var(--pet-control); }
+}
+@media (pointer: coarse) {
+  .pet-placement-controls button { min-width: 40px; min-height: 40px; }
+}

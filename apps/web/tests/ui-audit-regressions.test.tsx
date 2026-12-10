@@ -95,6 +95,7 @@ test("F06/F14/F21: hidden face is inert, focus follows flip, next step is visibl
 test("F08/F22: failed usage is not zero and model bars use the reported total without a minimum", async () => {
   usage = undefined; usageState = "error";
   const host = await mount(h(DynamicIsland));
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-pill")!.click());
   assert.equal(host.querySelector(".os-island-meter-total strong")!.textContent, "—");
   assert.match(host.textContent, /读取失败/); assert.doesNotMatch(host.textContent, /今日暂无模型调用记录/);
   usageState = "ready"; usage = { day: "2026-11-14", since: "2026-11-14T00:00:00Z", active: [], models: [{ label: "codex", metered: false, calls: 6, failures: 0, inputTokens: 0, outputTokens: 0, lastAt: "2026-11-14T00:00:00Z" }] };
@@ -460,6 +461,7 @@ test("DynamicIsland distinguishes active plan use, local inference and partial A
   const host = await mount(island());
   assert.equal(host.querySelector(".os-island")?.getAttribute("data-state"), "active");
   assert.equal(host.querySelector(".os-island-cost-val")?.textContent, "·≈$0.042");
+  await flush(() => host.querySelector<HTMLButtonElement>(".os-island-pill")!.click());
   assert.equal(host.querySelector(".os-island-meter-cost")?.textContent, "~$0.042 eq.");
   assert.match(host.querySelector(".os-island-meter-cost")?.getAttribute("title") ?? "", /covered by the plan/);
 

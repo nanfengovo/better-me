@@ -31,20 +31,24 @@ export function WorkspaceMenu({ initial, onGuide, onAiConfig }: { initial: strin
       onAnimationEnd={panelPresence.onAnimationEnd}
       aria-label={t("工作台偏好", "Workspace preferences")}
     >
-      <header className="workspace-menu-head">
-        <h2>{t("工作台设置", "Workspace settings")}</h2>
-        <span className="workspace-menu-caption">{t("外观与账号", "Preferences")}</span>
-      </header>
-      <div className="workspace-menu-section">
-        <WorkspacePreferences richPaletteMenu />
-      </div>
-      <div className="workspace-menu-links">
-        <button type="button" onClick={() => launch(onGuide)}><Compass size={15} aria-hidden="true" />{t("新手引导", "Workspace tour")}</button>
-        <button data-onboarding="ai" type="button" onClick={() => launch(onAiConfig)}><Settings2 size={15} aria-hidden="true" />{t("AI 配置", "AI settings")}</button>
-        <button type="button" onClick={() => launch(() => openSystemSettings("appearance"))}><SlidersHorizontal size={15} aria-hidden="true" />{t("系统设置", "System settings")}</button>
-      </div>
-      <IdentityMenu beforeSignOut={<RecoveryArchives />} />
-      {!hasPrincipal && <RecoveryArchives />}
+      {panelPresence.mounted && (
+        <>
+          <header className="workspace-menu-head">
+            <h2>{t("工作台设置", "Workspace settings")}</h2>
+            <span className="workspace-menu-caption">{t("外观与账号", "Preferences")}</span>
+          </header>
+          <div className="workspace-menu-section">
+            <WorkspacePreferences richPaletteMenu />
+          </div>
+          <div className="workspace-menu-links">
+            <button type="button" onClick={() => launch(onGuide)}><Compass size={15} aria-hidden="true" />{t("新手引导", "Workspace tour")}</button>
+            <button data-onboarding="ai" type="button" onClick={() => launch(onAiConfig)}><Settings2 size={15} aria-hidden="true" />{t("AI 配置", "AI settings")}</button>
+            <button type="button" onClick={() => launch(() => openSystemSettings("appearance"))}><SlidersHorizontal size={15} aria-hidden="true" />{t("系统设置", "System settings")}</button>
+          </div>
+          <IdentityMenu beforeSignOut={<RecoveryArchives />} />
+          {!hasPrincipal && <RecoveryArchives />}
+        </>
+      )}
     </section>
   </div>;
 }

@@ -18,6 +18,7 @@ const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { emitShellEvent, subscribeShellEvent } = await import("../src/lib/shell-bus");
 const { addOpportunity, emptyOpportunityLibrary, saveOpportunityLibrary, updateApplication } = await import("../src/lib/opportunities");
 const { ContinuityHomeWorkspace } = await import("../src/components/ContinuityHomeWorkspace");
+const { sourcesClient } = await import("../src/services/sources-client");
 const { KnowledgeHubWorkspace } = await import("../src/components/KnowledgeHubWorkspace");
 
 let dom: Window | undefined;
@@ -168,6 +169,58 @@ test("KnowledgeHubWorkspace renders My Evidence Sources tab by default and toggl
   assert.match(host.textContent ?? "", /Tech Interview Handbook/);
   const searchInput = host.querySelector<HTMLInputElement>('input[type="search"]');
   assert.ok(searchInput, "Expected search input from embedded ResourceLibrary");
+});
+
+test("refreshing evidence sources keeps the existing cards mounted until the updated list arrives", async context => {
+  setupDom("http://localhost:5173/");
+  const item = {
+    id: "test-source", ownerId: "test-owner", label: "Synthetic source", url: "https://example.org/source",
+    sourceKind: "git_repo", provider: "github", visibility: "public", scope: { url: "https://example.org/source" },
+    createdAt: "2026-12-09", updatedAt: "2026-12-09",
+    contentEgressPolicy: { mode: "allow_specific_cloud", allowedRuntimeIds: ["test-runtime"] },
+  } satisfies Awaited<ReturnType<typeof sourcesClient.listLibrary>>[number];
+  type Library = Awaited<ReturnType<typeof sourcesClient.listLibrary>>;
+  const nextRead = Promise.withResolvers<Library>();
+  const list = context.mock.method(sourcesClient, "listLibrary", async (): Promise<Library> => [item]);
+  context.mock.method(sourcesClient, "listCredentials", async () => []);
+  context.mock.method(sourcesClient, "listInstances", async () => []);
+  const host = dom!.document.createElement("div");
+  dom!.document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(React.createElement(UiPreferencesProvider, null, React.createElement(KnowledgeHubWorkspace)));
+  });
+  const card = host.querySelector(".knowledge-hub-card");
+  assert.ok(card);
+  list.mock.mockImplementation(() => nextRead.promise);
+  const refreshButton = [...host.querySelectorAll("button")].find(button => button.textContent?.includes("刷新"))!;
+  await act(async () => refreshButton.click());
+  assert.equal(refreshButton.disabled, true);
+  assert.ok(host.querySelector(".knowledge-hub-card") === card, "Refresh should reuse the original card node");
+  await act(async () => nextRead.resolve([{ ...item, label: "Updated source" }]));
+  assert.equal(refreshButton.disabled, false);
+  assert.ok(host.querySelector(".knowledge-hub-card") === card, "Refresh should reuse the original card node");
+  assert.match(card.textContent ?? "", /Updated source/);
+
+  list.mock.mockImplementation(async () => { throw new Error("Synthetic refresh failure"); });
+  await act(async () => refreshButton.click());
+  assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /Synthetic refresh failure/);
+  assert.ok(host.querySelector(".knowledge-hub-card") === card);
+  assert.match(card.textContent ?? "", /Updated source/);
+
+  // An already running refresh can finish after an explicit policy update.
+  const staleRead = Promise.withResolvers<Library>();
+  list.mock.mockImplementation(() => staleRead.promise);
+  await act(async () => refreshButton.click());
+  const localItem = { ...item, contentEgressPolicy: { mode: "local_only" as const } };
+  list.mock.mockImplementation(async () => [localItem]);
+  context.mock.method(sourcesClient, "updateLibraryPolicy", async () => localItem);
+  const tighten = [...card.querySelectorAll("button")].find(button => button.textContent?.includes("收紧为仅本机"));
+  assert.ok(tighten);
+  await act(async () => tighten.click());
+  await act(async () => staleRead.resolve([item]));
+  assert.match(card.textContent ?? "", /仅本机模型/);
+  assert.doesNotMatch(card.textContent ?? "", /允许 1 个指定云端/);
 });
 
 test("Continuity Inbox prioritizes urgent opportunities, surfaces stage guidance, filters categories, and opens targeted sheet", async () => {

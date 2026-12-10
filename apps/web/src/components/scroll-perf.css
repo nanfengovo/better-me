@@ -100,7 +100,7 @@
 
 /* Pause ambient decorative idle animations (3D companion pet) during active
  * .os-window-content flings so 100% of the 120Hz VSync budget goes to scroll tiles. */
-.agent-layout:has(.os-desktop[data-scrolling="true"]) :is(
+.agent-layout[data-workspace-scrolling="true"] :is(
   .agent-sidebar-launcher.is-3d-pet,
   .agent-pet-dock *,
   .agent-sidebar-launcher.is-3d-pet *

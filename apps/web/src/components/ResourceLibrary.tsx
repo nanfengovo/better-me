@@ -2,7 +2,6 @@ import { useUiPreferences } from "../lib/ui-preferences";
 import { useState, type PointerEvent } from "react";
 import { ArrowUpRight, BookOpen, BriefcaseBusiness, ChevronRight, FileText, Globe, MessageSquareText } from "lucide-react";
 import { FilterBar, PageHeader, StatusPill } from "../design-system";
-import "./opportunities.css";
 import "./knowledge-hub.css";
 
 const resourceSpotlightFrames = new WeakMap<HTMLElement, number>();

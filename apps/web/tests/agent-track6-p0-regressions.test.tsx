@@ -448,6 +448,7 @@ test("safe-url, AutopilotNodeInspector, and CareerAnalysisPanel block javascript
         },
       } as never,
       onOperation: () => {},
+      onCommitteeAttempt: () => {},
       claimTargets: {},
     }),
   );

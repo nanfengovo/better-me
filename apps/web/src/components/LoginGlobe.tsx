@@ -164,7 +164,7 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     const fxElement = fxCanvas.current;
     const stage = stageRef.current;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    if (!element || typeof ResizeObserver === "undefined" || !shouldUseAnimatedGlobe(reduced)) {
+    if (!element || typeof ResizeObserver === "undefined") {
       setFallback(true);
       return;
     }
@@ -176,6 +176,17 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     let animationFrame: number | null = null;
     let wakeGlobe: (() => void) | null = null;
     let resizeCleanup: (() => void) | null = null;
+    let listenersCleanup: (() => void) | null = null;
+    let initRaf1: number | null = null;
+    let initRaf2: number | null = null;
+    let initTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const init = () => {
+      if (!active) return;
+      if (!shouldUseAnimatedGlobe(reduced)) {
+        setFallback(true);
+        return;
+      }
 
     const handleActivityChange = () => {
       if (pausedRef.current || reduced.matches || document.hidden) {
@@ -248,6 +259,14 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     window.addEventListener("pointerup", handlePointerUp, { passive: true });
     showcase?.addEventListener("pointermove", handlePointerMove, { passive: true });
     showcase?.addEventListener("pointerleave", handlePointerLeave, { passive: true });
+    listenersCleanup = () => {
+      document.removeEventListener("visibilitychange", handleActivityChange);
+      reduced.removeEventListener("change", handleActivityChange);
+      showcase?.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerup", handlePointerUp);
+      showcase?.removeEventListener("pointermove", handlePointerMove);
+      showcase?.removeEventListener("pointerleave", handlePointerLeave);
+    };
 
     const size = () => Math.max(1, Math.min(element.clientWidth || 640, 760));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -603,17 +622,29 @@ export function LoginGlobe({ paused }: { paused: boolean }) {
     };
 
     void start();
+    };
+
+    initRaf1 = requestAnimationFrame(() => {
+      initRaf1 = null;
+      if (!active) return;
+      initRaf2 = requestAnimationFrame(() => {
+        initRaf2 = null;
+        if (!active) return;
+        initTimer = setTimeout(() => {
+          initTimer = null;
+          init();
+        }, 80);
+      });
+    });
 
     return () => {
       active = false;
+      if (initRaf1 !== null) cancelAnimationFrame(initRaf1);
+      if (initRaf2 !== null) cancelAnimationFrame(initRaf2);
+      if (initTimer !== null) clearTimeout(initTimer);
       wakeGlobe = null;
       wakeRef.current = null;
-      document.removeEventListener("visibilitychange", handleActivityChange);
-      reduced.removeEventListener("change", handleActivityChange);
-      showcase?.removeEventListener("pointerdown", handlePointerDown);
-      window.removeEventListener("pointerup", handlePointerUp);
-      showcase?.removeEventListener("pointermove", handlePointerMove);
-      showcase?.removeEventListener("pointerleave", handlePointerLeave);
+      listenersCleanup?.();
       if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
       if (animationFrame !== null) cancelAnimationFrame(animationFrame);
       resizeCleanup?.();

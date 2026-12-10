@@ -111,8 +111,10 @@ export async function identityRequest(route: string, body?: unknown) {
     identityGetCache.clear();
     return identityRequestUncached(route);
   }
-  const cacheKey = `${epoch}|${principal?.id ?? "anon"}|${getFetchTag(globalThis.fetch)}|${agentOrigin()}|${route}`;
-  const ttlMs = route === "providers" || route === "account" ? 3_000 : 0;
+  const cacheKey = route === "providers"
+    ? `public|${getFetchTag(globalThis.fetch)}|${agentOrigin()}|providers`
+    : `${epoch}|${principal?.id ?? "anon"}|${getFetchTag(globalThis.fetch)}|${agentOrigin()}|${route}`;
+  const ttlMs = route === "providers" ? 30_000 : route === "account" ? 3_000 : 0;
   if (ttlMs > 0) {
     const cached = identityGetCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {

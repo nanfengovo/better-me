@@ -1,3 +1,4 @@
+import { canUseDesktopAgentCompanion } from "../../lib/agent-companion-bridge";
 import { useEffect, useState, type ReactNode } from "react";
 import { LlmConfigSchema, type LlmConfig } from "@better-me/core";
 import { AgentSettingsPanel } from "../AgentSidebar";
@@ -16,7 +17,8 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { isAgentPetAccessory, isAgentPetId, useUiPreferences } from "../../lib/ui-preferences";
+import { isAgentCompanionSurface, isAgentPetAccessory, isAgentPetId, useUiPreferences } from "../../lib/ui-preferences";
+import { AGENT_PET_CHARACTERS, isAgentPetCharacter } from "../../lib/agent-pet-characters";
 import { AGENT_PET_ACCESSORY_CATALOG, AGENT_PET_CATALOG } from "../AgentPetLauncher";
 import { WORKSPACE_THEMES } from "../../themes/workspace-theme";
 import { DesktopWallpaperSettings } from "./DesktopWallpaperSettings";
@@ -101,7 +103,9 @@ export function DesktopSettings({
     dockBlur = 24,
     reduceMotion = false,
     stageRailOpen = false,
-    agentPetId = "mochi-cat",
+    agentPetId = "pixar-corgi",
+    agentPetDisplay = "follow-agent",
+    agentCompanionSurface = canUseDesktopAgentCompanion() ? "desktop" : "window",
     agentPetAccessory = "none",
     setDesktopPreferences,
     persistenceError,
@@ -283,18 +287,38 @@ export function DesktopSettings({
               onChange={(nextLocale) => setLocale(nextLocale === "en" ? "en" : "zh")}
             />
           </SettingRow>
-          <SettingRow label={t("Agent 3D 桌面萌宠", "Agent 3D desktop pet")}>
+          <SettingRow label={t("桌面角色", "Desktop character")}>
             <SelectMenu
               align="right"
-              ariaLabel={t("Agent 3D 桌面萌宠", "Agent 3D desktop pet")}
-              value={agentPetId}
-              options={AGENT_PET_CATALOG.map(item => ({ value: item.id, label: item.name[locale] }))}
+              ariaLabel={t("桌面角色", "Desktop character")}
+              value={agentPetDisplay === "classic" ? agentPetId : agentPetDisplay}
+              options={[
+                { value: "follow-agent", label: t("自动跟随 Agent", "Follow Agent automatically") },
+                ...AGENT_PET_CHARACTERS.map(item => ({ value: item.id, label: item.name[locale] })),
+                ...AGENT_PET_CATALOG.map(item => ({ value: item.id, label: item.name[locale] })),
+              ]}
               onChange={(nextPet) => {
-                if (isAgentPetId(nextPet)) setDesktopPreferences({ agentPetId: nextPet });
+                if (isAgentPetId(nextPet)) setDesktopPreferences({ agentPetDisplay: "classic", agentPetId: nextPet });
+                else if (nextPet === "follow-agent" || isAgentPetCharacter(nextPet)) setDesktopPreferences({ agentPetDisplay: nextPet });
               }}
             />
           </SettingRow>
-          <SettingRow label={t("萌宠配饰", "Pet accessory")}>
+          <SettingRow label={t("Agent 悬浮位置", "Agent companion placement")}>
+            <SelectMenu
+              align="right"
+              ariaLabel={t("Agent 悬浮位置", "Agent companion placement")}
+              value={canUseDesktopAgentCompanion() ? agentCompanionSurface : agentCompanionSurface === "hidden" ? "hidden" : "window"}
+              options={[
+                ...(canUseDesktopAgentCompanion() ? [{ value: "desktop", label: t("系统置顶", "Always on top") }] : []),
+                { value: "window", label: t("BetterMe 窗口内", "Inside BetterMe") },
+                { value: "hidden", label: t("隐藏", "Hidden") },
+              ]}
+              onChange={(surface) => {
+                if (isAgentCompanionSurface(surface)) setDesktopPreferences({ agentCompanionSurface: surface });
+              }}
+            />
+          </SettingRow>
+          {agentPetDisplay === "classic" && agentPetId === "cyber-bot" && <SettingRow label={t("萌宠配饰", "Pet accessory")}>
             <SelectMenu
               align="right"
               ariaLabel={t("萌宠配饰", "Pet accessory")}
@@ -304,7 +328,7 @@ export function DesktopSettings({
                 if (isAgentPetAccessory(nextAcc)) setDesktopPreferences({ agentPetAccessory: nextAcc });
               }}
             />
-          </SettingRow>
+          </SettingRow>}
         </div>
         <p className="os-setting-note">{t("仅改变工作空间外观，简历纸张版式与导出文件保持不变。", "Only changes workspace chrome; resume paper templates and exports keep their own design.")}</p>
       </>}

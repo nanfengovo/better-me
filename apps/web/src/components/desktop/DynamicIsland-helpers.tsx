@@ -5,7 +5,7 @@ import {
   type ModelCostEstimate,
   type PricingCatalogSnapshot,
 } from "@better-me/core";
-import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Loader2, Play, RefreshCw } from "lucide-react";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import type { SettingsSection } from "../../lib/settings-navigation";
 import {
@@ -13,6 +13,7 @@ import {
   formatTokens,
   type Health,
   type ModelUsage,
+  type StartableServiceId,
   type StatusItem,
   type UsageSnapshot,
 } from "../../services/system-status-client";
@@ -183,9 +184,12 @@ export function DynamicIslandServiceInspector({
   usage,
   pricing,
   refreshing,
+  startingService,
+  actionError,
   locale,
   t,
   onRetry,
+  onStartService,
   onJumpToSettings,
 }: {
   item: StatusItem;
@@ -193,9 +197,12 @@ export function DynamicIslandServiceInspector({
   usage: UsageSnapshot | undefined;
   pricing: PricingCatalogSnapshot | undefined;
   refreshing: boolean;
+  startingService?: StartableServiceId | null;
+  actionError?: string | null;
   locale: string;
   t: UiTranslator;
   onRetry: () => Promise<void>;
+  onStartService?: (service: StartableServiceId) => Promise<void>;
   onJumpToSettings: (section?: SettingsSection) => void;
 }) {
   const ins = item.inspector;
@@ -264,6 +271,9 @@ export function DynamicIslandServiceInspector({
         : ins?.jobMode === "dev-local"
           ? t("本地开发引导服务", "Local dev bootstrap")
           : t("未连接本机服务", "Public / unconnected");
+    const canStart = Boolean(onStartService) && item.health !== "ok" && ins?.jobMode !== "public";
+    const isStarting = startingService === "jobs";
+    const diagnostic = actionError || ins?.jobError;
     return (
       <div className="os-island-inspector">
         <p className="os-island-inspector-note">
@@ -288,22 +298,38 @@ export function DynamicIslandServiceInspector({
         )}
         {item.health !== "ok" && (
           <>
-            {ins?.jobError && (
+            {diagnostic && (
               <div className="os-island-kv">
                 <span>{t("诊断信息", "Diagnostic")}</span>
-                <strong>{ins.jobError}</strong>
+                <strong>{diagnostic}</strong>
               </div>
             )}
             <p className="os-island-inspector-note">
-              {t(
-                "排查建议：确认本机岗位服务（@better-me/job-service）已启动或端口未被拦截，然后点击「重新探测」；也可前往「信息源设置」查看配置。",
-                "Tip: Make sure the local job service (@better-me/job-service) is running, then click Re-probe, or check Sources settings.",
-              )}
+              {canStart
+                ? t(
+                    "排查建议：点击「一键启动」自动拉起本机岗位服务（@better-me/job-service）；若端口被占用或启动失败，可前往「信息源与岗位设置」查看配置。",
+                    "Tip: Click Start service to launch the local job service (@better-me/job-service) automatically, or open Sources settings to inspect configuration.",
+                  )
+                : t(
+                    "排查建议：确认本机岗位服务（@better-me/job-service）已启动或端口未被拦截，然后点击「重新探测」；也可前往「信息源设置」查看配置。",
+                    "Tip: Make sure the local job service (@better-me/job-service) is running, then click Re-probe, or check Sources settings.",
+                  )}
             </p>
           </>
         )}
         <div className="os-island-inspector-actions">
-          <button type="button" onClick={() => void onRetry()} disabled={refreshing}>
+          {canStart && (
+            <button
+              type="button"
+              className="is-primary"
+              onClick={() => void onStartService?.("jobs")}
+              disabled={isStarting || refreshing}
+            >
+              {isStarting ? <Loader2 size={11} className="os-island-spin" aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}
+              <span>{isStarting ? t("启动中…", "Starting…") : t("一键启动", "Start service")}</span>
+            </button>
+          )}
+          <button type="button" onClick={() => void onRetry()} disabled={refreshing || isStarting}>
             <RefreshCw size={11} />
             <span>{t("重新探测", "Re-probe")}</span>
           </button>
@@ -318,6 +344,9 @@ export function DynamicIslandServiceInspector({
 
   if (item.id === "host" || ins?.kind === "host") {
     const readyClis = serviceRows.filter((r) => r.id.startsWith("runtime:") && r.health === "ok").length;
+    const canStart = Boolean(onStartService) && item.health !== "ok" && ins?.hostMode !== "public";
+    const isStarting = startingService === "host";
+    const diagnostic = actionError || ins?.hostError;
     return (
       <div className="os-island-inspector">
         <div className="os-island-kv">
@@ -336,8 +365,40 @@ export function DynamicIslandServiceInspector({
           <span>{t("已就绪 CLI 引擎", "Ready CLI agents")}</span>
           <strong>{t(`${readyClis} 个本机 Agent 可调度`, `${readyClis} local CLI agents ready`)}</strong>
         </div>
+        {item.health !== "ok" && (
+          <>
+            {diagnostic && (
+              <div className="os-island-kv">
+                <span>{t("诊断信息", "Diagnostic")}</span>
+                <strong>{diagnostic}</strong>
+              </div>
+            )}
+            <p className="os-island-inspector-note">
+              {canStart
+                ? t(
+                    "排查建议：点击「一键启动」自动拉起本机 Agent 服务（@better-me/agent-host）；若端口被占用，可前往「连接与模型设置」查看配置。",
+                    "Tip: Click Start service to launch the local Agent service (@better-me/agent-host) automatically, or open Connection settings.",
+                  )
+                : t(
+                    "排查建议：确认本机 Agent 服务已启动，然后点击「刷新自检」；也可前往「连接与模型设置」查看配置。",
+                    "Tip: Make sure the local Agent service is running, then click Refresh, or open Connection settings.",
+                  )}
+            </p>
+          </>
+        )}
         <div className="os-island-inspector-actions">
-          <button type="button" onClick={() => void onRetry()} disabled={refreshing}>
+          {canStart && (
+            <button
+              type="button"
+              className="is-primary"
+              onClick={() => void onStartService?.("host")}
+              disabled={isStarting || refreshing}
+            >
+              {isStarting ? <Loader2 size={11} className="os-island-spin" aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}
+              <span>{isStarting ? t("启动中…", "Starting…") : t("一键启动", "Start service")}</span>
+            </button>
+          )}
+          <button type="button" onClick={() => void onRetry()} disabled={refreshing || isStarting}>
             <RefreshCw size={11} />
             <span>{t("刷新自检", "Refresh")}</span>
           </button>

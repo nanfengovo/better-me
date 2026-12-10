@@ -287,7 +287,8 @@ html[data-theme="light"] .os-desktop .os-glass-toast-close { background: rgba(15
 .os-menubar-perf-dot { width: 5.5px; height: 5.5px; border-radius: 999px; flex-shrink: 0; background: #34d399; opacity: 0.9; }
 .os-menubar-perf-dot[data-perf-status="warn"] { background: #fbbf24; opacity: 1; }
 .os-menubar-perf-dot[data-perf-status="bad"] { background: #fb7185; opacity: 1; }
-.os-menubar-perf-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 999px; font-size: 9.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; color: #0f172a; background: #fbbf24; }
+.os-menubar-perf-badge { box-sizing: border-box; width: 17px; display: inline-flex; align-items: center; justify-content: center; min-width: 13px; height: 13px; padding: 0 3px; border-radius: 999px; font-size: 9.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; color: #0f172a; background: #fbbf24; }
+.os-menubar-perf-badge[data-active="false"] { visibility: hidden; }
 .os-menubar-perf-trigger[data-perf-status="bad"] .os-menubar-perf-badge { color: #ffffff; background: #f43f5e; }
 .os-menubar-status > time { font-size: 11.5px; font-weight: 560; font-variant-numeric: tabular-nums; color: #f8fafc; letter-spacing: 0.01em; margin-left: 4px; }
 /* Bartender tray expansion & container-aware Top Menu Bar anti-collision */

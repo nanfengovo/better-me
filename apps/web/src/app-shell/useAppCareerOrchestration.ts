@@ -15,9 +15,10 @@ import type { BetterMeDocument, DocumentVersion } from "@better-me/storage";
 import { inventoryKey, type InventoryView } from "@better-me/agent-contracts";
 import { currentPrincipal, privateStorage as localStorage } from "../lib/identity";
 import { resolveUserAvatarInitial } from "../lib/user-display-name";
-import { DEFAULT_LLM_CONFIG, upgradeGeminiDefault } from "../lib/llm-config";
+import { DEFAULT_LLM_CONFIG, LLM_CONFIG_KEY, upgradeGeminiDefault } from "../lib/llm-config";
 import { computeResumeWritingDerived, isCompleteBetterMeDocument } from "../lib/resume-agent-context";
 import { reviewResumeEdition } from "../lib/resume-editorial-review";
+import { derivePhoneResumeStack } from "../lib/phone-resume-stack";
 import { resumeNamesByOpportunity } from "../lib/resume-views";
 import { peekOpportunityLibrary } from "../lib/opportunities";
 import { isStaticPublicPreview } from "../lib/runtime-mode";
@@ -37,7 +38,6 @@ import type { MatchProposal } from "../services/agent-client";
 import type { useConfirm } from "../components/ConfirmationDialog";
 import type { WorkspacePage, WorkspaceTab } from "../lib/workspace-navigation";
 
-const LLM_CONFIG_KEY = "better-me:llm-config";
 const EMPTY_ISSUES: ClaimIssue[] = [];
 
 export interface UseAppCareerOrchestrationParams {
@@ -141,12 +141,18 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
         /* Separate model configuration must not prevent opening the resume. */
       }
     };
+    window.addEventListener("betterme:llm-config-changed", readSavedLlmConfig);
     if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
       const idleId = window.requestIdleCallback(readSavedLlmConfig, { timeout: 450 });
-      return () => window.cancelIdleCallback(idleId);
+      return () => {
+        window.removeEventListener("betterme:llm-config-changed", readSavedLlmConfig);
+        window.cancelIdleCallback(idleId);
+      };
     }
     readSavedLlmConfig();
-    return undefined;
+    return () => {
+      window.removeEventListener("betterme:llm-config-changed", readSavedLlmConfig);
+    };
   }, []);
 
   const hasReadyDocument = Boolean(ready && doc);
@@ -207,6 +213,11 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     [bgDoc, doc, effectiveFactBase, bgActiveResume],
   );
   const projected = useMemo(() => (bgDoc && bgActiveResume ? projectResume(bgDoc.factBase, bgActiveResume) : null), [bgDoc, bgActiveResume]);
+  const phoneResumeStack = useMemo(() => (
+    bgDerivedReady && bgDoc && bgActiveResume && projected
+      ? derivePhoneResumeStack(projected, JSON.stringify([bgDoc.documentId, bgActiveResume.id]), bgActiveResume.name)
+      : undefined
+  ), [bgDerivedReady, bgDoc, bgActiveResume, projected]);
 
   useEffect(() => {
     setResumeDiscovery(current =>
@@ -505,6 +516,7 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     linkedResumeNames,
     evidenceWorkspace,
     desktopTelemetry,
+    phoneResumeStack,
     avatarInitial,
     careerTaskConfig,
     handleApplyCustomResume,

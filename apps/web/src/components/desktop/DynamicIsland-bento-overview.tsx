@@ -106,6 +106,45 @@ export function DynamicIslandBentoOverview({
   onHoverCell,
   onHoverBar,
 }: DynamicIslandBentoOverviewProps) {
+  const tokenHeroValue = overview.hasMeteredTokens
+    ? formatTokens(overview.totalTokens)
+    : overview.callsCount > 0
+      ? "0"
+      : "—";
+
+  const efficiencyTone: "ok" | "warn" | "down" | undefined =
+    overview.cacheHitPct !== null
+      ? "ok"
+      : overview.reliabilityPct === null
+        ? undefined
+        : overview.reliabilityPct >= 90
+          ? "ok"
+          : overview.reliabilityPct >= 50
+            ? "warn"
+            : "down";
+
+  const engineHeadline =
+    scopedActiveLabel ?? (isProviderScoped ? selectedScopeLabel : topModelRawLabel) ?? t("本机工作站", "Local OS");
+  const topModelDisplay = overview.topModelLabel ?? scopedActiveLabel ?? t("待命就绪", "Standby");
+
+  const todayRollupText = scopedHasReportedTokens
+    ? formatTokens(scopedRollups.todayTokens)
+    : scopedTotalsCalls > 0
+      ? "0"
+      : "—";
+  const last30dRollupText =
+    scopedRollups.last30dTokens > 0 || scopedHasReportedTokens
+      ? formatTokens(scopedRollups.last30dTokens)
+      : scopedTotalsCalls > 0
+        ? "0"
+        : "—";
+  const cumulativeRollupText =
+    scopedRollups.cumulativeTokens > 0 || scopedHasReportedTokens
+      ? formatTokens(scopedRollups.cumulativeTokens)
+      : scopedTotalsCalls > 0
+        ? "0"
+        : "—";
+
   return (
     <>
       <div className="os-island-antigravity-bento" data-testid="os-island-antigravity-bento" data-bento-nav={overviewNav}>
@@ -179,44 +218,45 @@ export function DynamicIslandBentoOverview({
           </div>
         </div>
 
-        <div className="os-island-ag-kpi-grid">
-          <div className="os-island-ag-kpi-card" data-kpi="sessions">
-            <span className="os-island-ag-kpi-label">
-              {savedSessionsCount !== null && savedSessionsCount > 0 ? t("会话数", "Sessions") : t("模型通道", "Active Models")}
-            </span>
-            <strong className="os-island-ag-kpi-value">
-              {savedSessionsCount !== null && savedSessionsCount > 0 ? String(savedSessionsCount) : String(scopedModels.length)}
-            </strong>
-          </div>
-
+        <div className="os-island-ag-kpi-grid is-four-col">
           <div className="os-island-ag-kpi-card" data-kpi="calls">
-            <span className="os-island-ag-kpi-label">{t("调用数", "Calls")}</span>
+            <span className="os-island-ag-kpi-label">{t("调用次数", "Calls")}</span>
             <strong className="os-island-ag-kpi-value">{overview.callsCount.toLocaleString("en-US")}</strong>
-            {savedMessagesCount !== null && savedMessagesCount > 0 && (
-              <small className="os-island-ag-kpi-sub">
-                {t(`消息 ${savedMessagesCount.toLocaleString("en-US")}`, `${savedMessagesCount.toLocaleString("en-US")} msgs`)}
-              </small>
-            )}
+            <small className="os-island-ag-kpi-sub">
+              {savedSessionsCount !== null && savedSessionsCount > 0
+                ? t(
+                    `${savedSessionsCount} 会话 · ${savedMessagesCount ?? 0} 消息`,
+                    `${savedSessionsCount} sess · ${savedMessagesCount ?? 0} msgs`,
+                  )
+                : t(`${scopedModels.length} 个模型通道`, `${scopedModels.length} model channels`)}
+            </small>
           </div>
 
           <div className="os-island-ag-kpi-card" data-kpi="tokens">
             <span className="os-island-ag-kpi-label">{t("Token 总量", "Total Tokens")}</span>
-            <strong className="os-island-ag-kpi-value">
-              {overview.hasMeteredTokens ? formatTokens(overview.totalTokens) : "—"}
-            </strong>
-            {overview.totalTokens > 0 && (
-              <small className="os-island-ag-kpi-sub">
-                {t(`输入 ${overview.inputSharePct}% · 输出 ${overview.outputSharePct}%`, `In ${overview.inputSharePct}% · Out ${overview.outputSharePct}%`)}
-              </small>
-            )}
+            <strong className="os-island-ag-kpi-value">{tokenHeroValue}</strong>
+            <small className="os-island-ag-kpi-sub">
+              {overview.totalTokens > 0
+                ? t(`输入 ${overview.inputSharePct}% · 输出 ${overview.outputSharePct}%`, `In ${overview.inputSharePct}% · Out ${overview.outputSharePct}%`)
+                : overview.callsCount > 0
+                  ? t("当前调用未上报计量", "Unmetered CLI calls")
+                  : t("暂无消耗", "No usage yet")}
+            </small>
           </div>
 
           <div className="os-island-ag-kpi-card" data-kpi="active-days">
             <span className="os-island-ag-kpi-label">{t("活跃天数", "Active Days")}</span>
             <strong className="os-island-ag-kpi-value">{overview.activeDays}</strong>
+            <small className="os-island-ag-kpi-sub">
+              {overviewRange === "7d"
+                ? t("近 7 天窗口", "Last 7 days")
+                : overviewRange === "30d"
+                  ? t("近 30 天窗口", "Last 30 days")
+                  : t("全部本地记录", "All local history")}
+            </small>
           </div>
 
-          <div className="os-island-ag-kpi-card" data-kpi="efficiency">
+          <div className="os-island-ag-kpi-card" data-kpi="efficiency" data-tone={efficiencyTone}>
             <span className="os-island-ag-kpi-label">
               {overview.cacheHitPct !== null ? t("缓存命中率", "Cache Hit") : t("调用成功率", "Success Rate")}
             </span>
@@ -227,29 +267,17 @@ export function DynamicIslandBentoOverview({
                   ? `${overview.reliabilityPct.toFixed(1).replace(/\.0$/, "")}%`
                   : "—"}
             </strong>
-            {overview.cacheHitPct !== null ? (
-              <small className="os-island-ag-kpi-sub">
-                {overview.cacheHitPct >= 50
-                  ? t("超平均", "Above avg")
-                  : t(`命中 ${formatTokens(overview.cachedTokens)}`, `${formatTokens(overview.cachedTokens)} cached`)}
-              </small>
-            ) : overview.callsCount > 0 ? (
-              <small className="os-island-ag-kpi-sub">
-                {overview.failuresCount === 0
-                  ? t("稳定运行", "0 failed")
-                  : t(`${overview.failuresCount} 次失败`, `${overview.failuresCount} failed`)}
-              </small>
-            ) : null}
-          </div>
-
-          <div className="os-island-ag-kpi-card" data-kpi="top-model">
-            <span className="os-island-ag-kpi-label">{t("最常用模型", "Top Model")}</span>
-            <strong
-              className="os-island-ag-kpi-value is-model-name"
-              title={overview.topModelLabel ?? scopedActiveLabel ?? t("待命就绪", "Standby")}
-            >
-              {overview.topModelLabel ?? scopedActiveLabel ?? t("待命就绪", "Standby")}
-            </strong>
+            <small className="os-island-ag-kpi-sub">
+              {overview.cacheHitPct !== null
+                ? overview.cacheHitPct >= 50
+                  ? t("高于均值", "Above avg")
+                  : t(`命中 ${formatTokens(overview.cachedTokens)}`, `${formatTokens(overview.cachedTokens)} cached`)
+                : overview.callsCount > 0
+                  ? overview.failuresCount === 0
+                    ? t("稳定运行", "0 failed")
+                    : t(`${overview.failuresCount} 次失败`, `${overview.failuresCount} failed`)
+                  : t("待命观察", "Standby")}
+            </small>
           </div>
         </div>
 
@@ -346,173 +374,171 @@ export function DynamicIslandBentoOverview({
                 ))}
               </div>
             </div>
-            <div className="os-island-heatmap-wrap">
-              <div className="os-island-heatmap-grid" role="img" aria-label={t("近数月 Token 活跃矩阵", "Multi-month token activity heatmap")}>
-                {heatmap.columns.map((col, colIdx) => (
-                  <div key={col[0]?.day ?? colIdx} className="os-island-heatmap-col">
-                    {col.map((cell) => (
-                      <span
-                        key={cell.day}
-                        className="os-island-heatmap-cell"
-                        data-level={cell.level}
-                        data-future={cell.future || undefined}
-                        title={
-                          cell.future
-                            ? cell.day
-                            : `${cell.day} · ${formatTokens(cell.tokens)} tok · ${cell.calls}${t("次", "×")}`
-                        }
-                        onMouseEnter={() => {
-                          if (!cell.future) onHoverCell(cell);
-                        }}
-                        onMouseLeave={() => onHoverCell(hoveredCell?.day === cell.day ? null : hoveredCell)}
-                      />
+
+            <div className="os-island-activity-split">
+              <div className="os-island-heatmap-wrap is-compact-matrix">
+                <div className="os-island-heatmap-grid" role="img" aria-label={t("近数月 Token 活跃矩阵", "Multi-month token activity heatmap")}>
+                  {heatmap.columns.map((col, colIdx) => (
+                    <div key={col[0]?.day ?? colIdx} className="os-island-heatmap-col">
+                      {col.map((cell) => (
+                        <span
+                          key={cell.day}
+                          className="os-island-heatmap-cell"
+                          data-level={cell.level}
+                          data-future={cell.future || undefined}
+                          title={
+                            cell.future
+                              ? cell.day
+                              : `${cell.day} · ${formatTokens(cell.tokens)} tok · ${cell.calls}${t("次", "×")}`
+                          }
+                          onMouseEnter={() => {
+                            if (!cell.future) onHoverCell(cell);
+                          }}
+                          onMouseLeave={() => onHoverCell(hoveredCell?.day === cell.day ? null : hoveredCell)}
+                        />
+                      ))}
+                    </div>
+                  ))}
+                </div>
+                <div className="os-island-heatmap-footer">
+                  <div className="os-island-heatmap-months" aria-hidden="true">
+                    {heatmap.monthTicks.map((tick) => (
+                      <span key={`${tick.weekIndex}-${tick.label}`} style={{ gridColumnStart: tick.weekIndex + 1 }}>
+                        {tick.label}
+                      </span>
                     ))}
                   </div>
-                ))}
+                  <div className="os-island-heatmap-legend" aria-hidden="true">
+                    <span>{t("少", "Less")}</span>
+                    <i data-level="0" />
+                    <i data-level="1" />
+                    <i data-level="2" />
+                    <i data-level="3" />
+                    <i data-level="4" />
+                    <span>{t("多", "More")}</span>
+                  </div>
+                </div>
               </div>
-              <div className="os-island-heatmap-months" aria-hidden="true">
-                {heatmap.monthTicks.map((tick) => (
-                  <span key={`${tick.weekIndex}-${tick.label}`} style={{ gridColumnStart: tick.weekIndex + 1 }}>
-                    {tick.label}
-                  </span>
-                ))}
+
+              <div className="os-island-activity-sidecar">
+                <div className="os-island-token-rollups">
+                  <div className="os-island-rollup-col">
+                    <small>{t("今日", "Today")}</small>
+                    <strong>{todayRollupText}</strong>
+                  </div>
+                  <div className="os-island-rollup-col" title={legacyHistoryNote}>
+                    <small>{t("30 天", "30d")}</small>
+                    <strong>{last30dRollupText}</strong>
+                  </div>
+                  <div className="os-island-rollup-col" title={legacyHistoryNote}>
+                    <small>{t("累计", "Total")}</small>
+                    <strong>{cumulativeRollupText}</strong>
+                  </div>
+                </div>
+
+                <div className="os-island-top-model-chip" data-kpi="top-model">
+                  <small>{t("主力模型", "Top model")}</small>
+                  <strong title={topModelDisplay}>{topModelDisplay}</strong>
+                </div>
+
+                <div className="os-island-ag-faust">
+                  <p className="os-island-ag-faust-main">
+                    {t(
+                      `约 ${overview.faustCopiesLabel} 本《浮士德》阅读量`,
+                      `~${overview.faustCopiesLabel}× Faust token volume`,
+                    )}
+                  </p>
+                  <p className="os-island-ag-faust-sub">
+                    {t("仅统计本机保存会话", "Local saved sessions only")}
+                  </p>
+                </div>
               </div>
             </div>
           </div>
         )}
-
-        <div className="os-island-ag-faust">
-          <p className="os-island-ag-faust-main">
-            {t(
-              `你的 Token 用量相当于 ${overview.faustCopiesLabel} 本《浮士德》。`,
-              `Your token usage equals ${overview.faustCopiesLabel} copies of Faust.`,
-            )}
-          </p>
-          <p className="os-island-ag-faust-sub">
-            {t("仅统计本机已保存会话（不含云端）", "Counts local saved sessions only (excludes cloud)")}
-          </p>
-        </div>
       </div>
 
-      <div className="os-island-hero-bento">
-        <div className="os-island-hero-left">
-          <div className="os-island-quota-card">
-            <div className="os-island-card-head">
-              <span>{quota.mode === "budgeted" ? t("每日额度", "Daily Quota") : t("运行配额", "Run Quota")}</span>
-              <span className="os-island-card-meta">{quota.resetLabel}</span>
-            </div>
-            <div className="os-island-quota-hero">
-              <div className="os-island-quota-left">
-                {quota.mode === "unlimited" ? (
-                  <>
-                    <strong>∞</strong>
-                    <span>{t("无上限", "Unlimited")}</span>
-                  </>
-                ) : (
-                  <>
-                    <strong>{quota.remainingPct}%</strong>
-                    <span>{t("剩余", "left")}</span>
-                  </>
-                )}
-              </div>
-              <span className="os-island-quota-used">
-                {quota.usedLabel}
-                {isProviderScoped && quota.mode === "budgeted" && (
-                  <> · {selectedScopeLabel} {scopedTotalsCalls}{t("次", "×")}</>
-                )}
-              </span>
-            </div>
-            <div
-              className="os-island-quota-track"
-              data-tone={quota.tone}
-              data-split={quota.remainingPct > 0 && quota.remainingPct < 100 ? "true" : undefined}
-              aria-hidden="true"
-            >
-              <span className="os-island-quota-fill" style={{ width: `${Math.max(4, quota.remainingPct)}%` }} />
-              {quota.remainingPct < 100 && <span className="os-island-quota-rest" />}
-            </div>
-          </div>
-
-          <div className="os-island-token-rollups">
-            <div className="os-island-rollup-col">
-              <small>{t("近 1 天 Tokens", "Latest day")}</small>
-              <strong>{scopedHasReportedTokens ? formatTokens(scopedRollups.todayTokens) : "—"}</strong>
-            </div>
-            <div className="os-island-rollup-col" title={legacyHistoryNote}>
-              <small>{t("30 天 Tokens", "30-day tokens")}</small>
-              <strong>
-                {scopedRollups.last30dTokens > 0 || scopedHasReportedTokens
-                  ? formatTokens(scopedRollups.last30dTokens)
-                  : "—"}
-              </strong>
-            </div>
-            <div className="os-island-rollup-col" title={legacyHistoryNote}>
-              <small>{t("累计 Tokens", "Total tokens")}</small>
-              <strong>
-                {scopedRollups.cumulativeTokens > 0 || scopedHasReportedTokens
-                  ? formatTokens(scopedRollups.cumulativeTokens)
-                  : "—"}
-              </strong>
-            </div>
-          </div>
-        </div>
-
-        <div className="os-island-account-glass os-island-account-card">
+      <div className="os-island-bento-duo">
+        <div className="os-island-account-glass os-island-quota-card">
           <div className="os-island-card-head">
-            <span>{isProviderScoped ? t("当前引擎", "Engine") : t("账户", "Account")}</span>
+            <span>{quota.mode === "budgeted" ? t("每日额度", "Daily Quota") : t("运行配额", "Run Quota")}</span>
+            <span className="os-island-card-meta">{quota.resetLabel}</span>
           </div>
-          <strong
-            className="os-island-account-name"
-            title={scopedActiveLabel ?? (isProviderScoped ? selectedScopeLabel : topModelRawLabel) ?? t("待命就绪", "Local Workspace")}
-          >
-            {scopedActiveLabel ?? (isProviderScoped ? selectedScopeLabel : topModelRawLabel) ?? t("本机工作站", "Local OS")}
-          </strong>
-          <div className="os-island-account-kv">
-            <span>{!isProviderScoped && quota.mode === "budgeted" ? t("剩余次数", "Remaining") : t("今日调用", "Today calls")}</span>
-            <strong>{!isProviderScoped && quota.mode === "budgeted" ? `${quota.remainingCalls ?? 0}` : `${scopedTotalsCalls}`}</strong>
-          </div>
-          <div className="os-island-account-bottom">
-            <div className="os-island-emblem-tile" aria-hidden="true">
-              <AgentBrandIcon id={heroIconId} />
+          <div className="os-island-quota-hero">
+            <div className="os-island-quota-left">
+              {quota.mode === "unlimited" ? (
+                <>
+                  <strong>∞</strong>
+                  <span>{t("无上限", "Unlimited")}</span>
+                </>
+              ) : (
+                <>
+                  <strong>{quota.remainingPct}%</strong>
+                  <span>{t("剩余", "left")}</span>
+                </>
+              )}
             </div>
-            <div className="os-island-account-reset">
-              <span>
+            <span className="os-island-quota-used">
+              {quota.usedLabel}
+              {isProviderScoped && quota.mode === "budgeted" && (
+                <> · {selectedScopeLabel} {scopedTotalsCalls}{t("次", "×")}</>
+              )}
+            </span>
+          </div>
+          <div
+            className="os-island-quota-track"
+            data-tone={quota.tone}
+            data-split={quota.remainingPct > 0 && quota.remainingPct < 100 ? "true" : undefined}
+            aria-hidden="true"
+          >
+            <span className="os-island-quota-fill" style={{ width: `${Math.max(4, quota.remainingPct)}%` }} />
+            {quota.remainingPct < 100 && <span className="os-island-quota-rest" />}
+          </div>
+          <div className="os-island-quota-engine-foot">
+            <span className="os-island-emblem-tile is-compact" aria-hidden="true">
+              <AgentBrandIcon id={heroIconId} />
+            </span>
+            <div className="os-island-quota-engine-copy">
+              <strong title={engineHeadline}>{engineHeadline}</strong>
+              <small>
                 {isProviderScoped
                   ? scopedRuntimeStatus
-                    ? t("引擎状态", "Status")
-                    : t("活跃模型", "Models")
+                    ? `${t("状态", "Status")}: ${statusBadge(scopedRuntimeStatus, t)}`
+                    : `${scopedModels.length} ${t("模型", "models")}`
                   : budgetRevision
-                    ? t("额度版本", "Quota rev")
-                    : t("在线引擎", "Online")}
-              </span>
-              <strong>
-                {isProviderScoped
-                  ? scopedRuntimeStatus
-                    ? statusBadge(scopedRuntimeStatus, t)
-                    : `${scopedModels.length}`
-                  : budgetRevision
-                    ? `v${budgetRevision}`
-                    : `${healthyServicesCount}/${totalServiceRowsCount || 0}`}
-              </strong>
+                    ? `${t("剩余", "Rem")} ${quota.remainingCalls ?? 0} · v${budgetRevision}`
+                    : `${t("在线引擎", "Online")} ${healthyServicesCount}/${totalServiceRowsCount || 0}`}
+              </small>
             </div>
           </div>
         </div>
-      </div>
 
-      <div className="os-island-cost-card">
-        <div className="os-island-cost-grid">
-          <div className="os-island-cost-col">
+        <div className="os-island-account-glass os-island-cost-card">
+          <div className="os-island-cost-head">
             <span className="os-island-cost-label">
               {t("成本估算", "Cost estimate")}
               {isProviderScoped && (
                 <span className="os-island-scope-badge" title={legacyHistoryNote}>{selectedScopeLabel}</span>
               )}
             </span>
-            <strong className="os-island-cost-hero">{cost30dDisplay}</strong>
-            <span className="os-island-cost-sub">
-              {scopedHistoryDaysCount > 1 ? t("近 30 天", "30 days") : t("今日累计", "Today total")}
+            <span className="os-island-card-meta">
+              {scopedHistoryDaysCount > 1 ? t("近 30 天", "30 days") : t("今日估算", "Today")}
             </span>
           </div>
+
+          <div className="os-island-cost-metrics">
+            <div className="os-island-cost-col">
+              <strong className="os-island-cost-hero">{cost30dDisplay}</strong>
+              <span className="os-island-cost-sub">
+                {scopedHistoryDaysCount > 1 ? t("30 天折算", "30d total") : t("本周期累计", "Period")}
+              </span>
+            </div>
+            <div className="os-island-cost-col is-right">
+              <strong className="os-island-cost-today">{costTodayDisplay}</strong>
+              <span className="os-island-cost-sub">{t("今日估算", "Today est.")}</span>
+            </div>
+          </div>
+
           <div className="os-island-sparkline-wrap" aria-label={t("每日成本与用量趋势", "Daily cost & token trend")}>
             {hoveredBar && (
               <div className="os-island-spark-readout" aria-live="polite">
@@ -545,11 +571,6 @@ export function DynamicIslandBentoOverview({
                 );
               })}
             </div>
-          </div>
-          <div className="os-island-cost-col is-right">
-            <span className="os-island-cost-label is-muted">{t("近 1 天", "Latest")}</span>
-            <strong className="os-island-cost-today">{costTodayDisplay}</strong>
-            <span className="os-island-cost-sub">{t("估算值", "Estimated")}</span>
           </div>
         </div>
       </div>

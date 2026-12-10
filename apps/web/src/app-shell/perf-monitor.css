@@ -82,6 +82,7 @@
   line-height: 1.42;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
+  contain: layout style paint;
   user-select: none;
 }
 
@@ -366,6 +367,7 @@
 .bm-perf-budget-bar {
   display: flex;
   flex-direction: column;
+  block-size: clamp(172px, 18vh, 204px);
   gap: 6px;
   padding: 7.5px 9.5px;
   border-radius: 10px;
@@ -467,6 +469,55 @@
   background: var(--perf-bad-bg);
   border-color: var(--perf-bad-border);
   color: var(--perf-bad-fg);
+}
+
+.bm-perf-evidence {
+  display: grid;
+  flex: 1 1 0;
+  min-block-size: 0;
+  align-content: start;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  gap: 5px;
+  margin: 0;
+  padding: 6px 0 1px;
+  border-top: 1px solid var(--perf-border);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.bm-perf-evidence-row {
+  display: grid;
+  grid-template-columns: minmax(64px, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px;
+  color: var(--perf-ink-secondary);
+}
+
+.bm-perf-evidence-row dt {
+  font-weight: 600;
+}
+
+.bm-perf-evidence-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--perf-ink);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
+
+.bm-perf-rec-disclosure > summary {
+  color: var(--perf-ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bm-perf-rec-disclosure[open] > .bm-perf-rec-list {
+  block-size: 164px;
+  padding-top: 6px;
+  overflow: auto;
 }
 
 /* Performance Self-Healing & Optimization Panel */
@@ -978,6 +1029,17 @@
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+}
+
+.bm-perf-longtask-section {
+  block-size: 88px;
+  display: flex;
+  flex-direction: column;
+}
+
+.bm-perf-longtask-section > .bm-perf-longtask-list {
+  align-content: flex-start;
+  overflow: auto;
 }
 
 .bm-perf-lt-pill {

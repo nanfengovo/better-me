@@ -1,3 +1,4 @@
+import type { PhoneResumeStack } from "../../lib/phone-resume-stack";
 import {
   memo,
   useCallback,
@@ -7,7 +8,9 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
 } from "react";
 import "../../design-system/tokens.css";
 import "../../design-system/primitives.css";
@@ -69,6 +72,8 @@ function writeBooleanStorage(key: string, value: boolean): void {
 function DesktopShellImpl({
   children,
   page,
+  mainHidden,
+  setMainHidden,
   onNavigate,
   onDesign,
   onAiConfig,
@@ -79,10 +84,13 @@ function DesktopShellImpl({
   jobWatchControls,
   focused = false,
   desktopTelemetry,
+  phoneResumeStack,
   factBase,
 }: {
   children: ReactNode;
   page: DesktopPage;
+  mainHidden: boolean;
+  setMainHidden: Dispatch<SetStateAction<boolean>>;
   onNavigate: (page: DesktopPage) => void;
   onDesign: () => void;
   onHistory: () => void;
@@ -94,6 +102,7 @@ function DesktopShellImpl({
   jobWatchControls?: ReactNode;
   focused?: boolean;
   desktopTelemetry?: DesktopLiveTelemetry;
+  phoneResumeStack?: PhoneResumeStack;
   factBase?: FactBase;
 }) {
   const sidebar = useAgentSidebar();
@@ -128,7 +137,6 @@ function DesktopShellImpl({
   const [desktopWidgetsPinTop, setDesktopWidgetsPinTop] = useState(() => readBooleanStorage(WIDGETS_PIN_STORAGE_KEY, false));
   const [widgetResetToken, setWidgetResetToken] = useState(0);
   const [trayExpanded, setTrayExpanded] = useState(() => readBooleanStorage(TRAY_EXPANDED_STORAGE_KEY, false));
-  const [mainHidden, setMainHidden] = useState(false);
   const [desktopWidgetsMounted, setDesktopWidgetsMounted] = useState(false);
   const [iphoneMirrorMounted, setIphoneMirrorMounted] = useState(false);
   const [windowedLaunchpadMounted, setWindowedLaunchpadMounted] = useState(false);
@@ -255,7 +263,7 @@ function DesktopShellImpl({
     if (typeof window === "undefined") return;
     const Ctor = window.CustomEvent ?? CustomEvent;
     window.dispatchEvent(new Ctor("betterme:set-window-snap", { detail: mode }));
-  }, [cancelGenieFlight]);
+  }, [cancelGenieFlight, setMainHidden]);
 
   const toggleShowDesktop = useCallback(() => {
     if (mainHidden) navigate(page);
@@ -279,7 +287,7 @@ function DesktopShellImpl({
     cancelGenieFlight();
     setMainHidden(false);
     window.dispatchEvent(new window.Event("betterme:toggle-window-float"));
-  }, [cancelGenieFlight]);
+  }, [cancelGenieFlight, setMainHidden]);
 
   const fallbackLaunchpadItems = useMemo(
     () =>
@@ -364,6 +372,8 @@ function DesktopShellImpl({
       className="os-desktop"
       data-page={page}
       data-studio={page === "resume"}
+      data-main-snap={mainHidden ? undefined : windowSnapMode}
+      data-settings-open={settingsOpen || undefined}
       data-focused={page === "resume" && focused}
       data-stage-rail={Boolean(stageRailOpen)}
       data-widgets={Boolean(desktopWidgetsOpen)}
@@ -519,6 +529,7 @@ function DesktopShellImpl({
         onAiConfig={onAiConfig}
         onNetwork={onNetwork}
         accountControls={accountControls}
+        phoneResumeStack={phoneResumeStack}
         desktopTelemetry={desktopTelemetry}
         stageRailOpen={Boolean(stageRailOpen)}
         recentPages={recentPages}

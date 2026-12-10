@@ -230,8 +230,8 @@
     border: 0 !important;
   }
 
-  /* Hide floating desktop 3D pet on narrow phones so it never blocks primary CTAs or Dock */
-  .agent-pet-dock {
+  /* The classic pet has a fixed corner. Agent characters can be moved clear of the mobile Dock. */
+  .agent-pet-dock:not([data-agent-stage]) {
     display: none !important;
   }
 

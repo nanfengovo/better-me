@@ -1,0 +1,57 @@
+.agent-pet-effort-badge {
+  --effort-ink: #93a3b8;
+  position: relative;
+  display: inline-grid;
+  box-sizing: border-box;
+  inline-size: 1.15em;
+  block-size: 1.15em;
+  flex: none;
+  place-items: center;
+  color: var(--effort-ink);
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.agent-pet-effort-badge::before {
+  content: "";
+  inline-size: 25%;
+  block-size: 25%;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.agent-pet-effort-badge[data-effort-form="low"] { --effort-ink: #38bdf8; }
+.agent-pet-effort-badge[data-effort-form="medium"] { --effort-ink: #818cf8; border-width: 2px; }
+.agent-pet-effort-badge[data-effort-form="high"] { --effort-ink: #a78bfa; border-width: 2px; border-block-end-color: transparent; }
+.agent-pet-effort-badge[data-effort-form="xhigh"] { --effort-ink: #c084fc; border-width: 2px; border-style: dashed; }
+
+.agent-pet-character > .agent-pet-effort-badge {
+  position: absolute;
+  inset: auto auto 9% 9%;
+  inline-size: 26%;
+  block-size: auto;
+  aspect-ratio: 1;
+  background: color-mix(in srgb, var(--ui-surface, white) 88%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-surface, white) 75%, transparent);
+}
+
+.agent-pet-character > .agent-pet-effort-badge[data-effort-form="default"] { display: none; }
+
+@container (min-width: 72px) {
+  .agent-pet-character > .agent-pet-effort-badge {
+    inset: 10%;
+    inline-size: auto;
+    background: transparent;
+    box-shadow: none;
+    opacity: 0.75;
+  }
+
+  .agent-pet-character > .agent-pet-effort-badge::before { display: none; }
+  .agent-pet-character > .agent-pet-effort-badge[data-effort-form="low"] { inset: 25%; }
+  .agent-pet-character > .agent-pet-effort-badge[data-effort-form="medium"] { inset: 19%; }
+}
+
+@media (forced-colors: active) {
+  .agent-pet-effort-badge { --effort-ink: CanvasText; }
+}

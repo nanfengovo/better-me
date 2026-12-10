@@ -23,6 +23,7 @@ import type { ResumeTextReference } from "./services/agent-client";
 import { openSystemSettings } from "./lib/settings-navigation";
 import { showResumeEditor } from "./lib/agent-navigation";
 import { AgentSourceBridge, BetterMeAgentProvider } from "./lib/betterme-agent/react";
+import { PetAgentSignalProvider } from "./lib/pet-agent-signal";
 import { AgentSidebarProvider } from "./components/AgentSidebar";
 import { DesktopShell } from "./components/desktop/DesktopShell";
 import { useResumeDocumentController } from "./lib/use-resume-document-controller";
@@ -59,6 +60,7 @@ export function App() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const docUndo = useDocumentUndo<NonNullable<typeof doc>>(50, identityClone, isCommandPaletteOpen);
   const { page, setPage, workspaceTab, setWorkspaceTab, agentMode, setAgentMode, recovery: navigationRecovery } = useWorkspaceNavigation();
+  const [mainWindowHidden, setMainWindowHidden] = useState(false);
   const deferredPage = useAfterPaintValue(page);
   const deferredAgentMode = useAfterPaintValue(agentMode);
 
@@ -307,7 +309,14 @@ export function App() {
   return (
     <LocalAgentRuntimeProvider deferInitialProbe>
       <BetterMeAgentProvider workspaceKey={canonicalWorkspaceKey} deferInitialRouting>
-        <AgentSidebarProvider hideLauncher={page === "agent"}><DesktopShell desktopTelemetry={career.desktopTelemetry} factBase={career.bgEffectiveFactBase} jobWatchControls={jobWatchControls} page={page} resumeTab={workspaceTab} focused={focused} onContent={nav.handleShellContent} accountControls={accountControls} onNavigate={nav.handleShellNavigate} onDesign={nav.handleShellDesign} onHistory={nav.handleOpenHistory} onAiConfig={nav.handleOpenAiConfig} onNetwork={nav.handleOpenNetwork}><div className="studio-app compact-chrome">
+        <PetAgentSignalProvider config={career.llmConfig} workspaceKey={canonicalWorkspaceKey}>
+        <AgentSidebarProvider
+          desktopPage={page}
+          hideLauncher={page === "agent" && !mainWindowHidden}
+          llmConfig={career.llmConfig}
+          onOpenAiConfig={nav.handleOpenAiConfig}
+          viewportOverlay={perfHudEverOpened && <Suspense fallback={null}><PerfMonitorOverlay /></Suspense>}
+        ><DesktopShell phoneResumeStack={career.phoneResumeStack} desktopTelemetry={career.desktopTelemetry} factBase={career.bgEffectiveFactBase} jobWatchControls={jobWatchControls} page={page} mainHidden={mainWindowHidden} setMainHidden={setMainWindowHidden} resumeTab={workspaceTab} focused={focused} onContent={nav.handleShellContent} accountControls={accountControls} onNavigate={nav.handleShellNavigate} onDesign={nav.handleShellDesign} onHistory={nav.handleOpenHistory} onAiConfig={nav.handleOpenAiConfig} onNetwork={nav.handleOpenNetwork}><div className="studio-app compact-chrome">
               <AgentSourceBridge sources={career.agentSources} />
               <DeferredCareerTaskSurface
                 workspaceKey={canonicalWorkspaceKey}
@@ -400,9 +409,9 @@ export function App() {
                 onJumpToAnchor: nav.handleJumpToAnchor, onNavigateGrowth: nav.handleNavigateGrowth,
               }}
             />
-            {perfHudEverOpened && <Suspense fallback={null}><PerfMonitorOverlay /></Suspense>}
           </div>
         </AgentSidebarProvider>
+        </PetAgentSignalProvider>
       </BetterMeAgentProvider>
     </LocalAgentRuntimeProvider>
   );

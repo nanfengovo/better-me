@@ -58,6 +58,7 @@ const NativeLoginStatusSchema = z.object({
   runtimeId: z.enum(["codex", "claude-code"]).optional(),
   profileId: NativeProfileIdSchema.optional(),
   acceptsCode: z.boolean().optional(),
+  errorCode: z.string().max(80).optional(),
   message: z.string().max(1000).optional(),
 });
 

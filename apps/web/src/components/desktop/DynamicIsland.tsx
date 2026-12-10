@@ -5,6 +5,7 @@ import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import { useSystemStatus } from "../../lib/use-system-status";
 import { openSystemSettings, type SettingsSection } from "../../lib/settings-navigation";
+import type { StartableServiceId } from "../../services/system-status-client";
 import { AgentBrandIcon } from "../AgentBrandIcon";
 import { dispatchGlassToast } from "./DesktopToastStack";
 import { DynamicIslandBentoOverview } from "./DynamicIsland-bento-overview";
@@ -43,6 +44,7 @@ export function DynamicIsland() {
   const [hoveredCell, setHoveredCell] = useState<HeatmapCell | null>(null);
   const [breakdownExpanded, setBreakdownExpanded] = useState<boolean | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
+  const [serviceActionErrors, setServiceActionErrors] = useState<Partial<Record<StartableServiceId, string>>>({});
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [usageTab, setUsageTab] = useState<UsageViewTab>("models");
   const [clockTick, setClockTick] = useState(() => Date.now());
@@ -183,6 +185,29 @@ export function DynamicIsland() {
     return () => clearTimeout(timer);
   }, [alert]);
 
+  useEffect(() => {
+    const okIds = new Set(
+      vm.serviceRows
+        .filter((row): row is typeof row & { id: StartableServiceId } =>
+          (row.id === "jobs" || row.id === "host") && row.health === "ok",
+        )
+        .map((row) => row.id),
+    );
+    if (okIds.size === 0) return;
+    setServiceActionErrors((prev) => {
+      if (!okIds.has("jobs") && !okIds.has("host")) return prev;
+      let changed = false;
+      const next = { ...prev };
+      for (const id of okIds) {
+        if (next[id] !== undefined) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [vm.serviceRows]);
+
   const state = open ? "expanded" : alert ? "alert" : vm.active ? "active" : "idle";
   const savedSessionsCount = agentSnapshot?.ready && !vm.isProviderScoped ? agentSnapshot.data.tasks.length : null;
   const savedMessagesCount =
@@ -193,6 +218,35 @@ export function DynamicIsland() {
   const jumpToSettings = (section?: SettingsSection) => {
     setOpen(false);
     openSystemSettings(section ?? "connections");
+  };
+
+  const handleStartService = async (service: StartableServiceId) => {
+    setServiceActionErrors((prev) => {
+      if (prev[service] === undefined) return prev;
+      const next = { ...prev };
+      delete next[service];
+      return next;
+    });
+    const title = service === "jobs" ? t("岗位服务", "Job service") : t("Agent 服务", "Agent service");
+    const result = await status.startService(service);
+    if (result.ok) {
+      dispatchGlassToast({
+        id: `start-${service}`,
+        title,
+        body: result.message,
+        badge: t("已启动", "Started"),
+        tone: "emerald",
+      });
+      return;
+    }
+    setServiceActionErrors((prev) => ({ ...prev, [service]: result.error }));
+    dispatchGlassToast({
+      id: `start-${service}`,
+      title,
+      body: result.error,
+      badge: t("启动失败", "Start failed"),
+      tone: "rose",
+    });
   };
 
   const tokenChip = (
@@ -210,7 +264,7 @@ export function DynamicIsland() {
   );
 
   return (
-    <div className="os-island-anchor">
+    <div className={open ? "os-island-anchor is-expanded" : "os-island-anchor"}>
       <div
         ref={islandRef}
         className="os-island"
@@ -284,6 +338,7 @@ export function DynamicIsland() {
           aria-label={t("系统状态与模型用量", "System status and model usage")}
           inert={!open}
         >
+          {panelPresence.mounted && (
           <div className="os-island-panel-inner" data-view={panelFocus}>
               <div className="os-island-topbar">
                 <div className="os-island-topbar-left">
@@ -296,12 +351,12 @@ export function DynamicIsland() {
                     <ChevronLeft size={12} aria-hidden="true" />
                     <span>{panelFocus === "services" ? t("用量统计", "Usage") : t("服务与引擎", "Services")}</span>
                     {panelFocus === "usage" && (
-                      <em className="os-island-back-count">{vm.healthyServicesCount}/{vm.serviceRows.length || 0}</em>
+                      <em className="os-island-back-count">{vm.healthyServicesCount}/{vm.totalServicesCount}</em>
                     )}
                   </button>
                   {panelFocus === "services" && (
                     <span className="os-island-topbar-subtitle">
-                      {t(`服务与引擎 · ${vm.healthyServicesCount}/${vm.serviceRows.length || 0} 就绪`, `Services · ${vm.healthyServicesCount}/${vm.serviceRows.length || 0} ready`)}
+                      {t(`服务与引擎 · ${vm.healthyServicesCount}/${vm.totalServicesCount} 就绪`, `Services · ${vm.healthyServicesCount}/${vm.totalServicesCount} ready`)}
                     </span>
                   )}
                 </div>
@@ -389,7 +444,7 @@ export function DynamicIsland() {
                     scopedRuntimeStatus={vm.scopedRuntimeStatus}
                     budgetRevision={status.usage?.budget?.revision}
                     healthyServicesCount={vm.healthyServicesCount}
-                    totalServiceRowsCount={vm.serviceRows.length}
+                    totalServiceRowsCount={vm.totalServicesCount}
                     cost30dDisplay={vm.cost30dDisplay}
                     costTodayDisplay={vm.costTodayDisplay}
                     scopedHistoryDaysCount={vm.scopedHistoryDays.length}
@@ -464,6 +519,8 @@ export function DynamicIsland() {
                   pricing={status.pricing}
                   refreshing={status.refreshing}
                   refreshingPricing={refreshingPricing}
+                  startingService={status.startingService}
+                  serviceActionErrors={serviceActionErrors}
                   usageAvailable={vm.usageAvailable}
                   freshness={vm.freshness}
                   isCached={vm.isCached}
@@ -474,11 +531,13 @@ export function DynamicIsland() {
                   formatPricingTime={vm.formatPricingTime}
                   onSelectServiceItem={setSelectedItemId}
                   onRetryStatus={status.retry}
+                  onStartService={handleStartService}
                   onRefreshPricing={refreshPricing}
                   onJumpToSettings={jumpToSettings}
                 />
               </div>
           </div>
+          )}
         </div>
       </div>
     </div>

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import { useAgentSidebar } from "../AgentSidebar";
+import { AgentPetCharacter } from "../AgentPetCharacter";
+import { resolveAgentPetCharacter } from "../../lib/agent-pet-characters";
+import { usePetAgentSignal } from "../../lib/pet-agent-signal";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { BUILTIN_PET_MEDIA_PACKS } from "../../lib/pet-media-store";
 import { publicAssetUrl } from "../../lib/public-assets";
@@ -52,10 +55,15 @@ export function DesktopDock({
     dockBlur = 24,
     reduceMotion = false,
     agentPetId = "pixar-corgi",
+    agentPetDisplay = "follow-agent",
   } = useUiPreferences();
   const sidebar = useAgentSidebar();
+  const { agentIdentity, followAgentAvailable } = usePetAgentSignal();
   const isAgentOpen = Boolean(sidebar?.open);
-  const isAgentBusy = sidebar?.taskState?.status === "running";
+  const isAgentBusy = agentIdentity?.phase === "running" || sidebar?.taskState?.status === "running";
+  const display = followAgentAvailable ? agentPetDisplay : "classic";
+  const character = display === "follow-agent" ? resolveAgentPetCharacter(agentIdentity ?? {}) : display === "classic" ? undefined : display;
+  const effortForm = character === agentIdentity?.family ? agentIdentity?.effortForm : undefined;
   const petIdle = BUILTIN_PET_MEDIA_PACKS[agentPetId]?.states.idle;
   const petThumbSrc = petIdle ? publicAssetUrl(petIdle) : desktopIcons.agent;
 
@@ -408,6 +416,7 @@ export function DesktopDock({
               data-agent-busy={isAgentBusy ? "true" : undefined}
               aria-label={t("切换 BetterMe Agent 伴写助手栏", "Toggle BetterMe Agent sidebar")}
               aria-expanded={isAgentOpen}
+              title={agentIdentity?.label}
               onClick={() => {
                 if (sidebar) {
                   if (sidebar.open) sidebar.hide();
@@ -419,17 +428,20 @@ export function DesktopDock({
             >
               <span className="os-dock-companion-avatar" aria-hidden="true">
                 {(!dockAutoHide || visible || alwaysVisibleDockViewport) && (
-                  <img src={petThumbSrc} alt="" decoding="async" draggable={false} />
+                  character ? <AgentPetCharacter character={character} effortForm={effortForm} avatar />
+                    : <img src={petThumbSrc} alt="" decoding="async" draggable={false} />
                 )}
               </span>
               <span className="os-dock-companion-copy">
-                <strong>BetterMe Agent</strong>
+                <strong>{agentIdentity?.provider ?? "BetterMe Agent"}</strong>
                 <small>
-                  {isAgentBusy
+                  {agentIdentity?.phase === "attention"
+                    ? t("待关注", "Needs attention")
+                    : isAgentBusy
                     ? t("任务推演进行中…", "Reasoning on task…")
-                    : isAgentOpen
+                    : agentIdentity?.model ?? (isAgentOpen
                       ? t("伴写侧栏已展开", "Companion active")
-                      : t("伴写与记忆就绪", "Copilot & memory ready")}
+                      : t("伴写与记忆就绪", "Copilot & memory ready"))}
                 </small>
               </span>
               <span

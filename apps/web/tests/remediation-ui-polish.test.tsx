@@ -254,9 +254,9 @@ test("UI-NET-03: runDedupedProbe coalesces concurrent probes and survives caller
 
 test("UI-LAY-02: AgentSidebar aligns to 940px breakpoint and auto-collapses on settings open when covering app", async () => {
   const originalMatchMedia = dom.matchMedia;
-  let observedQuery = "";
+  const observedQueries: string[] = [];
   dom.matchMedia = ((query: string) => {
-    if (query.includes("max-width")) observedQuery = query;
+    observedQueries.push(query);
     return {
       matches: query.includes("940px"),
       media: query,
@@ -288,7 +288,7 @@ test("UI-LAY-02: AgentSidebar aligns to 940px breakpoint and auto-collapses on s
         h(BetterMeAgentProvider, { workspaceKey: "remediation-sidebar", repository: repo },
           h(AgentSidebarProvider, null, h(Probe)))),
     ));
-    assert.match(observedQuery, /max-width:\s*940px/);
+    assert.ok(observedQueries.some(query => /max-width:\s*940px/.test(query)));
     await flush(() => openFn?.());
     assert.equal(sidebarOpen, true);
 
@@ -335,6 +335,8 @@ test("UI-INT-01: AtlasWorkbench suppresses mobile detail modal when modalSuspend
 test("DesktopShell wallpaper URL safety rejects external http(s) and traversal URLs while permitting packaged wallpapers", async () => {
   const baseProps = {
     page: "resume" as const,
+    mainHidden: false,
+    setMainHidden() {},
     onNavigate() {},
     onDesign() {},
     onHistory() {},

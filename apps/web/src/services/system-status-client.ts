@@ -7,9 +7,20 @@ import { requestDevJobIndex } from "../components/atlas/dev-index-bootstrap";
 import { fetchVorkStatus } from "./vork-client";
 import { detectNetworkProxies, getNetworkSettings, getNetworkSettingsRevision } from "../lib/network-settings";
 import type { SettingsSection } from "../lib/settings-navigation";
-import { buildProbeCacheKey, runDedupedProbe } from "./probe-cache";
+import { isStaticPublicPreview } from "../lib/runtime-mode";
+import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "./probe-cache";
+
+function isDevLocalRuntime(): boolean {
+  if (import.meta.env?.DEV) return true;
+  if (typeof import.meta.env === "undefined" && typeof process !== "undefined" && Boolean(process.env?.NODE_TEST_CONTEXT)) {
+    return !isStaticPublicPreview();
+  }
+  return false;
+}
 
 export type Health = "ok" | "warn" | "down" | "unknown";
+export type StartableServiceId = "jobs" | "host";
+export type StartServiceResult = { ok: true; endpoint?: string; message: string } | { ok: false; error: string };
 
 export type StatusInspectorData = {
   kind: "proxy" | "host" | "jobs" | "runtime" | "vork" | "model";
@@ -20,6 +31,8 @@ export type StatusInspectorData = {
   proxyCandidates?: Array<{ url: string; reachable: boolean }>;
   // host
   hostOrigin?: string;
+  hostMode?: "runtime" | "dev-local" | "public";
+  hostError?: string;
   // jobs
   jobEndpoint?: string;
   jobMode?: "runtime" | "dev-local" | "public";
@@ -42,6 +55,8 @@ export type StatusItem = {
   id: string;
   label: string;
   health: Health;
+  /** Daily call outcomes are displayed in detail but do not measure service availability. */
+  healthSource?: "call-history" | "service";
   detail: string;
   meta?: string;
   badge?: string;
@@ -127,9 +142,15 @@ const compactHost = (raw: string) => {
   try { return new URL(raw).host || raw; } catch { return raw; }
 };
 
+export function invalidateSystemStatusCache(): void {
+  invalidateProbeCache("system:");
+}
+
 export function fetchHostHealth(): Promise<StatusItem> {
   return runDedupedProbe(buildProbeCacheKey("system:host"), async () => {
     const online = await checkAgentHostHealth();
+    const runtime = readRuntimeConnection();
+    const hostMode = runtime ? "runtime" : isDevLocalRuntime() ? "dev-local" : "public";
     return {
       id: "host",
       label: "Agent 服务",
@@ -139,6 +160,8 @@ export function fetchHostHealth(): Promise<StatusItem> {
       inspector: {
         kind: "host",
         hostOrigin: agentOrigin(),
+        hostMode,
+        hostError: online ? undefined : "无法连接本机 Agent 服务",
         settingsSection: "connections",
       },
     };
@@ -153,7 +176,7 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
   const runtime = readRuntimeConnection();
   const baseInspector = (extra?: Partial<StatusInspectorData>): StatusInspectorData => ({
     kind: "jobs",
-    jobMode: runtime ? "runtime" : import.meta.env.DEV ? "dev-local" : "public",
+    jobMode: runtime ? "runtime" : isDevLocalRuntime() ? "dev-local" : "public",
     jobEndpoint: runtime?.origin,
     settingsSection: "sources",
     ...extra,
@@ -165,7 +188,7 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
     detail: "未检测",
     inspector: baseInspector(),
   };
-  if (!runtime && !import.meta.env.DEV) {
+  if (!runtime && !isDevLocalRuntime()) {
     return {
       ...item,
       inspector: baseInspector({ jobError: "公网静态页模式未配置本机岗位服务连接" }),
@@ -208,6 +231,14 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
       };
     }
     const payload = await response.json();
+    if (response.status === 503 && payload?.error === "job-service-unreachable") {
+      return {
+        ...item,
+        health: "down",
+        detail: "不可达",
+        inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: "本机岗位服务未启动或端口未监听" }),
+      };
+    }
     if (payload?.mode !== "local-job-service") {
       return {
         ...item,
@@ -246,6 +277,57 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
       detail: "不可达",
       inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: reason }),
     };
+  }
+}
+
+export async function startManagedService(service: StartableServiceId, signal?: AbortSignal): Promise<StartServiceResult> {
+  const runtime = readRuntimeConnection();
+  const isDev = isDevLocalRuntime();
+  if (!runtime && !isDev) {
+    return { ok: false, error: "当前为纯浏览器预览模式，无法自动启动本机服务。" };
+  }
+  if (runtime) {
+    invalidateSystemStatusCache();
+    const verified = service === "jobs" ? await fetchJobServiceHealth() : await fetchHostHealth();
+    if (verified.health === "ok") {
+      return { ok: true, message: service === "jobs" ? "岗位服务已恢复在线" : "Agent 服务已恢复在线" };
+    }
+    return { ok: false, error: "当前为托管运行模式，服务由主进程自动守护；若仍不可达请稍候重试或重启应用。" };
+  }
+  const startPath = service === "jobs" ? "/__better-me/dev/local-job-index/start" : "/__better-me/dev/agent-host/start";
+  const timeoutSignal = AbortSignal.timeout(35_000);
+  const combinedSignal = signal && typeof AbortSignal.any === "function"
+    ? AbortSignal.any([signal, timeoutSignal])
+    : signal ?? timeoutSignal;
+  try {
+    const response = await fetch(startPath, {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      headers: { Accept: "application/json" },
+      signal: combinedSignal,
+    });
+    const payload = await response.json().catch(() => undefined) as { error?: unknown; endpoint?: unknown } | undefined;
+    if (!response.ok) {
+      const errorMessage = typeof payload?.error === "string" && payload.error.trim()
+        ? payload.error.trim()
+        : `服务启动失败（HTTP ${response.status}）`;
+      return { ok: false, error: errorMessage };
+    }
+    invalidateSystemStatusCache();
+    const verified = service === "jobs" ? await fetchJobServiceHealth() : await fetchHostHealth();
+    if (verified.health === "ok") {
+      return {
+        ok: true,
+        endpoint: typeof payload?.endpoint === "string" ? payload.endpoint : undefined,
+        message: service === "jobs" ? "岗位服务已启动并就绪" : "Agent 服务已启动并就绪",
+      };
+    }
+    const verifyError = service === "jobs" ? verified.inspector?.jobError : verified.inspector?.hostError;
+    return { ok: false, error: verifyError || "服务已触发启动，但健康检查尚未通过，请稍后重试。" };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error && error.message ? error.message : "无法触发本机服务启动。" };
   }
 }
 
@@ -652,7 +734,7 @@ async function fetchUsageUncached(): Promise<UsageSnapshot | null> {
   };
 }
 
-/** Model health is the outcome of real calls already made; never a paid probe. */
+/** Describe the model usage snapshot without probing a model. */
 export function modelStatus(usage: UsageSnapshot | null | undefined): StatusItem[] {
   if (!usage) {
     return [{
@@ -669,6 +751,7 @@ export function modelStatus(usage: UsageSnapshot | null | undefined): StatusItem
       id: "models",
       label: "模型通道",
       health: "unknown",
+      healthSource: "call-history",
       standby: true,
       detail: "今日尚未调用",
       badge: "待调用",
@@ -679,11 +762,16 @@ export function modelStatus(usage: UsageSnapshot | null | undefined): StatusItem
     id: `model:${model.label}`,
     label: model.label,
     health: model.failures === 0 ? "ok" : model.failures >= model.calls ? "down" : "warn",
+    healthSource: "call-history",
     detail: model.failures ? `今日 ${model.failures}/${model.calls} 次失败` : `今日 ${model.calls} 次调用正常`,
     meta: `${model.calls} 次`,
     badge: model.failures ? `${model.failures} 失败` : "正常",
     inspector: { kind: "model", settingsSection: "connections" },
   }));
+}
+
+export function currentServiceStatuses(items: readonly StatusItem[]): StatusItem[] {
+  return items.filter(item => item.healthSource !== "call-history");
 }
 
 export function worstHealth(items: StatusItem[]): Health {

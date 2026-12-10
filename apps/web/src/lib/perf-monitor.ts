@@ -1,3 +1,5 @@
+import { projectPerfLongFrame, type PerfLongFrame } from "./perf-long-frame";
+
 export const PERF_MONITOR_TOGGLE_EVENT = "betterme:toggle-perf-monitor";
 export const PERF_MONITOR_OPEN_EVENT = "betterme:open-perf-monitor";
 export const PERF_MONITOR_CLOSE_EVENT = "betterme:close-perf-monitor";
@@ -70,6 +72,32 @@ export interface PerfFpsMetrics {
   droppedOver20ms: number;
 }
 
+export interface PerfLayoutShiftAttribution {
+  startTimeMs: number;
+  score: number;
+  node?: string;
+  dx?: number;
+  dy?: number;
+  hasHudSource?: true;
+}
+
+interface PerfLayoutShiftWindow {
+  count: number;
+  topShift: PerfLayoutShiftAttribution;
+  /** Largest attributable shift in this same window, when the peak has no node. */
+  attributedShift?: PerfLayoutShiftAttribution;
+}
+
+export interface PerfInteractionAttribution {
+  startTimeMs?: number;
+  durationMs: number;
+  event: string;
+  target?: string;
+  inputDelayMs?: number;
+  handlerMs?: number;
+  presentationDelayMs?: number;
+}
+
 export interface FrontendPerfSnapshot {
   timestamp: string;
   workspace: string;
@@ -79,6 +107,19 @@ export interface FrontendPerfSnapshot {
   alerts: PerfBudgetAlert[];
   guardrails: PerfGuardrailSummary;
   baseline: PerfBaselineSnapshot | null;
+  diagnostics?: {
+    timeOriginMs: number | null;
+    requestStartMs: number | null;
+    responseStartMs: number | null;
+    initialVisibility: DocumentVisibilityState | null;
+    initialVisibilitySource: "browser" | "monitor" | null;
+    firstVisibleMs: number | null;
+    lcpSource: "native" | "visibility-estimate" | null;
+    longFrames: PerfLongFrame[];
+    peakLayoutShift?: PerfLayoutShiftWindow;
+    peakRequest?: Pick<ApiCallMetric, "method" | "path" | "timestamp" | "durationMs"> & { serverAppMs?: number };
+    worstInteraction?: PerfInteractionAttribution;
+  };
   webVitals: {
     ttfbMs: number | null;
     fcpMs: number | null;
@@ -149,7 +190,11 @@ interface ChromeMemoryInfo {
 interface LayoutShiftEntry extends PerformanceEntry {
   value: number;
   hadRecentInput: boolean;
-  sources?: ReadonlyArray<{ node?: Node | null }>;
+  sources?: ReadonlyArray<{
+    node?: Node | null;
+    previousRect?: Pick<DOMRectReadOnly, "x" | "y">;
+    currentRect?: Pick<DOMRectReadOnly, "x" | "y">;
+  }>;
 }
 
 interface LcpEntry extends PerformanceEntry {
@@ -158,9 +203,13 @@ interface LcpEntry extends PerformanceEntry {
 
 interface EventTimingEntry extends PerformanceEntry {
   interactionId?: number;
+  processingStart?: number;
+  processingEnd?: number;
+  target?: Node | null;
 }
 
 const MAX_LONG_TASKS = 30;
+const MAX_LONG_FRAMES = 12;
 export const PERF_LONG_TASK_WINDOW_MS = 60_000;
 /** Bounded so a pathological long-task storm cannot grow the window buffer unboundedly. */
 const MAX_LONG_TASK_WINDOW_ENTRIES = 2_000;
@@ -185,6 +234,12 @@ let currentWorkspace = "resume";
 let fcpMs: number | null = null;
 let lcpMs: number | null = null;
 let lcpElement = "";
+let lcpSource: NonNullable<FrontendPerfSnapshot["diagnostics"]>["lcpSource"] = null;
+let initialVisibility: DocumentVisibilityState | null = null;
+let nativeInitialVisibility: DocumentVisibilityState | null = null;
+let firstVisibleMs: number | null = null;
+let nativeFirstVisibleMs: number | null = null;
+const longFrames: PerfLongFrame[] = [];
 let hiddenBootFallbackPending = false;
 let hiddenBootFallbackScheduled = false;
 
@@ -204,13 +259,14 @@ function scheduleHiddenBootLcpFallback(): void {
     hiddenBootFallbackScheduled = false;
     if (lcpMs !== null || document.visibilityState !== "visible") return;
     lcpMs = round2(Math.max(fcpMs ?? 0, perfNow()));
+    lcpSource = "visibility-estimate";
     if (!lcpElement && typeof document.querySelector === "function") {
       const candidate = document.querySelector(".studio-workspace, .atlas-workspace, .os-window-content, main");
       const tag = formatElementTag(candidate);
       if (tag) lcpElement = tag;
     }
     emitStatusIfChanged();
-    if (hudOpen) notifyListeners();
+    scheduleHudNotify();
   };
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => requestAnimationFrame(commitFallback));
@@ -223,8 +279,10 @@ let clsMaxSessionValue = 0;
 let clsSessionValue = 0;
 let clsSessionFirstTs = 0;
 let clsSessionPrevTs = 0;
-let clsLargestShiftValue = 0;
-let clsElement = "";
+let clsSessionCount = 0;
+let clsSessionTopShift: PerfLayoutShiftAttribution | undefined;
+let clsSessionAttributedShift: PerfLayoutShiftAttribution | undefined;
+let clsPeakShift: PerfLayoutShiftWindow | undefined;
 
 let longTaskCount = 0;
 let longTaskMaxMs = 0;
@@ -232,16 +290,27 @@ let totalBlockingTimeMs = 0;
 const longTaskBuffer: LongTaskRecord[] = [];
 /** Rolling window of `[endTime, duration]` pairs (performance.now() timeline). */
 const longTaskWindow: Array<[number, number]> = [];
+let longTaskSummary: ReturnType<typeof summarizeLongTaskWindow> | undefined;
+let longTaskSummaryExpiresAt = 0;
 
-const interactionDurations: number[] = [];
+const interactions = new Map<number, PerfInteractionAttribution>();
+let nextFallbackInteractionId = -1;
+let interactionSeq = 0;
+let cachedInteractionSeq = -1;
+let cachedInpMaxMs = 0;
+let cachedInpP95Ms = 0;
+let cachedWorstInteraction: PerfInteractionAttribution | undefined;
 
 let nextApiId = 1;
 let totalApiCalls = 0;
 let slowApiCount = 0;
 let slowApiOver500Count = 0;
-let maxApiDurationMs = 0;
+let peakRequest: NonNullable<FrontendPerfSnapshot["diagnostics"]>["peakRequest"];
 let errorApiCount = 0;
 const apiCallBuffer: ApiCallMetric[] = [];
+let apiSeq = 0;
+let cachedApiSeq = -1;
+let cachedApiP95Ms = 0;
 
 let fpsRafId: number | null = null;
 let fpsLastTs = 0;
@@ -255,6 +324,13 @@ const alertTimestamps = new Map<string, string>();
 
 const listeners = new Set<() => void>();
 let hudNotifyTimer: ReturnType<typeof setTimeout> | null = null;
+// Only published samples are shared. Explicit exports and baseline captures still read fresh metrics.
+let publishedHudSnapshot: FrontendPerfSnapshot | null = null;
+export function getPublishedHudSnapshot(): FrontendPerfSnapshot | null {
+  if (!hudOpen) return null;
+  return publishedHudSnapshot ??= getPerfSnapshot();
+}
+
 let cachedDomNodes = 0;
 let cachedDomNodesTs = 0;
 
@@ -266,6 +342,7 @@ function clearScheduledHudNotify() {
 }
 
 function notifyListeners() {
+  publishedHudSnapshot = null;
   clearScheduledHudNotify();
   for (const listener of listeners) {
     try {
@@ -281,12 +358,37 @@ function notifyListeners() {
  * bursts of longtasks, layout-shifts, or API calls never trigger synchronous
  * cascading React re-renders on the main thread.
  */
-function scheduleHudNotify() {
-  if (hudNotifyTimer !== null) return;
+function scheduleHudNotify(delayMs = 500) {
+  if (!hudOpen || fpsRafId !== null || hudNotifyTimer !== null || (typeof document !== "undefined" && document.visibilityState === "hidden")) return;
   hudNotifyTimer = setTimeout(() => {
     hudNotifyTimer = null;
     notifyListeners();
-  }, 180);
+  }, delayMs);
+}
+
+function getInteractionMetrics(): { inpMaxMs: number; inpP95Ms: number } {
+  if (cachedInteractionSeq === interactionSeq) {
+    return { inpMaxMs: cachedInpMaxMs, inpP95Ms: cachedInpP95Ms };
+  }
+  cachedInteractionSeq = interactionSeq;
+  const durations: number[] = [];
+  cachedWorstInteraction = undefined;
+  for (const sample of interactions.values()) {
+    durations.push(sample.durationMs);
+    if (!cachedWorstInteraction || sample.durationMs > cachedWorstInteraction.durationMs) cachedWorstInteraction = sample;
+  }
+  cachedInpMaxMs = cachedWorstInteraction?.durationMs ?? 0;
+  cachedInpP95Ms = computePercentile(durations, 95);
+  return { inpMaxMs: cachedInpMaxMs, inpP95Ms: cachedInpP95Ms };
+}
+
+function getApiP95DurationMs(): number {
+  if (cachedApiSeq === apiSeq) {
+    return cachedApiP95Ms;
+  }
+  cachedApiSeq = apiSeq;
+  cachedApiP95Ms = computePercentile(apiCallBuffer.map(item => item.durationMs), 95);
+  return cachedApiP95Ms;
 }
 
 function isInternalPerfTelemetryPath(path: string): boolean {
@@ -328,12 +430,13 @@ export function summarizeLongTaskWindow(
   return { count: entries.length, maxMs: round2(maxMs), totalBlockingTimeMs: round2(tbt) };
 }
 
-function pruneLongTaskWindow(now = perfNow()): void {
-  summarizeLongTaskWindow(longTaskWindow, now);
-}
-
-function readLongTaskWindow(now = perfNow()): { count: number; maxMs: number; totalBlockingTimeMs: number } {
-  return summarizeLongTaskWindow(longTaskWindow, now);
+function readLongTaskWindow(now = perfNow()): ReturnType<typeof summarizeLongTaskWindow> {
+  if (!longTaskSummary || now > longTaskSummaryExpiresAt) {
+    longTaskSummary = summarizeLongTaskWindow(longTaskWindow, now);
+    const oldest = longTaskWindow[0];
+    longTaskSummaryExpiresAt = oldest ? oldest[0] + PERF_LONG_TASK_WINDOW_MS : Infinity;
+  }
+  return longTaskSummary;
 }
 
 /** Shifts caused by the HUD repainting its own sections must not count against the page. */
@@ -419,7 +522,7 @@ function evaluateGuardrails(): PerfGuardrailSummary {
     });
   }
 
-  if (lcpMs !== null && lcpMs >= PERF_GUARDRAIL_BUDGETS.lcpMs) {
+  if (lcpSource === "native" && lcpMs !== null && lcpMs >= PERF_GUARDRAIL_BUDGETS.lcpMs) {
     activeIds.add("lcp");
     alerts.push({
       id: "lcp",
@@ -431,8 +534,8 @@ function evaluateGuardrails(): PerfGuardrailSummary {
     });
   }
 
-  const inpMaxMs = interactionDurations.length > 0 ? round2(Math.max(...interactionDurations)) : 0;
-  if (interactionDurations.length > 0 && inpMaxMs > PERF_GUARDRAIL_BUDGETS.inpMaxMs) {
+  const { inpMaxMs } = getInteractionMetrics();
+  if (interactions.size > 0 && inpMaxMs > PERF_GUARDRAIL_BUDGETS.inpMaxMs) {
     activeIds.add("inp");
     alerts.push({
       id: "inp",
@@ -470,14 +573,14 @@ function evaluateGuardrails(): PerfGuardrailSummary {
     });
   }
 
-  if (slowApiOver500Count > 0 && maxApiDurationMs > PERF_GUARDRAIL_BUDGETS.slowApiMs) {
+  if (peakRequest) {
     activeIds.add("slow-api");
     alerts.push({
       id: "slow-api",
       metric: "Slow API",
-      value: round2(maxApiDurationMs),
+      value: peakRequest.durationMs,
       budget: PERF_GUARDRAIL_BUDGETS.slowApiMs,
-      severity: maxApiDurationMs >= 1200 ? "bad" : "warn",
+      severity: peakRequest.durationMs >= 1200 ? "bad" : "warn",
       timestamp: resolveAlertTimestamp("slow-api"),
     });
   }
@@ -551,28 +654,64 @@ export function parseServerTimingHeader(raw: string | null | undefined): ServerT
 
 function formatElementTag(el: Element | null | undefined): string {
   if (!el) return "";
-  const id = el.id ? `#${el.id.slice(0, 18)}` : "";
-  if (id) return id;
   if (typeof el.className === "string" && el.className.trim()) {
-    const tokens = el.className.trim().split(/\s+/);
-    const primary = tokens.find(tok => tok !== "os-window") ?? tokens[0]!;
-    return `.${primary.slice(0, 18)}`;
+    const primary = el.className.trim().split(/\s+/).find(token => token !== "os-window" && /^[\w-]+$/.test(token));
+    if (primary) return `.${primary.slice(0, 64)}`;
   }
+  if (/^[\w-]{1,48}$/.test(el.id)) return `#${el.id}`;
   return (el.tagName || "NODE").toLowerCase();
 }
 
-function readNavigationTtfbMs(): number | null {
-  if (typeof performance === "undefined" || typeof performance.getEntriesByType !== "function") return null;
-  try {
-    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-    if (!nav) return null;
-    const delta = nav.responseStart - nav.requestStart;
-    if (Number.isFinite(delta) && delta >= 0) return round2(delta);
-    if (Number.isFinite(nav.responseStart) && nav.responseStart >= 0) return round2(nav.responseStart);
-  } catch {
-    /* Ignore unsupported environments. */
+function describeLayoutShift(entry: LayoutShiftEntry): PerfLayoutShiftAttribution {
+  const attribution: PerfLayoutShiftAttribution = { startTimeMs: round2(entry.startTime), score: entry.value };
+  for (const source of entry.sources ?? []) {
+    const node = source.node;
+    const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
+    if (element?.closest(".bm-perf-hud")) {
+      attribution.hasHudSource = true;
+      continue;
+    }
+    if (attribution.node) continue;
+    const tag = formatElementTag(element);
+    if (!tag) continue;
+    attribution.node = tag;
+    if (source.previousRect && source.currentRect) {
+      attribution.dx = Math.round(source.currentRect.x - source.previousRect.x);
+      attribution.dy = Math.round(source.currentRect.y - source.previousRect.y);
+    }
   }
-  return null;
+  return attribution;
+}
+
+function describeInteraction(entry: EventTimingEntry, durationMs: number): PerfInteractionAttribution {
+  const element = entry.target?.nodeType === 1 ? entry.target as Element : entry.target?.parentElement;
+  const control = element?.closest("button, a[href], input, select, textarea, [role='button'], [role='tab'], [role='menuitem']");
+  const tag = formatElementTag(control ?? element);
+  const timing: PerfInteractionAttribution = { durationMs, event: entry.name, ...(tag ? { target: tag } : {}) };
+  if (Number.isFinite(entry.startTime)) timing.startTimeMs = round2(entry.startTime);
+  const { processingStart, processingEnd } = entry;
+  if (typeof processingStart === "number" && typeof processingEnd === "number") {
+    timing.inputDelayMs = round2(Math.max(0, processingStart - entry.startTime));
+    timing.handlerMs = round2(Math.max(0, processingEnd - processingStart));
+    timing.presentationDelayMs = round2(Math.max(0, entry.startTime + durationMs - processingEnd));
+  }
+  return timing;
+}
+
+function readNavigationTiming(): PerformanceNavigationTiming | undefined {
+  if (typeof performance === "undefined" || typeof performance.getEntriesByType !== "function") return;
+  try {
+    return performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readNavigationTtfbMs(nav: PerformanceNavigationTiming | undefined): number | null {
+  if (!nav) return null;
+  const delta = nav.responseStart - nav.requestStart;
+  if (Number.isFinite(delta) && delta >= 0) return round2(delta);
+  return Number.isFinite(nav.responseStart) && nav.responseStart >= 0 ? round2(nav.responseStart) : null;
 }
 
 function readMemorySnapshot(): {
@@ -629,7 +768,7 @@ function startFpsMeter() {
   if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
   frameDurations.length = 0;
   fpsLastTs = 0;
-  fpsLastNotifyTs = 0;
+  fpsLastNotifyTs = perfNow();
 
   const tick = (now: number) => {
     if (!hudOpen) {
@@ -675,7 +814,13 @@ export function recordApiMetric(entry: Omit<ApiCallMetric, "id" | "slow"> & { sl
   if (slow) slowApiCount += 1;
   if (durationMs > GUARDRAIL_SLOW_API_MS) {
     slowApiOver500Count += 1;
-    if (durationMs > maxApiDurationMs) maxApiDurationMs = durationMs;
+    if (!peakRequest || durationMs > peakRequest.durationMs) {
+      const serverAppMs = entry.serverTiming.find(metric => metric.name === "app")?.durMs;
+      peakRequest = {
+        method: entry.method, path: entry.path.split(/[?#]/, 1)[0] ?? "", timestamp: entry.timestamp, durationMs,
+        ...(serverAppMs != null ? { serverAppMs } : {}),
+      };
+    }
   }
   if (!entry.ok || entry.status >= 400 || entry.status === 0) errorApiCount += 1;
   apiCallBuffer.unshift({
@@ -687,8 +832,9 @@ export function recordApiMetric(entry: Omit<ApiCallMetric, "id" | "slow"> & { sl
   if (apiCallBuffer.length > MAX_API_CALLS) {
     apiCallBuffer.length = MAX_API_CALLS;
   }
+  apiSeq += 1;
   emitStatusIfChanged();
-  if (hudOpen) scheduleHudNotify();
+  scheduleHudNotify(500);
 }
 
 export function getPerfBaseline(): PerfBaselineSnapshot | null {
@@ -701,7 +847,7 @@ export function pinPerfBaseline(): PerfBaselineSnapshot {
     version: 1,
     pinnedAt: new Date().toISOString(),
     workspace: snap.workspace,
-    lcpMs: snap.webVitals.lcpMs,
+    lcpMs: snap.diagnostics?.lcpSource === "visibility-estimate" ? null : snap.webVitals.lcpMs,
     inpMaxMs: snap.webVitals.inpMaxMs,
     cls: snap.webVitals.cls,
     fcpMs: snap.webVitals.fcpMs,
@@ -735,6 +881,7 @@ export function clearPerfBaseline(): void {
 
 export function getPerfSnapshot(): FrontendPerfSnapshot {
   const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const nav = readNavigationTiming();
   if (
     typeof document !== "undefined" &&
     typeof document.getElementsByTagName === "function" &&
@@ -747,9 +894,8 @@ export function getPerfSnapshot(): FrontendPerfSnapshot {
   }
   const domNodes = cachedDomNodes;
   const memory = readMemorySnapshot();
-  const inpMaxMs = interactionDurations.length > 0 ? round2(Math.max(...interactionDurations)) : 0;
-  const inpP95Ms = computePercentile(interactionDurations, 95);
-  const apiDurations = apiCallBuffer.map(item => item.durationMs);
+  const { inpMaxMs, inpP95Ms } = getInteractionMetrics();
+  const apiP95DurationMs = getApiP95DurationMs();
   const guardrails = evaluateGuardrails();
 
   return {
@@ -761,16 +907,29 @@ export function getPerfSnapshot(): FrontendPerfSnapshot {
     alerts: guardrails.alerts,
     guardrails,
     baseline: pinnedBaseline,
+    diagnostics: {
+      timeOriginMs: typeof performance !== "undefined" ? (performance.timeOrigin ?? null) : null,
+      requestStartMs: nav?.requestStart ?? null,
+      responseStartMs: nav?.responseStart ?? null,
+      initialVisibility: nativeInitialVisibility ?? initialVisibility,
+      initialVisibilitySource: nativeInitialVisibility !== null ? "browser" : initialVisibility !== null ? "monitor" : null,
+      firstVisibleMs: nativeFirstVisibleMs ?? firstVisibleMs,
+      lcpSource,
+      longFrames: [...longFrames],
+      ...(clsPeakShift ? { peakLayoutShift: clsPeakShift } : {}),
+      ...(peakRequest ? { peakRequest } : {}),
+      ...(cachedWorstInteraction ? { worstInteraction: cachedWorstInteraction } : {}),
+    },
     webVitals: {
-      ttfbMs: readNavigationTtfbMs(),
+      ttfbMs: readNavigationTtfbMs(nav),
       fcpMs,
       lcpMs,
       lcpElement,
       cls: Math.round(clsMaxSessionValue * 10000) / 10000,
-      ...(clsElement ? { clsElement } : {}),
+      ...(clsPeakShift?.topShift.node ? { clsElement: clsPeakShift.topShift.node } : {}),
       inpMaxMs,
       inpP95Ms,
-      interactionCount: interactionDurations.length,
+      interactionCount: interactions.size,
     },
     longTasks: {
       ...readLongTaskWindow(now),
@@ -788,7 +947,7 @@ export function getPerfSnapshot(): FrontendPerfSnapshot {
       slowOver300msCount: slowApiCount,
       slowOver500msCount: slowApiOver500Count,
       errorCount: errorApiCount,
-      p95DurationMs: computePercentile(apiDurations, 95),
+      p95DurationMs: apiP95DurationMs,
       recent: [...apiCallBuffer],
     },
   };
@@ -799,20 +958,26 @@ export function resetPerfCounters(): void {
   clsSessionValue = 0;
   clsSessionFirstTs = 0;
   clsSessionPrevTs = 0;
-  clsLargestShiftValue = 0;
-  clsElement = "";
+  clsSessionCount = 0;
+  clsSessionTopShift = undefined;
+  clsSessionAttributedShift = undefined;
+  clsPeakShift = undefined;
   longTaskCount = 0;
   longTaskMaxMs = 0;
   totalBlockingTimeMs = 0;
   longTaskBuffer.length = 0;
   longTaskWindow.length = 0;
-  interactionDurations.length = 0;
+  longTaskSummary = undefined;
+  longFrames.length = 0;
+  interactions.clear();
+  interactionSeq += 1;
   totalApiCalls = 0;
   slowApiCount = 0;
   slowApiOver500Count = 0;
-  maxApiDurationMs = 0;
+  peakRequest = undefined;
   errorApiCount = 0;
   apiCallBuffer.length = 0;
+  apiSeq += 1;
   frameDurations.length = 0;
   cachedDomNodesTs = 0;
   alertTimestamps.clear();
@@ -985,6 +1150,13 @@ export function installPerfMonitor(): BetterMePerfGlobal {
   installed = true;
 
   installFetchInterceptor();
+  if (typeof document !== "undefined") initialVisibility = document.visibilityState;
+  observeSafely("visibility-state", { buffered: true }, entries => {
+    for (const entry of entries) {
+      if (entry.startTime === 0 && (entry.name === "hidden" || entry.name === "visible")) nativeInitialVisibility = entry.name;
+      if (entry.name === "visible") nativeFirstVisibleMs = Math.min(nativeFirstVisibleMs ?? Infinity, round2(entry.startTime));
+    }
+  });
 
   observeSafely("paint", { buffered: true }, entries => {
     let changed = false;
@@ -996,7 +1168,7 @@ export function installPerfMonitor(): BetterMePerfGlobal {
     }
     if (changed) {
       emitStatusIfChanged();
-      if (hudOpen) notifyListeners();
+      scheduleHudNotify();
     }
     scheduleHiddenBootLcpFallback();
   });
@@ -1004,18 +1176,19 @@ export function installPerfMonitor(): BetterMePerfGlobal {
   observeSafely("largest-contentful-paint", { buffered: true }, entries => {
     for (const entry of entries as LcpEntry[]) {
       lcpMs = round2(entry.startTime);
+      lcpSource = "native";
       hiddenBootFallbackPending = false;
       const tag = formatElementTag(entry.element);
       if (tag) lcpElement = tag;
     }
     emitStatusIfChanged();
-    if (hudOpen) notifyListeners();
+    scheduleHudNotify();
   });
 
   observeSafely("layout-shift", { buffered: true }, entries => {
     let updatedMax = false;
     for (const entry of entries as LayoutShiftEntry[]) {
-      if (entry.hadRecentInput || typeof entry.value !== "number" || isPerfHudLayoutShift(entry)) continue;
+      if (entry.hadRecentInput || !Number.isFinite(entry.value) || entry.value <= 0 || isPerfHudLayoutShift(entry)) continue;
       if (
         clsSessionValue > 0 &&
         entry.startTime - clsSessionPrevTs < 1000 &&
@@ -1025,28 +1198,29 @@ export function installPerfMonitor(): BetterMePerfGlobal {
       } else {
         clsSessionFirstTs = entry.startTime;
         clsSessionValue = entry.value;
+        clsSessionCount = 0;
+        clsSessionTopShift = undefined;
+        clsSessionAttributedShift = undefined;
       }
       clsSessionPrevTs = entry.startTime;
-      if (entry.value > clsLargestShiftValue && entry.sources?.length) {
-        for (const source of entry.sources) {
-          const node = source.node;
-          const el = node && node.nodeType === 1 ? (node as Element) : node?.parentElement;
-          const tag = formatElementTag(el);
-          if (tag) {
-            clsLargestShiftValue = entry.value;
-            clsElement = tag;
-            break;
-          }
-        }
+      clsSessionCount += 1;
+      if (!clsSessionAttributedShift || entry.value > clsSessionAttributedShift.score) {
+        const shift = describeLayoutShift(entry);
+        if (shift.node) clsSessionAttributedShift = shift;
+        if (!clsSessionTopShift || entry.value > clsSessionTopShift.score) clsSessionTopShift = shift;
       }
-      if (clsSessionValue > clsMaxSessionValue) {
+      if (clsSessionTopShift && clsSessionValue > clsMaxSessionValue) {
         clsMaxSessionValue = clsSessionValue;
+        clsPeakShift = {
+          count: clsSessionCount, topShift: clsSessionTopShift,
+          ...(!clsSessionTopShift.node && clsSessionAttributedShift ? { attributedShift: clsSessionAttributedShift } : {}),
+        };
         updatedMax = true;
       }
     }
     if (updatedMax) {
       emitStatusIfChanged();
-      if (hudOpen) scheduleHudNotify();
+      scheduleHudNotify(1_000);
     }
   });
 
@@ -1066,35 +1240,43 @@ export function installPerfMonitor(): BetterMePerfGlobal {
         longTaskBuffer.length = MAX_LONG_TASKS;
       }
     }
-    pruneLongTaskWindow();
+    longTaskSummary = undefined;
     if (longTaskWindow.length > MAX_LONG_TASK_WINDOW_ENTRIES) {
       longTaskWindow.splice(0, longTaskWindow.length - MAX_LONG_TASK_WINDOW_ENTRIES);
     }
     emitStatusIfChanged();
-    if (hudOpen) scheduleHudNotify();
+    scheduleHudNotify(1_000);
+  });
+
+  observeSafely("long-animation-frame", { buffered: true }, entries => {
+    for (const entry of entries) {
+      const frame = projectPerfLongFrame(entry, window.location.origin);
+      if (!frame) continue;
+      longFrames.unshift(frame);
+      if (longFrames.length > MAX_LONG_FRAMES) longFrames.length = MAX_LONG_FRAMES;
+    }
   });
 
   observeSafely("event", { buffered: true, durationThreshold: 16 } as PerformanceObserverInit, entries => {
     let recorded = false;
     for (const entry of entries as EventTimingEntry[]) {
-      const isDiscrete =
-        (typeof entry.interactionId === "number" && entry.interactionId > 0) ||
-        entry.name === "click" ||
-        entry.name === "keydown" ||
-        entry.name === "keyup" ||
-        entry.name === "pointerdown" ||
-        entry.name === "pointerup" ||
-        entry.name === "input";
-      if (!isDiscrete) continue;
-      interactionDurations.push(round2(entry.duration));
-      if (interactionDurations.length > MAX_INTERACTIONS) {
-        interactionDurations.shift();
+      if (entry.interactionId === 0) continue;
+      const legacyEntry = entry.interactionId === undefined;
+      if (legacyEntry && !["click", "keydown", "keyup", "pointerdown", "pointerup", "input"].includes(entry.name)) continue;
+      const id = entry.interactionId ?? nextFallbackInteractionId--;
+      const duration = round2(entry.duration);
+      if ((interactions.get(id)?.durationMs ?? -1) >= duration) continue;
+      interactions.set(id, describeInteraction(entry, duration));
+      if (interactions.size > MAX_INTERACTIONS) {
+        const oldestId = interactions.keys().next().value;
+        if (oldestId !== undefined) interactions.delete(oldestId);
       }
       recorded = true;
     }
     if (recorded) {
+      interactionSeq += 1;
       emitStatusIfChanged();
-      if (hudOpen) scheduleHudNotify();
+      scheduleHudNotify(1_000);
     }
   });
 
@@ -1118,6 +1300,7 @@ export function installPerfMonitor(): BetterMePerfGlobal {
     if (document.visibilityState === "hidden") {
       stopFpsMeter();
     } else {
+      if (initialVisibility === "hidden") firstVisibleMs ??= round2(perfNow());
       scheduleHiddenBootLcpFallback();
       if (hudOpen) startFpsMeter();
     }

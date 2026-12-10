@@ -89,6 +89,7 @@ async function click(label: string, init?: { shiftKey?: boolean }) {
 async function mountShell(initialPreferences?: Record<string, unknown>) {
   function Harness() {
     const [page, setPage] = React.useState<import("../src/components/desktop/desktop-app-registry").DesktopPage>("resume");
+    const [mainHidden, setMainHidden] = React.useState(false);
     const [draft, setDraft] = React.useState("合成草稿");
     React.useLayoutEffect(() => {
       const stage = dom.document.querySelector<HTMLElement>(".os-stage")!;
@@ -99,7 +100,7 @@ async function mountShell(initialPreferences?: Record<string, unknown>) {
     }, []);
     return h(
       DesktopShell,
-      { page, onNavigate: setPage, onDesign() {}, onHistory() {}, onAiConfig() {}, onNetwork() {} },
+      { page, mainHidden, setMainHidden, onNavigate: setPage, onDesign() {}, onHistory() {}, onAiConfig() {}, onNetwork() {} },
       h("textarea", {
         "aria-label": "合成编辑器",
         value: draft,

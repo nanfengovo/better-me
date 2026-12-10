@@ -144,11 +144,9 @@ const MenuBarPerfButton = memo(function MenuBarPerfButton({
     >
       <Activity size={12.5} strokeWidth={2.1} />
       <span className="os-menubar-perf-dot" data-perf-status={perfState.status} aria-hidden="true" />
-      {perfState.alertCount > 0 && (
-        <span className="os-menubar-perf-badge" aria-hidden="true">
-          {perfState.alertCount > 9 ? "9+" : perfState.alertCount}
-        </span>
-      )}
+      <span className="os-menubar-perf-badge" data-active={perfState.alertCount > 0} aria-hidden="true">
+        {perfState.alertCount > 9 ? "9+" : String(perfState.alertCount)}
+      </span>
     </button>
   );
 });

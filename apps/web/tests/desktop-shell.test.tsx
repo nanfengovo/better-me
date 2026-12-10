@@ -73,11 +73,12 @@ async function mount() {
   function Harness() {
     const [page, setPage] = React.useState<import("../src/components/desktop/desktop-app-registry").DesktopPage>("resume");
     const [draft, setDraft] = React.useState("合成草稿");
+    const [mainHidden, setMainHidden] = React.useState(false);
     React.useLayoutEffect(() => {
       const stage = dom.document.querySelector<HTMLElement>(".os-stage")!;
       Object.defineProperty(stage, "getBoundingClientRect", { configurable: true, value: () => new dom.DOMRect(0, 34, dom.innerWidth, dom.innerHeight - 34) });
     }, []);
-    return h(DesktopShell, { page, onNavigate: setPage, onDesign() {}, onHistory() {}, onAiConfig() { aiOpens++; }, onNetwork() { networkOpens++; } },
+    return h(DesktopShell, { page, mainHidden, setMainHidden, onNavigate: setPage, onDesign() {}, onHistory() {}, onAiConfig() { aiOpens++; }, onNetwork() { networkOpens++; } },
       h("textarea", { "aria-label": "合成编辑器", value: draft, onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(event.target.value) }), h("output", null, page));
   }
   const host = dom.document.createElement("div"); dom.document.body.append(host); root = createRoot(host);
@@ -86,7 +87,7 @@ async function mount() {
 afterEach(async () => { if (root) await flush(() => root!.unmount()); root = undefined; await dom.happyDOM.cancelAsync(); dom.document.body.replaceChildren(); dom.localStorage.clear(); dom.happyDOM.setWindowSize({ width: 1280, height: 900 }); aiOpens = 0; networkOpens = 0; });
 
 test("old Vork presets resolve to JPEG, and switching away from a missing wallpaper restores the image", async () => {
-  const props = { page: "resume" as const, onNavigate() {}, onDesign() {}, onHistory() {}, onAiConfig() {}, onNetwork() {} };
+  const props = { page: "resume" as const, mainHidden: false, setMainHidden() {}, onNavigate() {}, onDesign() {}, onHistory() {}, onAiConfig() {}, onNetwork() {} };
   function Harness() {
     const { setDesktopPreferences } = useUiPreferences();
     return h(DesktopShell, props,
@@ -449,9 +450,13 @@ test("dragging stays inside viewport bounds and owned gestures stop on release, 
   assert.equal(window.style.getPropertyValue("--window-x"), "350px");
   await flush(() => toolbar.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 7, clientX: 400, clientY: 270 })));
   await flush(() => toolbar.dispatchEvent(new dom.PointerEvent("pointermove", { bubbles: true, pointerId: 7, clientX: -4000, clientY: 270 })));
+  assert.equal(window.style.getPropertyValue("--window-x"), "350px", "the editor keeps its layout origin during drag");
+  assert.match(window.style.translate, /^-\d+px /, "the window presents live movement as a translation");
   assert.ok(dom.document.querySelector(".os-snap-guide.is-left"));
   await flush(() => toolbar.dispatchEvent(new dom.PointerEvent("pointercancel", { bubbles: true, pointerId: 7 })));
   assert.equal(window.dataset.snapMode, "custom", "cancellation must not adopt the snap preview");
+  assert.equal(window.style.getPropertyValue("--window-x"), "8px", "the last visible position is committed at release");
+  assert.ok(!window.style.translate, "committed geometry has no residual translation");
   assert.equal(dom.document.querySelector(".os-snap-guide"), null);
   await flush(() => toolbar.dispatchEvent(new dom.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 7, clientX: 400, clientY: 270 })));
   await flush(() => { dom.happyDOM.setWindowSize({ width: 640, height: 500 }); dom.dispatchEvent(new dom.Event("resize")); });
