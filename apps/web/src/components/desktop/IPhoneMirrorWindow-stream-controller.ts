@@ -108,6 +108,7 @@ export function useMirrorStreamController({
   const autoConnectAttemptedRef = useRef(false);
   const pillTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const anchorSyncRafRef = useRef<number>(0);
+  const forceAnchorSyncRef = useRef(false);
   const singleWindowModeRef = useRef(singleWindowMode);
   singleWindowModeRef.current = singleWindowMode;
   const lastSyncedAnchorRef = useRef<MirrorScreenAnchor | null>(null);
@@ -128,7 +129,11 @@ export function useMirrorStreamController({
   const restoreHiddenNativeMirrorWindow = useCallback(() => {
     if (!nativeMirrorHiddenRef.current) return;
     nativeMirrorHiddenRef.current = false;
-    void showNativeMirrorWindow().catch(() => {});
+    // The native restore action raises iPhone Mirroring. Keep an ended
+    // background preview from switching the user's active application.
+    if (openRef.current && isMirrorDocumentVisible()) {
+      void showNativeMirrorWindow().catch(() => {});
+    }
   }, []);
 
   const commitRemoteState = useCallback(
@@ -151,17 +156,23 @@ export function useMirrorStreamController({
     decoderRef.current?.attachCanvas(el);
   }, []);
 
-  const scheduleAnchorSync = useCallback(() => {
-    if (anchorSyncRafRef.current) cancelAnimationFrame(anchorSyncRafRef.current);
+  const scheduleAnchorSync = useCallback((onlyIfChanged = false) => {
+    // Explicit user actions also reassert the position on the native side.
+    if (!onlyIfChanged) forceAnchorSyncRef.current = true;
+    if (anchorSyncRafRef.current) return;
     anchorSyncRafRef.current = requestAnimationFrame(() => {
       anchorSyncRafRef.current = 0;
+      const force = forceAnchorSyncRef.current;
+      forceAnchorSyncRef.current = false;
       if (!mountedRef.current || !openRef.current || !singleWindowModeRef.current) return;
       if (!isWsLiveRef.current || connectionKindRef.current !== "ws-ios") return;
       if (!isMirrorDocumentVisible()) return;
       const session = wsSessionRef.current;
       if (!session) return;
       const anchor = computeMirrorScreenAnchor(windowRef.current, viewportScreenOffsetRef.current);
-      if (anchor) {
+      const previous = lastSyncedAnchorRef.current;
+      if (anchor && (force || !previous || anchor.screenX !== previous.screenX || anchor.screenY !== previous.screenY ||
+        anchor.width !== previous.width || anchor.height !== previous.height)) {
         lastSyncedAnchorRef.current = anchor;
         session.send({ type: "syncAnchor", ...anchor });
       }
@@ -202,6 +213,7 @@ export function useMirrorStreamController({
 
       resetRemotePointerState();
       lastSyncedAnchorRef.current = null;
+      forceAnchorSyncRef.current = false;
       composingRef.current = false;
       if (anchorSyncRafRef.current) {
         cancelAnimationFrame(anchorSyncRafRef.current);
@@ -346,9 +358,10 @@ export function useMirrorStreamController({
 
         let receivedAnyFrameOrMeta = false;
         let singleWindowSyncedOnConnect = false;
+        let lastMetaSignature: string | undefined;
         lastSyncedAnchorRef.current = null;
 
-        const applyIosSingleWindowOnConnect = () => {
+        const applyIosSingleWindowOnConnect = (onlyIfChanged = false) => {
           if (deviceType !== "ios-continuity") return;
           const activeWs = wsSessionRef.current;
           if (!activeWs) return;
@@ -372,7 +385,7 @@ export function useMirrorStreamController({
               activeWs.send({ type: "setSingleWindow", enabled: false });
             }
           } else if (singleWindowModeRef.current && isMirrorDocumentVisible()) {
-            scheduleAnchorSync();
+            scheduleAnchorSync(onlyIfChanged);
           }
         };
 
@@ -381,13 +394,20 @@ export function useMirrorStreamController({
           onMeta: (meta) => {
             if (attemptId !== connectAttemptIdRef.current) return;
             receivedAnyFrameOrMeta = true;
-            setStreamMeta(meta);
-            if (meta.width > 0 && meta.height > 0) setFrameDims({ width: meta.width, height: meta.height });
+            const signature = JSON.stringify(meta);
+            if (signature !== lastMetaSignature) {
+              lastMetaSignature = signature;
+              setStreamMeta(meta);
+            }
+            if (meta.width > 0 && meta.height > 0) {
+              setFrameDims(previous => previous.width === meta.width && previous.height === meta.height
+                ? previous : { width: meta.width, height: meta.height });
+            }
             setWsPhase("streaming");
             commitRemoteState(Boolean(meta.remoteControlSupported));
             if (meta.permissions?.accessibility === "denied") setAccessibilityPromptNeeded(true);
             if (meta.permissions?.screenRecording === "denied") setScreenRecPromptNeeded(true);
-            applyIosSingleWindowOnConnect();
+            applyIosSingleWindowOnConnect(true);
           },
           onStatus: (statusMsg) => {
             if (attemptId !== connectAttemptIdRef.current) return;

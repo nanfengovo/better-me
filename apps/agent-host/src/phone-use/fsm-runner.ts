@@ -257,8 +257,7 @@ export async function runSearchJobs(
   if (
     cls.state === "target_app_job_list" &&
     cls.currentQueryText &&
-    (cls.currentQueryText.toLowerCase() === searchText.toLowerCase() ||
-      cls.currentQueryText.toLowerCase() === keyword.toLowerCase())
+    cls.currentQueryText.toLowerCase() === searchText.toLowerCase()
   ) {
     trace.push(
       ctx.makeTrace("searching", "query_already_active", `当前已是「${cls.currentQueryText}」搜索结果，跳过重复输入`, true),
@@ -495,16 +494,27 @@ export async function runSearchJobs(
     };
   }
 
+  const topLabels = new Set(after.obs.blocks.filter((block) => block.center[1] < 0.28).map((block) => cleanText(block.text)));
+  const showsRequestedQuery = [...topLabels].some((label) => label.toLowerCase() === searchText.toLowerCase());
+  const bossRecommendations = platform === "boss" && !showsRequestedQuery &&
+    ["推荐", "附近", "最新"].every((label) => topLabels.has(label));
+  const reachedList = after.cls.state === "target_app_job_list" && after.cls.detectedPlatform === platform && !bossRecommendations;
+  if (!reachedList && !after.cls.humanGate) {
+    trace.push(ctx.makeTrace("searching", "search_not_verified", "提交后未确认进入目标平台的职位列表", false));
+  }
   return {
-    ok: !after.cls.humanGate,
+    ok: reachedList && !after.cls.humanGate,
     platform,
     keyword,
     ...(city ? { city } : {}),
     screenState: after.cls.state,
-    cards: after.obs.cards,
+    cards: reachedList ? after.obs.cards : [],
     humanGate: after.cls.humanGate,
     trace,
-    ...(after.cls.humanGate ? { error: after.cls.humanGate.reason } : {}),
+    ...(after.cls.humanGate ? { error: after.cls.humanGate.reason } : reachedList ? {} : {
+      error: "search_not_verified",
+      message: "未确认已进入搜索结果，请检查手机上的搜索页后再继续。",
+    }),
   };
 }
 

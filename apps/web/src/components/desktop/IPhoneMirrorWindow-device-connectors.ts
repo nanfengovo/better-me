@@ -139,10 +139,10 @@ export function useMirrorDeviceConnectors({
   const [selectedVideoDeviceId, setSelectedVideoDeviceId] = useState<string>("");
 
   const refreshEnvironment = useCallback(
-    async (signal?: AbortSignal, allowAutoConnect = false) => {
+    async (signal?: AbortSignal, allowAutoConnect = false, statusMode: "fresh" | "cached" = "fresh") => {
       setProbing(true);
       try {
-        const [status, inputs] = await Promise.all([probeMirrorEnvironment(signal), enumerateUsbVideoInputs()]);
+        const [status, inputs] = await Promise.all([probeMirrorEnvironment(signal, undefined, statusMode), enumerateUsbVideoInputs()]);
         if (signal?.aborted) return;
         setEnvStatus(status);
         setVideoInputs(inputs);
@@ -200,13 +200,14 @@ export function useMirrorDeviceConnectors({
 
   useEffect(() => {
     if (!open) {
-      autoConnectAttemptedRef.current = false;
-      userDisconnectedRef.current = false;
-      teardownAllRef.current({ notifyEndedToast: false });
+      if (!wsSessionRef.current && !activeStreamRef.current && !userDisconnectedRef.current) {
+        autoConnectAttemptedRef.current = false;
+        teardownAllRef.current({ notifyEndedToast: false });
+      }
       return;
     }
     const controller = new AbortController();
-    void refreshEnvironment(controller.signal, true);
+    void refreshEnvironment(controller.signal, true, "cached");
     const onDeviceChange = () => {
       void enumerateUsbVideoInputs().then((inputs) => {
         if (!controller.signal.aborted) setVideoInputs(inputs);
@@ -217,7 +218,7 @@ export function useMirrorDeviceConnectors({
       controller.abort();
       navigator.mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
     };
-  }, [autoConnectAttemptedRef, open, refreshEnvironment, teardownAllRef, userDisconnectedRef]);
+  }, [activeStreamRef, autoConnectAttemptedRef, open, refreshEnvironment, teardownAllRef, userDisconnectedRef, wsSessionRef]);
 
   useEffect(() => {
     const videoEl = videoRef.current;

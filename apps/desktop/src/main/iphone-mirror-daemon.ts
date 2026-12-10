@@ -413,7 +413,7 @@ export function createIphoneMirrorController(deps: IphoneMirrorControllerDeps) {
         if (parsed) lastHelperWindowId = parsed.windowId;
       }
     } else {
-      const openRes = await execFile("open", ["-b", IPHONE_MIRRORING_BUNDLE_ID], 2500);
+      const openRes = await execFile("open", ["-g", "-b", IPHONE_MIRRORING_BUNDLE_ID], 2500);
       if (openRes.code !== 0) return { ok: false, matchedSourceId: null, error: openRes.stderr.trim() || "Failed to launch iPhone Mirroring." };
       await sleep(450);
     }

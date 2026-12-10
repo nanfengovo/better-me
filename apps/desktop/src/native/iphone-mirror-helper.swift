@@ -305,7 +305,7 @@ private func runLaunchCommand() {
 
   if FileManager.default.fileExists(atPath: appUrl.path) {
     let config = NSWorkspace.OpenConfiguration()
-    config.activates = true
+    config.activates = false
     let semaphore = DispatchSemaphore(value: 0)
     NSWorkspace.shared.openApplication(at: appUrl, configuration: config) { _, _ in
       semaphore.signal()
@@ -1279,6 +1279,58 @@ private final class ControlDaemonContext: @unchecked Sendable {
     return true
   }
 
+  // Automated input targets this window's process. It leaves the macOS
+  // pointer, foreground application and system pasteboard alone.
+  private func sendBackgroundGesture(
+    type: String, command: [String: Any], window: MirrorWindowInfo
+  ) -> Bool {
+    let isTap = type == "tap"
+    let isBack = type == "action"
+    let start = mapNormalizedPoint(
+      window: window,
+      nxRaw: isTap ? command["nx"] : isBack ? 0.03 : (command["fromX"] ?? 0.5),
+      nyRaw: isTap ? command["ny"] : isBack ? 0.5 : (command["fromY"] ?? 0.74),
+      cropRaw: command["crop"]
+    )
+    let end = isTap ? start : mapNormalizedPoint(
+      window: window,
+      nxRaw: isBack ? 0.65 : (command["toX"] ?? 0.5),
+      nyRaw: isBack ? 0.5 : (command["toY"] ?? 0.26),
+      cropRaw: command["crop"]
+    )
+    let isRight = isTap && (command["button"] as? String) == "right"
+    let button: CGMouseButton = isRight ? .right : .left
+    func makeEvent(_ eventType: CGEventType, at point: CGPoint) -> CGEvent? {
+      let event = CGEvent(
+        mouseEventSource: privateEventSource, mouseType: eventType,
+        mouseCursorPosition: point, mouseButton: button
+      )
+      event?.setIntegerValueField(.mouseEventClickState, value: 1)
+      // Set the destination window explicitly for an occluded mirror.
+      event?.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowId))
+      event?.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowId))
+      return event
+    }
+    guard let down = makeEvent(isRight ? .rightMouseDown : .leftMouseDown, at: start),
+          let up = makeEvent(isRight ? .rightMouseUp : .leftMouseUp, at: end) else { return false }
+    down.postToPid(window.pid)
+    if isTap {
+      Thread.sleep(forTimeInterval: 0.035)
+    } else {
+      let requestedDuration = (command["durationMs"] as? NSNumber)?.doubleValue ?? (isBack ? 100 : 320)
+      let durationMs = min(max(requestedDuration.isFinite ? requestedDuration : 320, 80), 1200)
+      let steps = max(6, Int(durationMs / 16))
+      for step in 1...steps {
+        Thread.sleep(forTimeInterval: durationMs / Double(steps) / 1000)
+        let progress = Double(step) / Double(steps)
+        let point = CGPoint(x: start.x + (end.x - start.x) * progress, y: start.y + (end.y - start.y) * progress)
+        makeEvent(.leftMouseDragged, at: point)?.postToPid(window.pid)
+      }
+    }
+    up.postToPid(window.pid)
+    return true
+  }
+
   private func postSyntheticMouseUp(isRight: Bool, point: CGPoint, targetPid: pid_t?) {
     let upType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
     let mouseButton: CGMouseButton = isRight ? .right : .left
@@ -1968,6 +2020,12 @@ private final class ControlDaemonContext: @unchecked Sendable {
       emitReply(["ok": false, "error": "window_not_found"])
       return
     }
+    let background = (cmd["background"] as? Bool) == true
+    if background && (type == "tap" || type == "swipe" || (type == "action" && (cmd["action"] as? String) == "back")) {
+      let ok = sendBackgroundGesture(type: type, command: cmd, window: initialWindow)
+      emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+      return
+    }
     var targetWindow = initialWindow
 
     switch type {
@@ -2546,8 +2604,8 @@ private final class ControlDaemonContext: @unchecked Sendable {
         return
       }
       let mode = (cmd["mode"] as? String) ?? "paste"
-      if mode == "unicode" {
-        if singleWindowMode {
+      if background || mode == "unicode" {
+        if background || singleWindowMode {
           let targetPid = targetWindow.pid
           let scalars = Array(textValue.unicodeScalars)
           var ok = true
@@ -2644,7 +2702,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
     case "action":
       let actionName = (cmd["action"] as? String) ?? ""
       if actionName == "clear" {
-        if singleWindowMode {
+        if background || singleWindowMode {
           let targetPid = targetWindow.pid
           var ok = true
           for idx in 0..<18 {
@@ -2763,7 +2821,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
         return
       }
       let targetPid = targetWindow.pid
-      if singleWindowMode {
+      if background || singleWindowMode {
         let ok: Bool
         if let axId = spec.toolbarAxId,
            pressContinuityToolbarButton(pid: targetPid, axIdentifier: axId) {
@@ -2813,7 +2871,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
           let targetPid = targetWindow.pid
           let forceActivate = (cmd["activate"] as? Bool) == true
           let ok: Bool
-          if singleWindowMode && !forceActivate {
+          if background || (singleWindowMode && !forceActivate) {
             ok = postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: mapped, flags: flags)
           } else if singleWindowMode && forceActivate {
             ok = withTemporaryContinuityActivation(targetWindow: &targetWindow, holdAfterSec: 0.045) {
@@ -2835,7 +2893,7 @@ private final class ControlDaemonContext: @unchecked Sendable {
 
       let printable = text ?? (key.count == 1 ? key : nil)
       if let content = printable, !content.isEmpty {
-        if singleWindowMode {
+        if background || singleWindowMode {
           let targetPid = targetWindow.pid
           let scalars = Array(content.unicodeScalars)
           var ok = true
@@ -3886,8 +3944,12 @@ private let maxSandboxedImageBytes = 32 * 1024 * 1024
 
 private func canonicalRealPath(_ rawPath: String) -> String? {
   var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
-  guard let resolved = realpath(rawPath, &buf) else { return nil }
-  return String(cString: resolved)
+  return buf.withUnsafeMutableBufferPointer { ptr in
+    guard let base = ptr.baseAddress, let resolved = realpath(rawPath, base) else {
+      return nil
+    }
+    return String(cString: resolved)
+  }
 }
 
 private func isSymlinkPath(_ path: String) -> Bool {

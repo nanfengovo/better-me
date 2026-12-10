@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -19,6 +21,7 @@ import {
   Copy,
   Database,
   ExternalLink,
+  Layers,
   Loader2,
   Maximize2,
   Minimize2,
@@ -30,24 +33,30 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { privateStorage, subscribeIdentityChange } from "../../lib/identity";
+import { SelectMenu } from "../../design-system/components/SelectMenu";
+import { identityGenerationSnapshot, privateStorage, subscribeIdentityChange } from "../../lib/identity";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import {
   PHONE_PLATFORM_OPTIONS,
   PHONE_USE_VISION_CLOUD_CONSENT_KEY,
   buildPhoneJobDedupKey,
+  canImportPhoneJob,
   describeHumanGateReason,
   describePhoneCollectPhase,
   describePhoneScreenState,
   discoverPhoneApps,
+  formatPhoneUseErrorMessage,
   getPhoneCollectionStatus,
   getPhoneUseStatus,
   launchPhoneApp,
   observePhoneScreen,
   previewAndImportPhoneJobs,
+  importReviewedPhoneSession,
   resumePhoneCollection,
+  reviewPhoneCollectionJob,
   startPhoneCollect,
   stopPhoneCollection,
+  updatePhoneCollectionCriteria,
   type PhoneActionTraceEntry,
   type PhoneAppInstallState,
   type PhoneCollectPhase,
@@ -55,19 +64,31 @@ import {
   type PhoneCollectedJob,
   type PhoneDiscoveredApp,
   type PhoneHumanGate,
+  type PhoneJobReviewStatus,
   type PhonePlatform,
   type PhoneScreenState,
   type PhoneUseStatus,
 } from "../../services/phone-use-client";
 import type { DesktopPage } from "./DesktopDock";
 import { dispatchGlassToast } from "./DesktopToastStack";
+import {
+  PHONE_CITY_OPTIONS,
+  matchPhoneRoleSuggestions,
+} from "./phone-use-presets";
+import { PhoneCollectionMemory, phoneReviewChanges, type PhoneReviewChange } from "./PhoneCollectionMemory";
+import { PhoneSearchPreferenceControl } from "./PhoneSearchPreferenceControl";
+import { PhoneJobReviewBadge, PhoneJobReviewEvidence, PhoneJobReviewFilter } from "./PhoneJobReview";
+import { compatiblePhoneStack, PhoneResumeStackControl, rankPhoneJobsForResume, type PhoneResumeStack } from "./PhoneResumeStackControl";
 import "./phone-use-collector.css";
 
 const TARGET_COUNTS = [15, 25, 40] as const;
+const reviewOrder: Record<PhoneJobReviewStatus, number> = { matched: 0, pending: 1, excluded: 2 };
 const POLL_INTERVAL_MS = 1100;
 
 export interface PhoneUseCollectorDrawerProps {
   open: boolean;
+  suggestedRole?: string;
+  resumeStack?: PhoneResumeStack;
   anchorRef?: RefObject<HTMLElement | null>;
   anchorLayoutKey?: string;
   onDragPointerDown?: (event: ReactPointerEvent<HTMLElement>) => void;
@@ -75,6 +96,8 @@ export interface PhoneUseCollectorDrawerProps {
   onDragPointerUp?: (event: ReactPointerEvent<HTMLElement>) => void;
   onResetPosition?: () => void;
   onClose: () => void;
+  backgroundTarget?: HTMLElement | null;
+  onReveal?: () => void;
   onNavigate: (page: DesktopPage) => void;
 }
 
@@ -112,7 +135,7 @@ function buildJobCopyText(
   if (job.recruiterText) lines.push(`${t("招聘者", "Recruiter")}: ${job.recruiterText}`);
   if (job.tags.length > 0) lines.push(`${t("标签", "Tags")}: ${job.tags.join(" / ")}`);
   if (job.jdText?.trim()) {
-    lines.push("", `${t("完整 JD 职位描述", "Full JD")}:`, job.jdText.trim());
+    lines.push("", `${t("详情摘录", "JD excerpt")}:`, job.jdText.trim());
   }
   if (job.cardText?.trim()) {
     lines.push("", `${t("原始卡片识别摘要", "Card Summary")}:`, job.cardText.trim());
@@ -196,6 +219,8 @@ function formatScreenChipLabel(
 export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JSX.Element | null {
   const {
     open,
+    suggestedRole,
+    resumeStack,
     anchorRef,
     anchorLayoutKey,
     onDragPointerDown,
@@ -203,11 +228,15 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     onDragPointerUp,
     onResetPosition,
     onClose,
+    backgroundTarget,
+    onReveal,
     onNavigate,
   } = props;
   const { t } = useUiPreferences();
+  const roleListboxId = useId();
 
   const [wingSide, setWingSide] = useState<"left" | "right">("left");
+  const [statusIdentity, setStatusIdentity] = useState(identityGenerationSnapshot);
   const [engineStatus, setEngineStatus] = useState<PhoneUseStatus | null>(null);
   const [discoveredApps, setDiscoveredApps] = useState<PhoneDiscoveredApp[]>([]);
   const [activePlatform, setActivePlatform] = useState<PhonePlatform | null>(null);
@@ -216,7 +245,24 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
 
   const [platform, setPlatform] = useState<PhonePlatform>("boss");
   const [keyword, setKeyword] = useState<string>("");
+  const [selectedEvidence, setSelectedEvidence] = useState<string | null>(null);
+  const suggestedStack = compatiblePhoneStack(resumeStack, keyword);
+  const stackOption = resumeStack?.options.find(option => option.preference === suggestedStack);
+  // User consent is local to the evidence shown on this exact résumé edition.
+  const evidenceKey = stackOption ? JSON.stringify([resumeStack?.resumeId, stackOption.preference, stackOption.evidence, stackOption.source]) : null;
+  const preferredStack = selectedEvidence && selectedEvidence === evidenceKey ? suggestedStack : undefined;
   const [city, setCity] = useState<string>("");
+  const [newSalary, setNewSalary] = useState("");
+  const [salaryEdit, setSalaryEdit] = useState<{ sessionId: string; expectedVersion: number; raw: string } | null>(null);
+  const [changingCriteria, setChangingCriteria] = useState(false);
+  const [reviewChanges, setReviewChanges] = useState<PhoneReviewChange[] | null>(null);
+  const acceptedSession = useRef<PhoneCollectSessionState | null>(null);
+  const cityOptions = useMemo(() => PHONE_CITY_OPTIONS.map((opt) => ({
+    value: opt.value,
+    label: t(opt.labelZh, opt.labelEn),
+  })), [t]);
+  const [roleMenuOpen, setRoleMenuOpen] = useState<boolean>(false);
+  const [highlightedRoleIdx, setHighlightedRoleIdx] = useState<number>(-1);
   const [maxJobs, setMaxJobs] = useState<number>(25);
   const [openDetail, setOpenDetail] = useState<boolean>(false);
   const [visionCloudConsent, setVisionCloudConsent] = useState<boolean>(
@@ -228,6 +274,11 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   const [observing, setObserving] = useState(false);
   const [startingOrStopping, setStartingOrStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const activeReviewRequest = useRef(false);
+  const snapshotGeneration = useRef(0);
+  const currentSessionId = useRef<string | null>(null);
+  const [reviewFilter, setReviewFilter] = useState<PhoneJobReviewStatus | "all">("all");
   const [importing, setImporting] = useState(false);
 
   const [actionPhase, setActionPhase] = useState<PhoneCollectPhase | null>(null);
@@ -246,7 +297,22 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     jobs: PhoneCollectedJob[];
     selectedIds: Set<string>;
   }>(() => ({ jobs: [], selectedIds: new Set() }));
-  const { jobs, selectedIds } = jobListState;
+  const [targetedReview, setTargetedReview] = useState<{
+    sessionId: string;
+    criteriaVersion?: number;
+    jobs: PhoneCollectedJob[];
+    selectedIds: Set<string>;
+  } | null>(null);
+  const [showTargetedReview, setShowTargetedReview] = useState(false);
+  const showTargetResults = showTargetedReview && targetedReview !== null;
+  const { jobs, selectedIds } = showTargetResults ? targetedReview : jobListState;
+  const updateVisibleReview = useCallback((update: (prev: typeof jobListState) => typeof jobListState) => {
+    if (showTargetResults) {
+      setTargetedReview((prev) => prev ? { ...prev, ...update(prev) } : null);
+    } else {
+      setJobListState(update);
+    }
+  }, [showTargetResults]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [importedReceipt, setImportedReceipt] = useState<{
     count: number;
@@ -259,15 +325,17 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const discoveryRef = useRef<AbortController | null>(null);
+  const discoveryGeneration = useRef(0);
   const userSelectedPlatformRef = useRef(false);
   const copyResetTimerRef = useRef<number | null>(null);
-  const runningSessionRef = useRef<{ running: boolean; sessionId?: string }>({ running: false });
-  const abortedSessionKeyRef = useRef<string | null>(null);
+  const hydratedIdentityRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      discoveryRef.current?.abort();
       if (copyResetTimerRef.current !== null && typeof window !== "undefined") {
         window.clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
@@ -299,10 +367,12 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    void getPhoneUseStatus(controller.signal)
+    const generation = discoveryGeneration.current;
+    void getPhoneUseStatus(controller.signal, undefined, "cached")
       .then((res) => {
-        if (controller.signal.aborted || !mountedRef.current) return;
+        if (controller.signal.aborted || !mountedRef.current || statusIdentity !== identityGenerationSnapshot()) return;
         setEngineStatus(res);
+        if (generation !== discoveryGeneration.current) return;
         if (res.discoveredApps && res.discoveredApps.length > 0) {
           setDiscoveredApps(res.discoveredApps);
         }
@@ -318,7 +388,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         /* Degrade silently when backend status probe is offline */
       });
     return () => controller.abort();
-  }, [open]);
+  }, [open, statusIdentity]);
 
   const discoveredByPlatform = useMemo(() => {
     const map = new Map<PhonePlatform, PhoneDiscoveredApp>();
@@ -337,6 +407,28 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     () => discoveredApps.filter((app) => app.installState === "not_installed").length,
     [discoveredApps],
   );
+
+  const installedPlatforms = useMemo(
+    () => discoveredApps.filter((app) => app.installState === "installed").map((app) => app.platform),
+    [discoveredApps],
+  );
+
+  const roleMatch = useMemo(
+    () => matchPhoneRoleSuggestions(keyword, suggestedRole),
+    [keyword, suggestedRole],
+  );
+
+  const keywordWrapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open || !roleMenuOpen || typeof window === "undefined") return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!keywordWrapRef.current?.contains(event.target as Node)) {
+        setRoleMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [open, roleMenuOpen]);
 
   const updatePlatformAppState = useCallback(
     (
@@ -414,6 +506,27 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   const syncSessionSnapshot = useCallback(
     (nextSession: PhoneCollectSessionState | null) => {
       if (!nextSession) return;
+      hydratedIdentityRef.current = identityGenerationSnapshot();
+      const previous = acceptedSession.current;
+      if (previous?.sessionId === nextSession.sessionId && previous.criteriaVersion !== undefined
+        && (nextSession.criteriaVersion ?? 0) < previous.criteriaVersion) return;
+      const changedVersion = previous?.sessionId === nextSession.sessionId && previous.criteriaVersion !== nextSession.criteriaVersion;
+      if (currentSessionId.current !== nextSession.sessionId) {
+        setReviewFilter("all");
+        setReviewChanges(null);
+        setSalaryEdit(null);
+        if (nextSession.status === "running" || nextSession.status === "paused_for_human") {
+          setKeyword(nextSession.keyword ?? "");
+          setCity(nextSession.city ?? "");
+          setOpenDetail(nextSession.openDetail);
+          setMaxJobs(nextSession.maxJobs);
+        }
+      } else if (changedVersion && previous) {
+        setReviewChanges(phoneReviewChanges(previous, nextSession));
+        setSalaryEdit(null);
+      }
+      acceptedSession.current = nextSession;
+      currentSessionId.current = nextSession.sessionId;
       setSession(nextSession);
       setTraceSource("session");
       if (nextSession.screenState) {
@@ -423,88 +536,124 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
           setActivePlatform(nextSession.platform);
           setDetectedPlatform(nextSession.platform);
         }
+      } else if (nextSession.allApps && nextSession.status === "running") {
+        updatePlatformAppState(nextSession.platform, { installState: "installed", active: true });
+        setActivePlatform(nextSession.platform);
       }
-      if (nextSession.jobs.length > 0) {
-        mergeIncomingJobs(nextSession.jobs);
+      if (nextSession.reviewedJobs || nextSession.keyword || nextSession.city) {
+        setShowTargetedReview(true);
+        setTargetedReview((prev) => {
+          const sameRun = prev?.sessionId === nextSession.sessionId;
+          const oldEligible = new Set(sameRun ? prev.jobs.filter(canImportPhoneJob).map((job) => job.id) : []);
+          const reviewed = nextSession.reviewedJobs ?? nextSession.jobs;
+          const selectedIds = new Set(reviewed.filter((job) => canImportPhoneJob(job) && (
+            (!changedVersion && !oldEligible.has(job.id)) || prev?.selectedIds.has(job.id)
+          )).map((job) => job.id));
+          return { sessionId: nextSession.sessionId, criteriaVersion: nextSession.criteriaVersion, jobs: reviewed, selectedIds };
+        });
+      } else {
+        setShowTargetedReview(false);
+        if (nextSession.jobs.length > 0) mergeIncomingJobs(nextSession.jobs);
       }
       if (nextSession.humanGate) {
         setObserveGate(null);
         setActionGate(null);
       }
-      if (nextSession.status === "failed" && nextSession.error) {
-        setErrorBanner(nextSession.error);
+      if (nextSession.status === "failed") {
+        setErrorBanner(
+          formatPhoneUseErrorMessage(
+            nextSession.error,
+            t,
+            t("自动采集出错，请重试", "Auto collection failed, please retry"),
+          ),
+        );
       }
     },
-    [mergeIncomingJobs, updatePlatformAppState],
+    [mergeIncomingJobs, t, updatePlatformAppState],
   );
 
   const isRunning = session?.status === "running";
+  const canStop = isRunning || session?.status === "paused_for_human";
+  const editingRun = canStop && session?.criteriaVersion !== undefined;
+  const salaryDraft = editingRun ? salaryEdit?.raw ?? String(session.minMonthlyCny ?? "") : newSalary;
+  const parsedSalary = salaryDraft.trim() ? Number(salaryDraft.trim()) : undefined;
+  const validSalary = parsedSalary === undefined || (/^\d+$/.test(salaryDraft.trim()) && Number.isSafeInteger(parsedSalary) && parsedSalary > 0);
+  const hasSalaryEdit = Boolean(editingRun && salaryEdit && (!validSalary || parsedSalary !== session?.minMonthlyCny));
   const activeSessionId = session?.sessionId;
-  runningSessionRef.current = { running: isRunning, sessionId: activeSessionId };
-
-  const abortRunningCollection = useCallback(() => {
-    const current = runningSessionRef.current;
-    if (!current.running) return;
-    const sessionKey = current.sessionId ?? "__active__";
-    if (abortedSessionKeyRef.current === sessionKey) return;
-    abortedSessionKeyRef.current = sessionKey;
-    runningSessionRef.current = { running: false, sessionId: current.sessionId };
-    void stopPhoneCollection({ sessionId: current.sessionId })
-      .then((stopped) => {
-        if (mountedRef.current && stopped) {
-          syncSessionSnapshot(stopped);
-        }
-      })
-      .catch(() => {
-        /* Best-effort backend hardware abort when drawer closes or unmounts. */
-      });
-  }, [syncSessionSnapshot]);
-
-  // Abort headless phone swipes whenever the drawer closes (open: true -> false) or unmounts
-  const prevOpenRef = useRef(open);
-  useEffect(() => {
-    if (prevOpenRef.current && !open) {
-      abortRunningCollection();
-    }
-    prevOpenRef.current = open;
-  }, [abortRunningCollection, open]);
-
-  useEffect(() => {
-    return () => {
-      const current = runningSessionRef.current;
-      const sessionKey = current.sessionId ?? "__active__";
-      if (current.running && abortedSessionKeyRef.current !== sessionKey) {
-        abortedSessionKeyRef.current = sessionKey;
-        runningSessionRef.current = { running: false, sessionId: current.sessionId };
-        void stopPhoneCollection({ sessionId: current.sessionId }).catch(() => {});
-      }
-    };
+  const abortDiscovery = useCallback(() => {
+    if (!discoveryRef.current) return;
+    discoveryRef.current.abort();
+    discoveryRef.current = null;
+    setDiscovering(false);
+    setActionPhase(prev => prev === "discovering" ? null : prev);
   }, []);
 
   useEffect(() => {
     return subscribeIdentityChange(() => {
-      abortRunningCollection();
+      discoveryGeneration.current++;
+      setStatusIdentity(identityGenerationSnapshot());
+      abortDiscovery();
+      setEngineStatus(null);
+      setDiscoveredApps([]);
+      setActivePlatform(null);
+      setDetectedPlatform(null);
+      setScreenState(null);
+      setActionTrace([]);
+      setActionPhase(null);
+      setActionGate(null);
+      setObserveGate(null);
+      setErrorBanner(null);
+      currentSessionId.current = null;
+      acceptedSession.current = null;
+      setSalaryEdit(null);
+      setNewSalary("");
+      setCity("");
+      setKeyword("");
+      setChangingCriteria(false);
+      setImporting(false);
+      setReviewChanges(null);
+      snapshotGeneration.current++;
+      activeReviewRequest.current = false;
+      setReviewing(false);
+      setReviewFilter("all");
+      setSelectedEvidence(null);
       setSession(null);
+      setTargetedReview(null);
+      setShowTargetedReview(false);
+      setStartingOrStopping(false);
+      setResuming(false);
       setJobListState({ jobs: [], selectedIds: new Set() });
       setImportedReceipt(null);
       setVisionCloudConsent(
         typeof window !== "undefined" && privateStorage.getItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY) === "true",
       );
     });
-  }, [abortRunningCollection]);
+  }, [abortDiscovery]);
 
-  // Poll collection progress every 1100ms while session.status === "running"
   useEffect(() => {
-    if (!open || !isRunning) return;
+    if (!open || hydratedIdentityRef.current === statusIdentity || session || startingOrStopping) return;
+    const controller = new AbortController();
+    void getPhoneCollectionStatus(undefined, controller.signal).then((latest) => {
+      if (controller.signal.aborted || statusIdentity !== identityGenerationSnapshot()) return;
+      hydratedIdentityRef.current = statusIdentity;
+      syncSessionSnapshot(latest);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [open, session, startingOrStopping, statusIdentity, syncSessionSnapshot]);
+
+  // The Agent Host keeps running while the preview and collector are hidden.
+  useEffect(() => {
+    if (!canStop) return;
     let cancelled = false;
     let inFlight = false;
 
     const tick = async () => {
-      if (cancelled || inFlight) return;
+      if (cancelled || inFlight || activeReviewRequest.current) return;
+      const generation = snapshotGeneration.current;
       inFlight = true;
       try {
         const latest = await getPhoneCollectionStatus(activeSessionId);
-        if (!cancelled && mountedRef.current && latest) {
+        if (!cancelled && generation === snapshotGeneration.current && statusIdentity === identityGenerationSnapshot() && latest) {
           syncSessionSnapshot(latest);
         }
       } catch {
@@ -521,24 +670,28 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       cancelled = true;
       clearInterval(timer);
     };
-  }, [activeSessionId, isRunning, open, syncSessionSnapshot]);
+  }, [activeSessionId, canStop, statusIdentity, syncSessionSnapshot]);
 
   const handleSelectPlatform = useCallback((nextPlatform: PhonePlatform) => {
     userSelectedPlatformRef.current = true;
     setPlatform(nextPlatform);
     setErrorBanner(null);
+    setActionPhase((prev) => (prev === "error" ? null : prev));
   }, []);
 
   const handleDiscoverApps = useCallback(async () => {
-    if (discovering || isRunning || launching) return;
+    if (discoveryRef.current || isRunning || launching) return;
+    const controller = new AbortController();
+    discoveryRef.current = controller;
+    discoveryGeneration.current++;
     setErrorBanner(null);
     setActionGate(null);
     setDiscovering(true);
     setTraceSource("action");
     setActionPhase("discovering");
     try {
-      const res = await discoverPhoneApps({ strategy: "auto", ...(visionCloudConsent ? { visionConsent: true } : {}) });
-      if (!mountedRef.current) return;
+      const res = await discoverPhoneApps({ strategy: "auto", ...(visionCloudConsent ? { visionConsent: true } : {}) }, controller.signal);
+      if (controller.signal.aborted || !mountedRef.current) return;
       if (res.apps.length > 0) {
         setDiscoveredApps(res.apps);
       }
@@ -574,18 +727,33 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         );
       } else if (!res.ok) {
         setActionPhase("error");
-        setErrorBanner(res.error || t("扫描手机 App 失败", "Failed to scan phone apps"));
+        setErrorBanner(
+          formatPhoneUseErrorMessage(
+            res.error,
+            t,
+            t("扫描手机 App 失败，请确认镜像连接后重试", "Failed to scan phone apps. Check phone mirror and retry."),
+          ),
+        );
       } else {
         setActionPhase("completed");
       }
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
+      if (controller.signal.aborted || !mountedRef.current) return;
       setActionPhase("error");
-      setErrorBanner(err instanceof Error ? err.message : t("扫描手机 App 失败", "Failed to scan phone apps"));
+      setErrorBanner(
+        formatPhoneUseErrorMessage(
+          err instanceof Error ? err.message : undefined,
+          t,
+          t("扫描手机 App 失败", "Failed to scan phone apps"),
+        ),
+      );
     } finally {
-      if (mountedRef.current) setDiscovering(false);
+      if (discoveryRef.current === controller) {
+        discoveryRef.current = null;
+        if (mountedRef.current) setDiscovering(false);
+      }
     }
-  }, [discovering, isRunning, launching, t, visionCloudConsent]);
+  }, [isRunning, launching, t, visionCloudConsent]);
 
   const handleLaunchApp = useCallback(async () => {
     if (launching || isRunning || discovering) return;
@@ -631,14 +799,26 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         if (activePlatform === platform) setActivePlatform(null);
         setDetectedPlatform((prev) => (prev === platform ? null : prev));
         setActionPhase("error");
-        setErrorBanner(res.message || res.error || t("启动目标 App 失败", "Failed to launch target app"));
+        setErrorBanner(
+          formatPhoneUseErrorMessage(
+            res.message || res.error,
+            t,
+            t("启动目标 App 失败", "Failed to launch target app"),
+          ),
+        );
       } else {
         setActionPhase("completed");
       }
     } catch (err: unknown) {
       if (!mountedRef.current) return;
       setActionPhase("error");
-      setErrorBanner(err instanceof Error ? err.message : t("启动目标 App 失败", "Failed to launch target app"));
+      setErrorBanner(
+        formatPhoneUseErrorMessage(
+          err instanceof Error ? err.message : undefined,
+          t,
+          t("启动目标 App 失败", "Failed to launch target app"),
+        ),
+      );
     } finally {
       if (mountedRef.current) setLaunching(false);
     }
@@ -665,6 +845,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         }
       }
       if (res.cards.length > 0) {
+        setShowTargetedReview(false);
         mergeIncomingJobs(res.cards);
       } else if (!res.humanGate && res.detectedPlatform !== platform) {
         setErrorBanner(
@@ -676,22 +857,30 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       }
     } catch (err: unknown) {
       if (!mountedRef.current) return;
-      setErrorBanner(err instanceof Error ? err.message : t("识别当前屏幕失败", "Failed to observe screen"));
+      setErrorBanner(
+        formatPhoneUseErrorMessage(
+          err instanceof Error ? err.message : undefined,
+          t,
+          t("识别当前屏幕失败", "Failed to observe screen"),
+        ),
+      );
     } finally {
       if (mountedRef.current) setObserving(false);
     }
   }, [mergeIncomingJobs, platform, t, updatePlatformAppState]);
 
   const handleToggleAutoCollect = useCallback(async () => {
+    if (activeReviewRequest.current || (!canStop && !validSalary)) return;
     setErrorBanner(null);
     setStartingOrStopping(true);
+    setRoleMenuOpen(false);
+    const identity = identityGenerationSnapshot();
     try {
-      if (isRunning) {
+      if (isRunning || session?.status === "paused_for_human") {
         const stopped = await stopPhoneCollection({ sessionId: session?.sessionId });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
         syncSessionSnapshot(stopped);
       } else {
-        abortedSessionKeyRef.current = null;
         setObserveGate(null);
         setActionGate(null);
         const trimmedKeyword = keyword.trim();
@@ -699,25 +888,100 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         const started = await startPhoneCollect({
           platform,
           keyword: trimmedKeyword || undefined,
+          ...(preferredStack ? { preferredStack } : {}),
           city: trimmedCity || undefined,
+          minMonthlyCny: parsedSalary,
           autoNavigate: true,
           maxJobs,
           openDetail,
           autoRun: true,
           ...(visionCloudConsent ? { visionConsent: true } : {}),
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
+        setImportedReceipt(null);
         syncSessionSnapshot(started);
       }
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      setErrorBanner(err instanceof Error ? err.message : t("采集控制请求失败", "Collection request failed"));
+      if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
+      setErrorBanner(
+        formatPhoneUseErrorMessage(
+          err instanceof Error ? err.message : undefined,
+          t,
+          t("采集控制请求失败", "Collection request failed"),
+        ),
+      );
     } finally {
-      if (mountedRef.current) setStartingOrStopping(false);
+      if (mountedRef.current && identity === identityGenerationSnapshot()) setStartingOrStopping(false);
     }
-  }, [city, isRunning, keyword, maxJobs, openDetail, platform, session?.sessionId, syncSessionSnapshot, t, visionCloudConsent]);
+  }, [canStop, city, isRunning, keyword, maxJobs, openDetail, parsedSalary, validSalary, platform, preferredStack, session?.sessionId, session?.status, syncSessionSnapshot, t, visionCloudConsent]);
+
+  const handleStartAllAppsCollect = useCallback(async () => {
+    if (activeReviewRequest.current || !validSalary || canStop || startingOrStopping || observing || discovering || launching) return;
+    setErrorBanner(null);
+    setStartingOrStopping(true);
+    setRoleMenuOpen(false);
+    const identity = identityGenerationSnapshot();
+    try {
+      setObserveGate(null);
+      setActionGate(null);
+      const trimmedKeyword = keyword.trim();
+      const trimmedCity = city.trim();
+      const orderedInstalled =
+        installedPlatforms.length > 0
+          ? installedPlatforms.includes(platform)
+            ? [platform, ...installedPlatforms.filter((p) => p !== platform)]
+            : installedPlatforms
+          : undefined;
+      const entryPlatform = orderedInstalled?.[0] ?? platform;
+      const started = await startPhoneCollect({
+        platform: entryPlatform,
+        allApps: true,
+        ...(orderedInstalled ? { platforms: orderedInstalled } : {}),
+        ...(preferredStack ? { preferredStack } : {}),
+        keyword: trimmedKeyword || undefined,
+        city: trimmedCity || undefined,
+        minMonthlyCny: parsedSalary,
+        autoNavigate: true,
+        maxJobs,
+        openDetail,
+        autoRun: true,
+        ...(visionCloudConsent ? { visionConsent: true } : {}),
+      });
+      if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
+      setImportedReceipt(null);
+      syncSessionSnapshot(started);
+    } catch (err: unknown) {
+      if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
+      setErrorBanner(
+        formatPhoneUseErrorMessage(
+          err instanceof Error ? err.message : undefined,
+          t,
+          t("全 App 自动采集启动失败", "Failed to start all-app auto collection"),
+        ),
+      );
+    } finally {
+      if (mountedRef.current && identity === identityGenerationSnapshot()) setStartingOrStopping(false);
+    }
+  }, [
+    city, parsedSalary, validSalary,
+    discovering,
+    installedPlatforms,
+    preferredStack,
+    canStop,
+    keyword,
+    launching,
+    maxJobs,
+    observing,
+    openDetail,
+    platform,
+    startingOrStopping,
+    syncSessionSnapshot,
+    t,
+    visionCloudConsent,
+  ]);
 
   const activeHumanGate: PhoneHumanGate | null = useMemo(() => {
+    if (session?.recoveryPending) return null;
     if (session?.humanGate) return session.humanGate;
     if (session?.status === "paused_for_human") {
       return {
@@ -729,19 +993,20 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   }, [actionGate, observeGate, session]);
 
   const handleResumeAfterHumanGate = useCallback(async () => {
+    if (activeReviewRequest.current) return;
     setErrorBanner(null);
     setResuming(true);
+    const identity = identityGenerationSnapshot();
     try {
       if (session && session.status === "paused_for_human") {
-        abortedSessionKeyRef.current = null;
         const resumed = await resumePhoneCollection({ sessionId: session.sessionId });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
         setObserveGate(null);
         setActionGate(null);
         syncSessionSnapshot(resumed);
       } else {
         const res = await observePhoneScreen({ platform });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
         setLastObserveStats({ elapsedMs: res.elapsedMs, cardCount: res.cards.length });
         setActionGate(null);
         setObserveGate(res.humanGate);
@@ -753,39 +1018,48 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         }
       }
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      setErrorBanner(err instanceof Error ? err.message : t("继续采集失败", "Failed to resume collection"));
+      if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
+      setErrorBanner(
+        formatPhoneUseErrorMessage(
+          err instanceof Error ? err.message : undefined,
+          t,
+          t("继续采集失败", "Failed to resume collection"),
+        ),
+      );
     } finally {
-      if (mountedRef.current) setResuming(false);
+      if (mountedRef.current && identity === identityGenerationSnapshot()) setResuming(false);
     }
   }, [actionPhase, mergeIncomingJobs, platform, session, syncSessionSnapshot, t]);
 
+  const eligibleJobs = useMemo(() => jobs.filter(canImportPhoneJob), [jobs]);
+  const hasReviewedJobs = showTargetResults && Boolean(session?.reviewedJobs);
   const selectedJobs = useMemo(
-    () => jobs.filter((job) => selectedIds.has(job.id)),
-    [jobs, selectedIds],
+    () => eligibleJobs.filter((job) => selectedIds.has(job.id)),
+    [eligibleJobs, selectedIds],
   );
 
   const toggleJobSelected = useCallback((jobId: string) => {
-    setJobListState((prev) => {
+    updateVisibleReview((prev) => {
       const next = new Set(prev.selectedIds);
       if (next.has(jobId)) next.delete(jobId);
-      else next.add(jobId);
+      else if (prev.jobs.some((job) => job.id === jobId && canImportPhoneJob(job))) next.add(jobId);
       return { ...prev, selectedIds: next };
     });
-  }, []);
+  }, [updateVisibleReview]);
 
   const handleToggleSelectAll = useCallback(() => {
-    setJobListState((prev) => {
-      const allChecked = prev.jobs.length > 0 && prev.jobs.every((j) => prev.selectedIds.has(j.id));
+    updateVisibleReview((prev) => {
+      const eligible = prev.jobs.filter(canImportPhoneJob);
+      const allChecked = eligible.length > 0 && eligible.every((j) => prev.selectedIds.has(j.id));
       return {
         ...prev,
-        selectedIds: allChecked ? new Set() : new Set(prev.jobs.map((j) => j.id)),
+        selectedIds: allChecked ? new Set() : new Set(eligible.map((j) => j.id)),
       };
     });
-  }, []);
+  }, [updateVisibleReview]);
 
   const handleClearJobs = useCallback(() => {
-    setJobListState({ jobs: [], selectedIds: new Set() });
+    updateVisibleReview(() => ({ jobs: [], selectedIds: new Set() }));
     setImportedReceipt(null);
     setLastObserveStats(null);
     setExpandedInspector(false);
@@ -793,13 +1067,78 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     setControlsExpandedInInspector(false);
     setFilterQuery("");
     setCopiedJobId(null);
-  }, []);
+  }, [updateVisibleReview]);
+
+  const handleUpdateCriteria = useCallback(async () => {
+    if (!hasSalaryEdit || !validSalary || !salaryEdit || activeReviewRequest.current || importing || resuming || startingOrStopping) return;
+    const { sessionId, expectedVersion } = salaryEdit;
+    const identity = identityGenerationSnapshot();
+    const isCurrent = () => mountedRef.current && identity === identityGenerationSnapshot() && currentSessionId.current === sessionId;
+    activeReviewRequest.current = true;
+    snapshotGeneration.current++;
+    setChangingCriteria(true);
+    setErrorBanner(null);
+    try {
+      const next = await updatePhoneCollectionCriteria({ sessionId, expectedVersion, minMonthlyCny: parsedSalary ?? null });
+      if (isCurrent()) {
+        syncSessionSnapshot(next);
+        setSalaryEdit(null);
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+      setErrorBanner(formatPhoneUseErrorMessage(error instanceof Error ? error.message : undefined, t,
+        t("条件更新失败，请核对当前版本。", "Check the current criteria and try again.")));
+      const latest = await getPhoneCollectionStatus(sessionId).catch(() => null);
+      if (isCurrent() && latest) syncSessionSnapshot(latest);
+    } finally {
+      if (mountedRef.current && identity === identityGenerationSnapshot()) {
+        activeReviewRequest.current = false;
+        setChangingCriteria(false);
+      }
+    }
+  }, [hasSalaryEdit, validSalary, salaryEdit, importing, resuming, startingOrStopping, parsedSalary, syncSessionSnapshot, t]);
+
+  const handleCorrectJob = useCallback(async (job: PhoneCollectedJob) => {
+    if (!session?.reviewedJobs || !job.review || activeReviewRequest.current || importing || resuming || startingOrStopping) return;
+    const sessionId = session.sessionId;
+    const identity = identityGenerationSnapshot();
+    activeReviewRequest.current = true;
+    snapshotGeneration.current++;
+    setReviewing(true);
+    setErrorBanner(null);
+    try {
+      const next = await reviewPhoneCollectionJob({ sessionId, jobId: job.id, action: job.review.userExcluded ? "restore" : "exclude" });
+      if (!mountedRef.current || identity !== identityGenerationSnapshot() || currentSessionId.current !== sessionId) return;
+      syncSessionSnapshot(next);
+      setInspectedJobId(job.id);
+      setReviewFilter("all");
+    } catch (err) {
+      if (mountedRef.current && identity === identityGenerationSnapshot() && currentSessionId.current === sessionId) {
+        setErrorBanner(formatPhoneUseErrorMessage(err instanceof Error ? err.message : undefined, t,
+          t("未能更新此岗位的核验结果。", "Could not update this job's review.")));
+      }
+    } finally {
+      if (mountedRef.current && identity === identityGenerationSnapshot()) {
+        activeReviewRequest.current = false;
+        setReviewing(false);
+      }
+    }
+  }, [importing, resuming, session, startingOrStopping, syncSessionSnapshot, t]);
 
   const isInspectorExpanded = expandedInspector && jobs.length > 0;
 
   const filteredJobs = useMemo(
-    () => (filterQuery.trim() ? jobs.filter((job) => matchesJobFilter(job, filterQuery)) : jobs),
-    [filterQuery, jobs],
+    () => {
+      const pool = hasReviewedJobs && reviewFilter !== "all"
+        ? jobs.filter((job) => job.review?.status === reviewFilter)
+        : jobs;
+      const ranked = showTargetResults && session?.preferredStack ? rankPhoneJobsForResume(pool, session.preferredStack) : pool;
+      const ordered = hasReviewedJobs && reviewFilter === "all"
+        ? [...ranked].sort((a, b) => reviewOrder[a.review?.status ?? "pending"] - reviewOrder[b.review?.status ?? "pending"])
+        : ranked;
+      return isInspectorExpanded && filterQuery.trim() ? ordered.filter((job) => matchesJobFilter(job, filterQuery)) : ordered;
+    },
+    [filterQuery, hasReviewedJobs, isInspectorExpanded, jobs, reviewFilter, session?.preferredStack, showTargetResults],
   );
 
   const activeInspectedJob = useMemo(() => {
@@ -829,11 +1168,11 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       setControlsExpandedInInspector(false);
       return;
     }
-    if (jobs.length === 0) return;
-    setInspectedJobId((prev) => (prev && jobs.some((j) => j.id === prev) ? prev : jobs[0]!.id));
+    if (filteredJobs.length === 0) return;
+    setInspectedJobId((prev) => (prev && filteredJobs.some((job) => job.id === prev) ? prev : filteredJobs[0]!.id));
     setExpandedInspector(true);
     setControlsExpandedInInspector(false);
-  }, [isInspectorExpanded, jobs]);
+  }, [filteredJobs, isInspectorExpanded]);
 
   const handleCopyJobDetails = useCallback(
     async (job: PhoneCollectedJob) => {
@@ -863,12 +1202,19 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   );
 
   const handleImportSelected = useCallback(async () => {
-    if (selectedJobs.length === 0 || importing) return;
+    if (selectedJobs.length === 0 || importing || activeReviewRequest.current || (showTargetResults && hasSalaryEdit)) return;
+    const run = showTargetResults ? targetedReview : null;
+    if (run && (run.sessionId !== session?.sessionId || run.criteriaVersion !== session.criteriaVersion)) return;
+    const identity = identityGenerationSnapshot();
+    const isCurrent = () => mountedRef.current && identity === identityGenerationSnapshot()
+      && (!run || currentSessionId.current === run.sessionId);
     setErrorBanner(null);
     setImporting(true);
     try {
-      const result = await previewAndImportPhoneJobs(platform, selectedJobs);
-      if (!mountedRef.current) return;
+      const result = run?.criteriaVersion !== undefined
+        ? await importReviewedPhoneSession(run.sessionId, run.criteriaVersion, selectedJobs.map(job => job.id))
+        : await previewAndImportPhoneJobs(platform, selectedJobs);
+      if (!isCurrent()) return;
       setImportedReceipt({ count: result.importedCount, revision: result.revision });
       dispatchGlassToast({
         id: "phone-use-import-success",
@@ -881,8 +1227,17 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         tone: "emerald",
       });
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      const msg = err instanceof Error ? err.message : t("导入岗位库失败", "Failed to import jobs");
+      if (!isCurrent()) return;
+      const msg = formatPhoneUseErrorMessage(
+        err instanceof Error ? err.message : undefined,
+        t,
+        t("导入岗位库失败", "Failed to import jobs"),
+      );
+      if (run && err instanceof Error && /criteria_version_conflict|collect_job_not_matched/.test(err.message)) {
+        const latest = await getPhoneCollectionStatus(run.sessionId).catch(() => null);
+        if (!isCurrent()) return;
+        if (latest) syncSessionSnapshot(latest);
+      }
       setErrorBanner(msg);
       dispatchGlassToast({
         id: "phone-use-import-error",
@@ -891,9 +1246,9 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         tone: "rose",
       });
     } finally {
-      if (mountedRef.current) setImporting(false);
+      if (mountedRef.current && identity === identityGenerationSnapshot()) setImporting(false);
     }
-  }, [importing, platform, selectedJobs, t]);
+  }, [hasSalaryEdit, importing, platform, selectedJobs, session, showTargetResults, syncSessionSnapshot, targetedReview, t]);
 
   const screenChipLabel = useMemo(
     () => formatScreenChipLabel(screenState, detectedPlatform, activePlatform, t),
@@ -965,7 +1320,34 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     return out;
   }, [activeInspectedJob]);
 
-  if (!open) return null;
+  const matchProgress = session?.reviewedJobs && t(
+    `符合 ${session.jobs.length} / ${session.maxJobs}`,
+    `Matched ${session.jobs.length} / ${session.maxJobs}`,
+  );
+
+  if (!open) {
+    const paused = session?.status === "paused_for_human";
+    const pending = discovering || launching || observing || startingOrStopping || resuming;
+    if (!backgroundTarget || !onReveal || (!session && !pending && jobs.length === 0 && !errorBanner)) return null;
+    return createPortal(
+      <div className="os-phone-background-task">
+        <button type="button" onClick={onReveal}>
+          {paused
+            ? t("手机采集 · 等待接管", "Phone collection · Needs attention")
+            : isRunning || pending
+              ? t("手机采集 · 后台运行中", "Phone collection · Running")
+              : t("查看手机采集结果", "View phone collection results")}
+          {matchProgress && <span className="os-phone-background-progress">{matchProgress}</span>}
+        </button>
+        {(isRunning || paused) && (
+          <button type="button" disabled={changingCriteria || reviewing || startingOrStopping || resuming} onClick={() => void handleToggleAutoCollect()}>
+            {t("停止采集", "Stop collection")}
+          </button>
+        )}
+      </div>,
+      backgroundTarget,
+    );
+  }
 
   return (
     <aside
@@ -1006,10 +1388,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
             type="button"
             className="os-phone-collector-close"
             aria-label={t("关闭岗位采集面板", "Close job collector")}
-            onClick={() => {
-              abortRunningCollection();
-              onClose();
-            }}
+            onClick={onClose}
           >
             <X size={12} />
           </button>
@@ -1057,7 +1436,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
               )}
               {screenChipLabel && (
                 <span className="os-phone-collector-chip is-screen" title={t("当前手机屏幕状态", "Current phone screen")}>
-                  <span>{screenChipLabel}</span>
+                  <span>{session?.recoveryPending ? t("等待核对画面", "Awaiting screen check") : screenChipLabel}</span>
                 </span>
               )}
             </div>
@@ -1092,7 +1471,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                 type="button"
                 className="os-phone-collector-discover-btn"
                 aria-label={t("扫描手机 App", "Scan phone apps")}
-                disabled={discovering || isRunning || launching}
+                disabled={discovering || canStop || launching}
                 onClick={() => void handleDiscoverApps()}
               >
                 {discovering ? <Loader2 size={11} className="is-spinning" /> : <Radar size={11} />}
@@ -1109,7 +1488,9 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
           <span className="os-phone-collector-collapsed-summary">
             {isRunning && <Loader2 size={11} className="is-spinning" aria-hidden="true" />}
             <span>
-              {t(
+              {hasReviewedJobs
+                ? [session?.keyword, session?.city, matchProgress].filter(Boolean).join(" · ")
+                : t(
                 `控制栏已收起 · 共采集 ${jobs.length} 条岗位`,
                 `Controls collapsed · ${jobs.length} jobs collected`,
               )}
@@ -1167,7 +1548,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                   aria-selected={platform === opt.id}
                   data-install-state={installState}
                   data-active-app={isActiveApp ? "true" : "false"}
-                  disabled={isRunning}
+                  disabled={canStop}
                   onClick={() => handleSelectPlatform(opt.id)}
                 >
                   <span className="os-phone-collector-plat-top">
@@ -1191,27 +1572,139 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
             })}
           </div>
 
-          {/* Autonomous Goal Inputs: Keyword + City */}
+          {/* Autonomous Goal Inputs: Smart Role Keyword + City Dropdown */}
           <div className="os-phone-collector-goal-row">
-            <input
-              type="text"
-              className="os-phone-collector-input os-phone-collector-keyword-input"
-              aria-label={t("目标岗位关键词", "Target job keyword")}
-              placeholder={t("关键词，如 .NET / AI Agent", "Keyword, e.g. .NET / AI Agent")}
-              value={keyword}
-              disabled={isRunning}
-              onChange={(e) => setKeyword(e.target.value)}
-            />
-            <input
-              type="text"
-              className="os-phone-collector-input os-phone-collector-city-input"
-              aria-label={t("目标城市", "Target city")}
-              placeholder={t("城市", "City")}
+            <div ref={keywordWrapRef} className="os-phone-collector-keyword-wrap">
+              <input
+                type="text"
+                role="combobox"
+                aria-expanded={roleMenuOpen}
+                aria-autocomplete="list"
+                aria-controls={roleMenuOpen ? roleListboxId : undefined}
+                className="os-phone-collector-input os-phone-collector-keyword-input"
+                aria-label={t("目标岗位关键词", "Target job keyword")}
+                placeholder={t("输入或选择标准岗位，如全栈 / AI Agent", "Pick or type job title, e.g. AI Agent")}
+                value={keyword}
+                disabled={canStop}
+                onFocus={() => {
+                  if (!canStop) {
+                    setRoleMenuOpen(true);
+                    setHighlightedRoleIdx(-1);
+                  }
+                }}
+                onChange={(e) => {
+                  setKeyword(e.target.value);
+                  setRoleMenuOpen(true);
+                  setHighlightedRoleIdx(-1);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setRoleMenuOpen(true);
+                    setHighlightedRoleIdx((prev) =>
+                      roleMatch.suggestions.length > 0 ? (prev + 1) % roleMatch.suggestions.length : -1,
+                    );
+                  } else if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setRoleMenuOpen(true);
+                    setHighlightedRoleIdx((prev) =>
+                      roleMatch.suggestions.length > 0
+                        ? (prev - 1 + roleMatch.suggestions.length) % roleMatch.suggestions.length
+                        : -1,
+                    );
+                  } else if (e.key === "Enter" && roleMenuOpen && highlightedRoleIdx >= 0) {
+                    const chosen = roleMatch.suggestions[highlightedRoleIdx];
+                    if (chosen) {
+                      e.preventDefault();
+                      setKeyword(chosen.value);
+                      setRoleMenuOpen(false);
+                      setHighlightedRoleIdx(-1);
+                    }
+                  } else if (e.key === "Escape" && roleMenuOpen) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRoleMenuOpen(false);
+                  }
+                }}
+                onBlur={() => {
+                  setRoleMenuOpen(false);
+                }}
+              />
+
+              {roleMenuOpen && !canStop && (
+                <div
+                  id={roleListboxId}
+                  role="listbox"
+                  aria-label={t("标准岗位智能建议", "Standard role suggestions")}
+                  className="os-phone-collector-role-suggest"
+                >
+                  {roleMatch.validationHintZh && (
+                    <div className="os-phone-collector-role-hint" role="note">
+                      <AlertTriangle size={11} aria-hidden="true" />
+                      <span>{t(roleMatch.validationHintZh, roleMatch.validationHintEn ?? roleMatch.validationHintZh)}</span>
+                    </div>
+                  )}
+                  {roleMatch.suggestions.map((item, idx) => {
+                    const active = idx === highlightedRoleIdx;
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        role="option"
+                        aria-selected={keyword.trim() === item.value || active}
+                        className={`os-phone-collector-role-option ${active ? "is-highlighted" : ""}`}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          setKeyword(item.value);
+                          setRoleMenuOpen(false);
+                          setHighlightedRoleIdx(-1);
+                        }}
+                      >
+                        <span className="os-phone-collector-role-name">{item.value}</span>
+                        <span className={`os-phone-collector-role-badge ${item.fromResume ? "is-resume" : ""}`}>
+                          {t(item.categoryZh, item.categoryEn)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <SelectMenu
+              className="os-phone-collector-city-wrap"
+              triggerClassName="os-phone-collector-city-select"
+              ariaLabel={t("目标城市", "Target city")}
               value={city}
-              disabled={isRunning}
-              onChange={(e) => setCity(e.target.value)}
+              options={cityOptions}
+              disabled={canStop}
+              onChange={setCity}
+              align="right"
+              fullWidth
             />
           </div>
+
+          <div className="os-phone-monthly-salary">
+            <label>
+              {t("公布月薪下限（元/月）", "Published monthly minimum (CNY)")}
+              <input type="text" inputMode="numeric" placeholder={t("不限", "Any")} value={salaryDraft}
+                aria-invalid={!validSalary} disabled={changingCriteria || startingOrStopping || (canStop && !editingRun)}
+                onChange={(event) => editingRun
+                  ? setSalaryEdit({ sessionId: session.sessionId, expectedVersion: salaryEdit?.expectedVersion ?? session.criteriaVersion!, raw: event.target.value })
+                  : setNewSalary(event.target.value)} />
+            </label>
+            {editingRun && hasSalaryEdit && <button type="button" className="os-phone-collector-text-btn"
+              disabled={!validSalary || changingCriteria || reviewing || importing || resuming || startingOrStopping}
+              onClick={() => void handleUpdateCriteria()}>{changingCriteria ? t("重算中…", "Rechecking…") : t("更新本轮条件", "Apply to this run")}</button>}
+            {!validSalary && <small role="alert">{t("请输入大于零的整数，或留空。", "Enter a positive integer or leave blank.")}</small>}
+          </div>
+          {!canStop && <PhoneSearchPreferenceControl city={city} minMonthlyCny={validSalary ? parsedSalary : undefined}
+            disabled={startingOrStopping || !validSalary} onApply={(value) => {
+              setCity(value.city);
+              setNewSalary(String(value.minMonthlyCny ?? ""));
+            }} />}
+          {!canStop && <PhoneResumeStackControl stack={resumeStack} keyword={keyword} enabled={Boolean(preferredStack)}
+            disabled={canStop} onToggle={(enabled) => setSelectedEvidence(enabled ? evidenceKey : null)} />}
 
           {/* Action Bar */}
           <div className="os-phone-collector-action-stack">
@@ -1220,7 +1713,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                 type="button"
                 className="os-phone-collector-btn"
                 aria-label={t("启动当前平台 App", "Launch current platform app")}
-                disabled={launching || discovering || isRunning}
+                disabled={launching || discovering || canStop}
                 onClick={() => void handleLaunchApp()}
               >
                 {launching ? <Loader2 size={12} className="is-spinning" /> : <ExternalLink size={12} />}
@@ -1230,7 +1723,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
               <button
                 type="button"
                 className="os-phone-collector-btn"
-                disabled={observing || isRunning}
+                disabled={observing || canStop}
                 onClick={() => void handleObserveCurrentScreen()}
               >
                 {observing ? <Loader2 size={12} className="is-spinning" /> : <ScanSearch size={12} />}
@@ -1238,21 +1731,40 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
               </button>
             </div>
 
-            <button
-              type="button"
-              className={`os-phone-collector-btn os-phone-collector-primary-cta ${isRunning ? "is-stop" : "is-primary"}`}
-              disabled={startingOrStopping || observing || discovering}
-              onClick={() => void handleToggleAutoCollect()}
-            >
-              {startingOrStopping ? (
-                <Loader2 size={12} className="is-spinning" />
-              ) : isRunning ? (
-                <Square size={11} />
-              ) : (
-                <Play size={11.5} />
+            <div className="os-phone-collector-cta-row" data-running={isRunning ? "true" : undefined}>
+              <button
+                type="button"
+                className={`os-phone-collector-btn os-phone-collector-primary-cta ${canStop ? "is-stop" : "is-primary"}`}
+                disabled={(!canStop && !validSalary) || changingCriteria || reviewing || startingOrStopping || resuming || observing || discovering || launching}
+                onClick={() => void handleToggleAutoCollect()}
+              >
+                {startingOrStopping ? (
+                  <Loader2 size={12} className="is-spinning" />
+                ) : canStop ? (
+                  <Square size={11} />
+                ) : (
+                  <Play size={11.5} />
+                )}
+                <span>{canStop ? t("停止采集", "Stop Collect") : t("全自动采集", "Auto Collect")}</span>
+              </button>
+
+              {!canStop && (
+                <button
+                  type="button"
+                  className="os-phone-collector-btn os-phone-collector-all-apps-cta"
+                  aria-label={t("全 App 自动采集", "Auto collect all installed apps")}
+                  disabled={!validSalary || changingCriteria || reviewing || startingOrStopping || observing || discovering || launching}
+                  onClick={() => void handleStartAllAppsCollect()}
+                >
+                  <Layers size={11.5} />
+                  <span>
+                    {installedPlatforms.length > 0
+                      ? t(`全 App 自动采集 (${installedPlatforms.length})`, `All Apps (${installedPlatforms.length})`)
+                      : t("全 App 自动采集", "All Apps Collect")}
+                  </span>
+                </button>
               )}
-              <span>{isRunning ? t("停止采集", "Stop Collect") : t("全自动采集", "Auto Collect")}</span>
-            </button>
+            </div>
           </div>
 
           <div className="os-phone-collector-options">
@@ -1265,7 +1777,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                     type="button"
                     className="os-phone-collector-count-btn"
                     aria-pressed={maxJobs === cnt}
-                    disabled={isRunning}
+                    disabled={canStop}
                     onClick={() => setMaxJobs(cnt)}
                   >
                     {cnt}
@@ -1278,17 +1790,17 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
               <input
                 type="checkbox"
                 checked={openDetail}
-                disabled={isRunning}
+                disabled={canStop}
                 onChange={(e) => setOpenDetail(e.target.checked)}
               />
-              <span>{t("详情页补全 JD", "Fetch Full JD")}</span>
+              <span>{t("采集详情摘录", "Capture JD excerpts")}</span>
             </label>
 
             <label className="os-phone-collector-detail-toggle">
               <input
                 type="checkbox"
                 checked={visionCloudConsent}
-                disabled={isRunning}
+                disabled={canStop}
                 onChange={(e) => {
                   const next = e.target.checked;
                   setVisionCloudConsent(next);
@@ -1304,10 +1816,19 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
             <div className="os-phone-collector-telemetry" data-running={isRunning ? "true" : undefined} role="status">
               {session ? (
                 <span>
-                  {t(
-                    `已采集 ${session.jobs.length} / ${session.maxJobs} 岗 · 第 ${session.screenNumber} 屏`,
-                    `Collected ${session.jobs.length} / ${session.maxJobs} · Screen ${session.screenNumber}`,
+                  {(session.keyword || session.city) && (
+                    <span className="os-phone-collector-run-goal">
+                      {[session.keyword, session.city].filter(Boolean).join(" · ")}
+                    </span>
                   )}
+                  {session.allApps && session.targetPlatforms && session.targetPlatforms.length > 0 &&
+                    t(`全 App (${(session.currentPlatformIndex ?? 0) + 1}/${session.targetPlatforms.length} · ${getPlatformLabel(session.platform)}) · `,
+                      `All Apps (${(session.currentPlatformIndex ?? 0) + 1}/${session.targetPlatforms.length} · ${getPlatformLabel(session.platform)}) · `)}
+                  {matchProgress ?? t(`已采集 ${session.jobs.length} / ${session.maxJobs} 岗`, `Collected ${session.jobs.length} / ${session.maxJobs}`)}
+                  {t(` · 第 ${session.screenNumber} 屏`, ` · Screen ${session.screenNumber}`)}
+                  {session.preferredStack && <span className="os-phone-collector-run-goal">
+                    {t("简历偏好", "Résumé preference")} · {session.preferredStack.backend} + {session.preferredStack.frontend}
+                  </span>}
                 </span>
               ) : (
                 <span>
@@ -1339,11 +1860,15 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                   )}
                   <span>{describePhoneCollectPhase(displayedPhase, t)}</span>
                 </span>
-                {compactTraceMode && !traceExpanded && latestTraceEntry && (
+                {compactTraceMode && !traceExpanded && latestTraceEntry ? (
                   <span className="os-phone-collector-trace-inline" title={latestTraceEntry.detail}>
                     {latestTraceEntry.detail}
                   </span>
-                )}
+                ) : displayedPhase === "error" && visibleTraceEntries.length === 0 && errorBanner ? (
+                  <span className="os-phone-collector-trace-inline is-error" title={errorBanner}>
+                    {errorBanner}
+                  </span>
+                ) : null}
                 {compactTraceMode && !traceExpanded && displayedTrace.length > 0 ? (
                   <button
                     type="button"
@@ -1398,6 +1923,13 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         </div>
       )}
 
+      {session?.recoveryPending && <div className="os-phone-collector-gate" role="status">
+        <strong>{t("已恢复采集记录", "Collection checkpoint restored")}</strong>
+        <p>{session.pauseMessage || t("继续前将重新核对当前设备和手机画面。", "The phone and current screen will be checked before continuing.")}</p>
+        <button type="button" className="os-phone-collector-gate-resume" disabled={resuming || changingCriteria || reviewing || startingOrStopping}
+          onClick={() => void handleResumeAfterHumanGate()}>{t("核对画面并继续", "Verify screen and resume")}</button>
+      </div>}
+
       {/* 4. Mandatory HITL Human-Gate Alert Banner */}
       {activeHumanGate && (
         <div className="os-phone-collector-gate" role="alert">
@@ -1425,7 +1957,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
           <button
             type="button"
             className="os-phone-collector-gate-resume"
-            disabled={resuming}
+            disabled={resuming || changingCriteria || reviewing}
             onClick={() => void handleResumeAfterHumanGate()}
           >
             {resuming ? <Loader2 size={12} className="is-spinning" /> : <CheckCircle2 size={12} />}
@@ -1436,10 +1968,25 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
 
       {/* 5. Reviewable Job Cards List / Master-Detail Job Inspector */}
       <div className="os-phone-collector-body" data-expanded={isInspectorExpanded ? "true" : "false"}>
+        {session && showTargetResults && <PhoneCollectionMemory session={session} changes={reviewChanges} />}
         {errorBanner && (
           <div className="os-phone-collector-error" role="alert">
             {errorBanner}
           </div>
+        )}
+
+        {targetedReview && jobListState.jobs.length > 0 && !canStop && (
+          <div className="os-phone-review-filters" role="group" aria-label={t("结果来源", "Result source")}>
+            <button type="button" aria-pressed={showTargetResults} onClick={() => setShowTargetedReview(true)}>
+              {t("本轮采集", "Collection results")}
+            </button>
+            <button type="button" aria-pressed={!showTargetResults} onClick={() => setShowTargetedReview(false)}>
+              {t("手动识屏", "Manual captures")}
+            </button>
+          </div>
+        )}
+        {hasReviewedJobs && (
+          <PhoneJobReviewFilter jobs={jobs} value={reviewFilter} onChange={setReviewFilter} />
         )}
 
         {jobs.length > 0 ? (
@@ -1447,8 +1994,8 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
             <div className="os-phone-collector-list-bar">
               <span>
                 {t(
-                  `已勾选 ${selectedJobs.length} / ${jobs.length} 岗`,
-                  `Selected ${selectedJobs.length} / ${jobs.length}`,
+                  `已勾选 ${selectedJobs.length} / ${eligibleJobs.length} 岗`,
+                  `Selected ${selectedJobs.length} / ${eligibleJobs.length}`,
                 )}
               </span>
               <div className="os-phone-collector-list-actions">
@@ -1461,6 +2008,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                       : t("展开查看岗位详情", "Expand job inspector")
                   }
                   aria-expanded={isInspectorExpanded}
+                  disabled={!isInspectorExpanded && !filteredJobs.length}
                   onClick={handleToggleInspector}
                 >
                   {isInspectorExpanded ? (
@@ -1470,16 +2018,14 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                   )}
                   <span>{isInspectorExpanded ? t("收起详情", "Collapse") : t("展开查看", "Inspect")}</span>
                 </button>
-                <button type="button" className="os-phone-collector-text-btn" onClick={handleToggleSelectAll}>
-                  {selectedJobs.length === jobs.length ? t("取消全选", "Clear All") : t("全选", "Select All")}
+                <button type="button" className="os-phone-collector-text-btn" disabled={!eligibleJobs.length} onClick={handleToggleSelectAll}>
+                  {selectedJobs.length === eligibleJobs.length && eligibleJobs.length > 0 ? t("取消全选", "Clear All") : t("全选", "Select All")}
                 </button>
-                <button
-                  type="button"
-                  className="os-phone-collector-text-btn is-muted"
-                  onClick={handleClearJobs}
-                >
-                  {t("清空", "Reset")}
-                </button>
+                {!hasReviewedJobs && (
+                  <button type="button" className="os-phone-collector-text-btn is-muted" onClick={handleClearJobs}>
+                    {t("清空", "Reset")}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1525,6 +2071,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                               <input
                                 type="checkbox"
                                 checked={checked}
+                                disabled={!canImportPhoneJob(job)}
                                 aria-label={`${job.title} - ${job.company}`}
                                 onChange={() => toggleJobSelected(job.id)}
                               />
@@ -1548,6 +2095,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                                   <span className="os-phone-collector-salary">{job.salaryText}</span>
                                 )}
                               </div>
+                              {job.review && <PhoneJobReviewBadge status={job.review.status} />}
                               <div className="os-phone-collector-company-row">
                                 <span className="os-phone-collector-company">{job.company}</span>
                                 {job.locationText && (
@@ -1562,12 +2110,14 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                   ) : (
                     <div className="os-phone-collector-filter-empty">
                       <span>
-                        {t(`未找到匹配「${filterQuery.trim()}」的岗位`, `No jobs match "${filterQuery.trim()}"`)}
+                        {filterQuery.trim()
+                          ? t(`未找到匹配「${filterQuery.trim()}」的岗位`, `No jobs match “${filterQuery.trim()}”`)
+                          : t("当前筛选下没有岗位", "No jobs for these filters")}
                       </span>
                       <button
                         type="button"
                         className="os-phone-collector-text-btn"
-                        onClick={() => setFilterQuery("")}
+                        onClick={() => { setFilterQuery(""); setReviewFilter("all"); }}
                       >
                         {t("清除筛选", "Clear filter")}
                       </button>
@@ -1593,7 +2143,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                               data-full={activeInspectedJob.jdText?.trim() ? "true" : undefined}
                             >
                               {activeInspectedJob.jdText?.trim()
-                                ? t("完整 JD", "Full JD")
+                                ? t("详情摘录", "JD excerpt")
                                 : t("列表摘要", "Card Excerpt")}
                             </span>
                           </div>
@@ -1628,6 +2178,10 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                         )}
                       </div>
 
+                      <PhoneJobReviewEvidence job={activeInspectedJob} canCorrect={hasReviewedJobs}
+                        busy={changingCriteria || reviewing || importing || resuming || startingOrStopping}
+                        onCorrect={() => void handleCorrectJob(activeInspectedJob)} />
+
                       {detailMetaItems.length > 0 && (
                         <dl className="os-phone-collector-detail-meta-grid">
                           {detailMetaItems.map((item) => (
@@ -1657,7 +2211,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                       {activeInspectedJob.jdText?.trim() && (
                         <div className="os-phone-collector-detail-section">
                           <div className="os-phone-collector-detail-section-title">
-                            {t("完整 JD 职位描述", "Full JD Description")}
+                            {t("详情摘录", "JD excerpt")}
                           </div>
                           <div className="os-phone-collector-detail-text is-jd">
                             {activeInspectedJob.jdText.trim()}
@@ -1693,6 +2247,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                           <input
                             type="checkbox"
                             checked={selectedIds.has(activeInspectedJob.id)}
+                            disabled={!canImportPhoneJob(activeInspectedJob)}
                             onChange={() => toggleJobSelected(activeInspectedJob.id)}
                           />
                           <span>{t("勾选此岗位导入", "Include in import")}</span>
@@ -1708,9 +2263,10 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
               </div>
             ) : (
               <ul className="os-phone-collector-cards">
-                {jobs.map((job) => {
+                {filteredJobs.length === 0 && <li className="os-phone-collector-filter-empty">{t("当前筛选下没有岗位", "No jobs for these filters")}</li>}
+                {filteredJobs.map((job) => {
                   const checked = selectedIds.has(job.id);
-                  const hasFullJd = Boolean(job.jdText?.trim());
+                  const hasDetailExcerpt = Boolean(job.jdText?.trim());
                   const shortHash = `#${(job.screenshotHash || "").slice(0, 8)}`;
                   const displayTags = [
                     ...(job.experienceText && !job.tags.includes(job.experienceText) ? [job.experienceText] : []),
@@ -1729,6 +2285,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                         <input
                           type="checkbox"
                           checked={checked}
+                          disabled={!canImportPhoneJob(job)}
                           aria-label={`${job.title} - ${job.company}`}
                           onChange={() => toggleJobSelected(job.id)}
                         />
@@ -1770,8 +2327,9 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                         )}
 
                         <div className="os-phone-collector-card-meta">
-                          <span className="os-phone-collector-jd-pill" data-full={hasFullJd ? "true" : undefined}>
-                            {hasFullJd ? t("完整 JD", "Full JD") : t("列表摘要", "Card Excerpt")}
+                          {job.review && <PhoneJobReviewBadge status={job.review.status} />}
+                          <span className="os-phone-collector-jd-pill" data-full={hasDetailExcerpt ? "true" : undefined}>
+                            {hasDetailExcerpt ? t("详情摘录", "JD excerpt") : t("列表摘要", "Card Excerpt")}
                           </span>
                           <div className="os-phone-collector-card-meta-right">
                             <span className="os-phone-collector-hash" title={job.screenshotHash}>
@@ -1786,7 +2344,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                                 handleInspectJob(job.id);
                               }}
                             >
-                              <span>{t("查看详情", "Details")}</span>
+                              <span>{job.review ? t("查看依据", "Evidence") : t("查看详情", "Details")}</span>
                               <ChevronRight size={10} aria-hidden="true" />
                             </button>
                           </div>
@@ -1802,10 +2360,11 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
           <div className="os-phone-collector-empty">
             <ScanSearch size={18} aria-hidden="true" />
             <span>
-              {t(
-                "输入目标关键词后点击「全自动采集」，或先「扫描手机 App」并「启动 App」直接从当前屏幕采集，审阅后写入本地岗位库。",
-                "Enter a keyword and click Auto Collect, or scan apps and launch a platform to collect and review real jobs.",
-              )}
+              {showTargetResults && session?.status === "completed" && session.jobs.length === 0
+                ? t("本轮未找到符合目标的岗位。", "This search found no jobs matching your target.")
+                : showTargetResults && isRunning
+                  ? t("正在查找符合目标的岗位…", "Looking for jobs matching your target…")
+                  : t("输入目标岗位后开始采集，或直接识别当前屏幕。", "Enter a target role or scan the current screen.")}
             </span>
           </div>
         )}
@@ -1816,7 +2375,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         <button
           type="button"
           className="os-phone-collector-import-btn"
-          disabled={selectedJobs.length === 0 || importing}
+          disabled={selectedJobs.length === 0 || importing || changingCriteria || (showTargetResults && hasSalaryEdit) || reviewing || startingOrStopping}
           onClick={() => void handleImportSelected()}
         >
           {importing ? <Loader2 size={13} className="is-spinning" /> : <Database size={13} />}

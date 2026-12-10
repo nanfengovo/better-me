@@ -148,6 +148,7 @@ export const ImportPhoneCardsInputSchema = z
     ...captureShape,
     previewFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     reviewed: z.literal(true),
+    collectionCommandId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   })
   .strict()
   .superRefine(validatePhoneCapture);
@@ -520,6 +521,17 @@ export function createPhoneCardsTools(options: {
     if (!context.idempotencyKey) throw new ToolError("invalid-context");
     if (phoneCardsPreviewFingerprint(normalizePreviewInput(input)) !== input.previewFingerprint) {
       throw new ToolError("stale-version");
+    }
+    if (input.collectionCommandId) {
+      // The accepted selection is immutable across re-preview. Still fence the actual write
+      // against the previewed dataset revision, including a race inside the transaction.
+      return {
+        actorScope: context.actorScope,
+        idempotencyKey: `phone-cards:${digest(context.idempotencyKey)}`,
+        requestFingerprint: digest({ version: VERSION, command: input.collectionCommandId,
+          provider: input.provider, capturedAt: input.capturedAt, cards: input.cards }),
+        projectedRevision: input.expectedRevision,
+      };
     }
     return {
       actorScope: context.actorScope,

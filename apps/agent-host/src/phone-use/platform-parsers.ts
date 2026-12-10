@@ -47,7 +47,7 @@ const LOGIN_PROMPT_RE =
 // 200-300元/天, $140K - $190K/yr, ¥30,000 - ¥50,000/mo, CNY 25-40K, 面议
 // Explicitly excludes byte-size units (3 KB, 7 KB, 512KB) via (?![Bb]\b).
 const SALARY_EXACT_OR_EMBEDDED_RE =
-  /(?:(?:CNY|RMB|USD|HKD|SGD|EUR|GBP|¥|\$)\s*)?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\s*(?:[Kk](?![Bb]\b)|[万Ww])?\s*[-–—~至]\s*(?:(?:¥|\$)\s*)?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\s*(?:[Kk](?![Bb]\b)|[万Ww]|元)(?:\s*[/／]\s*(?:时|天|周|月|年|hr|day|wk|mo|yr|year|month))?(?:\s*[·•*×xX–—-]\s*\d{1,2}\s*薪)?|(?:¥|\$)\s*\d{2,3}(?:,\d{3})+(?:\s*[-–—~]\s*(?:¥|\$)?\s*\d{2,3}(?:,\d{3})+)?(?:\s*[/／]\s*(?:yr|year|mo|month|hr))?|\b\d{2,3}\s*[Kk](?![Bb]\b)\s*[-–—~]\s*\d{2,3}\s*[Kk](?![Bb]\b)(?:\s*[/／]\s*(?:yr|mo))?|\b面议\b/iu;
+  /(?:(?:CNY|RMB|USD|HKD|SGD|EUR|GBP|¥|\$)\s*)?(?:\d{1,3}(?:,\d{3})+|\d{1,8})(?:\.\d{1,2})?\s*(?:[Kk](?![Bb]\b)|[万Ww])?\s*[-–—~至]\s*(?:(?:¥|\$)\s*)?(?:\d{1,3}(?:,\d{3})+|\d{1,8})(?:\.\d{1,2})?\s*(?:[Kk](?![Bb]\b)|[万Ww](?:元)?|元)(?:\s*[/／]\s*(?:时|天|周|月|年|hr|day|wk|mo|yr|year|month))?(?:\s*[·•*×xX–—-]\s*\d{1,2}\s*薪)?|(?:¥|\$)\s*\d{2,3}(?:,\d{3})+(?:\s*[-–—~]\s*(?:¥|\$)?\s*\d{2,3}(?:,\d{3})+)?(?:\s*[/／]\s*(?:yr|year|mo|month|hr))?|\b\d{2,3}\s*[Kk](?![Bb]\b)\s*[-–—~]\s*\d{2,3}\s*[Kk](?![Bb]\b)(?:\s*[/／]\s*(?:yr|mo))?|(?:薪资|薪酬)?面议/iu;
 
 const FILE_OR_SYSTEM_NOISE_RE =
   /\b\d+(?:\.\d+)?\s*[KMGT]B\b|\b20\d{2}[/-]\d{1,2}[/-]\d{1,2}\s+\d{1,2}:\d{2}\b/iu;
@@ -376,8 +376,14 @@ export function segmentCardsFallback(
 function extractSalaryFromText(text: string): { salary?: string; rest: string } {
   const match = text.match(SALARY_EXACT_OR_EMBEDDED_RE);
   if (!match) return { rest: cleanWhitespace(text) };
-  const salary = cleanWhitespace(match[0]).replace(/\s*[-–—]\s*(\d{1,2}\s*薪)/u, "·$1");
-  const rest = cleanWhitespace(text.replace(match[0], " "));
+  const start = match.index ?? 0;
+  const end = start + match[0].length;
+  // OCR can place a currency or an annual/daily label alongside a K range.
+  // Retain the qualifier so a later monthly filter cannot see only “25–35K”.
+  const prefix = text.slice(0, start).match(/(?:年薪|年包|日薪|周薪|时薪|月薪|人民币|美元|港币|港元|日元|欧元|英镑|澳元|加元|新币|新台币|US\$|HK\$|[€£])\s*$/iu)?.[0] ?? "";
+  const suffix = text.slice(end).match(/^\s*(?:USD|HKD|SGD|EUR|GBP|JPY|AUD|CAD|TWD|美元|港币|港元|日元|欧元|英镑|澳元|加元|新币|新台币|年薪|年包|日薪|时薪|周薪|每年|每天|每周|每小时|per\s+(?:annum|year|week|day|hour)\b)/iu)?.[0] ?? "";
+  const salary = cleanWhitespace(prefix + match[0] + suffix).replace(/\s*[-–—]\s*(\d{1,2}\s*薪)/u, "·$1");
+  const rest = cleanWhitespace(text.slice(0, start - prefix.length) + " " + text.slice(end + suffix.length));
   return { salary, rest };
 }
 
@@ -828,9 +834,8 @@ export function parsePhoneJobCards(
   for (const seg of effectiveSegments) {
     const parsed = parseSingleSegmentedCard(platform, seg, screenshotHash, capturedAt);
     if (!parsed) continue;
-    const dedupKey = normalizeJobDedupKey(platform, parsed.title, parsed.company);
-    if (seenKeys.has(dedupKey)) continue;
-    seenKeys.add(dedupKey);
+    if (seenKeys.has(parsed.id)) continue;
+    seenKeys.add(parsed.id);
     jobs.push(parsed);
   }
 

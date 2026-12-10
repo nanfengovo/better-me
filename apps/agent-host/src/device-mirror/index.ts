@@ -539,7 +539,7 @@ export function createDeviceMirrorService(deps: DeviceMirrorServiceDeps = {}): D
 
     const args =
       target === "iphone-mirroring"
-        ? ["-b", IPHONE_MIRRORING_BUNDLE_ID]
+        ? ["-g", "-b", IPHONE_MIRRORING_BUNDLE_ID]
         : ["-a", "QuickTime Player"];
 
     const res = await execFile("open", args, { timeoutMs: 2500 });

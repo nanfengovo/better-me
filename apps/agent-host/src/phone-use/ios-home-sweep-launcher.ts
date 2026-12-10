@@ -7,6 +7,7 @@ import {
 import {
   cleanText,
   extractHomePageSignature,
+  hasRecruitmentDetailChrome,
   HOME_LIBRARY_RE,
   isSameHomePagePerceptually,
   MAX_HOME_SWEEP_PAGES,
@@ -120,6 +121,9 @@ export async function sweepIosHomeForAppLaunch(
         humanGate: null,
         trace,
       };
+    }
+    if (hasRecruitmentDetailChrome(pageObs.blocks)) {
+      return verifyForeground(platform, deviceType, serial, trace, discoveredApps, pageObs);
     }
     let foundIcon: { matchedLabel: string; iconCenter: [number, number]; viaVlm?: boolean } | undefined =
       pageCls.visibleAppIcons.find((i) => i.platform === platform);

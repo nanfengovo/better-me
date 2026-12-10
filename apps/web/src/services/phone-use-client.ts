@@ -1,8 +1,9 @@
 import { LlmConfigSchema } from "@better-me/core";
+import { PhoneSearchStackSchema, PhoneSearchPreferenceSnapshot, type PhoneSearchPreferences, type PhoneSearchStack } from "@better-me/agent-contracts";
 import { DEFAULT_ATLAS_ENDPOINT, readAtlasConnectionSession } from "../components/atlas/connection-session";
 import { ATLAS_DEV_JOB_INDEX_PATH, parseDevJobIndexBootstrap } from "../components/atlas/dev-index-bootstrap";
 import { atlasAuthHeaders, atlasPreviewOrigin, currentAtlasPageOrigin, isAtlasSessionAuth } from "../components/atlas/preview-origin";
-import { agentOrigin, ownedFetch, privateStorage } from "../lib/identity";
+import { agentOrigin, captureIdentityLease, ownedFetch, privateStorage } from "../lib/identity";
 import { upgradeGeminiDefault } from "../lib/llm-config";
 import { SESSION_AUTH_TOKEN, readRuntimeConnection } from "../lib/runtime-connection";
 import { AGENT_HOST_DEV_TOKEN } from "./vork-client";
@@ -116,7 +117,17 @@ export interface PhoneHumanGate {
   confidence?: number;
 }
 
+export type PhoneJobReviewStatus = "matched" | "pending" | "excluded";
+
+export interface PhoneJobReview {
+  procedureVersion?: number;
+  status: PhoneJobReviewStatus;
+  userExcluded?: true;
+  criteria: Array<{ label: string; status: PhoneJobReviewStatus; quote?: string; reason: string }>;
+}
+
 export interface PhoneCollectedJob {
+  review?: PhoneJobReview;
   id: string;
   platform: PhonePlatform;
   platformName?: string;
@@ -282,7 +293,28 @@ export type PhoneCollectSessionStatus =
   | "stopped"
   | "failed";
 
+export interface PhoneCollectionEpisode {
+  allApps?: boolean;
+  userExcludedCount?: number;
+  sessionId: string;
+  finishedAt: string;
+  platform: PhonePlatform;
+  matched: number;
+  reviewed: number;
+  outcome: "completed" | "stopped" | "error";
+  keyword?: string;
+  city?: string;
+  minMonthlyCny?: number;
+}
+
 export interface PhoneCollectSessionState {
+  minMonthlyCny?: number;
+  criteriaVersion?: number;
+  procedureVersion?: number;
+  recoveryPending?: boolean;
+  pendingDetailJobId?: string;
+  recalledEpisodes?: PhoneCollectionEpisode[];
+  preferredStack?: PhoneSearchStack;
   sessionId: string;
   platform: PhonePlatform;
   status: PhoneCollectSessionStatus;
@@ -292,6 +324,7 @@ export interface PhoneCollectSessionState {
   scrollCount: number;
   screenNumber: number;
   jobs: PhoneCollectedJob[];
+  reviewedJobs?: PhoneCollectedJob[];
   humanGate: PhoneHumanGate | null;
   pauseReason?: PhoneHumanGateReason | null;
   pauseMessage?: string | null;
@@ -302,13 +335,23 @@ export interface PhoneCollectSessionState {
   keyword?: string;
   city?: string;
   autoNavigate?: boolean;
+  allApps?: boolean;
+  targetPlatforms?: PhonePlatform[];
+  completedPlatforms?: PhonePlatform[];
+  skippedPlatforms?: Array<{ platform: PhonePlatform; reason: string }>;
+  currentPlatformIndex?: number;
+  perPlatformMaxJobs?: number;
   phase?: PhoneCollectPhase;
   screenState?: PhoneScreenState;
   trace?: PhoneActionTraceEntry[];
 }
 
 export interface StartPhoneCollectionRequest {
+  minMonthlyCny?: number;
+  preferredStack?: PhoneSearchStack;
   platform: PhonePlatform;
+  allApps?: boolean;
+  platforms?: PhonePlatform[];
   keyword?: string;
   city?: string;
   autoNavigate?: boolean;
@@ -374,6 +417,7 @@ export interface PhoneCardsImportReceipt {
 }
 
 export interface PreviewAndImportPhoneJobsOptions {
+  collectionCommandId?: string;
   endpoint?: string;
   token?: string;
   expectedRevision?: number;
@@ -694,6 +738,144 @@ export function describeHumanGateReason(
   }
 }
 
+export function formatPhoneUseErrorMessage(
+  rawError: string | null | undefined,
+  t?: (zh: string, en: string) => string,
+  fallback?: string,
+): string {
+  const pick = t ?? ((zh: string) => zh);
+  const trimmed = typeof rawError === "string" ? rawError.trim() : "";
+  if (!trimmed) {
+    return fallback ?? pick("操作失败（未返回具体原因）", "Operation failed (no details returned)");
+  }
+  // Preserve already-localized Chinese diagnostics verbatim without appending machine codes.
+  if (/[\u4e00-\u9fff]/.test(trimmed)) {
+    return trimmed;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (lower.includes("criteria_version_conflict")) {
+    return pick("其他窗口已经更新本轮条件，请核对最新结果后再操作。", "This run’s criteria changed in another window. Check the latest results and try again.");
+  }
+  if (lower === "collect_job_not_matched") {
+    return pick("所选岗位的核验结果已变化，请核对最新名单。", "A selected job’s verdict changed. Check the current matches.");
+  }
+  if (lower === "discovery_busy") {
+    return pick("手机正在执行另一项操作，请稍候再扫描。", "The phone is busy. Try scanning again shortly.");
+  }
+  if (lower === "collection_busy") {
+    return pick("手机采集正在进行，请查看当前任务。", "Phone collection is already running. Open the current task.");
+  }
+  if (lower === "collection_match_limit") {
+    return pick("符合岗位数已达到本轮目标。请先排除一条误收岗位，再恢复此岗位。", "The match target is full. Exclude an unsuitable match before restoring this job.");
+  }
+  if (lower === "collection_lease_lost") {
+    return pick("手机控制连接已失效，请重新连接后继续采集。", "The phone control session expired. Reconnect before resuming collection.");
+  }
+  if (lower === "discovery_timeout") {
+    return pick("扫描超时，请检查手机连接并解锁后重试。", "Scan timed out. Check the connection and unlock the phone before retrying.");
+  }
+  if (lower === "no_active_phone_device") {
+    return pick(
+      "未检测到可用的手机镜像或 Android 设备，请先打开系统「iPhone 镜像」或连接 Android 后重试（no_active_phone_device）",
+      "No active iPhone Mirroring window or Android device detected (no_active_phone_device).",
+    );
+  }
+  if (lower === "path_outside_sandbox") {
+    return pick(
+      "本地视觉辅助进程临时截图路径校验失败（path_outside_sandbox），请重试或重启 Agent 服务",
+      "Native vision helper temporary image sandbox check failed (path_outside_sandbox). Retry or restart Agent Host.",
+    );
+  }
+  if (lower === "window_not_found" || lower === "mirror_app_not_running") {
+    return pick(
+      `未找到系统「iPhone 镜像」窗口，请先打开并连接到 iPhone 后重试（${trimmed}）`,
+      `System iPhone Mirroring window not found (${trimmed}). Open and connect iPhone Mirroring then retry.`,
+    );
+  }
+  if (lower === "screen_recording_denied") {
+    return pick(
+      "缺少 macOS「屏幕录制」权限，请在系统设置开启后重试（screen_recording_denied）",
+      "macOS Screen Recording permission is denied (screen_recording_denied). Grant it in System Settings and retry.",
+    );
+  }
+  if (lower === "accessibility_denied") {
+    return pick(
+      "缺少 macOS「辅助功能」权限，请在系统设置开启后重试（accessibility_denied）",
+      "macOS Accessibility permission is denied (accessibility_denied). Grant it in System Settings and retry.",
+    );
+  }
+  if (
+    lower === "screenshot_timeout" ||
+    lower === "screenshot_empty" ||
+    lower.startsWith("screenshot_failed")
+  ) {
+    return pick(
+      `截取手机镜像画面失败，请确认「iPhone 镜像」窗口正常显示后重试（${trimmed}）`,
+      `Failed to capture phone mirror screenshot (${trimmed}). Ensure iPhone Mirroring window is visible and retry.`,
+    );
+  }
+  if (lower.startsWith("shareable_content_")) {
+    return pick(
+      `获取 macOS 可共享窗口列表失败，请确认「屏幕录制」权限并重试（${trimmed}）`,
+      `Failed to query macOS shareable windows (${trimmed}). Check Screen Recording permission and retry.`,
+    );
+  }
+  if (
+    lower.startsWith("vision_ocr_failed") ||
+    lower === "observe_failed" ||
+    lower === "invalid_vision_ocr_json"
+  ) {
+    return pick(
+      `Apple Vision 屏幕文字识别失败，请确认镜像画面可见后重试（${trimmed}）`,
+      `Apple Vision screen OCR failed (${trimmed}). Ensure mirror screen is visible and retry.`,
+    );
+  }
+  if (lower === "helper_unavailable" || lower === "macos_too_old" || lower === "macos_14_required") {
+    return pick(
+      `macOS 视觉辅助进程不可用，请检查系统版本与 Xcode 命令行工具（swiftc）后重试（${trimmed}）`,
+      `macOS vision helper unavailable (${trimmed}). Check macOS version and Xcode Command Line Tools (swiftc).`,
+    );
+  }
+  if (lower === "hardware_lease_held_by_another_owner") {
+    return pick(
+      "物理手机控制权正被其他会话占用，请稍后重试（hardware_lease_held_by_another_owner）",
+      "Physical device control is currently held by another owner session (hardware_lease_held_by_another_owner).",
+    );
+  }
+  if (lower === "unauthorized" || lower === "identity_required" || lower === "identity_changed") {
+    return pick(
+      `本机 Agent 会话认证已失效，请刷新页面或重新登录后重试（${trimmed}）`,
+      `Local Agent Host authentication expired (${trimmed}). Refresh or sign in again.`,
+    );
+  }
+  if (lower === "invalid_request") {
+    return pick(
+      "请求参数校验失败（invalid_request），请检查模型配置或刷新页面后重试",
+      "Request validation failed (invalid_request). Check vision model configuration or refresh the page.",
+    );
+  }
+  if (lower === "internal_error") {
+    return pick(
+      "本机 Agent 服务内部错误（internal_error），请查看日志或重启 Agent 服务",
+      "Local Agent Host internal error (internal_error). Check logs or restart Agent Host.",
+    );
+  }
+  if (/failed to fetch|networkerror|load failed/i.test(trimmed)) {
+    return pick(
+      `无法连接本机 Agent 服务（${trimmed}），请确认 Agent 服务已启动`,
+      `Unable to reach local Agent Host (${trimmed}). Ensure Agent Host is running.`,
+    );
+  }
+  if (/^phone app discovery http \d+$/i.test(trimmed)) {
+    return pick(
+      `扫描手机 App 请求失败（${trimmed}），请确认本机 Agent 服务已启动并完成登录`,
+      `Phone app discovery request failed (${trimmed}). Check Agent Host status and authentication.`,
+    );
+  }
+  return trimmed;
+}
+
 function normalizeHumanGate(raw: unknown): PhoneHumanGate | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -733,6 +915,33 @@ export function buildPhoneJobDedupKey(
   return `${job.platform}:${norm(job.title)}:${norm(job.company)}`;
 }
 
+function readReviewStatus(value: unknown): PhoneJobReviewStatus {
+  return value === "matched" || value === "excluded" ? value : "pending";
+}
+
+function readJobReview(raw: unknown): PhoneJobReview | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const value = raw as Record<string, unknown>;
+  const criteria: PhoneJobReview["criteria"] = [];
+  for (const entry of Array.isArray(value.criteria) ? value.criteria : []) {
+    if (!entry || typeof entry.label !== "string" || typeof entry.reason !== "string") continue;
+    criteria.push({
+      label: entry.label, status: readReviewStatus(entry.status), reason: entry.reason,
+      ...(typeof entry.quote === "string" && entry.quote.trim() ? { quote: entry.quote } : {}),
+    });
+  }
+  return {
+    status: value.userExcluded === true ? "excluded" : readReviewStatus(value.status),
+    ...(positiveInteger(value.procedureVersion) ? { procedureVersion: value.procedureVersion } : {}),
+    criteria,
+    ...(value.userExcluded === true ? { userExcluded: true } : {}),
+  };
+}
+
+export function canImportPhoneJob(job: PhoneCollectedJob): boolean {
+  return !job.review || (job.review.status === "matched" && !job.review.userExcluded);
+}
+
 function normalizeCollectedJob(raw: unknown, fallbackPlatform: PhonePlatform = "boss"): PhoneCollectedJob | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -767,7 +976,9 @@ function normalizeCollectedJob(raw: unknown, fallbackPlatform: PhonePlatform = "
       ? obj.capturedAt
       : new Date().toISOString();
 
+  const review = readJobReview(obj.review);
   return {
+    ...(review ? { review } : {}),
     id,
     platform,
     ...(typeof obj.platformName === "string" && obj.platformName.trim() ? { platformName: obj.platformName.trim() } : {}),
@@ -796,6 +1007,30 @@ function normalizeCollectedJob(raw: unknown, fallbackPlatform: PhonePlatform = "
       ? { tapCenter: obj.tapCenter.map(Number) as [number, number] }
       : {}),
   };
+}
+
+function positiveInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function readCollectionEpisodes(raw: unknown): PhoneCollectionEpisode[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.flatMap((entry): PhoneCollectionEpisode[] => {
+    if (!entry || typeof entry !== "object") return [];
+    const episode = entry as Record<string, unknown>;
+    const platform = normalizePhonePlatform(episode.platform);
+    const { sessionId, finishedAt, outcome, matched, reviewed } = episode;
+    if (!platform || typeof sessionId !== "string" || !sessionId || typeof finishedAt !== "string" || !Number.isFinite(Date.parse(finishedAt))
+      || (outcome !== "completed" && outcome !== "stopped" && outcome !== "error") || typeof matched !== "number"
+      || !Number.isSafeInteger(matched) || matched < 0 || typeof reviewed !== "number" || !Number.isSafeInteger(reviewed) || reviewed < matched) return [];
+    return [{ sessionId, finishedAt, platform, outcome, matched, reviewed,
+      ...(episode.allApps === true ? { allApps: true } : {}),
+      ...(positiveInteger(episode.userExcludedCount) ? { userExcludedCount: episode.userExcludedCount } : {}),
+      ...(typeof episode.keyword === "string" ? { keyword: episode.keyword } : {}),
+      ...(typeof episode.city === "string" ? { city: episode.city } : {}),
+      ...(positiveInteger(episode.minMonthlyCny) ? { minMonthlyCny: episode.minMonthlyCny } : {}),
+    }];
+  });
 }
 
 function normalizeSessionState(
@@ -829,6 +1064,10 @@ function normalizeSessionState(
     .map((entry) => normalizeCollectedJob(entry, platform))
     .filter((entry): entry is PhoneCollectedJob => entry !== null);
 
+  const reviewedJobs = Array.isArray(obj.reviewedJobs)
+    ? obj.reviewedJobs.map((raw) => normalizeCollectedJob(raw, platform)).filter((job): job is PhoneCollectedJob => job !== null)
+      .map((job) => job.review ? job : { ...job, review: { status: "pending" as const, criteria: [] } })
+    : undefined;
   const scrollCount =
     typeof obj.scrollCount === "number" && Number.isFinite(obj.scrollCount)
       ? Math.max(0, Math.round(obj.scrollCount))
@@ -852,7 +1091,7 @@ function normalizeSessionState(
   const explicitGate = normalizeHumanGate(obj.humanGate);
   const humanGate: PhoneHumanGate | null =
     explicitGate ??
-    (status === "paused_for_human" || pauseReason
+    (obj.recoveryPending !== true && (status === "paused_for_human" || pauseReason)
       ? {
           reason: pauseReason ?? "captcha",
           ...(pauseMessage ? { matchedText: pauseMessage } : {}),
@@ -860,8 +1099,42 @@ function normalizeSessionState(
       : null);
 
   const keyword = typeof obj.keyword === "string" && obj.keyword.trim() ? obj.keyword.trim() : undefined;
+  const preferredStack = PhoneSearchStackSchema.safeParse(obj.preferredStack);
   const city = typeof obj.city === "string" && obj.city.trim() ? obj.city.trim() : undefined;
   const autoNavigate = typeof obj.autoNavigate === "boolean" ? obj.autoNavigate : undefined;
+  const allApps = typeof obj.allApps === "boolean" ? obj.allApps : undefined;
+  const targetPlatforms = Array.isArray(obj.targetPlatforms)
+    ? obj.targetPlatforms
+        .map((p) => normalizePhonePlatform(p))
+        .filter((p): p is PhonePlatform => p !== null)
+    : undefined;
+  const completedPlatforms = Array.isArray(obj.completedPlatforms)
+    ? obj.completedPlatforms
+        .map((p) => normalizePhonePlatform(p))
+        .filter((p): p is PhonePlatform => p !== null)
+    : undefined;
+  const skippedPlatforms = Array.isArray(obj.skippedPlatforms)
+    ? obj.skippedPlatforms
+        .map((entry) => {
+          if (!entry || typeof entry !== "object") return null;
+          const rec = entry as Record<string, unknown>;
+          const p = normalizePhonePlatform(rec.platform);
+          if (!p) return null;
+          return {
+            platform: p,
+            reason: typeof rec.reason === "string" ? rec.reason : "",
+          };
+        })
+        .filter((entry): entry is { platform: PhonePlatform; reason: string } => entry !== null)
+    : undefined;
+  const currentPlatformIndex =
+    typeof obj.currentPlatformIndex === "number" && Number.isFinite(obj.currentPlatformIndex)
+      ? Math.max(0, Math.round(obj.currentPlatformIndex))
+      : undefined;
+  const perPlatformMaxJobs =
+    typeof obj.perPlatformMaxJobs === "number" && Number.isFinite(obj.perPlatformMaxJobs)
+      ? Math.max(1, Math.round(obj.perPlatformMaxJobs))
+      : undefined;
   const phase = normalizePhoneCollectPhase(obj.phase);
   const screenState = obj.screenState !== undefined ? normalizePhoneScreenState(obj.screenState) : undefined;
   const trace = Array.isArray(obj.trace) ? normalizeActionTrace(obj.trace) : undefined;
@@ -886,6 +1159,13 @@ function normalizeSessionState(
     scrollCount,
     screenNumber,
     jobs,
+    ...(reviewedJobs ? { reviewedJobs } : {}),
+    ...(positiveInteger(obj.criteriaVersion) ? { criteriaVersion: obj.criteriaVersion } : {}),
+    ...(positiveInteger(obj.procedureVersion) ? { procedureVersion: obj.procedureVersion } : {}),
+    ...(positiveInteger(obj.minMonthlyCny) ? { minMonthlyCny: obj.minMonthlyCny } : {}),
+    ...(obj.recoveryPending === true ? { recoveryPending: true } : {}),
+    ...(typeof obj.pendingDetailJobId === "string" ? { pendingDetailJobId: obj.pendingDetailJobId } : {}),
+    recalledEpisodes: readCollectionEpisodes(obj.recalledEpisodes),
     humanGate,
     pauseReason,
     pauseMessage,
@@ -893,8 +1173,15 @@ function normalizeSessionState(
     ...(typeof obj.startedAt === "string" ? { startedAt: obj.startedAt } : {}),
     ...(typeof obj.updatedAt === "string" ? { updatedAt: obj.updatedAt } : {}),
     ...(keyword ? { keyword } : {}),
+    ...(preferredStack.success ? { preferredStack: preferredStack.data } : {}),
     ...(city ? { city } : {}),
     ...(autoNavigate !== undefined ? { autoNavigate } : {}),
+    ...(allApps !== undefined ? { allApps } : {}),
+    ...(targetPlatforms ? { targetPlatforms } : {}),
+    ...(completedPlatforms ? { completedPlatforms } : {}),
+    ...(skippedPlatforms ? { skippedPlatforms } : {}),
+    ...(currentPlatformIndex !== undefined ? { currentPlatformIndex } : {}),
+    ...(perPlatformMaxJobs !== undefined ? { perPlatformMaxJobs } : {}),
     ...(phase ? { phase } : {}),
     ...(screenState ? { screenState } : {}),
     ...(trace ? { trace } : {}),
@@ -920,9 +1207,10 @@ async function parseAgentJson<T extends Record<string, unknown>>(res: Response, 
 export async function fetchPhoneUseStatus(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
+  mode: "fresh" | "cached" = "fresh",
 ): Promise<PhoneUseStatus> {
   const res = await ownedFetch(
-    `${agentOrigin()}/api/v1/agent/phone-use/status`,
+    `${agentOrigin()}/api/v1/agent/phone-use/status${mode === "cached" ? "?cached=1" : ""}`,
     {
       headers: agentAuthHeader(),
       signal: combineTimeout(12_000, signal),
@@ -1014,6 +1302,45 @@ function formatClientNetworkError(err: unknown, fallbackZh: string): Error {
   return new Error(fallbackZh);
 }
 
+function waitForDiscoveryPoll(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function requestDiscoveryReceipt(
+  base: string, headers: Record<string, string>, payload: object,
+  receiptDeadline: AbortSignal, signal?: AbortSignal, fetcher?: typeof fetch,
+) {
+  // Keep a briefly delayed 202 readable after the drawer closes so we can
+  // cancel the exact accepted operation. Bound the grace period for older hosts.
+  const grace = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = () => { timer = setTimeout(() => grace.abort(), 2_000); };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const response = await ownedFetch(`${base}?async=1`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.any([receiptDeadline, grace.signal]),
+    }, fetcher);
+    return { response, body: await response.json() as Record<string, unknown> };
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    clearTimeout(timer);
+  }
+}
+
 export async function discoverPhoneApps(
   options: PhoneAppDiscoveryRequest = {},
   signal?: AbortSignal,
@@ -1022,33 +1349,59 @@ export async function discoverPhoneApps(
   const { visionConsent, ...restOptions } = options;
   const visionModel = readOptionalVisionModelSettings(visionConsent);
   const payload = visionModel ? { ...restOptions, visionModel } : restOptions;
-  let res: Response;
+  const base = `${agentOrigin()}/api/v1/agent/phone-use/apps/discover`;
+  const headers = agentAuthHeader();
+  const owner = captureIdentityLease();
+  const receiptDeadline = combineTimeout(75_000, owner.signal);
+  const deadline = signal ? AbortSignal.any([receiptDeadline, signal]) : receiptDeadline;
+  deadline.throwIfAborted();
+  let operationUrl: string | undefined;
+  let body: Record<string, unknown>;
+  let httpOk: boolean;
   try {
-    res = await ownedFetch(
-      `${agentOrigin()}/api/v1/agent/phone-use/apps/discover`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...agentAuthHeader(),
-        },
-        body: JSON.stringify(payload),
-        signal: combineTimeout(75_000, signal),
-      },
-      fetcher,
-    );
+    const receipt = await requestDiscoveryReceipt(base, headers, payload, receiptDeadline, signal, fetcher);
+    const res = receipt.response;
+    httpOk = res.ok;
+    body = receipt.body;
+    if (res.status === 202) {
+      if (typeof body.operationId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.operationId)) {
+        throw new Error("扫描服务未返回有效的任务编号");
+      }
+      operationUrl = `${base}/${body.operationId}`;
+      let retryMs = 120;
+      while (true) {
+        await waitForDiscoveryPoll(retryMs, deadline);
+        const status = await ownedFetch(operationUrl, { headers, signal: deadline, cache: "no-store" }, fetcher);
+        const receipt = await parseAgentJson(status, "Phone discovery status");
+        if (status.status === 202 && receipt.state === "running") {
+          retryMs = Math.min(retryMs * 2, 800);
+          continue;
+        }
+        if (receipt.state === "failed" || receipt.state === "cancelled") {
+          operationUrl = undefined;
+          throw new Error(typeof receipt.error === "string" ? receipt.error : "扫描已停止");
+        }
+        if (receipt.state !== "completed" || !receipt.result || typeof receipt.result !== "object") {
+          throw new Error("扫描服务返回了无法识别的任务状态");
+        }
+        operationUrl = undefined;
+        body = receipt.result as Record<string, unknown>;
+        break;
+      }
+    }
+    deadline.throwIfAborted();
+    if (!res.ok && !normalizeHumanGate(body.humanGate)) {
+      throw new Error(String(body.message || body.error || `Phone app discovery HTTP ${res.status}`));
+    }
   } catch (err) {
-    throw formatClientNetworkError(err, "扫描手机招聘 App 超时");
+    if (operationUrl && !owner.signal.aborted) {
+      void ownedFetch(`${operationUrl}/cancel`, {
+        method: "POST", headers, keepalive: true, signal: AbortSignal.timeout(3_000),
+      }, fetcher).catch(() => {});
+    }
+    throw formatClientNetworkError(deadline.aborted ? deadline.reason : err, "扫描手机招聘 App 超时");
   }
-  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const humanGate = normalizeHumanGate(body.humanGate);
-  if (!res.ok && !humanGate) {
-    const errMsg =
-      (typeof body.message === "string" && body.message) ||
-      (typeof body.error === "string" && body.error) ||
-      `Phone app discovery HTTP ${res.status}`;
-    throw new Error(errMsg);
-  }
   const strategy =
     body.strategy === "auto" ||
     body.strategy === "fast" ||
@@ -1059,7 +1412,7 @@ export async function discoverPhoneApps(
   const deviceType = normalizePhoneDeviceType(body.deviceType);
 
   return {
-    ok: Boolean(body.ok ?? res.ok),
+    ok: Boolean(body.ok ?? httpOk),
     ...(typeof body.error === "string" && body.error.trim() ? { error: body.error.trim() } : {}),
     ...(deviceType ? { deviceType } : {}),
     strategy,
@@ -1294,10 +1647,12 @@ export async function startPhoneCollection(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneCollectSessionState> {
-  const { visionConsent, ...restParams } = params;
+  const { visionConsent, allApps, platforms, ...restParams } = params;
   const visionModel = readOptionalVisionModelSettings(visionConsent);
   const payload = {
     ...restParams,
+    ...(allApps !== undefined ? { allApps } : {}),
+    ...(Array.isArray(platforms) && platforms.length > 0 ? { platforms } : {}),
     keyword: restParams.keyword?.trim() ? restParams.keyword.trim() : undefined,
     city: restParams.city?.trim() ? restParams.city.trim() : undefined,
     ...(restParams.autoNavigate !== undefined ? { autoNavigate: restParams.autoNavigate } : {}),
@@ -1399,6 +1754,46 @@ export async function resumePhoneCollection(
   );
   const session = normalizeSessionState(body.session ?? body);
   if (!session) throw new Error(body.error || "恢复岗位采集失败。");
+  return session;
+}
+
+export async function updatePhoneCollectionCriteria(
+  params: { sessionId: string; expectedVersion: number; minMonthlyCny: number | null },
+  signal?: AbortSignal,
+  fetcher?: typeof fetch,
+): Promise<PhoneCollectSessionState> {
+  const res = await ownedFetch(
+    `${agentOrigin()}/api/v1/agent/phone-use/collect/criteria`,
+    { method: "POST", headers: { "Content-Type": "application/json", ...agentAuthHeader() },
+      body: JSON.stringify(params), signal: combineTimeout(25_000, signal) }, fetcher,
+  );
+  const body = await parseAgentJson<{ session?: unknown }>(res, "Update phone collection criteria");
+  const state = normalizeSessionState(body.session);
+  if (!state || state.sessionId !== params.sessionId || state.criteriaVersion === undefined ||
+    state.criteriaVersion < params.expectedVersion || (state.minMonthlyCny ?? null) !== params.minMonthlyCny) {
+    throw new Error("未收到本轮岗位筛选条件的有效回执。");
+  }
+  return state;
+}
+
+export async function reviewPhoneCollectionJob(
+  params: { sessionId: string; jobId: string; action: "exclude" | "restore" },
+  signal?: AbortSignal,
+  fetcher?: typeof fetch,
+): Promise<PhoneCollectSessionState> {
+  const res = await ownedFetch(
+    `${agentOrigin()}/api/v1/agent/phone-use/collect/review`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...agentAuthHeader() },
+      body: JSON.stringify(params),
+      signal: combineTimeout(10_000, signal),
+    },
+    fetcher,
+  );
+  const body = await parseAgentJson<{ session?: unknown }>(res, "Review phone job");
+  const session = normalizeSessionState(body.session);
+  if (!session || session.sessionId !== params.sessionId) throw new Error("未收到本轮采集的纠正回执。");
   return session;
 }
 
@@ -1525,7 +1920,8 @@ async function callJobServiceJson<T>(
   const trimmedToken = token.trim();
   const sameOriginHttps = base.protocol === "https:" && base.origin === currentAtlasPageOrigin();
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-  const response = await options.fetcher(new URL(path, base).toString(), {
+  const { fetcher } = options;
+  const response = await fetcher(new URL(path, base).toString(), {
     method,
     signal: options.signal,
     credentials:
@@ -1647,6 +2043,9 @@ export async function previewAndImportPhoneJobs(
   if (selectedJobs.length === 0) {
     throw new Error("请至少勾选 1 条待导入岗位。");
   }
+  if (selectedJobs.some((job) => !canImportPhoneJob(job))) {
+    throw new Error("请仅导入已符合条件的岗位。");
+  }
   const fetcher = options.fetcher ?? fetch;
   const combinedSignal = combineTimeout(30_000, options.signal);
   const { endpoint, token } = await resolveJobServiceIdentity(combinedSignal, fetcher, {
@@ -1687,8 +2086,10 @@ export async function previewAndImportPhoneJobs(
     for (let offset = 0; offset < providerJobs.length; offset += 50) {
       const slice = providerJobs.slice(offset, offset + 50);
       const nowMs = Date.now();
-      const capturedAt = new Date(nowMs).toISOString();
       const cards = slice.map((job) => toPhoneCapturedCardPayload(job, provider, nowMs));
+      const capturedAt = options.collectionCommandId
+        ? new Date(Math.max(...cards.map(card => Date.parse(card.capturedAt)))).toISOString()
+        : new Date(nowMs).toISOString();
       const idempotencyKey =
         batchIndex === 0 && options.idempotencyKey
           ? options.idempotencyKey
@@ -1729,6 +2130,7 @@ export async function previewAndImportPhoneJobs(
               expectedRevision: resolvedRev,
               previewFingerprint: preview.previewFingerprint,
               reviewed: true,
+              ...(options.collectionCommandId ? { collectionCommandId: options.collectionCommandId } : {}),
               cards,
             },
             signal: combinedSignal,
@@ -1776,4 +2178,41 @@ export async function previewAndImportPhoneJobs(
     counts: totals,
     warnings: [...allWarnings],
   };
+}
+
+/** Accept the user's selection under the current Host criteria before handing its snapshot to the connected job index. */
+export async function importReviewedPhoneSession(sessionId: string, expectedVersion: number, jobIds: string[], fetcher: typeof fetch = fetch) {
+  const identity = captureIdentityLease();
+  const response = await ownedFetch(`${agentOrigin()}/api/v1/agent/phone-use/collect/import-selection`, {
+    method: "POST", headers: { ...agentAuthHeader(), "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId, expectedVersion, jobIds }), signal: combineTimeout(30_000, identity.signal),
+  }, fetcher);
+  const result = await parseAgentJson<Record<string, unknown>>(response, "核对本轮导入条件");
+  const selected = new Set(jobIds);
+  if (result.sessionId !== sessionId || result.criteriaVersion !== expectedVersion ||
+      typeof result.commandId !== "string" || !/^[a-f0-9]{64}$/u.test(result.commandId) || !Array.isArray(result.jobs)) {
+    throw new Error("导入回执未对应当前条件，请刷新采集结果。");
+  }
+  const jobs: PhoneCollectedJob[] = [];
+  for (const raw of result.jobs) {
+    const job = normalizeCollectedJob(raw);
+    if (!job || job.review?.status !== "matched" || job.review.userExcluded || !selected.delete(job.id)) {
+      throw new Error("所选岗位已变化，请重新核对。");
+    }
+    jobs.push(job);
+  }
+  if (!jobs.length || selected.size) throw new Error("未收到全部所选岗位的核验结果。");
+  identity.assert();
+  return previewAndImportPhoneJobs(jobs[0]!.platform, jobs, {
+    collectionCommandId: result.commandId, idempotencyKey: `phone-collection-${result.commandId}`, signal: identity.signal, fetcher,
+  });
+}
+
+export async function phoneSearchPreference(change?: { expectedRevision: number; criteria: PhoneSearchPreferences | null }, signal?: AbortSignal) {
+  const res = await ownedFetch(`${agentOrigin()}/api/v1/agent/phone-use/search-preference`, {
+    method: change ? "POST" : "GET", cache: "no-store", headers: { ...agentAuthHeader(), "Content-Type": "application/json" },
+    ...(change ? { body: JSON.stringify(change) } : {}), signal: combineTimeout(10_000, signal),
+  });
+  if (res.status === 409) throw new Error("preference_version_conflict");
+  return PhoneSearchPreferenceSnapshot.parse(await parseAgentJson(res, "读取查岗偏好"));
 }

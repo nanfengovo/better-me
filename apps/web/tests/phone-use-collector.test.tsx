@@ -63,6 +63,7 @@ const {
   describePhoneCollectPhase,
   describePhoneScreenState,
   discoverPhoneApps,
+  importReviewedPhoneSession,
   launchPhoneApp,
   pressPhoneKey,
   searchPhoneJobs,
@@ -294,6 +295,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
   }> = [];
 
   let pollStage = 0;
+  let started = false;
   const navigatedPages: DesktopPage[] = [];
   const toasts: GlassToastPayload[] = [];
   const onToast = (e: Event) => toasts.push((e as CustomEvent<GlassToastPayload>).detail);
@@ -323,8 +325,11 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
     checkedAt: Date.now(),
   };
 
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
     const url = String(input);
+    if (url.includes("/jobs/phone-cards/") || url.endsWith("/enrichment/status")) {
+      assert.ok(this == null || this === globalThis || this === window, "Native fetch rejects an options object as its receiver");
+    }
     const headersObj: Record<string, string> = {};
     new Headers(init?.headers).forEach((v, k) => {
       headersObj[k.toLowerCase()] = v;
@@ -332,7 +337,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     fetchCalls.push({ url, method: init?.method ?? "GET", headers: headersObj, body });
 
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -351,7 +356,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
     if (url.endsWith("/api/v1/agent/device-mirror/hide-native")) {
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -409,6 +414,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
       );
     }
     if (url.endsWith("/api/v1/agent/phone-use/collect/start")) {
+      started = true;
       return new Response(
         JSON.stringify({
           ok: true,
@@ -430,6 +436,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
       );
     }
     if (url.includes("/api/v1/agent/phone-use/collect/status")) {
+      if (!started) return Response.json({ ok: true, session: null });
       pollStage += 1;
       if (pollStage === 1) {
         return new Response(
@@ -666,7 +673,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
     assert.match(wing.textContent!, /#a1b2c3d4/);
     assert.ok(findButton("导入岗位库 (2)"));
 
-    // 4. Configure target count `40` + toggle `详情页补全 JD` ON -> start `全自动采集`
+    // 4. Configure target count `40` + toggle `采集详情摘录` ON -> start `全自动采集`
     await flush(() => findButton("40").click());
     const detailCheckbox = wing.querySelector<HTMLInputElement>(".os-phone-collector-detail-toggle input[type='checkbox']")!;
     assert.equal(detailCheckbox.checked, false);
@@ -684,7 +691,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
     });
     assert.ok(findButton("停止采集"));
 
-    // 5. Advance 1100ms poll -> hits HITL `paused_for_human` (captcha) + merges 3rd card with `完整 JD`!
+    // 5. Advance 1100ms poll -> hits HITL `paused_for_human` (captcha) + merges 3rd card with `详情摘录`!
     await act(async () => {
       await delay(1200);
     });
@@ -696,7 +703,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
     assert.match(gateBanner.textContent!, /请在右侧手机镜像内手动完成，绝不自动绕过验证码/);
     assert.match(wing.textContent!, /已采集 1 \/ 40 岗 · 第 3 屏/);
     assert.match(wing.textContent!, /Agent Harness工程师/);
-    assert.match(wing.textContent!, /完整 JD/);
+    assert.match(wing.textContent!, /详情摘录/);
     assert.ok(findButton("导入岗位库 (3)"));
 
     // 6. Click `我已完成，继续采集` -> calls `/collect/resume` and finishes next poll cleanly!
@@ -798,7 +805,7 @@ test("PhoneUseCollectorDrawer flips to right wing (`data-side='right'`) when mir
 test("PhoneUseCollectorDrawer hydrates discoveredApps + activePlatform from status, sets tab badges, and auto-selects active platform", async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -899,12 +906,14 @@ test("PhoneUseCollectorDrawer hydrates discoveredApps + activePlatform from stat
 test("PhoneUseCollectorDrawer clicking 扫描手机 App calls /apps/discover, updates badges, screen chip, and expandable trace", async () => {
   const fetchCalls: Array<{ url: string; body?: unknown }> = [];
 
+  let releaseStatus: (() => void) | undefined;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     fetchCalls.push({ url, body });
 
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
+      await new Promise<void>(resolve => { releaseStatus = resolve; });
       return new Response(
         JSON.stringify({
           ok: true,
@@ -913,11 +922,13 @@ test("PhoneUseCollectorDrawer clicking 扫描手机 App calls /apps/discover, up
           appleVisionAvailable: true,
           opencvAvailable: true,
           ready: true,
+          activePlatform: "linkedin",
+          discoveredApps: [{ platform: "boss", platformName: "BOSS直聘", installState: "not_installed", active: false, discoveryMethod: "adb-pm", checkedAt: "2026-11-29T11:58:00Z" }],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
-    if (url.endsWith("/api/v1/agent/phone-use/apps/discover")) {
+    if (url.endsWith("/api/v1/agent/phone-use/apps/discover?async=1")) {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1004,9 +1015,11 @@ test("PhoneUseCollectorDrawer clicking 扫描手机 App calls /apps/discover, up
 
   await flush(() => findButton("扫描手机 App").click());
 
-  const discoverCall = fetchCalls.find((c) => c.url.endsWith("/api/v1/agent/phone-use/apps/discover"));
+  const discoverCall = fetchCalls.find((c) => c.url.endsWith("/api/v1/agent/phone-use/apps/discover?async=1"));
   assert.deepEqual(discoverCall?.body, { strategy: "auto" });
 
+  assert.ok(releaseStatus);
+  await flush(() => releaseStatus?.());
   assert.match(wing.textContent!, /已安装 2\/5 · 未安装 3/);
   assert.match(wing.textContent!, /主屏幕/);
   assert.equal(findButton("BOSS直聘").dataset.installState, "installed");
@@ -1027,7 +1040,7 @@ test("PhoneUseCollectorDrawer clicking 启动 App handles app_not_installed mess
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1150,7 +1163,7 @@ test("PhoneUseCollectorDrawer clicking 启动 App handles app_not_installed mess
 test("PhoneUseCollectorDrawer clicking 扫描手机 App when device_locked (`iPhone 使用中`) shows 需人工确认 phase pill (not 已完成) and lock guidance", async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1163,7 +1176,7 @@ test("PhoneUseCollectorDrawer clicking 扫描手机 App when device_locked (`iPh
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
-    if (url.endsWith("/api/v1/agent/phone-use/apps/discover")) {
+    if (url.endsWith("/api/v1/agent/phone-use/apps/discover?async=1")) {
       return new Response(
         JSON.stringify({
           ok: false,
@@ -1231,6 +1244,7 @@ test("PhoneUseCollectorDrawer clicking 扫描手机 App when device_locked (`iPh
 });
 
 test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采集 sends autonomous payload and renders phase + trace", async () => {
+  let startedTarget = false;
   const fetchCalls: Array<{ url: string; body?: unknown }> = [];
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1238,7 +1252,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     fetchCalls.push({ url, body });
 
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1252,6 +1266,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
       );
     }
     if (url.endsWith("/api/v1/agent/phone-use/collect/start")) {
+      startedTarget = true;
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1282,6 +1297,14 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
       );
     }
     if (url.includes("/api/v1/agent/phone-use/collect/status")) {
+      if (!startedTarget) {
+        return Response.json({ ok: true, session: {
+          sessionId: "previous-target", platform: "boss", keyword: ".NET 全栈", status: "completed", maxJobs: 25,
+          jobs: [{ id: "previous-job", platform: "boss", title: "上一轮全栈岗位", company: "示例公司",
+            locationText: "上海", tags: [], cardText: "上一轮全栈岗位", screenshotHash: "b".repeat(64),
+            capturedAt: "2026-11-29T12:00:00.000Z" }],
+        } });
+      }
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1294,7 +1317,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
             status: "completed",
             phase: "completed",
             screenState: "target_app_job_list",
-            maxJobs: 25,
+            maxJobs: 40,
             openDetail: false,
             maxScrolls: 12,
             scrollCount: 1,
@@ -1361,15 +1384,20 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
 
   const wing = dom.document.querySelector<HTMLElement>(".os-phone-collector-wing")!;
   const keywordInput = wing.querySelector<HTMLInputElement>('input[aria-label="目标岗位关键词"]')!;
-  const cityInput = wing.querySelector<HTMLInputElement>('input[aria-label="目标城市"]')!;
+  const citySelect = wing.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="目标城市"]')!;
+  assert.ok(citySelect);
+  await flush();
+  assert.match(wing.textContent!, /上一轮全栈岗位/);
+  assert.match(wing.textContent!, /已采集 1 \/ 25 岗/);
 
   await flush(() => {
     const setNativeValue = Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!;
     setNativeValue.call(keywordInput, "  AI Agent  ");
     keywordInput.dispatchEvent(new dom.Event("input", { bubbles: true }));
-    setNativeValue.call(cityInput, " 上海 ");
-    cityInput.dispatchEvent(new dom.Event("input", { bubbles: true }));
   });
+  await flush(() => citySelect.click());
+  await flush(() => findButton("上海").click());
+  await flush(() => findButton("40").click());
 
   await flush(() => findButton("全自动采集").click());
 
@@ -1379,7 +1407,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
     keyword: "AI Agent",
     city: "上海",
     autoNavigate: true,
-    maxJobs: 25,
+    maxJobs: 40,
     openDetail: false,
     autoRun: true,
   });
@@ -1389,6 +1417,9 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
   assert.equal(phasePill.dataset.phase, "searching");
   assert.match(phasePill.textContent!, /搜索岗位/);
   assert.match(wing.textContent!, /已输入关键词「AI Agent」发起检索/);
+  assert.match(wing.textContent!, /AI Agent · 上海/);
+  assert.match(wing.textContent!, /已采集 0 \/ 40 岗/);
+  assert.doesNotMatch(wing.textContent!, /上一轮全栈岗位/);
   const bossTab = findButton("BOSS直聘");
   assert.equal(bossTab.dataset.installState, "installed");
   assert.equal(bossTab.dataset.activeApp, "true");
@@ -1410,7 +1441,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
 test("PhoneUseCollectorDrawer discoverPhoneApps returning all 5 unknown shows 出错 badge + warning banner (never green 已完成)", async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1423,7 +1454,7 @@ test("PhoneUseCollectorDrawer discoverPhoneApps returning all 5 unknown shows �
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
-    if (url.endsWith("/api/v1/agent/phone-use/apps/discover")) {
+    if (url.endsWith("/api/v1/agent/phone-use/apps/discover?async=1")) {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1494,7 +1525,7 @@ test("PhoneUseCollectorDrawer launchPhoneApp returning ok=false (launch_verifica
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1583,7 +1614,7 @@ test("PhoneUseCollectorDrawer launchPhoneApp returning ok=false (launch_verifica
 test("PhoneUseCollectorDrawer startPhoneCollect returning status=error displays Chinese pauseMessage in error banner with 0 jobs", async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1661,7 +1692,7 @@ test("PhoneUseCollectorDrawer startPhoneCollect returning status=error displays 
 test("PhoneUseCollectorDrawer 识别当前屏 on home_screen with 0 cards shows clear feedback banner", async () => {
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1743,7 +1774,7 @@ test("PhoneUseCollectorDrawer Master-Detail Job Inspector: clicking card opens d
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1912,18 +1943,20 @@ test("PhoneUseCollectorDrawer Master-Detail Job Inspector: clicking card opens d
   }
 });
 
-test("closing or unmounting PhoneUseCollectorDrawer while auto-collect is running immediately stops backend swipes", async () => {
+test("closing the collector preserves the job and its background stop control", async () => {
+  let started = false;
   const stopCalls: Array<string | undefined> = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const body = init?.body ? JSON.parse(String(init.body)) : {};
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({ ok: true, platform: "darwin", appleVisionAvailable: true, opencvAvailable: true, ready: true }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
     if (url.endsWith("/api/v1/agent/phone-use/collect/start")) {
+      started = true;
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1965,6 +1998,7 @@ test("closing or unmounting PhoneUseCollectorDrawer while auto-collect is runnin
       );
     }
     if (url.includes("/api/v1/agent/phone-use/collect/status")) {
+      if (!started) return Response.json({ ok: true, session: null });
       return new Response(
         JSON.stringify({
           ok: true,
@@ -1990,13 +2024,19 @@ test("closing or unmounting PhoneUseCollectorDrawer while auto-collect is runnin
   try {
     let openState = true;
     const host = dom.document.createElement("div");
-    dom.document.body.append(host);
+    const backgroundTarget = dom.document.createElement("div");
+    dom.document.body.append(host, backgroundTarget);
     root = createRoot(host);
     const renderDrawer = () =>
       root!.render(
         <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "dark" }}>
           <PhoneUseCollectorDrawer
             open={openState}
+            backgroundTarget={backgroundTarget as unknown as HTMLElement}
+            onReveal={() => {
+              openState = true;
+              renderDrawer();
+            }}
             onClose={() => {
               openState = false;
               renderDrawer();
@@ -2016,8 +2056,577 @@ test("closing or unmounting PhoneUseCollectorDrawer while auto-collect is runnin
 
     const closeBtn = dom.document.querySelector<HTMLButtonElement>('[aria-label="关闭岗位采集面板"]')!;
     await flush(() => closeBtn.click());
-    assert.deepEqual(stopCalls, ["sess-runaway-guard"], "closing drawer while running must call /collect/stop once");
+    assert.equal(stopCalls.length, 0);
+    assert.match(backgroundTarget.textContent ?? "", /后台运行中/);
+    await flush(() => backgroundTarget.querySelector<HTMLButtonElement>("button")!.click());
+    assert.ok(dom.document.querySelector(".os-phone-collector-wing"));
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="关闭岗位采集面板"]')!.click());
+    const stop = Array.from(backgroundTarget.querySelectorAll("button")).find((button) =>
+      button.textContent === "停止采集",
+    );
+    assert.ok(stop);
+    await flush(() => stop.click());
+    assert.deepEqual(stopCalls, ["sess-runaway-guard"]);
+    assert.match(backgroundTarget.textContent ?? "", /查看手机采集结果/);
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("PhoneUseCollectorDrawer surfaces localized error reason inline and in banner on path_outside_sandbox / empty rejection, and clears error pill on tab switch", async () => {
+  let discoverMode: "machine-code" | "empty-reject" = "machine-code";
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          platform: "darwin",
+          activeDeviceType: "ios-continuity",
+          appleVisionAvailable: true,
+          opencvAvailable: true,
+          ready: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v1/agent/phone-use/apps/discover?async=1")) {
+      if (discoverMode === "empty-reject") {
+        throw new Error("");
+      }
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: "path_outside_sandbox",
+          strategy: "auto",
+          elapsedMs: 12,
+          activePlatform: null,
+          screenState: "unknown",
+          humanGate: null,
+          apps: [],
+          trace: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host);
+
+    await flush(() =>
+      root!.render(
+        h(
+          UiPreferencesProvider,
+          null,
+          h(PhoneUseCollectorDrawer, {
+            open: true,
+            onClose() {},
+            onNavigate() {},
+          }),
+        ),
+      ),
+    );
+
+    const wing = dom.document.querySelector<HTMLElement>(".os-phone-collector-wing")!;
+    await flush(() => findButton("扫描手机 App").click());
+
+    const phasePill = wing.querySelector<HTMLElement>(".os-phone-collector-phase-pill")!;
+    assert.equal(phasePill.dataset.phase, "error");
+    assert.equal(phasePill.textContent?.trim(), "出错");
+
+    const inlineErr = wing.querySelector<HTMLElement>(".os-phone-collector-trace-inline.is-error")!;
+    assert.ok(inlineErr, "inline error reason must render next to 出错 pill when trace is empty");
+    assert.match(inlineErr.textContent!, /本地视觉辅助进程临时截图路径校验失败（path_outside_sandbox）/);
+
+    const errBanner = wing.querySelector<HTMLElement>(".os-phone-collector-error")!;
+    assert.ok(errBanner);
+    assert.match(errBanner.textContent!, /本地视觉辅助进程临时截图路径校验失败（path_outside_sandbox）/);
+
+    // Switching platform tab clears both error banner and orphaned 出错 pill
+    await flush(() => findButton("猎聘").click());
+    assert.equal(wing.querySelector(".os-phone-collector-error"), null);
+    assert.equal(wing.querySelector(".os-phone-collector-phase-pill"), null);
+
+    // Rejecting with an empty Error("") still displays a clear fallback error banner
+    discoverMode = "empty-reject";
+    await flush(() => findButton("扫描手机 App").click());
+    const fallbackBanner = wing.querySelector<HTMLElement>(".os-phone-collector-error")!;
+    assert.ok(fallbackBanner);
+    assert.match(fallbackBanner.textContent!, /扫描手机 App 失败/);
+    assert.match(
+      wing.querySelector<HTMLElement>(".os-phone-collector-trace-inline.is-error")?.textContent ?? "",
+      /扫描手机 App 失败/,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("PhoneUseCollectorDrawer city dropdown, smart role autocomplete with guardrail, and 全 App 自动采集 CTA", async () => {
+  const fetchCalls: Array<{ url: string; body?: unknown }> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    fetchCalls.push({ url, body });
+
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          platform: "darwin",
+          activeDeviceType: "ios-continuity",
+          appleVisionAvailable: true,
+          opencvAvailable: true,
+          ready: true,
+          discoveredApps: [
+            { platform: "boss", platformName: "BOSS直聘", installState: "installed", active: false, discoveryMethod: "ios-spotlight", checkedAt: "2026-12-09T03:00:00.000Z" },
+            { platform: "liepin", platformName: "猎聘", installState: "installed", active: false, discoveryMethod: "ios-spotlight", checkedAt: "2026-12-09T03:00:00.000Z" },
+            { platform: "51job", platformName: "51JOB", installState: "not_installed", active: false, discoveryMethod: "ios-spotlight", checkedAt: "2026-12-09T03:00:00.000Z" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v1/agent/phone-use/collect/start")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          session: {
+            sessionId: "sess-allapps-1",
+            platform: "boss",
+            allApps: true,
+            targetPlatforms: ["boss", "liepin"],
+            completedPlatforms: [],
+            skippedPlatforms: [],
+            currentPlatformIndex: 0,
+            perPlatformMaxJobs: 13,
+            status: "running",
+            phase: "launching_app",
+            screenState: "home_screen",
+            maxJobs: 25,
+            openDetail: false,
+            maxScrolls: 12,
+            scrollCount: 0,
+            jobs: [],
+            humanGate: null,
+            trace: [
+              { at: "2026-12-09T03:20:00.000Z", phase: "idle", action: "session_started", detail: "启动全 App 自动采集（BOSS直聘 → 猎聘）", ok: true },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/v1/agent/phone-use/collect/stop")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          session: {
+            sessionId: "sess-allapps-1",
+            platform: "boss",
+            allApps: true,
+            targetPlatforms: ["boss", "liepin"],
+            status: "stopped",
+            maxJobs: 25,
+            openDetail: false,
+            maxScrolls: 12,
+            scrollCount: 0,
+            jobs: [],
+            humanGate: null,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("/api/v1/agent/phone-use/collect/status")) {
+      return new Response(JSON.stringify({ ok: true, session: null }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host);
+
+    await flush(() =>
+      root!.render(
+        h(
+          UiPreferencesProvider,
+          null,
+          h(PhoneUseCollectorDrawer, {
+            open: true,
+            suggestedRole: "全栈架构师",
+            onClose() {},
+            onNavigate() {},
+          }),
+        ),
+      ),
+    );
+
+    const wing = dom.document.querySelector<HTMLElement>(".os-phone-collector-wing")!;
+
+    const citySelect = wing.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="目标城市"]')!;
+    assert.ok(citySelect);
+    assert.equal(citySelect.querySelectorAll("svg").length, 1);
+    await flush(() => citySelect.click());
+    for (const city of ["全国", "上海", "北京", "深圳", "杭州"]) {
+      assert.ok(findButton(city));
+    }
+    await flush(() => findButton("深圳").click());
+    assert.equal(citySelect.dataset.value, "深圳");
+
+    // 2. Smart role autocomplete opens on focus, shows resume target first, filters aliases, and warns on gibberish
+    const keywordInput = wing.querySelector<HTMLInputElement>('input[aria-label="目标岗位关键词"]')!;
+    await flush(() => keywordInput.focus());
+    const listbox = wing.querySelector<HTMLElement>('[role="listbox"][aria-label="标准岗位智能建议"]')!;
+    assert.ok(listbox);
+    assert.match(listbox.textContent!, /全栈架构师/);
+    assert.match(listbox.textContent!, /简历目标/);
+
+    // Typing nonsense triggers guardrail hint
+    const setNativeValue = Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!;
+    await flush(() => {
+      setNativeValue.call(keywordInput, "123456");
+      keywordInput.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    assert.match(listbox.textContent!, /未匹配常见标准岗位/);
+
+    // Typing "ai" filters standard roles and clicking option fills input cleanly
+    await flush(() => {
+      setNativeValue.call(keywordInput, "ai");
+      keywordInput.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    assert.doesNotMatch(listbox.textContent!, /未匹配常见标准岗位/);
+    const aiOption = [...listbox.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((opt) =>
+      opt.textContent?.includes("AI Agent 工程师"),
+    )!;
+    assert.ok(aiOption);
+    await flush(() => aiOption.click());
+    assert.equal(keywordInput.value, "AI Agent 工程师");
+    assert.equal(wing.querySelector('[role="listbox"]'), null);
+
+    // 3. Clicking `全 App 自动采集` sends allApps:true + discovered installed platforms
+    const allAppsBtn = findButton("全 App 自动采集");
+    assert.match(allAppsBtn.textContent!, /全 App 自动采集 \(2\)/);
+    await flush(() => allAppsBtn.click());
+
+    const startCall = fetchCalls.find((c) => c.url.endsWith("/api/v1/agent/phone-use/collect/start"));
+    assert.deepEqual(startCall?.body, {
+      platform: "boss",
+      allApps: true,
+      platforms: ["boss", "liepin"],
+      keyword: "AI Agent 工程师",
+      city: "深圳",
+      autoNavigate: true,
+      maxJobs: 25,
+      openDetail: false,
+      autoRun: true,
+    });
+    assert.match(wing.textContent!, /全 App \(1\/2 · BOSS直聘\)/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("async app discovery waits for a real result and preserves a human gate", async () => {
+  const operationId = "1dfe8087-5bd4-4927-85fd-253d2498c3cd";
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    calls.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
+    if (url.search === "?async=1" || calls.length === 2) {
+      return Response.json({ operationId, state: "running" }, { status: 202 });
+    }
+    return Response.json({ operationId, state: "completed", result: {
+      ok: false, elapsedMs: 250, strategy: "auto", apps: [],
+      screenState: "device_locked", humanGate: { reason: "device_locked" },
+    } });
+  };
+  const result = await discoverPhoneApps({}, undefined, fetcher);
+  assert.equal(result.ok, false);
+  assert.equal(result.humanGate?.reason, "device_locked");
+  assert.deepEqual(calls, [
+    "POST /api/v1/agent/phone-use/apps/discover?async=1",
+    `GET /api/v1/agent/phone-use/apps/discover/${operationId}`,
+    `GET /api/v1/agent/phone-use/apps/discover/${operationId}`,
+  ]);
+});
+
+test("cancelling accepted app discovery stops polling and cancels the original operation", async () => {
+  const controller = new AbortController();
+  const operationId = "fa293a37-946e-4ffd-9042-93f178876117";
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    calls.push(`${init?.method} ${url.pathname}${url.search}`);
+    if (url.search === "?async=1") {
+      setTimeout(() => controller.abort(), 20);
+      return Response.json({ operationId, state: "running" }, { status: 202 });
+    }
+    return Response.json({ state: "cancelled", operationId });
+  };
+  await assert.rejects(discoverPhoneApps({}, controller.signal, fetcher), { name: "AbortError" });
+  assert.deepEqual(calls, [
+    "POST /api/v1/agent/phone-use/apps/discover?async=1",
+    `POST /api/v1/agent/phone-use/apps/discover/${operationId}/cancel`,
+  ]);
+});
+
+test("drawer abort between admission and receipt delivery cancels the accepted scan", async () => {
+  const controller = new AbortController();
+  const operationId = "11b86321-8cb1-44b1-be64-55b7c209247d";
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    calls.push(`${init?.method} ${url.pathname}`);
+    if (url.search === "?async=1") {
+      controller.abort();
+      await nextTurn();
+      init?.signal?.throwIfAborted();
+      return Response.json({ state: "running", operationId }, { status: 202 });
+    }
+    return Response.json({ state: "cancelled", operationId });
+  };
+  await assert.rejects(discoverPhoneApps({}, controller.signal, fetcher), { name: "AbortError" });
+  assert.deepEqual(calls, [
+    "POST /api/v1/agent/phone-use/apps/discover",
+    `POST /api/v1/agent/phone-use/apps/discover/${operationId}/cancel`,
+  ]);
+});
+
+test("phone collection separates inspected, pending and excluded jobs and persists correctable evidence across a late poll", async () => {
+  const sessionId = "synthetic-review";
+  const makeJob = (id: string, title: string, status: "matched" | "pending" | "excluded", reason: string, quote?: string) => ({
+    id, title, platform: "boss", company: "测试公司", cardText: title, tags: [],
+    review: { status, criteria: [{ label: "技术方向", status, reason, quote }] },
+  });
+  const match = makeJob("a", "软件工程师", "matched", "职责覆盖前后端", "负责 ASP.NET Core API 和 Vue 3 页面开发");
+  const pending = makeJob("b", "C# 开发", "pending", "需要补充前端职责证据");
+  const excluded = makeJob("c", "设备软件工程师", "excluded", "职责集中在设备控制", "使用 WPF 开发设备控制界面");
+  const correctionBodies: unknown[] = [];
+  let userExcluded = false;
+  const getSnapshot = () => {
+    const first = userExcluded ? { ...match, review: { ...match.review, userExcluded: true, status: "excluded" } } : match;
+    return { sessionId, platform: "boss", status: "running", maxJobs: 25, keyword: ".NET 全栈", city: "上海",
+      jobs: userExcluded ? [] : [match], reviewedJobs: [excluded, pending, first] };
+  };
+  let releaseLatePoll: (() => void) | undefined;
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://localhost");
+    if (url.pathname.endsWith("/collect/status")) {
+      const session = getSnapshot();
+      if (url.searchParams.has("sessionId")) await new Promise<void>(resolve => { releaseLatePoll = resolve; });
+      return Response.json({ ok: true, session });
+    }
+    if (url.pathname.endsWith("/collect/review")) {
+      const body = JSON.parse(String(init?.body));
+      correctionBodies.push(body);
+      userExcluded = body.action === "exclude";
+      return Response.json({ ok: true, session: getSnapshot() });
+    }
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  const view = () => <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "dark" }}>
+    <PhoneUseCollectorDrawer open onClose={() => {}} onNavigate={() => {}} />
+  </UiPreferencesProvider>;
+  await flush(() => root!.render(view()));
+  const filters = host.querySelector('[role="group"][aria-label="按核验结果筛选"]')!;
+  assert.ok(filters);
+  assert.deepEqual([...filters.querySelectorAll("button")].map(item => item.textContent), ["已发现 3", "符合 1", "待核验 1", "已排除 1"]);
+  assert.equal(findButton("导入岗位库 (1)").disabled, false);
+  assert.deepEqual([...host.querySelectorAll(".os-phone-collector-job-title")].map(item => item.textContent),
+    [match.title, pending.title, excluded.title], "verdict groups take priority over arrival order");
+  await flush(() => findButton("展开查看岗位详情").click());
+  assert.equal(host.querySelector(".os-phone-collector-detail-title")?.textContent, match.title);
+  await flush(() => findButton("收起岗位详情").click());
+  await flush(() => findButton("待核验 1").click());
+  assert.equal(host.querySelectorAll(".os-phone-collector-card").length, 1);
+  assert.equal(host.querySelector<HTMLInputElement>(".os-phone-collector-card input")?.disabled, true);
+  await flush(() => findButton("查看 C# 开发 详情").click());
+  const evidence = () => host.querySelector('[aria-label="岗位核验依据"]')!;
+  assert.match(evidence().textContent!, /技术方向待核验需要补充前端职责证据/);
+  await flush(() => findButton("已排除 1").click());
+  assert.match(evidence().textContent!, /使用 WPF 开发设备控制界面/);
+  await flush(() => findButton("符合 1").click());
+  assert.equal(evidence().querySelector("blockquote")?.textContent, match.review.criteria[0]!.quote);
+  await delay(1250);
+  assert.ok(releaseLatePoll, "an older status response is in flight");
+  await flush(() => findButton("标记与方向不符").click());
+  assert.deepEqual(correctionBodies, [{ sessionId, jobId: "a", action: "exclude" }]);
+  await flush(() => releaseLatePoll!());
+  assert.equal(findButton("导入岗位库 (0)").disabled, true);
+  assert.ok(findButton("已排除 2"));
+  assert.equal(host.querySelector(".os-phone-collector-detail-title")?.textContent, match.title);
+  assert.ok(findButton("撤销人工排除"));
+  await flush(() => root!.unmount());
+  root = createRoot(host);
+  await flush(() => root!.render(view()));
+  await flush(() => findButton("查看 软件工程师 详情").click());
+  assert.match(evidence().textContent!, /你已将此岗位标为与方向不符/);
+  await flush(() => findButton("撤销人工排除").click());
+  assert.deepEqual(correctionBodies[1], { sessionId, jobId: "a", action: "restore" });
+  assert.equal(findButton("导入岗位库 (1)").disabled, false);
+  assert.ok(findButton("待核验 1"));
+});
+
+test("recovered collection displays history, resumes explicitly and recomputes current selections under the new salary version", async () => {
+  const sessionId = "salary-recovery";
+  const episode = { allApps: true, platform: "boss", sessionId: "earlier-run", finishedAt: "2026-05-01T10:00:00.000Z",
+    keyword: ".NET 全栈", city: "上海", matched: 1, reviewed: 3, minMonthlyCny: 18000, outcome: "completed" };
+  let resumed = false, version = 1, floor = 20000;
+  const postRequests: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const snapshot = () => {
+    const reviewedJobs = ["low", "high"].map((id, i) => {
+      const min = i ? 30000 : 20000;
+      const status = min >= floor ? "matched" : "excluded";
+      return { id, title: i ? "全栈工程师" : "Web 开发工程师", platform: "boss", company: "测试公司", tags: [],
+        salaryText: `${min / 1000}–40K`, cardText: "全栈开发", review: { status, procedureVersion: 2,
+          criteria: [{ label: "公布月薪", status, reason: "按公布下限核验", quote: `${min / 1000}–40K` }] } };
+    });
+    return { sessionId, platform: "boss", status: resumed ? "running" : "paused_for_human", keyword: ".NET 全栈",
+      city: "上海", minMonthlyCny: floor, criteriaVersion: version, procedureVersion: 2, recoveryPending: !resumed,
+      recalledEpisodes: [episode], reviewedJobs, jobs: reviewedJobs.filter(job => job.review.status === "matched") };
+  };
+  let lateSnapshot: ReturnType<typeof snapshot> | undefined;
+  globalThis.fetch = (async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://localhost");
+    const path = url.pathname;
+    if (path.endsWith("/collect/status")) return Response.json({ session: lateSnapshot ?? snapshot() });
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      postRequests.push({ path, body });
+      if (path.endsWith("/collect/resume")) { resumed = true; return Response.json({ session: snapshot() }); }
+      if (path.endsWith("/collect/criteria")) {
+        if (version !== body.expectedVersion) return Response.json({ error: "criteria_version_conflict" }, { status: 409 });
+        version++;
+        floor = body.minMonthlyCny;
+        return Response.json({ session: snapshot() });
+      }
+      if (path.endsWith("/collect/import-selection")) return Response.json({ error: "criteria_version_conflict" }, { status: 409 });
+    }
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  await flush(() => root!.render(<UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "dark" }}>
+    <PhoneUseCollectorDrawer open onClose={() => {}} onNavigate={() => {}} />
+  </UiPreferencesProvider>));
+  assert.match(host.textContent!, /已恢复采集记录/);
+  assert.match(host.textContent!, /来源任务 earlier-run/);
+  assert.match(host.querySelector(".os-phone-collection-memory article")!.textContent!, /全 App/);
+  assert.match(host.textContent!, /岗位核验规则 v2/);
+  assert.doesNotMatch(host.textContent!, /验证码/);
+  assert.equal(postRequests.length, 0, "opening a checkpoint may not issue a device action");
+  await flush(() => findButton("核对画面并继续").click());
+  assert.deepEqual(postRequests[0]?.body, { sessionId });
+  const input = host.querySelector<HTMLInputElement>(".os-phone-monthly-salary input")!;
+  const edit = (amount: string) => {
+    Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input, amount);
+    input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  };
+  await flush(() => edit("25K"));
+  assert.equal(findButton("更新本轮条件").disabled, true);
+  assert.equal(findButton("导入岗位库 (2)").disabled, true);
+  const previous = snapshot();
+  await flush(() => edit("25000"));
+  await flush(() => findButton("更新本轮条件").click());
+  assert.deepEqual(postRequests[1]?.body, { sessionId, expectedVersion: 1, minMonthlyCny: 25000 });
+  assert.match(host.textContent!, /条件 v2/);
+  assert.match(host.textContent!, /Web 开发工程师 · 符合 → 已排除/);
+  assert.equal(findButton("导入岗位库 (1)").disabled, false);
+  lateSnapshot = previous;
+  await delay(1200);
+  await flush();
+  assert.match(host.textContent!, /条件 v2/);
+  assert.equal(findButton("导入岗位库 (1)").disabled, false);
+  lateSnapshot = undefined;
+  floor = 40000; version = 3;
+  await flush(() => findButton("导入岗位库 (1)").click());
+  assert.deepEqual(postRequests[2]?.body, { sessionId, expectedVersion: 2, jobIds: ["high"] });
+  assert.match(host.textContent!, /条件 v3/);
+  assert.match(host.textContent!, /其他窗口/);
+  assert.equal(findButton("导入岗位库 (0)").disabled, true);
+});
+
+test("versioned selection imports Host evidence and retries a lost receipt using the same command and capture batch", async () => {
+  const sessionId = "accepted-session", expectedVersion = 4, jobIds = ["one", "two"];
+  const commandId = "a".repeat(64);
+  const jobs = jobIds.map((id, index) => ({
+    id, platform: "boss", title: `Host 已核验岗位 ${index + 1}`, company: "测试公司", locationText: "上海",
+    cardText: "岗位卡片原文", jdText: "负责 ASP.NET Core 服务和 Vue 3 页面开发", salaryText: "25-35K",
+    screenshotHash: String(index + 1).repeat(64), capturedAt: `2025-01-01T00:00:0${index}.000Z`,
+    review: { status: "matched", criteria: [] },
+  }));
+  const receipt = { ok: true, revision: 8, jobIds: ["stored-A", "stored-B"],
+    counts: { newJobs: 2, updatedJobs: 0, unchangedJobs: 0, newListings: 2, newObservations: 2, newSnapshots: 2 } };
+  let imports = 0, hostSelections = 0, previews = 0;
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://localhost");
+    const path = url.pathname;
+    if (path.endsWith("/collect/import-selection")) {
+      hostSelections++;
+      assert.deepEqual(JSON.parse(String(init?.body)), { sessionId, expectedVersion, jobIds });
+      return Response.json({ sessionId, criteriaVersion: expectedVersion, jobs, commandId });
+    }
+    if (path.endsWith("/__better-me/dev/local-job-index")) return Response.json({ endpoint: "http://127.0.0.1:5178", token: "test_job_token_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF" });
+    if (path.endsWith("/enrichment/status")) return Response.json({ ok: true, value: { revision: imports ? 8 : 7 } });
+    if (path.endsWith("/phone-cards/preview") || path.endsWith("/phone-cards/import")) {
+      const payload = JSON.parse(String(init?.body)) as { capturedAt: string; expectedRevision: number; cards: Array<Record<string, unknown>>;
+        provider: string; collectionCommandId?: string; reviewed?: boolean; previewFingerprint?: string };
+      assert.equal(payload.capturedAt, jobs[1]!.capturedAt);
+      assert.equal(payload.provider, "boss");
+      assert.equal(payload.expectedRevision, imports ? 8 : 7);
+      assert.deepEqual(payload.cards, jobs.map(({ id: _id, review: _review, ...evidence }) => evidence));
+      if (path.endsWith("/preview")) {
+        previews++;
+        return Response.json({ ok: true, value: { expectedRevision: payload.expectedRevision, warnings: [],
+          previewFingerprint: "b".repeat(64) } });
+      }
+      imports++;
+      assert.equal(payload.collectionCommandId, commandId);
+      assert.equal(payload.reviewed, true);
+      assert.equal(payload.previewFingerprint, "b".repeat(64));
+      assert.equal(new Headers(init?.headers).get("Idempotency-Key"), `phone-collection-${commandId}`);
+      if (imports === 1) throw new Error("simulated response lost after commit");
+      return Response.json({ ok: true, value: receipt });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  };
+
+  await assert.rejects(importReviewedPhoneSession(sessionId, expectedVersion, jobIds, fetcher), /response lost after commit/);
+  const result = await importReviewedPhoneSession(sessionId, expectedVersion, jobIds, fetcher);
+  assert.deepEqual(result.jobIds, receipt.jobIds);
+  assert.deepEqual(result.counts, receipt.counts);
+  assert.equal(result.revision, receipt.revision);
+  assert.equal(result.importedCount, 2);
+  assert.deepEqual([hostSelections, previews, imports], [2, 2, 2]);
+
+  for (const { selection, authorized } of [
+    { selection: [], authorized: [] },
+    { selection: ["one"], authorized: [{ ...jobs[0]!, id: "different-job" }] },
+    { selection: jobIds, authorized: [jobs[0]!] },
+    { selection: ["one"], authorized: [{ ...jobs[0]!, review: { status: "pending", criteria: [] } }] },
+  ]) {
+    let jobServiceCalls = 0;
+    const rejectedFetcher: typeof fetch = async input => {
+      const path = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://localhost").pathname;
+      if (path.endsWith("/collect/import-selection")) return Response.json({ sessionId, commandId, criteriaVersion: expectedVersion, jobs: authorized });
+      jobServiceCalls++;
+      throw new Error(`Unexpected write path: ${path}`);
+    };
+    await assert.rejects(importReviewedPhoneSession(sessionId, expectedVersion, selection, rejectedFetcher), /所选岗位|核验结果/);
+    assert.equal(jobServiceCalls, 0);
   }
 });

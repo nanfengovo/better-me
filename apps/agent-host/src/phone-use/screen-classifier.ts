@@ -5,6 +5,7 @@ import {
   BENIGN_DISMISS_BTN_RE,
   BENIGN_MODAL_CUE_RE,
   cleanText,
+  hasRecruitmentDetailChrome,
   JOB_DETAIL_BOTTOM_CTA_RE,
   JOB_DETAIL_HEADING_RE,
   roundCoord,
@@ -128,7 +129,8 @@ export function classifyScreenState(
   targetPlatform?: PhonePlatform,
   parsedCardCount?: number,
 ): ScreenStateClassification {
-  const visibleAppIcons = detectVisibleHomeAppIcons(blocks);
+  const hasDetailChrome = hasRecruitmentDetailChrome(blocks);
+  const visibleAppIcons = hasDetailChrome ? [] : detectVisibleHomeAppIcons(blocks);
 
   // Priority 1: Hard HITL Human Gate / Device Locked
   const humanGate = detectHumanGateFromBlocks(blocks);
@@ -231,7 +233,7 @@ export function classifyScreenState(
     const salaryBlockCount = blocks.filter(
       (b) => b.center[1] >= 0.13 && b.center[1] <= 0.88 && SALARY_CUE_RE.test(cleanText(b.text)),
     ).length;
-    if ((hasDetailHeading || hasDetailBottomCta) && (parsedCardCount ?? 0) <= 1 && salaryBlockCount <= 1) {
+    if (hasDetailChrome || ((hasDetailHeading || hasDetailBottomCta) && (parsedCardCount ?? 0) <= 1 && salaryBlockCount <= 1)) {
       return {
         state: "target_app_job_detail",
         detectedPlatform: effectivePlatform,

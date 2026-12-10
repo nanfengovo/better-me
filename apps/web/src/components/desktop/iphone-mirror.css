@@ -1,3 +1,7 @@
+/* Drag offsets are consumed by the mirror surface, never by its descendants. */
+@property --mirror-dx { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --mirror-dy { syntax: "<length>"; inherits: false; initial-value: 0px; }
+
 @keyframes os-iphone-crystallize {
   from {
     opacity: 0;
@@ -50,7 +54,8 @@
   --mirror-ease-out: var(--bm-ease-out, cubic-bezier(0.23, 1, 0.32, 1));
   --mirror-ease-spring: var(--bm-ease-drawer, cubic-bezier(0.32, 0.72, 0, 1));
   position: absolute;
-  right: 22px;
+  --mirror-right-inset: 22px;
+  right: var(--mirror-right-inset);
   top: 16px;
   width: var(--mirror-width);
   height: var(--mirror-height);
@@ -76,6 +81,15 @@
     width 220ms var(--mirror-ease-spring),
     height 220ms var(--mirror-ease-spring),
     box-shadow 180ms ease;
+}
+
+/* The host supplies the exact stream geometry. Apply each size once so input
+   coordinates and the native capture window agree immediately after rotation. */
+.os-iphone-mirror[data-live-source] {
+  left: calc(100% - var(--mirror-right-inset));
+  right: auto;
+  translate: -100% 0;
+  transition-property: transform, box-shadow;
 }
 
 .os-desktop:not([data-widgets="true"]) .os-iphone-mirror {
@@ -344,10 +358,12 @@
 }
 
 .os-iphone-topbar-end {
-  flex: 0 0 42px;
+  flex: 0 0 auto;
+  min-width: 48px;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 4px;
 }
 
 .os-iphone-mini-btn {
@@ -380,6 +396,11 @@
 .os-iphone-mini-btn.is-danger:hover {
   background: rgba(244, 63, 94, 0.26);
   color: #ffe4e6;
+}
+
+.os-iphone-mini-btn.is-collector.is-active {
+  background: rgba(16, 185, 129, 0.28);
+  color: #a7f3d0;
 }
 
 .os-iphone-mini-btn:active:not(:disabled) {
@@ -650,6 +671,46 @@
 .os-iphone-cta-apple:disabled {
   opacity: 0.52;
   cursor: default;
+}
+
+.os-iphone-cta-collector {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 0.5px solid rgba(52, 211, 153, 0.32);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.16), rgba(16, 185, 129, 0.08));
+  color: #a7f3d0;
+  font-size: 12px;
+  font-weight: 580;
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  transition:
+    transform 130ms var(--mirror-ease-out),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.os-iphone-cta-collector:hover {
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.24), rgba(16, 185, 129, 0.13));
+  border-color: rgba(52, 211, 153, 0.52);
+  color: #d1fae5;
+}
+
+.os-iphone-cta-collector:active {
+  transform: scale(0.975);
+}
+
+.os-iphone-cta-collector[aria-pressed="true"] {
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.3), rgba(16, 185, 129, 0.18));
+  border-color: rgba(110, 231, 183, 0.64);
+  color: #ecfdf5;
 }
 
 .os-iphone-link-btn {
@@ -1181,4 +1242,50 @@ html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-iphone-to
   .os-iphone-mirror {
     display: none !important;
   }
+}
+
+.os-iphone-mirror[hidden],
+.os-phone-background:empty {
+  display: none;
+}
+
+.os-phone-background {
+  position: absolute;
+  inset-block-end: 14px;
+  inset-inline-end: 16px;
+  z-index: 66;
+  display: flex;
+  max-inline-size: calc(100% - 32px);
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.os-phone-background-task {
+  display: inline-flex;
+  border-radius: 10px;
+  border: 1px solid #ffffff29;
+  background: #161d29;
+  color: #f8fafc;
+  pointer-events: auto;
+}
+
+.os-phone-background-task button {
+  border: 0;
+  border-radius: 9px;
+  padding: 7px 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.os-phone-background-task button + button {
+  border-inline-start: 1px solid #ffffff29;
+}
+
+.os-phone-background-task button:not(:disabled):hover {
+  background: #ffffff17;
 }

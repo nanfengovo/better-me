@@ -1,3 +1,5 @@
+import type { PhoneCollectionMemory } from "./collection-memory.js";
+import { PhoneDiscoveryOperations } from "./discovery-operations.js";
 import type { DeviceMirrorService } from "../device-mirror/index.js";
 import {
   findPlatformByAndroidPackage,
@@ -162,6 +164,7 @@ export {
 };
 
 export interface PhoneUseService {
+  discovery: PhoneDiscoveryOperations;
   driver: PhoneDriver;
   navigator: PhoneNavigator;
   collector: PhoneJobCollector;
@@ -170,6 +173,8 @@ export interface PhoneUseService {
 }
 
 export interface CreatePhoneUseServiceOptions {
+  memory?: PhoneCollectionMemory;
+  discoveryDeadlineMs?: number;
   deviceMirrorService?: DeviceMirrorService;
   visionBridge?: VisionBridge;
   visionAdvisor?: PhoneVisionAdvisor | null;
@@ -206,6 +211,7 @@ export function createPhoneUseService(options: CreatePhoneUseServiceOptions = {}
       ...(options.searchSettleMs !== undefined ? { searchSettleMs: options.searchSettleMs } : {}),
     });
   const collector = createPhoneJobCollector({
+    memory: options.memory,
     driver,
     navigator,
     visionBridge,
@@ -214,14 +220,20 @@ export function createPhoneUseService(options: CreatePhoneUseServiceOptions = {}
     ...(options.sleep ? { sleep: options.sleep } : {}),
   });
 
+  const discovery = new PhoneDiscoveryOperations(options.discoveryDeadlineMs);
   return {
+    discovery,
     driver,
     navigator,
     collector,
     ...(visionAdvisor ? { visionAdvisor } : {}),
     async close(): Promise<void> {
-      await collector.close();
-      await driver.close();
+      const drain = discovery.close();
+      try { await collector.close(); }
+      finally {
+        try { await driver.close(); }
+        finally { await drain; }
+      }
     },
   };
 }

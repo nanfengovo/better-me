@@ -309,11 +309,12 @@ function isSyntheticInvalidHost(): boolean {
 export async function fetchHostDeviceMirrorStatus(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
+  mode: "fresh" | "cached" = "fresh",
 ): Promise<HostDeviceMirrorStatus> {
   const timeoutSignal = AbortSignal.timeout(4000);
   const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   const res = await ownedFetch(
-    `${agentOrigin()}/api/v1/agent/device-mirror/status`,
+    `${agentOrigin()}/api/v1/agent/device-mirror/status${mode === "cached" ? "?cached=1" : ""}`,
     {
       headers: authHeader(),
       signal: combinedSignal,
@@ -557,7 +558,29 @@ export async function showNativeMirrorWindow(
   }
 }
 
-export function resolveMirrorWebSocketUrl(ticket: Pick<DeviceMirrorStreamTicketResponse, "wsUrl" | "wsPath">): string {
+const DEFAULT_DIRECT_DEV_ORIGINS = new Set([
+  "http://127.0.0.1:5173",
+  "http://localhost:5173",
+  "http://127.0.0.1:5193",
+]);
+
+export function resolveMirrorWebSocketUrl(
+  ticket: Pick<DeviceMirrorStreamTicketResponse, "wsUrl" | "wsPath">,
+  options?: { isDev?: boolean; pageOrigin?: string },
+): string {
+  const isDev = options?.isDev ?? Boolean(import.meta.env?.DEV);
+  const pageOrigin = options?.pageOrigin ?? (typeof window !== "undefined" ? window.location?.origin : undefined);
+  const isFallbackLoopbackDevOrigin = Boolean(
+    isDev
+    && pageOrigin
+    && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/i.test(pageOrigin)
+    && !DEFAULT_DIRECT_DEV_ORIGINS.has(pageOrigin),
+  );
+  if (isFallbackLoopbackDevOrigin && ticket.wsPath) {
+    const wsOrigin = pageOrigin!.replace(/^http:\/\//i, "ws://");
+    const normalizedPath = ticket.wsPath.startsWith("/") ? ticket.wsPath : `/${ticket.wsPath}`;
+    return `${wsOrigin}${normalizedPath}`;
+  }
   if (ticket.wsUrl && /^wss?:\/\//i.test(ticket.wsUrl)) {
     return ticket.wsUrl;
   }
@@ -764,6 +787,7 @@ export async function openHostPrivacySettings(
 export async function probeMirrorEnvironment(
   signal?: AbortSignal,
   fetcher?: typeof fetch,
+  mode: "fresh" | "cached" = "fresh",
 ): Promise<UnifiedMirrorEnvironmentStatus> {
   const bridge = getDesktopIphoneMirrorApi();
   if (bridge) {
@@ -771,7 +795,7 @@ export async function probeMirrorEnvironment(
       const hostPromise =
         isSyntheticInvalidHost() && !fetcher
           ? Promise.resolve<HostDeviceMirrorStatus | null>(null)
-          : fetchHostDeviceMirrorStatus(signal, fetcher).catch(() => null);
+          : fetchHostDeviceMirrorStatus(signal, fetcher, mode).catch(() => null);
       const [desktopStatus, hostStatus] = await Promise.all([bridge.getStatus(), hostPromise]);
       const mergedIosEngine = normalizeIosStreamEngine(
         hostStatus?.iosStreamEngine ?? desktopStatus.iosStreamEngine,
@@ -801,7 +825,7 @@ export async function probeMirrorEnvironment(
   }
 
   try {
-    const hostStatus = await fetchHostDeviceMirrorStatus(signal, fetcher);
+    const hostStatus = await fetchHostDeviceMirrorStatus(signal, fetcher, mode);
     return {
       ...hostStatus,
       iosStreamEngine: normalizeIosStreamEngine(hostStatus.iosStreamEngine),

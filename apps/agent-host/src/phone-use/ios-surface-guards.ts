@@ -4,6 +4,7 @@ import {
   cleanText,
   CONTINUITY_RECONNECT_BTN_RE,
   hasBottomRecruitmentTabBar,
+  hasRecruitmentDetailChrome,
   HOME_LIBRARY_RE,
   IOS_HOME_WIDGET_OR_APP_RE,
   IOS_JIGGLE_DONE_RE,
@@ -140,7 +141,7 @@ export function detectVisibleHomeAppIcons(blocks: readonly PhoneOcrBlock[]): Vis
 
 export function looksLikeHomeScreen(blocks: readonly PhoneOcrBlock[]): boolean {
   if (!blocks.length) return false;
-  if (hasBottomRecruitmentTabBar(blocks)) return false;
+  if (hasBottomRecruitmentTabBar(blocks) || hasRecruitmentDetailChrome(blocks)) return false;
 
   const hasSpotlightOverlayCues = blocks.some((b) => {
     const t = cleanText(b.text);
@@ -222,7 +223,7 @@ export function isIosHomeJiggleMode(blocks: readonly PhoneOcrBlock[]): boolean {
 
 export function isSpotlightOpen(blocks: readonly PhoneOcrBlock[]): boolean {
   if (!blocks.length) return false;
-  if (hasBottomRecruitmentTabBar(blocks)) return false;
+  if (hasBottomRecruitmentTabBar(blocks) || hasRecruitmentDetailChrome(blocks)) return false;
 
   if (blocks.some((b) => SPOTLIGHT_SECTION_RE.test(cleanText(b.text)))) {
     return true;

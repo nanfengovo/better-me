@@ -1,4 +1,6 @@
 import { execFile as nodeExecFile, spawn as nodeSpawn, type ChildProcess } from "node:child_process";
+import { readDeviceInventory } from "./device-inventory.js";
+import { authorizePhoneOperation, checkPhoneOperation, phoneRequestScope } from "./discovery-operations.js";
 import { createHash } from "node:crypto";
 import { existsSync as nodeExistsSync } from "node:fs";
 import fs from "node:fs/promises";
@@ -7,6 +9,7 @@ import path from "node:path";
 import {
   deviceMirrorService as defaultDeviceMirrorService,
   type DeviceMirrorService,
+  type HostDeviceMirrorStatus,
 } from "../device-mirror/index.js";
 import {
   detectHumanGateFromBlocks,
@@ -55,8 +58,11 @@ export interface PhoneDriverDeps {
   daemonIdleMs?: number;
 }
 
+type PhoneTarget = { deviceType: PhoneDeviceType | null; serial?: string };
+
 export interface PhoneDriver {
-  getStatus(): Promise<PhoneUseStatus>;
+  getStatus(options?: { refreshCapabilities?: boolean; cacheInventory?: boolean }): Promise<PhoneUseStatus>;
+  getDiscoveryStatus?(): Promise<Pick<PhoneUseStatus, "activeDeviceType" | "androidDevices" | "discoveredApps">>;
   snapshotOnly(options?: {
     deviceType?: PhoneDeviceType;
     serial?: string;
@@ -82,6 +88,7 @@ export interface PhoneDriver {
     apps: readonly PhoneDiscoveredApp[],
     activePlatform: PhonePlatform | null,
     checkedAt?: string,
+    device?: string,
   ): void;
   close(): Promise<void>;
 }
@@ -225,7 +232,10 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
   const mirror = deps.deviceMirrorService ?? defaultDeviceMirrorService;
   const existsSync = deps.existsSync ?? nodeExistsSync;
   const vision = deps.visionBridge ?? createVisionBridge({ existsSync });
-  const execAdbBinary = deps.execAdbBinary ?? defaultExecAdbBinary;
+  const execAdbBinary: NonNullable<PhoneDriverDeps["execAdbBinary"]> = async (...args) => {
+    await authorizePhoneOperation();
+    return (deps.execAdbBinary ?? defaultExecAdbBinary)(...args);
+  };
   const now = deps.now ?? (() => new Date());
   const daemonIdleMs = deps.daemonIdleMs ?? 60_000;
 
@@ -241,7 +251,6 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
   let controlChild: ChildProcess | null = null;
   let controlStdoutBuf = "";
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastSyncedAnchorKey: string | null = null;
   let closed = false;
   let nextControlId = 1;
   const pendingDaemonQueue: Array<{
@@ -254,6 +263,8 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
   let lastAndroidDimensions: { width: number; height: number } = { width: 1080, height: 2400 };
   let lastObservedBlocks: { atMs: number; blocks: PhoneOcrBlock[] } | null = null;
   let discoveredAppsCache: {
+    owner?: string;
+    device?: string;
     apps: PhoneDiscoveredApp[];
     activePlatform: PhonePlatform | null;
     lastDiscoveryAt: string;
@@ -272,7 +283,6 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       clearTimeout(idleTimer);
       idleTimer = null;
     }
-    lastSyncedAnchorKey = null;
     flushDaemonQueue("control_daemon_closed");
     if (controlChild) {
       const proc = controlChild;
@@ -300,11 +310,12 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     idleTimer.unref?.();
   };
 
-  const writeControlPayload = (
+  const writeControlPayload = async (
     daemon: ChildProcess,
     payload: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<{ ok: boolean; error?: string }> => {
+    await authorizePhoneOperation();
     if (!daemon.stdin || daemon.stdin.destroyed) {
       return Promise.resolve({ ok: false, error: "control_daemon_unavailable" });
     }
@@ -332,7 +343,9 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     timeoutMs = 3500,
   ): Promise<{ ok: boolean; error?: string }> => {
     if (closed) return { ok: false, error: "driver_closed" };
+    checkPhoneOperation();
     const helper = await vision.ensureHelperBinary();
+    checkPhoneOperation();
     if (!helper.binaryPath) {
       return { ok: false, error: helper.error ?? "helper_unavailable" };
     }
@@ -341,7 +354,6 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       const daemon = spawnProcess(helper.binaryPath, ["control-daemon", "--single-window"]);
       controlChild = daemon;
       controlStdoutBuf = "";
-      lastSyncedAnchorKey = null;
 
       daemon.stdout?.setEncoding("utf8");
       daemon.stdout?.on("data", (chunk: string) => {
@@ -379,14 +391,12 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       daemon.on("exit", () => {
         if (controlChild === daemon) {
           controlChild = null;
-          lastSyncedAnchorKey = null;
           flushDaemonQueue("control_daemon_exited");
         }
       });
       daemon.on("error", () => {
         if (controlChild === daemon) {
           controlChild = null;
-          lastSyncedAnchorKey = null;
           flushDaemonQueue("control_daemon_error");
         }
       });
@@ -398,94 +408,39 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       return { ok: false, error: "control_daemon_unavailable" };
     }
 
-    const needsAnchorSync =
-      payload.type === "tap" ||
-      payload.type === "swipe" ||
-      (payload.type === "action" && payload.action === "back");
-
-    if (needsAnchorSync) {
-      const anchor = (
-        mirror as {
-          getIosAnchorRect?: () => {
-            screenX: number;
-            screenY: number;
-            width: number;
-            height: number;
-          } | null;
-        }
-      ).getIosAnchorRect?.();
-
-      if (
-        anchor &&
-        Number.isFinite(anchor.screenX) &&
-        Number.isFinite(anchor.screenY) &&
-        Number.isFinite(anchor.width) &&
-        Number.isFinite(anchor.height) &&
-        anchor.width > 0 &&
-        anchor.height > 0
-      ) {
-        const anchorKey = `${anchor.screenX}:${anchor.screenY}:${anchor.width}:${anchor.height}`;
-        if (anchorKey !== lastSyncedAnchorKey) {
-          const anchorRes = await writeControlPayload(
-            daemon,
-            {
-              type: "anchor",
-              screenX: anchor.screenX,
-              screenY: anchor.screenY,
-              width: anchor.width,
-              height: anchor.height,
-            },
-            2500,
-          );
-          if (anchorRes.ok) {
-            lastSyncedAnchorKey = anchorKey;
-          }
-        }
-      }
-    }
-
-    return writeControlPayload(daemon, payload, timeoutMs);
+    return writeControlPayload(daemon, { ...payload, background: true }, timeoutMs);
   };
 
+  const readInventory = (allowCached = false) => {
+    checkPhoneOperation();
+    return readDeviceInventory(mirror, { allowCached, scope: phoneRequestScope.getStore()?.owner });
+  };
+
+  function targetFromInventory(status: HostDeviceMirrorStatus, serialHint?: string): PhoneTarget {
+    if (status.iphoneMirroringWindowFound) return { deviceType: "ios-continuity" };
+    const devices = status.android.devices;
+    const selected = devices.find(d => d.state === "device" && d.serial === serialHint)
+      ?? devices.find(d => d.state === "device");
+    if (selected) return { deviceType: "android-scrcpy", serial: selected.serial };
+    return { deviceType: status.iphoneMirroringRunning ? "ios-continuity" : null };
+  }
+
   const resolveActiveTarget = async (
-    explicitDeviceType?: PhoneDeviceType,
-    explicitSerial?: string,
-  ): Promise<{
-    deviceType: PhoneDeviceType | null;
-    serial?: string;
-    mirrorStatus: Awaited<ReturnType<DeviceMirrorService["getStatus"]>>;
-  }> => {
-    const mirrorStatus = await mirror.getStatus();
-    const readyAndroid = mirrorStatus.android.devices.filter((d) => d.state === "device");
-
-    if (explicitDeviceType === "ios-continuity") {
-      return { deviceType: "ios-continuity", mirrorStatus };
+    deviceType?: PhoneDeviceType,
+    serial?: string,
+  ): Promise<PhoneTarget> => {
+    // Explicit commands go straight to the selected backend. A disconnected target
+    // fails there instead of being replaced by a different phone mid-operation.
+    if (deviceType === "ios-continuity") return { deviceType };
+    if (deviceType === "android-scrcpy" && serial && SAFE_ADB_SERIAL_RE.test(serial) && !serial.startsWith("-")) {
+      return { deviceType, serial };
     }
-    if (explicitDeviceType === "android-scrcpy") {
-      const serial =
-        explicitSerial && SAFE_ADB_SERIAL_RE.test(explicitSerial) && !explicitSerial.startsWith("-")
-          ? explicitSerial
-          : readyAndroid[0]?.serial;
-      return {
-        deviceType: "android-scrcpy",
-        ...(serial ? { serial } : {}),
-        mirrorStatus,
-      };
+    const inventory = await readInventory();
+    if (deviceType === "android-scrcpy") {
+      const firstReady = inventory.android.devices.find(d => d.state === "device");
+      return { deviceType, serial: firstReady?.serial };
     }
-
-    if (mirrorStatus.iphoneMirroringWindowFound) {
-      return { deviceType: "ios-continuity", mirrorStatus };
-    }
-    if (readyAndroid.length > 0) {
-      const chosen =
-        (explicitSerial ? readyAndroid.find((d) => d.serial === explicitSerial) : undefined) ??
-        readyAndroid[0]!;
-      return { deviceType: "android-scrcpy", serial: chosen.serial, mirrorStatus };
-    }
-    if (mirrorStatus.iphoneMirroringRunning) {
-      return { deviceType: "ios-continuity", mirrorStatus };
-    }
-    return { deviceType: null, mirrorStatus };
+    return targetFromInventory(inventory, serial);
   };
 
   const adbArgs = (serial: string | undefined, rest: readonly string[]): string[] => {
@@ -495,26 +450,72 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     return [...rest];
   };
 
-  const getStatus = async (): Promise<PhoneUseStatus> => {
-    const [{ deviceType, mirrorStatus }, health, vlmHealth] = await Promise.all([
-      resolveActiveTarget(),
-      vision.checkHealth(),
-      deps.visionAdvisor ? deps.visionAdvisor.checkHealth() : Promise.resolve(null),
+  function discoveryStatus(mirrorStatus: HostDeviceMirrorStatus) {
+    const target = targetFromInventory(mirrorStatus);
+    const device = target.serial ?? target.deviceType;
+    if (discoveredAppsCache?.device && discoveredAppsCache.device !== device) discoveredAppsCache = null;
+    return {
+      activeDeviceType: target.deviceType,
+      androidDevices: mirrorStatus.android.devices.map((d) => ({
+        serial: d.serial,
+        state: d.state,
+        ...(d.model ? { model: d.model } : {}),
+        transport: d.transport,
+      })),
+      ...(discoveredAppsCache && discoveredAppsCache.owner === phoneRequestScope.getStore()?.owner
+        ? {
+            discoveredApps: discoveredAppsCache.apps.map((a) => ({
+              ...a,
+              ...(a.iconCenter ? { iconCenter: [a.iconCenter[0], a.iconCenter[1]] as [number, number] } : {}),
+            })),
+            activePlatform: discoveredAppsCache.activePlatform,
+            lastDiscoveryAt: discoveredAppsCache.lastDiscoveryAt,
+          }
+        : {}),
+    };
+  }
+
+  // The installed local vision engines change much less often than the connected
+  // device. Re-query permissions and connectivity on every status request.
+  type NativeHealth = Awaited<ReturnType<VisionBridge["checkHealth"]>>;
+  let latestHealth: { value: NativeHealth; expiresAt: number } | undefined;
+  let healthInFlight: Promise<NativeHealth> | undefined;
+  const readHealth = (refresh: boolean) => {
+    if (healthInFlight) return healthInFlight;
+    if (!refresh && latestHealth && now().getTime() < latestHealth.expiresAt) return latestHealth.value;
+    latestHealth = undefined;
+    return healthInFlight = vision.checkHealth().then(value => {
+      if (value.appleVisionAvailable || value.opencvAvailable) {
+        latestHealth = { value, expiresAt: now().getTime() + 2_000 };
+      }
+      return value;
+    }).finally(() => { healthInFlight = undefined; });
+  };
+  let modelHealthInFlight: ReturnType<PhoneVisionAdvisor["checkHealth"]> | undefined;
+  const readModelHealth = () => {
+    if (!deps.visionAdvisor) return null;
+    return modelHealthInFlight ??= deps.visionAdvisor.checkHealth().finally(() => { modelHealthInFlight = undefined; });
+  };
+  const getStatus: PhoneDriver["getStatus"] = async options => {
+    const [mirrorStatus, health, vlmHealth] = await Promise.all([
+      readInventory(options?.cacheInventory === true), readHealth(options?.refreshCapabilities === true), readModelHealth(),
     ]);
 
+    const devices = discoveryStatus(mirrorStatus);
     const ready =
-      deviceType === "ios-continuity"
+      devices.activeDeviceType === "ios-continuity"
         ? mirrorStatus.iphoneMirroringWindowFound &&
           mirrorStatus.permissions.screenRecording !== "denied" &&
           health.appleVisionAvailable
-        : deviceType === "android-scrcpy"
+        : devices.activeDeviceType === "android-scrcpy"
           ? mirrorStatus.android.devices.some((d) => d.state === "device")
           : false;
 
     return {
       ok: true,
       platform: mirrorStatus.platform,
-      activeDeviceType: deviceType,
+      ...(mirrorStatus.checkedAt ? { inventoryCheckedAt: mirrorStatus.checkedAt } : {}),
+      ...devices,
       appleVisionAvailable: health.appleVisionAvailable,
       opencvAvailable: health.opencvAvailable,
       ...(health.opencvVersion ? { opencvVersion: health.opencvVersion } : {}),
@@ -527,22 +528,6 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       ready,
       permissions: mirrorStatus.permissions,
       iosWindowFound: mirrorStatus.iphoneMirroringWindowFound,
-      androidDevices: mirrorStatus.android.devices.map((d) => ({
-        serial: d.serial,
-        state: d.state,
-        ...(d.model ? { model: d.model } : {}),
-        transport: d.transport,
-      })),
-      ...(discoveredAppsCache
-        ? {
-            discoveredApps: discoveredAppsCache.apps.map((a) => ({
-              ...a,
-              ...(a.iconCenter ? { iconCenter: [a.iconCenter[0], a.iconCenter[1]] as [number, number] } : {}),
-            })),
-            activePlatform: discoveredAppsCache.activePlatform,
-            lastDiscoveryAt: discoveredAppsCache.lastDiscoveryAt,
-          }
-        : {}),
     };
   };
 
@@ -581,6 +566,7 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
   const observe = async (options: PhoneObserveOptions = {}): Promise<PhoneObserveResult> => {
     const startedMs = now().getTime();
     const { deviceType, serial } = await resolveActiveTarget(options.deviceType, options.serial);
+    await authorizePhoneOperation();
     if (!deviceType) {
       return {
         ok: false,
@@ -1002,11 +988,11 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       const textRes = await sendIosControlCommand({
         type: "text",
         text,
-        ...(options.mode ? { mode: options.mode } : {}),
+        mode: "unicode",
       });
       if (!textRes.ok) return textRes;
       if (options.submit) {
-        return sendIosControlCommand({ type: "key", key: "Enter", activate: true });
+        return sendIosControlCommand({ type: "key", key: "Enter" });
       }
       return { ok: true };
     }
@@ -1055,15 +1041,15 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
 
     if (deviceType === "ios-continuity") {
       if (options.key === "enter") {
-        return sendIosControlCommand({ type: "key", key: "Enter", activate: true });
+        return sendIosControlCommand({ type: "key", key: "Enter" });
       }
       if (options.key === "escape") {
-        return sendIosControlCommand({ type: "key", key: "Escape", activate: true });
+        return sendIosControlCommand({ type: "key", key: "Escape" });
       }
       if (options.key === "clear") {
-        return sendIosControlCommand({ type: "action", action: "clear", activate: true });
+        return sendIosControlCommand({ type: "action", action: "clear" });
       }
-      return sendIosControlCommand({ type: "action", action: options.key, activate: true });
+      return sendIosControlCommand({ type: "action", action: options.key });
     }
 
     const adbPath = resolveAdbExecutable(existsSync);
@@ -1165,8 +1151,11 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     apps: readonly PhoneDiscoveredApp[],
     activePlatform: PhonePlatform | null,
     checkedAt?: string,
+    device?: string,
   ): void => {
+    checkPhoneOperation();
     discoveredAppsCache = {
+      owner: phoneRequestScope.getStore()?.owner, device,
       apps: apps.map((a) => ({
         ...a,
         ...(a.iconCenter ? { iconCenter: [a.iconCenter[0], a.iconCenter[1]] as [number, number] } : {}),
@@ -1185,6 +1174,7 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
 
   return {
     getStatus,
+    getDiscoveryStatus: async () => discoveryStatus(await readInventory()),
     snapshotOnly,
     observe,
     tap,

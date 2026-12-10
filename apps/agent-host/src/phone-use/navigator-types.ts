@@ -58,7 +58,7 @@ export const IOS_HOME_WIDGET_OR_APP_RE =
   /^(?:备忘录|电池|日历|今天无日程|照片|相册|facetime\s*通话|facetime|邮件|提醒事项|天气|时钟|设置|app\s*store|safari|safari\s*浏览器|健康|地图|文件|信息|电话|相机|音乐|播客|钱包|快捷指令|图书|股市|查找|家庭|语音备忘录|计算器|指南针|测量|翻译|无边记|notes|battery|calendar|no\s+events\s+today|photos|mail|reminders|weather|clock|settings|health|maps|files|messages|phone|camera|music)$/iu;
 
 export const JOB_DETAIL_HEADING_RE =
-  /^(?:职位描述|岗位职责|任职要求|职位信息|职责描述|工作地点|上班地址|职位详情|岗位要求|about\s+the\s+job|job\s+description|responsibilities|qualifications)$/iu;
+  /^(?:职位描述|岗位职责|主要职责|任职要求|职位信息|职责描述|工作地点|上班地址|职位详情|岗位要求|about\s+the\s+job|job\s+description|responsibilities|qualifications)$/iu;
 
 export const JOB_DETAIL_BOTTOM_CTA_RE =
   /^(?:立即沟通|继续沟通|投递简历|立即投递|一键投递|立即申请|申请职位|打招呼|聊一聊|easy\s+apply|apply\s+now)$/iu;
@@ -179,6 +179,16 @@ export function clamp(v: number, min: number, max: number): number {
 
 export function roundCoord(v: number): number {
   return Number(clamp(v, 0, 1).toFixed(4));
+}
+
+// Scrolled job details can contain many short, scattered OCR tokens and no salary.
+export function hasRecruitmentDetailChrome(blocks: readonly PhoneOcrBlock[]): boolean {
+  return blocks.some((block) =>
+    block.center[1] >= 0.12 && block.center[1] < 0.82 &&
+    JOB_DETAIL_HEADING_RE.test(cleanText(block.text).replace(/[:：]$/u, "")),
+  ) && blocks.some((block) =>
+    block.center[1] >= 0.82 && JOB_DETAIL_BOTTOM_CTA_RE.test(cleanText(block.text)),
+  );
 }
 
 export function hasBottomRecruitmentTabBar(blocks: readonly PhoneOcrBlock[]): boolean {

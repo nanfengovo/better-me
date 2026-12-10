@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type http from "node:http";
+import { PhoneSearchStackSchema } from "@better-me/agent-contracts";
 import { z } from "zod";
 import type { CuaDriverService } from "../cua-driver/service.js";
 import {
@@ -7,11 +9,15 @@ import {
   type DeviceMirrorService,
   type StreamTicketStore,
 } from "../device-mirror/index.js";
-import type { HostHardwareLeaseManager } from "../hardware/lease-manager.js";
-import type { PhoneUseService } from "../phone-use/index.js";
+import type { HostHardwareLeaseManager, HostHardwareLeaseSnapshot } from "../hardware/lease-manager.js";
+import { invalidateDeviceInventory, readDeviceInventory } from "../phone-use/device-inventory.js";
+import { phoneRequestScope } from "../phone-use/discovery-operations.js";
+import { PhoneUseError, type PhoneUseService } from "../phone-use/index.js";
 import type { SandboxBuildService } from "../sandbox/build-service.js";
 import { vorkService } from "../vork/service.js";
 import { capabilitySessionDigest, jsonResponse, readBody } from "./transport.js";
+
+const minMonthlyCnySchema = z.number().int().positive();
 
 const phoneVisionModelSchema = z
   .object({
@@ -53,19 +59,81 @@ export async function handleDeviceAndAutomationRoutes(
   url: URL,
   deps: DeviceAndAutomationRouteDeps,
 ): Promise<boolean> {
+  if (pathname.startsWith("/api/v1/agent/phone-use/")) {
+    const owner = JSON.stringify([deps.ownerId, capabilitySessionDigest(deps.cookie)]);
+    return phoneRequestScope.run({ owner }, () => handle(req, res, pathname, url, deps));
+  }
+  return handle(req, res, pathname, url, deps);
+}
+
+async function handle(
+  req: http.IncomingMessage, res: http.ServerResponse, pathname: string, url: URL,
+  deps: DeviceAndAutomationRouteDeps,
+): Promise<boolean> {
   const sessionDigest = capabilitySessionDigest(deps.cookie);
-  const acquireHardware = (channel: "device-mirror" | "phone-use", pinHold = false) =>
-    deps.hardwareLeases.acquire({
+  const allowCached = url.searchParams.get("cached") === "1" && url.searchParams.get("fresh") !== "1";
+  const acquireHardware = async (channel: "device-mirror" | "phone-use", pinHold = false, scan = false) => {
+    const checkScan = () => {
+      if (channel === "phone-use" && !scan && deps.activePhoneUse.discovery.busy) {
+        throw new PhoneUseError("discovery_busy", 409);
+      }
+    };
+    checkScan();
+    const lease = await deps.hardwareLeases.acquire({
       ownerId: deps.ownerId,
       sessionDigest,
       channel,
       pinHold,
       verifyCurrentOwner: deps.cookie ? deps.verifyCurrentOwner : undefined,
     });
+    try {
+      checkScan();
+    } catch (error) {
+      if (pinHold) deps.hardwareLeases.releaseHold(deps.ownerId, lease.leaseId);
+      throw error;
+    }
+    if (channel === "device-mirror" && !pathname.endsWith("/stream-ticket")) {
+      invalidateDeviceInventory(deps.activeDeviceMirror);
+      res.once("close", () => invalidateDeviceInventory(deps.activeDeviceMirror));
+    }
+    return lease;
+  };
+
+  const isLeaseCurrent = (lease: HostHardwareLeaseSnapshot) => {
+    const current = deps.hardwareLeases.snapshot();
+    return current?.leaseId === lease.leaseId && current.sessionDigest === lease.sessionDigest;
+  };
+  const withCollectionHardware = async <T>(run: () => Promise<T>): Promise<T> => {
+    const lease = await acquireHardware("phone-use", true);
+    let retained = false;
+    const release = () => deps.hardwareLeases.releaseHold(deps.ownerId, lease.leaseId);
+    try {
+      return await phoneRequestScope.run({
+        owner: phoneRequestScope.getStore()!.owner,
+        check: () => {
+          if (!isLeaseCurrent(lease)) throw new PhoneUseError("collection_lease_lost", 409);
+        },
+        authorize: async () => {
+          if (deps.cookie && !(await deps.verifyCurrentOwner())) {
+            throw new PhoneUseError("authentication_required", 401);
+          }
+        },
+        retain: () => {
+          retained = true;
+          return release;
+        },
+      }, run);
+    } finally {
+      if (!retained) release();
+    }
+  };
 
   // ── Device Mirror (macOS ScreenCaptureKit iOS + Android scrcpy + WS ticket) ─
   if (req.method === "GET" && pathname === "/api/v1/agent/device-mirror/status") {
-    jsonResponse(res, 200, await deps.activeDeviceMirror.getStatus());
+    res.setHeader("Cache-Control", "no-store");
+    jsonResponse(res, 200, await readDeviceInventory(deps.activeDeviceMirror, {
+      scope: JSON.stringify([deps.ownerId, sessionDigest]), allowCached,
+    }));
     return true;
   }
   if (req.method === "POST" && pathname === "/api/v1/agent/device-mirror/launch") {
@@ -172,7 +240,10 @@ export async function handleDeviceAndAutomationRoutes(
 
   // ── Phone-Use Visual Perception & 5-Platform Collector (fenced by owner hardware lease) ─
   if (req.method === "GET" && pathname === "/api/v1/agent/phone-use/status") {
-    jsonResponse(res, 200, await deps.activePhoneUse.driver.getStatus());
+    res.setHeader("Cache-Control", "no-store");
+    jsonResponse(res, 200, await deps.activePhoneUse.driver.getStatus({
+      refreshCapabilities: url.searchParams.get("fresh") === "1", cacheInventory: allowCached,
+    }));
     return true;
   }
   if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/observe") {
@@ -256,6 +327,13 @@ export async function handleDeviceAndAutomationRoutes(
     jsonResponse(res, 200, await deps.activePhoneUse.driver.key(body));
     return true;
   }
+  const operationPath = /^\/api\/v1\/agent\/phone-use\/apps\/discover\/([0-9a-f-]{36})(\/cancel)?$/.exec(pathname);
+  if (operationPath && (operationPath[2] ? req.method === "POST" : req.method === "GET")) {
+    const view = deps.activePhoneUse.discovery.read(phoneRequestScope.getStore()!.owner, operationPath[1]!, Boolean(operationPath[2]));
+    res.setHeader("Cache-Control", "no-store");
+    jsonResponse(res, view ? (view.state === "running" ? 202 : 200) : 404, view ?? { error: "discovery_not_found" });
+    return true;
+  }
   if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/apps/discover") {
     const rawBody = await readBody(req, 16 * 1024, true);
     const body =
@@ -276,8 +354,37 @@ export async function handleDeviceAndAutomationRoutes(
             })
             .strict()
             .parse(rawBody);
-    await acquireHardware("phone-use");
-    jsonResponse(res, 200, await deps.activePhoneUse.navigator.discoverApps(mergeVisionConsent(body)));
+    const discovery = deps.activePhoneUse.discovery;
+    const asyncRequested = url.searchParams.get("async") === "1" || req.headers.prefer === "respond-async";
+    if (discovery.busy || deps.activePhoneUse.collector.getCollectionStatus(deps.ownerId).session?.status === "running") {
+      jsonResponse(res, 409, { error: "discovery_busy" });
+      return true;
+    }
+    const lease = await acquireHardware("phone-use", true, true);
+    const owner = phoneRequestScope.getStore()!.owner;
+    const release = () => deps.hardwareLeases.releaseHold(deps.ownerId, lease.leaseId);
+    if (res.destroyed) {
+      release();
+      return true;
+    }
+    const op = discovery.start(owner, () => isLeaseCurrent(lease), () => deps.activePhoneUse.navigator.discoverApps(mergeVisionConsent(body)), release, deps.cookie ? deps.verifyCurrentOwner : undefined);
+    if (!op) {
+      release();
+      jsonResponse(res, 409, { error: "discovery_busy" });
+      return true;
+    }
+    const cancelOnDisconnect = () => {
+      if (!res.writableFinished) discovery.read(owner, op.view.operationId, true);
+    };
+    res.once("close", cancelOnDisconnect);
+    if (res.destroyed) cancelOnDisconnect();
+    res.setHeader("Cache-Control", "no-store");
+    if (asyncRequested) {
+      jsonResponse(res, 202, { operationId: op.view.operationId, state: "running" });
+    } else {
+      await op.terminal;
+      jsonResponse(res, op.view.result ? 200 : 503, op.view.result ?? { error: op.view.error });
+    }
     return true;
   }
   if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/apps/launch") {
@@ -315,8 +422,16 @@ export async function handleDeviceAndAutomationRoutes(
   if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/start") {
     const body = z
       .object({
-        platform: z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]),
-        maxJobs: z.number().int().min(1).max(50).optional(),
+        platform: z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]).optional(),
+        allApps: z.boolean().optional(),
+        platforms: z
+          .array(z.enum(["boss", "51job", "liepin", "linkedin", "zhaopin"]))
+          .min(1)
+          .max(5)
+          .optional(),
+        maxJobs: z.number().int().min(1).max(100).optional(),
+        preferredStack: PhoneSearchStackSchema.optional(),
+        minMonthlyCny: minMonthlyCnySchema.optional(),
         openDetail: z.boolean().optional(),
         maxScrolls: z.number().int().min(1).max(30).optional(),
         autoRun: z.boolean().optional(),
@@ -329,15 +444,38 @@ export async function handleDeviceAndAutomationRoutes(
         visionConsent: z.boolean().optional(),
       })
       .strict()
+      .refine(
+        (v) => Boolean(v.platform || v.allApps || (v.platforms && v.platforms.length > 0)),
+        "platform or allApps is required.",
+      )
       .parse(await readBody(req, 16 * 1024));
-    await acquireHardware("phone-use");
-    jsonResponse(res, 200, await deps.activePhoneUse.collector.startCollection(deps.ownerId, mergeVisionConsent(body)));
+    const resolvedPlatform = body.platform ?? body.platforms?.[0] ?? "boss";
+    jsonResponse(
+      res,
+      200,
+      await withCollectionHardware(() => deps.activePhoneUse.collector.startCollection(
+        deps.ownerId,
+        mergeVisionConsent({ ...body, platform: resolvedPlatform }),
+      )),
+    );
+    return true;
+  }
+  if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/criteria") {
+    const body = z.object({
+      sessionId: z.string().trim().min(1).max(128),
+      expectedVersion: z.number().int().positive(),
+      minMonthlyCny: minMonthlyCnySchema.nullable(),
+    }).strict().parse(await readBody(req, 16 * 1024));
+    jsonResponse(res, 200, await deps.activePhoneUse.collector.updateCriteria(
+      deps.ownerId, body.sessionId, body.expectedVersion, body.minMonthlyCny,
+    ));
     return true;
   }
   if (req.method === "GET" && pathname === "/api/v1/agent/phone-use/collect/status") {
     const rawSessionId = url.searchParams.get("sessionId") ?? undefined;
     const sessionId =
       rawSessionId !== undefined ? z.string().trim().min(1).max(128).parse(rawSessionId) : undefined;
+    res.setHeader("Cache-Control", "no-store");
     jsonResponse(res, 200, deps.activePhoneUse.collector.getCollectionStatus(deps.ownerId, sessionId));
     return true;
   }
@@ -347,10 +485,39 @@ export async function handleDeviceAndAutomationRoutes(
       rawBody === undefined
         ? {}
         : z.object({ sessionId: z.string().trim().min(1).max(128).optional() }).strict().parse(rawBody);
-    if (deps.activePhoneUse.collector.getCollectionStatus(deps.ownerId, body.sessionId).session) {
-      await acquireHardware("phone-use");
-    }
-    jsonResponse(res, 200, await deps.activePhoneUse.collector.stepCollection(deps.ownerId, body.sessionId));
+    const run = () => deps.activePhoneUse.collector.stepCollection(deps.ownerId, body.sessionId);
+    const session = deps.activePhoneUse.collector.getCollectionStatus(deps.ownerId, body.sessionId).session;
+    jsonResponse(res, 200, session ? await withCollectionHardware(run) : await run());
+    return true;
+  }
+  if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/import-selection") {
+    const { sessionId, expectedVersion, jobIds } = z.object({
+      sessionId: z.string().min(1).max(128),
+      expectedVersion: z.number().int().positive(),
+      jobIds: z.array(z.string().min(1).max(128)).min(1).max(500),
+    }).strict().parse(await readBody(req, 96 * 1024));
+    const uniqueIds = [...new Set(jobIds)].sort();
+    const selection = await deps.activePhoneUse.collector.withReviewedJobs(
+      deps.ownerId, sessionId, expectedVersion, uniqueIds, async jobs => {
+        if (!await deps.verifyCurrentOwner()) throw new PhoneUseError("identity_changed", 409);
+        const ordered = [...jobs].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        const commandId = createHash("sha256").update(JSON.stringify([
+          deps.ownerId, sessionId, expectedVersion, ordered.map(job => [job.id, job.screenshotHash, job.capturedAt]),
+        ])).digest("hex");
+        return { sessionId, criteriaVersion: expectedVersion, commandId, jobs: ordered };
+      },
+    );
+    res.setHeader("Cache-Control", "no-store");
+    jsonResponse(res, 200, selection);
+    return true;
+  }
+  if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/review") {
+    const body = z.object({
+      sessionId: z.string().trim().min(1).max(128),
+      jobId: z.string().trim().min(1).max(128),
+      action: z.enum(["exclude", "restore"]),
+    }).strict().parse(await readBody(req, 16 * 1024));
+    jsonResponse(res, 200, await deps.activePhoneUse.collector.reviewJob(deps.ownerId, body.sessionId, body.jobId, body.action));
     return true;
   }
   if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/resume") {
@@ -359,10 +526,9 @@ export async function handleDeviceAndAutomationRoutes(
       rawBody === undefined
         ? {}
         : z.object({ sessionId: z.string().trim().min(1).max(128).optional() }).strict().parse(rawBody);
-    if (deps.activePhoneUse.collector.getCollectionStatus(deps.ownerId, body.sessionId).session) {
-      await acquireHardware("phone-use");
-    }
-    jsonResponse(res, 200, await deps.activePhoneUse.collector.resumeCollection(deps.ownerId, body.sessionId));
+    const run = () => deps.activePhoneUse.collector.resumeCollection(deps.ownerId, body.sessionId);
+    const session = deps.activePhoneUse.collector.getCollectionStatus(deps.ownerId, body.sessionId).session;
+    jsonResponse(res, 200, session ? await withCollectionHardware(run) : await run());
     return true;
   }
   if (req.method === "POST" && pathname === "/api/v1/agent/phone-use/collect/stop") {
@@ -372,7 +538,6 @@ export async function handleDeviceAndAutomationRoutes(
         ? {}
         : z.object({ sessionId: z.string().trim().min(1).max(128).optional() }).strict().parse(rawBody);
     const stopped = await deps.activePhoneUse.collector.stopCollection(deps.ownerId, body.sessionId);
-    deps.hardwareLeases.releaseOwner(deps.ownerId);
     jsonResponse(res, 200, stopped);
     return true;
   }

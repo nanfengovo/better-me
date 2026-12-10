@@ -240,6 +240,23 @@ test("phone-cards preview and import preserve honest phone-mirror provenance, pa
       "phone-import-linkedin-1",
     );
     assert.equal(liReceipt.counts.newJobs, 1);
+    // An accepted Host selection can be re-previewed against a later index version
+    // after a lost response. Changed card content must still conflict with the old key.
+    const memoryInput = { ...previewInput, expectedRevision: (await repository.readSnapshot()).revision };
+    const admit = { reviewed: true, collectionCommandId: HASH_2 };
+    const prepare = await request("jobs/phone-cards/preview", memoryInput);
+    const accepted = await request("jobs/phone-cards/import", { ...memoryInput, ...admit, previewFingerprint: prepare.previewFingerprint }, "memory-selection-1");
+    const retryInput = { ...memoryInput, expectedRevision: accepted.revision };
+    const repreview = await request("jobs/phone-cards/preview", retryInput);
+    const retry = { ...retryInput, ...admit, previewFingerprint: repreview.previewFingerprint };
+    assert.deepEqual(await request("jobs/phone-cards/import", retry, "memory-selection-1"), accepted);
+    assert.equal((await repository.readSnapshot()).revision, accepted.revision);
+    const different = { ...retryInput, cards: [pddCard] };
+    const differentPreview = await request("jobs/phone-cards/preview", different);
+    const conflict = await postRaw("jobs/phone-cards/import", {
+      ...different, ...admit, previewFingerprint: differentPreview.previewFingerprint,
+    }, "memory-selection-1");
+    assert.equal(conflict.status, 409);
   } finally {
     await app.shutdown();
     await server.close();

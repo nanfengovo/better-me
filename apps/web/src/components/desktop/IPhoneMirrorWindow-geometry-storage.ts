@@ -1,3 +1,4 @@
+import type { PhoneResumeStack } from "../../lib/phone-resume-stack";
 import { privateStorage } from "../../lib/identity";
 import type {
   MirrorConnectionKind,
@@ -41,10 +42,13 @@ export const SCALE_ORDER: readonly MirrorScalePreset[] = ["compact", "standard",
 export interface IPhoneMirrorWindowProps {
   open: boolean;
   genieCloaked?: boolean;
+  resumeStack?: PhoneResumeStack;
+  suggestedRole?: string;
   remoteControlActive?: boolean;
   onToggleRemoteControl?: () => void;
   onSetRemoteControl?: (active: boolean) => void;
   onClose: () => void;
+  onShow?: () => void;
   onMinimize?: (rect: DOMRect, options?: { element?: HTMLElement | null; shiftKey?: boolean }) => void;
   onNavigate: (page: DesktopPage) => void;
 }

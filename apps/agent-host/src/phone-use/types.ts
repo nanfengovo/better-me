@@ -193,6 +193,15 @@ export interface PhoneSegmentedCard {
   blocks: PhoneOcrBlock[];
 }
 
+export type PhoneJobReviewStatus = "matched" | "pending" | "excluded";
+
+export interface PhoneJobReview {
+  procedureVersion?: number;
+  status: PhoneJobReviewStatus;
+  criteria: Array<{ label: string; status: PhoneJobReviewStatus; quote?: string; reason: string }>;
+  userExcluded?: true;
+}
+
 export interface PhoneCollectedJob {
   id: string;
   platform: PhonePlatform;
@@ -207,6 +216,8 @@ export interface PhoneCollectedJob {
   tags: string[];
   cardText: string;
   jdText?: string;
+  review?: PhoneJobReview;
+  listScreenshotHash?: string;
   screenshotHash: string;
   capturedAt: string;
   bbox?: [number, number, number, number];
@@ -214,6 +225,7 @@ export interface PhoneCollectedJob {
 }
 
 export interface PhoneUseStatus {
+  inventoryCheckedAt?: number;
   ok: boolean;
   platform: string;
   activeDeviceType: PhoneDeviceType | null;
@@ -315,7 +327,11 @@ export type PhoneCollectSessionStatus =
   | "error";
 
 export interface PhoneCollectStartOptions {
+  minMonthlyCny?: number;
+  preferredStack?: import("@better-me/agent-contracts").PhoneSearchStack;
   platform: PhonePlatform;
+  allApps?: boolean;
+  platforms?: PhonePlatform[];
   maxJobs?: number;
   openDetail?: boolean;
   maxScrolls?: number;
@@ -328,11 +344,38 @@ export interface PhoneCollectStartOptions {
   visionModel?: PhoneVisionModelSettings;
 }
 
+export interface PhoneCollectionEpisode {
+  allApps?: boolean;
+  sessionId: string;
+  finishedAt: string;
+  platform: PhonePlatform;
+  matched: number;
+  reviewed: number;
+  outcome: "completed" | "stopped" | "error";
+  userExcludedCount?: number;
+  keyword?: string;
+  city?: string;
+  minMonthlyCny?: number;
+}
+
 export interface PhoneCollectSessionState {
+  criteriaVersion?: number;
+  procedureVersion?: number;
+  minMonthlyCny?: number;
+  recoveryPending?: boolean;
+  pendingDetailJobId?: string;
+  recalledEpisodes?: PhoneCollectionEpisode[];
+  preferredStack?: import("@better-me/agent-contracts").PhoneSearchStack;
   sessionId: string;
   ownerId: string;
   platform: PhonePlatform;
   platformName: PhonePlatformName;
+  allApps?: boolean;
+  targetPlatforms?: PhonePlatform[];
+  completedPlatforms?: PhonePlatform[];
+  skippedPlatforms?: Array<{ platform: PhonePlatform; reason: string }>;
+  currentPlatformIndex?: number;
+  perPlatformMaxJobs?: number;
   deviceType?: PhoneDeviceType;
   serial?: string;
   status: PhoneCollectSessionStatus;
@@ -350,6 +393,7 @@ export interface PhoneCollectSessionState {
   stepCount: number;
   consecutiveBottomCount: number;
   jobs: PhoneCollectedJob[];
+  reviewedJobs?: PhoneCollectedJob[];
   humanGate: PhoneHumanGate | null;
   pauseReason?: PhoneHumanGateReason;
   pauseMessage?: string;

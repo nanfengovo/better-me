@@ -4,6 +4,7 @@ import {
   ChevronUp,
   Loader2,
   RefreshCw,
+  ScanSearch,
   ShieldAlert,
   Smartphone,
   Usb,
@@ -42,6 +43,8 @@ export function IPhoneMirrorStandbyView({
   onConnectAndroidDevice,
   onAndroidWifiSubmit,
   onConnectUsb,
+  collectorOpen,
+  onToggleCollector,
   t,
 }: {
   standbyTab: StandbyTab;
@@ -70,6 +73,8 @@ export function IPhoneMirrorStandbyView({
   onConnectAndroidDevice: (serial: string) => void;
   onAndroidWifiSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
   onConnectUsb: () => void;
+  collectorOpen?: boolean;
+  onToggleCollector?: () => void;
   t: (zh: string, en: string) => string;
 }) {
   return (
@@ -166,6 +171,18 @@ export function IPhoneMirrorStandbyView({
                   : t("连接 iPhone 镜像", "Connect iPhone Mirroring")}
               </span>
             </button>
+
+            {onToggleCollector && (
+              <button
+                type="button"
+                className="os-iphone-cta-collector"
+                aria-pressed={Boolean(collectorOpen)}
+                onClick={onToggleCollector}
+              >
+                <ScanSearch size={13.5} aria-hidden="true" />
+                <span>{t("视觉岗位采集 · OpenCV / OCR", "Visual Job Collector · OpenCV / OCR")}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -325,6 +342,18 @@ export function IPhoneMirrorStandbyView({
               </form>
             )}
           </div>
+
+          {onToggleCollector && (
+            <button
+              type="button"
+              className="os-iphone-cta-collector"
+              aria-pressed={Boolean(collectorOpen)}
+              onClick={onToggleCollector}
+            >
+              <ScanSearch size={13.5} aria-hidden="true" />
+              <span>{t("视觉岗位采集 · OpenCV / OCR", "Visual Job Collector · OpenCV / OCR")}</span>
+            </button>
+          )}
         </div>
       )}
 

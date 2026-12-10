@@ -151,16 +151,28 @@ export function IPhoneMirrorFloatingTopbar({
                 <PowerOff size={11} />
               </button>
             ) : (
-              <button
-                type="button"
-                className="os-iphone-mini-btn"
-                aria-label={t("刷新设备状态", "Refresh device status")}
-                title={t("刷新状态", "Refresh")}
-                disabled={probing}
-                onClick={onRefreshEnvironment}
-              >
-                <RefreshCw size={11} className={probing ? "is-spinning" : undefined} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`os-iphone-mini-btn is-collector${collectorOpen ? " is-active" : ""}`}
+                  aria-pressed={collectorOpen}
+                  aria-label={t("视觉岗位采集（OpenCV / OCR）", "Visual Job Collector (OpenCV / OCR)")}
+                  title={t("视觉岗位采集 · OpenCV / Apple Vision", "Visual Job Collector · OpenCV / Apple Vision")}
+                  onClick={() => setCollectorOpen((prev) => !prev)}
+                >
+                  <ScanSearch size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="os-iphone-mini-btn"
+                  aria-label={t("刷新设备状态", "Refresh device status")}
+                  title={t("刷新状态", "Refresh")}
+                  disabled={probing}
+                  onClick={onRefreshEnvironment}
+                >
+                  <RefreshCw size={11} className={probing ? "is-spinning" : undefined} />
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -218,7 +230,7 @@ export function IPhoneMirrorFloatingTopbar({
               className="os-iphone-tool-btn is-pill is-collector"
               aria-pressed={collectorOpen}
               aria-label={t("采集", "Collect jobs")}
-              title={t("视觉岗位采集 · phone-use", "Visual Job Collector · phone-use")}
+              title={t("视觉岗位采集 · OpenCV / Apple Vision", "Visual Job Collector · OpenCV / Apple Vision")}
               onClick={() => setCollectorOpen((prev) => !prev)}
             >
               <ScanSearch size={11} />

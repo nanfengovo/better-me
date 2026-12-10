@@ -161,6 +161,7 @@ function buildSanitizedEnv(): NodeJS.ProcessEnv {
   return {
     PATH: "/opt/miniconda3/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
     HOME: os.homedir(),
+    ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
     LANG: "en_US.UTF-8",
     LC_ALL: "en_US.UTF-8",
   };

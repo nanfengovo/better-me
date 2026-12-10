@@ -85,6 +85,7 @@ const {
   computeMirrorVideoLayout,
   computeNormalizedMirrorPoint,
   hideNativeMirrorWindow,
+  resolveMirrorWebSocketUrl,
   showNativeMirrorWindow,
 } = await import("../src/services/iphone-mirror-client.ts");
 const {
@@ -541,7 +542,7 @@ test("iOS Continuity auto-connects seamlessly over WebSocket, decodes 60fps H.26
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     fetchCalls.push({ url, method: init?.method ?? "GET", body });
 
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -577,19 +578,21 @@ test("iOS Continuity auto-connects seamlessly over WebSocket, decodes 60fps H.26
     dom.document.body.append(host);
     root = createRoot(host);
 
-    await flush(() =>
+    const renderMirror = (open: boolean): void =>
       root!.render(
         h(
           UiPreferencesProvider,
           null,
           h(IPhoneMirrorWindow, {
-            open: true,
-            onClose() {},
+            open,
+            onClose: () => renderMirror(false),
+            onShow: () => renderMirror(true),
+            onMinimize: () => renderMirror(false),
             onNavigate() {},
           }),
         ),
-      ),
-    );
+      );
+    await flush(() => renderMirror(true));
 
     // 1. Auto-connected with ZERO OS picker via stream-ticket -> WebSocket (requests Retina maxDim: 2160)
     const ticketCall = fetchCalls.find((c) => c.url.endsWith("/api/v1/agent/device-mirror/stream-ticket"));
@@ -744,6 +747,16 @@ test("iOS Continuity auto-connects seamlessly over WebSocket, decodes 60fps H.26
     await flush(() => findButton("切换窗口尺寸").click());
     assert.equal(mirrorEl.dataset.scale, "compact");
 
+    await flush(() => findButton("最小化 iPhone 镜像").click());
+    assert.equal(mirrorEl.hidden, true);
+    assert.equal(ws.closed, false);
+    await flush(() => findButton("手机镜像 · 已在后台").click());
+    assert.equal(mirrorEl.hidden, false);
+    assert.equal(MockWebSocket.instances.length, 1);
+    await flush(() => findButton("关闭 iPhone 镜像").click());
+    assert.equal(ws.closed, false);
+    await flush(() => findButton("手机镜像 · 已在后台").click());
+
     // 7. Clicking Disconnect closes WS cleanly and returns to standby without auto-reconnecting
     await flush(() => findButton("断开镜像连接").click());
     assert.equal(ws.closed, true);
@@ -798,7 +811,7 @@ test("Android scrcpy 60fps flow, Wi-Fi adb connect form, F9 native <canvas> PNG 
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     fetchCalls.push({ url, method: init?.method ?? "GET", body });
 
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(makeStatus()), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/android/connect")) {
@@ -1087,7 +1100,7 @@ test("Manual iPhone connect launches iPhone Mirroring.app when not yet open, the
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       callOrder.push("status");
       return new Response(JSON.stringify(baseStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
@@ -1182,7 +1195,7 @@ test("Regression (P1 #1): closing mirror window mid-ticket, mid-picker, or mid-U
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(baseStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/launch")) {
@@ -1486,7 +1499,7 @@ test("Phase 17: ios-continuity single-bezel data-live-source, exact 1:1 Retina s
     const headers = new Headers(init?.headers);
     fetchCalls.push({ url, method: init?.method ?? "GET", body, auth: headers.get("Authorization") });
 
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -1573,20 +1586,21 @@ test("Phase 17: ios-continuity single-bezel data-live-source, exact 1:1 Retina s
 
     // 2. Meta with explicit windowWidth × windowHeight (294 × 649) -> exact 1:1 CSS size, single-bezel,
     //    AND Phase 18 auto single-window sync (setSingleWindow(true) + syncAnchor + hide-native with parkX/parkY)!
+    const portraitMeta = {
+      type: "meta",
+      deviceType: "ios-continuity",
+      deviceName: "iPhone 16 Pro",
+      width: 588,
+      height: 1298,
+      windowWidth: 294,
+      windowHeight: 649,
+      codec: "h264",
+      fps: 60,
+      remoteControlSupported: true,
+    };
     await flush(() => {
       ws.emitOpen();
-      ws.emitJson({
-        type: "meta",
-        deviceType: "ios-continuity",
-        deviceName: "iPhone 16 Pro",
-        width: 588,
-        height: 1298,
-        windowWidth: 294,
-        windowHeight: 649,
-        codec: "h264",
-        fps: 60,
-        remoteControlSupported: true,
-      });
+      ws.emitJson(portraitMeta);
       ws.emitBinary(buildBinaryPacket(STREAM_FLAG_KEYFRAME | STREAM_FLAG_CONFIG, 16, concat(SPS_MAIN_31, PPS_NAL, IDR_NAL)));
     });
 
@@ -1615,6 +1629,16 @@ test("Phase 17: ios-continuity single-bezel data-live-source, exact 1:1 Retina s
     assert.ok(autoHideCall, "Must auto-invoke POST /api/v1/agent/device-mirror/hide-native on ws-ios connect");
     assert.deepEqual(autoHideCall.body, { parkX: 920, parkY: 16 });
     assert.match(autoHideCall.auth ?? "", /^Bearer\s+/);
+
+    await act(async () => { await delay(30); });
+    const anchorsBeforeDuplicates = ws.parsedSent().filter(m => m.type === "syncAnchor").length;
+    await act(async () => {
+      ws.emitJson(portraitMeta);
+      ws.emitJson(portraitMeta);
+      await delay(30);
+    });
+    assert.equal(ws.parsedSent().filter(m => m.type === "syncAnchor").length, anchorsBeforeDuplicates,
+      "duplicate stream headers must not resend unchanged native window geometry");
 
     // 3. Fallback sizing when meta omits windowWidth/windowHeight -> divides frameDims (588×1298) by DPR (2) = 294×649
     await flush(() => {
@@ -1728,7 +1752,7 @@ test("Phase 19 Regression #1: missed pointerUp and window blur never trap pointe
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -1951,7 +1975,7 @@ test("Phase 19 Regression #2: Antigravity IDE multi-pane split-view anchor calib
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     fetchCalls.push({ url, method: init?.method ?? "GET", body });
 
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -2179,7 +2203,7 @@ test("Phase 20: non-passive native wheel listener normalizes deltaMode (pixel/li
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -2198,7 +2222,7 @@ test("Phase 20: non-passive native wheel listener normalizes deltaMode (pixel/li
     if (url.endsWith("/api/v1/agent/device-mirror/hide-native")) {
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
-    if (url.endsWith("/api/v1/agent/phone-use/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
       return new Response(
         JSON.stringify({
           ok: true,
@@ -2409,7 +2433,7 @@ test("Smoothness & anti-misoperation regression: isolates pointer/drag/wheel eve
 
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -2768,7 +2792,7 @@ test("P0 Regression: teardown/unmount restores hidden native iPhone Mirroring wi
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     fetchCalls.push(url);
-    if (url.endsWith("/api/v1/agent/device-mirror/status")) {
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
       return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.endsWith("/api/v1/agent/device-mirror/stream-ticket")) {
@@ -2870,4 +2894,113 @@ test("P0 Regression: teardown/unmount restores hidden native iPhone Mirroring wi
   } finally {
     await flush(() => activatePrincipal(undefined));
   }
+});
+
+test("Standby mode exposes OpenCV / Apple Vision visual collector drawer directly before streaming", async () => {
+  const hostStatus: HostDeviceMirrorStatus = {
+    platform: "darwin",
+    iphoneMirroringAppInstalled: true,
+    iphoneMirroringRunning: true,
+    iphoneMirroringWindowFound: true,
+    iphoneMirroringBundleId: "com.apple.ScreenContinuity",
+    quickTimeInstalled: false,
+    usbIosDevices: [],
+    permissions: { screenRecording: "granted", accessibility: "granted" },
+    iosStreamEngine: {
+      screenCaptureKitAvailable: true,
+      helperBinaryReady: true,
+      windowBounds: { width: 294, height: 649 },
+    },
+    android: {
+      adbInstalled: false,
+      scrcpyInstalled: false,
+      scrcpyVersion: null,
+      scrcpyServerPath: null,
+      devices: [],
+    },
+    checkedAt: Date.now(),
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/device-mirror/status") {
+      return new Response(JSON.stringify(hostStatus), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (new URL(url, "http://localhost").pathname === "/api/v1/agent/phone-use/status") {
+      return new Response(JSON.stringify({
+        appleVisionAvailable: true,
+        opencvAvailable: true,
+        opencvVersion: "5.0.0",
+        visionModelAvailable: false,
+        visionModelName: null,
+        discoveredApps: [],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host);
+
+  await flush(() =>
+    root!.render(
+      h(
+        UiPreferencesProvider,
+        { initialPreferences: { locale: "zh", theme: "dark" } },
+        h(IPhoneMirrorWindow, {
+          open: true,
+          onClose() {},
+          onNavigate() {},
+        }),
+      ),
+    ),
+  );
+
+  const standbyBtn = [...dom.document.querySelectorAll("button")].find((el) =>
+    el.textContent?.includes("视觉岗位采集 · OpenCV / OCR"),
+  );
+  assert.ok(standbyBtn, "standby iPhone Mirroring view must expose OpenCV / OCR collector button");
+  assert.equal(dom.document.querySelector(".os-phone-collector-wing"), null);
+
+  await flush(() => standbyBtn.click());
+  const wing = dom.document.querySelector(".os-phone-collector-wing");
+  assert.ok(wing, "clicking standby collector button must open PhoneUseCollectorDrawer");
+  assert.match(wing.textContent ?? "", /视觉岗位采集 · phone-use/);
+  assert.match(wing.textContent ?? "", /Apple Vision/);
+  assert.match(wing.textContent ?? "", /OpenCV 5\.0/);
+
+  await flush(() => standbyBtn.click());
+  assert.equal(dom.document.querySelector(".os-phone-collector-wing"), null, "toggling standby button closes drawer");
+});
+
+test("resolveMirrorWebSocketUrl routes fallback loopback dev ports via same-origin Vite WS proxy while preserving direct 5173/prod URLs", async () => {
+  const ticket = {
+    wsUrl: "ws://127.0.0.1:5179/api/v1/agent/device-mirror/stream?ticket=abc123",
+    wsPath: "/api/v1/agent/device-mirror/stream?ticket=abc123",
+  };
+  assert.equal(
+    resolveMirrorWebSocketUrl(ticket, { isDev: true, pageOrigin: "http://localhost:5173" }),
+    ticket.wsUrl,
+  );
+  assert.equal(
+    resolveMirrorWebSocketUrl(ticket, { isDev: true, pageOrigin: "http://127.0.0.1:5173" }),
+    ticket.wsUrl,
+  );
+  assert.equal(
+    resolveMirrorWebSocketUrl(ticket, { isDev: true, pageOrigin: "http://localhost:5174" }),
+    "ws://localhost:5174/api/v1/agent/device-mirror/stream?ticket=abc123",
+  );
+  assert.equal(
+    resolveMirrorWebSocketUrl(ticket, { isDev: false, pageOrigin: "http://localhost:5174" }),
+    ticket.wsUrl,
+  );
+  assert.equal(
+    resolveMirrorWebSocketUrl(ticket, { isDev: true, pageOrigin: "https://example.invalid" }),
+    ticket.wsUrl,
+  );
+
+  const viteConfigSrc = await readFile(new URL("../vite.config.ts", import.meta.url), "utf8");
+  assert.match(viteConfigSrc, /ws:\s*true/);
+  assert.match(viteConfigSrc, /proxy\.on\("proxyReqWs"/);
 });

@@ -2,7 +2,7 @@ import { PHONE_APP_CATALOG } from "./app-catalog.js";
 import { sweepIosHomeForAppLaunch } from "./ios-home-sweep-launcher.js";
 import { closeIosSpotlight, openVerifiedIosSpotlight, probePlatformInSpotlight } from "./ios-spotlight.js";
 import { exitJiggleModeIfNeeded, isSpotlightOpen, tryReconnectContinuityIfEnded } from "./ios-surface-guards.js";
-import { hasPinyinCandidateBar, type PhoneNavigatorContext } from "./navigator-types.js";
+import { hasPinyinCandidateBar, hasRecruitmentDetailChrome, type PhoneNavigatorContext } from "./navigator-types.js";
 import { classifyScreenState, dismissBenignPopups } from "./screen-classifier.js";
 import type {
   PhoneActionTraceEntry,
@@ -305,6 +305,12 @@ export async function runLaunchApp(
       humanGate: null,
       trace,
     };
+  }
+
+  // The app header can be missed in a single OCR frame. Verify again before
+  // considering a launcher action on a screen displaying job detail controls.
+  if (cls.detectedPlatform === null && hasRecruitmentDetailChrome(obs.blocks)) {
+    return verifyFg(platform, deviceType, serial, trace, status.discoveredApps, obs);
   }
 
   // 2. Visible icon on current Home Screen

@@ -8,6 +8,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { MemorySaver } from "@langchain/langgraph";
 import { createAgentServer } from "../src/server.js";
+import { HostHardwareLeaseManager } from "../src/hardware/lease-manager.js";
 import type { DeviceMirrorService, HostDeviceMirrorStatus } from "../src/device-mirror/index.js";
 import {
   classifyScreenState,
@@ -197,6 +198,23 @@ describe("5-Platform Phone Job Card Parsers, Detail JD Extractor & Human-Gate De
     assert.equal(jobs[3]!.recruiterText, "李先生·技术总监");
     assert.equal(jobs[3]!.locationText, "浦东新区 张江");
     assert.ok(jobs[3]!.tags.includes("LLM"));
+
+    for (const salaryText of ["面议", "年薪 25-35K", "25-35K 美元", "30000-35000元/月", "2.5-3.5万元/月"]) {
+      const blocks = REAL_BOSS_SCREENSHOT_BLOCKS.map(block => block.text === "20-40K" ? { ...block, text: salaryText } : block);
+      const observed = parsePhoneJobCards("boss", undefined, blocks, SAMPLE_SHA256, capturedAt);
+      assert.equal(observed[0]?.salaryText, salaryText);
+    }
+
+    const secondOffice = REAL_BOSS_SCREENSHOT_BLOCKS.map(block => {
+      if (block.id === 20) return { ...block, text: jobs[0]!.title };
+      if (block.id === 22) return { ...block, text: "特斯拉 Tesla 已上市 10000人以上" };
+      return block;
+    });
+    const offices = parsePhoneJobCards("boss", undefined, secondOffice, SAMPLE_SHA256, capturedAt);
+    assert.equal(offices.length, 4);
+    assert.equal(offices[1]?.title, offices[0]?.title);
+    assert.notEqual(offices[1]?.id, offices[0]?.id);
+
   });
 
   it("parses 51JOB, 猎聘, LinkedIn, and 智联招聘 job cards accurately", () => {
@@ -399,8 +417,9 @@ describe("PhoneDriver Safety Guard, Temp Rolling Cleanup & Stateful Collector HI
         0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
         0x00, 0x00, 0x02, 0x4c, 0x00, 0x00, 0x05, 0x12,
       ]);
+      let inventoryReads = 0;
       const mockMirror: DeviceMirrorService = {
-        getStatus: async () => createMockMirrorStatus(),
+        getStatus: async () => { inventoryReads++; return createMockMirrorStatus(); },
         launch: async (target) => ({ ok: true, launched: target, status: createMockMirrorStatus() }),
         openPrivacy: async (pane) => ({ ok: true, pane }),
         hideNativeWindow: async () => ({ ok: true }),
@@ -476,6 +495,13 @@ describe("PhoneDriver Safety Guard, Temp Rolling Cleanup & Stateful Collector HI
       assert.equal(coordOverApply.reason, "confirm_action");
       assert.equal(daemonCommands.length, 1);
 
+      // Discovery observes the same selected iPhone throughout Spotlight and Home Screen fallback.
+      const beforeDiscovery = inventoryReads;
+      const beforeOcr = visionOcrArgsLog.length;
+      const discovery = await createPhoneNavigator({ driver, settleMs: 0 }).discoverApps({ strategy: "auto" });
+      assert.equal(discovery.ok, true);
+      assert.ok(visionOcrArgsLog.length - beforeOcr > 1, "the scan reads multiple live screens");
+      assert.equal(inventoryReads - beforeDiscovery, 1, "one live device inventory per automatic scan");
       await driver.close();
     } finally {
       await fs.rm(tmpRoot, { recursive: true, force: true });
@@ -499,7 +525,14 @@ describe("PhoneDriver Safety Guard, Temp Rolling Cleanup & Stateful Collector HI
       makeBlock(13, "杭州·滨江区", [0.7, 0.425, 0.94, 0.45]),
     ];
 
-    const detailBlocks: PhoneOcrBlock[] = [
+    let detailTitle = "Agent Harness工程师【无经验可转】";
+    let stuckOnDetail = false;
+    let moveSecondCard = false;
+    const tappedLocations: number[] = [];
+    const detailBlocks = (): PhoneOcrBlock[] => [
+      makeBlock(10, "BOSS直聘", [0.42, 0.02, 0.64, 0.05]),
+      makeBlock(11, detailTitle, [0.05, 0.075, 0.75, 0.10]),
+      makeBlock(12, "智元机器人", [0.05, 0.12, 0.35, 0.15]),
       makeBlock(1, "职位描述", [0.05, 0.18, 0.3, 0.21]),
       makeBlock(2, "负责全身运动控制(WBC)与强化学习Sim2Real部署。", [0.05, 0.23, 0.92, 0.28]),
       makeBlock(3, "立即沟通", [0.3, 0.91, 0.9, 0.96]),
@@ -549,7 +582,7 @@ describe("PhoneDriver Safety Guard, Temp Rolling Cleanup & Stateful Collector HI
             sha256: SAMPLE_SHA256_DETAIL,
             imagePath: "/tmp/mock-detail.png",
             ocrEngine: "apple-vision",
-            blocks: detailBlocks,
+            blocks: detailBlocks(),
             cards: [],
             humanGate: null,
           };
@@ -571,7 +604,8 @@ describe("PhoneDriver Safety Guard, Temp Rolling Cleanup & Stateful Collector HI
           humanGate: null,
         };
       },
-      tap: async () => {
+      tap: async (opts: { y: number }) => {
+        tappedLocations.push(opts.y);
         actionsLog.push("tap-card");
         screenStage = "detail";
         return { ok: true };
@@ -587,8 +621,16 @@ describe("PhoneDriver Safety Guard, Temp Rolling Cleanup & Stateful Collector HI
       type: async () => ({ ok: true }),
       key: async (k: { key: string }) => {
         actionsLog.push(`key:${k.key}`);
-        if (k.key === "back" && screenStage === "detail") {
+        if (!stuckOnDetail && k.key === "back" && screenStage === "detail") {
           screenStage = "page2";
+          if (moveSecondCard) {
+            for (const block of page2Blocks.filter(item => item.id >= 10)) {
+              block.bbox[1] += 0.2;
+              block.bbox[3] += 0.2;
+              block.center[1] += 0.2;
+            }
+            moveSecondCard = false;
+          }
         }
         return { ok: true };
       },
@@ -665,6 +707,49 @@ describe("PhoneDriver Safety Guard, Temp Rolling Cleanup & Stateful Collector HI
     assert.ok(detailStep.session.jobs[0]!.jdText?.includes("全身运动控制(WBC)"));
     assert.ok(actionsLog.includes("key:back"));
 
+    assert.equal(detailStep.session.jobs[0]?.listScreenshotHash, SAMPLE_SHA256_PAGE2);
+    assert.equal(detailStep.session.jobs[0]?.screenshotHash, SAMPLE_SHA256_DETAIL);
+
+    // Same company, different detail title: never attribute the neighboring JD to this job.
+    detailTitle = "设备控制工程师";
+    moveSecondCard = true;
+    tappedLocations.length = 0;
+    const mismatch = await collector.startCollection("owner-1", { platform: "boss", maxJobs: 2, openDetail: true });
+    const checkedMismatch = (await collector.stepCollection("owner-1", mismatch.session.sessionId)).session;
+    assert.equal(checkedMismatch.jobs.length, 2);
+    assert.ok(checkedMismatch.jobs.every(item => item.jdText === undefined));
+    assert.equal(tappedLocations.length, 2);
+    assert.ok(tappedLocations[1]! > 0.5, "second tap follows the new list position");
+
+    // A back gesture and a fallback tap that both leave the detail open may never tap a second card.
+    stuckOnDetail = true;
+    tappedLocations.length = 0;
+    const stuck = await collector.startCollection("owner-1", { platform: "boss", maxJobs: 2, openDetail: true });
+    const checkedStuck = (await collector.stepCollection("owner-1", stuck.session.sessionId)).session;
+    assert.equal(checkedStuck.lastError, "detail_return_unconfirmed");
+    assert.equal(checkedStuck.reviewedJobs?.length, 1);
+    assert.equal(tappedLocations.length, 2);
+    assert.equal(tappedLocations[1], 0.072);
+
+    screenStage = "page1";
+    const quota = await collector.startCollection("owner-1", { platform: "boss", maxJobs: 5 });
+    const first = (await collector.stepCollection("owner-1", quota.session.sessionId)).session;
+    const excluded = first.jobs[0]!;
+    await collector.reviewJob("owner-1", quota.session.sessionId, excluded.id, "exclude");
+    screenStage = "page2";
+    const moreBlocks = [
+      makeBlock(31, "测试开发工程师", [0.05, 0.78, 0.62, 0.815]),
+      makeBlock(32, "15-25K", [0.68, 0.78, 0.94, 0.815]),
+      makeBlock(33, "示例软件有限公司", [0.05, 0.825, 0.65, 0.85]),
+    ];
+    page2Blocks.push(...moreBlocks);
+    const after = (await collector.stepCollection("owner-1", quota.session.sessionId)).session;
+    assert.equal(after.jobs.length, 5);
+    assert.equal(after.reviewedJobs?.length, 6);
+    await assert.rejects(collector.reviewJob("owner-1", quota.session.sessionId, excluded.id, "restore"), /collection_match_limit/u);
+    assert.equal(collector.getCollectionStatus("owner-1", quota.session.sessionId).session?.jobs.length, 5);
+
+
     await collector.close();
   });
 });
@@ -676,6 +761,9 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
   let baseUrl = "";
   let ownerAHeaders: Record<string, string> = {};
   let ownerBHeaders: Record<string, string> = {};
+  let observationGate: Promise<void> | undefined;
+  let queryText: string | undefined;
+  const hardwareLeases = new HostHardwareLeaseManager();
 
   before(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "agent-host-phone-use-http-"));
@@ -693,26 +781,31 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
         androidDevices: [],
       }),
       snapshotOnly: async () => ({ ok: true, imagePath: "/tmp/snap.png", sha256: SAMPLE_SHA256 }),
-      observe: async (opts?: { platform?: "boss" | "51job" | "liepin" | "linkedin" | "zhaopin" }) => ({
-        ok: true,
-        deviceType: "ios-continuity" as const,
-        elapsedMs: 118,
-        width: 588,
-        height: 1298,
-        sha256: SAMPLE_SHA256,
-        ocrEngine: "apple-vision",
-        blocks: REAL_BOSS_SCREENSHOT_BLOCKS,
-        cards: opts?.platform
-          ? parsePhoneJobCards(
-              opts.platform,
-              undefined,
-              REAL_BOSS_SCREENSHOT_BLOCKS,
-              SAMPLE_SHA256,
-              "2026-11-29T09:20:00.000Z",
-            )
-          : [],
-        humanGate: null,
-      }),
+      observe: async (opts?: { platform?: PhonePlatform }) => {
+        await observationGate;
+        return {
+          ok: true,
+          deviceType: "ios-continuity" as const,
+          elapsedMs: 118,
+          width: 588,
+          height: 1298,
+          sha256: SAMPLE_SHA256,
+          ocrEngine: "apple-vision",
+          blocks: queryText
+            ? [makeBlock(98, queryText, [0.15, 0.06, 0.65, 0.083]), ...REAL_BOSS_SCREENSHOT_BLOCKS]
+            : REAL_BOSS_SCREENSHOT_BLOCKS,
+          cards: opts?.platform
+            ? parsePhoneJobCards(
+                opts.platform,
+                undefined,
+                REAL_BOSS_SCREENSHOT_BLOCKS,
+                SAMPLE_SHA256,
+                "2026-11-29T09:20:00.000Z",
+              )
+            : [],
+          humanGate: null,
+        };
+      },
       tap: async (opts: { targetText?: string; x?: number; y?: number }) => {
         if (opts.targetText && isForbiddenWriteActionText(opts.targetText).blocked) {
           return { ok: false, blockedBySafety: true, reason: "confirm_action" as const };
@@ -721,7 +814,10 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
       },
       tapByText: async () => ({ ok: true }),
       swipe: async () => ({ ok: true }),
-      type: async () => ({ ok: true }),
+      type: async ({ text }: { text: string }) => {
+        if (text === "上海 .NET C#") queryText = text;
+        return { ok: true };
+      },
       key: async () => ({ ok: true }),
       close: async () => {},
     };
@@ -744,6 +840,7 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
       runsDirectory: tmpDir,
       pricingSyncEnabled: false,
       phoneUseService,
+      hardwareLeaseManager: hardwareLeases,
     });
 
     await new Promise<void>((resolve) => {
@@ -770,6 +867,22 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
   after(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("persists only explicitly confirmed search preferences for the signed-in account", async () => {
+    const url = baseUrl + "/api/v1/agent/phone-use/search-preference";
+    const change = (headers: Record<string,string>, expectedRevision: number, criteria: unknown) =>
+      fetch(url, { method: "POST", headers, body: JSON.stringify({ expectedRevision, criteria }) });
+    assert.equal((await fetch(url)).status, 401);
+    const first = await change(ownerAHeaders, 0, {city:"上海", minMonthlyCny:25000});
+    assert.equal(first.status, 200);
+    const saved = await first.json();
+    assert.equal(saved.fact.source, "user_confirmation");
+    assert.equal((await (await fetch(url, {headers:ownerAHeaders})).json()).fact.minMonthlyCny, 25000);
+    assert.equal((await (await fetch(url, {headers:ownerBHeaders})).json()).fact, null);
+    assert.equal((await change(ownerAHeaders, 0, null)).status, 409);
+    assert.equal((await change(ownerAHeaders, saved.revision, null)).status, 200);
+    assert.equal((await (await fetch(url, {headers:ownerAHeaders})).json()).fact, null);
   });
 
   it("enforces bearer + owner authentication, validates inputs, isolates owner sessions, and serves all 11 phone-use endpoints", async () => {
@@ -880,7 +993,67 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
       body: JSON.stringify({ sessionId: startedSession.sessionId }),
     });
     assert.equal(stepRes.status, 200);
-    assert.equal((await stepRes.json()).session.jobs.length, 4);
+    const stepped = (await stepRes.json()).session;
+    assert.equal(stepped.jobs.length, 4);
+    const review = (headers: Record<string, string>, action: string, jobId: string) => fetch(
+      `${baseUrl}/api/v1/agent/phone-use/collect/review`,
+      { method: "POST", headers, body: JSON.stringify({ sessionId: startedSession.sessionId, action, jobId }) },
+    );
+    const jobId = stepped.jobs[1].id;
+    const selection = (headers: Record<string, string>, expectedVersion: number, jobIds: string[]) => fetch(
+      `${baseUrl}/api/v1/agent/phone-use/collect/import-selection`,
+      { method: "POST", headers, body: JSON.stringify({ sessionId: startedSession.sessionId, expectedVersion, jobIds }) },
+    );
+    assert.equal((await selection(ownerBHeaders, 1, [jobId])).status, 404);
+    const accepted = await selection(ownerAHeaders, 1, [jobId]);
+    assert.equal(accepted.status, 200);
+    const selected = await accepted.json();
+    assert.deepEqual(selected.jobs, [stepped.jobs[1]]);
+    assert.equal(selected.criteriaVersion, 1);
+    assert.match(selected.commandId, /^[0-9a-f]{64}$/);
+    assert.equal((await (await selection(ownerAHeaders, 1, [jobId])).json()).commandId, selected.commandId);
+    assert.equal((await review(ownerBHeaders, "exclude", jobId)).status, 404);
+    assert.equal((await review(ownerAHeaders, "accept", jobId)).status, 400);
+    assert.equal((await review(ownerAHeaders, "exclude", "missing")).status, 404);
+    for (let i = 0; i < 2; i++) {
+      const excluded = (await (await review(ownerAHeaders, "exclude", jobId)).json()).session;
+      assert.equal(excluded.jobs.length, 3);
+      assert.deepEqual(excluded.reviewedJobs[1].review, { ...stepped.jobs[1].review, status: "excluded", userExcluded: true });
+    }
+    const restored = (await (await review(ownerAHeaders, "restore", jobId)).json()).session;
+    assert.deepEqual(restored.jobs, stepped.jobs);
+
+
+    const revise = (headers: Record<string, string>, expectedVersion: number, minMonthlyCny: number | null) =>
+      fetch(`${baseUrl}/api/v1/agent/phone-use/collect/criteria`, {
+        method: "POST", headers, body: JSON.stringify({ sessionId: startedSession.sessionId, expectedVersion, minMonthlyCny }),
+      });
+    assert.equal(startedSession.criteriaVersion, 1);
+    assert.equal((await revise(ownerBHeaders, 1, 25000)).status, 404);
+    assert.equal((await revise(ownerAHeaders, 1, -1)).status, 400);
+    const raised = await revise(ownerAHeaders, 1, 25000);
+    assert.equal(raised.status, 200);
+    const revised = (await raised.json()).session;
+    assert.equal(revised.criteriaVersion, 2);
+    assert.equal(revised.minMonthlyCny, 25000);
+    assert.equal((await selection(ownerAHeaders, 1, [jobId])).status, 409);
+    const salaryExcluded = await selection(ownerAHeaders, 2, [stepped.jobs[0].id]);
+    assert.equal(salaryExcluded.status, 409);
+    assert.equal((await salaryExcluded.json()).error, "collect_job_not_matched");
+    assert.deepEqual(revised.jobs.map((job: { salaryText: string }) => job.salaryText), ["30-60K·18薪", "30-60K·16薪"]);
+    const stale = await revise(ownerAHeaders, 1, null);
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json()).error, "criteria_version_conflict");
+    assert.equal((await review(ownerAHeaders, "exclude", jobId)).status, 200);
+    const excludedSelection = await selection(ownerAHeaders, 2, [jobId]);
+    assert.equal(excludedSelection.status, 409);
+    assert.equal((await excludedSelection.json()).error, "collect_job_not_matched");
+    const cleared = await revise(ownerAHeaders, 2, null);
+    assert.equal(cleared.status, 200);
+    const current = (await cleared.json()).session;
+    assert.equal(current.jobs.length, 3);
+    assert.equal(current.reviewedJobs.find((job: { id: string }) => job.id === jobId).review.userExcluded, true);
+    assert.equal((await (await review(ownerAHeaders, "restore", jobId)).json()).session.jobs.length, 4);
 
     const pollRes = await fetch(
       `${baseUrl}/api/v1/agent/phone-use/collect/status?sessionId=${encodeURIComponent(startedSession.sessionId)}`,
@@ -1024,6 +1197,39 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
     assert.equal(autoStartJson.session.autoNavigate, true);
     assert.equal(autoStartJson.session.phase, "launching_app");
     assert.ok(Array.isArray(autoStartJson.session.trace) && autoStartJson.session.trace.length >= 1);
+    await fetch(`${baseUrl}/api/v1/agent/phone-use/collect/stop`, { method: "POST", headers: ownerAHeaders });
+  });
+
+  it("retains a background collection lease and releases only that hold on stop", async () => {
+    const current = hardwareLeases.snapshot()!;
+    const mirrorLease = await hardwareLeases.acquire({
+      ownerId: current.ownerId, sessionDigest: current.sessionDigest, channel: "device-mirror", pinHold: true,
+    });
+    let releaseObservation!: () => void;
+    observationGate = new Promise<void>((resolve) => { releaseObservation = resolve; });
+    try {
+      const start = await fetch(`${baseUrl}/api/v1/agent/phone-use/collect/start`, {
+        method: "POST", headers: ownerAHeaders,
+        body: JSON.stringify({ platform: "boss", autoRun: true, autoNavigate: false }),
+      });
+      assert.equal(start.status, 200);
+      const { session } = await start.json();
+      assert.equal(hardwareLeases.snapshot()?.activeHolds, 2);
+      const status = await fetch(`${baseUrl}/api/v1/agent/phone-use/collect/status`, { headers: ownerAHeaders });
+      assert.equal((await status.json()).session.sessionId, session.sessionId);
+
+      const stop = fetch(`${baseUrl}/api/v1/agent/phone-use/collect/stop`, {
+        method: "POST", headers: ownerAHeaders, body: JSON.stringify({ sessionId: session.sessionId }),
+      });
+      releaseObservation();
+      assert.equal((await (await stop).json()).session.status, "stopped");
+      assert.equal(hardwareLeases.snapshot()?.leaseId, mirrorLease.leaseId);
+      assert.equal(hardwareLeases.snapshot()?.activeHolds, 1);
+    } finally {
+      releaseObservation();
+      observationGate = undefined;
+      hardwareLeases.releaseHold(mirrorLease.ownerId, mirrorLease.leaseId);
+    }
   });
 });
 
@@ -1122,11 +1328,135 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
     assert.equal(loginCls.humanGate?.reason, "login");
   });
 
+  it("recognizes a scrolled BOSS job detail even when short OCR tokens resemble the iPhone icon grid", async () => {
+    // Replays the layout of the reported screenshot with representative labels.
+    const detail = [
+      makeBlock(1, "BOSS 直聘", [0.406, 0.014, 0.590, 0.036]),
+      makeBlock(2, "C#", [0.115, 0.063, 0.165, 0.091]),
+      makeBlock(3, "股票", [0.054, 0.105, 0.137, 0.125]),
+      makeBlock(4, "职位详情", [0.050, 0.182, 0.248, 0.207]),
+      makeBlock(5, "主要职责：", [0.054, 0.230, 0.237, 0.250]),
+      makeBlock(6, "C#、C++、WPF", [0.598, 0.334, 0.915, 0.353]),
+      makeBlock(7, "负责用户界面开发", [0.11, 0.420, 0.45, 0.442]),
+      makeBlock(8, "EFEM", [0.742, 0.490, 0.895, 0.512]),
+      makeBlock(9, "和 WCF", [0.053, 0.602, 0.205, 0.624]),
+      makeBlock(10, "立即沟通", [0.414, 0.908, 0.590, 0.930]),
+    ];
+    const detailState = classifyScreenState(detail, "boss", 0);
+    assert.equal(detailState.state, "target_app_job_detail");
+    assert.equal(detailState.detectedPlatform, "boss");
+    assert.equal(classifyScreenState(detail, "liepin", 0).state, "other_app");
+    assert.equal(classifyScreenState(detail.slice(1), "boss", 0).detectedPlatform, null);
+    assert.equal(classifyScreenState(detail.slice(1), "boss", 0).state, "other_app");
+    assert.equal(classifyScreenState([
+      ...detail, makeBlock(11, "请拖动下方滑块完成拼图", [0.28, 0.50, 0.82, 0.55]),
+    ], "boss", 0).state, "human_gate");
+
+    const home = [
+      makeBlock(20, "设置", [0.11, 0.22, 0.21, 0.25]),
+      makeBlock(21, "地图", [0.35, 0.22, 0.45, 0.25]),
+      makeBlock(22, "照片", [0.60, 0.22, 0.70, 0.25]),
+      makeBlock(23, "BOSS直聘", [0.10, 0.35, 0.24, 0.38]),
+    ];
+    assert.equal(classifyScreenState(home, "boss", 0).state, "home_screen");
+    const searchInput = [
+      makeBlock(30, "BOSS直聘", [0.06, 0.04, 0.24, 0.065]),
+      makeBlock(31, "历史搜索", [0.06, 0.18, 0.28, 0.21]),
+    ];
+    const searchResult = [
+      makeBlock(40, ".NET 全栈工程师", [0.15, 0.06, 0.65, 0.083]),
+      ...REAL_BOSS_SCREENSHOT_BLOCKS,
+    ];
+    const baseCard = parsePhoneJobCards("boss", undefined, REAL_BOSS_SCREENSHOT_BLOCKS, SAMPLE_SHA256, "2026-12-09T07:57:00.000Z")[0]!;
+    const card = { ...baseCard, title: ".NET 全栈工程师", cardText: ".NET 全栈工程师", locationText: "上海" };
+    let stage: string = "home";
+    let staleLaunchFrame = false;
+    let missedHeaderFrames = 0;
+    const actions: string[] = [];
+    const driver: PhoneDriver = {
+      getStatus: async () => ({
+        ok: true, platform: "darwin", activeDeviceType: "ios-continuity",
+        appleVisionAvailable: true, opencvAvailable: true, ready: true,
+        permissions: { screenRecording: "granted", accessibility: "granted" }, iosWindowFound: true, androidDevices: [],
+      }),
+      observe: async () => {
+        const detailFrame = stage === "detail" && missedHeaderFrames > 0 ? detail.slice(1) : detail;
+        if (stage === "detail" && missedHeaderFrames > 0) missedHeaderFrames -= 1;
+        const blocks = staleLaunchFrame || stage === "home" ? home
+          : stage === "detail" ? detailFrame : stage === "search" ? searchInput
+          : stage === "list" ? REAL_BOSS_SCREENSHOT_BLOCKS : searchResult;
+        staleLaunchFrame = false;
+        return {
+          ok: true, deviceType: "ios-continuity", elapsedMs: 1, width: 556, height: 1200,
+          sha256: SAMPLE_SHA256, blocks, cards: stage === "results" ? [card] : [],
+          ocrEngine: "apple-vision", humanGate: null,
+        };
+      },
+      snapshotOnly: async () => ({ ok: false }),
+      tap: async ({ x, y }) => {
+        assert.ok(y !== undefined && y < 0.82);
+        if (stage === "home") {
+          actions.push("launch");
+          stage = "detail";
+          staleLaunchFrame = true;
+        } else if (stage === "detail") {
+          assert.ok(x !== undefined && x < 0.18 && y < 0.13);
+          actions.push("back-chevron");
+          stage = "list";
+        } else if (stage === "list") {
+          actions.push("open-search");
+          stage = "search";
+        }
+        return { ok: true };
+      },
+      key: async ({ key }) => { actions.push(key); return { ok: true }; },
+      type: async ({ text }) => {
+        assert.equal(text, ".NET 全栈工程师");
+        actions.push("submit-target");
+        stage = "results";
+        return { ok: true };
+      },
+      tapByText: async () => ({ ok: false }),
+      swipe: async () => ({ ok: false }),
+      close: async () => {},
+    };
+    const navigator = createPhoneNavigator({ driver, settleMs: 0, searchSettleMs: 0, launchSettleMs: 0 });
+    const collector = createPhoneJobCollector({ driver, navigator, detailSettleDelayMs: 0 });
+    try {
+      const { session } = await collector.startCollection("detail-recovery", {
+        platform: "boss", keyword: ".NET 全栈工程师", maxJobs: 1, autoNavigate: true,
+      });
+      const { session: completed } = await collector.stepCollection("detail-recovery", session.sessionId);
+      assert.equal(completed.status, "completed");
+      assert.deepEqual(completed.jobs.map((item) => item.title), [".NET 全栈工程师"]);
+      assert.deepEqual(actions, ["launch", "back", "back-chevron", "open-search", "clear", "submit-target"]);
+      assert.ok(completed.trace.some((item) => item.action === "launch_verified" && item.detail.includes("target_app_job_detail")));
+
+      stage = "detail";
+      actions.length = 0;
+      missedHeaderFrames = 20;
+      const unverified = await navigator.launchApp({ platform: "boss" });
+      assert.equal(unverified.error, "launch_verification_failed");
+      assert.equal(unverified.launched, false);
+      assert.deepEqual(actions, []);
+
+      missedHeaderFrames = 1;
+      const recovered = await navigator.launchApp({ platform: "boss" });
+      assert.equal(recovered.ok, true);
+      assert.equal(recovered.screenState, "target_app_job_detail");
+      assert.deepEqual(actions, []);
+    } finally {
+      await collector.close();
+    }
+  });
+
   it("discovers and launches Android recruitment apps via adb pm list packages, dumpsys, and monkey", async () => {
     const adbCalls: string[][] = [];
+    let inventoryReads = 0;
     const mockAndroidMirror: DeviceMirrorService = {
-      getStatus: async () =>
-        createMockMirrorStatus({
+      getStatus: async () => {
+        inventoryReads++;
+        return createMockMirrorStatus({
           iphoneMirroringWindowFound: false,
           iphoneMirroringRunning: false,
           android: {
@@ -1136,7 +1466,8 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
             scrcpyServerPath: "/mock/scrcpy-server",
             devices: [{ serial: "emulator-5554", state: "device", model: "Pixel_8", transport: "usb" }],
           },
-        }),
+        });
+      },
       launch: async (target) => ({ ok: true, launched: target, status: createMockMirrorStatus() }),
       openPrivacy: async (pane) => ({ ok: true, pane }),
       hideNativeWindow: async () => ({ ok: true }),
@@ -1231,6 +1562,9 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
     assert.equal(disc.apps.find((a) => a.platform === "boss")?.discoveryMethod, "adb-pm");
     assert.equal(disc.apps.find((a) => a.platform === "linkedin")?.installState, "installed");
     assert.equal(disc.apps.find((a) => a.platform === "zhaopin")?.installState, "not_installed");
+
+    assert.equal(inventoryReads, 1, "package, foreground and screenshot commands share the selected Android serial");
+    assert.ok(adbCalls.every(args => args[0] === "-s" && args[1] === "emulator-5554"));
 
     // Discovery cache surfaced in driver.getStatus()
     const status = await driver.getStatus();
@@ -1421,7 +1755,7 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
     assert.equal(spotlightOpen, false, "Spotlight must be closed after discovery");
   });
 
-  it("runs full autonomous collector from Home Screen -> Spotlight launch BOSS -> dismiss splash -> switch tab -> search '.NET C#' -> collect 4 cards -> HITL CAPTCHA pause & resume", async () => {
+  it("runs full autonomous collector from Home Screen -> Spotlight launch BOSS -> dismiss splash -> switch tab -> search '.NET 全栈开发工程师' -> keep only matching cards -> HITL CAPTCHA pause & resume", async () => {
     type Stage =
       | "home"
       | "spotlight_empty"
@@ -1495,12 +1829,12 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
             makeBlock(4, "历史搜索", [0.06, 0.18, 0.28, 0.21]),
           ];
         case "search_results_page1":
-          return REAL_BOSS_SCREENSHOT_BLOCKS;
+          return [makeBlock(98, ".NET 全栈开发工程师", [0.15, 0.06, 0.65, 0.083]), ...REAL_BOSS_SCREENSHOT_BLOCKS];
         case "captcha":
           return [makeBlock(1, "安全验证：请拖动下方滑块完成拼图", [0.1, 0.4, 0.9, 0.5])];
         case "search_results_page2":
           return [
-            makeBlock(1, ".NET C# 架构师", [0.05, 0.16, 0.58, 0.195]),
+            makeBlock(1, ".NET 全栈开发工程师", [0.05, 0.16, 0.58, 0.195]),
             makeBlock(2, "35-55K·16薪", [0.68, 0.16, 0.94, 0.195]),
             makeBlock(3, "迈瑞医疗 已上市 10000人以上", [0.05, 0.205, 0.7, 0.235]),
             makeBlock(4, "深圳·南山区", [0.7, 0.245, 0.94, 0.27]),
@@ -1539,6 +1873,10 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
                 "2026-11-29T12:20:00.000Z",
               )
             : [];
+        if (stage === "search_results_page1" && cards.length >= 3) {
+          cards[1] = { ...cards[1]!, title: "C# 全栈工程师", cardText: "ASP.NET Core + Vue" };
+          cards[2] = { ...cards[2]!, title: "WPF/C#工程师", cardText: "负责桌面客户端" };
+        }
         return {
           ok: true,
           deviceType: "ios-continuity",
@@ -1578,7 +1916,7 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
         events.push(`type:${stage}:${opts.text}`);
         if (stage === "spotlight_empty" && opts.text === "boss") {
           stage = "spotlight_boss";
-        } else if (stage === "search_input" && opts.text.includes(".NET C#")) {
+        } else if (stage === "search_input" && opts.text.includes(".NET 全栈开发工程师")) {
           stage = "search_results_page1";
         }
         return { ok: true };
@@ -1611,24 +1949,24 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
 
     const started = await collector.startCollection("owner-auto", {
       platform: "boss",
-      keyword: ".NET C#",
-      maxJobs: 5,
+      keyword: ".NET 全栈开发工程师",
+      maxJobs: 2,
       autoNavigate: true,
       autoRun: false,
     });
     assert.equal(started.session.autoNavigate, true);
-    assert.equal(started.session.keyword, ".NET C#");
+    assert.equal(started.session.keyword, ".NET 全栈开发工程师");
 
-    // Step 1: Home -> Spotlight launch BOSS -> dismiss splash 跳过 -> switch 消息->职位 -> search .NET C# -> collect 4 cards -> swipe into captcha
+    // Step 1: Home -> Spotlight launch BOSS -> dismiss splash 跳过 -> switch 消息->职位 -> search .NET C# -> retain the matching full-stack card -> swipe into captcha
     const step1 = await collector.stepCollection("owner-auto", started.session.sessionId);
-    assert.equal(step1.session.jobs.length, 4);
+    assert.deepEqual(step1.session.jobs.map((job) => job.title), ["C# 全栈工程师"]);
     assert.equal(step1.session.scrollCount, 1);
     assert.equal(step1.session.status, "running");
     assert.ok(events.includes("key:home:spotlight"), "must open Spotlight from Home Screen");
     assert.ok(events.includes("type:spotlight_empty:boss"), "must query romanized 'boss' in Spotlight");
     assert.ok(events.some((e) => e.startsWith("tap:splash:")), "must auto-dismiss splash 跳过");
     assert.ok(events.some((e) => e.startsWith("tap:wrong_tab_msg:")), "must switch from 消息 to 职位");
-    assert.ok(events.includes("type:search_input:.NET C#"), "must search keyword .NET C#");
+    assert.ok(events.includes("type:search_input:.NET 全栈开发工程师"), "must search keyword .NET C#");
     assert.ok(step1.session.trace.length >= 4 && step1.session.trace.length <= 30);
 
     // Step 2: encounters CAPTCHA -> pauses immediately for human without swiping
@@ -1646,8 +1984,8 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
     const step3 = await collector.stepCollection("owner-auto", started.session.sessionId);
     assert.equal(step3.session.status, "completed");
     assert.equal(step3.session.phase, "completed");
-    assert.equal(step3.session.jobs.length, 5);
-    assert.equal(step3.session.jobs[4]!.company, "迈瑞医疗");
+    assert.equal(step3.session.jobs.length, 2);
+    assert.equal(step3.session.jobs[1]!.company, "迈瑞医疗");
     assert.equal(
       events.filter((e) => e.startsWith("type:")).length,
       typeCountBeforeResume,
@@ -1655,6 +1993,102 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
     );
 
     await collector.close();
+  });
+
+  it("lets a local model change the search tool input while enforcing the original .NET full-stack and Shanghai target", async () => {
+    const searchQueries: string[] = [];
+    const original = ".NET 全栈开发工程师";
+    const fixture = parsePhoneJobCards("boss", undefined, REAL_BOSS_SCREENSHOT_BLOCKS, SAMPLE_SHA256, new Date().toISOString());
+    const job = (idx: number, title: string, locationText: string) => ({
+      ...fixture[idx]!, id: `${idx}:${title}:${locationText}`, title, locationText, cardText: title,
+    });
+    const noise = [job(0, "自动化工程师", "上海")];
+    const refined = [
+      job(0, "C# 全栈工程师", "浦东新区 张江"),
+      job(1, "ASP.NET 全栈工程师", "深圳"),
+      job(2, "WPF/C#工程师", "上海"),
+    ];
+    let resumePreferenceRun = false;
+    const vueFirst = [job(0, "ASP.NET Core 全栈工程师 Vue 3", "上海")];
+    const originalResults = [job(1, "C# 全栈工程师 React", "上海")];
+    const driver: PhoneDriver = {
+      getStatus: async () => ({ ok: true, ready: true, platform: "darwin",
+        activeDeviceType: "ios-continuity", appleVisionAvailable: true, opencvAvailable: true,
+        permissions: { accessibility: "granted", screenRecording: "granted" }, iosWindowFound: true, androidDevices: [],
+      }),
+      snapshotOnly: async () => ({ ok: false }),
+      observe: async () => ({
+        ok: true, elapsedMs: 10, width: 588, height: 1298, ocrEngine: "apple-vision", sha256: SAMPLE_SHA256,
+        blocks: REAL_BOSS_SCREENSHOT_BLOCKS, humanGate: null,
+        cards: resumePreferenceRun
+          ? (searchQueries.at(-1) === original ? originalResults : vueFirst)
+          : (searchQueries.at(-1) === "ASP.NET Core 全栈" ? refined : noise),
+      }),
+      tap: async () => ({ ok: true }),
+      tapByText: async () => ({ ok: true }),
+      swipe: async () => ({ ok: true }),
+      type: async () => ({ ok: true }),
+      key: async () => ({ ok: true }),
+      close: async () => {},
+    };
+    const navigator = createPhoneNavigator({ driver });
+    navigator.searchJobs = async ({ platform, keyword, city }) => {
+      searchQueries.push(keyword);
+      assert.equal(city, "上海");
+      return { ok: true, platform, keyword, city, screenState: "target_app_job_list", cards: [], humanGate: null, trace: [] };
+    };
+    let modelCalls = 0;
+    const visionAdvisor = createPhoneVisionAdvisor({
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/api/tags")) return Response.json({ models: [{ name: "gemma4:e2b-it-qat" }] });
+        modelCalls++;
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.messages[1].images, undefined);
+        const observation = JSON.parse(body.messages[1].content);
+        assert.equal(observation.keyword, original);
+        assert.equal(observation.cards[0].title, "自动化工程师");
+        return Response.json({ message: { content: '{"alternative":2}' } });
+      },
+    });
+    const collector = createPhoneJobCollector({ driver, navigator, visionAdvisor, readingDelayMs: () => 0 });
+    try {
+      const { session } = await collector.startCollection("model-phone", {
+        platform: "boss", keyword: original, city: "上海", maxJobs: 40, maxScrolls: 1,
+      });
+      const initial = await collector.stepCollection("model-phone", session.sessionId);
+      assert.equal(initial.session.jobs.length, 0);
+      assert.equal(initial.session.scrollCount, 0);
+      await collector.stepCollection("model-phone", session.sessionId);
+      const final = await collector.stepCollection("model-phone", session.sessionId);
+      assert.deepEqual(searchQueries, [original, "ASP.NET Core 全栈"]);
+      assert.equal(modelCalls, 1);
+      assert.equal(final.session.status, "completed");
+      assert.equal(final.session.maxJobs, 40);
+      assert.equal(final.session.keyword, original);
+      assert.deepEqual(final.session.jobs.map((card) => card.title), ["C# 全栈工程师"]);
+      assert.equal(final.session.reviewedJobs?.length, 4);
+      assert.equal(new Set(final.session.reviewedJobs?.map(card => card.id)).size, 4);
+      assert.ok(final.session.reviewedJobs?.every(card => card.review?.criteria.length));
+      assert.equal(final.session.reviewedJobs?.find(card => card.locationText === "深圳")?.review?.status, "excluded");
+      assert.ok(final.session.trace.some((entry) => entry.action === "agent_search_decision"));
+
+      // One narrow match followed by the page budget still gets an original-query search.
+      resumePreferenceRun = true;
+      searchQueries.length = 0;
+      const preferred = await collector.startCollection("model-phone", {
+        platform: "boss", keyword: original, city: "上海", maxJobs: 2, maxScrolls: 1,
+        preferredStack: { backend: "ASP.NET Core", frontend: "Vue 3" },
+      });
+      await collector.stepCollection("model-phone", preferred.session.sessionId);
+      await collector.stepCollection("model-phone", preferred.session.sessionId);
+      const broadened = await collector.stepCollection("model-phone", preferred.session.sessionId);
+      assert.deepEqual(searchQueries, ["ASP.NET Core Vue 3 全栈", original]);
+      assert.equal(modelCalls, 1, "original-query retry is deterministic");
+      assert.equal(broadened.session.status, "completed");
+      assert.deepEqual(broadened.session.jobs.map(card => card.title), [vueFirst[0]!.title, originalResults[0]!.title]);
+    } finally {
+      await collector.close();
+    }
   });
 
   it("halts discoverApps immediately with device_locked on 'iPhone 使用中' without opening Spotlight", async () => {
@@ -1726,7 +2160,7 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
 });
 
 describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path Home-Screen Discovery", () => {
-  it("produces 0 cards for file/system noise ('3 KB', '7 KB', timestamps) + widget-heavy iOS Home Screen in both parsePhoneJobCards and driver.observe, and forwards activate/mode to control-daemon", async () => {
+  it("produces 0 cards for file/system noise ('3 KB', '7 KB', timestamps) + widget-heavy iOS Home Screen in both parsePhoneJobCards and driver.observe, and targets the iOS process for keyboard input", async () => {
     const fileAndWidgetHomeBlocks: PhoneOcrBlock[] = [
       makeBlock(1, "08:20", [0.06, 0.02, 0.16, 0.045]),
       makeBlock(2, "备忘录", [0.08, 0.12, 0.24, 0.15]),
@@ -1862,12 +2296,12 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
         const { id: _id, ...rest } = cmd;
         return rest;
       };
-      assert.deepEqual(stripId(daemonCommands[0]!), { type: "action", action: "spotlight", activate: true });
-      assert.deepEqual(stripId(daemonCommands[1]!), { type: "action", action: "home", activate: true });
-      assert.deepEqual(stripId(daemonCommands[2]!), { type: "key", key: "Enter", activate: true });
-      assert.deepEqual(stripId(daemonCommands[3]!), { type: "key", key: "Escape", activate: true });
-      assert.deepEqual(stripId(daemonCommands[4]!), { type: "action", action: "clear", activate: true });
-      assert.deepEqual(stripId(daemonCommands[5]!), { type: "text", text: "BOSS", mode: "unicode" });
+      assert.deepEqual(stripId(daemonCommands[0]!), { type: "action", action: "spotlight", background: true });
+      assert.deepEqual(stripId(daemonCommands[1]!), { type: "action", action: "home", background: true });
+      assert.deepEqual(stripId(daemonCommands[2]!), { type: "key", key: "Enter", background: true });
+      assert.deepEqual(stripId(daemonCommands[3]!), { type: "key", key: "Escape", background: true });
+      assert.deepEqual(stripId(daemonCommands[4]!), { type: "action", action: "clear", background: true });
+      assert.deepEqual(stripId(daemonCommands[5]!), { type: "text", text: "BOSS", mode: "unicode", background: true });
 
       await driver.close();
     } finally {
@@ -2428,6 +2862,7 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
     // 3. searchJobs with pure ASCII keyword (".NET C#") sends mode: "unicode" on ios-continuity
     const searchTypeOpts: Array<{ text: string; mode?: string; submit?: boolean }> = [];
     let searchStage: "list" | "input" | "done" = "list";
+    let keepsRecommendationFeed = true;
     const asciiSearchDriver: PhoneDriver = {
       getStatus: async () => ({
         ok: true,
@@ -2450,7 +2885,9 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
                 makeBlock(3, "搜索", [0.82, 0.08, 0.94, 0.115]),
                 makeBlock(4, "历史搜索", [0.06, 0.18, 0.28, 0.21]),
               ]
-            : REAL_BOSS_SCREENSHOT_BLOCKS;
+            : searchStage === "done" && !keepsRecommendationFeed
+              ? [makeBlock(98, ".NET C#", [0.15, 0.06, 0.65, 0.083]), ...REAL_BOSS_SCREENSHOT_BLOCKS]
+              : REAL_BOSS_SCREENSHOT_BLOCKS;
         return {
           ok: true,
           deviceType: "ios-continuity",
@@ -2492,6 +2929,12 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
       launchSettleMs: 0,
       searchSettleMs: 0,
     });
+    const wrongPage = await navAscii.searchJobs({ platform: "boss", keyword: ".NET C#" });
+    assert.equal(wrongPage.error, "search_not_verified");
+    assert.equal(wrongPage.cards.length, 0);
+    keepsRecommendationFeed = false;
+    searchStage = "list";
+    searchTypeOpts.length = 0;
     const searchRes = await navAscii.searchJobs({ platform: "boss", keyword: ".NET C#" });
     assert.equal(searchRes.ok, true);
     assert.deepEqual(searchTypeOpts, [{ text: ".NET C#", mode: "unicode", submit: true }]);
@@ -3137,7 +3580,7 @@ describe("Phase 24 Upgrades: Anchor Sync, In-App Spotlight, Jiggle Exit, 16-Page
     assert.ok(res.trace.some((t) => t.detail.includes("桌面第 11 页发现：BOSS直聘")));
   });
 
-  it("syncs mirror.getIosAnchorRect() as { type: 'anchor', ... } before tap/swipe/back, deduplicates unchanged rects, closes vision bridge, and uses faster collector stride", async () => {
+  it("targets iOS tap, swipe and back independently of the visible mirror position, closes the vision bridge, and uses faster collector stride", async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "phone-use-p24-anchor-"));
     const daemonCommands: Array<Record<string, unknown>> = [];
     let currentAnchor: { screenX: number; screenY: number; width: number; height: number } | null = {
@@ -3208,36 +3651,15 @@ describe("Phase 24 Upgrades: Anchor Sync, In-App Spotlight, Jiggle Exit, 16-Page
         const { id: _id, ...rest } = cmd;
         return rest;
       };
-      // 1. First tap sends anchor first, then tap
       await driver.tap({ x: 0.4, y: 0.3 });
-      assert.deepEqual(stripId(daemonCommands[0]!), {
-        type: "anchor",
-        screenX: 120,
-        screenY: 88,
-        width: 340,
-        height: 736,
-      });
-      assert.equal(typeof daemonCommands[1]!.id, "number");
-      assert.equal(daemonCommands[1]!.type, "tap");
-
-      // 2. Swipe with SAME anchor skips redundant anchor message
       await driver.swipe({ from: [0.5, 0.8], to: [0.5, 0.2], durationMs: 260 });
-      assert.equal(daemonCommands.length, 3);
-      assert.equal(typeof daemonCommands[2]!.id, "number");
-      assert.equal(daemonCommands[2]!.type, "swipe");
-
-      // 3. Moving anchor rect triggers fresh anchor sync before key("back")
       currentAnchor = { screenX: 460, screenY: 100, width: 340, height: 736 };
       await driver.key({ key: "back" });
-      assert.equal(daemonCommands.length, 5);
-      assert.deepEqual(stripId(daemonCommands[3]!), {
-        type: "anchor",
-        screenX: 460,
-        screenY: 100,
-        width: 340,
-        height: 736,
-      });
-      assert.deepEqual(stripId(daemonCommands[4]!), { type: "action", action: "back", activate: true });
+      assert.deepEqual(daemonCommands.map(stripId), [
+        { type: "tap", nx: 0.4, ny: 0.3, button: "left", background: true },
+        { type: "swipe", fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2, durationMs: 260, background: true },
+        { type: "action", action: "back", background: true },
+      ]);
 
       await driver.close();
       assert.equal(visionCloseCalled, true, "driver.close() must call vision.close?.()");
@@ -3864,6 +4286,322 @@ describe("Phase 25 Upgrades: Layout-Safe Jiggle Guard, Wallpaper/Pinyin Resilien
         "must tap top-left '<' back chevron when edge-swipe fails to exit detail page",
       );
       await collector.close();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runDiscoverApps emits failure trace entries on device unavailability or initial observe failure, and Swift canonicalRealPath uses safe buffer lifetime", async () => {
+    const swiftPath = new URL("../../desktop/src/native/iphone-mirror-helper.swift", import.meta.url);
+    const swiftSrc = await fs.readFile(swiftPath, "utf8");
+    const realpathBlockMatch = swiftSrc.match(/private func canonicalRealPath[\s\S]{0,400}\n\}/);
+    assert.ok(realpathBlockMatch, "canonicalRealPath helper must exist in iphone-mirror-helper.swift");
+    assert.match(realpathBlockMatch[0], /withUnsafeMutableBufferPointer/);
+    assert.doesNotMatch(realpathBlockMatch[0], /realpath\(\s*rawPath\s*,\s*&buf\s*\)/);
+
+    const noDeviceDriver: PhoneDriver = {
+      getStatus: async () => ({
+        ok: true,
+        platform: "darwin",
+        activeDeviceType: null,
+        appleVisionAvailable: true,
+        opencvAvailable: true,
+        ready: false,
+        permissions: { screenRecording: "granted", accessibility: "granted" },
+        iosWindowFound: false,
+        androidDevices: [],
+      }),
+      snapshotOnly: async () => ({ ok: false, error: "no_active_phone_device" }),
+      observe: async () => ({
+        ok: false,
+        error: "no_active_phone_device",
+        elapsedMs: 1,
+        width: 0,
+        height: 0,
+        sha256: "",
+        ocrEngine: "none",
+        blocks: [],
+        cards: [],
+        humanGate: null,
+      }),
+      tap: async () => ({ ok: false, error: "no_active_phone_device" }),
+      tapByText: async () => ({ ok: false, error: "no_active_phone_device" }),
+      swipe: async () => ({ ok: false, error: "no_active_phone_device" }),
+      type: async () => ({ ok: false, error: "no_active_phone_device" }),
+      key: async () => ({ ok: false, error: "no_active_phone_device" }),
+      close: async () => {},
+    };
+    const navNoDevice = createPhoneNavigator({ driver: noDeviceDriver, sleep: async () => {}, settleMs: 0 });
+    const noDevRes = await navNoDevice.discoverApps({ strategy: "auto" });
+    assert.equal(noDevRes.ok, false);
+    assert.equal(noDevRes.error, "no_active_phone_device");
+    assert.equal(noDevRes.trace.length, 1);
+    assert.equal(noDevRes.trace[0]?.ok, false);
+    assert.match(noDevRes.trace[0]?.detail ?? "", /no_active_phone_device/);
+
+    const observeErrDriver: PhoneDriver = {
+      ...noDeviceDriver,
+      getStatus: async () => ({
+        ok: true,
+        platform: "darwin",
+        activeDeviceType: "ios-continuity",
+        appleVisionAvailable: true,
+        opencvAvailable: true,
+        ready: true,
+        permissions: { screenRecording: "granted", accessibility: "granted" },
+        iosWindowFound: true,
+        androidDevices: [],
+      }),
+      observe: async () => ({
+        ok: false,
+        deviceType: "ios-continuity",
+        error: "path_outside_sandbox",
+        elapsedMs: 2,
+        width: 0,
+        height: 0,
+        sha256: "",
+        ocrEngine: "apple-vision",
+        blocks: [],
+        cards: [],
+        humanGate: null,
+      }),
+    };
+    const navObsErr = createPhoneNavigator({ driver: observeErrDriver, sleep: async () => {}, settleMs: 0 });
+    const obsErrRes = await navObsErr.discoverApps({ strategy: "auto" });
+    assert.equal(obsErrRes.ok, false);
+    assert.equal(obsErrRes.error, "path_outside_sandbox");
+    assert.equal(obsErrRes.trace.length, 1);
+    assert.equal(obsErrRes.trace[0]?.ok, false);
+    assert.match(obsErrRes.trace[0]?.detail ?? "", /首次识屏失败：path_outside_sandbox/);
+  });
+
+  it("allApps collector collects sequentially across installed apps, skips uninstalled/failed apps, and auto-discovers when queue is uncached", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "phone-allapps-test-"));
+    try {
+      const samplePng = path.join(tmpDir, "frame.png");
+      await fs.writeFile(samplePng, Buffer.from("89504e470d0a1a0a", "hex"));
+
+      let activePlat: PhonePlatform | null = null;
+      const launchedPlatforms: PhonePlatform[] = [];
+      const makeJobCard = (plat: PhonePlatform, idx: number) => ({
+        id: `${plat}-job-${idx}`,
+        platform: plat,
+        platformName: plat === "boss" ? ("BOSS直聘" as const) : ("猎聘" as const),
+        title: `${plat.toUpperCase()} 全栈开发 ${idx}`,
+        company: `${plat}-company-${idx}`,
+        salaryText: "30-50K",
+        tags: ["TypeScript"],
+        cardText: `${plat} job ${idx}`,
+        screenshotHash: SAMPLE_SHA256,
+        capturedAt: "2026-12-09T03:30:00.000Z",
+      });
+
+      const multiDriver: PhoneDriver = {
+        getStatus: async () => ({
+          ok: true,
+          platform: "darwin",
+          activeDeviceType: "ios-continuity",
+          appleVisionAvailable: true,
+          opencvAvailable: true,
+          ready: true,
+          permissions: { screenRecording: "granted", accessibility: "granted" },
+          iosWindowFound: true,
+          androidDevices: [],
+          discoveredApps: [
+            { platform: "boss", platformName: "BOSS直聘", installState: "installed", active: false, discoveryMethod: "ios-spotlight", checkedAt: "2026-12-09T03:00:00.000Z" },
+            { platform: "liepin", platformName: "猎聘", installState: "installed", active: false, discoveryMethod: "ios-spotlight", checkedAt: "2026-12-09T03:00:00.000Z" },
+          ],
+        }),
+        snapshotOnly: async () => ({ ok: true, imagePath: samplePng, sha256: SAMPLE_SHA256 }),
+        observe: async (opts) => {
+          if (!activePlat) {
+            return {
+              ok: true,
+              deviceType: "ios-continuity",
+              elapsedMs: 10,
+              width: 588,
+              height: 1298,
+              sha256: SAMPLE_SHA256,
+              imagePath: samplePng,
+              ocrEngine: "apple-vision",
+              blocks: [makeBlock(1, "设置", [0.1, 0.2, 0.2, 0.25]), makeBlock(2, "相册", [0.3, 0.2, 0.4, 0.25]), makeBlock(3, "日历", [0.5, 0.2, 0.6, 0.25])],
+              cards: [],
+              humanGate: null,
+            };
+          }
+          const jobs = opts?.platform === activePlat ? [makeJobCard(activePlat, 1), makeJobCard(activePlat, 2), makeJobCard(activePlat, 3)] : [];
+          const blocks = activePlat === "boss"
+            ? [
+                makeBlock(1, "BOSS直聘", [0.35, 0.03, 0.65, 0.06]),
+                makeBlock(2, "推荐", [0.08, 0.09, 0.18, 0.11]),
+                makeBlock(3, "职位", [0.08, 0.92, 0.18, 0.96]),
+                makeBlock(4, "消息", [0.58, 0.92, 0.68, 0.96]),
+                makeBlock(5, "25-40K", [0.7, 0.2, 0.9, 0.24]),
+              ]
+            : [
+                makeBlock(1, "猎聘", [0.35, 0.03, 0.65, 0.06]),
+                makeBlock(2, "职位", [0.08, 0.09, 0.18, 0.11]),
+                makeBlock(3, "消息", [0.58, 0.92, 0.68, 0.96]),
+                makeBlock(4, "我的", [0.82, 0.92, 0.92, 0.96]),
+                makeBlock(5, "30-45K", [0.7, 0.2, 0.9, 0.24]),
+              ];
+          return {
+            ok: true,
+            deviceType: "ios-continuity",
+            elapsedMs: 10,
+            width: 588,
+            height: 1298,
+            sha256: `${activePlat}-${SAMPLE_SHA256}`.slice(0, 64),
+            imagePath: samplePng,
+            ocrEngine: "apple-vision",
+            blocks,
+            cards: jobs,
+            humanGate: null,
+          };
+        },
+        tap: async () => ({ ok: true }),
+        tapByText: async () => ({ ok: true }),
+        swipe: async () => ({ ok: true }),
+        type: async () => ({ ok: true }),
+        key: async () => ({ ok: true }),
+        close: async () => {},
+      };
+
+      const fakeNavigator: ReturnType<typeof createPhoneNavigator> = {
+        discoverApps: async () => ({
+          ok: true,
+          deviceType: "ios-continuity",
+          strategy: "auto",
+          elapsedMs: 5,
+          activePlatform: null,
+          screenState: "home_screen",
+          humanGate: null,
+          trace: [],
+          apps: [
+            { platform: "boss", platformName: "BOSS直聘", installState: "installed", active: false, discoveryMethod: "ios-spotlight", checkedAt: "2026-12-09T03:00:00.000Z" },
+            { platform: "liepin", platformName: "猎聘", installState: "installed", active: false, discoveryMethod: "ios-spotlight", checkedAt: "2026-12-09T03:00:00.000Z" },
+          ],
+        }),
+        launchApp: async ({ platform }) => {
+          launchedPlatforms.push(platform);
+          if (platform === "51job") {
+            return {
+              ok: false,
+              platform,
+              platformName: "51JOB",
+              installed: false,
+              launched: false,
+              screenState: "home_screen",
+              humanGate: null,
+              error: "app_not_installed",
+              message: "手机未安装 51JOB",
+              trace: [],
+            };
+          }
+          activePlat = platform;
+          return {
+            ok: true,
+            platform,
+            platformName: platform === "boss" ? "BOSS直聘" : "猎聘",
+            installed: true,
+            launched: true,
+            screenState: "target_app_job_list",
+            humanGate: null,
+            trace: [],
+          };
+        },
+        searchJobs: async ({ platform, keyword }) => ({
+          ok: true,
+          platform,
+          keyword,
+          screenState: "target_app_job_list",
+          cards: [],
+          humanGate: null,
+          trace: [],
+        }),
+      };
+
+      const collector = createPhoneJobCollector({
+        driver: multiDriver,
+        navigator: fakeNavigator,
+        sleep: async () => {},
+        readingDelayMs: () => 0,
+        stabilityPollDelayMs: 0,
+        detailSettleDelayMs: 0,
+      });
+
+      // 1. Sequential collection across boss -> 51job (skipped) -> liepin
+      const started = await collector.startCollection("owner-allapps", {
+        platform: "boss",
+        allApps: true,
+        platforms: ["boss", "51job", "liepin"],
+        maxJobs: 9,
+        maxScrolls: 1,
+        autoNavigate: true,
+        autoRun: false,
+      });
+      assert.equal(started.session.allApps, true);
+      assert.deepEqual(started.session.targetPlatforms, ["boss", "51job", "liepin"]);
+      assert.equal(started.session.perPlatformMaxJobs, 5);
+
+      // Step 1: collects 3 jobs from boss and hits scroll/quota -> advances to 51job after step completes
+      let step = await collector.stepCollection("owner-allapps", started.session.sessionId);
+      assert.equal(step.session.jobs.length, 3);
+      assert.equal(step.session.platform, "boss");
+      step = await collector.stepCollection("owner-allapps", started.session.sessionId);
+      // 3 + quota: reaches 5? On step 2 boss adds 0 new (same dedupKeys) so wait: use maxJobs=6 across ["boss", "51job", "liepin"]?
+      // Better: let's step until completed (max 15 steps)
+      let guard = 0;
+      while (step.session.status === "running" && guard < 18) {
+        step = await collector.stepCollection("owner-allapps", started.session.sessionId);
+        guard += 1;
+      }
+      assert.equal(step.session.status, "completed");
+      assert.deepEqual(launchedPlatforms, ["boss", "51job", "liepin"]);
+      assert.deepEqual(step.session.completedPlatforms, ["boss", "liepin"]);
+      assert.equal(step.session.skippedPlatforms?.[0]?.platform, "51job");
+      assert.equal(step.session.jobs.filter((j) => j.platform === "boss").length, 3);
+      assert.equal(step.session.jobs.filter((j) => j.platform === "liepin").length, 3);
+
+      // 2. Auto-discover fallback when `platforms` is omitted & driver cache is empty
+      activePlat = null;
+      launchedPlatforms.length = 0;
+      const noCacheDriver: PhoneDriver = {
+        ...multiDriver,
+        getStatus: async () => ({
+          ok: true,
+          platform: "darwin",
+          activeDeviceType: "ios-continuity",
+          appleVisionAvailable: true,
+          opencvAvailable: true,
+          ready: true,
+          permissions: { screenRecording: "granted", accessibility: "granted" },
+          iosWindowFound: true,
+          androidDevices: [],
+        }),
+      };
+      const autoDiscCollector = createPhoneJobCollector({
+        driver: noCacheDriver,
+        navigator: fakeNavigator,
+        sleep: async () => {},
+        readingDelayMs: () => 0,
+        stabilityPollDelayMs: 0,
+        detailSettleDelayMs: 0,
+      });
+      const autoStarted = await autoDiscCollector.startCollection("owner-auto-disc", {
+        platform: "boss",
+        allApps: true,
+        maxJobs: 6,
+        autoNavigate: true,
+        autoRun: false,
+      });
+      assert.equal(autoStarted.session.phase, "discovering");
+      const autoStep = await autoDiscCollector.stepCollection("owner-auto-disc", autoStarted.session.sessionId);
+      assert.deepEqual(autoStep.session.targetPlatforms, ["boss", "liepin"]);
+      assert.equal(autoStep.session.jobs.length, 3);
+
+      await collector.close();
+      await autoDiscCollector.close();
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

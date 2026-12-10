@@ -243,6 +243,7 @@ export function useMirrorShellDragAndHover({
         if (Math.hypot(dx, dy) <= 4) return;
         session.moved = true;
         liveOffsetRef.current = { dx: nextDx, dy: nextDy };
+        el?.setAttribute("data-user-placed", "true");
         el?.setAttribute("data-dragging", "true");
         setDragging(true);
         try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
@@ -253,7 +254,6 @@ export function useMirrorShellDragAndHover({
       if (el) {
         el.style.setProperty("--mirror-dx", `${nextDx}px`);
         el.style.setProperty("--mirror-dy", `${nextDy}px`);
-        el.setAttribute("data-user-placed", "true");
       }
     },
     [windowRef],

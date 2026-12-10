@@ -6,6 +6,7 @@ import {
   useState,
   type CSSProperties,
   type JSX,
+  type SetStateAction,
 } from "react";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import {
@@ -50,10 +51,13 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
   const {
     open,
     genieCloaked = false,
+    suggestedRole,
+    resumeStack,
     remoteControlActive,
     onToggleRemoteControl,
     onSetRemoteControl,
     onClose,
+    onShow,
     onMinimize,
     onNavigate,
   } = props;
@@ -61,6 +65,16 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
   const reduceMotion = useReducedMotion();
 
   const [collectorOpen, setCollectorOpen] = useState(false);
+  const [collectorMounted, setCollectorMounted] = useState(false);
+  const [backgroundTarget, setBackgroundTarget] = useState<HTMLDivElement | null>(null);
+  const toggleCollector = useCallback((next: SetStateAction<boolean>) => {
+    setCollectorMounted(true);
+    setCollectorOpen(next);
+  }, []);
+  const revealCollector = useCallback(() => {
+    setCollectorOpen(true);
+    onShow?.();
+  }, [onShow]);
   const [topBarRevealed, setTopBarRevealed] = useState(false);
   const [stageDims, setStageDims] = useState<{ width: number; height: number }>({ width: 288, height: 634 });
 
@@ -222,8 +236,6 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
     ],
   );
 
-  if (!open) return null;
-
   const headerTitle = resolveMirrorHeaderTitle({
     isWsLive: stream.isWsLive,
     isMediaLive,
@@ -252,9 +264,10 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
     ...(effectiveOffset ? { "--mirror-dx": `${effectiveOffset.dx}px`, "--mirror-dy": `${effectiveOffset.dy}px` } : {}),
   } as CSSProperties;
 
-  return (
+  const mirror = (
     <section
       ref={windowRef}
+      hidden={!open}
       className="os-iphone-mirror no-print"
       data-dragging={remote.dragging ? "true" : undefined}
       data-user-placed={effectiveOffset ? "true" : undefined}
@@ -277,9 +290,13 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
         event.stopPropagation();
       }}
     >
-      {isConnected && collectorOpen && (
+      {collectorMounted && (
         <PhoneUseCollectorDrawer
-          open={collectorOpen}
+          open={open && collectorOpen}
+          backgroundTarget={backgroundTarget}
+          onReveal={revealCollector}
+          resumeStack={resumeStack}
+          suggestedRole={suggestedRole}
           anchorRef={windowRef}
           anchorLayoutKey={`${stream.scalePreset}-${remote.userOffset?.dx ?? 0}-${remote.userOffset?.dy ?? 0}`}
           onDragPointerDown={remote.handleTopbarPointerDown}
@@ -332,15 +349,12 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
           effectiveRemote={effectiveRemote}
           canControlLive={canControlLive}
           collectorOpen={collectorOpen}
-          setCollectorOpen={setCollectorOpen}
+          setCollectorOpen={toggleCollector}
           cropMode={stream.cropMode}
           setCropMode={stream.setCropMode}
           singleWindowMode={stream.singleWindowMode}
           scaleTag={scaleTag}
-          onCloseWindow={() => {
-            stream.teardownAll({ userInitiated: true });
-            onClose();
-          }}
+          onCloseWindow={onClose}
           onMinimize={onMinimize}
           onResetPosition={remote.resetMirrorPosition}
           onDisconnect={() => stream.teardownAll({ userInitiated: true })}
@@ -385,6 +399,8 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
             onConnectAndroidDevice={stream.handleConnectAndroidDevice}
             onAndroidWifiSubmit={stream.handleAndroidWifiSubmit}
             onConnectUsb={stream.handleConnectUsb}
+            collectorOpen={collectorOpen}
+            onToggleCollector={() => toggleCollector((prev) => !prev)}
             t={t}
           />
         ) : (
@@ -417,5 +433,21 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
         )}
       </div>
     </section>
+  );
+
+  return (
+    <>
+      <div ref={setBackgroundTarget} className="os-phone-background no-print">
+        {!open && isConnected && (
+          <div className="os-phone-background-task">
+            <button type="button" onClick={onShow}>{t("手机镜像 · 已在后台", "Phone mirror · Running")}</button>
+            <button type="button" onClick={() => stream.teardownAll({ userInitiated: true })}>
+              {t("断开镜像", "Disconnect mirror")}
+            </button>
+          </div>
+        )}
+      </div>
+      {mirror}
+    </>
   );
 }

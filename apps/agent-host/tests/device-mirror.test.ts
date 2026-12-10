@@ -433,7 +433,7 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
             : { code: 1, stdout: "", stderr: "" };
         }
         if (file === "open") {
-          if (args[0] === "-b" && args[1] === "com.apple.ScreenContinuity") {
+          if (args[0] === "-g" && args[1] === "-b" && args[2] === "com.apple.ScreenContinuity") {
             mirrorRunning = true;
           }
           return { code: 0, stdout: "", stderr: "" };
@@ -462,14 +462,14 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
     await svc.getStatus();
     assert.equal(calls.filter((c) => c.file === "system_profiler").length, 2);
 
-    // Launching iPhone Mirroring invokes `open -b com.apple.ScreenContinuity` and returns refreshed status
+    // Launching iPhone Mirroring invokes `open -g -b com.apple.ScreenContinuity` in the background and returns refreshed status
     const launchRes = await svc.launch("iphone-mirroring");
     assert.equal(launchRes.ok, true);
     assert.equal(launchRes.launched, "iphone-mirroring");
     assert.equal(launchRes.status.iphoneMirroringRunning, true);
     assert.deepEqual(
       calls.find((c) => c.file === "open")?.args,
-      ["-b", "com.apple.ScreenContinuity"],
+      ["-g", "-b", "com.apple.ScreenContinuity"],
     );
 
     // Opening privacy pane uses hardcoded URL with execFile

@@ -1,0 +1,13 @@
+.os-phone-resume-stack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .65rem;
+  padding: .3rem .15rem;
+  font-size: .75rem;
+  line-height: 1.45;
+}
+.os-phone-resume-stack label { display: inline-flex; gap: .35rem; align-items: center; }
+.os-phone-resume-stack details { min-width: 0; overflow-wrap: anywhere; }
+.os-phone-resume-stack summary { cursor: pointer; text-decoration: underline; text-underline-offset: .15em; }
+.os-phone-resume-stack blockquote { margin: .25rem 0; padding-inline-start: .55rem; border-inline-start: 2px solid currentColor; }

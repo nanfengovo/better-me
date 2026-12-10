@@ -1,3 +1,4 @@
+import { guardDiscoveryAdapter, phoneRequestScope } from "./discovery-operations.js";
 import { findPlatformByAndroidPackage, PHONE_APP_CATALOG } from "./app-catalog.js";
 import { closeIosSpotlight, openVerifiedIosSpotlight, probePlatformInSpotlight } from "./ios-spotlight.js";
 import {
@@ -33,17 +34,31 @@ export async function runDiscoverApps(
   ctx: PhoneNavigatorContext,
   options: PhoneAppDiscoveryOptions = {},
 ): Promise<PhoneAppDiscoveryResult> {
+  if (phoneRequestScope.getStore()?.check) {
+    ctx = { ...ctx, driver: guardDiscoveryAdapter(ctx.driver),
+      ...(ctx.visionAdvisor ? { visionAdvisor: guardDiscoveryAdapter(ctx.visionAdvisor) } : {}) };
+  }
   const startedMs = ctx.now().getTime();
   const strategy = options.strategy ?? "auto";
   const targetPlatforms =
     options.platforms && options.platforms.length > 0 ? [...new Set(options.platforms)] : [...PHONE_PLATFORMS];
   const trace: PhoneActionTraceEntry[] = [];
 
-  const status = await ctx.driver.getStatus();
+  const status = await (ctx.driver.getDiscoveryStatus?.() ?? ctx.driver.getStatus());
   const deviceType = options.deviceType ?? status.activeDeviceType;
-  const serial = options.serial;
+  const serial = options.serial ?? (deviceType === "android-scrcpy"
+    ? status.androidDevices.find(device => device.state === "device")?.serial
+    : undefined);
 
   if (!deviceType) {
+    trace.push(
+      ctx.makeTrace(
+        "error",
+        "device_unavailable",
+        "未检测到已运行的 iPhone 镜像窗口或 Android 设备（no_active_phone_device）",
+        false,
+      ),
+    );
     return {
       ok: false,
       error: "no_active_phone_device",
@@ -88,7 +103,7 @@ export async function runDiscoverApps(
         true,
       ),
     );
-    ctx.driver.updateDiscoveryCache?.(apps, activePlatform, checkedAt);
+    ctx.driver.updateDiscoveryCache?.(apps, activePlatform, checkedAt, serial ?? deviceType);
     let verifiedScreenState: PhoneScreenState = activePlatform ? "unknown" : "other_app";
     let verifiedHumanGate: PhoneHumanGate | null = null;
     if (activePlatform) {
@@ -120,9 +135,18 @@ export async function runDiscoverApps(
   // ── iOS: current-screen OCR + optional Spotlight / Home Screen scan ──
   let initialObs = await ctx.driver.observe({ deviceType, serial });
   if (!initialObs.ok) {
+    const obsErr = initialObs.error?.trim() || "observe_failed";
+    trace.push(
+      ctx.makeTrace(
+        "error",
+        "observe_initial_screen",
+        `首次识屏失败：${obsErr}`,
+        false,
+      ),
+    );
     return {
       ok: false,
-      error: initialObs.error ?? "observe_failed",
+      error: obsErr,
       deviceType,
       strategy,
       elapsedMs: Math.max(1, ctx.now().getTime() - startedMs),
@@ -139,7 +163,7 @@ export async function runDiscoverApps(
 
   const initialCls = classifyScreenState(initialObs.blocks);
   const cachedMap = new Map<PhonePlatform, PhoneDiscoveredApp>(
-    (status.discoveredApps ?? []).map((item) => [item.platform, item]),
+    (status.activeDeviceType === deviceType ? status.discoveredApps ?? [] : []).map((item) => [item.platform, item]),
   );
 
   const appMap = new Map<PhonePlatform, PhoneDiscoveredApp>();
@@ -443,7 +467,7 @@ export async function runDiscoverApps(
   }
 
   const apps = targetPlatforms.map((p) => appMap.get(p)!);
-  ctx.driver.updateDiscoveryCache?.(apps, initialCls.detectedPlatform, ctx.now().toISOString());
+  ctx.driver.updateDiscoveryCache?.(apps, initialCls.detectedPlatform, ctx.now().toISOString(), deviceType);
 
   return {
     ok: !finalHumanGate,
