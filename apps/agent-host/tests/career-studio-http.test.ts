@@ -98,6 +98,54 @@ async function setup(t: test.TestContext, complete: (request: LocalCompletionReq
   const committee = async (body: unknown) => ({ status: 200, data: await harnesses.get("owner-a")!.start(body, ownerAccess) });
   return { request, fetchFixture, createContext, pin, sourceRoot, sourceFile, calls, states, handlers, open, harnesses, committee, ownerAccess };
 }
+
+test("J12 local answer review selects text from the answer, rejects foreign quotes, runtime drift and absent consent", async t => {
+  const suggestion = { index: 1, addressed: "Mentioned a comparison", gap: "Describe the control",
+    followUp: "How will you isolate another cause?", criterion: "Name one control variable" };
+  let generated: unknown = suggestion;
+  const fixture = await setup(t, async () => JSON.stringify(generated));
+  const input = {
+    question: "What did you evaluate?", answer: "We measured throughput. We repeated the run.",
+    claim: "I compared the results.", runtime, basis: "3".repeat(64), consent: true, locale: "en",
+  };
+  const route = "/feedback/review-answer";
+  assert.equal((await fixture.request(route, { ...input, consent: false })).status, 400);
+  assert.equal((await fixture.request(route, { ...input, answers: [input.answer] })).status, 400);
+  assert.equal((await fixture.request(route, { ...input, runtime: { ...runtime, model: "remote-cloud" } })).status, 422);
+  assert.equal((await fixture.request(route, { ...input, runtime: { ...runtime, modelDigest: "b".repeat(64) } })).status, 409);
+  assert.equal(fixture.calls.length, 0);
+  const valid = await fixture.request(route, input);
+  assert.equal(valid.status, 200);
+  assert.equal(valid.data.quote, "We repeated the run.");
+  assert.equal(valid.data.basis, input.basis);
+  assert.deepEqual(valid.data.runtime, runtime);
+  assert.equal(fixture.calls.length, 1);
+  const prompt = fixture.calls[0]!.prompt;
+  assert.ok(prompt.includes(input.question) && prompt.includes(input.claim));
+  assert.doesNotMatch(prompt, /session-a|owner-a|synthetic-http-local/);
+  for (const invalid of [{ ...suggestion, index: 2 }, { ...suggestion, quote: input.question }, { ...suggestion, followUp: input.question }]) {
+    generated = invalid;
+    const result = await fixture.request(route, input);
+    assert.equal(result.status, 422);
+    assert.deepEqual(result.data, { error: "invalid_interview_answer_review" });
+  }
+  generated = { ...suggestion, criterion: "Measure the improvement in production" };
+  const limited = await fixture.request(route, { ...input, answer: "We measured throughput. Staging only." });
+  assert.equal(limited.data.fallback, "scope_check");
+  assert.equal(limited.data.quote, "Staging only.");
+  assert.doesNotMatch(JSON.stringify(limited.data), /production/);
+  const teamOnly = await fixture.request(route, { ...input, answer: "We measured throughput. We measured in production." });
+  assert.equal(teamOnly.data.fallback, "scope_check");
+  const supported = await fixture.request(route, { ...input, answer: "We measured throughput. I measured in production." });
+  assert.equal(supported.data.fallback, undefined);
+  generated = { ...suggestion, criterion: "Describe how your team measured in production" };
+  const attributed = await fixture.request(route, { ...input, answer: "We measured throughput. We measured in production." });
+  assert.equal(attributed.data.fallback, undefined);
+  generated = { ...suggestion, criterion: "说明如何主导整个项目。" };
+  const team = await fixture.request(route, { ...input, answer: "我协助验证。部署由另一组完成。", locale: "zh" });
+  assert.equal(team.data.fallback, "scope_check");
+  assert.doesNotMatch(JSON.stringify(team.data), /主导/);
+});
 const committeeBody = (contextId: string, root: string, key: string) => ({ contextId, idempotencyKey: key, consent: true, runtime, claimIds: ["claim-1"], statements: [{ kind: "user_statement", label: "本人已确认原句", text: claimText }], code: [{ root, files: [{ path: "lease.ts", startLine: 1, endLine: 2 }] }] });
 async function finished(fixture: Awaited<ReturnType<typeof setup>>, contextId: string, operationId: string) {
   for (;;) {

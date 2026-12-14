@@ -5,6 +5,7 @@ import { CareerStudio, type StudioPublicationRecord } from "./service.js";
 import { StudioError, studioHash } from "./storage.js";
 import { StudioLocalRuntimeSchema, type StudioAccess, type StudioContext, type StudioLocalRuntime } from "./contracts.js";
 import type { ReadInterviewKit } from "./interview-follow-up.js";
+import { reviewInterviewAnswer } from "./interview-answer.js";
 import { createReplayFeedback } from "./replay-feedback.js";
 import { createPrivacyHttp } from "./privacy-http.js";
 import { createMcpTwinHttp } from "./mcp-twin-http.js";
@@ -39,6 +40,7 @@ export function createCareerStudioHttp(options: {
   localEmbeddingClient?(runtime: StudioLocalRuntime, embeddingRuntime: StudioLocalRuntime): LocalOllamaClient;
 }) {
   const { studio } = options, sessions = new Map<string, StudioAccess>();
+  const answerReviews = new Map<string, AbortController>();
   let closed = false;
   const finalExport = createFinalExportHttp({ studio, renderer: options.finalExportRenderer, readBody: options.readBody, sendJson: options.sendJson });
   const translateAccess = async (access: StudioAccess): Promise<TwinAccess> => {
@@ -86,10 +88,14 @@ export function createCareerStudioHttp(options: {
   const workspace: TwinWorkspaceAdapter = {
     currentRevision: async owner => { if (owner !== options.ownerId) throw new StudioError("studio_owner_mismatch", 403); return studio.publicationRevision(); },
     snapshot: async input => { if (input.ownerId !== options.ownerId || input.expectedRevision !== studio.publicationRevision()) throw new StudioError("studio_publication_revision_changed");
-      const facts = input.factIds.map(factId => { const fact = publications().find(p => p.id === factId)?.value.fact; if (!fact) throw new StudioError("studio_publication_not_found", 404); return fact; });
+      const byId = new Map(publications().map(p => [p.id, p]));
+      const facts = input.factIds.map(factId => { const fact = byId.get(factId)?.value.fact; if (!fact) throw new StudioError("studio_publication_not_found", 404); return fact; });
       return { ownerId: options.ownerId, revision: input.expectedRevision, facts }; },
-    publicationEligible: async input => input.ownerId === options.ownerId && input.expectedRevision === studio.publicationRevision()
-      && publications().some(p => p.id === input.fact.id && p.value.receiptHash === input.fact.verificationReceiptHash && studioHash(p.value.fact) === studioHash(input.fact)),
+    publicationEligible: async input => {
+      if (input.ownerId !== options.ownerId || input.expectedRevision !== studio.publicationRevision()) return false;
+      const p = studio.store.get<StudioPublicationRecord>("publication-review", input.fact.id);
+      return Boolean(p && p.value.receiptHash === input.fact.verificationReceiptHash && studioHash(p.value.fact) === studioHash(input.fact));
+    },
   };
   const capsuleStore: CandidateCapsuleStore = {
     publish: async input => { if (!await identityValid(input.auth) || input.expectedWorkspaceRevision !== studio.publicationRevision()) return false;
@@ -185,6 +191,22 @@ export function createCareerStudioHttp(options: {
         if (await finalExport(req, res, pathname, access) || await twin.handleOwner(req, res, pathname, access) || await privacyLocal.handleOwner(req, res, pathname, access) || await privacy.handleOwner(req, res, pathname, access) || await mcpClient.handleOwner(req, res, pathname, access)) return true;
         if (req.method === "GET" && pathname === `${prefix}/runtimes`) { options.sendJson(res, 200, await studio.runtimes(access)); return true; }
         if (req.method !== "POST") throw new StudioError("studio_method_denied", 405);
+        if (pathname === `${prefix}/feedback/review-answer`) {
+          if (answerReviews.has(access.session)) throw new StudioError("studio_operation_busy", 429);
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          answerReviews.set(access.session, controller);
+          res.once("close", cancel);
+          try {
+            const result = await reviewInterviewAnswer(studio, access, await options.readBody(req), controller.signal);
+            await options.assertConfiguration?.();
+            if (!controller.signal.aborted) options.sendJson(res, 200, result);
+          } finally {
+            res.off("close", cancel);
+            answerReviews.delete(access.session);
+          }
+          return true;
+        }
         const method = methods[pathname.slice(prefix.length)]; if (!method) throw new StudioError("studio_route_not_found", 404);
         const body = await options.readBody(req); if (Buffer.byteLength(JSON.stringify(body) ?? "") > 1_200_000) throw new StudioError("studio_input_too_large", 413);
         const requiresRuntime = ["/simulation/start", "/replay/create", "/replay/continue", "/replay/fork"].includes(pathname.slice(prefix.length));
@@ -198,7 +220,16 @@ export function createCareerStudioHttp(options: {
       }
       return true;
     },
-    async invalidateSession(session: string) { sessions.delete(session); twin.invalidateSession(session); privacy.invalidateSession(session); privacyLocal.invalidateSession(session); await mcpClient.invalidateSession(session); await studio.invalidateSession(session); },
-    async close() { if (closed) return; closed = true; sessions.clear(); twin.close(); privacy.close(); privacyLocal.close(); await mcpClient.close(); studio.close(); },
+    async invalidateSession(session: string) {
+      answerReviews.get(session)?.abort();
+      sessions.delete(session); twin.invalidateSession(session); privacy.invalidateSession(session); privacyLocal.invalidateSession(session);
+      await mcpClient.invalidateSession(session); await studio.invalidateSession(session);
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      for (const controller of answerReviews.values()) controller.abort();
+      sessions.clear(); twin.close(); privacy.close(); privacyLocal.close(); await mcpClient.close(); studio.close();
+    },
   };
 }

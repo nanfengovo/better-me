@@ -48,7 +48,7 @@ function getManifestEntry(item: CareerTaskEvidence): ManifestEntry {
 /** Local lexical retrieval only: no filesystem, embedding endpoint, generated summary or new grant. */
 export function evidenceTerms(text: string): string[] {
   const normalized = text.normalize("NFKC").toLowerCase();
-  const terms: string[] = normalized.match(/[a-z0-9_]+(?:[.+#-][a-z0-9_]+|[+#])*/g) ?? [];
+  const terms: string[] = normalized.match(/\.net\b|[a-z0-9_]+(?:[.+#-][a-z0-9_]+|[+#])*/g) ?? [];
   for (const match of normalized.matchAll(/\p{Script=Han}+/gu)) {
     const characters = Array.from(match[0]);
     if (characters.length === 1) terms.push(characters[0]!);

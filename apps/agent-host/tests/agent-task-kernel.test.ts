@@ -52,6 +52,51 @@ test("one host task exposes scoped tools and cursor events without replaying a d
   } finally { await kernel.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test("replaying a tool node restores its decision input, excluding later evidence and charges", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-decision-branch-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory: dir });
+  t.after(async () => { await kernel.close(); await rm(dir, { recursive: true, force: true }); });
+  const task = await kernel.create({ ...input(), budget: { maxModelCalls: 9, maxToolCalls: 9, maxActiveMs: 90000 } }, access);
+  const prompts: string[] = [];
+  const runtime = { runtimeFingerprint: "synthetic-runtime", reasoner: async (prompt: string) => {
+    prompts.push(prompt);
+    const state = JSON.parse(prompt.split("\n\n").at(-1)!);
+    if (!state.evidence.some((item: { kind: string }) => item.kind === "job")) return JSON.stringify({ kind: "tool", tool: "read_job" });
+    if (!state.evidence.some((item: { kind: string }) => item.kind === "resume")) return JSON.stringify({ kind: "tool", tool: "read_resume" });
+    return JSON.stringify({ kind: "draft", patches: [], unknowns: ["需要复核本人贡献。"] });
+  } };
+  await kernel.run(task.id, "start", runInput(task), runtime, access);
+  const review = await settled(kernel, task.id);
+  assert.equal(review.status, "awaiting_review", review.error);
+  const read = review.events.find(entry => entry.kind === "tool_call" && entry.detail === "read_resume")!;
+  const result = review.events.find(entry => entry.trace?.resultOf === read.sequence)!;
+  assert.equal(result.trace?.outcome, "ok");
+  assert.equal(read.trace?.restartMode, "read");
+  assert.equal(result.trace?.restartMode, "read");
+  assert.deepEqual(result.trace?.sourceIds, review.evidence.filter(item => item.kind === "resume").map(item => item.id));
+  const dispatches = review.events.filter(entry => entry.kind === "model");
+  assert.equal(dispatches.length, prompts.length);
+  dispatches.forEach((entry, index) => assert.equal(entry.trace?.context?.afterBytes, Buffer.byteLength(prompts[index]!)));
+  const request = { expectedRevision: review.revision, sourceFingerprint: task.resume.sourceFingerprint, eventSequence: result.sequence,
+    checkpointSequence: result.trace!.restartFrom!, idempotencyKey: "restore-read-resume", note: "" };
+  await assert.rejects(kernel.forkResumeTask(task.id, { ...request, checkpointSequence: review.checkpoints!.at(-1)!.sequence }, access),
+    /checkpoint_source_unavailable/);
+  const branch = await kernel.forkResumeTask(task.id, request, access);
+  assert.equal((await kernel.forkResumeTask(task.id, request, access)).id, branch.id);
+  assert.equal(branch.status, "ready");
+  assert.deepEqual(branch.evidence.map(item => item.kind), ["job"]);
+  assert.equal(branch.usage.toolCalls, 0);
+  assert.equal(branch.rootLedger?.usage.toolCalls, 2);
+  await kernel.run(branch.id, "start", runInput(branch), runtime, access);
+  const replay = await settled(kernel, branch.id);
+  assert.equal(replay.status, "awaiting_review", replay.error);
+  assert.deepEqual(replay.events.filter(entry => entry.kind === "tool_call").map(entry => entry.detail), ["read_resume"]);
+  assert.equal(replay.usage.modelCalls, 1, "read dispatch uses the chosen arguments and skips the prior model decision");
+  assert.equal(replay.rootLedger?.usage.modelCalls, 4);
+  assert.ok(replay.events.findIndex(entry => entry.kind === "tool_call") < replay.events.findIndex(entry => entry.kind === "model"));
+  assert.equal((await kernel.readTask(task.id)).revision, review.revision);
+});
+
 test("bounded context retains early personal corrections and can rehydrate precise long-line spans", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-context-"));
   const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory: dir });

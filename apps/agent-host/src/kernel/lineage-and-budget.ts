@@ -1,5 +1,6 @@
 import {
   CareerTaskBudgetSchema,
+  isCareerTask,
   TaskRootScopeKeySchema,
   TaskScopeAssociationRequestSchema,
   type AgentTask,
@@ -11,6 +12,7 @@ import {
 } from "@better-me/agent-contracts";
 import type { AccountModelBudget } from "../tasks/account-dispatch.js";
 import { digest } from "../tasks/evidence.js";
+import { redactCareerSources } from "./career-source-access.js";
 import {
   availableBudget,
   decisionBudgetShortfall,
@@ -114,17 +116,23 @@ export class TaskLineageAndBudgetController {
         if ((member.task.rootTaskId ?? member.task.id) !== rootId) fail("invalid_task_lineage", 503);
         members.set(memberId, member);
       }
+      // Validate each edge once, including branches disconnected from current.
+      // Only a completed path can terminate a later walk. A back edge on the
+      // current path still indicates a cycle, regardless of iteration order.
+      const verified = new Set([rootId]);
       for (const member of members.values()) {
         if (this.deps.scopes.scope(member.task, associations) !== scope) fail("invalid_task_lineage", 503);
-        const seen = new Set<string>();
+        if (verified.has(member.task.id)) continue;
+        const path = new Set<string>();
         let ancestor = member;
-        while (ancestor.task.id !== rootId) {
-          if (seen.has(ancestor.task.id) || !ancestor.task.parentTaskId) fail("invalid_task_lineage", 503);
-          seen.add(ancestor.task.id);
-          const parent = members.get(ancestor.task.parentTaskId!);
-          if (!parent) fail("invalid_task_lineage", 503);
-          ancestor = parent!;
+        while (!verified.has(ancestor.task.id)) {
+          const parentId = ancestor.task.parentTaskId;
+          const parent = parentId && members.get(parentId);
+          if (!parent || path.has(ancestor.task.id)) fail("invalid_task_lineage", 503);
+          path.add(ancestor.task.id);
+          ancestor = parent;
         }
+        for (const id of path) verified.add(id);
       }
       cached = { root, members, scope };
       this.rootLineageMemo?.set(rootId, cached);
@@ -150,15 +158,38 @@ export class TaskLineageAndBudgetController {
     };
   }
 
-  async view<T extends AgentTask>(s: Store<T>, root?: RootLineageState): Promise<T> {
+  // Only read-only detail projections use this cache. Admission, recovery and
+  // charging always recompute from the journals, including their active clocks.
+  private readonly detailLedgers = new Map<string, Pick<RootLineageState, "ledger" | "scope"> & {
+    revision: string;
+    associations: Awaited<ReturnType<TaskScopeAssociations["read"]>>;
+  }>();
+
+  async detail(s: AnyStore) {
+    if (s.task.kind !== "free_chat" || s.task.status === "running") return this.view(s);
+    const root = s.task.rootTaskId ?? s.task.id;
+    const revision = await this.deps.taskJournal.settledChatRevision(root);
+    if (!revision) return this.view(s);
+    const associations = await this.deps.scopes.read();
+    const cached = this.detailLedgers.get(root);
+    if (cached?.revision === revision && cached.associations === associations) return this.view(s, cached);
+    const { ledger, scope } = await this.rootState(s);
+    this.detailLedgers.set(root, { revision, associations, ledger, scope });
+    if (this.detailLedgers.size > 128) this.detailLedgers.delete(this.detailLedgers.keys().next().value!);
+    return this.view(s, { ledger, scope });
+  }
+
+  async view<T extends AgentTask>(s: Store<T>, root?: Pick<RootLineageState, "ledger" | "scope">): Promise<T> {
     const { ledger, scope } = root ?? (await this.rootState(s));
-    return structuredClone({
+    const view = structuredClone({
       ...s.task,
       rootTaskId: ledger.rootTaskId,
       ...(scope ? { rootScopeKey: scope } : {}),
       budget: ledger.budget,
       rootLedger: ledger,
     });
+    if (isCareerTask(view)) redactCareerSources(view);
+    return view;
   }
 
   async lineage(
@@ -351,13 +382,28 @@ export class TaskLineageAndBudgetController {
     return { association, task: await this.view(current) };
   }
 
-  async checkRoot(s: AnyStore, runtimeHash?: string, admission = false): Promise<RootLineageState> {
-    const state = await this.rootState(s);
+  // Called only for project references after the chat lease and root have
+  // been checked. Check distinct ancestors without re-summing the entire
+  // ledger for every selected project in this same atomic operation.
+  async checkProjectRoot(s: AnyStore) {
+    const cached = this.rootLineageMemo?.get(s.task.rootTaskId ?? s.task.id);
+    if (!cached || !cached.members.has(s.task.id)) return this.checkRoot(s);
+    this.assertAncestors(s, cached.members);
+  }
+
+  private assertAncestors(s: AnyStore, members: Map<string, AnyStore>) {
     let ancestor = s;
     while (ancestor.task.parentTaskId) {
-      ancestor = state.members.get(ancestor.task.parentTaskId)!;
-      if (ancestor.task.status === "revoked") fail("root_task_revoked", 403);
+      const parent = members.get(ancestor.task.parentTaskId);
+      if (!parent) fail("invalid_task_lineage", 503);
+      if (parent.task.status === "revoked") fail("root_task_revoked", 403);
+      ancestor = parent;
     }
+  }
+
+  async checkRoot(s: AnyStore, runtimeHash?: string, admission = false): Promise<RootLineageState> {
+    const state = await this.rootState(s);
+    this.assertAncestors(s, state.members);
     if (runtimeHash && s.runtimeHash && s.runtimeHash !== runtimeHash) {
       fail("runtime_authorization_changed_new_task_required");
     }

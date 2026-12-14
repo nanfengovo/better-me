@@ -389,10 +389,14 @@ export class ChatGptPlanService {
   async models(profileId: string, signal?: AbortSignal): Promise<ChatGptModel[]> {
     const sdk = this.requireSdk();
     const grant = await this.authorizationFingerprint(profileId);
+    const priorIssue = this.issues.get(profileId);
     try {
       const catalog = await sdk.listModels({ profileId, signal });
       if (await this.safeGrantFingerprint(profileId) !== grant) {
         throw failure("auth", "authorization_changed", "账号授权已替换，旧模型目录未采用。", 409);
+      }
+      if (priorIssue?.kind === "auth" && this.issues.get(profileId) === priorIssue) {
+        this.issues.delete(profileId);
       }
       return catalog;
     } catch (error) {

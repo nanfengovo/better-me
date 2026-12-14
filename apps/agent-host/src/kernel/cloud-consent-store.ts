@@ -73,6 +73,40 @@ export class TaskCloudConsentStore {
     }
   }
 
+  async revokeGrantAcrossAllTasks(grantId: string): Promise<void> {
+    const all = await this.readAll();
+    let mutated = false;
+    const suffix = `:${grantId}`;
+    for (const [key, entry] of Object.entries(all)) {
+      if (key.endsWith(suffix) || entry?.grantId === grantId) {
+        delete all[key];
+        mutated = true;
+      }
+    }
+    if (mutated) await this.saveAll(all);
+  }
+
+  async recordTurnInvestigationCloudConsents(
+    taskId: string,
+    runtimeId: string,
+    grantIds: readonly string[],
+  ): Promise<void> {
+    const uniqueIds = [...new Set(grantIds)];
+    for (const grantId of uniqueIds) {
+      await this.recordTaskCloudConsent(taskId, {
+        id: grantId,
+        path: "",
+        label: "turn-investigation",
+        createdAt: new Date().toISOString(),
+        visibility: "private",
+        contentEgressPolicy: {
+          mode: "allow_specific_cloud",
+          allowedRuntimeIds: [runtimeId],
+        },
+      });
+    }
+  }
+
   /**
    * Invalidates all previously carried-over cloud egress consents on a task whenever
    * authorized material/directory grants expand, downgrading existing private/intranet

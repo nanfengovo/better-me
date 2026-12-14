@@ -33,6 +33,15 @@ const resultEnvelope = z.object({
   ]),
 }).strict();
 
+// Only errors that explicitly reject the request establish a terminal receipt.
+// Internal errors may have occurred after a task was created.
+const refusalEnvelope = z.object({
+  ...responseHeader,
+  error: z.object({
+    code: z.int().refine(code => [-32600, -32601, -32602, -32003, -32004, -32005, -32006, -32007, -32008, -32009].includes(code)),
+    message: z.string(), data: z.unknown().optional(),
+  }).strict(),
+}).strict();
 const taskEnvelope = z.object({ ...responseHeader, result: remoteTask }).strict();
 const pollableTaskStates = new Set(["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED"]);
 const recordKind = "a2a-outbound-jd";
@@ -41,7 +50,8 @@ type Delegation = {
   peerId: string;
   peerHash?: string;
   nextPollAt?: number;
-  phase: "outcome_unknown" | "received";
+  phase: "outcome_unknown" | "received" | "rejected";
+  errorCode?: number;
   result?: z.infer<typeof resultEnvelope>["result"];
 };
 const fingerprint = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -92,6 +102,9 @@ export function createA2aDelegationHandler(deps: Dependencies) {
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
         });
         if (response.status === 200) received = response.json();
+        else if (response.status >= 400 && response.status < 500) {
+          received = refusalEnvelope.safeParse(response.json()).data;
+        }
       } catch {
         // A transport error cannot establish whether a remote task was created.
       }
@@ -103,8 +116,9 @@ export function createA2aDelegationHandler(deps: Dependencies) {
   }
   function send(res: http.ServerResponse, id: string, saved: Delegation) {
     if (res.destroyed) return;
-    deps.sendJson(res, saved.phase === "received" ? 200 : 202, {
+    deps.sendJson(res, saved.phase === "outcome_unknown" ? 202 : 200, {
       delegationId: id, peerId: saved.peerId, status: saved.phase, trust: "external_untrusted",
+      ...(saved.phase === "rejected" ? { errorCode: saved.errorCode } : {}),
       ...(saved.result ? { result: saved.result } : {}),
     });
   }
@@ -180,6 +194,13 @@ export function createA2aDelegationHandler(deps: Dependencies) {
     }, assertLease);
     const parsed = resultEnvelope.safeParse(value);
     if (!parsed.success || parsed.data.id !== input.messageId) {
+      const refusal = refusalEnvelope.safeParse(value);
+      if (refusal.success && refusal.data.id === input.messageId) {
+        const rejected: Delegation = { ...pending, phase: "rejected", errorCode: refusal.data.error.code };
+        store.put(recordKind, input.messageId, 1, rejected);
+        send(res, input.messageId, rejected);
+        return true;
+      }
       send(res, input.messageId, pending);
       return true;
     }

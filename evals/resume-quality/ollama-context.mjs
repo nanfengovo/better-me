@@ -42,7 +42,7 @@ export function contextCheck({ requests, show, entry, running }) {
   const extra = Buffer.byteLength((show.system ?? "") + (show.template ?? ""), "utf8") + 8192;
   const cases = requests.map(({ caseId, request }) => {
     if (request.budget.maxModelCalls !== 1) throw Error("context_guard_requires_one_call_sampling");
-    const prompt = freeChatPrompt({ ...request, turn: 1, usage: { modelCalls: 1, toolCalls: 0, activeMs: 0 },
+    const prompt = freeChatPrompt({ ...request, turn: 1, events: [], usage: { modelCalls: 1, toolCalls: 0, activeMs: 0 },
       rootLedger: { rootTaskId: "ct_" + "f".repeat(32), budget: request.budget, usage: { modelCalls: 1, toolCalls: 0, activeMs: 99999999 }, memberCount: 1 } }, []);
     const bound = ["resume_candidate_v2", "resume_candidate_v3", "resume_candidate_v4", "resume_candidate_v5"].includes(request.responseContract);
     const phase = bound ? "resume_candidate_bound" : request.responseContract === "resume_candidate_v1" ? "resume_candidate" : "free_chat";

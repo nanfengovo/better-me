@@ -2,7 +2,7 @@ import { CareerTaskDecisionSchema, CareerTaskPatchSchema, type CareerTaskDecisio
 import { z } from "zod";
 import { decomposeJdText } from "@better-me/core";
 import { CareerTaskError, digest, evidence } from "../tasks/evidence.js";
-import type { Store } from "./kernel-helpers.js";
+import type { assembleDecisionPrompt, Store } from "./kernel-helpers.js";
 import type { ScopedCapabilityDiscovery } from "./capability-discovery.js";
 import { careerClosingPlan, decisionTimeEstimate, careerSourceVersions, careerToolAllowance } from "./budget-controller.js";
 
@@ -19,6 +19,56 @@ export const CareerOrdinaryDecisionSchema=z.discriminatedUnion("kind",[CareerTas
 // legacy full proposals remain accepted through the same validation for existing
 // adapters and replay; they are never silently repaired or rebound.
 export const CareerOrdinaryDecisionInputSchema=z.discriminatedUnion("kind",[...CareerOrdinaryDecisionSchema.options,CareerTaskDecisionSchema.options[2]]);
+
+const requiredRead = z.enum(["read_job", "read_resume"]);
+export const LocalDecisionScopeSchema = z.object({
+  missing: z.array(requiredRead).max(2),
+  fields: z.array(anchorId).max(300),
+  citable: z.array(anchorId).max(1000),
+  anchors: z.array(anchorId).max(300),
+}).strict();
+export type LocalDecisionScope = z.infer<typeof LocalDecisionScopeSchema>;
+
+/** Project the same authorization and observation state used to build the
+ * prompt. Nothing here executes a read or selects a model response. */
+export function localDecisionScope(s: Store, assembly: ReturnType<typeof assembleDecisionPrompt>): LocalDecisionScope {
+  const { decisionState, availableTools, fieldManifest } = assembly;
+  const allowed = new Set(availableTools.map(item => item.tool));
+  const missing = decisionState.missingRequiredReads.map(request => requiredRead.parse(request.tool));
+  if (missing.length && !decisionState.canDispatchRead) throw new CareerTaskError("tool_call_budget", 409);
+  if (missing.some(tool => !allowed.has(tool))) throw new CareerTaskError("tool_not_granted", 403);
+  const mayRead = allowed.has("read_resume") && decisionState.canDispatchRead && !decisionState.closingPlan.closingOnly;
+  const fields = mayRead || missing.includes("read_resume")
+    ? fieldManifest.filter(field => field.readAction).map(field => field.id) : [];
+  const mounted = new Set(s.exposedEvidenceIds ?? []);
+  const citable = s.task.evidence.filter(item => !item.revokedSource && mounted.has(item.id)).map(item => item.id);
+  const anchors = fieldManifest.flatMap(field => field.draftAnchorId && citable.includes(field.draftAnchorId) ? [field.draftAnchorId] : []);
+  return { missing, fields, citable, anchors };
+}
+
+export function localDecisionSchema(scope: LocalDecisionScope) {
+  if (scope.missing.length) {
+    const required = z.object({ kind: z.literal("tool"), tool: z.enum(scope.missing) }).strict();
+    if (scope.fields.length <= 1 || !scope.missing.includes("read_resume")) return required;
+    const readField = required.extend({ tool: z.literal("read_resume"), id: z.enum(scope.fields) });
+    return z.union([required, readField]);
+  }
+  const ids = scope.citable.length ? z.array(z.enum(scope.citable)) : z.array(anchorId).max(0);
+  const question = CareerTaskDecisionSchema.options[1].extend({ evidenceIds: ids.max(40).optional() });
+  const choices: z.ZodType[] = [question];
+  if (scope.anchors.length) {
+    const supportingEvidenceIds = ids.max(39);
+    const patch = anchoredPatch.extend({
+      anchorEvidenceId: z.enum(scope.anchors), supportingEvidenceIds,
+      sentences: z.array(z.object({ text: z.string().min(1).max(12000), supportingEvidenceIds }).strict()).max(80).optional(),
+    });
+    choices.push(CareerAnchoredDraftSchema.extend({ patches: z.array(patch).max(Math.min(scope.anchors.length, 100)) }));
+  }
+  if (scope.fields.length) choices.push(z.object({
+    kind: z.literal("tool"), tool: z.literal("read_resume"), id: z.enum(scope.fields),
+  }).strict());
+  return choices.length === 1 ? question : z.union(choices);
+}
 
 /** Resolve only an explicitly selected, mounted, exact whole-field observation.
  * Immutable metadata and its original citation are mechanically bound; the
@@ -94,6 +144,8 @@ const careerRecoveryHints: Readonly<Record<string, string>> = {
   material_not_granted: "Copy an actual materialManifest.readAction. Do not invent a material ID.",
   read_job_and_resume_first: "The draft or question was rejected. Read missing required inputs before trying it again.",
   source_field_mismatch: anchorRecoveryHint,
+  no_editorial_change: "Make a substantive editorial change that preserves the facts, or explicitly keep the source.",
+  metric_subject_mismatch: "Keep each measurement with its exact original subject and environment.",
   draft_anchor_unavailable: anchorRecoveryHint,
   original_resume_evidence_required: "Use draft_from_anchor with the exact fieldManifest.draftAnchorId; select real supporting evidence IDs separately.",
   career_closing_budget: "The action would consume capacity needed for the next verified decision. Choose a cheaper authorized action or finish with a supported draft/question.",

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { CareerTaskEvidence } from "@better-me/agent-contracts";
+import { BUILTIN_TASK_KINDS, type CareerTaskEvidence } from "@better-me/agent-contracts";
 import { createDemoFactBase } from "@better-me/core";
 import {
   rankEvidence,
@@ -128,6 +128,11 @@ test("R-03: Open TaskKindDescriptor plugin registration and lossless pointer-fol
       /cannot_override_builtin_task_kind/,
     );
     const table = buildTaskKindDescriptors({} as never);
+    assert.deepEqual(Object.keys(table).sort(), [...BUILTIN_TASK_KINDS].sort());
+    for (const kind of [...BUILTIN_TASK_KINDS, "interview_prep", "application_strategy"]) {
+      assert.throws(() => registerKernelTaskPlugin({ kind, execution: "explicit-step", create: async () => ({}) }),
+        /cannot_override_builtin_task_kind/);
+    }
     assert.equal(resolveKernelTaskDescriptor(table, "custom_audit_plugin").kind, "custom_audit_plugin");
     assert.equal(unregisterKernelTaskPlugin("custom_audit_plugin"), true);
   } finally {

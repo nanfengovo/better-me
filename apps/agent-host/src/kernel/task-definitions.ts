@@ -1,3 +1,4 @@
+import { BUILTIN_TASK_KINDS, type BuiltinTaskKind } from "@better-me/agent-contracts";
 import type {
   AgentTask,
   AgentTaskCreate,
@@ -11,6 +12,9 @@ import { fail, type AnyStore, type CareerTaskAccess, type CareerTaskRuntime, typ
 import type { Active } from "./task-run-lifecycle.js";
 
 export type TaskKind = NonNullable<AgentTask["kind"]>;
+// Retired archive names remain queryable and reserved, never executable.
+// A missing/extra contract name makes the descriptor table fail to type-check.
+export const readableTaskKinds = [...BUILTIN_TASK_KINDS, "interview_prep", "application_strategy"] as const;
 export type TaskRunOp = "start" | "resume" | "answer";
 export type ParsedTaskRunInput = z.infer<typeof AgentTaskRunSchema>;
 
@@ -52,7 +56,7 @@ export type TaskKindDescriptor<K extends TaskKind = TaskKind> = {
   | { readonly execution: "explicit-step" }
 );
 
-export type TaskKindDescriptorTable = { [K in TaskKind]: TaskKindDescriptor<K> };
+export type TaskKindDescriptorTable = { [K in TaskKind | BuiltinTaskKind]: TaskKindDescriptor<K> };
 
 export type TaskKindHooks<K extends TaskKind> = Omit<TaskKindDescriptor<K>, "kind" | "create" | "execution" | "execute">;
 

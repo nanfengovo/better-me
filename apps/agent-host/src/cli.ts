@@ -133,3 +133,17 @@ const server = createAgentServer({
 server.once("close", () => {
   void builtinHandle?.close();
 });
+
+let shuttingDown = false;
+const shutdown = () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const guard = setTimeout(() => process.exit(0), 5_000);
+  guard.unref();
+  server.close(() => {
+    clearTimeout(guard);
+    process.exit(0);
+  });
+};
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);

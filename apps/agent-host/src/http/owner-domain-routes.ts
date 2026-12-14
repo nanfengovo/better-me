@@ -11,7 +11,6 @@ import {
 import { handleCapabilities } from "../capabilities/http.js";
 import { discoverLocalFreeModels } from "../capabilities/local-free-models.js";
 import { CareerCapabilities } from "../capabilities/service.js";
-import { handleEvalsHttp } from "../evals/http.js";
 import { handleGrowthJourneys } from "../growth/http.js";
 import { handleLearning } from "../growth/learning-http.js";
 import type { OwnerContext } from "../host/owner-container.js";
@@ -29,6 +28,7 @@ import type { CodingLeases } from "../sandbox/coding-leases.js";
 import { CodingTaskService } from "../sandbox/coding-tasks.js";
 import type { ServerOptions } from "../server.js";
 import { measureToolGeneration, meteredCodingGenerator, meteredToolBuilder } from "../tasks/metered-adapters.js";
+import { handleCoveRoutes } from "./cove-routes.js";
 import { capabilitySessionDigest, jsonResponse, readBody } from "./transport.js";
 
 export interface OwnerDomainRouteDeps {
@@ -59,6 +59,11 @@ export async function handleOwnerDomainRoutes(
   const { opts, principal, owner, identityRoot, identities, isCurrentOwner } = deps;
   const sessionId = capabilitySessionDigest(req.headers.cookie);
   const lease = { session: sessionId, valid: isCurrentOwner };
+
+  if (pathname.startsWith("/api/v1/agent/cove/")) {
+    await handleCoveRoutes(req, res, pathname, owner.modelUsage, isCurrentOwner);
+    return true;
+  }
 
   if (pathname.startsWith("/api/v1/agent/sandbox/coding/")) {
     let coding = deps.codingOwners.get(principal.id);
@@ -147,31 +152,34 @@ export async function handleOwnerDomainRoutes(
   ) {
     return true;
   }
-  if (
-    await handleEvalsHttp(req, res, pathname, url, {
-      ownerId: principal.id,
-      getStore: owner.getEvalStore,
-      getPricingSnapshot: () => {
-        try {
-          return deps.getPricing().snapshot();
-        } catch {
-          return undefined;
-        }
-      },
-      chatGpt: owner.chatGpt,
-      nativeTools: owner.nativeTools,
-      ensureNativeScan: async () => {
-        await deps.understandingRegistry.discoverExecutables();
-      },
-      modelUsage: owner.modelUsage,
-      lease,
-      readBody,
-      sendJson: jsonResponse,
-      evalApiInvoke: opts.evalApiInvoke,
-      activeEvalRuns: deps.activeEvalRuns,
-    })
-  ) {
-    return true;
+  if (pathname.startsWith("/api/v1/agent/evals")) {
+    const { handleEvalsHttp } = await import("../evals/http.js");
+    if (
+      await handleEvalsHttp(req, res, pathname, url, {
+        ownerId: principal.id,
+        getStore: owner.getEvalStore,
+        getPricingSnapshot: () => {
+          try {
+            return deps.getPricing().snapshot();
+          } catch {
+            return undefined;
+          }
+        },
+        chatGpt: owner.chatGpt,
+        nativeTools: owner.nativeTools,
+        ensureNativeScan: async () => {
+          await deps.understandingRegistry.discoverExecutables();
+        },
+        modelUsage: owner.modelUsage,
+        lease,
+        readBody,
+        sendJson: jsonResponse,
+        evalApiInvoke: opts.evalApiInvoke,
+        activeEvalRuns: deps.activeEvalRuns,
+      })
+    ) {
+      return true;
+    }
   }
 
   if (req.method === "GET" && pathname === "/api/v1/agent/recovery") {

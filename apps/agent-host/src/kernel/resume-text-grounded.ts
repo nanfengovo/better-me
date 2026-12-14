@@ -16,6 +16,16 @@ export function fieldPlanSchema(fieldIds: string[]) {
     questions: z.array(z.object({ fieldId: z.enum(fieldIds), question: description }).strict()).max(5),
   }).strict();
 }
+
+// In a short local planning request, requiring one object property per
+// authorized field makes dropping an item or emitting duplicate IDs impossible
+// for a provider that honors its structured-output grammar.
+export function fixedFieldPlanSchema(fieldIds: string[]) {
+  const selection = z.object({ include: z.boolean(), reason: description }).strict();
+  return fieldPlanSchema(fieldIds).extend({
+    selections: z.object(Object.fromEntries(fieldIds.map(id => [id, selection]))).strict(),
+  });
+}
 export function groundedEditsSchema(ids: string[]) {
   return z.object({
     kind: z.literal("grounded_edits"),
@@ -59,7 +69,9 @@ export function groundedEditChoices(task: CareerTask): EditChoice[] {
       const supplement = answer.excerpt.trim();
       if (!usableSupplement(supplement) || field!.originalText.includes(supplement)) continue;
       if (choices.some(choice => choice.fieldId === fieldId && choice.supplement === supplement)) continue;
-      const proposedText = field!.originalText + (field!.originalText.endsWith("\n") ? "" : "\n") + supplement;
+      const before = field!.originalText;
+      const adjacent = field!.targetRef.locale === "en" && /[.!?]$/u.test(before) && /^[A-Z]/u.test(supplement);
+      const proposedText = before + (before.endsWith("\n") ? "" : adjacent ? " " : "\n") + supplement;
       const sentences = splitSentences(field!.originalText).map(text => ({ text, evidenceIds: [original.id] }));
       sentences.push({ text: supplement, evidenceIds: [original.id, answer.id] });
       if (proposedText.length > 12000 || sentences.length > 80) continue;

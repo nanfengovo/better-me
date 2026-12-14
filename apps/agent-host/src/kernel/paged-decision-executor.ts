@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { CareerTaskEvidence, JdMatchTask, MockInterviewTask } from "@better-me/agent-contracts";
 import { CareerTaskError } from "../tasks/evidence.js";
 import { providerJournalFields } from "../tasks/provider-observation.js";
+import { traceModelReturn } from "./agent-execution-trace.js";
 import type { DecisionBudgetHint } from "./budget-controller.js";
 import { jdMatchContext, jdMatchDecision, jdMatchPrompt, readJdMatchEvidence } from "./jd-match.js";
 import { interviewContext, interviewDecision, interviewPrompt, interviewReceiptText, readInterviewEvidence } from "./mock-interview.js";
@@ -91,10 +92,13 @@ async function executePagedDecision<T extends PagedTask,D extends Delivery>(host
       if(s.task.evidence.length>2000)fail("task_evidence_budget");
       s.exposedEvidenceIds=[...new Set([...(s.exposedEvidenceIds??[]),...context.evidence.map(item=>item.id)])];
     },s=>event(s.task,"model",definition.modelDetail(s.task)));
-    const state=admission.state,started=performance.now();
-    const response=await admission.send(definition.prompt(state.task,state.recent,state.exposedEvidenceIds??[],executionBudget));
+    const state=admission.state;
+    const prompt=definition.prompt(state.task,state.recent,state.exposedEvidenceIds??[],executionBudget);
+    const started=performance.now();
+    const response=await admission.send(prompt);
     const output=modelOutputText(response),finishReason=modelFinishReason(response),observedWallMs=Math.max(1,Math.ceil(performance.now()-started)),providerFields=providerJournalFields(response,state.task.usage.modelCalls);
     await host.checkpoint(async s=>{
+      traceModelReturn(s, observedWallMs, response, prompt);
       if(output.length>126000){await host.preserveOverflow(s,output,providerFields);return;}
       s.recent.push({kind:`${kind}_output`,...definition.scope(s.task),output,finishReason,observedWallMs,...providerFields});
       if(modelOutputIncomplete(response))s.task.partialOutput={text:output,finishReason};
@@ -123,6 +127,7 @@ async function executePagedDecision<T extends PagedTask,D extends Delivery>(host
         if(s.task.evidence.length>2000)fail("task_evidence_budget");
         s.recent.push({kind:`${kind}_read`,evidenceId:item.id,requested:request,actual:{startOffset:item.startOffset,endOffset:item.endOffset,sourceLength:item.sourceLength}});
         event(s.task,"tool_result",definition.pageDetail(item));
+        if (/^ev_[a-f0-9]{28}$/.test(item.id)) s.task.events.at(-1)!.trace = { generation: s.runGeneration, sourceIds: [item.id] };
       });continue;
     }
     const result=decision;

@@ -1,4 +1,9 @@
-import { EvidenceAccessError } from "../understanding/evidence-broker.js";
+export class EvidenceAccessError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = "EvidenceAccessError";
+  }
+}
 
 /**
  * Structured error for remote IP source authorization, transport, credential,

@@ -1,8 +1,13 @@
+import { withLocalInferenceSlot } from "./local-inference-queue.js";
+import { readChatResources } from "./local-resource-policy.js";
+import { resolveLocalTokenCounter } from "./local-token-counter.js";
+import { localOllamaNativeOrigin, readOllamaChatWindow, sendOllamaBudgetedChat } from "./local-chat-runtime.js";
+import { createLocalOllamaClient } from "../privacy/local-ollama.js";
 import { createHash, randomUUID } from "node:crypto";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
 import { careerRuntimeBinding, resolveAntigravityModelSlug, type AgentMessageReasoningEffort, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
-import { careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
+import { LocalChatAnalysisSchema, LocalDecisionBudgetSchema, careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
 import { buildModel, configuredModelRequestEffort, DeepSeekApiError } from "../model.js";
 import {CareerTaskError} from "./evidence.js";
 import type { UnderstandingRuntime } from "../understanding/http.js";
@@ -76,6 +81,9 @@ export function createCareerTaskRuntimeResolver(deps: {
   // task kinds and turns; per-turn lease checks/watchers are never cached.
   const adapters = new Map<string, { session: string; pending: Promise<CareerTaskReasoner>; holders: number; used: number }>();
   let adapterSequence = 0;
+  // A window we just allocated may grow between tasks. Never infer ownership
+  // from a model name alone or retain an old user session's allocation.
+  let allocation: { session: string; fingerprint: string; window: number; until: number } | undefined;
   const nativeAdapters = new NativeTaskAdapters();
   let closed = false;
   async function adapter(fingerprint: string, session: string, create: () => Promise<CareerTaskReasoner>) {
@@ -105,11 +113,15 @@ export function createCareerTaskRuntimeResolver(deps: {
       return { reasoner, current, release };
     } catch (error) { release(); throw error; }
   }
-  const resolve = async (runtime: UnderstandingRuntime, lease: NativeLease, task: Pick<CareerTask,"id"|"runtimeBinding">, cancel: () => Promise<void>) => {
+  const resolve = async (runtime: UnderstandingRuntime, lease: NativeLease, task: Pick<CareerTask,"id"|"runtimeBinding"|"localModelDigest">, cancel: () => Promise<void>) => {
     const accountClosingId = deps.usage ? randomUUID() : undefined;
     const checkLease = async () => { if (!await lease.valid()) throw new NativeToolError("identity_changed", 409); };
     await checkLease();
     let reasoner: CareerTaskReasoner | undefined;
+    let managesWindow = false;
+    let inspectResources: ((signal: AbortSignal) => ReturnType<typeof readChatResources>) | undefined;
+    let localCounter: ((signal: AbortSignal) => Promise<import("@better-me/agent-contracts").TokenCounter | undefined>) | undefined;
+    let readLocalChatWindow: ((signal: AbortSignal) => Promise<number | undefined>) | undefined;
     let nativeTurn: ((signal: AbortSignal, invoke: (inner: CareerTaskReasoner, signal: AbortSignal) => Promise<CareerTaskModelOutput>) => Promise<CareerTaskModelOutput>) | undefined;
     let runtimeFingerprint: string;
     let release: (() => void) | undefined;
@@ -122,6 +134,7 @@ export function createCareerTaskRuntimeResolver(deps: {
     let antigravityAuthorization: string | undefined;
     let usageLabel: string;
     let usageKind: ModelUsageEntry["kind"];
+    let usageProvider: string;
     const accountCall = async <T>(action: () => Promise<T>) => {
       try { return await action(); }
       catch (error) { if (error instanceof ChatGptError) throw new NativeToolError(error.issue.code, error.issue.status ?? 502); throw error; }
@@ -137,11 +150,26 @@ export function createCareerTaskRuntimeResolver(deps: {
     }
     const binding = careerRuntimeBinding(runtime, preferred);
     if (JSON.stringify(binding) !== JSON.stringify(task.runtimeBinding)) throw new NativeToolError("runtime_binding_changed", 409);
+    // The pinned digest belongs to this task, never to the shared adapter.
+    // A compact text approval must not relax the stricter private file policy.
+    let pinnedModel: ReturnType<typeof createLocalOllamaClient> | undefined;
+    if (task.localModelDigest) {
+      if (runtime.kind !== "model" || runtime.modelSettings.provider !== "ollama" || binding.location !== "local"
+        || !/^http:\/\/127\.0\.0\.1:11434\/v1\/?$/u.test(runtime.modelSettings.baseUrl ?? "")) {
+        throw new CareerTaskError("local_runtime_changed", 409);
+      }
+      try {
+        pinnedModel = createLocalOllamaClient({ model: runtime.modelSettings.model, expectedDigest: task.localModelDigest });
+      } catch {
+        throw new CareerTaskError("local_runtime_changed", 409);
+      }
+    }
     if (runtime.kind === "chatgpt") {
       const account = deps.chatGpt;
       if (!account) throw new NativeToolError("chatgpt_runtime_unavailable", 422);
       chatGptAuthorization = await accountCall(() => account.authorizationFingerprint(runtime.profileId));
       const pin = chatGptAuthorization;
+      usageProvider = "chatgpt";
       usageLabel = `ChatGPT · ${runtime.model}`; usageKind = "chatgpt";
       runtimeFingerprint = hash(["owner-chatgpt-v1", runtime.profileId, runtime.model, ...(runtime.effort ? [runtime.effort] : []), pin]);
       const acquired = await adapter(runtimeFingerprint, lease.session, async () => async (prompt, signal, phase, images, candidateSource, analysisContract) => {
@@ -171,6 +199,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       antigravityAuthorization = await antigravityCall(() => account.authorizationFingerprint(profileId));
       const pin = antigravityAuthorization;
       const resolvedSlug = resolveAntigravityModelSlug(runtime.model, runtime.effort);
+      usageProvider = "antigravity";
       usageLabel = profileId ? `Antigravity (${profileId}) · ${resolvedSlug}` : `Antigravity · ${resolvedSlug}`;
       usageKind = "native";
       runtimeFingerprint = hash([
@@ -219,9 +248,31 @@ export function createCareerTaskRuntimeResolver(deps: {
     } else if (runtime.kind === "model") {
       const settings = structuredClone(runtime.modelSettings);
       if (!settings.baseUrl) throw new NativeToolError("explicit_endpoint_required", 400);
+      const nativeOrigin = binding.location === "local" && settings.provider === "ollama"
+        ? localOllamaNativeOrigin(settings.baseUrl) : undefined;
+      // An injected transport has no verified Ollama runner. Keep the
+      // conservative local window without probing the machine's real daemon.
+      if (nativeOrigin && !deps.reasoner) {
+        inspectResources = async signal => {
+          const resources = await readChatResources(nativeOrigin, settings.model, signal);
+          if (!resources) return;
+          const { state, window } = resources.runner;
+          const managed = state === "loaded" && allocation?.session === lease.session
+            && allocation.fingerprint === runtimeFingerprint && allocation.window === window && allocation.until > Date.now();
+          managesWindow = managed || state === "idle";
+          return { ...resources, managed };
+        };
+        readLocalChatWindow = signal => readOllamaChatWindow(nativeOrigin, settings.model, signal);
+        localCounter = signal => resolveLocalTokenCounter(nativeOrigin, settings.model, signal);
+      }
       // Only an opaque digest survives in task state; runtime configuration and
       // credentials stay in this run's memory, never in the task JSON.
       runtimeFingerprint = hash(["configured-model-v1", settings]);
+      const origin = new URL(settings.baseUrl).origin;
+      usageProvider = settings.provider === "ollama" || settings.provider === "gemini" ? settings.provider
+        : origin === "https://api.deepseek.com" ? "deepseek"
+        : origin === "https://api.openai.com" ? "chatgpt"
+        : origin === "https://generativelanguage.googleapis.com" ? "gemini" : settings.provider ?? "other";
       usageLabel = settings.model; usageKind = "model";
       const acquired = await adapter(runtimeFingerprint, lease.session, async () => {
         if (deps.reasoner) return deps.reasoner(structuredClone(runtime));
@@ -244,21 +295,51 @@ export function createCareerTaskRuntimeResolver(deps: {
           // The SDK's structured parse throws on "length" before returning
           // the response. These task phases need the actual partial text and
           // finish reason from this same authorized request.
-          const preserveLocalCompletion = phase === "free_chat"
+          const preserveLocalCompletion = phase === "free_chat" || phase === "decision"
             || (typeof content === "string" && ["project_understanding", "resume_text_plan", "resume_text_draft"].includes(phase));
+          const budget = localFormat && phase === "free_chat" && analysisContract?.mode === "local_free_chat_budget"
+            ? LocalChatAnalysisSchema.parse(analysisContract) : undefined;
+          const decisionBudget = localFormat && phase === "decision" && analysisContract?.mode === "local_decision_budget"
+            ? LocalDecisionBudgetSchema.parse(analysisContract) : undefined;
+          const nativeBudget = budget ?? decisionBudget;
+          if (nativeOrigin && nativeBudget?.nativeWindow && typeof content === "string" && localFormat) {
+            const wire = await sendOllamaBudgetedChat({
+              origin: nativeOrigin, model: settings.model, temperature: settings.temperature ?? 0,
+              window: nativeBudget.nativeWindow, reply: nativeBudget.replyTokens,
+              think: !budget?.retry && settings.reasoningEffort !== undefined,
+              messages: [{ role: "system", content: protocol.instructions }, { role: "user", content }],
+              schema: localFormat.json_schema.schema, signal, decision: Boolean(decisionBudget),
+            });
+            const output = { text: wire.message.content, finishReason: wire.done_reason };
+            const ms = (ns?: number) => ns === undefined ? undefined : Math.round(ns / 1e6);
+            recordProviderObservation(output, { wallMs: Math.round(performance.now() - started),
+              localTiming: { queuedMs: 0, loadMs: ms(wire.load_duration), prefillMs: ms(wire.prompt_eval_duration),
+                decodeMs: ms(wire.eval_duration), cachedTokens: wire.prompt_eval_cached_count },
+              ...providerTokenCounts({ input_tokens: wire.prompt_eval_count, output_tokens: wire.eval_count,
+                input_token_details: { cache_read: wire.prompt_eval_cached_count } }) });
+            return output;
+          }
           if (localFormat && model instanceof ChatOpenAI && preserveLocalCompletion) {
             const options = model._getClientOptions({ signal, maxRetries: 0 });
+            const briefRewrite = settings.reasoningEffort === undefined && (
+              phase === "resume_text_plan" && analysisContract?.mode === "resume_field_plan" && analysisContract.fixed === true
+              || phase === "resume_text_draft" && (analysisContract?.mode === "resume_sentence_polish" || analysisContract?.mode === "resume_sentence_target"));
             const wire = await model.client.chat.completions.create({ model: settings.model,
               temperature: settings.temperature ?? 0, stream: false, response_format: localFormat,
+              ...(budget ? { max_tokens: budget.replyTokens } : {}),
+              ...(briefRewrite || analysisContract?.mode === "local_free_chat_retry"
+                || budget && (budget.retry || settings.reasoningEffort === undefined) ? { reasoning_effort: "none" as const } : {}),
               messages: [{role:"system",content:protocol.instructions},{role:"user",content}],
-            }, options);
+            }, { ...options, fetchOptions: { redirect: "error" } });
             const choice = wire.choices[0];
-            if (!choice || typeof choice.message.content !== "string" || !["length","stop"].includes(choice.finish_reason)) {
-              const issue = phase === "free_chat" ? "invalid_local_chat_completion"
+            const text = phase === "decision" && choice?.finish_reason === "length" && choice.message?.content == null
+              ? "" : choice?.message?.content;
+            if (!choice || typeof text !== "string" || !["length","stop"].includes(choice.finish_reason)) {
+              const issue = phase === "free_chat" ? "invalid_local_chat_completion" : phase === "decision" ? "invalid_local_decision_completion"
                 : phase === "project_understanding" ? "invalid_local_project_completion" : "invalid_local_writing_completion";
               throw new CareerTaskError(issue, 422);
             }
-            const output = { text: choice.message.content, finishReason: choice.finish_reason };
+            const output = { text, finishReason: choice.finish_reason };
             recordProviderObservation(output, { wallMs: Math.round(performance.now()-started),
               ...providerTokenCounts(wire.usage && {input_tokens:wire.usage.prompt_tokens,output_tokens:wire.usage.completion_tokens,input_token_details:{cache_read:wire.usage.prompt_tokens_details?.cached_tokens}}) });
             return output;
@@ -285,6 +366,8 @@ export function createCareerTaskRuntimeResolver(deps: {
       const selected = runtime.kind === "native" ? runtime.runtimeId : preferred!;
       const nativeModel = runtime.kind === "native" ? runtime.model : undefined;
       const nativeEffort = runtime.kind === "native" ? runtime.effort : undefined;
+      const runtimeId = selected.split("@")[0]!;
+      usageProvider = runtimeId === "gemini-cli" ? "gemini" : runtimeId;
       usageLabel = nativeModel ? `${selected} · ${nativeModel}` : selected;
       usageKind = "native";
       const pin = await deps.nativeTools.authorizationFingerprint(selected, lease);
@@ -357,7 +440,9 @@ export function createCareerTaskRuntimeResolver(deps: {
         signal,
       });
     };
-    return { runtimeFingerprint, release, accountClosingId, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>) => {
+    // Built-in adapters consume the Host protocol. An injected reasoner owns
+    // its wire format and can offer a delivery plan in its regular decision.
+    return { runtimeFingerprint, release, accountClosingId, supportsChatPlanning: !deps.reasoner, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
         signal.throwIfAborted(); await checkBinding();
@@ -385,6 +470,13 @@ export function createCareerTaskRuntimeResolver(deps: {
                 preWireLocalFingerprint = preWire.localProof?.fingerprint;
               }
             }
+            const localProof = await pinnedModel?.binding().catch(() => {
+              throw new CareerTaskError("local_runtime_changed", 409);
+            });
+            // Queuing and admission may outlive the original directory grant.
+            dispatchSignal.throwIfAborted();
+            await beforeDispatch?.();
+            dispatchSignal.throwIfAborted();
             const fallbackRecorder = runtime.kind !== "antigravity" && deps.executionStreams
               ? deps.executionStreams.beginTurn(task.id, { providerLabel: binding.label, model: usageLabel })
               : undefined;
@@ -400,6 +492,13 @@ export function createCareerTaskRuntimeResolver(deps: {
                 { cancelled: dispatchSignal.aborted },
               );
               throw wireError;
+            }
+            if (pinnedModel && localProof) {
+              const after = await pinnedModel.binding().catch(() => undefined);
+              if (!after || after.modelDigest !== localProof.modelDigest || after.endpointFingerprint !== localProof.endpointFingerprint) {
+                fallbackRecorder?.fail("local_runtime_changed", "本机模型已变化，请重新确认模型。", { cancelled: dispatchSignal.aborted });
+                throw new RejectedTaskModelOutput(result, new CareerTaskError("local_runtime_changed", 409));
+              }
             }
             fallbackRecorder?.phase("drafting");
             const observed = providerObservation(result);
@@ -426,11 +525,26 @@ export function createCareerTaskRuntimeResolver(deps: {
             const observed = providerObservation(result);
             return observed?.inputTokens !== undefined && observed.outputTokens !== undefined
               ? { inputTokens: observed.inputTokens, outputTokens: observed.outputTokens, ...(observed.cachedInputTokens !== undefined && {cachedInputTokens: observed.cachedInputTokens}) } : undefined;
-          }, accountClosingId) : await send();
+          }, accountClosingId, { provider: usageProvider, location: binding.location }) : await send();
         };
         // Acquire the task slot before account admission. A duplicate in-flight
         // request cannot reserve a second model call or launch a second CLI.
-        const output = nativeTurn ? await nativeTurn(signal, invoke) : await invoke(inner!, signal);
+        const dispatch = async () => nativeTurn ? nativeTurn(signal, invoke) : invoke(inner!, signal);
+        const output = inspectResources && !deps.reasoner
+          ? await withLocalInferenceSlot(signal, async queuedMs => {
+            await checkBinding();
+            signal.throwIfAborted();
+            const result = await dispatch();
+            const usage = providerObservation(result);
+            if (managesWindow && typeof analysisContract?.nativeWindow === "number" && usage?.localTiming) {
+              allocation = { session: lease.session, fingerprint: runtimeFingerprint,
+                window: analysisContract.nativeWindow, until: Date.now() + 180_000 };
+            }
+            if (typeof result === "object" && usage) {
+              recordProviderObservation(result, { ...usage, localTiming: { ...usage.localTiming, queuedMs } });
+            }
+            return result;
+          }) : await dispatch();
         try {
           if(signal.aborted)throw new CareerTaskError("stale_task_turn",409);
           await checkBinding();
@@ -458,8 +572,9 @@ export function createCareerTaskRuntimeResolver(deps: {
       // Do not retain configured credentials after sign-out; native closures
       // from other still-valid sessions stay in their own authorization scope.
       for (const [key, entry] of adapters) if (entry.session === session) adapters.delete(key);
+      if (allocation?.session === session) allocation = undefined;
       nativeAdapters.invalidateSession(session);
     },
-    close() { closed = true; adapters.clear(); nativeAdapters.close(); },
+    close() { closed = true; allocation = undefined; adapters.clear(); nativeAdapters.close(); },
   });
 }

@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { gradeProjectEvidence } from "./project-evidence-live.mjs";
+import { gradeProjectEvidence, runLiveProject } from "./project-evidence-live.mjs";
 
 test("live project score requires exact file bytes, active references, the two requested facts and an eligible result", async () => {
   const gold = JSON.parse(await readFile(new URL("./gold/warehouse-replay-v1.json", import.meta.url), "utf8"));
@@ -37,4 +42,40 @@ test("live project score requires exact file bytes, active references, the two r
     alter(wrong);
     assert.equal(gradeProjectEvidence(gold,wrong).passed,false);
   }
+});
+
+test("a polling timeout archives the last observed task and missing model usage", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-evidence-timeout-"));
+  t.after(async () => rm(directory, { recursive: true, force: true }));
+  const model = "synthetic-timeout";
+  const poll = new AbortController();
+  const timeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms: number) => ms === 330_000 ? poll.signal : timeout(ms));
+  const local = createServer((req, res) => {
+    if (req.url === "/api/tags" || req.url === "/api/show" || req.url === "/api/ps") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(req.url === "/api/tags" ? JSON.stringify({ models: [{ name: model, digest: "e".repeat(64) }] }) : "{}");
+      return;
+    }
+    assert.equal(req.url, "/v1/chat/completions");
+    poll.abort(new DOMException("synthetic poll timeout", "TimeoutError"));
+    res.writeHead(503).end();
+  });
+  local.listen(0, "127.0.0.1");
+  t.after(async () => new Promise<void>((resolve, reject) => local.close(error => error ? reject(error) : resolve())));
+  await once(local, "listening");
+  const endpoint = "http://127.0.0.1:" + (local.address() as AddressInfo).port;
+  const out = path.join(directory, "run");
+  await assert.rejects(runLiveProject({ model, endpoint, out, case: "warehouse", scenario: "investigation", contextMode: "expanded" }), { name: "TimeoutError" });
+  const failure = JSON.parse(await readFile(path.join(out, "failure.json"), "utf8"));
+  assert.equal(failure.passed, false);
+  assert.equal(failure.phase, "await_task");
+  assert.match(failure.taskId, /^ct_/);
+  assert.equal(failure.usage.modelCalls, 1);
+  assert.equal(failure.modelResponsesObserved, 0);
+  assert.equal(failure.provider.tokenCoverage.numerator, 0);
+  assert.equal(failure.provider.chargesWithoutProviderObservation, 1);
+  assert.equal(failure.provider.inputTokens, null);
+  assert.equal(failure.provider.outputTokens, null);
+  await assert.rejects(readFile(path.join(out, "result.json")), { code: "ENOENT" });
 });

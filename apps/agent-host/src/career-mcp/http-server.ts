@@ -1,5 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createHash } from "node:crypto";
+import { requestMeta } from "./a2ui.js";
 import { createCareerMcpServer } from "./server.js";
 import type { CareerMcpWorkspaceAdapter } from "./server.js";
 import type { CareerMcpTokens } from "./grants.js";
@@ -23,7 +25,8 @@ export function createCareerMcpHttpHandler(options: { tokens: CareerMcpTokens; a
       const chunks: Buffer[] = []; let bytes = 0;
       for await (const chunk of request) { const buffer = Buffer.from(chunk); bytes += buffer.byteLength; if (bytes > maxInput) { reject(413, "mcp_input_limit"); return; } chunks.push(buffer); }
       let body: unknown; try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { reject(400, "mcp_invalid_json"); return; }
-      server = createCareerMcpServer({ access, workspace: options.workspace, twin: options.twin });
+      server = createCareerMcpServer({ access, workspace: options.workspace, twin: options.twin,
+        uiRequest: { binding: createHash("sha256").update(bearer[1]!).digest("hex"), meta: requestMeta(body) } });
       transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true, enableDnsRebindingProtection: true, allowedHosts: options.allowedHosts, allowedOrigins: options.allowedOrigins });
       await server.connect(transport);
       response.setHeader("cache-control", "no-store");

@@ -131,8 +131,7 @@ export class IdentityService {
     if (++limit.count > 10 || this.attempts.size >= 1000 && !this.attempts.has(client)) throw new IdentityError(429, "identity_rate_limited");
     this.attempts.set(client, limit);
     // Password work is outside the store lock; a second uniqueness check inside closes registration races.
-    const raw = await readPrivateJson(path.join(this.directory, "identities.json"));
-    const existing = raw === undefined ? undefined : State.parse(raw).users.find(user => user.username === credentials.username);
+    const existing = await this.readUser(state => state.users.find(user => user.username === credentials.username));
     const salt = register ? randomBytes(24).toString("hex") : existing?.salt ?? "betterme-unknown-account-dummy-salt";
     const key = await this.hash(credentials.password, salt);
     if (register && existing || !register && (!existing || !timingSafeEqual(key, Buffer.from(existing.passwordHash, "hex")))) {
@@ -268,13 +267,25 @@ export class IdentityService {
     this.queue = run.catch(() => undefined);
     return run;
   }
+  private readUser(find: (state: z.infer<typeof State>) => z.infer<typeof User> | undefined): Promise<z.infer<typeof User> | undefined> {
+    const run = this.queue.then(async () => {
+      const meta = await this.statMeta(this.filePath());
+      if (this.cache && this.sameMeta(this.cache, meta)) {
+        const found = find(this.cache.state);
+        return found ? structuredClone(found) : undefined;
+      }
+      const state = await this.loadState();
+      return find(state);
+    });
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
   /** Binding needs both the original live session and a fresh local password check at flow start. */
   async verifyLocal(cookie: string | undefined, password: string): Promise<Principal> {
     if (typeof password !== "string" || password.length < 12 || password.length > 128) throw new IdentityError(401, "identity_credentials_rejected");
     const principal = await this.authenticate(cookie);
     if (!principal) throw new IdentityError(401, "identity_required");
-    const state = State.parse(await readPrivateJson(path.join(this.directory, "identities.json")));
-    const user = state.users.find(item => item.id === principal.id);
+    const user = await this.readUser(state => state.users.find(item => item.id === principal.id));
     if (!user || !timingSafeEqual(await this.hash(password, user.salt), Buffer.from(user.passwordHash, "hex"))) throw new IdentityError(401, "identity_credentials_rejected");
     return principal;
   }

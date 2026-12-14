@@ -4,11 +4,12 @@ import type { ProjectUnderstandingTask, UnderstandingGrant } from "@better-me/ag
 import type { EvidenceBroker, EvidenceResult } from "../understanding/evidence-broker.js";
 import { digest, safeCode } from "../tasks/evidence.js";
 import { providerJournalFields } from "../tasks/provider-observation.js";
+import { traceModelInput, traceModelReturn } from "./agent-execution-trace.js";
 import { decisionTimeEstimate, projectClosingPlan, projectReadAllowance, type ClosingReservation } from "./budget-controller.js";
 import { date, event, fail, hold, type Store } from "./kernel-helpers.js";
 import { careerTaskProtocol, modelFinishReason, modelOutputIncomplete, modelOutputText, type CareerTaskReasoner } from "./model-protocol.js";
 import { sharedProjectInputPrefixBytes, compileProjectContext, type ProjectContextBudget } from "./project-context-compiler.js";
-import { reusableProjectObservation } from "./project-investigation.js";
+import { projectPassageMatches, reusableProjectObservation } from "./project-investigation.js";
 import { checkQuoteProvenance, verifyProjectQuoteReview, type ProjectQuoteReview } from "./project-quote-review.js";
 import {
   activeProjectEvidence,
@@ -18,12 +19,15 @@ import {
   projectDecision,
   projectExecution,
   projectHandle,
+  projectInventoryQuoteCoverage,
+  projectInventorySourceContract,
   projectPrivate,
   projectPrompt,
   projectProtocol,
   projectQuoteTurn,
   projectReadContract,
   projectReplyContract,
+  requestedProjectRootList,
   protocolState,
   syncProjectCheckpoint,
   understandingHash,
@@ -148,7 +152,31 @@ async function verifyProjectQuoteFiles(host: ProjectExecutionHost, rows: Project
 export async function executeProjectTask(host: ProjectExecutionHost): Promise<void> {
   let previousModelInput: Buffer | undefined;
   for (;;) {
-    const initial = await host.checkedProject(() => {});
+    const initial = await host.checkedProject(s => {
+      const execution = projectExecution(s);
+      if (execution.batch || execution.forceSynthesis || execution.modelPending) return;
+      const request = requestedProjectRootList(s);
+      if (request) {
+        execution.batch = { requests: [request], cursor: 0, unchangedReads: 0 };
+        s.recent.push({ kind: "project_requested_root_list", turn: s.task.project.turnCount });
+        event(s.task, "decision", "按用户指示先列出当前已获准的目录。");
+        syncProjectCheckpoint(s);
+        return;
+      }
+      if (s.recent.slice(projectPrivate(s).investigationStart).some(row =>
+        (row as { kind?: string; phase?: string } | null)?.kind === "project_evidence_coverage" &&
+        (row as { phase?: string }).phase === "refill_planned")) return;
+      const coverage = projectInventoryQuoteCoverage(s);
+      if (!coverage?.reads.length) return;
+      const missing = coverage.targets.filter(target => !target.readEvidenceIds.length && !target.searchEvidenceIds.length);
+      const terms = [...new Set(missing.map(target => target.term))];
+      if (!terms.length) return;
+      execution.batch = { purpose: "quote_coverage", cursor: 0, unchangedReads: 0,
+        requests: terms.map(query => ({ grantId: coverage.grantId, operation: "search", path: "", query })) };
+      s.recent.push({ kind: "project_evidence_coverage", phase: "refill_planned", turn: s.task.project.turnCount, ...coverage, terms });
+      event(s.task, "decision", `已读正文未匹配 ${missing.length} 个原句目标的检索词，在当前授权目录内尝试一轮补查。`);
+      syncProjectCheckpoint(s);
+    });
     if (!projectExecution(initial).batch || projectExecution(initial).forceSynthesis) {
       const planned = await host.checkedProject(async s => {
         const execution = projectExecution(s);
@@ -191,7 +219,8 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       });
       if (planned.task.status !== "running") return;
       await recheckProjectFiles(host);
-      let prepared: { prompt: string; modelInput: Buffer; quotation: ReturnType<typeof projectQuoteTurn>; contract: Record<string, unknown> | undefined } | undefined;
+      let prepared: { prompt: string; modelInput: Buffer; quotation: ReturnType<typeof projectQuoteTurn>;
+        sourceRead: ReturnType<typeof projectInventorySourceContract>; contract: Record<string, unknown> | undefined } | undefined;
       const state = await host.checkedProject(async s => {
         if (Buffer.byteLength(JSON.stringify(s)) > 8 * 1024 * 1024) fail("task_storage_budget");
         if (host.checkEgress) await host.checkEgress(s.grants, host.signal);
@@ -200,7 +229,9 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
         const execution = projectExecution(s);
         const checkpoint = s.task.project.checkpoint!;
         const quotation = projectQuoteTurn(s, execution.forceSynthesis);
-        const contract = quotation?.contract ?? (execution.forceSynthesis ? projectReplyContract(s) : projectReadContract(s));
+        const sourceRead = quotation?.kind === "read" ? quotation.contract : !quotation && !execution.forceSynthesis
+          ? projectInventorySourceContract(s) : undefined;
+        const contract = quotation?.contract ?? sourceRead ?? (execution.forceSynthesis ? projectReplyContract(s) : projectReadContract(s));
         const protocol = careerTaskProtocol("project_understanding", undefined, contract);
         const overhead = [protocol.instructions, JSON.stringify(protocol.jsonSchema ?? toJsonSchema(protocol.schema))].join("\n\n");
         const { toolCalls, rootLedger } = await host.effectiveAvailable(s);
@@ -218,12 +249,14 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
           s.exposedEvidenceIds = previousExposure;
           execution.modelPending = false;
           syncProjectCheckpoint(s);
-          s.recent.push({ kind: "project_context_receipt", turn: s.task.project.turnCount, planned: false, ...compiled.receipt });
+          const unmountedPageIds = projection.retrieval.requestedPageEvidenceIds;
+          s.recent.push({ kind: "project_context_receipt", turn: s.task.project.turnCount, planned: false,
+            unmountedPageIds, ...compiled.receipt });
           hold(s, "budget_exhausted", "project_context_budget_exhausted");
           event(
             s.task,
             "budget",
-            `必需上下文 ${compiled.receipt.textBytes} 字节 / 预估 ${compiled.receipt.estimatedInputTokens} tokens 超出本机规划上限；未发送模型，已保留用户原文和证据。`,
+            `必需上下文 ${compiled.receipt.textBytes} 字节 / 预估 ${compiled.receipt.estimatedInputTokens} tokens 超出本机规划上限；未发送模型，已保留用户原文和证据。${unmountedPageIds.length ? `未挂载请求页：${unmountedPageIds.join("、")}。` : ""}`,
           );
           event(s.task, "stopped", "project_context_budget_exhausted");
           return;
@@ -231,7 +264,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
         await host.reserve(s, "model");
         const available = await host.effectiveAvailable(s);
         const modelInput = Buffer.from(overhead + "\n\n" + compiled.prompt);
-        prepared = { prompt: compiled.prompt, modelInput, quotation, contract };
+        prepared = { prompt: compiled.prompt, modelInput, quotation, sourceRead, contract };
         s.recent.push({
           kind: "project_context_receipt",
           turn: s.task.project.turnCount,
@@ -255,12 +288,20 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
             compiled.receipt.estimatedInputTokens
           } tokens（非供应商实报）`,
         );
+        traceModelInput(s, compiled.prompt, {
+          beforeBytes: compiled.receipt.expandedTextBytes, afterBytes: compiled.receipt.textBytes, reason: "context_projection",
+          budget: { estimatedInputTokens: compiled.receipt.estimatedInputTokens, inputLimit: compiled.receipt.maxEstimatedInputTokens, fits: compiled.receipt.fits },
+        });
       });
       if (state.task.status !== "running") return;
       const synthesisOnly = projectExecution(state).forceSynthesis;
-      const { quotation, contract, prompt: compiledPrompt, modelInput: attemptedModelInput } = prepared!;
+      const { quotation, sourceRead, contract, prompt: compiledPrompt, modelInput: attemptedModelInput } = prepared!;
       if (quotation?.kind === "review") {
         await host.checkedProject(s => {
+          if (quotation.coverage) {
+            s.recent.push({ kind: "project_evidence_coverage", phase: "quote_catalog", turn: s.task.project.turnCount,
+              modelCall: s.task.usage.modelCalls, ...quotation.coverage });
+          }
           s.recent.push({
             kind: "project_quote_catalog",
             turn: s.task.project.turnCount,
@@ -297,6 +338,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
               : "未上报 token"
           } · 校验下一步决策`,
         );
+        traceModelReturn(s, observedWallMs, response);
         if (output.length > 126000) {
           await host.preserveOverflow(s, output, host.token, providerFields);
           return;
@@ -310,18 +352,18 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       let verified: ProjectQuoteReview | undefined;
       try {
         if (quotation?.kind === "review") {
-          verified = verifyProjectQuoteReview(quotation.rows, JSON.parse(output), quotation.missingFiles);
+          verified = verifyProjectQuoteReview(quotation.rows, JSON.parse(output), quotation.missingFiles, quotation.requestedInference);
           decision = verified.reply;
         } else {
           decision = projectDecision(state, output);
           if (
-            quotation?.contract?.mode === "project_quote_sources" &&
+            sourceRead &&
             (decision.kind !== "read" ||
               decision.requests.some(
                 request =>
                   request.operation !== "read" ||
-                  !quotation.contract?.files?.includes(request.path) ||
-                  !quotation.contract?.grantIds?.includes(request.grantId),
+                  !sourceRead.files.includes(request.path) ||
+                  !sourceRead.grantIds.includes(request.grantId),
               ))
           ) {
             fail("project_quote_read_expected_files", 422);
@@ -394,6 +436,14 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
               modelCall: s.task.usage.modelCalls,
               evidenceIds: verified.evidence.map(item => item.id),
             });
+            if (quotation?.kind === "review" && quotation.coverage) {
+              const { targets, ...coverage } = quotation.coverage;
+              s.recent.push({ kind: "project_evidence_coverage", phase: "verified_quotes", turn: s.task.project.turnCount,
+                modelCall: s.task.usage.modelCalls, ...coverage,
+                targets: targets.map(target => ({ ...target, citedEvidenceIds: verified.evidence.filter(item =>
+                  item.grantId === coverage.grantId && projectPassageMatches(item, target.term)).map(item => item.id) })),
+                citedEvidenceIds: verified.evidence.map(item => item.id) });
+            }
           }
           projectProtocol(s).validateReply(protocolState(s), reply);
           const session = s.task.project;
@@ -426,6 +476,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       await host.checkedProject(s => {
         const execution = projectExecution(s);
         execution.modelPending = false;
+        execution.requestedPageStart = s.recent.length;
         execution.batch = { requests: decision.requests, cursor: 0, unchangedReads: 0 };
         if (decision.focus) {
           s.recent.push({
@@ -470,7 +521,8 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
           return;
         }
         const available = await host.effectiveAvailable(s);
-        const allowance = projectReadAllowance(available, files, request.operation, request.grantId === "conversation");
+        const allowance = projectReadAllowance(available, files, request.operation, request.grantId === "conversation",
+          execution.batch?.purpose === "quote_coverage" ? 3 : undefined);
         if (!allowance.allowed) {
           execution.forceSynthesis = true;
           checkpoint.status = "synthesizing";

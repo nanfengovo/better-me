@@ -23,6 +23,54 @@ function observations(store: ProjectStore): Observation[] {
   });
 }
 
+export function projectQuotationTargets(request: string, inference?: string) {
+  const pair = /(?:定位|找出|查找|核对|引用|摘录)[ \t]*([^。！？\n，,；;]{2,100}?)(?:这)?两项工作(?:的)?(?:完整)?原句/u.exec(request)?.[1];
+  const labels = pair?.split(/\s*(?:以及|和|与|、)\s*/u).map(value => value.trim()) ?? [];
+  if (labels.length !== 2 || labels.some(label => label.length < 2 || label.length > 50)) return [];
+  const action = inference?.split("可能", 1)[0]?.trim();
+  return labels.map(label => {
+    const explicitTerm = label.match(/[“「]([^”」]{2,30})[”」]/u)?.[1]
+      ?? label.match(/\b[A-Z][A-Za-z0-9_.+#]{2,30}(?=\s|\p{Script=Han}|$)/u)?.[0];
+    // Prefer a short action repeated in the user's hypothesis or a literal
+    // anchor at the end of a Chinese phrase, where the object often appears.
+    // A match is only a candidate. The reviewer must check the actual quote.
+    const repeatedAction = action && action.length >= 2 && action.length <= 4 && label.includes(action) ? action : undefined;
+    const trailingTerm = label.match(/\p{Script=Han}{4}$/u)?.[0];
+    return { label, term: explicitTerm ?? repeatedAction ?? trailingTerm ?? label };
+  });
+}
+
+type QuotationTarget = ReturnType<typeof projectQuotationTargets>[number];
+
+export function projectQuotationCoverage(store: ProjectStore, activeEvidence: readonly UnderstandingEvidence[], grantId: string, targets: QuotationTarget[]) {
+  const history = observations(store).filter(row => row.request.grantId === grantId);
+  const reads = history.filter(row => row.operation === "read");
+  const searches = history.filter(row => row.operation === "search");
+  const currentEvidence = activeEvidence.filter(item => item.grantId === grantId);
+  const currentIds = new Set(currentEvidence.map(item => item.id));
+  const readIds = new Set(reads.flatMap(row => row.evidenceIds));
+  const searchIds = new Set(searches.flatMap(row => row.evidenceIds));
+  const inventory = history.find(row => row.operation === "list" && row.request.path === "" && !row.result.error);
+  return {
+    grantId,
+    inventoryCall: inventory?.call,
+    candidateCount: inventory?.result.entries?.length,
+    reads: reads.map(row => ({ call: row.call, path: row.request.path, evidenceIds: row.evidenceIds.filter(id => currentIds.has(id)),
+      ...(row.result.error ? { error: row.result.error.code } : {}), truncated: Boolean(row.result.truncated) })),
+    searches: searches.map(row => ({ call: row.call, term: row.request.query, evidenceIds: row.evidenceIds,
+      ...(row.result.error ? { error: row.result.error.code } : {}), truncated: Boolean(row.result.truncated) })),
+    targets: targets.map(target => ({
+      ...target,
+      readEvidenceIds: currentEvidence.filter(item => readIds.has(item.id) && projectPassageMatches(item, target.term)).map(item => item.id),
+      searchEvidenceIds: currentEvidence.filter(item => searchIds.has(item.id) && projectPassageMatches(item, target.term)).map(item => item.id),
+    })),
+  };
+}
+
+export function projectPassageMatches(item: UnderstandingEvidence, term: string) {
+  return item.excerpt.toLowerCase().includes(term.toLowerCase());
+}
+
 export function investigationSnapshot(store: ProjectStore, activeEvidence: readonly UnderstandingEvidence[], latestRequest: string) {
   const history = observations(store), activeIds = new Set(activeEvidence.map(e => e.id));
   const lastFocus = turnJournal(store).filter(value => (value as {kind?: string} | null)?.kind === "project_investigation_focus").at(-1) as { focus?: unknown } | undefined;

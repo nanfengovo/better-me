@@ -31,6 +31,8 @@ node evals/resume-quality/project-context-efficiency.mjs --expanded NEW_EXPANDED
 
 对 `interface`、`inventory` 同样复验。比较器要求两份独立任务的模型权重、案例、预算、问题、源码指纹等一致，且均通过证据评分、根用量与返回覆盖核对；失败/缺测不能推出效率提升。再对照每次模型和工具尝试数、Host 等待耗时、输入输出 token；缓存输入只在供应商实报且校验合法时纳入，不把缺测当作 0。`telemetry.context` 的 `savedTextBytes` 是**相同已选择回执**的完整 Host 提示及 Schema 预留字节差，非实际 token、实际传输字节或 KV-cache 命中；实际 A/B 需读取两次独立执行结果，不拿同一运行的反事实字节替代另一组结果。脚本化生产路径可用 `node --import tsx --test evals/resume-quality/project-context-efficiency.test.ts` 离线回归，仅证明上下文和结果协议等价，不证明模型质量或节约时间。
 
+标准 OpenAI API 的仓储配对使用独立试验项目的 `OPENAI_API_KEY`，入口是 `node --import tsx evals/resume-quality/openai-project-trial.mjs --out NEW_DIRECTORY`。两组合计最多 12 次生成尝试。每次发送前计量完整输入，超出 32,768 token 时停止该次生成，输出限制为 4,096 token。档案记录预算、各次派发和供应方报告的模型 ID。
+
 仓储合成题要求从给定项目材料中引用两条完整技术原句，区分推断与已知事实，并判断上线收益是否有据。每格使用同一题、相同的生成参数和同一份评分规则。两个 Agent 版本调用生产环境的 BM25 和混合 TF-IDF 检索策略，保持相同的检索条数。程序记录实际交给模型的材料和完整回答。一次执行每格采样一次，重复实验可指定新的输出目录。[仓储题和逐条判据](gold/warehouse-replay-v1.json) · [提示版本](version-matrix/profiles.json)
 
 ```sh

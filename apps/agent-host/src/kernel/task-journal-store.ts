@@ -46,6 +46,24 @@ export class TaskJournalStore {
   private databaseFile(){return path.join(this.directory,"task-journal-v1","journal.sqlite");}
   private authorityFile(){return path.join(this.directory,"task-journal-authority-v1.json");}
   private async readLegacy(id:string){const raw=await readPrivateJson(this.file(id));return raw===undefined?undefined:this.validate(id,raw);}
+  private rememberMirror(id: string, meta: TaskFileMetadata) {
+    this.mirrors.delete(id);
+    this.mirrors.set(id, meta);
+    while (this.mirrors.size > 1024) {
+      const oldest = this.mirrors.keys().next().value;
+      if (oldest === undefined) break;
+      this.mirrors.delete(oldest);
+    }
+  }
+  private rememberLegacyCache(id: string, entry: TaskFileMetadata & { store: AnyStore }) {
+    this.legacyCache.delete(id);
+    this.legacyCache.set(id, entry);
+    while (this.legacyCache.size > 1024) {
+      const oldest = this.legacyCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.legacyCache.delete(oldest);
+    }
+  }
   private payload(store:AnyStore){const json=JSON.stringify(store),bytes=Buffer.byteLength(json);if(bytes>16*1024*1024)fail("task_storage_budget",413);return {json,bytes,hash:sha(json)};}
   private remember(id:string,hash:string,store:AnyStore,bytes:number){
     const old=this.cache.get(id);if(old){this.cacheBytes-=old.bytes;this.cache.delete(id);}
@@ -104,7 +122,7 @@ export class TaskJournalStore {
     const written=hash!==row.payload_hash;if(written)await writePrivateJson(filename,store);
     const after=await statTaskFile(filename);if(!after)fail("unsafe_private_task_archive");
     if(row.pending||row.mirror_hash!==row.payload_hash)this.prep(db,"UPDATE task_journal SET mirror_hash=payload_hash,pending=0 WHERE id=? AND payload_hash=?").run(row.id,row.payload_hash);
-    this.mirrors.set(row.id,after!);if(written)this.directoryStamp=await this.stamp();return after!;
+    this.rememberMirror(row.id,after!);if(written)this.directoryStamp=await this.stamp();return after!;
   }
 
   private async initialize(){
@@ -128,7 +146,10 @@ export class TaskJournalStore {
       if(authority!==undefined){const required=(authority as typeof marker).schema===2?["journal_meta","task_journal","task_heartbeat"]:["journal_meta","task_journal"];
         const table=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name=?");for(const name of required)if(!table.get(name))fail("task_journal_missing");}
       db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; CREATE TABLE IF NOT EXISTS journal_meta(id INTEGER PRIMARY KEY CHECK(id=1),owner TEXT NOT NULL,ready INTEGER NOT NULL CHECK(ready IN (0,1))); CREATE TABLE IF NOT EXISTS task_journal(id TEXT PRIMARY KEY,root_id TEXT NOT NULL,parent_id TEXT,scope_key TEXT,payload TEXT NOT NULL,payload_hash TEXT NOT NULL,mirror_hash TEXT,pending INTEGER NOT NULL CHECK(pending IN (0,1)),kind TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS task_journal_root ON task_journal(root_id); CREATE INDEX IF NOT EXISTS task_journal_scope ON task_journal(scope_key); CREATE INDEX IF NOT EXISTS task_journal_pending ON task_journal(pending); CREATE INDEX IF NOT EXISTS task_journal_summary ON task_journal(id,kind,title,status,updated_at);");
+      db.exec("CREATE INDEX IF NOT EXISTS task_journal_runs ON task_journal(updated_at DESC,id,kind,title,status)");
+      db.function("task_lower", { deterministic: true, directOnly: true }, value => String(value).toLowerCase());
       db.exec("CREATE INDEX IF NOT EXISTS task_journal_workspace_kind ON task_journal(kind,json_extract(payload,'$.task.workspaceKey'))");
+      db.exec("CREATE INDEX IF NOT EXISTS task_journal_workspace ON task_journal(json_extract(payload,'$.task.workspaceKey'),kind)");
       db.prepare("INSERT OR IGNORE INTO journal_meta VALUES(1,?,0)").run(this.ownerId);
       const state=db.prepare("SELECT owner,ready FROM journal_meta WHERE id=1").get();if(state?.owner!==this.ownerId)fail("invalid_private_task");
       // The schema marker prevents a snapshot-only executable from ignoring
@@ -148,7 +169,7 @@ export class TaskJournalStore {
         try{
           for(const id of ids){const before=await statTaskFile(this.file(id)),store=await this.readLegacy(id);if(!store)fail("task_archive_missing");
             const after=await statTaskFile(this.file(id));if(!sameTaskFile(before,after))fail("task_archive_changed_during_index");
-            const {json,hash}=this.payload(store!);this.put(db,store!,json,hash,hash,0);this.mirrors.set(id,after!);
+            const {json,hash}=this.payload(store!);this.put(db,store!,json,hash,hash,0);this.rememberMirror(id,after!);
           }
           db.prepare("UPDATE journal_meta SET ready=1 WHERE id=1").run();db.exec("COMMIT");
         }catch(error){try{db.exec("ROLLBACK");}catch{/* preserve the original failure */}throw error;}
@@ -174,9 +195,9 @@ export class TaskJournalStore {
   async read(id:string):Promise<AnyStore|undefined>{
     if(this.mode==="legacy-json"){
       await this.checkLegacy();await this.legacy.refresh();const meta=await statTaskFile(this.file(id)),cached=this.legacyCache.get(id);
-      if(cached&&sameTaskFile(cached,meta)){const store=structuredClone(cached.store);this.legacy.observe(store.task,meta);return store;}
+      if(cached&&sameTaskFile(cached,meta)){this.rememberLegacyCache(id,cached);const store=structuredClone(cached.store);this.legacy.observe(store.task,meta);return store;}
       this.legacyCache.delete(id);const store=await this.readLegacy(id);if(!store){if(this.legacy.known(id))fail("task_archive_missing");return undefined;}
-      this.legacy.observe(store.task,meta);if(meta)this.legacyCache.set(id,{...meta,store:structuredClone(store)});return store;
+      this.legacy.observe(store.task,meta);if(meta)this.rememberLegacyCache(id,{...meta,store:structuredClone(store)});return store;
     }
     const db=await this.initialize();await this.checkNamespace(db);const row=this.row(db,id);if(!row)return undefined;
     const store=this.decode(db,row);await this.publishMirror(db,row,store);return this.applyHeartbeat(db,row,store);
@@ -195,7 +216,7 @@ export class TaskJournalStore {
     const id=store.task.id,filename=this.file(id);
     if(this.mode==="legacy-json"){
       await this.checkLegacy();await this.legacy.prepareWrite(store.task);this.legacyCache.delete(id);await writePrivateJson(filename,store);
-      const meta=await statTaskFile(filename);await this.legacy.published(store.task,meta);if(meta)this.legacyCache.set(id,{...meta,store:structuredClone(store)});return meta;
+      const meta=await statTaskFile(filename);await this.legacy.published(store.task,meta);if(meta)this.rememberLegacyCache(id,{...meta,store:structuredClone(store)});return meta;
     }
     const db=await this.initialize();await this.checkNamespace(db);const previous=this.row(db,id);
     if(previous){const old=this.decode(db,previous);this.verifyIdentity(previous,store.task);await this.publishMirror(db,previous,old);this.applyHeartbeat(db,previous,old);
@@ -207,12 +228,61 @@ export class TaskJournalStore {
     return this.publishMirror(db,this.row(db,id)!,store);
   }
   private async queryDb(){const db=await this.initialize();await this.checkNamespace(db);return db;}
+  /** A view hint only, under the writer lease. Cold, running or recoverable
+   * siblings must follow the regular read/repair path. Never cache evidence. */
+  async settledChatRevision(root: string): Promise<string | undefined> {
+    if (this.mode === "legacy-json") return;
+    const db = await this.queryDb();
+    const rows = this.prep(db, `SELECT j.id,j.root_id,j.parent_id,j.scope_key,j.payload_hash,j.mirror_hash,j.pending,
+      h.id AS heartbeat FROM task_journal j LEFT JOIN task_heartbeat h ON h.id=j.id
+      WHERE j.root_id=? ORDER BY j.id LIMIT 129`).all(root) as (Row & { heartbeat: string | null })[];
+    if (rows.length < 2 || rows.length > 128) return;
+    for (const row of rows) {
+      const entry = this.cache.get(row.id);
+      if (!entry || entry.hash !== row.payload_hash || row.pending || row.mirror_hash !== entry.hash ||
+          row.heartbeat !== null || entry.store.task.kind !== "free_chat" ||
+          entry.store.task.status === "running" || entry.store.lastActiveAt !== undefined) return;
+      this.verifyIdentity(row, entry.store.task);
+    }
+    const intact = await Promise.all(rows.map(async row =>
+      sameTaskFile(this.mirrors.get(row.id), await statTaskFile(this.file(row.id)))));
+    if (intact.every(Boolean)) return sha(JSON.stringify(rows.map(row => [row.id, row.payload_hash])));
+  }
   async members(id:string){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.members(id);}const db=await this.queryDb();return this.prep(db,"SELECT id FROM task_journal WHERE root_id=? ORDER BY id").all(id).map(row=>String(row.id));}
   async ids(){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.ids();}const db=await this.queryDb();return this.prep(db,"SELECT id FROM task_journal ORDER BY id").all().map(row=>String(row.id));}
   async careerIds(){
     if(this.mode==="legacy-json")return this.ids();
     const db=await this.queryDb();
     return this.prep(db,"SELECT id FROM task_journal WHERE kind IN ('resume_tailor','interview_prep','application_strategy') ORDER BY id").all().map(row=>String(row.id));
+  }
+  // Seed only the current writer's detached memo. A changed payload, pending
+  // export, recovery or heartbeat must go through the regular read/repair path.
+  async warmInvestigationProjects(ids: string[], memo: Map<string, AnyStore>) {
+    if (this.mode !== "sqlite" || !ids.length) return;
+    const db = await this.queryDb();
+    const rows = this.prep(db, `SELECT j.id,j.root_id,j.parent_id,j.scope_key,j.payload_hash,j.mirror_hash,j.pending
+      FROM task_journal j WHERE j.id IN (SELECT value FROM json_each(?))
+      AND j.kind='project_understanding' AND j.pending=0
+      AND NOT EXISTS (SELECT 1 FROM task_heartbeat h WHERE h.id=j.id)`).all(JSON.stringify(ids)) as Row[];
+    await Promise.all(rows.map(async row => {
+      const entry = this.cache.get(row.id);
+      if (!entry || entry.hash !== row.payload_hash || row.mirror_hash !== entry.hash ||
+          entry.store.task.kind !== "project_understanding" || entry.store.task.status === "running" ||
+          entry.store.lastActiveAt !== undefined || entry.store.lastTracedSequence === undefined) return;
+      this.verifyIdentity(row, entry.store.task);
+      if (sameTaskFile(this.mirrors.get(row.id), await statTaskFile(this.file(row.id)))) {
+        memo.set(row.id, structuredClone(entry.store));
+      }
+    }));
+  }
+
+  async investigationCandidates(workspaceKey: string, rootScopeKey: string): Promise<string[]> {
+    if (this.mode === "legacy-json") return this.ids();
+    const db = await this.queryDb();
+    // Each side can use its own index. A task in both sets must appear only once.
+    return this.prep(db, `SELECT id FROM task_journal WHERE kind='project_understanding' AND json_extract(payload,'$.task.workspaceKey')=?
+      UNION SELECT id FROM task_journal WHERE kind='project_understanding' AND scope_key=? ORDER BY id`)
+      .all(workspaceKey, rootScopeKey).map(row => String(row.id));
   }
   async matchingWorkspace(kind?: string, workspaceKey?: string) {
     if (this.mode === "legacy-json") return this.ids();
@@ -231,11 +301,45 @@ export class TaskJournalStore {
     }
     return this.ids();
   }
+  async matchingBaseScope(baseScopeKey: string): Promise<string[]> {
+    if (this.mode === "legacy-json") return this.ids();
+    const db = await this.queryDb();
+    return this.prep(db, "SELECT id FROM task_journal WHERE scope_key = ? OR (scope_key >= ? AND scope_key < ?) ORDER BY id")
+      .all(baseScopeKey, `${baseScopeKey}:session:`, `${baseScopeKey}:session;`)
+      .map(row => String(row.id));
+  }
   async scoped(scope:string){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.scoped(scope);}const db=await this.queryDb();return this.prep(db,"SELECT id FROM task_journal WHERE scope_key=? ORDER BY id").all(scope).map(row=>String(row.id));}
   async legacyRoots(){if(this.mode==="legacy-json"){await this.checkLegacy();return this.legacy.legacyRoots();}const db=await this.queryDb();return this.prep(db,"SELECT id FROM task_journal WHERE root_id=id AND parent_id IS NULL AND scope_key IS NULL ORDER BY id").all().map(row=>String(row.id));}
   /** Warm summary reads only compact committed rows, without acquiring the
    * asynchronous task queue or reading the private snapshot bodies. */
   summaryRows():AgentTaskSummary[]|undefined{return this.db?this.prep(this.db,"SELECT id,kind,title,status,updated_at AS updatedAt FROM task_journal").all() as AgentTaskSummary[]:undefined;}
+  /** Keep paging and filtering in the covering index. Only active owner leases
+   * distinguish a running task from an interrupted journal after restart. */
+  summaryPage(offset: number, needle: string, state: string, live: string[]) {
+    const db = this.db;
+    if (!db) return;
+    const predicates: string[] = [], args: string[] = [];
+    if (state === "active") {
+      predicates.push("status='running' AND id IN (SELECT value FROM json_each(?))");
+      args.push(JSON.stringify(live));
+    } else if (state === "attention") {
+      predicates.push(`(status IN ('failed','paused','interrupted','budget_exhausted','awaiting_review','awaiting_answer')
+        OR (status='running' AND id NOT IN (SELECT value FROM json_each(?))))`);
+      args.push(JSON.stringify(live));
+    }
+    if (needle) {
+      // IDs and kinds are canonical lowercase ASCII. Titles may contain Unicode.
+      predicates.push("(instr(id,?) OR instr(kind,?) OR instr(task_lower(title),?))");
+      args.push(needle, needle, needle);
+    }
+    const where = predicates.length ? " WHERE " + predicates.join(" AND ") : "";
+    const total = Number(this.prep(db, "SELECT count(*) AS total FROM task_journal" + where).get(...args)!.total);
+    const tasks = this.prep(db, "SELECT id,kind,title,status,updated_at AS updatedAt FROM task_journal" + where +
+      " ORDER BY updated_at DESC,id LIMIT 50 OFFSET ?").all(...args, offset) as AgentTaskSummary[];
+    const active = new Set(live);
+    for (const task of tasks) if (task.status === "running" && !active.has(task.id)) task.status = "interrupted";
+    return { total, tasks };
+  }
   async prepareSummary(){if(this.mode==="sqlite")await this.initialize();else await this.checkLegacy();}
   close(){this.statements.clear();this.db?.close();this.db=undefined;this.directoryStamp=undefined;this.legacy.close();this.mirrors.clear();this.cache.clear();this.cacheBytes=0;this.legacyCache.clear();}
 }

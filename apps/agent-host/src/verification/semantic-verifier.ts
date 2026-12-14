@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { SEMANTIC_ISSUE_CATEGORIES, type SemanticIssue } from "@better-me/agent-contracts";
+import { LOCAL_CHAT_WINDOW, SEMANTIC_ISSUE_CATEGORIES, type SemanticIssue } from "@better-me/agent-contracts";
 import { decomposeAtomicClaims, detectCrossExperienceMisattribution } from "@better-me/core";
 import { createLocalOllamaClient, type LocalCallBudget, type LocalOllamaClient } from "../privacy/local-ollama.js";
 
@@ -200,7 +200,20 @@ function configuredSemanticVerifier(env: Record<string, string | undefined>, wra
       if (!entry || entry.remote_host || entry.remote_model || !/^(?:sha256:)?[a-f0-9]{64}$/i.test(entry.digest)) throw new SemanticVerifierError("verifier_model_missing");
       digest = normalizeDigest(entry.digest);
     }
-    const client = createLocalOllamaClient({ endpoint, model, expectedDigest: digest, generation });
+    const options = { endpoint, model, expectedDigest: digest };
+    const full = createLocalOllamaClient({ ...options, generation });
+    const short = createLocalOllamaClient({ ...options, generation: { ...generation, contextTokens: LOCAL_CHAT_WINDOW } });
+    const client: LocalOllamaClient = {
+      binding: full.binding,
+      complete(input) {
+        // The entire rendered prompt is counted, including its evidence and
+        // fences. Reserve one token per UTF-8 byte, 512 for the chat template
+        // and the full reply budget. The JSON grammar is a decoding constraint.
+        // Both clients reject overflow rather than truncating, shifting or retrying.
+        const fits = Buffer.byteLength(input.prompt) + 512 + generation.maxOutputTokens <= LOCAL_CHAT_WINDOW;
+        return (fits ? short : full).complete(input);
+      },
+    };
     return createSemanticVerifier({ adapter, model, client: wrap(client, model) });
   };
   const current = () => {

@@ -390,7 +390,7 @@ test("an authorized interview source survives restart, scopes a writing task, an
   const { AgentTaskKernel } = await import("../src/kernel/service.js");
   const { writingPlan, writingPrompt } = await import("../src/kernel/resume-text.js");
   const kernel = new AgentTaskKernel({ ownerId: selected.ownerId, directory: path.join(directory, "career-tasks"),
-    resolveWritingMemory: async (...args) => (await helper.writingOption(...args))?.receipt });
+    resolveWritingMemory: async (reference, scope, access) => (await helper.writingOption(reference, scope, access))?.receipt });
   t.after(() => kernel.close());
   const binding = { id: "fixture", label: "fixture", location: "local" as const };
   const input = { workflow: "text_v1" as const, writingPolicy: "source_rewrite" as const,

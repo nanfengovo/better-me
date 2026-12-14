@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -10,6 +11,7 @@ import { coachOutputSchema } from "@better-me/agent-contracts/career-coach-outpu
 import { buildCoachMessages } from "@better-me/agent-contracts/career-coach-protocol";
 import { MemorySaver } from "@langchain/langgraph";
 import { BUILT_IN_PRICING_ALIASES, BUILT_IN_PRICING_SEED, type PricingCatalogSnapshot } from "@better-me/core";
+import { createEvalExecutor } from "../src/evals/adapters.js";
 import { ALL_EVAL_CASES } from "../src/evals/datasets/index.js";
 import { KERNEL_E2E_CASES } from "../src/evals/datasets/kernel-e2e.js";
 import { diffEvalRuns, formatMarkdownReport, formatRunsTable } from "../src/evals/reporter.js";
@@ -185,6 +187,27 @@ test("SqliteEvalStore persists runs with 0600 permissions and strips API keys", 
   } finally {
     reopened.close();
   }
+});
+
+test("Ollama evals require an explicit loopback URL before dispatch", async () => {
+  const calls: (string | undefined)[] = [];
+  const execute = (baseUrl?: string) => createEvalExecutor(
+    { kind: "api", provider: "ollama", model: "local-fixture", baseUrl },
+    { apiInvoke: async ({ target }) => {
+      calls.push(target.baseUrl);
+      return { text: "{}" };
+    } },
+  ).execute(buildEvalPrompt(singleTurnCases[0]!), {
+    signal: new AbortController().signal,
+    validateSchema: () => ({ ok: true }),
+  });
+  for (const baseUrl of [undefined, "", "https://example.invalid/v1"]) {
+    await assert.rejects(execute(baseUrl), /eval_target_url_forbidden/);
+  }
+  assert.deepEqual(calls, []);
+  const local = ["http://127.0.0.1:11434/v1", "http://localhost:11434/v1", "http://[::1]:11434/v1"];
+  for (const baseUrl of local) assert.equal((await execute(baseUrl)).billingMode, "local-free");
+  assert.deepEqual(calls, local);
 });
 
 test("multi-channel runner supports API, local Ollama reference savings, ChatGPT account, Native CLI, bounded repair, and non-self judge", async () => {
@@ -485,12 +508,12 @@ test("Agent Host /api/v1/agent/evals routes enforce auth, consent, persistence, 
     let body: any;
     await Reflect.apply(handle, server, [
       request,
-      {
+      Object.assign(new EventEmitter(), {
         writableEnded: false,
         setHeader: (name: string, value: string) => headers.set(name.toLowerCase(), value),
         writeHead: (code: number) => { status = code; },
         end: (text: string) => { body = JSON.parse(text); },
-      },
+      }),
     ]);
     return { status, body, headers };
   };
@@ -582,6 +605,15 @@ test("Agent Host /api/v1/agent/evals routes enforce auth, consent, persistence, 
     });
     assert.equal(ssrfPrivateHttps.status, 400);
     assert.equal(ssrfPrivateHttps.body.error, "eval_target_url_forbidden");
+
+    const noOllamaUrl = await call("evals/investigation", "POST", {
+      targets: [{ kind: "api", provider: "ollama", model: "local-fixture" }],
+      maxCalls: 10,
+      consentToSend: true,
+      consentToCost: true,
+    });
+    assert.equal(noOllamaUrl.status, 400);
+    assert.equal(noOllamaUrl.body.error, "eval_target_url_forbidden");
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }

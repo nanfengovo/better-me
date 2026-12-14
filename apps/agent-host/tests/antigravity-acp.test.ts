@@ -1,3 +1,4 @@
+import { syntheticIntent } from "./fixtures/chat-intent.js";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -310,7 +311,8 @@ function createMockAcpSpawner(options: {
 
         if (method === "session/prompt") {
           const sessionId = String(params["sessionId"] ?? "");
-          const turnNumber = ++promptSeq;
+          const intent = syntheticIntent(params);
+          const turnNumber = intent ? promptSeq + 1 : ++promptSeq;
           void (async () => {
             if (options.promptStartDelayMs && options.promptStartDelayMs > 0) {
               await delay(options.promptStartDelayMs);
@@ -413,7 +415,7 @@ function createMockAcpSpawner(options: {
             });
 
             const finalJson =
-              options.replyJsonText ??
+              intent ?? options.replyJsonText ??
               JSON.stringify({
                 kind: "reply",
                 content:
@@ -858,11 +860,15 @@ test("End-to-end Antigravity ACP HTTP routes, controlled free_chat task executio
     const agyModel = usageSnap.models.find((m) => m.label === "Antigravity · gemini-4-neon-high");
     assert.ok(agyModel, "Expected Antigravity · gemini-4-neon-high in usage snapshot");
     assert.equal(agyModel.kind, "native");
-    assert.equal(agyModel.calls, 2);
-    assert.equal(agyModel.inputTokens, 3600);
-    assert.equal(agyModel.outputTokens, 840);
-    assert.equal(usageSnap.telemetry?.["Antigravity · gemini-4-neon-high"]?.cachedInputTokens, 1200);
-    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, 2);
+    assert.equal(sseEvents.filter(event => event.type === "model_finished").length, 2);
+    assert.equal(sseEvents.filter(event => event.type === "completed").length, 1);
+    assert.equal(turn2Events.filter(event => event.type === "model_finished").length, 2);
+    assert.equal(turn2Events.filter(event => event.type === "completed").length, 1);
+    assert.equal(agyModel.calls, 4);
+    assert.equal(agyModel.inputTokens, 7200);
+    assert.equal(agyModel.outputTokens, 1680);
+    assert.equal(usageSnap.telemetry?.["Antigravity · gemini-4-neon-high"]?.cachedInputTokens, 2400);
+    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, 4);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await antigravityService.close();

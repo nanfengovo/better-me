@@ -3,6 +3,8 @@ import { jdIntakePrompt, parseJdIntakeResult, jdOcrPrompt, parseJdOcrResult, stu
 import { buildCoachMessages, parseCoachPayload } from "@better-me/agent-contracts/career-coach-protocol";
 import { containsGitEvidenceSecret } from "../evidence-harvester/git-source.js";
 import { digest } from "../tasks/evidence.js";
+import { providerObservation } from "../tasks/provider-observation.js";
+import { traceModelReceipt } from "./agent-execution-trace.js";
 import { date, event, fail, hold, type Store } from "./kernel-helpers.js";
 import { modelFinishReason, modelOutputIncomplete, modelOutputText, type TaskImage } from "./model-protocol.js";
 import type { AdmittedModel, TaskExecutionContext } from "./task-execution-context.js";
@@ -37,10 +39,14 @@ async function executeBoundedModel<T extends BoundedModelTask,R>(host:BoundedMod
       if(Buffer.byteLength(JSON.stringify(s))>8*1024*1024)fail("task_storage_budget");
       options=await definition.prepare?.(s);
     },s=>event(s.task,"model",definition.modelDetail(s.task)));
-    const state=admitted.state,response=await admitted.send(definition.prompt(state),options);options=undefined;
+    const state=admitted.state,prompt=definition.prompt(state);
+    const started=performance.now();
+    const response=await admitted.send(prompt,options);options=undefined;
+    const elapsedMs=Math.ceil(performance.now()-started);
     const output=modelOutputText(response),finishReason=modelFinishReason(response);
     const incomplete=modelOutputIncomplete(response)||Boolean(finishReason&&!["stop","end_turn","eos","complete","completed"].includes(finishReason));
     await host.checkpoint(async s=>{
+      traceModelReceipt(s, elapsedMs, incomplete, providerObservation(response), prompt);
       if(output.length>limit){await host.preserveOverflow(s,output);return;}
       s.recent.push({kind:`${kind}_output`,output,finishReason});
       if(incomplete)s.task.partialOutput={text:output,finishReason};

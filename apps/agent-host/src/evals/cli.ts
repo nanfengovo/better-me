@@ -9,6 +9,7 @@ import {
   type EvalTargetSpec,
 } from "@better-me/agent-contracts";
 import { diffEvalRuns, formatDiffText, formatMarkdownReport, formatRunsTable } from "./reporter.js";
+import { InvestigationRequestSchema, investigationPreflight, runInvestigationMatrix } from "./investigation-matrix.js";
 import { runEvalMatrix } from "./runner.js";
 import { SqliteEvalStore } from "./store.js";
 import { semanticVerifierFromEnvironment } from "../verification/semantic-verifier.js";
@@ -126,7 +127,7 @@ function parseFlags(argv: string[]) {
       continue;
     }
     const key = arg.slice(2);
-    if (["no-save", "json", "help", "semantic"].includes(key)) {
+    if (["no-save", "json", "help", "semantic", "allow-live", "accept-costs"].includes(key)) {
       bools.add(key);
       continue;
     }
@@ -145,6 +146,48 @@ function parseFlags(argv: string[]) {
     }
   }
   return { positionals, multi, single, bools };
+}
+
+async function investigate({ positionals, multi, single, bools }: ReturnType<typeof parseFlags>) {
+  if (positionals.length !== 1 || [...multi.keys()].some(k => k !== "target")
+    || [...single.keys()].some(k => !["max-calls", "timeout-ms", "host"].includes(k))
+    || [...bools].some(k => !["json", "allow-live", "accept-costs"].includes(k))) {
+    throw new Error("investigation accepts only the built-in synthetic benchmark and its documented options.");
+  }
+  const targets = (multi.get("target") ?? []).map(parseTargetSpec);
+  const live = targets.some(t => t.kind !== "replay");
+  const request = InvestigationRequestSchema.parse({
+    targets,
+    maxCalls: Number(single.get("max-calls") ?? (live ? 0 : 60)),
+    timeoutMs: single.has("timeout-ms") ? Number(single.get("timeout-ms")) : undefined,
+    consentToSend: bools.has("allow-live"),
+    consentToCost: bools.has("accept-costs"),
+  });
+  const rejected = investigationPreflight(request);
+  if (rejected) throw new Error(rejected);
+  if (!live) return runInvestigationMatrix(request);
+
+  // Live comparisons always use the authenticated Host. Never forward tokens on redirects.
+  const host = new URL(single.get("host") ?? "http://127.0.0.1:5179");
+  if (!["127.0.0.1", "[::1]"].includes(host.hostname) || host.protocol !== "http:"
+    || host.username || host.password || host.pathname !== "/" || host.search || host.hash) {
+    throw new Error("investigation requires a loopback Agent Host.");
+  }
+  const token = process.env.BETTERME_AGENT_TOKEN?.trim();
+  const cookie = process.env.BETTERME_AGENT_COOKIE?.trim();
+  const owner = process.env.BETTERME_AGENT_OWNER?.trim();
+  if (!token || !cookie || !owner) {
+    throw new Error("BETTERME_AGENT_TOKEN, BETTERME_AGENT_COOKIE and BETTERME_AGENT_OWNER required for a live comparison.");
+  }
+  const response = await fetch(host.origin + "/api/v1/agent/evals/investigation", {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token, cookie, "x-betterme-owner": owner },
+    body: JSON.stringify(request),
+  });
+  const payload = await response.json() as { report?: unknown; error?: string };
+  if (!response.ok || !payload.report) throw new Error(payload.error ?? "investigation_failed");
+  return payload.report;
 }
 
 async function delegateToHost(
@@ -176,6 +219,12 @@ function printHelp() {
   console.log(`BetterMe Domain Eval CLI
 
 Commands:
+  investigation --target replay [--target <spec> ...] [--max-calls 10] [--timeout-ms 300000]
+      Fixed synthetic comparison. JSON to stdout, no SQLite. Reserve 10 calls per target.
+      Live targets require --allow-live --accept-costs --max-calls N and Host authentication
+      (BETTERME_AGENT_TOKEN, BETTERME_AGENT_COOKIE, BETTERME_AGENT_OWNER).
+      Optional --host http://127.0.0.1:5179. Native targets measure isolated CLI reasoning only.
+
   meta [--suite <id>] [--tag <tag>] [--out <file.md>] [--no-save]
       Run 0-cost offline Meta-Eval validating all golden passes and fail fixtures.
 
@@ -210,6 +259,10 @@ async function main() {
     return;
   }
 
+  if (command === "investigation") {
+    console.log(JSON.stringify(await investigate({ positionals, multi, single, bools }), null, 2));
+    return;
+  }
   const dbPath = single.get("db");
   const store = bools.has("no-save") ? undefined : new SqliteEvalStore(dbPath);
   const outPath = single.get("out");

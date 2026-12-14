@@ -1,3 +1,4 @@
+import { syntheticIntent } from "./fixtures/chat-intent.js";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
 import fs from "node:fs/promises";
@@ -192,7 +193,7 @@ function createMultiAccountMockAcpSpawner(options: {
             });
             continue;
           }
-          const replyPayload = JSON.stringify({
+          const replyPayload = syntheticIntent(params) ?? JSON.stringify({
             kind: "reply",
             content: geminiDir
               ? `来自副号 (${geminiDir}) 的职业规划分析结果。`
@@ -668,10 +669,15 @@ test("End-to-end HTTP multi-account routes, cryptographic model/effort task bind
 
   const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "betterme-hub-http-"));
   const runner = new FixtureNativeProcess();
-  runner.text = JSON.stringify({
+  const run = runner.run.bind(runner);
+  const answer = JSON.stringify({
     kind: "reply",
     content: "多账号 CLI 推理完成：已基于绑定模型与思考档位返回建议。",
   });
+  runner.run = input => {
+    runner.text = syntheticIntent(input.stdin) ?? answer;
+    return run(input);
+  };
   runner.usage = { input_tokens: 600, cached_input_tokens: 200, output_tokens: 120 };
 
   const { spawnProcess } = createMultiAccountMockAcpSpawner();
@@ -865,6 +871,7 @@ test("End-to-end HTTP multi-account routes, cryptographic model/effort task bind
     assert.equal(codexTask.status, "awaiting_answer");
     assert.equal(codexTask.kind, "free_chat");
     assert.equal(codexTask.reply?.meta?.effort, "high");
+    assert.equal(codexTask.reply?.content, JSON.parse(answer).content);
     const lastCodexExec = runner.executions.at(-1)!;
     assert.ok(
       lastCodexExec.args.includes("--model") &&
@@ -932,14 +939,14 @@ test("End-to-end HTTP multi-account routes, cryptographic model/effort task bind
       models: Array<{ label: string; calls: number }>;
       history?: Array<{ providers?: Record<string, { calls: number }> }>;
     };
-    assert.ok(usageSnap.models.some((m) => m.label === `codex@${codexSubId} · o3` && m.calls === 1));
+    assert.ok(usageSnap.models.some((m) => m.label === `codex@${codexSubId} · o3` && m.calls === 2));
     assert.ok(
       usageSnap.models.some(
-        (m) => m.label === `Antigravity (${agySubId}) · gemini-4-neon-high` && m.calls === 1,
+        (m) => m.label === `Antigravity (${agySubId}) · gemini-4-neon-high` && m.calls === 2,
       ),
     );
-    assert.equal(usageSnap.history?.[0]?.providers?.["codex"]?.calls, 1);
-    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, 1);
+    assert.equal(usageSnap.history?.[0]?.providers?.["codex"]?.calls, 2);
+    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, 2);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await agyService.close();

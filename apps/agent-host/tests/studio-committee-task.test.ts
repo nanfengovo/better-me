@@ -59,6 +59,13 @@ test("four independent roles, cross reviews and final review execute inside the 
   const f = await fixture(t); let calls = 0, task = await f.kernel.createTask(input(), access);
   await f.kernel.run(task.id, "start", command(task), execution(async (...args) => { calls++; return scripted(...args); }), access);
   task = await settled(f.kernel, task.id); assert.equal(task.status, "completed", task.error); assert.equal(calls, 14); assert.equal(task.usage.modelCalls, 14); assert.equal(task.usage.toolCalls, 7);
+  const starts = task.events.filter(entry => entry.kind === "model" || entry.kind === "tool_call");
+  assert.equal(starts.length, 21);
+  for (const start of starts) {
+    const returned = task.events.filter(entry => entry.trace?.resultOf === start.sequence);
+    assert.equal(returned.length, 1, "every live dispatch has one response, including frozen evidence pages");
+    assert.equal(returned[0]!.trace?.outcome, "ok");
+  }
   assert.equal(task.result?.roles.length, 7); assert.equal(task.result?.status, "completed"); assert.equal(task.result?.claims[0]?.contribution, "unknown"); assert.ok(f.checks() > 20);
   const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { recent: Array<{ prompt?: string; output?: string }>; committeeState: { snapshot: { evidence: Array<{ excerpt: string }> }; completed: unknown[] } };
   assert.equal(stored.committeeState.snapshot.evidence[0]?.excerpt, statement); assert.equal(stored.committeeState.completed.length, 14);

@@ -1,3 +1,4 @@
+import { ProjectIndex } from "../memory/project-index.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -19,9 +20,28 @@ export type StudioRecord<T = unknown> = { kind: string; id: string; revision: nu
  * No MemorySaver fallback: failure to open/persist is explicitly unavailable. */
 export class StudioArtifactStore {
   private db: DatabaseSync;
+  private static readonly MAX_ROW_CACHE_ENTRIES = 512;
+  private static readonly MAX_ROW_CACHE_CHARS = 16 * 1024 * 1024;
   private readonly statements = new Map<string, StatementSync>();
-  private readonly rowCache = new Map<string, { revision: number; hash: string; payload: string; updatedAt: string }>();
+  private readonly rowCache = new Map<string, { revision: number; hash: string; payload: string; updatedAt: string; value: unknown }>();
+  private rowCacheChars = 0;
   private closed = false;
+  private memoryIndex?: ProjectIndex;
+  projectIndex() {
+    if (this.closed) throw new StudioError("studio_store_closed", 503);
+    return this.memoryIndex ??= new ProjectIndex(this.db, this.ownerId);
+  }
+  unindexedProjectReferences<T>(workspace: string, projectKey?: string) {
+    this.projectIndex();
+    return this.prep(`SELECT a.id,a.revision,a.hash,a.payload,a.updated_at FROM artifacts a
+      LEFT JOIN memory_vectors v ON v.account_id=? AND v.ref=a.id
+      WHERE a.kind='project-source-memory' AND v.ref IS NULL AND json_extract(a.payload,'$.status')='active'
+      AND (json_extract(a.payload,'$.scope.workspaceKey')=? OR
+        (? IS NULL AND substr(json_extract(a.payload,'$.scope.workspaceKey'),1,length(?))=?))
+      AND (? IS NULL OR json_extract(a.payload,'$.scope.projectKey')=?)`)
+      .all(this.ownerId, workspace, projectKey ?? null, workspace, workspace, projectKey ?? null, projectKey ?? null)
+      .map(row => this.decodeRow<T>("project-source-memory", keySchema.parse(row["id"]), row));
+  }
   constructor(readonly ownerId: string, directory: string) {
     if (!ownerId || ownerId.length > 240 || !path.isAbsolute(directory)) throw new StudioError("invalid_studio_store", 503);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -34,10 +54,30 @@ export class StudioArtifactStore {
     this.db = new DatabaseSync(file, { allowExtension: false });
     try {
       this.db.exec("PRAGMA busy_timeout=0; PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=4194304; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; CREATE TABLE IF NOT EXISTS studio_owner(id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL); CREATE TABLE IF NOT EXISTS artifacts(kind TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,hash TEXT NOT NULL,payload TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS artifacts_kind_updated ON artifacts(kind,updated_at DESC,id);");
+      this.db.exec(`CREATE TABLE IF NOT EXISTS memory_notes (
+        account_id TEXT NOT NULL, kind TEXT NOT NULL, source_ref TEXT NOT NULL, revision INTEGER NOT NULL,
+        scope_id TEXT NOT NULL, epistemic_status TEXT NOT NULL, outbound_policy TEXT NOT NULL,
+        valid_from TEXT NOT NULL, valid_until TEXT, recorded_at TEXT NOT NULL,
+        PRIMARY KEY(account_id,kind,source_ref,revision));
+        CREATE INDEX IF NOT EXISTS active_notes_by_scope ON memory_notes(account_id,kind,scope_id,valid_until);
+        CREATE INDEX IF NOT EXISTS artifact_memory_scope ON artifacts(kind,json_extract(payload,'$.scope.workspaceKey'),json_extract(payload,'$.scope.resumeId'));`);
       this.db.prepare("INSERT OR IGNORE INTO studio_owner(id,owner) VALUES(1,?)").run(ownerId);
       if (this.db.prepare("SELECT owner FROM studio_owner WHERE id=1").get()?.["owner"] !== ownerId) throw new StudioError("studio_owner_mismatch", 403);
     } catch (error) { this.db.close(); throw error; }
   }
+  private trackNote<T>(record: StudioRecord<T>) {
+    const { kind, id, revision, updatedAt } = record;
+    if (!["resume-correction-memory", "project-source-memory", "interview-practice-gaps"].includes(kind)) return;
+    const value = record.value as { scope?: unknown; projectId?: string; status?: string; withdrawn?: boolean; workspace?: string };
+    const scope = studioHash([value.scope ?? value.workspace, value.projectId]);
+    const epistemic = kind === "interview-practice-gaps" ? "hypothesis" : value.status === "active" ? "user_confirmed" : "transcript_verified";
+    this.prep("UPDATE memory_notes SET valid_until=? WHERE account_id=? AND kind=? AND source_ref=? AND valid_until IS NULL")
+      .run(updatedAt, this.ownerId, kind, id);
+    if (value.status === "revoked" || value.withdrawn) return;
+    this.prep("INSERT INTO memory_notes VALUES (?,?,?,?,?,?,?,?,NULL,?)")
+      .run(this.ownerId, kind, id, revision, scope, epistemic, "local_only", updatedAt, updatedAt);
+  }
+
   private prep(sql: string): StatementSync {
     if (this.db.prepare !== nativePrepare) return this.db.prepare(sql);
     let stmt = this.statements.get(sql);
@@ -47,15 +87,28 @@ export class StudioArtifactStore {
     }
     return stmt;
   }
-  private rememberRow(kind: string, id: string, revision: number, hash: string, payload: string, updatedAt: string): void {
+  private deleteCachedRow(cacheKey: string): void {
+    const existing = this.rowCache.get(cacheKey);
+    if (existing) {
+      this.rowCacheChars -= existing.payload.length;
+      this.rowCache.delete(cacheKey);
+    }
+  }
+  private rememberRow(kind: string, id: string, revision: number, hash: string, payload: string, updatedAt: string, value: unknown): void {
     const cacheKey = `${kind}\0${id}`;
-    this.rowCache.delete(cacheKey);
+    this.deleteCachedRow(cacheKey);
     if (payload.length <= 262_144) {
-      if (this.rowCache.size >= 512) {
+      const cloned = structuredClone(value);
+      while (
+        this.rowCache.size >= StudioArtifactStore.MAX_ROW_CACHE_ENTRIES ||
+        (this.rowCache.size > 0 && this.rowCacheChars + payload.length > StudioArtifactStore.MAX_ROW_CACHE_CHARS)
+      ) {
         const oldest = this.rowCache.keys().next().value;
-        if (oldest !== undefined) this.rowCache.delete(oldest);
+        if (oldest === undefined) break;
+        this.deleteCachedRow(oldest);
       }
-      this.rowCache.set(cacheKey, { revision, hash, payload, updatedAt });
+      this.rowCache.set(cacheKey, { revision, hash, payload, updatedAt, value: cloned });
+      this.rowCacheChars += payload.length;
     }
   }
   private decodeRow<T>(kind: string, id: string, row: Record<string, unknown>): StudioRecord<T> {
@@ -67,11 +120,13 @@ export class StudioArtifactStore {
     const cacheKey = `${kind}\0${id}`;
     const cached = this.rowCache.get(cacheKey);
     if (cached && cached.revision === revision && cached.hash === hash && cached.payload === payload && cached.updatedAt === updatedAt) {
-      return { kind, id, revision, hash, value: JSON.parse(payload) as T, updatedAt };
+      this.rowCache.delete(cacheKey);
+      this.rowCache.set(cacheKey, cached);
+      return { kind, id, revision, hash, value: structuredClone(cached.value) as T, updatedAt };
     }
     const value = JSON.parse(payload) as T;
     if (sha256(payload) !== hash && studioHash(value) !== hash) throw new StudioError("studio_artifact_hash_mismatch", 503);
-    this.rememberRow(kind, id, revision, hash, payload, updatedAt);
+    this.rememberRow(kind, id, revision, hash, payload, updatedAt, value);
     return { kind, id, revision, hash, value, updatedAt };
   }
   get<T = unknown>(kind: string, id: string): StudioRecord<T> | undefined {
@@ -92,6 +147,16 @@ export class StudioArtifactStore {
       return this.decodeRow<T>(kind, id, row);
     });
   }
+  practiceReferences<T>(scope?: string) {
+    if (this.closed) throw new StudioError("studio_store_closed", 503);
+    const kind = "interview-practice-gaps";
+    const rows = this.prep(`SELECT id,revision,hash,payload,updated_at FROM artifacts
+      WHERE kind=? AND json_extract(payload,'$.withdrawn') IS NOT 1
+      AND (? IS NULL OR json_extract(payload,'$.practiceScope')=?
+        OR json_type(payload,'$.practiceScope') IS NULL)
+      ORDER BY updated_at DESC,id`).all(kind, scope ?? null, scope ?? null);
+    return rows.map(row => this.decodeRow<T>(kind, keySchema.parse(row["id"]), row));
+  }
   activeMemoryReferences(kind: string, scope: { workspaceKey: string; resumeId: string; sourceFingerprint: string }) {
     if (this.closed) throw new StudioError("studio_store_closed", 503);
     keySchema.parse(kind);
@@ -104,6 +169,36 @@ export class StudioArtifactStore {
       const { id, revision } = this.decodeRow(kind, keySchema.parse(row["id"]), row);
       return { id, revision };
     });
+  }
+  correctionMemories<T>(kind: string, scope: { workspaceKey: string; resumeId: string; sourceFingerprint?: string }) {
+    if (this.closed) throw new StudioError("studio_store_closed", 503);
+    keySchema.parse(kind);
+    const rows = this.prep(`SELECT id,revision,hash,payload,updated_at FROM artifacts
+      WHERE kind=? AND json_extract(payload,'$.status') <> 'revoked'
+        AND json_extract(payload,'$.scope.workspaceKey')=? AND json_extract(payload,'$.scope.resumeId')=?
+        AND (? IS NULL OR json_extract(payload,'$.scope.sourceFingerprint')=?) ORDER BY updated_at DESC,id LIMIT 1000`)
+      .all(kind, scope.workspaceKey, scope.resumeId, scope.sourceFingerprint ?? null, scope.sourceFingerprint ?? null);
+    return rows.map(row => this.decodeRow<T>(kind, keySchema.parse(row["id"]), row));
+  }
+  activeProjectCorrections<T>(workspace: string, resumeId: string, projectIds: string[]) {
+    if (!projectIds.length) return [];
+    const rows = this.prep(`SELECT a.id,a.revision,a.hash,a.payload,a.updated_at FROM artifacts a
+      LEFT JOIN memory_notes n ON n.account_id=? AND n.kind=a.kind AND n.source_ref=a.id AND n.revision=a.revision
+      WHERE a.kind='resume-correction-memory' AND json_extract(a.payload,'$.status')='active'
+        AND json_extract(a.payload,'$.scope.workspaceKey')=? AND json_extract(a.payload,'$.scope.resumeId')=?
+        AND (n.source_ref IS NULL OR (n.valid_until IS NULL AND n.epistemic_status='user_confirmed'))
+        AND (json_extract(a.payload,'$.projectId') IS NULL OR json_extract(a.payload,'$.projectId') IN (SELECT value FROM json_each(?)))
+      ORDER BY a.updated_at DESC,a.id LIMIT 1000`).all(this.ownerId, workspace, resumeId, JSON.stringify(projectIds));
+    return rows.map(row => this.decodeRow<T>("resume-correction-memory", keySchema.parse(row["id"]), row));
+  }
+  projectMemories<T>(kind: string, scope: { workspaceKey: string; projectKey: string }) {
+    if (this.closed) throw new StudioError("studio_store_closed", 503);
+    keySchema.parse(kind);
+    return this.prep(`SELECT id,revision,hash,payload,updated_at FROM artifacts
+      WHERE kind=? AND json_extract(payload,'$.status')='active'
+        AND json_extract(payload,'$.scope.workspaceKey')=? AND json_extract(payload,'$.scope.projectKey')=?
+      ORDER BY updated_at DESC,id LIMIT 5000`).all(kind, scope.workspaceKey, scope.projectKey)
+      .map(row => this.decodeRow<T>(kind, keySchema.parse(row["id"]), row));
   }
   interviewSources(scope: InterviewSourceScope, limit: number, offset: number) {
     if (this.closed) throw new StudioError("studio_store_closed", 503);
@@ -166,10 +261,12 @@ export class StudioArtifactStore {
       if (previousRevision !== expectedRevision) throw new StudioError("studio_revision_conflict");
       if (!prevRow && Number(this.prep("SELECT count(*) AS count FROM artifacts").get()?.["count"]) >= 10_000) throw new StudioError("studio_store_capacity", 413);
       this.prep("INSERT INTO artifacts(kind,id,revision,hash,payload,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET revision=excluded.revision,hash=excluded.hash,payload=excluded.payload,updated_at=excluded.updated_at").run(kind, id, record.revision, record.hash, payload, record.updatedAt);
+      if (record.kind === "project-source-memory") this.memoryIndex?.invalidate();
+      this.trackNote(record);
       this.db.exec("COMMIT");
-      this.rememberRow(kind, id, record.revision, record.hash, payload, record.updatedAt);
+      this.rememberRow(kind, id, record.revision, record.hash, payload, record.updatedAt, record.value);
       return record;
     } catch (error) { try { this.db.exec("ROLLBACK"); } catch { /* BEGIN failure owns no transaction */ } throw error; }
   }
-  close() { if (!this.closed) { this.rowCache.clear(); this.statements.clear(); this.db.close(); this.closed = true; } }
+  close() { if (!this.closed) { this.rowCache.clear(); this.rowCacheChars = 0; this.statements.clear(); this.db.close(); this.closed = true; } }
 }

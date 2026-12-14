@@ -9,6 +9,11 @@ import { AgentTaskKernel,type CareerTaskRuntime } from "../src/kernel/service.js
 import { readPrivateJson } from "../src/identity/private-json.js";
 import { recordProviderObservation } from "../src/tasks/provider-observation.js";
 
+/** Telemetry stays content-free. Owner-visible digests are checked separately. */
+const telemetry = (trace: unknown) => { const { digest: _d, memory: _m, compaction: _c, ...rest } = (trace ?? {}) as Record<string, unknown>; return rest; };
+const digestSecrets = /apiKey|sourceFingerprint|providerObservation|providerCallOrdinal|Authorization|Bearer /u;
+
+
 const access={session:"synthetic-refine-session",valid:async()=>true};
 const source={targetRef:{kind:"claim_text" as const,experienceId:"synthetic-exp",claimId:"synthetic-claim",locale:"zh" as const},text:"参与设备联调。",label:"合成经历"};
 const input=(key="synthetic-refine-task"):ExperienceRefineTaskCreate=>({kind:"experience_refine",workspaceKey:"synthetic-writing",objective:"只打磨当前字段，不编造。",refinement:{source},
@@ -43,6 +48,17 @@ test("questions, confirmed corrections and fact/JSON repairs share the same coun
   assert.equal(task.usage.modelCalls,3);assert.equal(task.usage.toolCalls,0);assert.equal(task.turn,2);assert.equal(task.conversation.messages.length,4);assert.equal(task.refinementReply?.proposedText,"按任务编号关联日志，定位设备回执问题。");
   const stored=await readPrivateJson(path.join(directory,`${task.id}.json`)) as {recent:{output?:string;providerObservation?:unknown;providerCallOrdinal?:number}[]};
   const rejected=stored.recent.find(item=>item.output===invalid);assert.deepEqual(rejected?.providerObservation,{wallMs:35,inputTokens:180,outputTokens:30});assert.equal(rejected?.providerCallOrdinal,2);
+  const sends = task.events.filter(item => item.kind === "model");
+  assert.deepEqual(sends.map(item => item.trace?.turn), [1, 2, 2]);
+  assert.deepEqual(sends.map(item => item.trace?.attempt), [1, 1, 2]);
+  const receipt = task.events.find(item => item.trace?.resultOf === sends[1]!.sequence)!;
+  assert.equal(receipt.trace?.phase, "experience_refine");
+  assert.equal(receipt.trace?.inputTokens, 180);
+  assert.equal(receipt.trace?.outputTokens, 30);
+  const context = sends[1]!.trace?.context ?? receipt.trace?.context;
+  assert.ok(context?.parts.some(item => item.kind === "resume" && item.afterBytes > 0));
+  assert.doesNotMatch(JSON.stringify(task.events.map(item => telemetry(item.trace))), /设备联调|任务编号|80%|synthetic-claim/);
+  assert.doesNotMatch(JSON.stringify(task.events.map(item => item.trace)), digestSecrets);
   await assert.rejects(kernel.run(task.id,"answer",{...command(task),sourceFingerprint:"changed",supplementConfirmed:true,message:{id:"supp-3",role:"user",content:"新补充"}},runtime,access),/source_changed_new_comparison_required/);assert.equal(calls,3);
 });
 

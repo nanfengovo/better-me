@@ -1,4 +1,4 @@
-import type { AgentTask, CareerTaskBudget } from "@better-me/agent-contracts";
+import { conversationStopReason, type AgentTask, type CareerTaskBudget } from "@better-me/agent-contracts";
 import { safeCode } from "../tasks/evidence.js";
 import { activeLeaseMs, charge, event, fail, hold, stage, type AnyStore, type CareerTaskAccess, type CareerTaskRuntime } from "./kernel-helpers.js";
 
@@ -12,7 +12,7 @@ export type Active = {
   readonly runtime:CareerTaskRuntime;
   readonly access:CareerTaskAccess;
 };
-type RunEntry={lease:Active;heartbeat?:ReturnType<typeof setInterval>;elapsed?:ReturnType<typeof setTimeout>;ticking:boolean;stopping?:Promise<void>};
+type RunEntry={lease:Active;projects?:Map<string, number>;heartbeat?:ReturnType<typeof setInterval>;elapsed?:ReturnType<typeof setTimeout>;ticking:boolean;stopping?:Promise<void>};
 type RootClock={members:Map<string,AnyStore>;ledger:{budget:CareerTaskBudget;usage:{activeMs:number}}};
 type StopCommit={store:AnyStore;reason:string;change:()=>void};
 type Host={
@@ -57,7 +57,8 @@ export class TaskRunLifecycle {
     // if its caller was awaiting a successful journal export.
     const guardedRuntime:CareerTaskRuntime={...runtime,reasoner:(...args)=>{if(!this.current(id,a)||args[1].aborted)fail("stale_task_turn");return runtime.reasoner(...args);},release:runtime.release?()=>runtime.release?.():undefined};
     const a:Active={token:s.runGeneration,startRevision:s.task.revision+1,session:access.session,controller:new AbortController(),access,runtime:guardedRuntime};
-    this.runs.set(id,{lease:a,ticking:false});return a;
+    const refs = s.task.kind === "free_chat" ? s.task.conversation.context?.investigation?.projects : undefined;
+    this.runs.set(id,{lease:a,ticking:false,projects: refs && new Map(refs.map(ref => [ref.sessionId,ref.revision]))});return a;
   }
   /** Check after every async admission/review, and again before adoption. */
   current(id:string,a:Active){return !this.closed&&!this.revoked.has(a.session)&&!!this.entry(id,a)&&!a.controller.signal.aborted;}
@@ -74,6 +75,17 @@ export class TaskRunLifecycle {
   discard(runtime:CareerTaskRuntime){try{runtime.release?.();}catch{/* cleanup must not mask the original failure */}}
   release(id:string,a:Active){const entry=this.entry(id,a);if(!entry)return;this.clearTimers(entry);this.runs.delete(id);this.discard(a.runtime);}
   fenceContext(s:AnyStore){const a=this.get(s.task.id);if(a){this.abort(s.task.id,a,"project_context_changed");this.release(s.task.id,a);}charge(s);delete s.lastActiveAt;s.runGeneration++;}
+
+  // Every change to a selected project invalidates the turn's version-bound grant.
+  // Stop aborts synchronously. Its durable pause runs after this writer releases.
+  fenceProjectReaders(projectId: string, revision: number) {
+    for (const [id, entry] of this.runs) {
+      const selected = entry.projects?.get(projectId);
+      if (selected !== undefined && selected !== revision) {
+        void this.stop(id, entry.lease, "paused", "project_context_changed").catch(() => {});
+      }
+    }
+  }
 
   arm(state:RootClock){
     const running=[...state.members.values()].filter(member=>{const a=this.get(member.task.id);return member.lastActiveAt!==undefined&&member.task.status==="running"&&a&&this.owns(member,a);});
@@ -113,7 +125,8 @@ export class TaskRunLifecycle {
     const entry=this.entry(id,a);if(!entry)return Promise.resolve();if(entry.stopping)return entry.stopping;
     entry.stopping=Promise.resolve().then(()=>this.host.serial(async()=>{
       if(!this.entry(id,a))return;const s=await this.host.load(id);if(s.task.status!=="running"||s.runGeneration!==a.token)return;
-      await this.commitStops([{store:s,reason,change:()=>{this.host.beforeStop(s,reason);hold(s,status,reason);event(s.task,"stopped",reason);}}]);
+      await this.commitStops([{store:s,reason,change:()=>{this.host.beforeStop(s,reason);hold(s,status,reason);
+        event(s.task,"stopped",reason,s.task.kind==="free_chat"?{stage:"stopped",reason:conversationStopReason(reason)}:undefined);}}]);
       this.arm(await this.host.root(s));
     },true)).finally(()=>this.release(id,a));
     this.abort(id,a,reason);return entry.stopping;

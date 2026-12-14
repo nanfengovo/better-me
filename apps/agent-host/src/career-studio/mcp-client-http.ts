@@ -233,16 +233,19 @@ export function createMcpClientHttp<OwnerAccess>(options: {
         if (request.method !== "POST") throw new McpClientHttpError("mcp_client_method_not_allowed", 405);
         const route = pathname.slice(prefix.length + 1), body = await options.readBody(request);
         if (Buffer.byteLength(JSON.stringify(body) ?? "") > 256_000) throw new McpClientHttpError("mcp_client_input_limit", 413);
-        if (route === "code") {
+        if (route === "code" || route === "call") {
           const controller = new AbortController();
           const cancel = () => controller.abort();
           response.once("close", cancel);
           try {
-            options.sendJson(response, 200, await runCode(body, ownerAccess, controller.signal));
+            const payload = route === "code"
+              ? await runCode(body, ownerAccess, controller.signal)
+              : await call(body, ownerAccess, controller.signal);
+            options.sendJson(response, 200, payload);
           } finally { response.off("close", cancel); }
           return true;
         }
-        const data = route === "servers" ? await listServers(ownerAccess) : route === "manifest-preview" ? await previewManifest(body, ownerAccess) : route === "connect" ? await connect(body, ownerAccess) : route === "call-preview" ? await previewCall(body, ownerAccess) : route === "call" ? await call(body, ownerAccess) : route === "read" ? await read(body, ownerAccess) : route === "disconnect" ? await disconnect(body, ownerAccess) : undefined;
+        const data = route === "servers" ? await listServers(ownerAccess) : route === "manifest-preview" ? await previewManifest(body, ownerAccess) : route === "connect" ? await connect(body, ownerAccess) : route === "call-preview" ? await previewCall(body, ownerAccess) : route === "read" ? await read(body, ownerAccess) : route === "disconnect" ? await disconnect(body, ownerAccess) : undefined;
         if (data === undefined) throw new McpClientHttpError("mcp_client_route_not_found", 404);
         options.sendJson(response, 200, data);
       } catch (error) { const code = error instanceof McpClientHttpError || error instanceof CareerMcpError ? error.code : error instanceof z.ZodError ? "invalid_mcp_client_input" : "mcp_client_operation_failed"; options.sendJson(response, error instanceof McpClientHttpError ? error.status : error instanceof z.ZodError ? 400 : 409, { error: code }); }

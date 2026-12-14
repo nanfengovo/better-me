@@ -1,3 +1,6 @@
+import { EvidenceAccessError } from "../sources/errors.js";
+import { passageSample } from "./passage-sample.js";
+import { buildProjectProfileSummary, extractPdfWithAtsPreflight } from "./project-profile.js";
 import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
@@ -5,14 +8,14 @@ import os from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import type { UnderstandingEvidence, UnderstandingGrant } from "@better-me/agent-contracts";
 
-export class EvidenceAccessError extends Error {
-  constructor(readonly code: string, message: string) { super(message); this.name = "EvidenceAccessError"; }
-}
+export { EvidenceAccessError };
 
-export type EvidenceRequest = { operation: "list" | "search" | "read"; path?: string; query?: string; startLine?: number; endLine?: number; offset?: number; length?: number; maxEvidenceFiles?: number };
+export type EvidenceRequest = { operation: "list" | "search" | "read" | "profile"; path?: string; query?: string; startLine?: number; endLine?: number; offset?: number; length?: number; maxEvidenceFiles?: number; sample?: boolean };
 export type EvidenceResult = {
   evidence: UnderstandingEvidence[];
   entries?: { path: string; kind: "file" | "directory" }[];
+  profileLines?: string[];
+  suggestedReadTargets?: string[];
   truncated: boolean;
   skipped?: number;
   searchCaveat?: {
@@ -24,7 +27,8 @@ export type EvidenceResult = {
 
 const excludedDirectories = new Set(["node_modules", "vendor", "dist", "build", "target", "bin", "obj", "coverage", "out", "output", "logs", "log", "backups", "cache"]);
 const textExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".cs", ".csproj", ".sln", ".fs", ".vb", ".py", ".go", ".rs", ".java", ".kt", ".swift", ".c", ".h", ".cpp", ".hpp", ".vue", ".svelte", ".html", ".css", ".scss", ".md", ".mdx", ".txt", ".json", ".xml", ".yaml", ".yml", ".toml",
-  ".razor", ".sql", ".proto", ".ipynb", ".sh", ".props", ".targets"]);
+  ".razor", ".sql", ".proto", ".ipynb", ".sh", ".props", ".targets", ".pdf"]);
+const MAX_PDF_SOURCE_BYTES = 12 * 1024 * 1024;
 const textBasenames = new Set(["dockerfile", "makefile"]);
 // Conservative screening, not a complete DLP guarantee. User consent still controls disclosure.
 const secretContent = /-----BEGIN (?:[A-Z ]*PRIVATE KEY)|\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}|\b(?:password|passwd|pwd|api[_-]?key|access[_-]?token|client[_-]?secret|connection[_-]?strings?)["']?\s*[=:]\s*(?:["'][^"'\n]+["']|[^\s;,}"']+)|(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s/:]+:[^\s/@]+@/i;
@@ -114,7 +118,7 @@ export class EvidenceBroker {
     if (resolvedBroad.includes(canonical) || canonical.split(path.sep).filter(Boolean).some(deniedPart)) {
       throw new EvidenceAccessError("grant_too_broad", "Grant a specific source project, not a home, system, hidden or data directory.");
     }
-    if (stat.isFile() && (!this.isSource(canonical) || stat.nlink > 1 || stat.size > this.maxFileBytes)) throw new EvidenceAccessError("grant_path_denied", "An exact-file grant must be an allowlisted, bounded source file without hard links.");
+    if (stat.isFile() && (!this.isSource(canonical) || stat.nlink > 1 || stat.size > (canonical.toLowerCase().endsWith(".pdf") ? MAX_PDF_SOURCE_BYTES : this.maxFileBytes))) throw new EvidenceAccessError("grant_path_denied", "An exact-file grant must be an allowlisted, bounded source file without hard links.");
     // Persist exact-file scope in the opaque grant ID without broadening the shared grant contract.
     return { id: `${stat.isFile() ? "file_grant" : "grant"}_${randomUUID()}`, path: canonical, label: path.basename(canonical), createdAt: new Date().toISOString() };
   }
@@ -132,6 +136,15 @@ export class EvidenceBroker {
       if (relative && relative !== path.basename(grant.path)) throw new EvidenceAccessError("path_denied", "This grant permits only its exact file, never the parent directory.");
       relative = path.basename(grant.path);
       if (request.operation === "list") return { evidence: [], entries: [{ path: relative, kind: "file" }], truncated: false };
+      if (request.operation === "profile") {
+        const source = await this.textFile(grant, relative, signal, resolvedForbidden);
+        return {
+          evidence: [],
+          profileLines: [`file(${relative}): ${source.lines.length} lines, ${source.text.length} chars`],
+          suggestedReadTargets: [relative],
+          truncated: false,
+        };
+      }
       if (request.operation === "search") {
         if (!request.query?.trim() || request.query.length > 200) throw new EvidenceAccessError("query_invalid", "Provide a literal search query of 1–200 characters.");
         const source = await this.textFile(grant, relative, signal, resolvedForbidden);
@@ -176,6 +189,23 @@ export class EvidenceBroker {
       return { evidence: [this.record(grant, relative, source.hash, pageStartLine, pageEndLine, excerpt, source.text, coordinates, source.lineStarts)], truncated: boundedEnd < end };
     }
     if (!(await fs.lstat(resolved)).isDirectory()) throw new EvidenceAccessError("directory_required", "List and search require a directory.");
+    if (request.operation === "profile") {
+      const profile = await buildProjectProfileSummary({
+        canonicalRoot: resolved,
+        rootId: relative || ".",
+        rootLabel: grant.label,
+        isDeniedSegment: deniedPart,
+        isAllowedFile: (name) => this.isSource(name),
+        assertNotPrivate: (candidate) => this.assertNotPrivate(candidate, resolvedForbidden),
+        signal,
+      });
+      return {
+        evidence: [],
+        profileLines: profile.summaryLines,
+        suggestedReadTargets: profile.keyReadTargets,
+        truncated: false,
+      };
+    }
     if (request.operation === "list") {
       const entries: NonNullable<EvidenceResult["entries"]> = [];
       let scanned = 0;
@@ -193,6 +223,7 @@ export class EvidenceBroker {
     }
     if (request.operation !== "search" || !request.query?.trim() || request.query.length > 200) throw new EvidenceAccessError("query_invalid", "Provide a literal search query of 1–200 characters.");
     const query = request.query.toLowerCase();
+    const sample = request.sample ? passageSample(query) : undefined;
     const evidence: UnderstandingEvidence[] = [];
     const queue = [relative];
     let scanned = 0, files = 0, skipped = 0, matchedFiles = 0;
@@ -204,6 +235,8 @@ export class EvidenceBroker {
         signal?.throwIfAborted();
         if (++scanned >= 2000 || files >= 100 || evidence.length >= 20 || matchedFiles >= maxEvidenceFiles) break;
         if (deniedPart(entry.name) || entry.isSymbolicLink()) continue;
+        if (sample && (/(?:^|[._-])(?:logs?|coverage(?:report)?|changelog|generated|bundle|min)(?:[._-]|$)/iu.test(entry.name)
+          || /Logs$/u.test(entry.name) || /[-_]\d{8}\.txt$/u.test(entry.name))) { skipped++; continue; }
         const child = path.join(current, entry.name);
         try { await this.assertNotPrivate(path.join(grant.path, child), resolvedForbidden); }
         catch (error) { if (error instanceof EvidenceAccessError) { skipped++; continue; } throw error; }
@@ -212,6 +245,14 @@ export class EvidenceBroker {
         files++;
         try {
           const source = await this.textFile(grant, child, signal, resolvedForbidden), before = evidence.length;
+          if (sample) {
+            sample.consider(child, source.lines, (from, to) => {
+              const start = source.lineStarts[from - 1]!;
+              const end = source.lineStarts[to - 1]! + source.lines[to - 1]!.length;
+              return this.record(grant, child, source.hash, from, to, source.text.slice(start, end), source.text, undefined, source.lineStarts);
+            });
+            continue;
+          }
           for (let index = 0; index < source.lines.length && evidence.length < 20; index++) {
             const line = source.lines[index]!;
             if (line.toLowerCase().includes(query) && line.length <= 2000) evidence.push(this.record(grant, child, source.hash, index + 1, index + 1, line, source.text, undefined, source.lineStarts));
@@ -220,6 +261,7 @@ export class EvidenceBroker {
         } catch (error) { signal?.throwIfAborted(); if (!(error instanceof EvidenceAccessError)) throw error; skipped++; }
       }
     }
+    if (sample) return { evidence: sample.select(Math.min(3, maxEvidenceFiles)), skipped, truncated: true };
     return { evidence, skipped, truncated: queue.length > 0 || scanned >= 2000 || files >= 100 || evidence.length >= 20 || matchedFiles >= maxEvidenceFiles };
   }
 
@@ -259,15 +301,17 @@ export class EvidenceBroker {
   }
   private async textFile(grant: UnderstandingGrant, relative: string, signal?: AbortSignal, resolvedForbidden?: readonly string[]): Promise<{ text: string; lines: string[]; lineStarts: number[]; hash: string }> {
     if (!relative || !this.isSource(relative)) throw new EvidenceAccessError("file_type_denied", "Only allowlisted source and text files may be read.");
+    const isPdf = relative.toLowerCase().endsWith(".pdf");
+    const maxBytes = isPdf ? MAX_PDF_SOURCE_BYTES : this.maxFileBytes;
     const filename = await this.resolve(grant, relative, resolvedForbidden);
     const handle = await fs.open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
       const stat = await handle.stat();
-      if (!stat.isFile() || stat.nlink > 1 || stat.size > this.maxFileBytes) throw new EvidenceAccessError("file_too_large", "Binary, special, hard-linked and oversized files are excluded.");
+      if (!stat.isFile() || stat.nlink > 1 || stat.size > maxBytes) throw new EvidenceAccessError("file_too_large", "Binary, special, hard-linked and oversized files are excluded.");
       const current = await fs.stat(await this.resolve(grant, relative, resolvedForbidden));
       if (current.ino !== stat.ino || current.dev !== stat.dev) throw new EvidenceAccessError("file_changed", "The source changed while opening it.");
       signal?.throwIfAborted();
-      const bytes = Buffer.alloc(this.maxFileBytes + 1);
+      const bytes = Buffer.alloc(Math.min(maxBytes, stat.size) + 1);
       let length = 0;
       while (length < bytes.length) {
         signal?.throwIfAborted();
@@ -275,13 +319,19 @@ export class EvidenceBroker {
         if (!read.bytesRead) break;
         length += read.bytesRead;
       }
-      if (length > this.maxFileBytes) throw new EvidenceAccessError("file_too_large", "The file exceeds the source read budget.");
+      if (length > maxBytes) throw new EvidenceAccessError("file_too_large", "The file exceeds the source read budget.");
       const data = bytes.subarray(0, length);
+      const rawHash = createHash("sha256").update(data).digest("hex");
+      if (isPdf) {
+        const extracted = await extractPdfWithAtsPreflight(Buffer.from(data));
+        if (secretContent.test(extracted.text)) throw new EvidenceAccessError("sensitive_content", "Potential credential content is excluded.");
+        return { text: extracted.text, lines: extracted.text.split(/\r?\n/), lineStarts: computeLineStarts(extracted.text), hash: rawHash };
+      }
       let text: string;
       try { text = new TextDecoder("utf-8", { fatal: true }).decode(data); } catch { throw new EvidenceAccessError("binary_denied", "Only UTF-8 text is supported."); }
       if (data.some(byte => byte <= 8 || (byte >= 14 && byte <= 31))) throw new EvidenceAccessError("binary_denied", "二进制内容不能作为源码材料读取。");
       if (secretContent.test(text)) throw new EvidenceAccessError("sensitive_content", "Potential credential content is excluded.");
-      return { text, lines: text.split(/\r?\n/), lineStarts: computeLineStarts(text), hash: createHash("sha256").update(data).digest("hex") };
+      return { text, lines: text.split(/\r?\n/), lineStarts: computeLineStarts(text), hash: rawHash };
     } finally { await handle.close(); }
   }
   private record(grant: UnderstandingGrant, relative: string, hash: string, startLine: number, endLine: number, excerpt: string, full: string,

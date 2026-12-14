@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { installMatchUi, uiMetadata, type StatelessUiRequest } from "./a2ui.js";
 import { disclosureViolations } from "../privacy/content-guard.js";
 import type { CandidateTwinService } from "../candidate-twin/service.js";
 import type { TwinReaderGrant } from "../candidate-twin/types.js";
@@ -22,11 +23,11 @@ const matchResult = z.object({ revision: z.number().int().nonnegative(), status:
 
 /** A per-authenticated-connection official MCP server. No shell, sampling,
  * roots, generic files, direct Fact write or model-issued owner override. */
-export function createCareerMcpServer(options: { access: CareerMcpAccess; workspace: CareerMcpWorkspaceAdapter; twin?: CandidateTwinService; maxOutputBytes?: number }): McpServer {
+export function createCareerMcpServer(options: { access: CareerMcpAccess; workspace: CareerMcpWorkspaceAdapter; twin?: CandidateTwinService; maxOutputBytes?: number; uiRequest?: StatelessUiRequest }): McpServer {
   const maxBytes = options.maxOutputBytes ?? 64_000;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 256_000) throw new CareerMcpError("invalid_mcp_output_limit");
   const server = new McpServer({ name: "betterme-career", version: "1.0.0" }, { maxToolInputElements: 1000, enforceStrictCapabilities: true });
-  const run = async (scope: CareerMcpScope, operation: string, signal: AbortSignal, execute: () => Promise<unknown>) => {
+  const run = async (scope: CareerMcpScope, operation: string, signal: AbortSignal, execute: () => Promise<unknown>, presentation?: () => unknown[] | undefined) => {
     try {
       await requireMcpScope(options.access, scope, signal);
       if (options.access.reserveCall && !await options.access.reserveCall()) throw new CareerMcpError("mcp_token_call_limit");
@@ -35,7 +36,13 @@ export function createCareerMcpServer(options: { access: CareerMcpAccess; worksp
       const data = await execute();
       await requireMcpScope(options.access, scope, signal);
       if (Buffer.byteLength(JSON.stringify(data)) > maxBytes || textStrings(data).some(text => disclosureViolations(text).length)) throw new CareerMcpError("mcp_unsafe_or_oversized_result");
-      return { content: [{ type: "text" as const, text: JSON.stringify(data) }], structuredContent: data as Record<string, unknown> };
+      const result = { content: [{ type: "text" as const, text: JSON.stringify(data) }], structuredContent: data as Record<string, unknown> };
+      const messages = presentation?.();
+      if (!messages) return result;
+      const presented = { ...result, _meta: uiMetadata(messages) };
+      if (Buffer.byteLength(JSON.stringify(presented)) <= maxBytes) return presented;
+      if (operation === "a2ui_action") throw new CareerMcpError("mcp_unsafe_or_oversized_result");
+      return result;
     } catch (error) {
       return { isError: true, content: [{ type: "text" as const, text: error instanceof CareerMcpError ? error.code : "mcp_adapter_failed" }] };
     }
@@ -46,11 +53,27 @@ export function createCareerMcpServer(options: { access: CareerMcpAccess; worksp
     return data;
   }));
   if (options.access.scopes.includes("career:propose_evidence")) server.registerTool("propose_evidence", { description: "Create a pending evidence proposal from an existing owner-confirmed review. Never writes or approves a Fact.", inputSchema: z.object({ expectedRevision: z.number().int().nonnegative(), reviewId: opaque, idempotencyKey: opaque }).strict(), annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } }, (input, extra) => run("career:propose_evidence", "propose_evidence", extra.signal, async () => proposalResult.parse(await options.workspace.proposeEvidence({ auth: options.access, ...input, signal: extra.signal }))));
-  if (options.access.scopes.includes("career:match")) server.registerTool("match_target_jd", { description: "Compare selected saved resume/JD versions. Relevance is not an offer probability; missing evidence stays unknown.", inputSchema: z.object({ expectedRevision: z.number().int().nonnegative(), targetJobId: opaque, resumeVersionId: opaque }).strict(), annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } }, (input, extra) => run("career:match", "match_target_jd", extra.signal, async () => {
-    const data = matchResult.parse(await options.workspace.matchTargetJd({ ownerId: options.access.ownerId, ...input, signal: extra.signal }));
-    if (data.revision !== input.expectedRevision || (data.status === "unknown" && data.relevanceScore !== undefined)) throw new CareerMcpError("mcp_invalid_match_result");
-    return data;
-  }));
+  if (options.access.scopes.includes("career:match")) {
+    const present = installMatchUi(server, options.uiRequest, (signal, event) => {
+      let updates: unknown[];
+      return run("career:match", "a2ui_action", signal, async () => {
+        updates = event();
+        return { displayed: true };
+      }, () => updates);
+    });
+    server.registerTool("match_target_jd", {
+      description: "Compare selected saved resume/JD versions. Relevance is not an offer probability; missing evidence stays unknown.",
+      inputSchema: z.object({ expectedRevision: z.number().int().nonnegative(), targetJobId: opaque, resumeVersionId: opaque }).strict(),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    }, (input, extra) => {
+      let result: z.infer<typeof matchResult>;
+      return run("career:match", "match_target_jd", extra.signal, async () => {
+        result = matchResult.parse(await options.workspace.matchTargetJd({ ownerId: options.access.ownerId, ...input, signal: extra.signal }));
+        if (result.revision !== input.expectedRevision || (result.status === "unknown" && result.relevanceScore !== undefined)) throw new CareerMcpError("mcp_invalid_match_result");
+        return result;
+      }, () => present(result, extra._meta));
+    });
+  }
   const twinGrant = (): TwinReaderGrant => {
     if (!options.access.capsule) throw new CareerMcpError("mcp_capsule_scope_missing");
     return { capsuleId: options.access.capsule.id, capsuleHash: options.access.capsule.hash, scopes: options.access.scopes.filter((scope): scope is "capsule:read" | "capsule:ask" => scope === "capsule:read" || scope === "capsule:ask"), expiresAt: options.access.expiresAt, valid: options.access.valid };

@@ -25,7 +25,9 @@ const advice = (input: TrainingTransferInput): TrainingTransferAdvice => ({
 });
 const command = (v: TrainingView) => ({ action: "recommend-transfer", revision: v.revision, ...consent() });
 const source = (v: TrainingView) => ({ kitId: v.id, version: v.version, evidenceVersion: v.transferDecision!.evidenceVersion });
-async function setup(t: TestContext, override: Partial<TrainingAuthor> = {}, career?: TrainingCareerContext) {
+const interview = { taskId: "ct_" + "a".repeat(32), answerId: "r-1", quote: "Estimate one.",
+  assessment: "partial" as const, gap: "Review the costs", focusQuestion: "Estimate the project.", gapItem: "Cost assumptions" };
+async function setup(t: TestContext, override: Partial<TrainingAuthor> = {}, career?: TrainingCareerContext, linkInterview = false) {
   const directory = await mkdtemp(path.join(tmpdir(), "betterme-transfer-"));
   let now = Date.now(), reviews = 0, diagnoses = 0;
   const inputs: TrainingTransferInput[] = [];
@@ -41,13 +43,15 @@ async function setup(t: TestContext, override: Partial<TrainingAuthor> = {}, car
   function open(owner = "learner") {
     const store = new LearningStore(owner, path.join(directory, owner));
     const kits = new TrainingKits(store, author, () => now, async ref =>
-      career && ref.workspaceKey === career.workspaceKey && ref.targetId === career.targetId ? career : undefined);
+      career && ref.workspaceKey === career.workspaceKey && ref.targetId === career.targetId ? career : undefined,
+      async ref => linkInterview && ref.taskId === interview.taskId && ref.answerId === interview.answerId ? interview : undefined);
     handles.push({ store, kits }); return { store, kits };
   }
   t.after(async () => { for (const { kits, store } of handles) { kits.close(); await store.close(); } await rm(directory, { recursive: true, force: true }); });
   const { kits, store } = open();
   const careerTarget = career && { workspaceKey: career.workspaceKey, targetId: career.targetId };
-  const plan = await kits.plan({ ...start(), careerTarget }, access);
+  const plan = await kits.plan({ ...start(), careerTarget,
+    mockInterviewRef: linkInterview ? { taskId: interview.taskId, answerId: interview.answerId } : undefined }, access);
   const draft = await kits.build({ ...consent(), planId: plan.id }, access);
   const first = (await kits.command(draft.id, { action: "submit", revision: draft.revision, round: "practice",
     answer: { parts: { part1: "More time is helpful.", part2: "3" } } }, access)).kit!;
@@ -394,4 +398,22 @@ test("writing transfer can only advance on changed frozen conditions and an exac
     const plan = await resumed.kits.plan({ ...start(), transferFrom: source(reopened) }, access);
     assert.deepEqual(plan.transferFrom?.retestChange, change);
   }
+});
+
+
+test("only a current independent transfer retires its exact interview cue, including after restart", async t => {
+  const h = await setup(t, { recommendTransfer: async (_model, _pin, input) => ({ ...advice(input), direction: "extend" }) }, undefined, true);
+  h.advance();
+  const done = await h.submit(h.saved);
+  const read = () => h.kits.resolvedInterviewSources([interview.taskId], access);
+  assert.deepEqual(await read(), []);
+  const advanced = (await h.kits.command(done.id, command(done), access)).kit!;
+  assert.deepEqual(await read(), [interview]);
+  assert.deepEqual(await h.kits.resolvedInterviewSources(["other"], access), []);
+  assert.deepEqual(await h.open("other").kits.resolvedInterviewSources([interview.taskId], access), []);
+  await h.rewrite(advanced);
+  assert.deepEqual(await read(), []);
+  h.kits.close();
+  await h.store.close();
+  assert.deepEqual(await h.open().kits.resolvedInterviewSources([interview.taskId], access), []);
 });

@@ -231,6 +231,9 @@ export class CompositeEvidenceBroker extends EvidenceBroker {
 
     return this.withGrantAbort(grant.id, signal, async activeSignal => {
       activeSignal.throwIfAborted();
+      if (request.operation !== "list" && request.operation !== "read" && request.operation !== "search") {
+        throw new EvidenceAccessError("operation_invalid", "Unsupported evidence operation.");
+      }
       const relPath = this.assertWithinGrantScope(grant, request.path ?? "", request.operation);
       const ctx = this.context(activeSignal);
 

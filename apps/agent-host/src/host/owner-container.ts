@@ -23,6 +23,7 @@ import { AgentTaskKernel } from "../kernel/service.js";
 import { NativeAccountTools } from "../native-tools/service.js";
 import { AgentPlansService } from "../plans/service.js";
 import type { PricingSyncService } from "../pricing/sync-service.js";
+import { localConsolidator } from "../memory/consolidation.js";
 import { createLocalOllamaClient } from "../privacy/local-ollama.js";
 import { privacyDigest } from "../privacy/content-guard.js";
 import { createRoutingHandler } from "../routing/http.js";
@@ -184,10 +185,15 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
           meteredLocalOllamaClient(modelUsage, client, model),
         )
       : opts.careerSemanticVerifier;
-  const careerTasks = new AgentTaskKernel({
+  const careerTasks: AgentTaskKernel = new AgentTaskKernel({
+    onTurnStarted: task => executionStreams.prepareTurn(task.id, task.revision),
+    onTurnSettled: task => executionStreams.finishTurn(task),
     ownerId: principal.id,
     directory: path.join(root, "career-tasks-v1"),
     accountBudget,
+    correctionMemoryStore: () => getStudioHttp().studio.store,
+    resolvedInterviewSources: (taskIds, access) => getLearning().training.resolvedInterviewSources(taskIds, access),
+    memoryReasoner: localConsolidator((client, model) => meteredLocalOllamaClient(modelUsage, client, model)),
     resolveWritingMemory: async (reference, scope, access) => {
       try {
         return (await getStudioHttp().replay.writingOption(reference, scope, access))?.receipt;
@@ -253,7 +259,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
         },
         list: async (contextId, access) => {
           if (!(await access.valid())) throw new StudioError("studio_interaction_invalid", 403);
-          return (await careerTasks.listTasks()).filter(
+          return (await careerTasks.listTasks({ kind: "studio_committee" })).filter(
             (task): task is StudioCommitteeTask =>
               task.kind === "studio_committee" && task.request.contextId === contextId,
           );
@@ -448,18 +454,28 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
       readBody,
       sendJson: jsonResponse,
     }),
-    handleAntigravity: (
-      req: http.IncomingMessage,
-      res: http.ServerResponse,
-      pathname: string,
-      lease: { session: string; valid: () => Promise<boolean> },
-    ) =>
-      createAntigravityHandler({
-        service: antigravityProvider,
-        allowedOrigins: [...new Set([...opts.allowedOrigins, deps.serverOrigin()])],
-        readBody,
-        sendJson: jsonResponse,
-      })(req, res, pathname, lease),
+    handleAntigravity: (() => {
+      let cachedOrigin: string | undefined;
+      let cachedHandler: ReturnType<typeof createAntigravityHandler> | undefined;
+      return (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+        pathname: string,
+        lease: { session: string; valid: () => Promise<boolean> },
+      ) => {
+        const origin = deps.serverOrigin();
+        if (!cachedHandler || cachedOrigin !== origin) {
+          cachedOrigin = origin;
+          cachedHandler = createAntigravityHandler({
+            service: antigravityProvider,
+            allowedOrigins: [...new Set([...opts.allowedOrigins, origin])],
+            readBody,
+            sendJson: jsonResponse,
+          });
+        }
+        return cachedHandler(req, res, pathname, lease);
+      };
+    })(),
     handleRouting: createRoutingHandler({ service: routing, readBody, sendJson: jsonResponse }),
     modelUsage,
     accountBudget,

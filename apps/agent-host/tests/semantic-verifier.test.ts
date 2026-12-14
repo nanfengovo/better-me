@@ -9,6 +9,34 @@ const premise = "参与订单服务后端开发，负责缓存失效测试。", 
 const json = (value: unknown) => JSON.stringify(value);
 const code = (expected: string) => (error: unknown) => error instanceof SemanticVerifierError && error.code === expected;
 
+test("short verifier inputs reuse 4096 with full template/output reserve; overflow never resends a shortened prompt", async t => {
+  const model = "synthetic-local";
+  const digest = "f".repeat(64);
+  const requests: { prompt: string; options: { num_ctx: number; num_predict: number }; truncate: boolean; shift: boolean }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/version") return Response.json({ version: "0.40.21" });
+    if (path === "/api/tags") return Response.json({ models: [{ name: model, digest }] });
+    assert.equal(path, "/api/generate");
+    requests.push(JSON.parse(String(init?.body)));
+    return Response.json({ model, done: true, done_reason: requests.length === 3 ? "length" : "stop",
+      response: JSON.stringify({ verdict: "supported", issues: [] }) });
+  });
+  const verifier = semanticVerifierFromEnvironment({ BETTERME_SEMANTIC_VERIFIER_MODEL: model, BETTERME_SEMANTIC_VERIFIER_DIGEST: digest })!;
+  const budget = 4096 - 512 - 1024;
+  const shortClaim = "Tuned the database index.";
+  const left = budget - Buffer.byteLength(instructPrompt({ premise: "", claim: shortClaim }));
+  const exact = "x".repeat(left);
+  const signal = AbortSignal.timeout(2000);
+  for (const source of [exact, exact + "测"]) {
+    await verifier.check({ premise: source, claim: shortClaim, signal });
+    assert.equal(requests.at(-1)?.prompt, instructPrompt({ premise: source, claim: shortClaim }));
+  }
+  await assert.rejects(verifier.check({ premise, claim, signal }), code("verifier_failed"));
+  assert.deepEqual(requests.map(item => item.options.num_ctx), [4096, 16384, 4096]);
+  assert.ok(requests.every(item => !item.shift && !item.truncate && item.options.num_predict === 1024));
+});
+
 test("verifier output is distrusted: issues must quote the claim and a contradiction must quote the premise", () => {
   assert.deepEqual(normalizeInstructVerdict(json({ verdict: "supported", issues: [] }), { premise, claim }), { verdict: "supported", issues: [] });
   const added = normalizeInstructVerdict(json({ verdict: "not_supported", issues: [

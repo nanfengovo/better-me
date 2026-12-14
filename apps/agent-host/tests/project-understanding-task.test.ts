@@ -1,14 +1,22 @@
+import { projectContext } from "../src/kernel/project-understanding.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
-import {mkdir,mkdtemp,rm,writeFile,readFile,rename} from "node:fs/promises";
+import {mkdir,mkdtemp,rm,writeFile,readFile,rename,realpath} from "node:fs/promises";
 import {setTimeout as delay} from "node:timers/promises";
-import {careerRuntimeBinding,ProjectUnderstandingTaskSchema,type ProjectUnderstandingTask,type ProjectUnderstandingTaskCreate} from "@better-me/agent-contracts";
+import {CareerTaskSchema,careerRuntimeBinding,projectMemoryFieldKey,ProjectUnderstandingTaskSchema,type CareerTaskInput,type ProjectUnderstandingTask,type ProjectUnderstandingTaskCreate} from "@better-me/agent-contracts";
 import { careerTaskProtocol } from "../src/kernel/model-protocol.js";
 import {AgentTaskKernel,type CareerTaskRuntime} from "../src/kernel/service.js";
 import {EvidenceBroker} from "../src/understanding/evidence-broker.js";
 import {recordProviderObservation} from "../src/tasks/provider-observation.js";
+import { projectQuotationTargets } from "../src/kernel/project-investigation.js";
+import { StudioArtifactStore } from "../src/career-studio/storage.js";
+
+/** Telemetry stays content-free. Owner-visible digests are checked separately. */
+const telemetry = (trace: unknown) => { const { digest: _d, memory: _m, compaction: _c, ...rest } = (trace ?? {}) as Record<string, unknown>; return rest; };
+const digestSecrets = /apiKey|sourceFingerprint|providerObservation|providerCallOrdinal|Authorization|Bearer /u;
+
 const access={session:"synthetic-project-session",valid:async()=>true},binding=careerRuntimeBinding({kind:"native",runtimeId:"codex"});
 const input=(key="synthetic-project-task"):ProjectUnderstandingTaskCreate=>({kind:"project_understanding",workspaceKey:"synthetic-project",objective:"建立可确认的项目共识",project:{projectKey:"synthetic-project-field",label:"合成协调项目",sourceText:"参与任务回执接口。"},runtimeBinding:binding,consent:true,idempotencyKey:key,budget:{maxModelCalls:8,maxToolCalls:20,maxActiveMs:60000}});
 const command=(task:ProjectUnderstandingTask,key:string,answer="",selectedOptionIds:string[]=[])=>({expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:task.runtimeBinding,consent:true as const,projectTurn:{expectedRevision:task.revision,idempotencyKey:key,answer,selectedOptionIds,consentToSend:true as const}});
@@ -84,6 +92,17 @@ test("project agent revises its evidence focus from observations without restart
   assert.equal(task.events.filter(e=>e.kind==="decision"&&e.detail.includes("调查重点（计划，非事实）")).length,3);
   assert.equal(task.events.filter(e=>e.kind==="decision"&&e.detail.includes("复用本轮已提交")).length,2);
   assert.equal(task.events.filter(e=>e.kind==="tool_call"&&e.detail==="project read: Entry.cs").length,1);
+  for (const entry of task.events.filter(item => item.kind === "model" || item.kind === "tool_call")) {
+    const receipt = task.events.find(item => item.trace?.resultOf === entry.sequence);
+    assert.equal(receipt?.trace?.outcome, "ok");
+    assert.ok(receipt!.trace!.elapsedMs! >= 0);
+    if (entry.kind === "model") {
+      assert.equal(entry.trace?.phase, "project_understanding");
+      assert.ok(entry.trace?.context?.budget?.estimatedInputTokens);
+    }
+  }
+  assert.doesNotMatch(JSON.stringify(task.events.map(item => telemetry(item.trace))), /Entry\.cs|Receipt\.cs|职责边界/);
+  assert.doesNotMatch(JSON.stringify(task.events.map(item => item.trace)), digestSecrets);
   task=ProjectUnderstandingTaskSchema.parse(await kernel.confirmProject(task.id,task.revision,task.project.summaryHash!,access));assert.equal(task.usage.toolCalls,8,"confirmation still rereads both source versions");
 });
 
@@ -96,6 +115,117 @@ test("failed read observations are not reused as successful results",async t=>{
     assert.equal(state.observations.failedReads,2);assert.equal(state.observations.reusedObservations,0);return reply(prompt);}};
   await kernel.run(task.id,"start",command(task,"goal-retry-turn"),runtime,access);task=await settled(kernel,task.id);
   assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,3);assert.equal(task.usage.toolCalls,2);
+});
+
+test("explicit inventory and quotation requests read the sole granted directory before a scoped file selection", async t => {
+  const { directory, kernel } = await fixture();
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const notes = path.join(directory, "notes");
+  await mkdir(notes);
+  await writeFile(path.join(notes, "Entry.md"), "我按编号合并重复回执。");
+  const hypothesis = "合并回执可能减少重复提交";
+  let task = await kernel.createTask({ ...input("explicit-root-list"), objective: hypothesis + "属于哪一类结论？" }, access);
+  task = ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id, task.revision, notes, access));
+  let modelCalls = 0;
+  await kernel.run(task.id, "start", command(task, "explicit-root-list-turn", "请先列出获准目录，再选择资料。事实字段须与资料中的完整句子完全一致。"), {
+    runtimeFingerprint: "explicit-root-list-fixture",
+    reasoner: async (prompt, _signal, phase, _images, _source, mode) => {
+      if (++modelCalls === 2) {
+        assert.equal(mode?.mode, "project_quote_review");
+        const body = JSON.parse(prompt.split("\n\n").find(part => part.startsWith('{"userRequest":'))!);
+        assert.equal(body.requestedInference, hypothesis);
+        const fact = body.material.find((item: { file: string; text: string }) => item.file === "Entry.md" && item.text === "我按编号合并重复回执。");
+        assert.ok(fact);
+        const answer = { kind: "quote_review", facts: [fact.id], unknowns: ["上线效果"],
+          inferences: [{ text: hypothesis, basis: [fact.id] }] };
+        const schema = careerTaskProtocol(phase, undefined, mode).schema;
+        assert.equal(schema.safeParse({ ...answer, inferences: [{ text: "可能用于测试。", basis: [fact.id] }] }).success, false);
+        return JSON.stringify(answer);
+      }
+      const payload = context(prompt);
+      assert.equal(payload.directoryObservations[0].grantId, task.project.grants[0]!.id);
+      assert.deepEqual(payload.directoryObservations[0].entries, [{ path: "Entry.md", kind: "file" }]);
+      assert.equal(payload.context.evidence.length, 0);
+      const schema = careerTaskProtocol(phase, undefined, mode).schema;
+      const request = { grantId: task.project.grants[0]!.id, operation: "read", path: "Entry.md" };
+      assert.equal(schema.safeParse({ kind: "read", requests: [{ ...request, path: "unlisted.md" }] }).success, false);
+      assert.equal(schema.safeParse(JSON.parse(reply(prompt))).success, false);
+      return JSON.stringify({ kind: "read", requests: [request] });
+    },
+  }, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_review", task.error);
+  assert.equal(task.usage.modelCalls, 2);
+  assert.equal(task.events.filter(event => event.kind === "tool_call" && event.detail === "project list: .").length, 1);
+  assert.deepEqual(task.project.understanding?.claims.map(claim => claim.kind), ["documentation", "inference", "unknown"]);
+  assert.equal(task.project.understanding?.claims.find(claim => claim.kind === "inference")?.text, hypothesis);
+  const journal = JSON.parse(await readFile(path.join(directory, "tasks", task.id + ".json"), "utf8")).recent;
+  assert.equal(journal.filter((row: { kind?: string }) => row.kind === "project_requested_root_list").length, 1);
+});
+
+test("quotation refill anchors stay inside each target when introductory text or phrasing differs", () => {
+  assert.deepEqual(projectQuotationTargets("核对联调项目，请引用将校验结果写入日志以及复核归档编号两项工作的原句。",
+    "核对归档可能帮助定位失败条目"), [
+    { label: "将校验结果写入日志", term: "写入日志" },
+    { label: "复核归档编号", term: "归档编号" },
+  ]);
+});
+
+test("a missed quotation target receives one authorized refill and the cited search result is reread", async t => {
+  const { directory, kernel } = await fixture();
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const notes = path.join(directory, "notes");
+  await mkdir(notes);
+  const receipt = "在测试中，我按批次号完成了合并回执。";
+  const replay = "我使用 NATS 回放了测试事件。";
+  await writeFile(path.join(notes, "entry.md"), replay);
+  await writeFile(path.join(notes, "receipt.md"), receipt);
+  await writeFile(path.join(directory, "outside.md"), "合并回执在生产环境减少了重复提交。");
+  const hypothesis = "合并回执可能减少重复提交";
+  const objective = `核对收件项目，请定位按批次合并回执和 NATS 回放两项工作的原句。${hypothesis}属于哪一类结论？能否证实上线收益？`;
+  let task = await kernel.createTask({ ...input("quote-coverage-refill"), objective }, access);
+  task = ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id, task.revision, notes, access));
+  const grantId = task.project.grants[0]!.id;
+  let calls = 0;
+  const requested = "请先列出获准目录，再选择资料。事实字段须与资料中的完整句子完全一致。";
+  await kernel.run(task.id, "start", command(task, "quote-coverage-refill-turn", requested), {
+    runtimeFingerprint: "quote-coverage-fixture",
+    reasoner: async (prompt, _signal, _phase, _images, _source, mode) => {
+      ++calls;
+      if (mode?.mode === "project_quote_sources") {
+        return JSON.stringify({ kind: "read", requests: [{ grantId, operation: "read", path: "entry.md" }] });
+      }
+      assert.equal(mode?.mode, "project_quote_review");
+      const data = JSON.parse(prompt.split("\n\n").find(part => part.startsWith('{"userRequest":'))!);
+      const first = data.material.find((row: { text: string }) => row.text === receipt);
+      const second = data.material.find((row: { text: string }) => row.text === replay);
+      assert.ok(first && second);
+      assert.ok(!data.material.some((row: { file: string }) => row.file === "outside.md"));
+      assert.deepEqual(data.requestedQuotes.map((row: { candidateIds: string[] }) => row.candidateIds), [[first.id], [second.id]]);
+      // A schema failure may cause a second review, never a second refill.
+      if (calls === 2) return "{}";
+      return JSON.stringify({ kind: "quote_review", facts: [first.id, second.id],
+        inferences: [{ text: hypothesis, basis: [first.id] }], unknowns: ["上线收益"] });
+    },
+  }, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "awaiting_review", task.error);
+  assert.equal(calls, 3);
+  assert.ok(task.project.understanding?.unknowns.some(item => item.includes("上线收益")));
+  const { recent } = JSON.parse(await readFile(path.join(directory, "tasks", task.id + ".json"), "utf8"));
+  const coverage = recent.filter((row: { kind?: string }) => row.kind === "project_evidence_coverage");
+  assert.deepEqual(coverage.map((row: { phase: string }) => row.phase), ["refill_planned", "quote_catalog", "quote_catalog", "verified_quotes"]);
+  assert.deepEqual(coverage[0].terms, ["合并回执"]);
+  assert.deepEqual(coverage[0].targets.map((target: { label: string }) => target.label), ["按批次合并回执", "NATS 回放"]);
+  assert.equal(coverage[0].candidateCount, 2);
+  assert.deepEqual(coverage[0].reads.map((row: { path: string }) => row.path), ["entry.md"]);
+  assert.equal(recent.filter((row: { operation?: string }) => row.operation === "search").length, 1);
+  assert.equal(coverage.at(-1).targets[0].searchEvidenceIds.length, 1);
+  const finalCitations = coverage.at(-1).citedEvidenceIds;
+  assert.equal(finalCitations.length, 2);
+  assert.ok(recent.some((row: { check?: string; path?: string; result?: { verified: boolean } }) =>
+    row.check === "selected_quote" && row.path === "receipt.md" && row.result?.verified === true));
+  assert.ok(task.project.evidence.every(item => item.path !== "outside.md"));
 });
 
 test("a new user objective can revisit an earlier source without being treated as a stalled investigation",async t=>{
@@ -179,9 +309,16 @@ test("shared root prevents another task from taking the in-progress project's fi
 });
 
 test("project-understanding is a real root-linked kind; reads, two turns, exact options and confirmation share one ledger",async t=>{
-  const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "betterme-project-memory-")));
+  const store = new StudioArtifactStore("synthetic-owner", path.join(directory, "memory"));
+  const kernel = new AgentTaskKernel({ ownerId: store.ownerId, directory: path.join(directory, "tasks"), correctionMemoryStore: () => store });
+  t.after(async()=>{await kernel.close();store.close();await rm(directory,{recursive:true,force:true});});
   const root=await kernel.createTask({kind:"free_chat",workspaceKey:"synthetic-root",objective:"合成父对话",conversation:{messages:[{id:"u1",role:"user",content:"建立项目理解"}]},runtimeBinding:binding,consent:true,idempotencyKey:"project-parent-task",budget:{maxModelCalls:3,maxToolCalls:10,maxActiveMs:60000}},access);
-  let task=await kernel.createTask({...input(),parentTaskId:root.id,budget:undefined},access);assert.equal(task.rootTaskId,root.id);assert.equal(task.usage.modelCalls,0);assert.equal(task.project.id,task.id);assert.equal(task.project.revision,task.revision);assert.deepEqual(await kernel.list(),[]);
+  const targetRef = { kind: "claim_text", experienceId: "project-fixture", claimId: "proof-1", locale: "zh" } as const;
+  const projectInput = input();
+  let task=await kernel.createTask({...projectInput,workspaceKey:"synthetic-project:synthetic-resume:jd-old",
+    project:{...projectInput.project,projectKey:projectMemoryFieldKey(targetRef,"synthetic-resume")},
+    parentTaskId:root.id,budget:undefined},access);assert.equal(task.rootTaskId,root.id);assert.equal(task.usage.modelCalls,0);assert.equal(task.project.id,task.id);assert.equal(task.project.revision,task.revision);assert.deepEqual(await kernel.list(),[]);
   const file=path.join(directory,"Task.cs");await writeFile(file,"class Task {\r\n  void Receipt() {}\r\n}\r\n");task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,file,access));const grant=task.project.grants[0]!;let calls=0;
   const runtime:CareerTaskRuntime={runtimeFingerprint:"one-project-runtime",reasoner:async(prompt,_signal,phase)=>{assert.equal(phase,"project_understanding");calls++;const ctx=context(prompt);
     if(calls===1)return JSON.stringify({kind:"read",requests:[{grantId:grant.id,operation:"read",path:"Task.cs"}]});
@@ -205,6 +342,65 @@ test("project-understanding is a real root-linked kind; reads, two turns, exact 
   await kernel.run(task.id,"answer",command(task,"project-second-turn","  本人只排查回执。  ",["done"]),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(task.usage.modelCalls,3);assert.equal(task.rootLedger!.usage.modelCalls,3);assert.equal(task.project.confirmation,undefined);
   await assert.rejects(kernel.confirmProject(task.id,task.revision,"wrong",access),/project_confirmation_changed/);
   task=ProjectUnderstandingTaskSchema.parse(await kernel.confirmProject(task.id,task.revision,task.project.summaryHash!,access));assert.equal(task.status,"completed");assert.equal(task.project.phase,"confirmed");assert.equal(task.project.confirmation!.revision,task.revision);assert.equal(task.usage.toolCalls,4,"confirmation revalidation is charged even when model ceiling is reached");assert.equal(calls,3);
+  const evidence = task.project.evidence.find(item => item.path === "Task.cs")!;
+  const save = { action: "save" as const, sourceTaskId: task.id, evidenceId: evidence.id, expectedRevision: task.revision, consent: true as const };
+  const [projectMemory] = await kernel.projectMemory(save, access);
+  assert.deepEqual(await kernel.projectMemory(save, access), [projectMemory]);
+  assert.equal(projectMemory?.source, undefined);
+  const scope = { workspaceKey: task.project.workspaceKey, projectKey: task.project.projectKey };
+  const search = { action: "search" as const, scope, query: "Receipt" };
+  assert.deepEqual(await kernel.projectMemory({ ...search, scope: { ...scope, projectKey: "other-project" } }, access), []);
+  const [result] = await kernel.projectMemory(search, access);
+  assert.equal(result?.source?.excerpt, evidence.excerpt);
+  const resume = { id: "synthetic-resume", name: "合成简历", sourceFingerprint: "version-2",
+    fields: [{ id: "field-a", targetRef, originalText: projectInput.project.sourceText }] };
+  const request = { kind: "resume_tailor", workflow: "text_v1", workspaceKey: "synthetic-project", objective: "核对本人贡献",
+    job: { id: "jd-new", title: "合成岗位", company: "", description: "任务与回执" }, resume, runtimeBinding: binding,
+    consent: true, memoryReference: projectMemory!.reference, idempotencyKey: "project-memory-handoff", materials: [], directories: [],
+    toolPolicy: { allowBuild: false, installedVersionIds: [] }, budget: { maxModelCalls: 5, maxToolCalls: 10, maxActiveMs: 60000 },
+  } satisfies CareerTaskInput;
+  const writing = await kernel.createTask(request, access);
+  assert.equal(writing.writingMemory?.purpose, "recheck_project_evidence");
+  assert.equal(writing.writingMemory?.purpose === "recheck_project_evidence" && writing.writingMemory.sourceTaskId, task.id);
+  await assert.rejects(kernel.createTask({ ...request, idempotencyKey: "memory-wrong-edition",
+    resume: { ...resume, id: "another-resume" } }, access), /task_memory_invalidated/);
+  const translated = await kernel.createTask({ ...request, idempotencyKey: "memory-translated", memoryReference: undefined,
+    resume: { ...resume, fields: [{ ...resume.fields[0]!, targetRef: { ...targetRef, locale: "en" }, originalText: "Assisted with receipts." }] } }, access);
+  assert.deepEqual(translated.memoryMount?.fields[0]?.projects, [projectMemory!.reference]);
+  await assert.rejects(kernel.createTask({ ...request, idempotencyKey: "memory-wrong-project",
+    resume: { ...resume, fields: [{ ...resume.fields[0]!, targetRef: { ...targetRef, experienceId: "other" } }] } }, access), /task_memory_invalidated/);
+  const writingCommand = { expectedRevision: writing.revision, sourceFingerprint: resume.sourceFingerprint, runtimeBinding: binding, consent: true as const };
+  let writingCalls = 0;
+  const writingRuntime: CareerTaskRuntime = { runtimeFingerprint: "project-memory-writing", reasoner: async prompt => {
+    writingCalls++;
+    assert.ok(!prompt.includes(evidence.excerpt));
+    assert.ok(!prompt.includes(evidence.path));
+    const modelInput = JSON.parse(prompt.split("\n\n").at(-1)!);
+    assert.deepEqual(modelInput.experienceCheckFieldIds, ["field-a"]);
+    return JSON.stringify({ kind: "field_plan", selections: [{ fieldId: "field-a", include: false, reason: "待确认" }], questions: [] });
+  } };
+  await writeFile(file, "// Header\nclass Task { /* note */ void Receipt() {} }\nclass Other {}");
+  const [moved] = await kernel.projectMemory(search, access);
+  assert.equal(moved?.source?.startLine, 2);
+  assert.match(moved!.source!.excerpt, /Receipt/);
+  await writeFile(file, "class Task { void Changed() {} }");
+  const [changed] = await kernel.projectMemory(search, access);
+  assert.equal(changed?.drift, true);
+  assert.equal(changed?.source, undefined);
+  await kernel.run(writing.id, "start", writingCommand, writingRuntime, access);
+  let prepared = CareerTaskSchema.parse(await kernel.readTask(writing.id));
+  for (let i = 0; i < 100 && prepared.status === "running"; i++) {
+    await delay(5);
+    prepared = CareerTaskSchema.parse(await kernel.readTask(writing.id));
+  }
+  assert.equal(prepared.status, "awaiting_answer", prepared.error);
+  assert.equal(prepared.memoryMount?.fields[0]?.drift, true);
+  assert.match(prepared.writingPlan!.questions[0]!.question, /原文有变化.*本人完成的动作/);
+  await kernel.projectMemory({ action: "revoke", reference: projectMemory!.reference, consent: true }, access);
+  assert.deepEqual(await kernel.projectMemory(search, access), []);
+  await assert.rejects(kernel.run(writing.id, "answer", { ...writingCommand, expectedRevision: prepared.revision, answer: "待确认" }, writingRuntime, access), /task_memory_invalidated/);
+  assert.equal(writingCalls, 1);
+  assert.equal(calls, 3, "project memory operations never dispatch the model");
 });
 
 test("a new project turn advertises the remaining root tools alongside its fresh checkpoint", async t => {
@@ -249,15 +445,32 @@ test("changing a confirmed project root ceiling retains its full understanding a
 test("Top-K project passages keep exact UTF-16/CRLF coordinates and manifest pages, not unmounted claim authority",async t=>{
   const {directory,kernel}=await fixture();t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
   const text=Array.from({length:40},(_,index)=>`// section ${index} ${index===39?"任务回执":"other"} 😀\r\n${"code ".repeat(100)}\r\n\r\n`).join("");
+  const offsets = [1, 201, 1000, 1178, 5100, 7523, 11500, 6000];
   const file=path.join(directory,"Large.cs");await writeFile(file,text);let task=await kernel.createTask(input("project-top-k-task"),access);task=ProjectUnderstandingTaskSchema.parse(await kernel.grantProject(task.id,task.revision,file,access));let calls=0,expectedPage="";
   const runtime:CareerTaskRuntime={runtimeFingerprint:"one-project-runtime",reasoner:async(prompt)=>{calls++;const ctx=context(prompt);
     if(calls===1)return JSON.stringify({kind:"read",requests:[{grantId:task.project.grants[0]!.id,operation:"read",path:"Large.cs"}]});
     if(calls===2){assert.equal(ctx.context.evidence.length,6);assert.ok(ctx.retrieval.totalPassages>6);for(const e of ctx.context.evidence)assert.equal(e.excerpt,text.slice(e.startOffset,e.endOffset));const full=ctx.evidenceManifest.find((e:{startOffset:number;endOffset:number})=>e.startOffset===0&&e.endOffset===text.length);assert.ok(full);const fullId=ctx.recentToolResults.find((item:{operation?:string})=>item.operation==="read").evidenceIds[0];assert.ok(fullId);assert.ok(!ctx.citableEvidenceIds.includes(fullId));return reply(prompt,true,fullId);}
-    if(calls===3){assert.ok(prompt.includes("unknown_evidence"),"unmounted full records cannot substantiate a claim");const full=ctx.evidenceManifest.find((e:{startOffset:number;endOffset:number})=>e.startOffset===0&&e.endOffset===text.length);expectedPage=text.slice(6000,6123);return JSON.stringify({kind:"read",requests:[{grantId:"evidence",operation:"read_evidence",path:full.handle,offset:6000,length:123}]});}
+    if(calls===3){assert.ok(prompt.includes("unknown_evidence"),"unmounted full records cannot substantiate a claim");const full=ctx.evidenceManifest.find((e:{startOffset:number;endOffset:number})=>e.startOffset===0&&e.endOffset===text.length);expectedPage=text.slice(6000,6123);return JSON.stringify({kind:"read",requests:offsets.map(offset => ({grantId:"evidence",operation:"read_evidence",path:full.handle,offset,length:123}))});}
+    assert.equal(ctx.retrieval.requestedPageEvidenceIds.length, offsets.length);
+    for (const offset of offsets) {
+      const selected = ctx.context.evidence.find((e: { startOffset: number; endOffset: number }) =>
+        e.startOffset === offset && e.endOffset === offset + 123);
+      assert.equal(selected?.excerpt, text.slice(offset, offset + 123));
+      assert.ok(ctx.retrieval.requestedPageEvidenceIds.includes(selected.id));
+      assert.ok(ctx.citableEvidenceIds.includes(selected.id));
+    }
     const page=ctx.context.evidence.find((e:{startOffset:number;endOffset:number})=>e.startOffset===6000&&e.endOffset===6123);assert.equal(page?.excerpt,expectedPage);assert.ok(ctx.retrieval.requestedPageEvidenceIds.includes(page.id));return reply(prompt,true,page.id);
   }};
   await kernel.run(task.id,"start",command(task,"top-k-first-turn"),runtime,access);task=await settled(kernel,task.id);assert.equal(task.status,"awaiting_review",task.error);assert.equal(calls,4);assert.ok(task.project.evidence.some(item=>item.excerpt===text));assert.ok(task.project.evidence.some(item=>item.excerpt===expectedPage));
   const raw=JSON.parse(await readFile(path.join(directory,"tasks",`${task.id}.json`),"utf8"));assert.ok(raw.recent.some((item:{output?:string})=>item.output?.includes("read_evidence")));
+  // Legacy journals have no batch start. A subsequent non-page operation
+  // must not displace the final explicitly requested page.
+  const page = task.project.evidence.find(item => item.startOffset === 6000 && item.endOffset === 6123)!;
+  const recent = [
+    { operation: "read_evidence", request: {}, evidenceIds: [page.id] },
+    { operation: "list", request: {}, evidenceIds: [] },
+  ];
+  assert.deepEqual(projectContext({ task, recent }).retrieval.requestedPageEvidenceIds, [page.id]);
 });
 
 test("revocation retains the private full audit but excludes revoked excerpts and derived prose from later model input",async t=>{
@@ -477,12 +690,17 @@ test("a repeated read of the same evidence switches the project model to the rep
     const schema = careerTaskProtocol(phase, undefined, mode).schema;
     calls++;
     if (calls <= 2) {
+      assert.match(prompt, /"operation":"list","path":""/);
+      assert.match(prompt, /Absolute paths, including "\/", are invalid/);
       assert.ok(schema.safeParse(JSON.parse(readRequest)).success);
       const page = {kind:"read",requests:[{grantId:"evidence",operation:"read_evidence",path:"ref_synthetic",offset:0,length:20}]};
       assert.equal(schema.safeParse(page).success,calls===2,"paging becomes available only after material has a manifest");
       return readRequest;
     }
     assert.ok(prompt.includes("SYNTHESIS_ONLY"));
+    assert.match(prompt, /"path":"history\.md","factKind":"documentation"/);
+    assert.match(prompt, /understanding\.claims 添加 kind=inference/);
+    assert.match(prompt, /understanding\.claims 添加 kind=unknown/);
     assert.ok(!prompt.includes("stable-id"),"the final reply does not receive an example claim to copy");
     assert.equal(schema.safeParse(JSON.parse(readRequest)).success, false);
     const inventedCitation = JSON.parse(reply(prompt));

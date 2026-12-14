@@ -37,11 +37,13 @@ import {
 import { executeProjectTask } from "./project-executor.js";
 import { executeStudioCommittee as runStudioCommittee } from "./studio-committee-executor.js";
 import { bindTaskExecution, type TaskExecutionContext } from "./task-execution-context.js";
+import { traceModelReceipt } from "./agent-execution-trace.js";
 import type { Active } from "./task-run-lifecycle.js";
 
 export interface TaskKindDescriptorHost extends TaskFactoryHost {
   readonly semanticVerifier?: SemanticVerifier;
   checkedAny: (id: string, a: Active, fn: AnyChange) => Promise<AnyStore>;
+  inspectAny: (id: string, a: Active, fn: AnyChange) => Promise<AnyStore>;
   checkedCareer: (id: string, a: Active, fn: Change) => Promise<Store>;
   preserveOverflowOutput: (
     s: AnyStore,
@@ -145,6 +147,7 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
             ),
           toolRecord: (versionId) => host.toolLibrary.toolRecord(versionId),
           authorizedToolArtifact: (s, versionId) => host.toolLibrary.authorizedToolArtifact(s, versionId),
+          readLocalChatWindow: a.runtime.readLocalChatWindow,
           reasoner: (...args) => a.runtime.reasoner(...args),
         },
         continuing,
@@ -174,9 +177,11 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
         signal: a.controller.signal,
         broker: host.broker,
         loadAny: (pid) => host.loadAny(pid),
-        checkRoot: (ps) => host.lineageBudget.checkRoot(ps),
+        checkRoot: (ps) => host.lineageBudget.checkProjectRoot(ps),
+        inspectAny: (fn) => host.inspectAny(id, a, fn),
         checkedAny: (fn) => host.checkedAny(id, a, fn),
         reserve: (s, kind) => host.lineageBudget.reserve(s, kind),
+        effectiveAvailable: (s) => host.lineageBudget.effectiveAvailable(s),
         requireTools: async (s, toolCalls) => {
           const available = await host.lineageBudget.effectiveAvailable(s);
           if (available.toolCalls < toolCalls) {
@@ -186,6 +191,11 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
         checkEgress: buildEgressCheck(id, a),
         preserveOverflow: (s, output, runGeneration, providerFields) =>
           host.preserveOverflowOutput(s, output, runGeneration, providerFields),
+        readLocalChatWindow: a.runtime.readLocalChatWindow,
+        readChatResources: a.runtime.readChatResources,
+        resolveLocalTokenCounter: a.runtime.resolveLocalTokenCounter,
+        supportsChatPlanning: a.runtime.supportsChatPlanning,
+        investigationTrial: a.runtime.investigationTrial,
         reasoner: (...args) => a.runtime.reasoner(...args),
       }),
 
@@ -228,6 +238,7 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
           host.atomic(async () => {
             const s = committeeStore(await host.loadAny(id));
             const current = !receipt.rejected && host.lifecycle.owns(s, a) && !receipt.signal.aborted;
+            if (current) traceModelReceipt(s, receipt.observedWallMs, receipt.incomplete, receipt.providerFields.providerObservation);
             if (receipt.output.length > 126000) {
               await host.preserveOverflowOutput(s, receipt.output, a.token, receipt.providerFields);
             } else {

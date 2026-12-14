@@ -95,7 +95,10 @@ export function embedTextDeterministic(text: string, dims: number = DEFAULT_LOCA
   const vec = new Array<number>(dims).fill(0);
   if (!text || dims <= 0) return vec;
   const normalized = text.normalize("NFKC").toLowerCase();
-  const terms = evidenceTerms(normalized);
+  return embedNormalized(normalized, evidenceTerms(normalized), dims, vec);
+}
+
+function embedNormalized(normalized: string, terms: string[], dims: number, vec = new Array<number>(dims).fill(0)) {
   for (const term of terms) {
     const idx = fnv1aHash(term, 2166136261) % dims;
     const sign = (fnv1aHash(term, 374761393) & 1) === 0 ? 1 : -1;
@@ -121,11 +124,9 @@ export function embedTextDeterministic(text: string, dims: number = DEFAULT_LOCA
 }
 
 function buildFtsMatchQuery(query: string): string {
-  const tokens = [...new Set(evidenceTerms(query))];
-  const safe = tokens
-    .map((tok) => tok.replace(/[^a-z0-9_\p{Script=Han}]/gu, ""))
-    .filter((tok) => tok.length > 0)
-    .slice(0, 24);
+  // evidenceTerms emits only technical tokens and Han characters. Quoting
+  // each term lets FTS match the same punctuation used at indexing time.
+  const safe = [...new Set(evidenceTerms(query))].slice(0, 24);
   if (safe.length === 0) return "";
   return safe.map((tok) => `"${tok}"`).join(" OR ");
 }
@@ -189,7 +190,7 @@ export class SqliteHybridVectorStore {
         owner_id UNINDEXED,
         chunk_id UNINDEXED,
         content,
-        tokenize='unicode61'
+        tokenize="unicode61 tokenchars '+#._-'"
       );
     `); } catch (error) { this.db.close(); throw error; }
   }
@@ -238,8 +239,14 @@ export class SqliteHybridVectorStore {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // Owner and chunk IDs are UNINDEXED in FTS5. An unconditional delete
+      // scans the growing table once per new passage, even for a fresh index.
+      const existing = this.prep("SELECT 1 FROM evidence_chunks WHERE owner_id = ? AND chunk_id = ?");
       for (const doc of docs) {
-        const vec = doc.embedding ?? embedTextDeterministic(doc.content, this.dims);
+        const replacing = existing.get(owner, doc.chunkId);
+        const normalized = doc.content.normalize("NFKC").toLowerCase();
+        const terms = evidenceTerms(normalized);
+        const vec = doc.embedding ?? embedNormalized(normalized, terms, this.dims);
         if (vec.length !== this.dims) {
           throw new Error(`vector_dim_mismatch: expected ${this.dims}, got ${vec.length}`);
         }
@@ -258,8 +265,8 @@ export class SqliteHybridVectorStore {
           quantized.dims,
           metaJson,
         );
-        delFts.run(owner, doc.chunkId);
-        insFts.run(owner, doc.chunkId, evidenceTerms(doc.content).join(" "));
+        if (replacing) delFts.run(owner, doc.chunkId);
+        insFts.run(owner, doc.chunkId, terms.join(" "));
       }
       this.db.exec("COMMIT");
       return docs.length;
@@ -372,35 +379,44 @@ export class SqliteHybridVectorStore {
     const pool = Math.max(topK * 4, options.candidatePool ?? 40);
 
     const lexHits = this.searchFts(owner, query, pool);
+    // A long, exact technology citation can otherwise lose to short passages
+    // that match a generic word in both the lexical and vector rankings.
+    const technicalTerms = evidenceTerms(query).filter(term => /^[a-z]$|[+#.]/.test(term));
+    const exactHits = technicalTerms.length ? this.searchFts(owner, technicalTerms.join(" "), pool) : [];
+    const exactById = new Map(exactHits.map(hit => [hit.chunkId, hit.rank]));
     const vecHits = this.searchVector(owner, options.queryEmbedding ?? query, pool);
 
     const lexById = new Map(lexHits.map((h) => [h.chunkId, h]));
     const vecById = new Map(vecHits.map((h) => [h.chunkId, h]));
-    const candidateIds = new Set<string>([...lexById.keys(), ...vecById.keys()]);
+    const candidateIds = new Set<string>([...lexById.keys(), ...vecById.keys(), ...exactById.keys()]);
     if (candidateIds.size === 0) return [];
 
-    const rowStmt = this.prep(`
+    type ChunkRow = {
+      chunkId: string;
+      sourceId: string;
+      content: string;
+      startOffset: number | null;
+      endOffset: number | null;
+      metadataJson: string | null;
+    };
+    const rows = this.prep(`
       SELECT chunk_id AS chunkId, source_id AS sourceId, content, start_offset AS startOffset,
              end_offset AS endOffset, metadata_json AS metadataJson
       FROM evidence_chunks
-      WHERE owner_id = ? AND chunk_id = ?
-    `);
+      WHERE owner_id = ? AND chunk_id IN (SELECT value FROM json_each(?))
+    `).all(owner, JSON.stringify([...candidateIds])) as ChunkRow[];
+    const rowsById = new Map(rows.map((row) => [row.chunkId, row]));
 
     const hits: HybridSearchHit[] = [];
     for (const chunkId of candidateIds) {
-      const row = rowStmt.get(owner, chunkId) as {
-        chunkId: string;
-        sourceId: string;
-        content: string;
-        startOffset: number | null;
-        endOffset: number | null;
-        metadataJson: string | null;
-      } | undefined;
+      const row = rowsById.get(chunkId);
       if (!row) continue;
 
       const lex = lexById.get(chunkId);
       const vec = vecById.get(chunkId);
+      const exactRank = exactById.get(chunkId);
       const rrfScore =
+        (exactRank ? HYBRID_RRF_LEX_WEIGHT / (HYBRID_RRF_K + exactRank) : 0) +
         (lex ? HYBRID_RRF_LEX_WEIGHT * (1 / (HYBRID_RRF_K + lex.rank)) : 0) +
         (vec && vec.cosine > 0 ? HYBRID_RRF_VEC_WEIGHT * (1 / (HYBRID_RRF_K + vec.rank)) : 0);
 

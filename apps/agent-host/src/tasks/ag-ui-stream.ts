@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import type http from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { taskAgUiInterruptId, type AgentTask, type TaskAgUiProjection } from "@better-me/agent-contracts";
+import { freeChatAgUiProjection, projectTaskProgress, taskAgUiInterruptId, type AgentTask, type TaskAgUiProjection } from "@better-me/agent-contracts";
 
 function project(task: AgentTask): TaskAgUiProjection {
+  if (task.kind === "free_chat") return freeChatAgUiProjection(task);
   let action: TaskAgUiProjection["action"] = null;
   if (task.status === "awaiting_answer") action = "answer";
   if (task.status === "awaiting_review") action = "review";
@@ -19,13 +21,15 @@ function project(task: AgentTask): TaskAgUiProjection {
 }
 
 function runOutcome(state: TaskAgUiProjection) {
-  if (state.status === "awaiting_answer" || state.status === "awaiting_review") {
+  if (state.action && state.status !== "paused") {
     return {
       type: "interrupt",
       interrupts: [{
         id: taskAgUiInterruptId({ id: state.taskId, revision: state.revision, status: state.status }),
         reason: state.status,
-        message: state.status === "awaiting_answer" ? "任务在等待你的答复。" : "任务在等待你的审阅。",
+        message: state.clarification ? `有 ${state.clarification.questionCount} 个问题待确认。`
+          : state.resumeShare ? "任务在等待你确认是否共享简历。"
+          : state.action === "answer" ? "任务在等待你的答复。" : state.action === "review" ? "任务在等待你的审阅。" : "核对停点后可以手动继续任务。",
       }],
     };
   }
@@ -33,26 +37,48 @@ function runOutcome(state: TaskAgUiProjection) {
   return { type: "success" };
 }
 
-/** Observe an already admitted durable task. Closing the stream never cancels it. */
-export async function attachAgUiTaskStream(input: {
+type AgUiObservation = { state: TaskAgUiProjection; events?: AgentTask["events"] };
+
+/** An observation stream is read only. Closing it never cancels the task. */
+export async function attachAgUiObservation(input: {
   res: http.ServerResponse;
-  first: AgentTask;
+  first: AgUiObservation;
   runId?: string;
-  readTask: () => Promise<AgentTask>;
+  after?: number;
+  read: () => AgUiObservation | Promise<AgUiObservation>;
   isValidLease: () => Promise<boolean>;
   ownerStreams?: Set<http.ServerResponse>;
+  waitForCommit?: (revision: number, signal: AbortSignal) => Promise<void>;
 }) {
   const { res } = input;
+  if (res.destroyed || res.writableEnded) return;
   const abort = new AbortController();
-  const disconnect = () => abort.abort();
+  const disconnect = () => {
+    input.ownerStreams?.delete(res);
+    abort.abort();
+  };
   res.once("close", disconnect);
+  res.once("finish", disconnect);
   input.ownerStreams?.add(res);
-  const threadId = input.first.id;
+  const threadId = input.first.state.taskId;
   const runId = input.runId ?? randomUUID();
   const send = async (type: string, props: Record<string, unknown>) => {
     if (abort.signal.aborted || res.writableEnded || res.destroyed) return;
     const accepted = res.write(`data: ${JSON.stringify({ type, timestamp: Date.now(), ...props })}\n\n`);
-    if (!accepted) abort.abort();
+    if (!accepted) await once(res, "drain", { signal: abort.signal });
+  };
+  let cursor = input.after ?? 0;
+  const sendProgress = async ({ events }: AgUiObservation) => {
+    if (!events) return;
+    const latest = events.at(-1)?.sequence ?? 0;
+    const next = events.filter(item => item.sequence > cursor);
+    if (cursor > latest || next.length > 200 || (next[0] && next[0].sequence !== cursor + 1)) {
+      await send("CUSTOM", { name: "betterme.task.history_reset", value: { cursor: latest } });
+    } else for (const event of next) {
+      if (abort.signal.aborted) return;
+      await send("CUSTOM", { name: "betterme.task.progress", value: projectTaskProgress(threadId, event) });
+    }
+    cursor = latest;
   };
 
   try {
@@ -62,14 +88,19 @@ export async function attachAgUiTaskStream(input: {
       "X-Accel-Buffering": "no",
     });
     await send("RUN_STARTED", { threadId, runId });
-    let previous = project(input.first);
+    let previous = input.first.state;
     await send("STATE_SNAPSHOT", { snapshot: previous });
+    await sendProgress(input.first);
     while (previous.status === "running" && !abort.signal.aborted) {
-      await delay(750, undefined, { signal: abort.signal });
+      if (input.waitForCommit) await input.waitForCommit(previous.revision, abort.signal);
+      else await delay(750, undefined, { signal: abort.signal });
+      if (abort.signal.aborted) return;
       if (!await input.isValidLease()) return;
-      const current = project(await input.readTask());
+      const observation = await input.read();
       if (!await input.isValidLease()) return;
+      const current = observation.state;
       if (JSON.stringify(previous) === JSON.stringify(current)) continue;
+      await sendProgress(observation);
       await send("STATE_DELTA", { delta: [{ op: "replace", path: "", value: current }] });
       previous = current;
     }
@@ -83,6 +114,22 @@ export async function attachAgUiTaskStream(input: {
   } finally {
     input.ownerStreams?.delete(res);
     res.off("close", disconnect);
+    res.off("finish", disconnect);
     if (!res.destroyed && !res.writableEnded) res.end();
   }
+}
+
+export function attachAgUiTaskStream(input: {
+  res: http.ServerResponse;
+  first: AgentTask;
+  runId?: string;
+  after?: number;
+  readTask: () => Promise<AgentTask>;
+  isValidLease: () => Promise<boolean>;
+  ownerStreams?: Set<http.ServerResponse>;
+  waitForCommit?: (revision: number, signal: AbortSignal) => Promise<void>;
+}) {
+  const { first, readTask, ...transport } = input;
+  const observe = (task: AgentTask) => ({ state: project(task), events: task.events });
+  return attachAgUiObservation({ ...transport, first: observe(first), read: async () => observe(await readTask()) });
 }

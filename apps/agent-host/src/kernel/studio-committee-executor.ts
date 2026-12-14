@@ -6,6 +6,7 @@ import { committeeModelRequest } from "../career-studio/committee-model.js";
 import { containsGitEvidenceSecret } from "../evidence-harvester/git-source.js";
 import { digest } from "../tasks/evidence.js";
 import { providerJournalFields } from "../tasks/provider-observation.js";
+import { traceModelInput } from "./agent-execution-trace.js";
 import { committeeDecisionCost, committeeRemainingCost, type ClosingReservation } from "./budget-controller.js";
 import { event, fail, hold, type Store } from "./kernel-helpers.js";
 import { modelOutputText, modelOutputIncomplete, modelFinishReason, RejectedTaskModelOutput, type CareerTaskModelOutput } from "./model-protocol.js";
@@ -58,6 +59,9 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
     await host.validate(s.task);
     record?.(s);
   },detail);});
+  const recordTool = (detail: string) => guarded(async () => {
+    await host.checkpoint(s => event(s.task, "tool_result", detail));
+  });
   const plan = async (minimum: ClosingReservation, withExploration?: ClosingReservation) => {
     let result!: Awaited<ReturnType<CommitteeRunHost["planRequired"]>>;
     await host.checkpoint(async s => { result = await host.planRequired(s, minimum, withExploration); });
@@ -73,8 +77,8 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
     await plan(committeeRemainingCost(files, committeeDecisionCost(files, pages), roleCount, {
       modelCalls: 0, toolCalls: task.request.code.length + files,
     }, true));
-    const context=await host.validate(task),prepared=await prepareCommitteeTask(task,context,host.broker,host.signal,tool);
-    state=await host.checkpoint(async s=>{await host.validate(task);s.committeeState=prepared;event(s.task,"tool_result","Complete selected committee snapshot frozen with exact source versions; no model judgment yet.");});
+    const context=await host.validate(task),prepared=await prepareCommitteeTask(task,context,host.broker,host.signal,tool,recordTool);
+    state=await host.checkpoint(async s=>{await host.validate(task);s.committeeState=prepared;event(s.task,"decision","Complete selected committee snapshot frozen with exact source versions; no model judgment yet.");});
   }
   const prepared=state.committeeState!;
   await validateCommitteeSnapshot(prepared.snapshot);
@@ -83,8 +87,9 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
   const roleCost = committeeDecisionCost(files, pages);
   let cursor=0,remainingPages=0,pagesToReplay=0,replayingCached=false,rolesAfterCurrent=roleCount;
   const pageCount=(output:string)=>{if(output.length>126000)return 0;try{const raw=JSON.parse(output);return raw?.kind==="request_evidence"&&Array.isArray(raw.requests)&&raw.requests.length<=maxEvidencePages?raw.requests.length:0;}catch{return 0;}};
-  const sources=()=>guarded(()=>revalidateCommitteeSources(prepared.sources,host.broker,host.signal,tool));
+  const sources=()=>guarded(()=>revalidateCommitteeSources(prepared.sources,host.broker,host.signal,tool,recordTool));
   let checkEntrySources = true;
+  let pageAdmitted = false;
   const remainingCost = (current: ClosingReservation) => committeeRemainingCost(files, roleCost, rolesAfterCurrent, current, checkEntrySources);
   async function verifyEntrySources() {
     if (!checkEntrySources) return;
@@ -98,6 +103,7 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
     budget:{maxModelCalls:100,maxToolCalls:500,maxTurnsPerRole,maxCrossRounds,maxDurationMs:3_600_000,maxOutputCharacters:2_000_000},
     isCurrent:async()=>{await validate();return true;},
     beforeEvidenceRead:async request=>guarded(async()=>{
+      pageAdmitted = false;
       if(replayingCached&&pagesToReplay>0)pagesToReplay--;
       else {
         // A paused wire can still have unadmitted pages. Charge them atomically
@@ -108,8 +114,17 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
           const turn=s.committeeState!.completed.at(-1)!;
           turn.admittedPages=pageCount(turn.output)-remainingPages+1;
         });
+        pageAdmitted = true;
       }
       remainingPages=Math.max(0,remainingPages-1);
+    }),
+    afterEvidenceRead: returned => guarded(async () => {
+      if (!pageAdmitted) return;
+      pageAdmitted = false;
+      await host.checkpoint(s => {
+        event(s.task, "tool_result", returned ? "Frozen evidence page returned." : "Frozen evidence page rejected.");
+        s.task.events.at(-1)!.trace = { generation: s.runGeneration, outcome: returned ? "ok" : "failed" };
+      });
     }),
     reasoner:async(request,signal)=>guarded(async()=>{
       const wire=committeeModelRequest(request,prepared.snapshot,{allowEvidencePaging:true}),key=digest([request.role,request.stage,request.round,request.turn,wire]);
@@ -141,6 +156,7 @@ export async function executeStudioCommittee(host:CommitteeRunHost){
       },s=>{
         s.recent.push({kind:"studio_committee_request",key,role:request.role,stage:request.stage,round:request.round,turn:request.turn,prompt:actualPrompt,jsonSchema:schema});
         event(s.task,"model",`${modelDetail} actual send ${s.task.usage.modelCalls}, original root/runtime.`);
+        traceModelInput(s, actualPrompt);
       });
       const started=performance.now();let response:CareerTaskModelOutput,rejected:RejectedTaskModelOutput|undefined;
       try{response=await admitted.send(actualPrompt,{signal,schema});}

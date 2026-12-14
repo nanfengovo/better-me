@@ -12,7 +12,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import { AgentChatContextSchema, CAREER_TASK_DEFAULT_BUDGET, CareerTaskBudgetSchema, FREE_CHAT_DEFAULT_BUDGET, careerRuntimeBinding, FreeChatTaskCreateSchema, FreeChatTaskSchema, getTaskKindPlugin, VisualArtifactCardSchema, type FreeChatTask, type FreeChatTaskCreate } from "@better-me/agent-contracts";
 import { AgentTaskKernel, type CareerTaskRuntime } from "../src/kernel/service.js";
 import { normalizeOverEscapedMarkdown } from "../src/kernel/free-chat.js";
+import {
+  A2UI_BASIC, A2UI_CAPABILITIES, compileLocalChatContext, LOCAL_CHAT_REPLY_RESERVE,
+} from "@better-me/agent-contracts";
+import { careerTaskProtocol } from "../src/kernel/model-protocol.js";
+import { DeliveryGap, readDeliveryDraft, readDeliveryPlan, verifyDelivery } from "../src/kernel/chat-delivery.js";
 import { readPrivateJson } from "../src/identity/private-json.js";
+
+/** Telemetry stays content-free. Owner-visible digests are checked separately. */
+const telemetry = (trace: unknown) => { const { digest: _d, memory: _m, compaction: _c, ...rest } = (trace ?? {}) as Record<string, unknown>; return rest; };
+const digestSecrets = /apiKey|sourceFingerprint|providerObservation|providerCallOrdinal|Authorization|Bearer /u;
+
 
 const access={session:"synthetic-chat-session",valid:async()=>true};
 const binding=careerRuntimeBinding({kind:"native",runtimeId:"codex"});
@@ -38,6 +48,829 @@ test("free_chat is a native kernel task with no invented JD/resume or implicit t
     withImage.conversation.messages[0]!.attachments![0]!.mimeType="image/jpeg";
     assert.equal(FreeChatTaskCreateSchema.safeParse(withImage).success,false,"mismatched declared MIME is rejected");assert.deepEqual(data,original);
   }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}
+});
+
+const historicalRequest = "请按这套方案，直接写出我的 4 段核心面试中英双语逐字稿（含 2 分钟自我介绍、核心架构项目、求职动机与反问清单）。";
+
+test("delivery: a promise and a placeholder defense card cannot finish a turn", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-placeholder-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("incomplete-scripts");
+  data.conversation.messages[0]!.content = historicalRequest;
+  const task = await kernel.createTask(data, access);
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "synthetic-runtime", reasoner: async () => JSON.stringify({
+      kind: "reply", content: "好的，我将为您准备核心面试中英双语逐字稿。",
+      actions: [{ type: "interview_defense", gapItem: "prepare_interview_scripts", strategy: "Focus on platform engineering.", sampleAnswer: "（待生成）" }],
+    }),
+  }, access);
+  const finished = await settled(kernel, task.id);
+  assert.equal(finished.reply, undefined);
+  assert.equal(finished.error, "decision_repair_exhausted");
+  assert.equal(finished.usage.modelCalls, 3);
+  assert.equal(finished.usage.toolCalls, 0);
+});
+
+const strategyCard = (value: string) => ({
+  type: "strategy_briefing" as const, title: "方案", executiveSummary: "按方向准备面试",
+  anchors: [{ label: "方向", value, detail: "与面试官讨论服务边界" }],
+  phases: [], bilingualScripts: [], resumeRefactor: [], riskChecklist: [], pathMatrix: [],
+});
+const planning = { operation: "直接交付", question: "", skills: [], action: "text" };
+const reviewed = (...evidence: [number, string][]) => ({
+  outcome: "delivered", omissions: [], checks: evidence.map(([n, quote]) => ({ met: true, itemNos: [n], quote })),
+});
+const draft = (items: string[]) => ({ items: items.map(body => ({ title: "", content: { body } })) });
+
+const intent = { ...planning, count: 0, languages: [], layout: "without_headings", topics: [], criteria: [] };
+
+test("a confirmed A2UI answer uses the last model call for the reply without another intent request", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-a2ui-budget-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("a2ui-budget");
+  data.budget = { maxModelCalls: 3, maxToolCalls: 1, maxActiveMs: 60000 };
+  data.conversation.messages[0]!.content = "请给我一张 A2UI 交互卡片确认下一步。";
+  const surfaceId = "form";
+  const version = "1.0";
+  const card = { type: "a2ui", messages: [{ version, createSurface: {
+    surfaceId, catalogId: A2UI_BASIC, components: [
+      { id: "root", component: "Button", child: "label", action: { event: { name: "confirm" } } },
+      { id: "label", component: "Text", text: "确认" },
+    ],
+  } }] };
+  const stages: string[] = [];
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "synthetic-a2ui-budget", supportsChatPlanning: true,
+    reasoner: async (prompt, _signal, phase, _images, source, contract) => {
+      const protocol = careerTaskProtocol(phase, source, contract);
+      stages.push(protocol.name);
+      if (protocol.name === "chat_intent") return JSON.stringify({ ...intent, operation: "对话交互", action: "a2ui" });
+      if (stages.length === 2) return JSON.stringify({ kind: "reply", content: "确认下一步", actions: [card] });
+      assert.match(prompt, /"sourceComponentId":"root"/);
+      return reply("已确认。");
+    },
+  };
+  const task = await kernel.createTask(data, access);
+  await kernel.run(task.id, "start", command(task), runtime, access);
+  const waiting = await settled(kernel, task.id);
+  assert.equal(waiting.status, "awaiting_answer", waiting.error);
+  assert.ok(waiting.reply?.actions?.[0]?.type === "a2ui");
+  assert.deepEqual(stages, ["chat_intent", "agent_free_chat_reply"]);
+  await kernel.run(task.id, "answer", { ...command(waiting), message: {
+    id: "confirm-next", role: "user", content: "A2UI", a2ui: {
+      replyId: waiting.reply.id, actionIndex: 0, a2uiRendererCapabilities: A2UI_CAPABILITIES,
+      messages: [{ version, action: {
+        surfaceId, name: "confirm", sourceComponentId: "root", context: {}, timestamp: "2026-12-12T00:00:00Z",
+      } }],
+    },
+  } }, runtime, access);
+  const finished = await settled(kernel, task.id);
+  assert.deepEqual(stages, ["chat_intent", "agent_free_chat_reply", "agent_free_chat_reply"]);
+  assert.equal(finished.status, "awaiting_answer", finished.error);
+  assert.equal(finished.reply?.content, "已确认。");
+  assert.equal(finished.usage.modelCalls, 3);
+  assert.equal(finished.usage.toolCalls, 0);
+});
+
+test("a personal skills chart waits for a usable authorized resume and delivers after sharing", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-personal-chart-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("personal-chart-consent");
+  const request = "你会画图吗，给我画一个个人技能图";
+  data.conversation.messages[0]!.content = request;
+  const mistakenPlan = { ...intent, operation: "对话交互", action: "clarification_bundle",
+    question: "可以共享当前简历吗？", criteria: ["交付技能图", "按授权经历计数"] };
+  const blockedWire = { kind: "reply", content: "需要简历。", actions: [{
+    type: "resume_share_request", title: "共享简历", reason: "缺少经历", continuePrompt: request,
+  }] };
+  const chart = { kind: "bar", metric: "resume_evidence_count",
+    axes: [{ label: "数据校验", evidenceIds: ["r1"] }] };
+  const stages: string[] = [];
+  let authorized = false;
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "synthetic-personal-chart", supportsChatPlanning: true,
+    reasoner: async (prompt, _signal, phase, _images, source, contract) => {
+      const stage = careerTaskProtocol(phase, source, contract).name;
+      stages.push(stage);
+      if (stage === "chat_delivery_draft") {
+        assert.ok(authorized);
+        assert.match(prompt, /"id":"r1"/);
+        return JSON.stringify({ type: "visual_artifact", title: "个人技能图", chart });
+      }
+      if (stage === "chat_delivery_review") {
+        assert.deepEqual(JSON.parse(prompt.split("\n\n").at(-1)!).visualArtifact?.chart, chart);
+        return JSON.stringify(reviewed([2, "个人技能图"], [1, "数据校验"]));
+      }
+      return JSON.stringify(stages.length > 1 && !authorized ? blockedWire : mistakenPlan);
+    },
+  };
+  const task = await kernel.createTask(data, access);
+  await kernel.run(task.id, "start", command(task), runtime, access);
+  const waiting = await settled(kernel, task.id);
+  assert.equal(waiting.status, "awaiting_answer", waiting.error);
+  const consent = waiting.reply?.actions?.[0];
+  assert.ok(consent?.type === "resume_share_request");
+  assert.equal(consent.continuePrompt, request);
+  assert.equal(waiting.usage.modelCalls, 0);
+  assert.equal(waiting.conversation.context, undefined);
+
+  const emptyResume = AgentChatContextSchema.parse({ resumeEditContext: {
+    locale: "zh", profile: { headline: { targetRef: { kind: "profile_headline", locale: "zh" }, text: "测试工程师" },
+      skills: ["QA"] }, experiences: [],
+  } });
+  await kernel.run(task.id, "answer", { ...command(waiting), contextUpdate: emptyResume,
+    message: { id: "shared-empty", role: "user", content: request } }, runtime, access);
+  const empty = await settled(kernel, task.id);
+  assert.equal(empty.status, "awaiting_answer", empty.error);
+  assert.equal(empty.reply?.actions?.[0]?.type, "clarification_bundle");
+  assert.match(empty.reply?.content ?? "", /没有可引用的经历/);
+  assert.equal(empty.usage.modelCalls, 0);
+
+  const context = AgentChatContextSchema.parse({ resumeEditContext: {
+    ...emptyResume.resumeEditContext!,
+    experiences: [{ id: "example", type: "work", organization: "示例团队", title: "测试工程师",
+      claims: [{ targetRef: { kind: "claim_text", experienceId: "example", claimId: "c1", locale: "zh" },
+        kind: "action", text: "测试订单的数据校验", tags: [] }],
+    }],
+  } });
+  authorized = true;
+  await kernel.run(task.id, "answer", { ...command(empty), contextUpdate: context,
+    message: { id: "shared-with-evidence", role: "user", content: request } }, runtime, access);
+  const delivered = await settled(kernel, task.id);
+  assert.equal(delivered.status, "awaiting_answer", delivered.error);
+  const artifact = delivered.reply?.actions?.[0];
+  assert.ok(artifact?.type === "visual_artifact");
+  assert.deepEqual(artifact.chart, chart);
+  assert.deepEqual(artifact.evidence?.map(item => item.text), ["测试订单的数据校验"]);
+  assert.equal(delivered.usage.modelCalls, 3);
+  assert.equal(stages.length, 3);
+  assert.equal((await kernel.listTasks()).length, 1);
+});
+
+test("a verified missing source can interrupt a model-planned clarification without a retry", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-share-instead-of-retry-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("planned-clarification-needs-source");
+  const request = "把我做过的项目按职责整理出来";
+  data.conversation.messages[0]!.content = request;
+  const responses = [
+    { ...intent, operation: "对话交互", action: "clarification_bundle", question: "愿意共享简历吗？" },
+    { kind: "reply", content: "需要简历。", actions: [{
+      type: "resume_share_request", title: "共享简历", reason: "当前缺少原始材料", continuePrompt: "替换成另一条请求",
+    }] },
+  ];
+  const task = await kernel.createTask(data, access);
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "synthetic-plan-missing-source", supportsChatPlanning: true,
+    reasoner: async () => JSON.stringify(responses.shift() ?? {}),
+  }, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.status, "awaiting_answer", result.error);
+  const card = result.reply?.actions?.[0];
+  assert.ok(card?.type === "resume_share_request");
+  assert.equal(card.continuePrompt, request);
+  assert.equal(result.usage.modelCalls, 2);
+  assert.equal(result.events.some(event => event.chatActivity?.stage === "retry"), false);
+});
+
+test("a planned skills chart is reviewed as a chart with bound evidence", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-chart-review-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("planned-skills-chart");
+  data.conversation.messages[0]!.content = "请用当前简历画个人技能图，每项要有经历依据。";
+  data.conversation.context = { resumeEditContext: {
+    locale: "zh", profile: { skills: [] }, experiences: [{
+      id: "example", type: "work", organization: "示例团队", title: "开发",
+      claims: ["排查接口超时", "修复数据校验"].map((text, index) => ({
+        targetRef: { kind: "claim_text", experienceId: "example", claimId: `c${index}`, locale: "zh" },
+        kind: "action", text, tags: [],
+      })),
+    }],
+  } };
+  const chart = { kind: "bar", metric: "resume_evidence_count", axes: [
+    { label: "接口排查", evidenceIds: ["r1"] }, { label: "数据校验", evidenceIds: ["r2"] },
+  ] };
+  const task = await kernel.createTask(data, access);
+  const stages: string[] = [];
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "synthetic-chart", supportsChatPlanning: true,
+    reasoner: async (prompt, _signal, phase, _images, source, contract) => {
+      const stage = careerTaskProtocol(phase, source, contract).name;
+      stages.push(stage);
+      if (stage === "chat_delivery_draft") return JSON.stringify({ type: "visual_artifact", title: "技能图", chart });
+      if (stage === "chat_delivery_review") {
+        const reviewInput = JSON.parse(prompt.split("\n\n").at(-1)!);
+        if (JSON.stringify(reviewInput.visualArtifact?.chart) !== JSON.stringify(chart)) {
+          return JSON.stringify({ outcome: "partial", checks: [
+            { met: false, quote: "", gap: "只收到轴标签，无法看到图表" },
+            { met: false, quote: "", gap: "缺少轴与来源的对应关系" },
+          ] });
+        }
+        return JSON.stringify(reviewed([1, "接口排查"], [2, "数据校验"]));
+      }
+      return JSON.stringify({ ...intent, action: "visual_artifact", count: 1, criteria: ["个人技能图", "每项有经历依据"] });
+    },
+  }, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.equal(result.usage.modelCalls, 3);
+  assert.equal(stages.filter(stage => stage === "chat_delivery_review").length, 1);
+  const delivered = result.reply?.actions?.[0];
+  assert.ok(delivered?.type === "visual_artifact");
+  assert.deepEqual(delivered.chart, chart);
+  assert.deepEqual(delivered.evidence?.map(item => item.text), ["排查接口超时", "修复数据校验"]);
+});
+
+test("persistent delivery gaps stop the same turn across Host restart and resume", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-replan-limit-"));
+  let kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("delivery-gap-across-resume");
+  data.conversation.messages[0]!.content = "写一条可直接发送的会议通知。";
+  const task = await kernel.createTask(data, access);
+  const plan = { ...intent, count: 1, criteria: ["有会议地点"] };
+  const response = draft(["会议将于周三举行。"]);
+  const gap = (reason: string) => ({ outcome: "partial", checks: [{ met: false, quote: "", gap: reason }] });
+  const responses = [JSON.stringify(plan), JSON.stringify(response), JSON.stringify(gap("没写地点")),
+    { text: "{", finishReason: "length" }, JSON.stringify(plan), JSON.stringify(response),
+    JSON.stringify(gap("仍无法找到会议地点"))];
+  let calls = 0;
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "synthetic-persistent-gap", supportsChatPlanning: true,
+    reasoner: async () => {
+      const next = responses[calls++];
+      assert.ok(next, "a third full attempt must not contact the model");
+      return next;
+    },
+  };
+  await kernel.run(task.id, "start", command(task), runtime, access);
+  const paused = await settled(kernel, task.id);
+  assert.equal(paused.error, "model_output_incomplete");
+  await kernel.close();
+  kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  await kernel.run(paused.id, "resume", command(paused), runtime, access);
+  const stopped = await settled(kernel, task.id);
+  assert.equal(stopped.error, "chat_delivery_retry_exhausted");
+  assert.equal(stopped.status, "failed");
+  assert.equal(stopped.reply, undefined);
+  assert.equal(calls, 7);
+  await assert.rejects(kernel.run(stopped.id, "resume", command(stopped), runtime, access), /chat_delivery_retry_exhausted/);
+  assert.equal(calls, 7);
+  responses.push(JSON.stringify(plan), JSON.stringify(draft(["周三在示例会议室开会。"])),
+    JSON.stringify(reviewed([1, "示例会议室"])));
+  await kernel.run(stopped.id, "answer", {
+    ...command(stopped), message: { id: "updated-request", role: "user", content: "会议在示例会议室。请补上地点。" },
+  }, runtime, access);
+  const continued = await settled(kernel, stopped.id);
+  assert.equal(continued.status, "awaiting_answer", continued.error);
+  assert.equal(continued.reply?.content, "周三在示例会议室开会。");
+  assert.equal(continued.turn, stopped.turn + 1);
+  assert.equal(continued.usage.modelCalls, 10);
+  assert.equal((await kernel.listTasks()).length, 1);
+});
+
+test("the active planner can select guidance before drafting, then request missing input after review", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-loop-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("loop-reconsider");
+  data.conversation.messages[0]!.content = "用调查数据写一段结论。";
+  const task = await kernel.createTask(data, access);
+  const responses = [
+    { ...intent, criteria: ["结论有来源"], skills: ["grill-me"] },
+    draft(["我将分析调查数据。"]),
+    { outcome: "needs_input", checks: [{ met: false, quote: "", gap: "缺少调查数据" }], omissions: [] },
+    { ...intent, operation: "索取缺失原始资料", question: "请提供调查数据。" },
+  ];
+  const prompts: string[] = [];
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "isolated-plan", supportsChatPlanning: true,
+    reasoner: async prompt => { prompts.push(prompt); return JSON.stringify(responses.shift()); },
+  }, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.equal(result.usage.modelCalls, 4);
+  assert.equal(result.usage.toolCalls, 0);
+  assert.match(prompts[0]!, /skillCatalog.*grill-me.*ag-ui/s);
+  assert.match(prompts[1]!, /Identify the choices/);
+  assert.doesNotMatch(prompts[1]!, /Use actions for interaction/);
+  assert.match(prompts[3]!, /缺少调查数据/);
+  assert.deepEqual(result.reply?.meta?.runTrace?.activity?.flatMap(step => step.assessment ?? []), ["replan", "needs_input"]);
+  const card = result.reply?.actions?.[0];
+  assert.ok(card?.type === "clarification_bundle");
+  assert.equal(card.questions[0]?.prompt, "请提供调查数据。");
+  assert.doesNotMatch(result.reply!.content, /我将分析/);
+});
+
+test("a requested action needs shared source fields and an actual reviewed card after explicit consent", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-card-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("loop-card");
+  const request = { id: "request", role: "user" as const, content: "按当前原文给我可审阅的改写方案。",
+    requestedAction: "resume_refactor_plan" as const };
+  data.conversation.messages = [request];
+  const task = await kernel.createTask(data, access);
+  const targetRef = { kind: "claim_text" as const, experienceId: "e", claimId: "c", locale: "zh" as const };
+  const original = "在测试环境排查接口超时";
+  const edit = "排查测试环境中的接口超时问题。";
+  const context = AgentChatContextSchema.parse({ resumeEditContext: {
+    locale: "zh", profile: { skills: [] }, experiences: [{
+      id: "e", type: "work", organization: "合成机构", title: "合成岗位",
+      claims: [{ targetRef, kind: "action", text: original, tags: [] }],
+    }],
+  } });
+  const block = { id: "change", sectionLabel: "问题排查", proposedZh: edit, rationale: "明确环境" };
+  const card = { type: "resume_refactor_plan", title: "可审阅改写", modules: [block] };
+  const responses = [
+    { ...intent, skills: ["phone-job-search"] },
+    { ...intent, criteria: ["给出具体改写"] },
+    card,
+    { ...card, modules: [{ ...block, targetRef }] },
+    reviewed([2, edit]),
+  ];
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "isolated-card", supportsChatPlanning: true,
+    reasoner: async () => JSON.stringify(responses.shift()),
+  };
+  await kernel.run(task.id, "start", command(task), runtime, access);
+  const waiting = await settled(kernel, task.id);
+  assert.equal(waiting.usage.modelCalls, 1);
+  assert.equal(waiting.conversation.context, undefined);
+  assert.equal(waiting.reply?.meta?.runTrace?.activity?.at(-1)?.assessment, "needs_input");
+  assert.equal(waiting.events.some(e => e.chatActivity?.stage === "skills"), false);
+  const ask = waiting.reply?.actions?.[0];
+  assert.ok(ask?.type === "resume_share_request");
+  assert.equal(ask.continuePrompt, request.content);
+  await kernel.run(task.id, "answer", { ...command(waiting), contextUpdate: context,
+    message: { ...request, id: "granted" } }, runtime, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.equal(result.usage.modelCalls, 5);
+  assert.equal(result.usage.toolCalls, 0);
+  assert.ok(result.events.some(e => e.detail.includes("unverified_delivery_evidence")));
+  const action = result.reply?.actions?.[0];
+  assert.ok(action?.type === "resume_refactor_plan");
+  assert.equal(action.modules[0]?.originalText, original);
+  assert.equal(action.modules[0]?.proposedZh, edit);
+  assert.equal(result.reply?.meta?.runTrace?.activity?.at(-1)?.assessment, "verified");
+});
+
+test("an unplanned source-backed card cannot evade the same input gate through a conversational reply", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-unauthorized-card-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const task = await kernel.createTask(input("unplanned-card"), access);
+  const responses = [
+    { ...intent, operation: "对话交互" },
+    { kind: "reply", content: "我已改好。", actions: [{
+      type: "resume_proposal", targetSection: "标题", proposedText: "无来源内容", rationale: "测试",
+    }] },
+  ];
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "isolated-card", supportsChatPlanning: true,
+    reasoner: async () => JSON.stringify(responses.shift()),
+  }, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.reply?.actions?.[0]?.type, "resume_share_request");
+  assert.doesNotMatch(result.reply!.content, /我已改好/);
+});
+
+test("a missed requirement can change the plan using a quote from the current request", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-correction-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("loop-amend-plan");
+  data.conversation.messages[0]!.content = "请给出两条会议通知，分别给研发组和测试组。";
+  const created = await kernel.createTask(data, access);
+  const responses = [
+    { ...intent, count: 1, criteria: ["通知研发组"] },
+    draft(["研发组请参会。"]),
+    { ...reviewed([1, "研发组"]), outcome: "partial", omissions: [{ requirement: "分别给研发组和测试组", gap: "还缺测试组通知" }] },
+    { ...intent, count: 2, correctionQuote: "两条会议通知", criteria: ["研发组", "测试组"] },
+    draft(["研发组请参会。", "测试组请参会。"]),
+    reviewed([1, "研发组"], [2, "测试组"]),
+  ];
+  await kernel.run(created.id, "start", command(created), {
+    runtimeFingerprint: "isolated-correction", supportsChatPlanning: true,
+    reasoner: async () => JSON.stringify(responses.shift()),
+  }, access);
+  const result = await settled(kernel, created.id);
+  assert.equal(result.reply?.content, "研发组请参会。\n\n测试组请参会。");
+  assert.equal(result.usage.modelCalls, 6);
+  assert.equal(result.reply?.meta?.runTrace?.activity?.at(-1)?.criteriaCount, 2);
+});
+
+test("a plain promise cannot bypass a count observed before loading a skill", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-count-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("loop-count");
+  data.conversation.messages[0]!.content = "给我两条学习建议。";
+  const task = await kernel.createTask(data, access);
+  const responses = [
+    { ...intent, operation: "对话交互", count: 2, criteria: ["两条建议"], skills: ["grill-me"] },
+    { kind: "reply", content: "我会准备两条建议。" },
+    draft(["先自测。", "再复盘。"]),
+    reviewed([1, "先自测。"]),
+  ];
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "isolated-count", supportsChatPlanning: true,
+    reasoner: async () => JSON.stringify(responses.shift()),
+  }, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.reply?.content, "先自测。\n\n再复盘。");
+  assert.equal(result.usage.modelCalls, 4);
+});
+
+test("delivery: a repair can only replace the rejected parts of a named deliverable", () => {
+  const plan = readDeliveryPlan({
+    kind: "plan_delivery", count: 2, layout: "with_headings", languages: ["zh", "en"],
+    topics: [{ title: "会议时间", form: "text" }, { title: "确认出席", form: "question" }],
+    criteria: ["周三开会", "请对方回复是否出席"],
+  })!;
+  const original = {
+    "1. 会议时间": { zh: "周三开会。", en: "We meet on Wednesday." },
+    "2. 确认出席": { zh: "我将会询问是否出席。", en: "I will ask about attendance." },
+  };
+  let gap: DeliveryGap | undefined;
+  try { readDeliveryDraft(plan, original); }
+  catch (error) { if (error instanceof DeliveryGap) gap = error; else throw error; }
+  assert.deepEqual(gap?.partial?.revise, [1]);
+  assert.ok(gap?.partial);
+  const fixed = { "2. 确认出席": { zh: "你能来吗？", en: "Can you make it?" } };
+  assert.throws(() => readDeliveryDraft(plan, { ...original, ...fixed }, gap.partial), /invalid_delivery_draft/);
+  const items = readDeliveryDraft(plan, fixed, gap.partial);
+  const text = verifyDelivery({ plan, items }, reviewed([1, "周三开会。"], [2, "你能来吗？"]));
+  assert.match(text, /周三开会。.*Can you make it\?/s);
+  assert.doesNotMatch(text, /将会询问/);
+});
+
+test("delivery: the Host preserves the original constraints even if planning omits the summary", () => {
+  const plan = readDeliveryPlan({
+    kind: "plan_delivery", count: 2, layout: "one_per_line", languages: ["zh"], criteria: [],
+    topics: [{ title: "保存", form: "text" }, { title: "恢复", form: "text" }],
+  })!;
+  assert.equal(plan.criteria.length, 1);
+  const items = readDeliveryDraft(plan, {
+    "1. 保存": { zh: "导出副本，\n确认校验值。" },
+    "2. 恢复": { zh: "把副本恢复到测试环境。" },
+  });
+  assert.equal(verifyDelivery({ plan, items }, reviewed([1, "导出副本"])).split("\n").length, 2);
+  assert.throws(() => readDeliveryPlan({ ...plan, count: 5 }), /delivery_topic_count_mismatch/);
+});
+
+test("delivery: language fields, headings and line boundaries come from the request plan", () => {
+  const plan = readDeliveryPlan({
+    kind: "plan_delivery", count: 2, layout: "with_headings", languages: ["fr", "es"], criteria: ["两份通知，各含法语和西语"],
+  })!;
+  const a = { title: "Lundi", content: { fr: "Réunion lundi.", es: "Reunión el lunes." } };
+  const b = { title: "Mardi", content: { fr: "Réunion mardi.", es: "Reunión el martes." } };
+  const items = readDeliveryDraft(plan, { items: [a, b] });
+  assert.deepEqual(items, ["### Lundi\n\nRéunion lundi.\n\nReunión el lunes.", "### Mardi\n\nRéunion mardi.\n\nReunión el martes."]);
+  for (const invalid of [
+    { title: "Second", content: { fr: "Mardi." } },
+    { ...b, content: { ...b.content, fr: "## Mardi" } },
+    { ...b, content: { ...b.content, es: "TBD" } },
+    { ...b, content: a.content },
+  ]) assert.throws(() => readDeliveryDraft(plan, { items: [a, invalid] }), /delivery/);
+  assert.throws(() => verifyDelivery({ plan, items }, { checks: [] }), /invalid_delivery_review/);
+  const lines = { ...plan, layout: "one_per_line" as const, languages: ["fr"] };
+  const notices = readDeliveryDraft(lines, { items: [a, b].map(({ content }) => ({ content: { fr: content.fr } })) });
+  assert.equal(verifyDelivery({ plan: lines, items: notices }, reviewed([1, "Réunion lundi."])), "Réunion lundi.\nRéunion mardi.");
+});
+
+test("delivery: changing three parts to five replaces the plan, uses the selected source and repairs only unmet needs", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-delivery-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("delivery-change-count");
+  data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+    provider: "ollama", model: "fixture", baseUrl: "http://localhost:11434/v1",
+  } });
+  data.conversation.messages = [
+    { id: "opening", role: "user", content: "帮我规划求职方向" },
+    { id: "source", role: "assistant", content: "两版方案", actions: [strategyCard("市场运营"), strategyCard("平台研发")] },
+    { id: "first", role: "user", content: "为这个方向写三段中文介绍。", interviewBriefing: { messageId: "source", actionIndex: 1 } },
+  ];
+  const created = await kernel.createTask(data, access);
+  let prompts: string[] = [];
+  const first = ["我希望从事平台研发。", "我的兴趣是事务一致性。", "我乐于和用户直接沟通。"];
+  const second = [...first, "我会优先设计最小验证。", "我会和团队共同评审。"];
+  const responses: unknown[] = [
+    { ...planning, count: 3, languages: [], layout: "without_headings", topics: [], criteria: ["方向匹配", "中文介绍"] },
+    draft(first.slice(1)),
+    draft(first),
+    reviewed([1, first[0]!], [3, first[2]!]),
+  ];
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "synthetic-delivery",
+    supportsChatPlanning: true,
+    readLocalChatWindow: async () => 4096,
+    reasoner: async (prompt, _signal, phase, _images, source, analysis) => {
+      prompts.push(prompt);
+      const output = responses.shift();
+      const schema = careerTaskProtocol(phase, source, analysis).schema;
+      const deliberatelyShort = (output as {items?: string[]}).items?.length === 2;
+      assert.equal(schema.safeParse(output).success, !deliberatelyShort);
+      return JSON.stringify(output);
+    },
+  };
+  await kernel.run(created.id, "start", command(created), runtime, access);
+  const firstTurn = await settled(kernel, created.id);
+  assert.equal(firstTurn.status, "awaiting_answer", firstTurn.error);
+  assert.equal(firstTurn.reply?.content, first.join("\n\n"));
+  assert.equal(firstTurn.reply?.meta?.runTrace?.modelCalls, 4);
+  assert.ok(firstTurn.reply!.meta!.runTrace!.contextBudget!.replyTokens > LOCAL_CHAT_REPLY_RESERVE);
+  assert.match(prompts[0]!, /为这个方向写三段中文介绍/);
+  for (const prompt of prompts.slice(1)) {
+    assert.match(prompt, /平台研发/);
+    assert.doesNotMatch(prompt, /市场运营/);
+  }
+  assert.match(prompts[2]!, /exactly 3/);
+  const amended = { id: "amended", role: "user" as const, content: "换成五段，最后一段说如何评审。" };
+  prompts = [];
+  responses.push(
+    { ...planning, count: 5, languages: [], layout: "without_headings", topics: [], criteria: ["保留五段", "说如何评审"] },
+    draft([...first, "会验证。", "会讨论。"]),
+    { outcome: "partial", omissions: [], checks: [{ met: true, itemNos: [5], quote: "会讨论。" }, { met: false, itemNos: [], quote: "", gap: "缺少评审方式" }] },
+    { ...planning, count: 1, languages: [], layout: "without_headings", topics: [], criteria: ["仅保留一段"] },
+    draft(second),
+    reviewed([1, first[0]!], [5, second[4]!]),
+  );
+  await kernel.run(created.id, "answer", { ...command(firstTurn), message: amended }, runtime, access);
+  const next = await settled(kernel, created.id);
+  assert.equal(next.status, "awaiting_answer", next.error);
+  assert.match(prompts[3]!, /缺少评审方式/);
+  assert.match(prompts[3]!, /skillCatalog/);
+  assert.match(prompts[4]!, /平台研发/);
+  assert.match(prompts[4]!, /保留五段/);
+  assert.doesNotMatch(prompts[3]!, /市场运营/);
+  assert.doesNotMatch(prompts[3]!, /方向匹配/);
+  assert.equal(next.reply?.content, second.join("\n\n"));
+  assert.equal(next.reply?.meta?.runTrace?.modelCalls, 6);
+  assert.equal(next.usage.modelCalls, 10);
+  assert.equal(next.usage.toolCalls, 0);
+  assert.equal(next.conversation.messages.length, 6);
+  assert.deepEqual(next.reply?.meta?.runTrace?.activity?.flatMap(step => step.delivery ?? []), ["plan", "draft", "review", "plan", "draft", "review"]);
+});
+
+test("delivery: review evidence must refer to the actual answer, including on resume", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-resume-review-"));
+  let kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("non-interview-delivery");
+  data.conversation.messages[0]!.content = "请写两份通知，分别提醒研发组和测试组周三开会。";
+  const created = await kernel.createTask(data, access);
+  const items = ["研发组周三开会。", "测试组周三开会。"];
+  const responses = [
+    JSON.stringify({ kind: "plan_delivery", count: 2, criteria: ["分别发给两组"] }),
+    JSON.stringify(draft(items)),
+    { text: "{", finishReason: "length" },
+    JSON.stringify(reviewed([3, "周三"])),
+    JSON.stringify(reviewed([2, items[1]!])),
+  ];
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "synthetic-delivery",
+    reasoner: async () => responses.shift()!,
+  };
+  await kernel.run(created.id, "start", command(created), runtime, access);
+  const paused = await settled(kernel, created.id);
+  assert.equal(paused.status, "paused");
+  assert.equal(paused.reply, undefined);
+  await kernel.close();
+  kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  await kernel.run(paused.id, "resume", command(paused), runtime, access);
+  const result = await settled(kernel, created.id);
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.equal(result.usage.modelCalls, 5);
+  assert.ok(result.events.some(event => event.detail.includes("unverified_delivery_evidence")));
+  assert.equal(result.reply?.content, items.join("\n\n"));
+});
+
+test("delivery: a declared plan cannot bypass the root budget or publish an unchecked draft", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-delivery-limit-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("delivery-limit");
+  data.budget = { maxModelCalls: 2, maxToolCalls: 1, maxActiveMs: 60000 };
+  const created = await kernel.createTask(data, access);
+  let calls = 0;
+  await kernel.run(created.id, "start", command(created), {
+    runtimeFingerprint: "synthetic-delivery",
+    reasoner: async () => JSON.stringify(++calls === 1
+      ? { kind: "plan_delivery", count: 0, criteria: ["保留测试范围"] }
+      : draft(["我参与测试。"])),
+  }, access);
+  const result = await settled(kernel, created.id);
+  assert.equal(result.status, "budget_exhausted");
+  assert.equal(result.reply, undefined);
+  assert.equal(result.usage.modelCalls, calls);
+  assert.equal(calls, 2);
+});
+
+test("delivery: preserve the selected plan through folding and omit revoked strategy data", () => {
+  const messages = [
+    { id: "plan", role: "assistant" as const, content: "内容".repeat(4_000), actions: [{
+      type: "strategy_briefing", title: "目标", executiveSummary: "按方向准备面试",
+      anchors: [{ label: "方向", value: "合成平台方向", detail: "验证边界" }],
+    }] },
+    { id: "clarify", role: "user" as const, content: "只讨论工作方式。" },
+    { id: "old", role: "assistant" as const, content: "我将准备。" },
+    { id: "user", role: "user" as const, content: "把上面的建议写成一封信。" },
+  ];
+  const options = { messages, referenceDate: "2026-12-11" };
+  const compiled = compileLocalChatContext(options);
+  assert.ok(compiled.budget.fits && compiled.budget.foldedReplies > 0);
+  assert.match(compiled.prompt, /合成平台方向/);
+  assert.doesNotMatch(compileLocalChatContext({ ...options, scopeStartId: "clarify" }).prompt, /合成平台方向/);
+  const data = input("script-source");
+  assert.equal(FreeChatTaskCreateSchema.safeParse({ ...data, conversation: { messages: [
+    ...messages.slice(0, -1), { ...messages.at(-1), interviewBriefing: { messageId: "old", actionIndex: 0 } },
+  ] } }).success, false);
+});
+
+test("an assistant selection belongs to an earlier reply in the same conversation", () => {
+  const data = input("quote-provenance");
+  const first = data.conversation.messages[0]!;
+  const original = { id: "question", role: "assistant", content: "**合同**何时到期？" };
+  const reference = { type: "assistant_text", messageId: original.id, text: "合同何时到期？", sourceLabel: "Agent 回复" };
+  const message = { id: "answer", role: "user", content: "12 月 31 日", references: [reference] };
+  const accepts = (...messages: unknown[]) => FreeChatTaskCreateSchema.safeParse({ ...data, conversation: { messages } }).success;
+  assert.ok(accepts(first, original, message));
+  assert.ok(accepts(first, original, { ...message, references: [{ ...reference, comment: "" }] }));
+  assert.ok(accepts(first, original, { ...message, references: [
+    { type: "resume_text", sourceLabel: "合成原文", text: "应用开发" }, reference,
+  ] }));
+  assert.ok(!accepts(first, message, original));
+  assert.ok(!accepts(first, original, { ...message, role: "assistant" }));
+  for (const invalid of [{ messageId: "foreign" }, { messageId: first.id }, { text: " " }, { messageId: "" }, { comment: 42 }]) {
+    assert.ok(!accepts(first, original, { ...message, references: [{ ...reference, ...invalid }] }));
+  }
+});
+
+test("an assistant selection stays with the answer through reload and local history folding", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-quote-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const local = careerRuntimeBinding({ kind: "model", modelSettings: {
+    provider: "ollama", model: "fixture", baseUrl: "http://localhost:11434/v1",
+  } });
+  for (const runtimeBinding of [binding, local]) {
+    const data = input(runtimeBinding === local ? "quote-local" : "quote-native");
+    data.runtimeBinding = runtimeBinding;
+    const created = await kernel.createTask(data, access);
+    const prompts: string[] = [];
+    const runtime: CareerTaskRuntime = {
+      runtimeFingerprint: "synthetic-quote-runtime",
+      reasoner: async prompt => {
+        prompts.push(prompt);
+        return reply(prompts.length === 1
+          ? "旧回复冗长内容。".repeat(380) + "\n**合同到期日**、是否已开始寻找新机会？"
+          : "收到，合同在 12 月 31 日到期。");
+      },
+    };
+    await kernel.run(created.id, "start", command(created), runtime, access);
+    const task = await settled(kernel, created.id);
+    assert.ok(task.reply, task.error);
+    const source = { type: "assistant_text" as const, messageId: task.reply.id, sourceLabel: "Agent 回复" };
+    const message = { id: "answer", role: "user" as const, content: "", references: [
+      { ...source, text: "合同到期日", comment: "12 月 31 日" },
+      { ...source, text: "是否已开始寻找新机会？", comment: "是，已开始看机会。" },
+    ] };
+    await kernel.run(task.id, "answer", { ...command(task), message }, runtime, access);
+    const finished = await settled(kernel, task.id);
+    assert.equal(finished.status, "awaiting_answer", finished.error);
+    assert.equal(finished.usage.modelCalls, 2);
+    assert.equal(finished.usage.toolCalls, 0);
+    assert.deepEqual(finished.conversation.messages.at(-2), message);
+    const prompt = prompts[1]!;
+    const payload = JSON.parse(prompt.split("\n\n").at(-1)!);
+    assert.deepEqual(payload.conversation.messages.at(-1), message);
+    assert.equal(payload.conversation.context, undefined);
+    assert.match(prompt.slice(0, prompt.lastIndexOf("\n\n")), /assistant_text.*comment.*user/);
+    if (runtimeBinding === local) {
+      assert.equal(payload.omittedOlderAssistantReplies, 1);
+      assert.doesNotMatch(prompt, /旧回复冗长内容/);
+    }
+  }
+});
+
+function skillCatalogAttempts(task: FreeChatTask) {
+  return task.reply?.meta?.runTrace?.activity?.filter(step => step.stage === "generating").map(step => step.skillCatalog);
+}
+
+test("the same free-chat input permits independent, optional skill selection on each turn", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-skills-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("optional-skill-selection");
+  const question = "请补充以下信息：\n1. 您倾向的方向是全栈还是后端？\n2. 您预计多久能到岗？";
+  const created = await kernel.createTask(data, access);
+  let task = await read(kernel, created.id);
+  const schema = careerTaskProtocol("free_chat").schema;
+  assert.equal(schema.safeParse({ kind: "load_skills", skills: ["unknown"] }).success, false);
+  assert.equal(schema.safeParse({ kind: "load_skills", skills: ["ag-ui", "ag-ui"] }).success, false);
+  assert.equal(schema.safeParse({ kind: "load_skills", skills: ["grill-me"], content: "mixed" }).success, false);
+  for (const skills of [[], ["grill-me"], ["ag-ui"], ["grill-me", "ag-ui"]]) {
+    const prompts: string[] = [];
+    const runtime: CareerTaskRuntime = {
+      runtimeFingerprint: "synthetic-skills-runtime",
+      reasoner: async prompt => {
+        prompts.push(prompt);
+        if (skills.length && prompts.length === 1) return JSON.stringify({ kind: "load_skills", skills });
+        return reply(question);
+      },
+    };
+    const first = task.status === "ready";
+    await kernel.run(task.id, first ? "start" : "answer", {
+      ...command(task),
+      ...(!first ? { message: { role: "user" as const, content: data.conversation.messages[0]!.content, id: "turn-" + task.turn } } : {}),
+    }, runtime, access);
+    task = await settled(kernel, task.id);
+    assert.equal(task.status, "awaiting_answer", task.error);
+    assert.equal(prompts.length, skills.length ? 2 : 1);
+    assert.match(prompts[0]!, /grill-me:.*\nag-ui:/);
+    assert.doesNotMatch(prompts[0]!, /Guidance selected for this turn/);
+    if (skills.length) {
+      assert.equal(prompts[1]!.includes("Identify the choices that change the outcome"), skills.includes("grill-me"));
+      assert.equal(prompts[1]!.includes("Use actions for interaction"), skills.includes("ag-ui"));
+    }
+    assert.deepEqual(task.reply?.meta?.runTrace?.activity?.flatMap(step => step.skills ?? []), skills);
+    assert.deepEqual(skillCatalogAttempts(task), skills.length ? ["offered", "using_loaded"] : ["offered"]);
+    assert.equal(task.reply?.content, question);
+    assert.equal(task.reply?.actions, undefined, "neither prose nor consulting a skill implies a card");
+  }
+  assert.equal(task.usage.modelCalls, 7);
+  assert.equal(task.usage.toolCalls, 0);
+  assert.equal(task.conversation.messages.length, 8);
+});
+
+test("a local retry retains only the selected skill and the last budget slot is reserved for a reply", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-skill-retry-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("chat-skill-resume");
+  data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+    provider: "ollama", model: "fixture", baseUrl: "http://localhost:11434/v1",
+  } });
+  data.budget = { maxModelCalls: 4, maxActiveMs: 60000, maxToolCalls: 1 };
+  const created = await kernel.createTask(data, access);
+  const prompts: string[] = [];
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "synthetic-skills-runtime",
+    reasoner: async (prompt, _signal, phase, _images, source, contract) => {
+      prompts.push(prompt);
+      const selection = { kind: "load_skills", skills: ["ag-ui"] };
+      const schema = careerTaskProtocol(phase, source, contract).schema;
+      assert.equal(schema.safeParse(selection).success, prompts.length === 1);
+      if (prompts.length === 1) return JSON.stringify(selection);
+      if (prompts.length === 2) return { text: "{", finishReason: "length" };
+      return reply();
+    },
+  };
+  await kernel.run(created.id, "start", command(created), runtime, access);
+  const paused = await settled(kernel, created.id);
+  assert.equal(paused.error, "model_output_incomplete");
+  await kernel.run(paused.id, "resume", command(paused), runtime, access);
+  const resumed = await settled(kernel, created.id);
+  assert.equal(resumed.status, "awaiting_answer", resumed.error);
+  assert.match(prompts[2]!, /Use actions for interaction/);
+  assert.deepEqual(skillCatalogAttempts(resumed), ["offered", "using_loaded", "using_loaded"]);
+  assert.doesNotMatch(prompts[2]!, /grill-me:|load_skills/);
+  await kernel.run(resumed.id, "answer", { ...command(resumed), message: { id: "next", role: "user", content: "继续" } }, runtime, access);
+  const final = await settled(kernel, created.id);
+  assert.equal(final.status, "awaiting_answer", final.error);
+  assert.doesNotMatch(prompts[3]!, /load_skills|Use actions for interaction/);
+  assert.deepEqual(skillCatalogAttempts(final), ["model_budget"]);
+  assert.equal(final.usage.modelCalls, 4);
+});
+
+test("a local prompt that fits only the direct reply records the context constraint", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-skill-context-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("chat-skill-context");
+  data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+    provider: "ollama", model: "fixture", baseUrl: "http://localhost:11434/v1",
+  } });
+  const created = await kernel.createTask(data, access);
+  await kernel.run(created.id, "start", command(created), {
+    runtimeFingerprint: "synthetic-skills-runtime",
+    readLocalChatWindow: async () => 1024,
+    reasoner: async prompt => {
+      assert.doesNotMatch(prompt, /load_skills/);
+      return reply();
+    },
+  }, access);
+  const final = await settled(kernel, created.id);
+  assert.equal(final.status, "awaiting_answer", final.error);
+  assert.deepEqual(skillCatalogAttempts(final), ["context_budget"]);
 });
 
 test("free_chat defaults to FREE_CHAT_DEFAULT_BUDGET without raising career task default ceiling",async()=>{
@@ -282,12 +1115,209 @@ test("a transport length limit cannot pass as a complete reply even if its JSON 
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-free-chat-incomplete-")),kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
   try{
     let task=await kernel.createTask(input("synthetic-chat-incomplete"),access),calls=0;const partial=reply("原始未完回答。".repeat(600));
-    const runtime:CareerTaskRuntime={runtimeFingerprint:"same-native-generation",reasoner:async prompt=>++calls===1?{text:partial,finishReason:"length"}:(assert.ok(prompt.includes(partial.replace(/"/g,'\\"'))),{text:reply("完整重新核对后的回答。"),finishReason:"stop"})};
+    const runtime:CareerTaskRuntime={runtimeFingerprint:"same-native-generation",reasoner:async prompt=>{
+      if(++calls===1)return {text:partial,finishReason:"length"};
+      assert.match(prompt,/Answer the latest user message again with one complete, concise JSON reply/);
+      assert.doesNotMatch(prompt,/原始未完回答/);
+      return {text:reply("完整重新核对后的回答。"),finishReason:"stop"};
+    }};
     await kernel.run(task.id,"start",command(task),runtime,access);task=await settled(kernel,task.id);
     assert.equal(task.status,"paused");assert.equal(task.error,"model_output_incomplete");assert.equal(task.reply,undefined);assert.equal(task.partialOutput!.text,partial);assert.equal(calls,1);
     await kernel.run(task.id,"resume",command(task),runtime,access);task=await settled(kernel,task.id);
     assert.equal(task.status,"awaiting_answer",task.error);assert.equal(task.usage.modelCalls,2);assert.equal(task.partialOutput,undefined);assert.equal(task.reply!.meta!.completeness,"complete");
   }finally{await kernel.close();await rm(directory,{recursive:true,force:true});}
+});
+
+const conversationIntent = JSON.stringify({ ...planning, operation: "对话交互", count: 0, languages: [], layout: "without_headings", topics: [], criteria: [] });
+type OllamaChatRequest = {
+  messages: Array<{ content: string }>;
+  response_format: { json_schema: { name: string } };
+  max_tokens?: number;
+  reasoning_effort?: string;
+};
+
+test("local Ollama sends a compact first clarification with a reply reserve", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-ollama-context-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const requests: OllamaChatRequest[] = [];
+  const provider = createServer(async (req, res) => {
+    if (req.url === "/api/ps") { res.writeHead(404).end(); return; }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const request: OllamaChatRequest = JSON.parse(body);
+    requests.push(request);
+    const planning = request.response_format.json_schema.name === "chat_intent";
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ choices: [{ index: 0, finish_reason: "stop",
+      message: { role: "assistant", content: planning ? conversationIntent : reply("先整理两份后端项目案例。") } }] }));
+  });
+  provider.listen(0, "127.0.0.1");
+  try {
+    await once(provider, "listening");
+    const address = provider.address();
+    assert.ok(address && typeof address === "object");
+    const config = { kind: "model" as const, modelSettings: {
+      provider: "ollama" as const, model: "gemma4:e2b-it-qat", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "",
+    } };
+    const data = input("synthetic-first-ollama-clarification");
+    data.runtimeBinding = careerRuntimeBinding(config);
+    const clarification = "以下是我的澄清回答：主攻 Java 后端，备选内部工具开发。优先通勤和稳定。";
+    data.conversation.messages[0]!.content = clarification;
+    const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: async () => {} });
+    const task = await kernel.createTask(data, access);
+    await kernel.run(task.id, "start", command(task), await resolve(config, access, task, async () => {}), access);
+    const completed = await settled(kernel, task.id);
+    assert.equal(completed.status, "awaiting_answer", completed.error);
+    assert.deepEqual(requests.map(request => request.response_format.json_schema.name), ["chat_intent", "agent_free_chat_reply"]);
+    for (const request of requests) {
+      assert.equal(request.max_tokens, 768);
+      assert.equal(request.reasoning_effort, "none");
+      const text = request.messages.map(({ content }) => content).join("\n");
+      assert.ok(Buffer.byteLength(text) < 6_000, "each request fits the 4K text profile");
+      assert.ok(text.includes(clarification), "the answer reaches the model verbatim");
+    }
+    assert.equal(completed.usage.modelCalls, 2);
+    assert.equal(completed.reply?.meta?.runTrace?.modelCalls, 2);
+  } finally {
+    await kernel.close();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an Ollama runner enforces its measured context window and generation reserve", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-native-ollama-budget-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const requests: Array<{
+    format: { properties: { operation?: { enum: string[] } } };
+    options: Record<string, number>;
+    shift: boolean;
+    truncate: boolean;
+    think: boolean;
+  }> = [];
+  let runnerStatusAvailable = true;
+  const provider = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/ps") {
+      if (!runnerStatusAvailable) { res.writeHead(503).end(); return; }
+      res.end(JSON.stringify({ models: [
+        { name: "a-different-model:latest", context_length: 16384 },
+        { name: "gemma4:e2b-it-qat", context_length: 8192 },
+      ] }));
+      return;
+    }
+    if (req.url !== "/api/chat") { res.writeHead(404).end(); return; }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const request: typeof requests[number] = JSON.parse(body);
+    requests.push(request);
+    const planning = Boolean(request.format.properties.operation);
+    res.end(JSON.stringify({ done: true, done_reason: "stop", message: { content: planning ? conversationIntent : reply("请准备后端案例。") },
+      prompt_eval_count: planning ? 120 : 412, eval_count: planning ? 20 : 70 }));
+  });
+  provider.listen(0, "127.0.0.1");
+  try {
+    await once(provider, "listening");
+    const address = provider.address();
+    assert.ok(address && typeof address === "object");
+    const config = { kind: "model" as const, modelSettings: {
+      provider: "ollama" as const, model: "gemma4:e2b-it-qat", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "",
+    } };
+    const data = input("synthetic-native-context");
+    data.runtimeBinding = careerRuntimeBinding(config);
+    const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: async () => {} });
+    const task = await kernel.createTask(data, access);
+    await kernel.run(task.id, "start", command(task), await resolve(config, access, task, async () => {}), access);
+    const completed = await settled(kernel, task.id);
+    assert.equal(completed.status, "awaiting_answer", completed.error);
+    assert.equal(requests.length, 2);
+    assert.equal(completed.usage.modelCalls, 2);
+    for (const wire of requests) {
+      assert.deepEqual(wire.options, { temperature: 0, num_ctx: 8192, num_predict: 768 });
+      assert.equal(wire.shift, false);
+      assert.equal(wire.truncate, false);
+      assert.equal(wire.think, false);
+    }
+    assert.equal(completed.reply?.meta?.runTrace?.inputTokens, 412);
+    assert.equal(completed.reply?.meta?.runTrace?.contextBudget?.windowTokens, 8192);
+    runnerStatusAvailable = false;
+    await kernel.run(completed.id, "answer", {
+      ...command(completed), message: { id: "user-2", role: "user", content: "请继续给出两步行动。" },
+    }, await resolve(config, access, completed, async () => {}), access);
+    const continued = await settled(kernel, completed.id);
+    assert.equal(continued.status, "awaiting_answer", continued.error);
+    assert.equal(requests.length, 4, "a transient status failure still uses the native chat endpoint");
+    assert.equal(continued.usage.modelCalls, 4);
+    assert.equal(continued.reply?.meta?.runTrace?.modelCalls, 2);
+    assert.deepEqual(requests.map(wire => Boolean(wire.format.properties.operation)), [true, false, true, false]);
+    for (const wire of requests.slice(2)) {
+      assert.deepEqual(wire.options, { temperature: 0, num_ctx: 4096, num_predict: 768 });
+    }
+  } finally {
+    await kernel.close();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("local Ollama resumes an empty length-limited clarification with a smaller wire prompt", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-ollama-length-retry-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const requests: OllamaChatRequest[] = [];
+  const provider = createServer(async (req, res) => {
+    if (req.url === "/api/ps") { res.writeHead(404).end(); return; }
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const request: OllamaChatRequest = JSON.parse(body);
+    requests.push(request);
+    const planning = request.response_format.json_schema.name === "chat_intent";
+    const firstAnswer = !planning && requests.length === 2;
+    const content = planning ? conversationIntent : firstAnswer ? "" : reply("先整理两份后端项目案例。");
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({
+      choices: [{ index: 0, finish_reason: firstAnswer ? "length" : "stop", message: { role: "assistant", content } }],
+    }));
+  });
+  provider.listen(0, "127.0.0.1");
+  try {
+    await once(provider, "listening");
+    const address = provider.address();
+    assert.ok(address && typeof address === "object");
+    const config = { kind: "model" as const, modelSettings: {
+      provider: "ollama" as const, model: "gemma4:e2b-it-qat", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "",
+    } };
+    const clarification = "以下是我的澄清回答：\n1. 主攻 Java 后端，备选内部工具开发。\n2. 看重通勤和稳定。";
+    const data = input("synthetic-ollama-clarification");
+    data.runtimeBinding = careerRuntimeBinding(config);
+    data.conversation.messages[0]!.content = clarification;
+    const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: async () => {} });
+    const created = await kernel.createTask(data, access);
+    await kernel.run(created.id, "start", command(created), await resolve(config, access, created, async () => {}), access);
+    const paused = await settled(kernel, created.id);
+    assert.equal(paused.partialOutput?.text, "");
+    assert.equal(paused.error, "model_output_incomplete");
+    assert.equal(paused.usage.modelCalls, 2);
+    await kernel.run(paused.id, "resume", command(paused), await resolve(config, access, paused, async () => {}), access);
+    const resumed = await settled(kernel, paused.id);
+    assert.equal(resumed.status, "awaiting_answer", resumed.error);
+    assert.equal(resumed.usage.modelCalls, 3);
+    assert.deepEqual(resumed.reply?.meta?.runTrace?.activity?.map(step => [step.stage, step.reason]), [
+      ["accepted", undefined], ["generating", undefined], ["validating", undefined],
+      ["generating", undefined], ["stopped", "incomplete"],
+      ["resumed", undefined], ["generating", undefined], ["validating", undefined],
+    ]);
+    assert.equal(resumed.reply?.meta?.runTrace?.modelCalls, 3);
+    assert.deepEqual(requests.map(request => request.response_format.json_schema.name),
+      ["chat_intent", "agent_free_chat_reply", "agent_free_chat_reply"], "resume must reuse the completed intent check");
+    for (const request of requests) assert.equal(request.reasoning_effort, "none");
+    const retryPrompt = requests[2]!.messages.at(-1)!.content;
+    assert.ok(Buffer.byteLength(retryPrompt) < 6_000);
+    assert.equal(JSON.parse(retryPrompt.split("\n\n").at(-1)!).conversation.messages[0].content, clarification);
+  } finally {
+    await kernel.close();
+    await new Promise<void>(resolve => provider.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("pause and revoke fence a late conversational output and release the selected runtime exactly once",async()=>{
@@ -333,11 +1363,21 @@ test("configured provider observations bind to each returned wire and stay out o
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-provider-observation-"));
   const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
   const requests: Array<{ objective: string; observations: Array<Record<string, unknown>> }> = [];
+  const plannedRequests: string[] = [];
   const provider = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     const envelope = JSON.parse(body);
     const state = JSON.parse(envelope.messages.at(-1).content.split("\n\n").at(-1));
+    if (state.available && Array.isArray(state.skillCatalog) && typeof state.latestRequest?.content === "string") {
+      plannedRequests.push(state.latestRequest.content);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "intent", object: "chat.completion", model: envelope.model,
+        usage: { prompt_tokens: 17, completion_tokens: 6, total_tokens: 23 },
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: conversationIntent } }] }));
+      return;
+    }
+    assert.ok(Array.isArray(state.observations), "reply and repair prompts carry their public observations");
     requests.push(state);
     const first = !state.observations.length;
     if (state.objective === "transport-failed") {
@@ -374,24 +1414,35 @@ test("configured provider observations bind to each returned wire and stay out o
       const terminal = await settled(kernel, task.id);
       assert.doesNotMatch(JSON.stringify(terminal), /providerObservation|providerCallOrdinal/);
       const record = await readPrivateJson(path.join(directory, task.id + ".json")) as { recent: Array<{
-        kind: string; providerCallOrdinal?: number; providerObservation?: { wallMs: number; inputTokens?: number; outputTokens?: number }
+        kind: string; delivery?: string; providerCallOrdinal?: number; providerObservation?: { wallMs: number; inputTokens?: number; outputTokens?: number }
       }> };
-      const attempts = record.recent.filter(row => ["free_chat_output", "free_chat_output_artifact"].includes(row.kind));
+      const outputs = record.recent.filter(row => ["free_chat_output", "free_chat_output_artifact"].includes(row.kind));
+      const plans = outputs.filter(row => row.delivery === "plan");
+      const attempts = outputs.filter(row => row.delivery !== "plan");
+      if (objective === "forged") {
+        assert.deepEqual(plans, [], "the injected reasoner keeps the original reply protocol");
+      } else {
+        assert.equal(plans.length, 1, "each turn is classified exactly once, including a repaired reply");
+        assert.equal(plans[0]!.providerCallOrdinal, 1);
+        assert.equal(plans[0]!.providerObservation?.inputTokens, 17);
+        assert.equal(plans[0]!.providerObservation?.outputTokens, 6);
+      }
       if (objective === "transport-failed") {
         assert.equal(terminal.status, "failed");
-        assert.equal(terminal.usage.modelCalls, 1);
+        assert.equal(terminal.usage.modelCalls, 2);
         assert.deepEqual(attempts, []);
       } else if (objective === "forged") {
         assert.equal(terminal.status, "awaiting_answer");
+        assert.equal(terminal.usage.modelCalls, 1);
         assert.equal(attempts.length, 1);
         assert.equal(attempts[0]!.providerObservation, undefined);
         assert.equal(attempts[0]!.providerCallOrdinal, undefined);
       } else {
         const overflow = objective === "overflow";
-        assert.equal(terminal.status, overflow ? "budget_exhausted" : "awaiting_answer");
-        assert.equal(terminal.usage.modelCalls, overflow ? 1 : 2);
+        assert.equal(terminal.status, overflow ? "budget_exhausted" : "awaiting_answer", terminal.error);
+        assert.equal(terminal.usage.modelCalls, overflow ? 2 : 3);
         assert.deepEqual(attempts.map(r => r.kind), overflow ? ["free_chat_output_artifact"] : ["free_chat_output", "free_chat_output"]);
-        assert.deepEqual(attempts.map(r => r.providerCallOrdinal), overflow ? [1] : [1, 2]);
+        assert.deepEqual(attempts.map(r => r.providerCallOrdinal), overflow ? [2] : [2, 3]);
         const counts = attempts.map(row => {
           assert.ok(row.providerObservation);
           const { wallMs, ...tokens } = row.providerObservation;
@@ -401,10 +1452,12 @@ test("configured provider observations bind to each returned wire and stay out o
         assert.deepEqual(counts, overflow ? [{}] : [{ inputTokens: 21, outputTokens: 7 }, { outputTokens: 13 }]);
       }
     }
+    assert.deepEqual(plannedRequests, Array(3).fill(input().conversation.messages[0]!.content));
     assert.equal(requests.length, 4);
     const repair = requests.find(r => r.objective === "repair" && r.observations.length);
     assert.ok(repair);
     assert.ok(repair.observations.some(row => row.output === "invalid fixed candidate"));
+    assert.ok(repair.observations.every(row => row.output !== conversationIntent && row.kind !== "chat_conversation"));
     assert.ok(repair.observations.every(row => !("providerObservation" in row) && !("providerCallOrdinal" in row)));
   } finally {
     resolver.close();
@@ -686,6 +1739,148 @@ test("free_chat repairs over-escaped Ollama Markdown newlines while keeping code
     task = await settled(kernel, task.id);
     assert.equal(task.status, "awaiting_answer", task.error);
     assert.ok(task.reply?.content.includes("\n\n### 阶段一\n\n| 模块 | 动作 |"));
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Ollama context overflow keeps required text and uses zero model calls", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-local-chat-overflow-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  try {
+    const data = input("local-context-overflow");
+    data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+      provider: "ollama", baseUrl: "http://localhost:11434/v1", model: "fixture",
+    } });
+    const text = "完整材料必须保留。".repeat(400);
+    data.conversation.messages[0]!.content = text;
+    const task = await kernel.createTask(data, access);
+    let calls = 0;
+    await kernel.run(task.id, "start", command(task), {
+      runtimeFingerprint: "local-window",
+      reasoner: async () => { calls++; return reply(); },
+    }, access);
+    const finished = await settled(kernel, task.id);
+    assert.equal(finished.error, "local_chat_context_limit");
+    assert.equal(finished.usage.modelCalls, 0);
+    assert.equal(calls, 0);
+    assert.equal(finished.conversation.messages[0]?.content, text);
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Ollama folds only older assistant prose and keeps earlier user constraints", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-local-chat-folding-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  try {
+    const data = input("local-context-folding");
+    data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+      provider: "ollama", baseUrl: "http://localhost:11434/v1", model: "fixture",
+    } });
+    const earlier = "重要约束：只参与测试，没有负责上线。";
+    const latest = "按上面约束给出一条简历建议。";
+    data.conversation.messages = [
+      { id: "only-test", role: "user", content: earlier },
+      { id: "verbose", role: "assistant", content: "旧回复冗长内容。".repeat(380) },
+      { id: "clarify", role: "assistant", content: "你希望简历突出哪条经历？" },
+      { id: "latest", role: "user", content: latest },
+    ];
+    const task = await kernel.createTask(data, access);
+    let sentBytes = 0;
+    await kernel.run(task.id, "start", command(task), {
+      runtimeFingerprint: "local-window",
+      reasoner: async prompt => {
+        sentBytes = Buffer.byteLength(prompt);
+        assert.ok(prompt.includes(earlier));
+        assert.ok(prompt.includes(latest));
+        assert.ok(prompt.includes("你希望简历突出哪条经历"));
+        assert.doesNotMatch(prompt, /旧回复冗长内容/);
+        return reply();
+      },
+    }, access);
+    const finished = await settled(kernel, task.id);
+    assert.equal(finished.status, "awaiting_answer", finished.error);
+    assert.equal(finished.reply?.meta?.runTrace?.contextBudget?.foldedReplies, 1);
+    const send = finished.events.find(item => item.kind === "model")!;
+    const receipt = finished.events.find(item => item.trace?.resultOf === send.sequence)!;
+    const context = send.trace!.context!;
+    assert.equal(send.trace?.phase, "free_chat");
+    assert.equal(send.trace?.turn, finished.turn);
+    assert.equal(receipt.trace?.outcome, "ok");
+    assert.ok(receipt.trace!.elapsedMs! >= 0);
+    assert.equal(receipt.trace?.inputTokens, undefined);
+    assert.equal(context.budget?.foldedReplies, 1);
+    assert.equal(context.afterBytes, sentBytes);
+    assert.ok(context.beforeBytes > context.afterBytes);
+    assert.equal(context.parts.find(item => item.kind === "history")?.reason, "history_window");
+    assert.equal(context.parts.reduce((n, item) => n + item.beforeBytes, 0), context.beforeBytes);
+    assert.equal(context.parts.reduce((n, item) => n + item.afterBytes, 0), context.afterBytes);
+    assert.doesNotMatch(JSON.stringify(finished.events.map(item => telemetry(item.trace))), /旧回复冗长|只参与测试|你希望简历|only-test/);
+    assert.doesNotMatch(JSON.stringify(finished.events.map(item => item.trace)), digestSecrets);
+    assert.ok(finished.conversation.messages.some(message => message.id === "verbose"));
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+for (const provider of ["ollama", "openai-compatible"] as const)
+test(provider + " discards previously shared context projections after owner revokes sharing", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-local-chat-withdrawal-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  try {
+    const data = input("local-context-revoke");
+    data.rootScopeKey = "synthetic-revoked-chat-scope";
+    data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+      provider, baseUrl: provider === "ollama" ? "http://localhost:11434/v1" : "https://example.invalid/v1", model: "fixture",
+    } });
+    data.conversation.context = { sharedMemory: "PRIVATE_SCOPE_FIXTURE" };
+    data.conversation.messages[0]!.references = [{ type: "resume_text", text: "PRIVATE_QUOTE_FIXTURE", sourceLabel: "合成原文" }];
+    data.conversation.messages[0]!.attachments = [{ name: "private-fixture.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AAAA" }];
+    const created = await kernel.createTask(data, access);
+    const runtime: CareerTaskRuntime = {
+      runtimeFingerprint: "local-window",
+      supportsImages: true,
+      supportsChatPlanning: provider === "openai-compatible",
+      reasoner: async (prompt, _signal, _phase, images, _source, contract) => {
+        if (contract?.mode === "chat_intent") {
+          if (prompt.includes("新的公开问题")) {
+            assert.doesNotMatch(prompt, /PRIVATE_(SCOPE|QUOTE|REPLY)_FIXTURE/);
+            assert.equal(images?.length, 0);
+          }
+          return JSON.stringify({ operation: "对话交互", action: "text", question: "", skills: [], count: 0,
+            languages: [], layout: "without_headings", topics: [], criteria: [] });
+        }
+        if (prompt.includes("新的公开问题")) {
+          assert.doesNotMatch(prompt, /PRIVATE_(SCOPE|QUOTE|REPLY)_FIXTURE/);
+          assert.equal(images?.length, 0);
+          return reply("按照新的公开问题回复。");
+        }
+        assert.match(prompt, /PRIVATE_SCOPE_FIXTURE/);
+        assert.equal(images?.length, 1);
+        return reply("PRIVATE_REPLY_FIXTURE");
+      },
+    };
+    await kernel.run(created.id, "start", command(created), runtime, access);
+    const shared = await settled(kernel, created.id);
+    assert.equal(shared.status, "awaiting_answer", shared.error);
+    await kernel.run(created.id, "answer", { ...command(shared), contextUpdate: null,
+      message: { id: "no-longer-shared", role: "user", content: "新的公开问题" },
+    }, runtime, access);
+    const revoked = await settled(kernel, created.id);
+    assert.equal(revoked.status, "awaiting_answer", revoked.error);
+    assert.ok(revoked.conversation.messages.some(message => message.content === "PRIVATE_REPLY_FIXTURE"));
+    const child = FreeChatTaskSchema.parse(await kernel.createTask({
+      ...input("handoff-after-withdrawal"), parentTaskId: revoked.id, rootScopeKey: data.rootScopeKey,
+      handoff: { sourceRevision: revoked.revision },
+      conversation: { messages: [{ id: "continue", role: "user", content: "换模型继续" }] },
+    }, access));
+    assert.doesNotMatch(JSON.stringify(child.conversation), /PRIVATE_|private-fixture|data:image/);
+    assert.ok(child.conversation.messages.some(item => item.content === "按照新的公开问题回复。"));
+    assert.ok(child.conversation.messages.some(item => item.id === "user-1"));
   } finally {
     await kernel.close();
     await rm(directory, { recursive: true, force: true });

@@ -1,3 +1,4 @@
+import { syntheticIntent } from "./fixtures/chat-intent.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
@@ -99,8 +100,10 @@ test("authenticated task chat honors DeepSeek controls and persists only safe pr
     const body = JSON.parse(String(init?.body));
     assert.equal(body.reasoning_effort, "max");
     assert.equal(body.max_tokens, 32768);
-    return calls === 1
-      ? Response.json({ id: "synthetic", object: "chat.completion", created: 1, model: settings.model, choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({kind:"reply",content:"Synthetic HTTP response"}), reasoning_content: "never displayed" }, finish_reason: "stop" }] })
+    const plan = syntheticIntent(body.messages);
+    assert.equal(Boolean(plan), calls !== 2, "plan -> reply -> failed plan");
+    return calls <= 2
+      ? Response.json({ id: "synthetic", object: "chat.completion", created: 1, model: settings.model, choices: [{ index: 0, message: { role: "assistant", content: plan ?? JSON.stringify({kind:"reply",content:"Synthetic HTTP response"}), reasoning_content: "never displayed" }, finish_reason: "stop" }] })
       : Response.json({ error: { message: settings.apiKey } }, { status: 402 });
   });
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-deepseek-http-"));
@@ -120,8 +123,8 @@ test("authenticated task chat honors DeepSeek controls and persists only safe pr
       throw Error("synthetic DeepSeek task did not settle");
     };
     const first=await send("synthetic-first-request");assert.equal(first.status,"awaiting_answer");assert.equal(first.reply?.content,"Synthetic HTTP response");assert.equal(first.reply?.meta?.source,"agent-host");assert.ok(!JSON.stringify(first).includes("never displayed"));
-    const second=await send("synthetic-second-request");assert.equal(second.status,"failed");assert.equal(second.error,"model_provider_402");assert.equal(second.rootLedger!.usage.modelCalls,2);assert.ok(!JSON.stringify(second).includes(settings.apiKey));
+    const second=await send("synthetic-second-request");assert.equal(second.status,"failed");assert.equal(second.error,"model_provider_402");assert.equal(second.rootLedger!.usage.modelCalls,3);assert.ok(!JSON.stringify(second).includes(settings.apiKey));
     const retired=await request("/chat",{modelSettings:settings,messages:[{id:"old",role:"user",content:"no inference"}]});assert.equal(retired.status,410);
-    assert.equal(calls, 2);
+    assert.equal(calls, 3);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
 });

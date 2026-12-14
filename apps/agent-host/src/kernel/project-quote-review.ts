@@ -73,15 +73,16 @@ export function buildProjectQuoteCatalog(passages: UnderstandingEvidence[], quer
   return selected.map((evidence,index)=>({id:"q"+(index+1),evidence:byId.get(evidence.id)!}));
 }
 
-export function projectQuoteSelectionSchema(ids: string[]) {
+export function projectQuoteSelectionSchema(ids: string[], requestedInference?: string) {
   const ref=ids.length ? z.enum(ids) : z.string();
+  const inferenceText = requestedInference === undefined ? nonempty : z.literal(requestedInference);
   return z.object({kind:z.literal("quote_review"), facts:z.array(ref).max(ids.length ? 20 : 0),
-    inferences:z.array(z.object({text:nonempty,basis:z.array(ref).min(1).max(8)}).strict()).max(ids.length ? 10 : 0),
+    inferences:z.array(z.object({text:inferenceText,basis:z.array(ref).min(1).max(8)}).strict()).max(ids.length ? (requestedInference === undefined ? 10 : 1) : 0),
     unknowns:z.array(nonempty).max(12)}).strict();
 }
 
-export function verifyProjectQuoteReview(rows: QuoteRow[], raw: unknown, missingFiles: readonly string[] = []): ProjectQuoteReview {
-  const parsed=projectQuoteSelectionSchema(rows.map(row=>row.id)).safeParse(raw);
+export function verifyProjectQuoteReview(rows: QuoteRow[], raw: unknown, missingFiles: readonly string[] = [], requestedInference?: string): ProjectQuoteReview {
+  const parsed=projectQuoteSelectionSchema(rows.map(row=>row.id),requestedInference).safeParse(raw);
   if(!parsed.success) return invalid("invalid_project_quote_selection");
   const selection=parsed.data, ids=new Set(selection.facts);
   if(selection.inferences.some(item=>/[?？]\s*[”"']?$/.test(item.text) || /^(?:能否|是否|为何|为什么|如何|哪一种|哪一类|what |which |can we |how can )/iu.test(item.text))) {

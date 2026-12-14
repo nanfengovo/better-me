@@ -1,5 +1,6 @@
 import type {
   AgentExecutionSummary,
+  LocalInferenceTiming,
   AgentMessageReasoningEffort,
 } from "@better-me/agent-contracts";
 import type { CareerTaskModelOutput } from "../kernel/model-protocol.js";
@@ -14,6 +15,7 @@ export type NativeDispatchReceipt = Readonly<{
 }>;
 export type ProviderObservation = Readonly<{
   wallMs: number;
+  localTiming?: LocalInferenceTiming;
   durationMs?: number;
   thoughtTokens?: number;
   effort?: AgentMessageReasoningEffort;

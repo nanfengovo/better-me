@@ -1,3 +1,4 @@
+import { TaskJournalStore } from "../src/kernel/task-journal-store.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import os from "node:os";
@@ -434,3 +435,24 @@ for (const operation of ["source update", "grant", "revoke", "cancel"] as const)
     assert.equal(expired.rootLedger?.usage.activeMs, 400);
   });
 }
+
+test("warm chat detail validates the root without replaying siblings, invalidating on growth, charges and changed mirrors", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-ledger-view-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const root = await kernel.createTask(input("view-root"), access);
+  const child = await kernel.createTask(input("view-child", root.id), access);
+  assert.equal((await kernel.readTask(root.id)).rootLedger?.memberCount, 2);
+  const reads = t.mock.method(TaskJournalStore.prototype, "read");
+  const detail = await kernel.readTask(root.id);
+  assert.equal(reads.mock.callCount(), 1);
+  detail.rootLedger!.usage.modelCalls = 9;
+  assert.equal((await kernel.readTask(child.id)).rootLedger?.usage.modelCalls, 0);
+  await kernel.createTask(input("view-next", root.id), access);
+  assert.equal((await kernel.readTask(root.id)).rootLedger?.memberCount, 3);
+  await kernel.run(child.id, "start", command(child), { runtimeFingerprint: "sample", reasoner: async () => reply(), release() {} }, access);
+  await settled(kernel, child.id);
+  assert.equal((await kernel.readTask(root.id)).rootLedger?.usage.modelCalls, 1);
+  await fs.writeFile(path.join(directory, child.id + ".json"), "{}");
+  await assert.rejects(kernel.readTask(root.id), /task_archive_mirror_diverged/);
+});

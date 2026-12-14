@@ -40,7 +40,13 @@ export async function validateEvalApiBaseUrl(
   spec: Extract<EvalTargetSpec, { kind: "api" }>,
   options: { resolveDns?: boolean } = {},
 ): Promise<void> {
-  if (!spec.baseUrl) return;
+  if (!spec.baseUrl) {
+    // An omitted URL selects the SDK's default remote endpoint.
+    if (spec.provider === "ollama") {
+      throw new Error("eval_target_url_forbidden: Ollama targets require an explicit loopback baseUrl.");
+    }
+    return;
+  }
   let parsed: URL;
   try {
     parsed = new URL(spec.baseUrl);
@@ -160,14 +166,15 @@ function extractMessageText(content: unknown): string {
   return String(content ?? "");
 }
 
-function extractLangChainUsage(response: unknown): EvalTokenUsage | undefined {
+export function extractLangChainUsage(response: unknown): EvalTokenUsage | undefined {
   if (!response || typeof response !== "object") return undefined;
   const meta = (response as { usage_metadata?: { input_tokens?: number; output_tokens?: number; input_token_details?: { cache_read?: number } } }).usage_metadata;
   if (!meta) return undefined;
-  const inputTokens = typeof meta.input_tokens === "number" ? meta.input_tokens : 0;
-  const outputTokens = typeof meta.output_tokens === "number" ? meta.output_tokens : 0;
+  const { input_tokens: inputTokens, output_tokens: outputTokens } = meta;
+  if (inputTokens === undefined || outputTokens === undefined ||
+      !Number.isSafeInteger(inputTokens) || inputTokens < 0 ||
+      !Number.isSafeInteger(outputTokens) || outputTokens < 0) return undefined;
   const cachedInputTokens = typeof meta.input_token_details?.cache_read === "number" ? meta.input_token_details.cache_read : undefined;
-  if (inputTokens === 0 && outputTokens === 0) return undefined;
   return { inputTokens, outputTokens, ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}) };
 }
 

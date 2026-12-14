@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp,rm } from "node:fs/promises";
+import { StudioArtifactStore } from "../src/career-studio/storage.js";
+import { mkdtemp,realpath,rm } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { careerRuntimeBinding,MockInterviewTaskSchema,mockInterviewMode,type MockInterviewTask,type MockInterviewTaskCreate,type JdMatchTask } from "@better-me/agent-contracts";
 import { digest } from "../src/tasks/evidence.js";
@@ -46,6 +47,53 @@ test("a real interview child freezes parent sources, asks multiple turns and onl
   assert.deepEqual((await kernel.readTask(p.id) as JdMatchTask).matching,original);assert.ok(!("facts" in task));assert.equal((await kernel.readTask(p.id)).usage.modelCalls,0);
   await assert.rejects(kernel.run(task.id,"answer",{...command(task),interviewAction:"finish"},runtime,access),/task_not_runnable/);assert.equal(calls,4);
   const saved=await readPrivateJson(path.join(directory,`${task.id}.json`)) as {recent:{output?:string}[]};assert.equal(saved.recent.filter(item=>item.output).length,4);
+});
+
+test("an approved interview skill and a prior weak point are scoped to practice and can be withdrawn", async t => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "betterme-interview-memory-")));
+  const store = new StudioArtifactStore("interview-owner", path.join(root, "memory"));
+  const kernel = new AgentTaskKernel({ ownerId: store.ownerId, directory: path.join(root, "tasks"), correctionMemoryStore: () => store });
+  t.after(async () => { await kernel.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  const p = await parent(kernel);
+  const markdown = ["---", "name: star-followups", "description: STAR questions", "trigger: mock_interview", "locale: zh",
+    "---", "Follow up on missing STAR actions.", "## Counterexamples", "- Claiming team results as individual achievements."].join("\n");
+  const [candidate] = await kernel.memorySkill({ action: "import", markdown, consent: true }, access);
+  await kernel.memorySkill({ action: "activate", reference: candidate!.reference, expectedGroupRevision: 0, consent: true }, access);
+  const start = async (key: string) => kernel.createTask({ ...input(p, key),
+    workspaceKey: "interview:" + digest([p.id, key]),
+    runtimeBinding: { id: "model:ollama:test", label: "Local", location: "local" } }, access);
+  let text = "";
+  const runtime: CareerTaskRuntime = { runtimeFingerprint: "test-interview-memory", reasoner: async prompt => {
+    text = prompt;
+    const state = context(prompt);
+    return state.phase === "evaluation" ? JSON.stringify(receipt(state)) : question(state);
+  } };
+  let task = await start("warmup");
+  await kernel.run(task.id, "start", command(task), runtime, access);
+  task = await settled(kernel, task.id);
+  assert.match(text, /Follow up on missing STAR actions/);
+  await kernel.run(task.id, "answer", { ...command(task), interviewAction: "answer",
+    message: { id: "ans-1", role: "user", content: "我只参与了接口测试。" } }, runtime, access);
+  task = await settled(kernel, task.id);
+  await kernel.run(task.id, "answer", { ...command(task), interviewAction: "finish" }, runtime, access);
+  task = await settled(kernel, task.id);
+  assert.equal(task.status, "completed", task.error);
+  const summary = await kernel.memoryReview({ action: "read" }, access);
+  assert.equal(summary.practice?.length, 1);
+  const retry = await start("retry");
+  await kernel.run(retry.id, "start", command(retry), runtime, access);
+  await settled(kernel, retry.id);
+  assert.match(text, /需要说明测试观察与未覆盖边界/);
+  const activeGap = summary.practice![0]!;
+  const muted = await kernel.memoryReview({ action: "practice_state", id: activeGap.id,
+    expectedRevision: activeGap.revision!, state: "resolved", consent: true }, access);
+  assert.equal(muted.practice![0]?.state, "resolved");
+  const next = await start("after-resolution");
+  await kernel.run(next.id, "start", command(next), runtime, access);
+  await settled(kernel, next.id);
+  assert.doesNotMatch(text, /需要说明测试观察与未覆盖边界/);
+  const after = await kernel.memoryReview({ action: "forget_practice", id: summary.practice![0]!.id, consent: true }, access);
+  assert.deepEqual(after.practice, []);
 });
 
 test("wrong parent kind, changed parent snapshot, scope and child budget cannot create fresh interview authority",async t=>{

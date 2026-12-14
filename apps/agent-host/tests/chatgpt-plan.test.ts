@@ -152,11 +152,67 @@ test("concurrent expiry refresh is serialized and tokens rotate together", async
   assert.equal(stored.profiles[0]!.credentials.accessToken, "FICTIONAL_ACCESS_1"); assert.equal(stored.profiles[0]!.credentials.refreshToken, "FICTIONAL_REFRESH_1");
 });
 
+test("two local Hosts share one credential rotation and the saved grant survives reopening", { timeout: 8000 }, async t => {
+  const { directory, provider, service, encryption } = await fixture(t);
+  provider.settings.expiresIn = 1;
+  const id = (await provider.login(service)).state.profiles[0]!.id;
+  const fingerprint = await service.authorizationFingerprint(id);
+  provider.settings.expiresIn = 3600;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const first = new ChatGptPlanService({ directory, fetch: async (url, init) => {
+    if (String(url).endsWith("/oauth/token")) { entered.resolve(); await release.promise; }
+    return provider.fetch(url, init);
+  }, credentialEncryption: encryption });
+  t.after(() => first.dispose());
+  const second = new ChatGptPlanService({ directory, fetch: async (url, init) => {
+    const token = new URLSearchParams(String(init?.body)).get("refresh_token");
+    if (String(url).endsWith("/oauth/token") && token === "FICTIONAL_REFRESH_0") {
+      return Response.json({ error: "refresh_token_reused" }, { status: 400 });
+    }
+    return provider.fetch(url, init);
+  }, credentialEncryption: encryption });
+  t.after(() => second.dispose());
+  const firstCatalog = first.models(id);
+  await Promise.race([entered.promise, firstCatalog]);
+  const secondCatalog = second.models(id);
+  const blockedRefresh = setTimeout(() => release.resolve(), 350);
+  const outcomes = await Promise.allSettled([firstCatalog, secondCatalog]);
+  clearTimeout(blockedRefresh);
+  const catalogs = outcomes.map(outcome => {
+    if (outcome.status === "rejected") throw outcome.reason;
+    return outcome.value;
+  });
+  assert.deepEqual(catalogs.map(catalog => catalog[0]?.slug), ["fixture-gpt", "fixture-gpt"]);
+  assert.equal(provider.refreshCount, 1);
+  assert.equal(await second.authorizationFingerprint(id), fingerprint);
+
+  const reopened = new ChatGptPlanService({ directory, fetch: provider.fetch, credentialEncryption: encryption });
+  t.after(() => reopened.dispose());
+  assert.equal((await reopened.state()).profiles[0]?.state, "connected");
+  assert.equal((await reopened.models(id))[0]?.slug, "fixture-gpt");
+  assert.equal(await reopened.authorizationFingerprint(id), fingerprint);
+  assert.equal(provider.authCount, 1);
+  assert.equal(provider.refreshCount, 1);
+});
+
 test("terminal refresh revocation requires reauth while transient failures preserve credentials", async t => {
   const { provider, service } = await fixture(t); provider.settings.expiresIn = 1;
   const login = await provider.login(service); const id = login.state.profiles[0]!.id;
   provider.settings.tokenError = "temporarily_unavailable"; await assert.rejects(service.models(id)); assert.equal((await service.state()).profiles[0]?.state, "connected");
   provider.settings.tokenError = "invalid_grant"; await assert.rejects(service.models(id)); assert.equal((await service.state()).profiles[0]?.state, "reauth-required");
+});
+
+test("a successful catalog check clears the previous auth issue without a new sign-in", async t => {
+  const { provider, service } = await fixture(t);
+  const id = (await provider.login(service)).state.profiles[0]!.id;
+  provider.settings.responseStatus = 401;
+  provider.settings.errorCode = "invalid_token";
+  await assert.rejects(service.respond(request(id), new AbortController().signal));
+  assert.equal((await service.state()).profiles[0]?.issue?.kind, "auth");
+  assert.equal((await service.models(id))[0]?.slug, "fixture-gpt");
+  assert.equal((await service.state()).profiles[0]?.issue, undefined);
+  assert.equal(provider.authCount, 1);
 });
 
 for (const mode of ["http-limit", "stream-limit", "incomplete", "interrupted", "removed-model", "ineligible"] as const) test(`truthful ${mode} outcome never invokes a fallback`, async t => {

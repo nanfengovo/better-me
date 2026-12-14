@@ -208,6 +208,7 @@ export async function revokeProjectSourceGrant(
       if (!grant) fail("grant_unavailable", 404);
       if (grant!.revokedAt && (!purgeExcerpts || grant!.purgedAt)) return false;
       await host.cloudConsents.revokeTaskCloudConsent(s.task.id, grantId);
+      await host.cloudConsents.revokeGrantAcrossAllTasks(grantId);
       host.lifecycle.fenceContext(s);
       const revokedNow = date();
       if (!grant!.revokedAt) grant!.revokedAt = revokedNow;
@@ -262,6 +263,7 @@ export async function rebuildProjectPublicOnlyContext(
         g.revokedAt = now;
         removedGrantIds.push(g.id);
         await host.cloudConsents.revokeTaskCloudConsent(s.task.id, g.id);
+        await host.cloudConsents.revokeGrantAcrossAllTasks(g.id);
       }
       for (const ev of s.task.project.evidence) {
         if (removedGrantIds.includes(ev.grantId)) ev.revokedSource = true;

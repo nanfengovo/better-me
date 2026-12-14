@@ -4,6 +4,7 @@ import {
   AgentExecutionSummarySchema,
   executionPhaseForToolKind,
   inferAgentToolKind,
+  type AgentTask,
   type AgentExecutionEvent,
   type AgentExecutionPhase,
   type AgentExecutionSummary,
@@ -22,7 +23,9 @@ type TaskStreamChannel = {
   taskId: string;
   seq: number;
   settled: boolean;
-  turnPrepared: boolean;
+  generation: symbol;
+  turn?: { revision: number; started: number; summary?: AgentExecutionSummary; stopReason?: string };
+  firstSeq: number;
   updatedAt: number;
   events: AgentExecutionEvent[];
   listeners: Set<(event: AgentExecutionEvent) => void>;
@@ -67,7 +70,7 @@ export class TaskExecutionRunRecorder {
   private finalized = false;
 
   constructor(
-    private readonly hub: TaskExecutionStreamHub,
+    private readonly hub: Pick<TaskExecutionStreamHub, "publish">,
     readonly taskId: string,
     private readonly meta: {
       providerLabel?: string;
@@ -397,19 +400,37 @@ export class TaskExecutionStreamHub {
 
   constructor(private readonly options: { now?: () => Date } = {}) {}
 
-  /**
-   * Synchronously resets a task's per-turn replay buffer and `settled` state
-   * before an HTTP `202` (`start` / `resume` / `answer`) returns, while preserving
-   * monotonic `seq` across turns so Turn 2+ SSE listeners never see Turn 1's stale
-   * events or close prematurely before the async worker reaches `beginTurn()`.
-   */
-  prepareTurn(taskId: string): void {
+  /** Called only after the kernel accepts and persists a new run. */
+  prepareTurn(taskId: string, revision = 0): void {
     if (this.closed) return;
     const channel = this.ensureChannel(taskId);
+    if (revision && channel.turn && revision <= channel.turn.revision) return;
     channel.events.length = 0;
+    channel.firstSeq = channel.seq + 1;
     channel.settled = false;
-    channel.turnPrepared = true;
+    channel.generation = Symbol();
     channel.updatedAt = (this.options.now?.() ?? new Date()).getTime();
+    channel.turn = { revision, started: channel.updatedAt };
+  }
+
+  /** Only a committed task state can end a managed turn. A late provider
+   * return, a stale save or an unrelated metadata change cannot settle it. */
+  finishTurn(task: Pick<AgentTask, "id" | "status" | "revision" | "error">): void {
+    const channel = this.channels.get(task.id);
+    const turn = channel?.turn;
+    if (this.closed || !channel || !turn || channel.settled || task.status === "running"
+      || task.revision <= turn.revision) return;
+    const cancelled = task.status === "revoked" || task.status === "paused";
+    if (cancelled || ["failed", "budget_exhausted", "interrupted"].includes(task.status)) {
+      this.publish(task.id, { type: "phase", phase: cancelled ? "cancelled" : "failed" });
+      this.publish(task.id, { type: "error", code: cancelled ? "task_cancelled" : (task.error || task.status).slice(0, 160),
+        message: cancelled ? "任务已停止。" : "任务未能完成，请查看任务记录。" }, true);
+      return;
+    }
+    const durationMs = Math.max(0, (this.options.now?.() ?? new Date()).getTime() - turn.started);
+    this.publish(task.id, { type: "phase", phase: "completed" });
+    this.publish(task.id, { type: "completed", stopReason: turn.stopReason ?? "end_turn",
+      summary: { toolCount: 0, toolCalls: [], ...turn.summary, durationMs } }, true);
   }
 
   beginTurn(
@@ -421,13 +442,33 @@ export class TaskExecutionStreamHub {
     } = {},
   ): TaskExecutionRunRecorder {
     const channel = this.ensureChannel(taskId);
-    if (!channel.turnPrepared) {
+    const turn = channel.turn;
+    if (!turn) {
+      // Standalone adapters outside the kernel still own one complete run.
       channel.events.length = 0;
+      channel.firstSeq = channel.seq + 1;
+      channel.settled = false;
+      channel.generation = Symbol();
     }
-    channel.turnPrepared = false;
-    channel.settled = false;
     channel.updatedAt = (this.options.now?.() ?? new Date()).getTime();
-    return new TaskExecutionRunRecorder(this, taskId, {
+    const generation = channel.generation;
+    const sink: Pick<TaskExecutionStreamHub, "publish"> = {
+      publish: (_, payload, terminal) => {
+        if (this.closed || channel.settled || this.channels.get(taskId)?.generation !== generation) return;
+        if (turn) {
+          if (payload.type === "phase" && ["completed", "failed", "cancelled"].includes(payload.phase)) return;
+          if (payload.type === "completed" || payload.type === "error") {
+            if (payload.type === "completed") {
+              turn.summary = payload.summary;
+              turn.stopReason = payload.stopReason;
+            }
+            return this.publish(taskId, { type: "model_finished", ok: payload.type === "completed" });
+          }
+        }
+        return this.publish(taskId, payload, terminal);
+      },
+    };
+    return new TaskExecutionRunRecorder(sink, taskId, {
       ...meta,
       now: () => (this.options.now?.() ?? new Date()).getTime(),
     });
@@ -438,7 +479,7 @@ export class TaskExecutionStreamHub {
     if (!channel) {
       if (this.channels.size >= MAX_TASKS_PER_OWNER) {
         const oldest = [...this.channels.entries()]
-          .filter(([, ch]) => ch.listeners.size === 0)
+          .filter(([, ch]) => ch.listeners.size === 0 && (!ch.turn || ch.settled))
           .sort((a, b) => a[1].updatedAt - b[1].updatedAt)[0];
         if (oldest) this.channels.delete(oldest[0]);
       }
@@ -446,7 +487,8 @@ export class TaskExecutionStreamHub {
         taskId,
         seq: 0,
         settled: false,
-        turnPrepared: false,
+        generation: Symbol(),
+        firstSeq: 1,
         updatedAt: (this.options.now?.() ?? new Date()).getTime(),
         events: [],
         listeners: new Set(),
@@ -515,6 +557,7 @@ export class TaskExecutionStreamHub {
     ownerStreams?: Set<http.ServerResponse>;
   }): void {
     const { taskId, taskRunning, afterSeq, session, res, isValidLease, ownerStreams } = params;
+    if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
@@ -523,19 +566,21 @@ export class TaskExecutionStreamHub {
     });
     res.write("retry: 1500\n\n");
 
-    const snapshot = this.replay(taskId, afterSeq);
+    const channel = this.channels.get(taskId);
+    const oldest = channel?.events[0]?.seq ?? channel?.firstSeq ?? 1;
+    const reset = afterSeq > (channel?.seq ?? 0) || (afterSeq > 0 && afterSeq + 1 < oldest)
+      || (!afterSeq && oldest > (channel?.firstSeq ?? 1));
+    if (reset) res.write("event: history_reset\ndata: " + JSON.stringify({ cursor: channel?.seq ?? 0 }) + "\n\n");
+    const snapshot = this.replay(taskId, reset ? 0 : afterSeq);
     for (const ev of snapshot.events) {
       if (!res.destroyed && !res.writableEnded) {
         res.write(encodeExecutionSseEvent(ev));
       }
     }
 
-    if (!taskRunning && (snapshot.settled || snapshot.latestSeq > 0 || !this.channels.has(taskId))) {
-      if (!res.destroyed && !res.writableEnded) res.end();
-      return;
-    }
-    if (snapshot.settled) {
-      if (!res.destroyed && !res.writableEnded) res.end();
+    if (res.destroyed || res.writableEnded) return;
+    if (!taskRunning || snapshot.settled) {
+      res.end();
       return;
     }
 
@@ -568,6 +613,8 @@ export class TaskExecutionStreamHub {
       if (cleaned) return;
       cleaned = true;
       clearInterval(heartbeat);
+      res.off("finish", disconnect);
+      res.off("close", disconnect);
       unsubscribe();
       sessionSet?.delete(res);
       if (sessionSet && sessionSet.size === 0) this.openResponses.delete(session);
@@ -577,7 +624,7 @@ export class TaskExecutionStreamHub {
       }
     };
 
-    let lastSentSeq = snapshot.events.at(-1)?.seq ?? afterSeq;
+    let lastSentSeq = snapshot.events.at(-1)?.seq ?? (reset ? 0 : afterSeq);
     unsubscribe = this.subscribe(taskId, (ev) => {
       if (ev.seq <= lastSentSeq) return;
       lastSentSeq = ev.seq;
@@ -589,7 +636,9 @@ export class TaskExecutionStreamHub {
       }
     });
 
-    res.on("close", () => cleanup(false));
+    const disconnect = () => cleanup(false);
+    res.once("finish", disconnect);
+    res.once("close", disconnect);
   }
 
   invalidateSession(session: string): void {

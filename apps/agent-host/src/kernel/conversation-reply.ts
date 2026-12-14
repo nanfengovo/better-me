@@ -1,0 +1,91 @@
+import type { WritingReply } from "@better-me/core/experience-writing";
+import {
+  conversationRunTrace, isConversationTask, type ConversationTask, type FreeChatReplyDecisionSchema,
+  type FreeChatTask, type LocalChatBudgetReceipt,
+} from "@better-me/agent-contracts";
+import type { z } from "zod";
+import { digest } from "../tasks/evidence.js";
+import type { ProviderObservation } from "../tasks/provider-observation.js";
+import type { ConversationExecutionHost } from "./conversation-executor.js";
+import { freeChatVisualSourceHash } from "./free-chat.js";
+import { date, event, fail, hold } from "./kernel-helpers.js";
+
+export async function publishConversationReply(
+  id: string,
+  host: ConversationExecutionHost,
+  decision: z.infer<typeof FreeChatReplyDecisionSchema>,
+  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources }: {
+    verifyLocalSources?: (store: import("./kernel-helpers.js").AnyStore) => Promise<void>;
+    observation?: ProviderObservation;
+    finishReason?: string;
+    contextBudget?: LocalChatBudgetReceipt;
+    verifiedCriteria?: number;
+    refinementReply?: WritingReply;
+    fromHost?: boolean;
+  },
+): Promise<void> {
+  await host.checkedAny(async s => {
+    await verifyLocalSources?.(s);
+    if (!isConversationTask(s.task)) fail("task_kind_not_supported_by_operation", 422);
+    const current = s.task as ConversationTask;
+    if (current.kind === "free_chat" && verifiedCriteria !== undefined) {
+      event(current, "decision", "Delivery evidence checked against the submitted content.",
+        { stage: "validating", assessment: "verified", criteriaCount: verifiedCriteria });
+    } else if (decision.actions?.some(card => card.type === "resume_share_request" || card.type === "clarification_bundle")) {
+      event(current, "decision", "Waiting for user input.", { stage: "validating", assessment: "needs_input" });
+    }
+    const isAntigravity = current.runtimeBinding.id.startsWith("antigravity:");
+    const splitIdx = current.runtimeBinding.label.indexOf("·");
+    const rawLeft = splitIdx > 0 ? current.runtimeBinding.label.slice(0, splitIdx).trim() : current.runtimeBinding.label.trim();
+    const rawRight = splitIdx > 0 ? current.runtimeBinding.label.slice(splitIdx + 1).trim() : "";
+    const lowerBinding = current.runtimeBinding.label.toLowerCase();
+    const inferredProvider: "antigravity" | "gemini" | "ollama" | "openai-compatible" | "custom" =
+      isAntigravity
+        ? "antigravity"
+        : /generativelanguage\.googleapis\.com|\bgemini\b/.test(lowerBinding)
+          ? "gemini"
+          : /localhost|127\.0\.0\.1|\[::1\]|\bollama\b/.test(lowerBinding)
+            ? "ollama"
+            : /api\.openai\.com|chatgpt|\bopenai\b|deepseek|openrouter|anthropic/.test(lowerBinding)
+              ? "openai-compatible"
+              : "custom";
+    const effectiveDurationMs = observation?.durationMs ?? observation?.wallMs;
+    const createdAt = date();
+    const runTrace = current.kind === "free_chat" ? conversationRunTrace(current.events, createdAt) : undefined;
+    const reply: NonNullable<FreeChatTask["reply"]> = {
+      id: `msg_${digest([id, current.turn]).slice(0, 28)}`,
+      role: "assistant",
+      content: decision.content,
+      ...(decision.actions?.length ? { actions: decision.actions } : {}),
+      createdAt,
+      meta: {
+        ...(verifyLocalSources && current.runtimeBinding.location === "local" ? { localInvestigation: true as const } : {}),
+        provider: fromHost ? "custom" : inferredProvider,
+        providerLabel: fromHost ? "Agent Host" : rawRight ? rawLeft : current.runtimeBinding.label,
+        model: fromHost ? "Agent Host" : observation?.executionSummary?.model ?? (rawRight || current.runtimeBinding.label),
+        source: "agent-host",
+        status: "ready",
+        observedAt: date(),
+        taskId: current.id,
+        ...(runTrace ? { runTrace: { ...runTrace, localTiming: observation?.localTiming, modelDurationMs: effectiveDurationMs, inputTokens: observation?.inputTokens, outputTokens: observation?.outputTokens, ...(contextBudget ? { contextBudget } : {}) } } : {}),
+        ...(finishReason ? { finishReason, ...(["stop", "end_turn"].includes(finishReason) ? { completeness: "complete" as const } : {}) } : {}),
+        ...(observation?.effort ? { effort: observation.effort } : {}),
+        ...(isAntigravity && effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {}),
+        ...(isAntigravity && observation?.executionSummary ? { executionSummary: observation.executionSummary } : {}),
+      },
+    };
+    if (current.conversation.messages.some(message => message.id === reply.id)) fail("duplicate_message_identity", 422);
+    current.conversation.messages.push(reply);
+    current.reply = reply;
+    if (current.kind === "free_chat" && reply.actions?.some(card => card.type === "visual_artifact")) {
+      const sourceHash = freeChatVisualSourceHash(current);
+      if (sourceHash) current.lastVisualArtifact = { messageId: reply.id, sourceHash };
+    }
+    if (current.kind === "experience_refine") current.refinementReply = refinementReply;
+    delete current.partialOutput;
+    hold(s, "awaiting_answer");
+    event(current, "decision", verifyLocalSources
+      ? "已完成本轮只读核对，未写入档案或简历。"
+      : "Conversation reply ready; no tool, resume write or fact adoption executed. Next turn requires explicit user input.");
+  });
+}

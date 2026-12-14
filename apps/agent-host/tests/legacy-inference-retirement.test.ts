@@ -55,8 +55,29 @@ test("all seven retired execution routes reject before dispatch; auth, policy, l
     assert.equal((await request("/chatgpt/state")).status,200);
     assert.equal((await request("/routing",{expectedRevision:0,mode:"manual",preferred:"codex",backups:[],allowApiBackups:false,consent:true},"PUT")).status,200);
     assert.equal((await(await request("/routing")).json()).policy.preferred,"codex");
-    let response=await request("/tasks",{kind:"free_chat",workspaceKey:"real-task",rootScopeKey:"same-root",objective:"合成任务回归",conversation:{messages:[{id:"original-message",role:"user",content:raw}]},runtimeBinding:binding,consent:true,idempotencyKey:"retirement-real-task"});assert.equal(response.status,201);let task=FreeChatTaskSchema.parse((await response.json()).task);
-    response=await request(`/tasks/${task.id}/start`,{expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:binding,consent:true,runtime});assert.equal(response.status,202);
+    // The same unabridged material exceeds an unverified 4K Ollama window.
+    // An injected reasoner must not silently turn it into a large runner.
+    const local = await request("/tasks", { kind:"free_chat", workspaceKey:"local-4k", rootScopeKey:"local-4k",
+      objective:"合成上下文限制", conversation:{messages:[{id:"large",role:"user",content:raw}]},
+      runtimeBinding:binding,consent:true,idempotencyKey:"retirement-local-limit" });
+    let limited = FreeChatTaskSchema.parse((await local.json()).task);
+    assert.equal((await request(`/tasks/${limited.id}/start`, {expectedRevision:limited.revision,sourceFingerprint:limited.sourceFingerprint,
+      runtimeBinding:binding,consent:true,runtime})).status,202);
+    for(let i=0;i<300;i++) {
+      limited=FreeChatTaskSchema.parse((await(await request(`/tasks/${limited.id}`)).json()).task);
+      if(limited.status!=="running") break;
+      await new Promise(resolve=>setTimeout(resolve,5));
+    }
+    assert.equal(limited.error, "local_chat_context_limit");
+    assert.equal(limited.usage.modelCalls, 0);
+    assert.equal(modelCalls, 0);
+    assert.equal(limited.conversation.messages[0]?.content, raw);
+
+    // Exercise full-wire delivery independently on the synthetic compatible adapter.
+    const fullRuntime = { ...runtime, modelSettings: { ...runtime.modelSettings, provider: "openai-compatible" as const } };
+    const fullBinding = careerRuntimeBinding(fullRuntime);
+    let response=await request("/tasks",{kind:"free_chat",workspaceKey:"real-task",rootScopeKey:"same-root",objective:"合成任务回归",conversation:{messages:[{id:"original-message",role:"user",content:raw}]},runtimeBinding:fullBinding,consent:true,idempotencyKey:"retirement-real-task"});assert.equal(response.status,201);let task=FreeChatTaskSchema.parse((await response.json()).task);
+    response=await request(`/tasks/${task.id}/start`,{expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:fullBinding,consent:true,runtime:fullRuntime});assert.equal(response.status,202);
     for(let i=0;i<300;i++){task=FreeChatTaskSchema.parse((await(await request(`/tasks/${task.id}`)).json()).task);if(task.status!=="running")break;await new Promise(resolve=>setTimeout(resolve,5));}
     assert.equal(task.status,"awaiting_answer",task.error);assert.equal(task.reply?.content,answer);assert.equal(task.conversation.messages[0]!.content,raw);assert.equal(task.rootLedger!.usage.modelCalls,1);
     assert.equal((await request(`/tasks/${task.id}`)).status,200);assert.equal(modelCalls,1);assert.equal(oldCalls,0);assert.equal(external,0);

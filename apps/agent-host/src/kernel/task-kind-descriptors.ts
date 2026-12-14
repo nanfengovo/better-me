@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { validChatMaterial, type AgentTask } from "@better-me/agent-contracts";
+import { validA2uiSubmission, validChatMaterial, type AgentTask } from "@better-me/agent-contracts";
 import { digest, evidence } from "../tasks/evidence.js";
+import { countChatDeliveryGaps, MAX_CHAT_DELIVERY_GAPS } from "./chat-delivery.js";
 import { resolveRefinementProject } from "./conversation-executor.js";
 import {
   createConversationTask,
@@ -10,7 +11,7 @@ import {
   createResumeTailorTask,
 } from "./core-task-factories.js";
 import { validateStudioAnalysisTask, validateStudioCommitteeTask } from "./domain-task-mutations.js";
-import { freeChatImages, withoutVisualArtifactCards } from "./free-chat.js";
+import { freeChatImages, freeChatVisualSourceHash, withoutVisualArtifactCards } from "./free-chat.js";
 import { careerStore, collectEvidence, event, fail, projectStore } from "./kernel-helpers.js";
 import { interviewSources } from "./mock-interview.js";
 import { beginProjectTurn, projectPrivate, projectReplay, resumeProjectTurn } from "./project-understanding.js";
@@ -26,6 +27,7 @@ import {
 } from "./specialist-task-factories.js";
 import {
   defineTaskKindDescriptor,
+  readableTaskKinds,
   resolveTaskKindDescriptor,
   type ParsedTaskRunInput,
   type TaskExecutor,
@@ -49,21 +51,7 @@ export interface KernelTaskPluginDescriptor {
   readonly applyRunInput?: (ctx: unknown) => Promise<void> | void;
 }
 
-const BUILTIN_TASK_KINDS = new Set<string>([
-  "resume_tailor",
-  "project_understanding",
-  "jd_match",
-  "free_chat",
-  "experience_refine",
-  "mock_interview",
-  "career_coach",
-  "career_inventory",
-  "jd_intake",
-  "jd_ocr",
-  "studio_analysis",
-  "studio_committee",
-  "growth_practice",
-]);
+const reservedTaskKinds = new Set<string>(readableTaskKinds);
 
 const registeredKernelTaskPlugins = new Map<string, KernelTaskPluginDescriptor>();
 
@@ -73,7 +61,7 @@ export function registerKernelTaskPlugin(descriptor: KernelTaskPluginDescriptor)
   if (!kind) {
     throw new Error("invalid_plugin_task_kind");
   }
-  if (BUILTIN_TASK_KINDS.has(kind)) {
+  if (reservedTaskKinds.has(kind)) {
     throw new Error(`cannot_override_builtin_task_kind:${kind}`);
   }
   if (descriptor.execution !== "explicit-step" && typeof descriptor.execute !== "function") {
@@ -127,6 +115,11 @@ function validateConversationRunCommon(
 ): void {
   if ((op === "answer") !== Boolean(data.message)) fail("answer_required_or_unexpected", 422);
   if (data.answer) fail("use_conversation_message", 422);
+  if (data.message?.a2ui && (data.message.content !== "A2UI" || task.kind !== "free_chat" || task.status !== "awaiting_answer" || task.responseContract
+    || data.message.a2ui.messages.some(m => m.callAgentFunction) || data.contextUpdate !== undefined
+    || data.message.attachments || data.message.references || data.message.requestedAction
+    || data.message.interviewBriefing || data.message.actions || data.message.meta
+    || !validA2uiSubmission(task.reply, data.message.a2ui))) fail("invalid_a2ui_session", 422);
   if (
     task.kind === "experience_refine" &&
     data.message &&
@@ -156,21 +149,40 @@ function appendConversationMessageOnRun(
   if (task.conversation.messages.some((message) => message.id === data.message!.id)) {
     fail("duplicate_message_identity", 422);
   }
-  const hasContextUpdate = task.kind === "free_chat" && data.contextUpdate !== undefined;
+  const previousRead = task.kind === "free_chat" && task.conversation.context?.investigation;
+  if (previousRead) delete task.conversation.context!.investigation;
+  const read = data.contextUpdate?.investigation;
+  if (read && (task.kind !== "free_chat" || (task.runtimeBinding.location !== "local" && !read.allowExternalModel) || task.responseContract ||
+      read.messageId !== data.message.id || data.message.requestedAction || data.message.a2ui || data.message.attachments?.length)) {
+    fail("invalid_chat_investigation", 422);
+  }
+  const hasContextUpdate = task.kind === "free_chat" && (data.contextUpdate !== undefined || !!previousRead);
   const nextContext = hasContextUpdate
-    ? (data.contextUpdate === null ? undefined : data.contextUpdate)
+    ? (data.contextUpdate === null ? undefined : data.contextUpdate ?? task.conversation.context)
     : task.conversation.context;
   if (!validChatMaterial({ ...(nextContext ? { context: nextContext } : {}), messages: [...task.conversation.messages, data.message] })) {
     fail("conversation_material_budget", 422);
   }
   task.conversation.messages.push(task.kind === "free_chat" ? withoutVisualArtifactCards(data.message) : data.message);
   if (hasContextUpdate) {
+    if (task.kind === "free_chat") {
+      task.contextStartId = data.message.id;
+      if (task.lastVisualArtifact && task.lastVisualArtifact.sourceHash !== freeChatVisualSourceHash(task)) {
+        delete task.lastVisualArtifact;
+      }
+    }
     if (nextContext === undefined) delete task.conversation.context;
     else task.conversation.context = nextContext;
+    if (task.kind === "free_chat" && task.lastVisualArtifact && task.lastVisualArtifact.sourceHash !== freeChatVisualSourceHash(task)) {
+      // Clearing or changing the source must invalidate the chart permanently,
+      // even if a later grant happens to restore identical source text.
+      delete task.lastVisualArtifact;
+    }
     task.sourceFingerprint = digest(task.conversation);
   }
   task.turn++;
   delete task.reply;
+  if (task.kind === "free_chat") delete task.partialOutput;
   if (task.kind === "experience_refine") delete task.refinementReply;
   event(
     task,
@@ -278,6 +290,9 @@ export function buildTaskKindDescriptors(host: TaskKindDescriptorHost): TaskKind
       {
         validateRun: ({ store, op, data, runtime }) => {
           const t = store.task;
+          if (op === "resume" && countChatDeliveryGaps(store.recent, t.turn) >= MAX_CHAT_DELIVERY_GAPS) {
+            fail("chat_delivery_retry_exhausted", 422);
+          }
           if (
             ((t.responseContract === "resume_replacement_v1" || t.responseContract === "job_search_comparison_v1") &&
               (op === "answer" || data.message || data.answer)) ||
@@ -287,7 +302,21 @@ export function buildTaskKindDescriptors(host: TaskKindDescriptorHost): TaskKind
           }
           validateConversationRunCommon(t, op, data, runtime.supportsImages);
         },
-        applyRunInput: ({ store, data }) => appendConversationMessageOnRun(store.task, data),
+        applyRunInput: async ({ store, data }) => {
+          const hadNewMessage = Boolean(data.message);
+          appendConversationMessageOnRun(store.task, data);
+          if (hadNewMessage) {
+            await host.cloudConsents.invalidateCarriedOverTaskCloudConsents(store.task.id, []);
+            const inv = store.task.conversation.context?.investigation;
+            if (inv?.allowExternalModel && store.task.runtimeBinding.location !== "local") {
+              await host.cloudConsents.recordTurnInvestigationCloudConsents(
+                store.task.id,
+                store.task.runtimeBinding.id,
+                inv.projects.flatMap((p) => p.grantIds),
+              );
+            }
+          }
+        },
       },
     ),
 

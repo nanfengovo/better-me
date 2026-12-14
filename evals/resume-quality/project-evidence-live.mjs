@@ -11,7 +11,7 @@ import { createAgentServer } from "../../apps/agent-host/src/server.ts";
 import { registerTestIdentity } from "../../apps/agent-host/tests/fixtures/identity.ts";
 import { MemorySaver } from "../../apps/agent-host/tests/fixtures/checkpointer.ts";
 import { localCatalog, localOllamaOrigin } from "./ollama-context.mjs";
-import { observedRuntime, summarizeProviderObservations } from "./runtime-quality.mjs";
+import { archivedProviderObservations, observedRuntime, summarizeProviderObservations } from "./runtime-quality.mjs";
 import { summarizeProjectContextEfficiency } from "./project-context-efficiency.mjs";
 import { DEFAULT_PROJECT_CONTEXT_BUDGET } from "../../apps/agent-host/src/kernel/project-context-compiler.ts";
 
@@ -61,13 +61,15 @@ export function gradeProjectEvidence(gold, task) {
   return { passed, facts, onlyRequestedFacts, inference, benefitUnknown };
 }
 
-export async function runLiveProject({ model, endpoint, out, case:caseName="warehouse", contextMode="compact", scenario="quote" }) {
+export async function runLiveProject({ model, endpoint, out, case:caseName="warehouse", contextMode="compact", scenario="quote", trial }) {
   if (!model || !out) throw Error("required arguments: --model EXACT_LOCAL_MODEL --out NEW_DIRECTORY");
   if(!Object.hasOwn(cases,caseName))throw Error("unknown_project_case");
   if(!["compact","expanded"].includes(contextMode))throw Error("unknown_project_context_mode");
   if(!["quote","investigation"].includes(scenario))throw Error("unknown_project_evidence_scenario");
-  endpoint = localOllamaOrigin(endpoint);
-  const { entry } = await localCatalog(model, endpoint);
+  if (trial && trial.model !== model) throw Error("trial_model_mismatch");
+  endpoint = trial ? trial.endpoint : localOllamaOrigin(endpoint);
+  const readRevision = async () => trial ? trial.revision : (await localCatalog(model, endpoint)).entry.digest;
+  const revision = await readRevision();
   const rawGold = await readFile(new URL("./gold/"+cases[caseName], import.meta.url), "utf8");
   const gold = JSON.parse(rawGold);
   const question = scenario === "investigation"
@@ -75,29 +77,33 @@ export async function runLiveProject({ model, endpoint, out, case:caseName="ware
     : gold.query + " 资料在这次授权的目录内，文件为 " + gold.sources.map(s => s.id + ".md").join("、")
       + "。请先用工具阅读相关文件。按每项材料的原句逐字引用，再单列推断和未知；每个有依据的结论请带相应的记录引用。";
   const distractors = scenario === "investigation" ? Array.from({length:60},(_,n)=>({id:`unrelated-historical-office-inventory-${String(n).padStart(3,"0")}`,text:"合成目录占位，不是项目证据。"})) : [];
-  const runtime = { kind: "model", modelSettings: { model, provider: "ollama", baseUrl: endpoint + "/v1", temperature: 0 } };
+  const runtime = { kind: "model", modelSettings: { model, provider: trial ? "openai-compatible" : "ollama",
+    baseUrl: trial ? endpoint : endpoint + "/v1", temperature: 0 } };
   const runtimeBinding = careerRuntimeBinding(runtime);
   const budget = { maxModelCalls: 6, maxToolCalls: 38, maxActiveMs: 300_000 };
   const projectContextBudget={...DEFAULT_PROJECT_CONTEXT_BUDGET,directoryReceipts:contextMode};
   const files = ["evals/resume-quality/project-evidence-live.mjs", "apps/agent-host/src/kernel/project-quote-review.ts",
     "apps/agent-host/src/kernel/project-understanding.ts", "apps/agent-host/src/kernel/service.ts",
-    "apps/agent-host/src/kernel/model-protocol.ts", "apps/agent-host/src/tasks/runtime.ts", "evals/resume-quality/runtime-quality.mjs",
+    "apps/agent-host/src/kernel/model-protocol.ts", "apps/agent-host/src/kernel/project-executor.ts", "apps/agent-host/src/tasks/runtime.ts", "evals/resume-quality/runtime-quality.mjs",
     "apps/agent-host/src/kernel/project-context-compiler.ts", "apps/agent-host/src/kernel/project-investigation.ts", "apps/agent-host/src/understanding/protocol.ts",
     "apps/agent-host/src/understanding/evidence-broker.ts", "apps/agent-host/src/tasks/usage-meter.ts", "evals/resume-quality/project-context-efficiency.mjs"];
+  if (trial) files.push("evals/resume-quality/openai-project-trial.mjs");
   const sources = Object.fromEntries(await Promise.all(files.map(async file =>
     [file, digest(await readFile(new URL("../../" + file, import.meta.url)))])));
   await mkdir(out, { mode: 0o700 });
   await save(path.join(out, "plan.json"), { protocol: "live-project-evidence-v3", caseId: gold.id, goldSha256: digest(rawGold),
-    model, revision: entry.digest, endpoint, question, budget, projectContextBudget, contextMode, scenario, distractorCount:distractors.length, sources });
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "betterme-live-project-"));
-  let server;
+    model, revision, ...(trial ? { revisionBasis: trial.revisionBasis } : {}), endpoint, question, budget, projectContextBudget, contextMode, scenario, distractorCount:distractors.length, sources });
+  const started = performance.now();
+  let server, tmp, task, stateFile;
+  let phase = "setup";
   try {
+    tmp = await mkdtemp(path.join(os.tmpdir(), "betterme-live-project-"));
     const identityDirectory = path.join(tmp, "identities"), materialDirectory = path.join(tmp, "notes"), token = randomUUID();
     await mkdir(materialDirectory);
     for (const source of [...gold.sources,...distractors]) await writeFile(path.join(materialDirectory, source.id + ".md"), materialText(source));
     server = createAgentServer({ host: "127.0.0.1", port: 0, authToken: token, allowedOrigins: [], runtimeDefinitions: [],
       identityDirectory, runsDirectory: path.join(tmp,"runs"), understandingDirectory: path.join(tmp,"understanding"), checkpointer: new MemorySaver(),
-      projectContextBudget });
+      projectContextBudget, ...(trial ? { careerTaskReasoner: async () => trial.reasoner } : {}) });
     await once(server, "listening");
     const origin = "http://127.0.0.1:" + server.address().port;
     const identity = await registerTestIdentity(origin, token, "synthetic-project-reader");
@@ -110,35 +116,64 @@ export async function runLiveProject({ model, endpoint, out, case:caseName="ware
       return (await response.json()).task;
     }
     const originalCase=caseName==="warehouse";
-    let task = await call("", { kind: "project_understanding", workspaceKey: originalCase?"warehouse-synthetic":gold.id, objective: gold.query,
+    phase = "create_task";
+    task = await call("", { kind: "project_understanding", workspaceKey: originalCase?"warehouse-synthetic":gold.id, objective: gold.query,
       project: originalCase?{projectKey:"warehouse",label:"仓储联调历史材料",sourceText:"请核对仓储项目留下的历史联调材料，整理可以写入项目理解的依据。"}:
         { projectKey: gold.id, label: "合成历史项目材料", sourceText: "请核对历史项目材料，整理可以写入项目理解的依据。" },
       budget, runtimeBinding, consent: true, idempotencyKey: originalCase?"warehouse-project":gold.id+"-project" });
     const route = "/" + task.id;
+    stateFile = path.join(identityDirectory, "owners", identity.principal.id, "career-tasks-v1", task.id + ".json");
+    phase = "grant_scope";
     task = await call(route + "/project/grants", { expectedRevision: task.revision, path: materialDirectory });
+    phase = "start_task";
     task = await call(route + "/start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding, runtime, consent: true,
       projectTurn: { expectedRevision: task.revision, idempotencyKey: "warehouse-question", answer: question, selectedOptionIds: [], consentToSend: true } });
+    phase = "await_task";
     while (task.status === "running") {
       await delay(350, undefined, { signal });
       task = await call(route);
     }
-    const state = JSON.parse(await readFile(path.join(identityDirectory, "owners", identity.principal.id, "career-tasks-v1", task.id + ".json"), "utf8"));
-    const { entry: after } = await localCatalog(model, endpoint);
+    phase = "read_journal";
+    const state = JSON.parse(await readFile(stateFile, "utf8"));
+    phase = "check_model_revision";
+    const endRevision = await readRevision();
+    phase = "grade";
     const grade = gradeProjectEvidence(gold, task);
     const observed=observedRuntime(task,[{task,recent:state.recent}],"model");
     const telemetry={tools:{succeeded:observed.succeeded,failed:observed.failed,charged:observed.toolCalls,
       coverageComplete:observed.succeeded+observed.failed===observed.toolCalls},provider:summarizeProviderObservations(observed.providerObservations,observed.modelCalls),
       context:summarizeProjectContextEfficiency(task,state.recent)};
-    const result = { model, revision: entry.digest, endRevision: after.digest, caseId: gold.id, contextMode, scenario, taskId: task.id, status: task.status,
-      error: task.error ?? null, usage: task.usage, grade, telemetry, passed: grade.passed && after.digest === entry.digest && telemetry.tools.coverageComplete
+    const result = { model, revision, endRevision, caseId: gold.id, contextMode, scenario, taskId: task.id, status: task.status,
+      ...(trial ? { revisionBasis: trial.revisionBasis, servedModel: trial.usage().servedModel } : {}),
+      error: task.error ?? null, usage: task.usage, grade, telemetry, passed: grade.passed && endRevision === revision && telemetry.tools.coverageComplete
         && telemetry.tools.failed===0 && telemetry.provider.tokenCoverage.numerator===observed.modelCalls && telemetry.context.missingCalls===0,
       events: task.events, output: task.project.understanding ?? null, partialOutput: task.partialOutput ?? null,
       citations: task.project.evidence, trace: state.recent };
+    phase = "write_result";
     await save(path.join(out, "result.json"), result);
     return result;
+  } catch (error) {
+    const reason = error?.name === "AbortError" && error.cause instanceof Error ? error.cause : error;
+    const state = stateFile ? await readFile(stateFile, "utf8").then(raw => JSON.parse(raw)).catch(() => undefined) : undefined;
+    const observed = state?.task ?? task;
+    const journal = state?.recent;
+    const modelResponses = journal?.filter(row => ["project_understanding_output", "project_understanding_output_artifact"].includes(row.kind));
+    await save(path.join(out, "failure.json"), {
+      caseId: gold.id, mode: contextMode, model, revision, phase,
+      error: reason instanceof Error ? { name: reason.name, message: reason.message } : { name: "UnknownError" },
+      elapsedMs: Math.round(performance.now() - started), passed: false,
+      taskId: observed?.id ?? null, lastStatus: observed?.status ?? null, taskError: observed?.error ?? null,
+      usage: observed?.usage ?? null, checkpoint: observed?.project?.checkpoint ?? null,
+      events: observed?.events ?? null,
+      modelResponsesObserved: modelResponses?.length ?? null,
+      provider: journal && observed ? summarizeProviderObservations(
+        archivedProviderObservations({ task: observed, recent: journal }), observed.usage.modelCalls) : null,
+      evidenceCoverage: journal?.filter(row => row.kind === "project_evidence_coverage") ?? null,
+    });
+    throw reason;
   } finally {
     try { if (server?.listening) await new Promise((resolve, reject) => server.close(e => e ? reject(e) : resolve())); }
-    finally { await rm(tmp, { recursive: true, force: true }); }
+    finally { if (tmp) await rm(tmp, { recursive: true, force: true }); }
   }
 }
 

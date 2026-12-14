@@ -9,7 +9,7 @@ import { changePhonePreference, phonePreferenceChange, readPhonePreference } fro
  * `./http/owner-domain-routes.js`.
  */
 
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import type { CredentialEncryption, RuntimeAgentDef, UnderstandingReasoner } from "@better-me/agent-contracts";
@@ -29,6 +29,8 @@ import { attachDeviceMirrorWsServer, deviceMirrorService as defaultDeviceMirrorS
 import type { EvalRunDependencies } from "./evals/types.js";
 import type { LearningTranslationEngine } from "./growth/learning-translations.js";
 import { HardwareLeaseError, HostHardwareLeaseManager, type AcquireHardwareLeaseInput, type HostHardwareLeaseSnapshot } from "./hardware/lease-manager.js";
+import { guardMirrorControls } from "./hardware/phone-control.js";
+import { readCompanionNetwork } from "./host/companion-network.js";
 import { createOwnerContext, type OwnerContext } from "./host/owner-container.js";
 import { handleDeviceAndAutomationRoutes } from "./http/device-and-automation-routes.js";
 import { handleOwnerDomainRoutes } from "./http/owner-domain-routes.js";
@@ -156,8 +158,8 @@ export function createAgentServer(opts: ServerOptions): http.Server {
   const activePhoneUse = opts.phoneUseService ?? createPhoneUseService({
     deviceMirrorService: activeDeviceMirror, memory: phoneMemory,
   });
-  const activeCuaDriver = opts.cuaDriverService ?? createCuaDriverService();
   const hardwareLeases = opts.hardwareLeaseManager ?? new HostHardwareLeaseManager();
+  const activeCuaDriver = opts.cuaDriverService ?? createCuaDriverService({ hardwareLeases });
   const mirrorTicketStore = new StreamTicketStore({ ttlMs: 30_000 });
 
   function getActualPort(): number {
@@ -178,8 +180,9 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     const previous = await identities.authenticate(cookie);
     if (previous) {
       const digest = capabilitySessionDigest(cookie);
-      if (hardwareLeases.invalidateSession(previous.id, digest)) {
-        mirrorWsRef.current?.closeAll();
+      const hadHardwareLease = hardwareLeases.invalidateSession(previous.id, digest);
+      mirrorWsRef.current?.closeAll();
+      if (hadHardwareLease) {
         await activePhoneUse.collector.stopCollection(previous.id).catch(() => {});
       }
       owners.get(previous.id)?.taskRuntime.invalidateSession(digest);
@@ -207,6 +210,23 @@ export function createAgentServer(opts: ServerOptions): http.Server {
 
   const localDevTelemetryAllowed = opts.allowedOrigins.length > 0 && opts.allowedOrigins.every(isLoopbackOriginUrl);
   const telemetry = createRuntimeTelemetryCollector("agent-host");
+  let publicTagIndex: { mtimeMs: number; tags: Map<string, string> } | undefined;
+  const resolveOwnerByPublicTag = async (targetTag: string): Promise<string | undefined> => {
+    const ownersDir = path.join(identityRoot, "owners");
+    const dirStat = await stat(ownersDir).catch(() => undefined);
+    if (!dirStat) return undefined;
+    if (!publicTagIndex || publicTagIndex.mtimeMs !== dirStat.mtimeMs) {
+      const entries = await readdir(ownersDir, { withFileTypes: true }).catch(() => []);
+      const tags = new Map<string, string>();
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const candidateTag = privacyDigest({ domain: "betterme-public-owner-v1", ownerId: entry.name }).slice(0, 32);
+        tags.set(candidateTag, entry.name);
+      }
+      publicTagIndex = { mtimeMs: dirStat.mtimeMs, tags };
+    }
+    return publicTagIndex.tags.get(targetTag);
+  };
 
   const server = http.createServer((req, res) =>
     runWithSqliteRequestTiming(async () => {
@@ -233,15 +253,11 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           if (await studio?.handlePublic(req, res, pathname)) return;
         }
         if (targetTag) {
-          const ownersDir = path.join(identityRoot, "owners");
-          const entries = await readdir(ownersDir, { withFileTypes: true }).catch(() => []);
-          for (const entry of entries) {
-            if (!entry.isDirectory()) continue;
-            const candidateTag = privacyDigest({ domain: "betterme-public-owner-v1", ownerId: entry.name }).slice(0, 32);
-            if (candidateTag !== targetTag) continue;
-            let owner = owners.get(entry.name);
+          const ownerId = await resolveOwnerByPublicTag(targetTag);
+          if (ownerId) {
+            let owner = owners.get(ownerId);
             if (!owner) {
-              owner = createOwnerContext({ id: entry.name, username: entry.name, displayName: entry.name }, {
+              owner = createOwnerContext({ id: ownerId, username: ownerId, displayName: ownerId }, {
                 opts,
                 identityRoot,
                 runtimeRegistry,
@@ -253,7 +269,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
                 serverOrigin,
                 isFirstOwner: () => owners.size === 0,
               });
-              owners.set(entry.name, owner);
+              owners.set(ownerId, owner);
             }
             if (await owner.getStudioHttp().handlePublic(req, res, pathname)) return;
           }
@@ -320,6 +336,13 @@ export function createAgentServer(opts: ServerOptions): http.Server {
           return;
         }
 
+        if (pathname === "/api/v1/agent/companion/network" && req.method === "GET") {
+          res.setHeader("Cache-Control", "no-store");
+          const network = await readCompanionNetwork();
+          if (!await isCurrentOwner()) return jsonResponse(res, 409, { error: "identity_changed" });
+          return jsonResponse(res, 200, network);
+        }
+
         if (pathname === "/api/v1/agent/phone-use/search-preference" && (req.method === "GET" || req.method === "POST")) {
           res.setHeader("Cache-Control", "no-store");
           if (req.method === "GET") return jsonResponse(res, 200, readPhonePreference(phoneMemory.database(principal.id, false)));
@@ -333,6 +356,7 @@ export function createAgentServer(opts: ServerOptions): http.Server {
             ownerId: principal.id,
             cookie: capturedCookie,
             verifyCurrentOwner: isCurrentOwner,
+            ownerStreams,
             hardwareLeases,
             activeDeviceMirror,
             mirrorTicketStore,
@@ -400,8 +424,15 @@ export function createAgentServer(opts: ServerOptions): http.Server {
     onSession: async (conn, ticket) => {
       let lease: HostHardwareLeaseSnapshot;
       try {
+        const current = hardwareLeases.snapshot();
+        if (!current || current.ownerId !== ticket.ownerId || current.leaseId !== ticket.leaseId ||
+            !(await hardwareLeases.verify(current))) {
+          conn.close(1008, "hardware_lease_invalid");
+          return;
+        }
         lease = await hardwareLeases.acquire({
           ownerId: ticket.ownerId,
+          sessionDigest: current.sessionDigest,
           channel: "device-mirror",
           pinHold: true,
         });
@@ -412,7 +443,13 @@ export function createAgentServer(opts: ServerOptions): http.Server {
       conn.onClose(() => {
         hardwareLeases.releaseHold(ticket.ownerId, lease.leaseId);
       });
-      await activeDeviceMirror.startStreamSession(conn, ticket);
+      if (conn.closed || hardwareLeases.snapshot()?.leaseId !== ticket.leaseId) {
+        conn.close(1008, "hardware_lease_invalid");
+        return;
+      }
+      await activeDeviceMirror.startStreamSession(
+        guardMirrorControls(conn, lease, hardwareLeases, activePhoneUse.collector), ticket,
+      );
     },
   });
 

@@ -18,7 +18,7 @@ test("the authenticated unified task entry executes free_chat on the owner kerne
   const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-free-chat",baseUrl:"http://127.0.0.1:11434/v1",apiKey:"SYNTHETIC-DO-NOT-PERSIST-CHAT"}},runtimeBinding=careerRuntimeBinding(runtime);
   try{
     server=createAgentServer({host:"127.0.0.1",port:0,authToken:"synthetic-chat-token",allowedOrigins:[],runtimeDefinitions:[],identityDirectory:path.join(directory,"accounts"),runsDirectory:path.join(directory,"runs"),understandingDirectory:path.join(directory,"understanding"),checkpointer:new MemorySaver() as never,
-      careerTaskReasoner:async()=>async(prompt,signal,phase)=>{assert.equal(phase,"free_chat");signal.throwIfAborted();calls++;if(calls===1){entered.resolve();await finish.promise;}const state=JSON.parse(prompt.split("\n\n").at(-1)!);return {text:state.objective==="synthetic-overflow"?overflow:JSON.stringify({kind:"reply",content:`合成回答 ${calls}；没有读取或写入真实资料。`}),finishReason:"stop"};}});
+      careerTaskReasoner:async()=>async(prompt,signal,phase)=>{assert.equal(phase,"free_chat");signal.throwIfAborted();calls++;if(calls===1){entered.resolve();await finish.promise;}return {text:prompt.includes("HTTP-INPUT-REQUEST-OVERFLOW")?overflow:JSON.stringify({kind:"reply",content:`合成回答 ${calls}；没有读取或写入真实资料。`}),finishReason:"stop"};}});
     await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const base=`http://127.0.0.1:${address.port}`;
     const a=await registerTestIdentity(base,"synthetic-chat-token","free-chat-alice"),b=await registerTestIdentity(base,"synthetic-chat-token","free-chat-bob");
     const headers=(owner:Record<string,string>)=>({...owner,Authorization:"Bearer synthetic-chat-token","Content-Type":"application/json"});
@@ -35,6 +35,21 @@ test("the authenticated unified task entry executes free_chat on the owner kerne
     const running=await parsed(await call(a.headers,`/${task.id}`));assert.equal(running.status,"running");assert.equal(running.usage.modelCalls,1);
     const feed=await (await call(a.headers,`/${task.id}/events?after=0`)).json();assert.ok(feed.events.some((event:{kind:string})=>event.kind==="model"));
     finish.resolve();task=await poll(task.id);assert.equal(task.status,"awaiting_answer");assert.equal(task.reply!.content,"合成回答 1；没有读取或写入真实资料。");assert.equal(calls,1);
+    const sent = running.events.find(entry => entry.kind === "model")!;
+    const returned = task.events.find(entry => entry.trace?.resultOf === sent.sequence)!;
+    assert.ok(sent.trace?.context?.afterBytes);
+    assert.equal(returned.trace?.outcome, "ok");
+    const stream = await call(a.headers, `/${task.id}/ag-ui?after=${sent.sequence - 1}`);
+    assert.equal(stream.status, 200);
+    const wire = await stream.text();
+    assert.doesNotMatch(wire, /我只参与测试|合成回答 1|DO-NOT-PERSIST|11434|chat-only-synthetic/);
+    const records = wire.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+    const progress = records.filter(record => record.name === "betterme.task.progress").map(record => record.value);
+    assert.deepEqual(progress.map(entry => entry.sequence), task.events.filter(entry => entry.sequence >= sent.sequence).map(entry => entry.sequence));
+    assert.equal(progress[0].trace.context.afterBytes, sent.trace.context.afterBytes);
+    assert.equal(progress.find(entry => entry.sequence === returned.sequence).trace.resultOf, sent.sequence);
+    assert.equal((await call(b.headers, `/${task.id}/ag-ui`)).status, 404);
+    assert.equal(calls, 1);
     const tools=await (await call(a.headers,`/${task.id}/tools`)).json();assert.deepEqual(tools.tools,[]);
     const listed=await (await call(a.headers,"")).json();assert.equal(listed.tasks.length,1);assert.equal(listed.tasks[0].kind,"free_chat");
     const legacy=await fetch(`${base}/api/v1/agent/career-tasks`,{headers:headers(a.headers)});assert.deepEqual((await legacy.json()).tasks,[],"legacy job-only view does not misparse generic tasks");
@@ -44,7 +59,8 @@ test("the authenticated unified task entry executes free_chat on the owner kerne
     assert.equal((await call(a.headers,`/${task.id}/receipt`,{expectedRevision:task.revision,draftHash:"fake",versionId:"fake",approvedPatchIds:["fake"]})).status,422);
     const stored=await readFile(path.join(directory,"accounts","owners",a.principal.id,"career-tasks-v1",`${task.id}.json`),"utf8");assert.ok(!stored.includes(runtime.modelSettings.apiKey));assert.ok(!stored.includes(runtime.modelSettings.baseUrl));
     assert.equal((await parsed(await call(a.headers,`/${task.id}`))).usage.modelCalls,2,"observation and rejected commands never dispatch a second time");
-    let big=await parsed(await call(a.headers,"",{...create,objective:"synthetic-overflow",idempotencyKey:"synthetic-http-overflow"}));
+    let big=await parsed(await call(a.headers,"",{...create,objective:"synthetic-overflow",idempotencyKey:"synthetic-http-overflow",
+      conversation:{messages:[{...create.conversation.messages[0],content:"HTTP-INPUT-REQUEST-OVERFLOW"}]}}));
     assert.equal((await call(a.headers,`/${big.id}/start`,run(big))).status,202);big=await poll(big.id);assert.equal(big.status,"budget_exhausted");assert.equal(calls,3);
     const outputId=big.outputArtifacts![0]!.id,download=await call(a.headers,`/${big.id}/outputs/${outputId}`);assert.equal(download.status,200);assert.match(download.headers.get("content-disposition")!,/attachment/);assert.equal(await download.text(),overflow);
     assert.equal((await call(b.headers,`/${big.id}/outputs/${outputId}`)).status,404,"another owner cannot download a known task/output pair");assert.equal(calls,3);

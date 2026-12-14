@@ -1,38 +1,23 @@
 import type http from "node:http";
 import { z } from "zod";
-import { AntigravityRuntimeSchema, CareerTaskBudgetSchema, AgentTaskCreateSchema, AgentTaskRunSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, CareerTaskReviewCheckSchema, ChatGptRuntimeSchema, JdMatchReviewSchema, JdOcrUploadSchema, NativeRuntimeSchema, RemoteGrantRequestSchema, isCareerTask, agentTaskSourceFingerprint, canBindPreparedProject, PROJECT_PREPARATION_RUNTIME, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
-import { StudioCommitteeWordingCheckSchema } from "@better-me/agent-contracts";
+import { DocumentSchema } from "@better-me/core/document";
+import { CareerTaskBudgetSchema, AgentTaskCreateSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, CareerTaskReviewCheckSchema, JdMatchReviewSchema, JdOcrUploadSchema, RemoteGrantRequestSchema, isCareerTask, agentTaskSourceFingerprint, canBindPreparedProject, PROJECT_PREPARATION_RUNTIME, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
+import { A2UI_CAPABILITIES, A2uiSubmissionSchema, AgentTaskReplaySchema, StudioCommitteeWordingCheckSchema } from "@better-me/agent-contracts";
 import { RemoteSourceError } from "../sources/errors.js";
-import { ModelSettingsSchema } from "../model.js";
+import { parseAgUiContinuation, runSchema, verifyAgUiContinuation } from "./ag-ui-continuation.js";
 import type { NativeLease } from "../native-tools/service.js";
 import type { UnderstandingRuntime } from "../understanding/http.js";
 import { CareerTaskError, CareerTaskService, type CareerTaskRuntime } from "./service.js";
 import type { TaskExecutionStreamHub } from "./execution-stream.js";
 import { attachAgUiTaskStream } from "./ag-ui-stream.js";
 import type { createA2aDelegationHandler } from "./a2a-delegation.js";
+import { answerA2uiFunctions } from "../kernel/a2ui-session.js";
 import { handleA2a } from "./a2a.js";
+import { readableTaskKinds } from "../kernel/task-definitions.js";
 import { taskTools } from "../kernel/tools.js";
-import { taskAgUiInterruptId, TaskRootScopeKeySchema, TaskScopeAssociationRequestSchema } from "@better-me/agent-contracts";
+import { DraftFeedback, CareerTaskForkSchema, CorrectionMemoryCommand, ProjectMemoryCommand, MemoryPreferencesCommand, MemoryReviewCommand, MemorySkillCommand,
+  TaskMemoryScope, TaskRootScopeKeySchema, TaskScopeAssociationRequestSchema } from "@better-me/agent-contracts";
 
-const runtimeSchema=z.discriminatedUnion("kind",[
-  z.object({kind:z.literal("model"),modelSettings:ModelSettingsSchema}).strict(),
-  NativeRuntimeSchema,
-  z.object({kind:z.literal("unified"),expectedRevision:z.number().int().nonnegative()}).strict(),ChatGptRuntimeSchema,
-  AntigravityRuntimeSchema,
-]);
-const runSchema=AgentTaskRunSchema.extend({runtime:runtimeSchema}).strict();
-const agUiContinueSchema = z.object({
-  threadId: z.string(),
-  runId: z.uuid(),
-  protocolVersion: z.literal("1.0").optional(),
-  messages: z.array(z.unknown()).max(500),
-  resume: z.tuple([z.object({
-    interruptId: z.string().max(150),
-    status: z.literal("resolved"),
-    payload: z.string().trim().min(1).max(12000),
-  }).strict()]),
-  forwardedProps: runSchema.omit({ answer: true, projectTurn: true }),
-}).strict();
 type Dependencies={ownerId:string;service:CareerTaskService;readBody:(req:http.IncomingMessage)=>Promise<unknown>;
   sendJson:(res:http.ServerResponse,status:number,value:unknown)=>void;
   executionStreams?:TaskExecutionStreamHub;
@@ -41,6 +26,37 @@ type Dependencies={ownerId:string;service:CareerTaskService;readBody:(req:http.I
   a2aDelegations?: () => Pick<import("../career-studio/storage.js").StudioArtifactStore, "get" | "put">;
   getOwnerStreams?:()=>Set<http.ServerResponse>;
   resolveReasoner:(runtime:UnderstandingRuntime,lease:NativeLease,task:AgentTask,cancel:()=>Promise<void>)=>Promise<CareerTaskRuntime>};
+// Reserve before reading the task or accepting a continuation. Both SSE
+// endpoints share the owner's capacity. Disconnecting releases only the slot.
+async function openTaskStream<T>(
+  res: http.ServerResponse,
+  streams: Set<http.ServerResponse> | undefined,
+  prepare: () => Promise<T>,
+  attach: (prepared: T) => void,
+) {
+  if (res.destroyed || res.writableEnded) return;
+  if (streams && streams.size >= 16) throw new CareerTaskError("execution_stream_limit", 429);
+  let disconnected = false;
+  const disconnect = () => { disconnected = true; streams?.delete(res); };
+  streams?.add(res);
+  res.once("close", disconnect);
+  res.once("finish", disconnect);
+  let prepared: T;
+  try {
+    prepared = await prepare();
+  } catch (error) {
+    if (disconnected || res.destroyed || res.writableEnded) return;
+    throw error;
+  } finally {
+    streams?.delete(res);
+    res.off("close", disconnect);
+    res.off("finish", disconnect);
+  }
+  // Synchronous handoff. Only a live, nonterminal observer retains a slot.
+  if (!disconnected && !res.destroyed && !res.writableEnded) attach(prepared);
+}
+
+const kindSchema = z.enum(readableTaskKinds);
 const roots=["/api/v1/agent/tasks","/api/v1/agent/career-tasks"];
 /** Authentication, host/origin checks and owner selection must already have happened in the host. Never bind a task's abort signal to this observer's connection. */
 export function createCareerTaskHandler(deps:Dependencies){
@@ -48,12 +64,10 @@ export function createCareerTaskHandler(deps:Dependencies){
     const root=roots.find(root=>pathname===root||pathname.startsWith(`${root}/`));if(!root)return false;
     res.setHeader("Cache-Control","no-store");const {service}=deps;
     const valid=async()=>{if(!await lease.valid())throw new CareerTaskError("interaction_lease_invalid",403);};
-    async function dispatchTurn(id: string, op: "start" | "resume" | "answer", command: z.output<typeof runSchema>, interruptId?: string) {
+    async function dispatchTurn(id: string, op: "start" | "resume" | "answer", command: z.output<typeof runSchema>, resume?: ReturnType<typeof parseAgUiContinuation>["resume"]) {
       const { runtime, ...input } = command;
       const current = await service.readTask(id);
-      if (interruptId !== undefined && (current.status !== "awaiting_answer" || taskAgUiInterruptId(current) !== interruptId)) {
-        throw new CareerTaskError("task_revision_conflict");
-      }
+      if (resume) verifyAgUiContinuation(current, resume);
       if(current.kind==="project_understanding"&&input.projectTurn){const replay=await service.replayProjectTurn(id,input.projectTurn,lease);if (replay) return replay;}
       if(current.revision!==input.expectedRevision)throw new CareerTaskError("task_revision_conflict");
       if(agentTaskSourceFingerprint(current)!==input.sourceFingerprint)throw new CareerTaskError("source_changed_new_comparison_required");
@@ -62,15 +76,80 @@ export function createCareerTaskHandler(deps:Dependencies){
       // Resolve the explicitly consented destination. The kernel atomically
       // rechecks revision and persists the first execution binding on acceptance.
       const selected=await deps.resolveReasoner(runtime,lease,bindPrepared&&current.kind==="project_understanding"?{...current,runtimeBinding:input.runtimeBinding}:current,()=>service.cancelActive(id,input.expectedRevision+1));
-      deps.executionStreams?.prepareTurn(id);
       return service.dispatch(id,{kind:op,input,runtime:selected},input.expectedRevision,lease);
     }
 
     try{
       await valid();
+      if (root === roots[0] && req.method === "GET" && pathname === root + "/a2ui/capabilities") {
+        deps.sendJson(res, 200, { "1.0": { ...A2UI_CAPABILITIES["1.0"], acceptsInlineCatalogs: false } });
+        return true;
+      }
+      // The progress stream is safe to observe without receiving any form
+      // values. The actual envelopes require an owner lease and an exact turn.
+      const surface = /^\/(ct_[a-f0-9]{32})\/a2ui$/.exec(pathname.slice(root.length));
+      if (root === roots[0] && surface && req.method === "POST") {
+        const input = A2uiSubmissionSchema.parse(await deps.readBody(req));
+        const task = await service.readTask(surface[1]!);
+        await valid();
+        if (task.kind !== "free_chat" || task.status !== "awaiting_answer" || !task.reply ||
+            input.replyId !== task.reply.id) throw new CareerTaskError("task_revision_conflict", 409);
+        deps.sendJson(res, 200, answerA2uiFunctions(task, input));
+        return true;
+      }
+      if (root === roots[0] && surface && req.method === "GET") {
+        const query = new URL(req.url!, "http://localhost").searchParams;
+        const task = await service.readTask(surface[1]!);
+        await valid();
+        if (task.kind !== "free_chat" || task.status !== "awaiting_answer" || !task.reply ||
+          query.get("replyId") !== task.reply.id || query.get("revision") !== String(task.revision)) {
+          throw new CareerTaskError("task_revision_conflict", 409);
+        }
+        const card = task.reply.actions?.find(action => action.type === "a2ui");
+        if (!card) throw new CareerTaskError("a2ui_surface_missing", 404);
+        res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        for (const envelope of card.messages) res.write(JSON.stringify(envelope) + "\n");
+        res.end();
+        return true;
+      }
       if (root === roots[0] && pathname.startsWith(`${root}/a2a/`) &&
           await deps.a2aPeerTool?.(req, res, pathname.slice(`${root}/a2a`.length), valid)) return true;
       if (root === roots[0] && pathname.startsWith(`${root}/a2a`) && await handleA2a(req, res, pathname, root, deps, valid)) return true;
+      if (root === roots[0] && pathname === `${root}/draft-feedback` && req.method === "POST") {
+        const task = await service.draftFeedback(DraftFeedback.parse(await deps.readBody(req)), lease);
+        await valid(); deps.sendJson(res, 200, { task }); return true;
+      }
+      if (root === roots[0] && pathname === `${root}/correction-memory`) {
+        if (req.method === "GET") {
+          const query = new URL(req.url ?? "", "http://localhost").searchParams;
+          const scope = query.size ? TaskMemoryScope.parse(Object.fromEntries(query)) : undefined;
+          const items = await service.listCorrectionMemories(scope, lease);
+          await valid(); deps.sendJson(res, 200, { ownerId: deps.ownerId, items }); return true;
+        }
+        if (req.method !== "POST") throw new CareerTaskError("method_not_allowed", 405);
+        const item = await service.changeCorrectionMemory(CorrectionMemoryCommand.parse(await deps.readBody(req)), lease);
+        await valid(); deps.sendJson(res, 200, { ownerId: deps.ownerId, item }); return true;
+      }
+      if (root === roots[0] && pathname === `${root}/project-memory`) {
+        if (req.method !== "GET" && req.method !== "POST") throw new CareerTaskError("method_not_allowed", 405);
+        const input = req.method === "POST" ? ProjectMemoryCommand.parse(await deps.readBody(req)) : undefined;
+        const items = await service.projectMemory(input, lease);
+        await valid(); deps.sendJson(res, 200, { ownerId: deps.ownerId, items }); return true;
+      }
+      if (root === roots[0] && pathname === `${root}/memory-preferences` && req.method === "POST") {
+        const preferences = await service.memoryPreferences(MemoryPreferencesCommand.parse(await deps.readBody(req)), lease);
+        await valid(); deps.sendJson(res, 200, { ownerId: deps.ownerId, preferences }); return true;
+      }
+      if (root === roots[0] && pathname === `${root}/memory-review` && req.method === "POST") {
+        const review = await service.memoryReview(MemoryReviewCommand.parse(await deps.readBody(req)), lease);
+        await valid(); deps.sendJson(res, 200, { ownerId: deps.ownerId, review }); return true;
+      }
+      if (root === roots[0] && pathname === `${root}/memory-skill` && (req.method === "GET" || req.method === "POST")) {
+        const input = req.method === "POST" ? MemorySkillCommand.parse(await deps.readBody(req)) : undefined;
+        const items = await service.memorySkill(input, lease);
+        await valid(); deps.sendJson(res, 200, { ownerId: deps.ownerId, items }); return true;
+      }
       if(pathname===`${root}/workspace-binding`&&root==="/api/v1/agent/tasks"&&req.method==="GET"){
         const scope=TaskRootScopeKeySchema.parse(new URL(req.url??"","http://localhost").searchParams.get("rootScopeKey"));
         const result=await service.workspaceBinding(scope,lease);await valid();deps.sendJson(res,200,result);return true;
@@ -78,6 +157,11 @@ export function createCareerTaskHandler(deps:Dependencies){
       if(pathname===`${root}/legacy-scopes`&&root==="/api/v1/agent/tasks"&&req.method==="GET"){
         const scope=TaskRootScopeKeySchema.parse(new URL(req.url??"","http://localhost").searchParams.get("rootScopeKey"));
         const preview=await service.previewLegacyScopes(scope,lease);await valid();deps.sendJson(res,200,preview);return true;
+      }
+      if (pathname === `${root}/history/revoke` && req.method === "POST") {
+        const command = z.object({ workspaceKey: z.string().min(1).max(300), historyId: z.string().min(1).max(300), consent: z.literal(true) }).strict().parse(await deps.readBody(req));
+        await service.revokeCareerHistory(command.workspaceKey, command.historyId, lease);
+        await valid(); deps.sendJson(res, 200, { revoked: true }); return true;
       }
       const association=/^\/(ct_[a-f0-9]{32})\/associate-scope$/.exec(pathname.slice(root.length));
       if(association&&root==="/api/v1/agent/tasks"&&req.method==="POST"){
@@ -96,36 +180,49 @@ export function createCareerTaskHandler(deps:Dependencies){
         const task=await service.installTool(install[1]!,c.expectedRevision,install[2]!,c.sourceHash,lease);await valid();deps.sendJson(res,200,{task});return true;
       }
       if (pathname === "/api/v1/agent/tasks/summary" && req.method === "GET") {
+        const query = new URL(req.url ?? "", "http://localhost").searchParams;
+        if (query.get("view") === "investigation-folders") {
+          const key = z.string().min(1).max(400);
+          const page = await service.listInvestigationFolders(key.parse(query.get("workspaceKey")), key.parse(query.get("rootScopeKey")), lease);
+          await valid();
+          deps.sendJson(res, 200, page);
+          return true;
+        }
+        if (query.get("view") === "runs") {
+          const offset = z.coerce.number().int().min(0).max(10_000_000).parse(query.get("offset") ?? 0);
+          const state = z.enum(["all", "active", "attention"]).parse(query.get("state") ?? "all");
+          const search = z.string().max(160).parse(query.get("q") ?? "");
+          const page = await service.listRuns(offset, search, state);
+          await valid();
+          deps.sendJson(res, 200, page);
+          return true;
+        }
         const summary = await service.listTaskSummary();
         await valid();
         deps.sendJson(res, 200, summary);
         return true;
       }
       if (pathname === root && req.method === "GET") {
+        if (root.endsWith("career-tasks")) {
+          await service.restoreMemorySchedule(lease);
+          const tasks = await service.list();
+          await valid(); deps.sendJson(res, 200, { tasks }); return true;
+        }
         const query = new URL(req.url ?? "", "http://localhost").searchParams;
-        const kindSchema = z.enum([
-          "resume_tailor",
-          "interview_prep",
-          "application_strategy",
-          "free_chat",
-          "experience_refine",
-          "project_understanding",
-          "jd_match",
-          "mock_interview",
-          "career_coach",
-          "career_inventory",
-          "jd_intake",
-          "jd_ocr",
-          "studio_analysis",
-          "studio_committee",
-          "growth_practice",
-        ]);
         const kind = query.has("kind") ? kindSchema.parse(query.get("kind")) : undefined;
         const workspaceKey = query.has("workspaceKey") ? z.string().min(1).max(400).parse(query.get("workspaceKey")) : undefined;
-        const filter = kind !== undefined || workspaceKey !== undefined
-          ? { ...(kind !== undefined ? { kind } : {}), ...(workspaceKey !== undefined ? { workspaceKey } : {}) }
+        const rootScopeKey = query.has("rootScopeKey") ? TaskRootScopeKeySchema.parse(query.get("rootScopeKey")) : undefined;
+        const baseScopeKey = query.has("baseScopeKey") ? z.string().min(1).max(400).parse(query.get("baseScopeKey")) : undefined;
+        const filter = kind !== undefined || workspaceKey !== undefined || rootScopeKey !== undefined || baseScopeKey !== undefined
+          ? {
+              ...(kind !== undefined ? { kind } : {}),
+              ...(workspaceKey !== undefined ? { workspaceKey } : {}),
+              ...(rootScopeKey !== undefined ? { rootScopeKey } : {}),
+              ...(baseScopeKey !== undefined ? { baseScopeKey } : {}),
+            }
           : undefined;
-        const tasks = root.endsWith("career-tasks") ? await service.list() : await service.listTasks(filter);
+        await service.restoreMemorySchedule(lease);
+        const tasks = await service.listTasks(filter);
         await valid(); deps.sendJson(res, 200, { tasks }); return true;
       }
       if(pathname===root&&req.method==="POST"){
@@ -218,50 +315,107 @@ export function createCareerTaskHandler(deps:Dependencies){
         const c=CareerTaskMutationSchema.extend({decisions:JdMatchReviewSchema,consent:z.literal(true)}).strict().parse(await deps.readBody(req));
         const task=await service.reviewJdMatch(jdReview[1]!,c.expectedRevision,c.decisions,lease);await valid();deps.sendJson(res,200,{task});return true;
       }
-      const match=/^\/(ct_[a-f0-9]{32})(?:\/(start|resume|answer|pause|revoke|budget|update-budget|receipt|facts|events|stream|ag-ui|tools)(?:\/(fact_[a-f0-9]{24})\/(approve|reject))?)?$/.exec(pathname.slice(root.length));
+      const shared=/^\/(ct_[a-f0-9]{32})\/shared\/(source|adopt|edition)$/.exec(pathname.slice(root.length));
+      if (shared) {
+        const [, id, op] = shared;
+        const origin = req.headers.origin;
+        if (origin && origin !== "app://-" && !["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname)) {
+          throw new CareerTaskError("shared_workspace_local_only", 403);
+        }
+        if (op === "source" && req.method === "POST") {
+          const input = CareerTaskMutationSchema.extend({ consent: z.literal(true), document: DocumentSchema }).parse(await deps.readBody(req));
+          const task = await service.shareCareerSource(id!, input.expectedRevision, input.document, lease);
+          await valid(); deps.sendJson(res, 200, { task }); return true;
+        }
+        if (op === "source" && req.method === "GET") {
+          const source = await service.readSharedCareerSource(id!, lease);
+          await valid(); deps.sendJson(res, 200, source); return true;
+        }
+        if (op === "adopt" && req.method === "POST") {
+          const input = CareerTaskReviewCheckSchema.parse(await deps.readBody(req));
+          const task = await service.adoptSharedCareerDraft(id!, input, lease);
+          await valid(); deps.sendJson(res, 200, { task }); return true;
+        }
+        if (op === "edition" && req.method === "GET") {
+          const edition = await service.readSharedCareerEdition(id!, lease);
+          await valid(); deps.sendJson(res, 200, edition); return true;
+        }
+        throw new CareerTaskError("method_not_allowed", 405);
+      }
+      const match=/^\/(ct_[a-f0-9]{32})(?:\/(start|resume|answer|pause|revoke|budget|update-budget|receipt|facts|events|stream|ag-ui|tools|fork|replay-node|archive|pin-checkpoint|revoke-material)(?:\/(fact_[a-f0-9]{24})\/(approve|reject))?)?$/.exec(pathname.slice(root.length));
       if(!match)throw new CareerTaskError("task_route_not_found",404);
       const [,rawId,op,factId,factOp]=match,id=rawId!;
       if(!op&&req.method==="GET"){const task=await service.readTask(id);await valid();deps.sendJson(res,200,{task});return true;}
+      if (op === "replay-node" && !factId && req.method === "POST") {
+        const task = await service.replayTaskNode(id, AgentTaskReplaySchema.parse(await deps.readBody(req)), lease);
+        await valid(); deps.sendJson(res, 201, { task }); return true;
+      }
+      if (op === "fork" && !factId && req.method === "POST") {
+        const task = await service.forkResumeTask(id, CareerTaskForkSchema.parse(await deps.readBody(req)), lease);
+        await valid(); deps.sendJson(res, 201, { task }); return true;
+      }
+      if (op === "archive" && !factId && req.method === "POST") {
+        const { expectedRevision } = CareerTaskMutationSchema.parse(await deps.readBody(req));
+        const task = await service.archiveCareerTask(id, expectedRevision, lease);
+        await valid(); deps.sendJson(res, 200, { task }); return true;
+      }
+      if (op === "pin-checkpoint" && !factId && req.method === "POST") {
+        const input = CareerTaskMutationSchema.extend({ sequence: z.number().int().positive(), pinned: z.boolean() }).parse(await deps.readBody(req));
+        const task = await service.pinCareerCheckpoint(id, input.expectedRevision, input.sequence, input.pinned, lease);
+        await valid(); deps.sendJson(res, 200, { task }); return true;
+      }
+      if (op === "revoke-material" && !factId && req.method === "POST") {
+        const input = CareerTaskMutationSchema.extend({ materialId: z.string().min(1).max(300), consent: z.literal(true) }).parse(await deps.readBody(req));
+        const task = await service.revokeCareerMaterial(id, input.expectedRevision, input.materialId, lease);
+        await valid(); deps.sendJson(res, 200, { task }); return true;
+      }
       if(op==="events"&&req.method==="GET"){
         const after=new URL(req.url??"", "http://localhost").searchParams.get("after")??"0";
         if(!/^\d{1,12}$/.test(after))throw new CareerTaskError("invalid_event_cursor",422);
         const feed=await service.watch(id,Number(after));await valid();deps.sendJson(res,200,feed);return true;
       }
       if (op === "ag-ui" && (req.method === "GET" || req.method === "POST")) {
+        const after = new URL(req.url ?? "", "http://localhost").searchParams.get("after") ?? "0";
+        if (!/^\d{1,12}$/.test(after)) throw new CareerTaskError("invalid_event_cursor", 422);
         const ownerStreams = deps.getOwnerStreams?.();
-        if ((ownerStreams?.size ?? 0) >= 16) throw new CareerTaskError("execution_stream_limit", 429);
-        let task: AgentTask;
-        let runId: string | undefined;
-        if (req.method === "POST") {
-          const input = agUiContinueSchema.parse(await deps.readBody(req));
+        await openTaskStream(res, ownerStreams, async () => {
+          let task: AgentTask;
+          let runId: string | undefined;
+          if (req.method === "POST") {
+            const input = parseAgUiContinuation(id, await deps.readBody(req));
+            await valid();
+            task = await dispatchTurn(id, "answer", input.command, input.resume);
+            runId = input.runId;
+          } else {
+            task = await service.readForObservation(id);
+          }
           await valid();
-          if (input.threadId !== id) throw new CareerTaskError("task_route_not_found", 404);
-          const [resume] = input.resume;
-          task = await dispatchTurn(id, "answer", { ...input.forwardedProps, answer: resume.payload }, resume.interruptId);
-          runId = input.runId;
-        } else {
-          task = await service.readTask(id);
-        }
-        await valid();
-        void attachAgUiTaskStream({ res, first: task, runId, readTask: () => service.readTask(id), isValidLease: lease.valid, ownerStreams });
+          return { task, runId };
+        }, ({ task, runId }) => {
+          void attachAgUiTaskStream({
+            res, first: task, runId, after: Number(after), isValidLease: lease.valid, ownerStreams,
+            readTask: () => service.readForObservation(id),
+            waitForCommit: (revision, signal) => service.waitForCommit(id, revision, signal),
+          });
+        });
         return true;
       }
-      if(op==="stream"&&req.method==="GET"){
-        if(!deps.executionStreams)throw new CareerTaskError("execution_stream_unavailable",404);
-        const queryAfter=new URL(req.url??"", "http://localhost").searchParams.get("after");
-        const headerAfter=typeof req.headers["last-event-id"]==="string"?req.headers["last-event-id"].trim():undefined;
-        const after=queryAfter??(headerAfter?headerAfter:"0");
-        if(!/^\d{1,12}$/.test(after))throw new CareerTaskError("invalid_event_cursor",422);
-        const task=await service.readTask(id);await valid();
-        deps.executionStreams.attachSse({
-          taskId:id,
-          taskRunning:task.status==="running",
-          afterSeq:Number(after),
-          session:lease.session,
-          res,
-          isValidLease:lease.valid,
-          ownerStreams:deps.getOwnerStreams?.(),
-        });
+      if (op === "stream" && req.method === "GET") {
+        const hub = deps.executionStreams;
+        if (!hub) throw new CareerTaskError("execution_stream_unavailable", 404);
+        const queryAfter = new URL(req.url ?? "", "http://localhost").searchParams.get("after");
+        const headerAfter = typeof req.headers["last-event-id"] === "string" ? req.headers["last-event-id"].trim() : undefined;
+        const after = queryAfter ?? (headerAfter || "0");
+        if (!/^\d{1,12}$/.test(after)) throw new CareerTaskError("invalid_event_cursor", 422);
+        const ownerStreams = deps.getOwnerStreams?.();
+        await openTaskStream(res, ownerStreams, async () => {
+          const task = await service.readTask(id);
+          await valid();
+          return task;
+        }, task => hub.attachSse({
+          taskId: id, taskRunning: task.status === "running", afterSeq: Number(after),
+          session: lease.session, res, isValidLease: lease.valid, ownerStreams,
+        }));
         return true;
       }
       if(op==="tools"&&req.method==="GET"){const task=await service.readTask(id);await valid();deps.sendJson(res,200,{taskId:id,tools:isCareerTask(task)?taskTools(task):[]});return true;}

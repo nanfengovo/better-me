@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type http from "node:http";
 import { z } from "zod";
 import type { StudioArtifactStore } from "../career-studio/storage.js";
+import { A2UI_MEDIA } from "../kernel/a2ui-interop.js";
+import { a2uiExtensions, jdPresentation, uiPart } from "./a2ui-a2a.js";
 import { structureMatchJd } from "../kernel/jd-match.js";
 
 const supportedVersion = "1.0";
@@ -13,9 +15,12 @@ const messageRequest = z.object({
   message: z.object({
     messageId: z.string().min(1).max(200),
     role: z.literal("ROLE_USER"),
-    parts: z.tuple([z.object({
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    contextId: z.string().min(1).max(200).optional(),
+    extensions: z.array(z.string().max(512)).max(16).optional(),
+    parts: z.tuple([z.union([uiPart, z.object({
       text: z.string().trim().min(20).max(120_000), mediaType: z.literal("text/plain").optional(),
-    }).strict()]),
+    }).strict()])]),
   }).strict(),
   configuration: z.object({
     acceptedOutputModes: z.array(z.string().max(80)).max(10).optional(),
@@ -54,11 +59,11 @@ export async function handleA2a(
     await assertLease();
     deps.sendJson(res, 200, {
       name: "BetterMe JD Parser", description: "Structures a caller-supplied job description.",
-      version: "1.0.0", capabilities: { streaming: false, pushNotifications: false },
+      version: "1.0.0", capabilities: { streaming: false, pushNotifications: false, extensions: a2uiExtensions },
       supportedInterfaces: [{
         url: new URL(endpoint, deps.serverOrigin()).href, protocolBinding: "JSONRPC", protocolVersion: supportedVersion,
       }],
-      defaultInputModes: ["text/plain"], defaultOutputModes: ["application/json"],
+      defaultInputModes: ["text/plain", A2UI_MEDIA], defaultOutputModes: ["application/json", A2UI_MEDIA],
       skills: [{ id: "structure-job-description", name: "Structure job description", description: "Extracts job requirements from supplied text.", tags: ["jobs"] }],
     });
     return true;
@@ -91,11 +96,25 @@ export async function handleA2a(
   const parsed = messageRequest.safeParse(params);
   if (!parsed.success) return failure(id, -32602, "Expected one user message containing a plain-text job description");
   const { message, configuration } = parsed.data;
-  if (configuration?.acceptedOutputModes?.length && !configuration.acceptedOutputModes.includes("application/json")) {
-    return failure(id, -32005, "Unsupported output media type");
-  }
+  const modes = configuration?.acceptedOutputModes;
+  const json = !modes?.length || modes.includes("application/json");
+  // Durable delegation artifacts remain JSON. UI capabilities are turn-local.
+  const contextId = message.contextId ?? hash([deps.ownerId, message.messageId]);
+  const ui = !configuration?.returnImmediately && jdPresentation(deps.ownerId, contextId, message.metadata, modes);
+  if (!json && !ui) return failure(id, -32005, "Unsupported output media type");
   await assertLease();
-  const input = message.parts[0].text;
+  const part = message.parts[0];
+  if ("data" in part) {
+    const response = ui && message.contextId && ui.respond(part);
+    if (!ui || !response) return failure(id, -32602, "Invalid or expired UI event");
+    await assertLease();
+    deps.sendJson(res, 200, { jsonrpc: "2.0", id, result: { message: {
+      messageId: hash([supportedVersion, contextId, message.messageId, part]), role: "ROLE_AGENT", contextId,
+      extensions: [ui.uri], parts: [response],
+    } } });
+    return true;
+  }
+  const input = part.text;
   if (configuration?.returnImmediately) {
     const store = deps.a2aDelegations?.();
     if (!store) return failure(id, -32004, "Delegated tasks are unavailable");
@@ -122,10 +141,12 @@ export async function handleA2a(
   }
   const result = structureMatchJd(input);
   const messageId = hash([supportedVersion, message.messageId, input]);
+  const parts: unknown[] = json ? [{ data: result, mediaType: "application/json" }] : [];
+  if (ui) parts.push(ui.create(result));
   await assertLease();
   deps.sendJson(res, 200, {
     jsonrpc: "2.0", id,
-    result: { message: { messageId, role: "ROLE_AGENT", parts: [{ data: result, mediaType: "application/json" }] } },
+    result: { message: { messageId, role: "ROLE_AGENT", ...(ui ? { contextId, extensions: [ui.uri] } : {}), parts } },
   });
   return true;
 }

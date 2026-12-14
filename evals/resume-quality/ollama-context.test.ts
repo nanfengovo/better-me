@@ -25,7 +25,7 @@ test("source-bound capacity includes the exact full dynamic schema, not only its
   const requests = await goldContextRequests(dataset, binding, budget), request = requests[0].request;
   const result = contextCheck({ requests, entry, show: { parameters: "num_ctx 65536", model_info: { "gemma4.context_length": 131072 } }, running: { models: [] } });
   assert.equal(request.responseContract, "resume_candidate_v5");
-  const prompt = freeChatPrompt({ ...request, turn: 1, usage: { modelCalls: 1, toolCalls: 0, activeMs: 0 },
+  const prompt = freeChatPrompt({ ...request, turn: 1, events: [], usage: { modelCalls: 1, toolCalls: 0, activeMs: 0 },
     rootLedger: { rootTaskId: "ct_" + "f".repeat(32), budget, usage: { modelCalls: 1, toolCalls: 0, activeMs: 99999999 }, memberCount: 1 } }, []);
   const protocol = careerTaskProtocol("resume_candidate_bound", resumeCandidateSource(request));
   const expected = Buffer.byteLength(prompt + protocol.instructions + JSON.stringify(toJsonSchema(protocol.schema)));

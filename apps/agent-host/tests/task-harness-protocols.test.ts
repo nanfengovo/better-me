@@ -30,11 +30,18 @@ test("authenticated AG-UI observation and A2A JD parsing use the production HTTP
     request: { mode: "metadata", text: "Synthetic job description for protocol observation" },
   };
   let acceptedTask: JdIntakeTask | undefined;
+  const read = async (): Promise<JdIntakeTask> => {
+    reads++;
+    return acceptedTask ?? { ...task, status: reads === 1 ? "running" : "awaiting_answer" };
+  };
   const service = {
-    readTask: async (): Promise<JdIntakeTask> => {
-      reads++;
-      return acceptedTask ?? { ...task, status: reads === 1 ? "running" : "awaiting_answer" };
+    waitForCommit: async (taskId: string, after: number, signal: AbortSignal) => {
+      assert.equal(taskId, id);
+      assert.equal(after, task.revision);
+      signal.throwIfAborted();
     },
+    readTask: read,
+    readForObservation: read,
     dispatch: async (_id: string, command: { kind: string; input: { answer?: string } }, revision: number) => {
       assert.equal(command.kind, "answer");
       assert.equal(command.input.answer, "Synthetic user confirmation");
@@ -44,7 +51,7 @@ test("authenticated AG-UI observation and A2A JD parsing use the production HTTP
     },
   };
   let sends = 0, polls = 0, redirects = 0;
-  let respond: "task" | "redirect" | "timeout" = "task";
+  let respond: "task" | "redirect" | "timeout" | "rejected" | "wrong-id" | "internal" = "task";
   const peer = { id: "fixture-peer", endpoint: "https://peer.betterme-fixture.org/a2a" };
   const remoteTask = { id: "synthetic-remote-task", contextId: "synthetic-context", status: { state: "TASK_STATE_SUBMITTED" } };
   const transport = new ControlledRemoteTransport({
@@ -68,6 +75,12 @@ test("authenticated AG-UI observation and A2A JD parsing use the production HTTP
       assert.deepEqual(Object.keys(rpc.params.message).sort(), ["messageId", "parts", "role"]);
       assert.equal(rpc.params.message.parts[0].mediaType, "text/plain");
       if (respond === "redirect") return { status: 307, headers: { location: "https://other.betterme-fixture.org/a2a" }, bytes: Buffer.alloc(0) };
+      if (respond === "rejected" || respond === "wrong-id" || respond === "internal") {
+        return { status: 200, headers: {}, bytes: Buffer.from(JSON.stringify({
+          jsonrpc: "2.0", id: respond === "wrong-id" ? randomUUID() : rpc.id,
+          error: { code: respond === "internal" ? -32603 : -32005, message: "peer-private-error", data: { field: "remote-private-data" } },
+        })) };
+      }
       if (respond === "timeout") throw new Error("fixture remote outcome unknown");
       return { status: 200, headers: {}, bytes: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { task: remoteTask } })) };
     },
@@ -191,7 +204,20 @@ ${part.text}` })).status, 422);
   assert.equal((await outbound(outboundArgs)).status, 200);
   assert.equal((await outbound({ ...outboundArgs, publicJd: part.text + " 其他职责" })).status, 409);
   assert.equal(sends, 1);
-  for (const failure of ["redirect", "timeout"] as const) {
+  respond = "rejected";
+  const rejected = { ...outboundArgs, messageId: randomUUID() };
+  const refusal = await outbound(rejected);
+  assert.equal(refusal.status, 200);
+  const refusalResult = await refusal.json();
+  assert.equal(refusalResult.status, "rejected");
+  assert.equal(refusalResult.errorCode, -32005);
+  assert.doesNotMatch(JSON.stringify(refusalResult), /peer-private|remote-private/);
+  store.close();
+  store = new StudioArtifactStore("owner-fixture", directory);
+  assert.deepEqual(await (await outbound(rejected)).json(), refusalResult);
+  assert.deepEqual(await (await fetch(`${endpoint}/a2a/delegations?id=${rejected.messageId}`, { headers })).json(), refusalResult);
+  assert.equal(sends, 2);
+  for (const failure of ["redirect", "timeout", "wrong-id", "internal"] as const) {
     respond = failure;
     const ambiguous = { ...outboundArgs, messageId: randomUUID() };
     const unknown = await outbound(ambiguous);
@@ -199,6 +225,6 @@ ${part.text}` })).status, 422);
     assert.equal((await unknown.json()).status, "outcome_unknown");
     assert.equal((await outbound(ambiguous)).status, 202);
   }
-  assert.equal(sends, 3);
+  assert.equal(sends, 6);
   assert.equal(redirects, 0);
 });

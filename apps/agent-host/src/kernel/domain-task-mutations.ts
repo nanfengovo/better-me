@@ -1,6 +1,6 @@
 import {
   CareerTaskReceiptSchema, GrowthPracticeStepSchema, growthPracticeVerificationHash, JdMatchReviewSchema,
-  JdOcrUploadSchema, unacknowledgedSemanticPatchIds, type GrowthPracticeStep, type JdOcrUpload,
+  JdOcrUploadSchema, unacknowledgedSemanticPatchIds, type CareerTask, type GrowthPracticeStep, type JdOcrUpload,
   type StudioAnalysisTask, type StudioCommitteeTask, type StudioCommitteeWordingCheck,
 } from "@better-me/agent-contracts";
 import type { StudioContext } from "@better-me/agent-contracts/career-studio";
@@ -108,6 +108,12 @@ export async function loadCommitteeCurrent(
               if (wordingCheck) await host.assertAccess(access);
               await host.lineageBudget.reserve(stored, "tool");
               event(stored.task, "tool_call", detail);
+              await host.save(stored);
+            },
+            async detail => {
+              checkSourceDeadline();
+              if (wordingCheck) await host.assertAccess(access);
+              event(stored.task, "tool_result", detail);
               await host.save(stored);
             },
           );
@@ -244,6 +250,7 @@ export async function stepGrowthPracticeTask(
           return interrupted(error);
         }
         task.practice.phase = "outcome_unknown";
+        event(task, "tool_result", "The bounded decision selected the authorized note.");
         await host.lineageBudget.reserve(s, "tool");
         event(task, "tool_call", `Dispatch the one allowlisted read-only lookup ${task.request.sourceId}; an unconfirmed outcome is never retried automatically.`);
         await host.save(s);
@@ -309,7 +316,9 @@ export async function stepGrowthPracticeTask(
           event(task, "tool_call", `QuickJS frozen check: ${label}`);
           await host.save(s);
           await host.assertAccess(access);
-          return runGrowthPracticeDecision(task.request.sourceCode, decisionInput);
+          const decision = await runGrowthPracticeDecision(task.request.sourceCode, decisionInput);
+          event(task, "tool_result", "Frozen check returned a decision for verification.");
+          return decision;
         });
         await host.assertAccess(access);
         charge(s);
@@ -381,6 +390,7 @@ export async function recordCareerDraftReceipt(
     id,
     (s) => {
       const t = s.task;
+      if (t.sharedWorkspace) fail("shared_workspace_requires_host_receipt", 409);
       if (
         t.receipt &&
         t.receipt.draftHash === data.draftHash &&
@@ -391,7 +401,7 @@ export async function recordCareerDraftReceipt(
         return false;
       }
       checkRevision(s, data.expectedRevision);
-      if (t.status !== "awaiting_review" || t.draft?.hash !== data.draftHash) fail("draft_changed");
+      if (t.archivedAt || t.sourceHistoryRevoked || t.status !== "awaiting_review" || t.draft?.hash !== data.draftHash) fail("draft_changed");
       if (
         new Set(data.approvedPatchIds).size !== data.approvedPatchIds.length ||
         !data.approvedPatchIds.every((pid) => t.draft!.patches.some((p) => p.id === pid))
@@ -426,6 +436,20 @@ export async function recordCareerDraftReceipt(
   );
 }
 
+function verifyStatement(task: CareerTask, text: string, refs: string[]) {
+  if (task.sourceHistoryRevoked || ["revoked", "running"].includes(task.status)) fail("task_fact_unavailable");
+  const cited = requireEvidence(task, refs);
+  for (const item of cited) {
+    if (!item.sourceId.startsWith("material:")) continue;
+    const material = task.materials.find(row => "material:" + row.id === item.sourceId);
+    if (!material || digest(material.text) !== item.hash ||
+        material.text.slice(item.startOffset, item.endOffset) !== item.excerpt) fail("source_changed_new_comparison_required");
+  }
+  if (!text.trim() || text.length > 4000 || !cited.some(e => e.kind === "user_statement" && e.excerpt.includes(text.trim()))) {
+    fail("personal_statement_quote_required", 422);
+  }
+}
+
 export async function proposeCareerStatementFact(
   host: KernelDomainMutationHost,
   id: string,
@@ -438,11 +462,7 @@ export async function proposeCareerStatementFact(
     id,
     (s) => {
       checkRevision(s, revision);
-      if (["revoked", "running"].includes(s.task.status)) fail("task_fact_unavailable");
-      const cited = requireEvidence(s.task, refs);
-      if (!text.trim() || text.length > 4000 || !cited.length || !cited.some((e) => e.kind === "user_statement" && e.excerpt.includes(text.trim()))) {
-        fail("personal_statement_quote_required", 422);
-      }
+      verifyStatement(s.task, text, refs);
       const factId = `fact_${digest([id, text, refs]).slice(0, 24)}`;
       if (s.task.facts.some((f) => f.id === factId)) return false;
       s.task.facts.push({ id: factId, text: text.trim(), evidenceIds: refs, status: "proposed" });
@@ -467,6 +487,7 @@ export async function decideCareerStatementFact(
       if (s.task.status === "revoked") fail("task_revoked");
       const f = s.task.facts.find((v) => v.id === factId);
       if (!f || f.status !== "proposed") fail("fact_not_pending");
+      if (approve) verifyStatement(s.task, f!.text, f!.evidenceIds);
       f!.status = approve ? "approved" : "rejected";
       event(s.task, "fact", approve ? "User confirmed this separate statement (not independent verification)." : "User rejected the separate fact proposal.");
     },

@@ -51,6 +51,11 @@ export function compareProjectContextRuns(expanded, compact) {
   for(const [plan,result] of [[a,x],[b,y]]){
     if(!result||result.contextMode!==plan?.contextMode||result.caseId!==plan?.caseId||result.model!==plan?.model||result.scenario!==plan?.scenario||result.revision!==plan?.revision||result.endRevision!==plan?.revision)differences.push("runtime_or_result_binding");
   }
+  if (a?.revisionBasis || b?.revisionBasis) {
+    if (a?.revisionBasis !== "requested_api_configuration" || a.revisionBasis !== b?.revisionBasis ||
+      a.revisionBasis !== x?.revisionBasis || b.revisionBasis !== y?.revisionBasis ||
+      typeof x?.servedModel !== "string" || x.servedModel !== y?.servedModel) differences.push("served_api_model");
+  }
   const gradePassed=x?.passed===true&&y?.passed===true&&x.grade?.passed===true&&y.grade?.passed===true;
   const measured=result=>{
     const usage=result?.usage,provider=result?.telemetry?.provider,context=result?.telemetry?.context,tools=result?.telemetry?.tools;

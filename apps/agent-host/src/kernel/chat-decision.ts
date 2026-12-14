@@ -1,0 +1,144 @@
+import {
+  AgentActionCardSchema, FreeChatReplyDecisionSchema, ResumeShareRequestCardSchema,
+  type AgentActionCard, type ChatSkillContext, type FreeChatTask,
+} from "@better-me/agent-contracts";
+import { CareerTaskError } from "../tasks/evidence.js";
+import {
+  ChatIntentSchema, ResumeIntentSchema, DeliveryGap, readDeliveryPlan, type ChatCheckpoint, type DeliveryPlan,
+} from "./chat-delivery.js";
+import { bindResumeScope } from "./resume-map.js";
+import { freeChatActions, requestsVisualArtifact, resumeVisualEvidence } from "./free-chat.js";
+
+type Action = AgentActionCard["type"];
+type Replan = Extract<ChatCheckpoint, { kind: "chat_replan" }>;
+
+// Editing actions require shared fields. Charts have their own check for
+// citable experience statements.
+const inputRequirements: Partial<Record<Action, "resumeEditContext">> = {
+  resume_refactor_plan: "resumeEditContext",
+  resume_proposal: "resumeEditContext",
+};
+
+function requestMaterial(task: FreeChatTask, askForAccess: boolean, question: string, explanation?: string) {
+  const original = task.conversation.messages.at(-1)!.content.trim();
+  const zh = /\p{Script=Han}/u.test(original);
+  if (askForAccess && ResumeShareRequestCardSchema.shape.continuePrompt.safeParse(original).success) {
+    const reason = zh ? "这项任务需要当前简历的原文。请确认是否共享，再继续处理。" :
+      "This task needs your current résumé. Would you like to share it for this request?";
+    return FreeChatReplyDecisionSchema.parse({ kind: "reply", content: reason, actions: [{
+      type: "resume_share_request", title: zh ? "共享当前简历" : "Share current résumé", reason,
+      fieldsSummary: zh ? "当前简历中的个人简介、技能和经历要点" : "Summary, skills and experience in the current résumé",
+      continuePrompt: original,
+    }] });
+  }
+  const prompt = askForAccess
+    ? (zh ? "请在对话顶部确认简历共享范围，再继续原任务。" : "Review résumé sharing above before continuing the original request.")
+    : question || (zh ? "请提供需要处理的原始材料。" : "Please provide the source material for this request.");
+  const title = zh ? "还需要一项信息" : "More information needed";
+  return FreeChatReplyDecisionSchema.parse({ kind: "reply", content: explanation ?? title, actions: [{
+    type: "clarification_bundle", title, questions: [{ id: "material", prompt, allowFreeText: true, canSkip: true }],
+  }] });
+}
+
+function hasSharedFields(task: FreeChatTask) {
+  const context = task.conversation.context?.resumeEditContext;
+  return Boolean(context?.profile.headline || context?.experiences.some(exp => exp.claims.length));
+}
+
+export function missingVisualSource(task: FreeChatTask) {
+  if (resumeVisualEvidence(task).length > 0) return;
+  if (!task.conversation.context?.resumeEditContext) return requestMaterial(task, true, "");
+  const zh = /\p{Script=Han}/u.test(task.conversation.messages.at(-1)!.content);
+  return requestMaterial(task, false,
+    zh ? "请补充一条可引用的工作或项目经历，再继续生成技能图。"
+      : "Add a work or project detail that can be cited, then continue the skills chart.",
+    zh ? "当前已共享的简历没有可引用的经历。" : "The shared résumé has no experience details to cite.");
+}
+
+/** An inferred interaction format can yield to a missing, verified prerequisite. */
+export function acceptResumeShareInterruption(task: FreeChatTask, reply: ReturnType<typeof FreeChatReplyDecisionSchema.parse>, requiredAction?: Action) {
+  if (requiredAction !== "clarification_bundle" || task.conversation.messages.at(-1)?.requestedAction
+    || hasSharedFields(task) || reply.actions?.length !== 1 || reply.actions[0]?.type !== "resume_share_request") return;
+  return requestMaterial(task, true, "");
+}
+
+export function decideChatStep(task: FreeChatTask, value: unknown, skills: ChatSkillContext, retry?: Replan, allowResumeRead = false) {
+  const parsed = allowResumeRead ? ResumeIntentSchema.safeParse(value) : ChatIntentSchema.safeParse(value);
+  if (!parsed.success) throw new CareerTaskError("invalid_chat_intent", 422);
+  const { operation, question, skills: selected, action, correctionQuote, read, ...spec } = { read: [] as string[], ...parsed.data };
+  const visual = requestsVisualArtifact(task);
+  const latest = task.conversation.messages.at(-1);
+  const requested = latest?.requestedAction ?? (visual ? "visual_artifact" : undefined) ?? retry?.plan.action
+    ?? (action === "text" ? undefined : action);
+  const visualBlocker = requested === "visual_artifact" ? missingVisualSource(task) : undefined;
+  if (visualBlocker) return { reply: visualBlocker };
+  const required = requested && inputRequirements[requested];
+  const askForAccess = requested === "resume_share_request" || (!hasSharedFields(task) && (required || operation === "请求授权当前简历"));
+  if (askForAccess || operation === "索取缺失原始资料" || retry?.needsInput) {
+    return { reply: requestMaterial(task, Boolean(askForAccess), question) };
+  }
+  const load = selected.filter(id => !skills.loaded.includes(id));
+  if (load.length && !skills.canLoad) throw new CareerTaskError("chat_skill_lookup_unavailable", 422);
+  if (!retry && operation === "简历诊断" && !task.conversation.messages.at(-1)?.requestedAction && !visual
+      && spec.count <= 3 && spec.languages.length <= 1 && !spec.topics?.length) {
+    return { load, next: { kind: "chat_conversation", turn: task.turn, resumeAdvice: true, scope: bindResumeScope(task, read), constraints: spec } as const };
+  }
+  if (!retry && (requested === "a2ui" || requested === "clarification_bundle" || (!requested && operation === "对话交互"))) {
+    return { load, next: { kind: "chat_conversation", turn: task.turn, action: requested, constraints: spec } as const };
+  }
+  // A correction may change the approach but cannot quietly waive an
+  // obligation or turn a rejected deliverable into an unchecked plain reply.
+  const correction = retry && correctionQuote && task.conversation.messages.at(-1)?.content.includes(correctionQuote);
+  const plan = retry && !correction ? retry.plan : readDeliveryPlan({ kind: "plan_delivery", ...spec, action: requested })!;
+  return { load, next: { kind: "chat_delivery", turn: task.turn, state: { plan, feedback: retry?.feedback } } as const };
+}
+
+/** Keep output text separate from metadata, source text and action instructions. */
+function cardText(value: unknown): string[] {
+  if (typeof value === "string") return value.trim() ? [value] : [];
+  if (typeof value === "number") return [String(value)];
+  if (!value || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, child]) =>
+    ["type", "title", "id", "targetRef", "newAddition", "evidenceFiles", "trackFit", "originalText", "continuePrompt", "imageUrl", "evidence", "evidenceIds",
+      "sectionLabel", "targetSection", "rationale", "ownership", "style", "kind", "metric", "prompt"].includes(key)
+      ? [] : cardText(child));
+}
+
+function cardEvidence(card: AgentActionCard) {
+  if (card.type === "visual_artifact") return [...card.chart.axes.map(axis => axis.label), card.title];
+  if (card.type === "resume_refactor_plan" && card.modules.some(row => !row.targetRef && !row.newAddition)) {
+    throw new DeliveryGap("unverified_delivery_evidence", "Each proposed edit requires an authorized source field and exact targetRef.");
+  }
+  const items = cardText(card);
+  if (!items.length) throw new DeliveryGap("invalid_delivery_item", "The card must contain usable content.");
+  return items;
+}
+
+/** A conversational response can also propose deliverables. Give those the
+ * same review as a planned artifact before publishing any part of the reply. */
+export function inspectChatCards(task: FreeChatTask, reply: ReturnType<typeof FreeChatReplyDecisionSchema.parse>, criteria?: string[]) {
+  const outputs = reply.actions?.filter(card => card.type !== "clarification_bundle" && card.type !== "resume_share_request" && card.type !== "a2ui");
+  if (!outputs?.length) return;
+  if (outputs.some(card => card.type === "visual_artifact")) {
+    const blocker = missingVisualSource(task);
+    if (blocker) return { question: blocker };
+  }
+  if (!hasSharedFields(task) && outputs.some(card => inputRequirements[card.type])) {
+    return { question: requestMaterial(task, true, "") };
+  }
+  const actions = freeChatActions(task, reply);
+  const cards = actions?.filter(card => card.type !== "clarification_bundle" && card.type !== "resume_share_request" && card.type !== "a2ui") ?? [];
+  const plan = readDeliveryPlan({ kind: "plan_delivery", action: outputs[0]!.type, count: outputs.length, criteria })!;
+  return { review: { plan, items: cards.flatMap(cardEvidence), proposedReply: { ...reply, actions } } };
+}
+
+export function readCardDraft(task: FreeChatTask, plan: DeliveryPlan, wire: unknown) {
+  const parsed = AgentActionCardSchema.safeParse(wire);
+  if (!parsed.success || parsed.data.type !== plan.action) {
+    throw new DeliveryGap("invalid_delivery_draft", "Return the required " + plan.action + " card with all required fields.");
+  }
+  const card: AgentActionCard | undefined = freeChatActions(task, { kind: "reply", content: "", actions: [parsed.data] })?.[0];
+  if (!card) throw new CareerTaskError("invalid_delivery_draft", 422);
+  const content = ("title" in card && card.title) || "请查看下方内容。";
+  return { proposedReply: { kind: "reply" as const, content, actions: [card] }, items: cardEvidence(card) };
+}

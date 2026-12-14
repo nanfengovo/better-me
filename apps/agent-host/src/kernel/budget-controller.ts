@@ -119,9 +119,9 @@ export function projectClosingPlan(available: Usage, fileVersions: number, force
 /** Admit one member of a batch against worst-case new file versions. Search is
  * bounded by the broker to the returned number of distinct files; never count
  * an unbounded result as affordable on the basis of a model estimate. */
-export function projectReadAllowance(available: Usage, fileVersions: number, operation: "list" | "search" | "read" | "read_evidence", conversation: boolean) {
+export function projectReadAllowance(available: Usage, fileVersions: number, operation: "list" | "search" | "read" | "read_evidence", conversation: boolean, searchFileLimit = 20) {
   const room = Math.floor((available.toolCalls - 1) / 2) - fileVersions;
-  const newFiles = conversation || operation === "list" || operation === "read_evidence" ? 0 : operation === "search" ? Math.min(20, Math.max(0, room)) : 1;
+  const newFiles = conversation || operation === "list" || operation === "read_evidence" ? 0 : operation === "search" ? Math.min(searchFileLimit, Math.max(0, room)) : 1;
   const allowed = available.modelCalls >= 1 && available.activeMs > 0 && room >= newFiles && (operation !== "search" || conversation || newFiles > 0);
   return { allowed, maxEvidenceFiles: operation === "search" && !conversation ? newFiles : undefined,
     reserve: { modelCalls: 1, toolCalls: 2 * (fileVersions + newFiles) } };

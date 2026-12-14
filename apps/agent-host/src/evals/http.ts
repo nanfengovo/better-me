@@ -11,6 +11,7 @@ import type { NativeAccountTools, NativeLease } from "../native-tools/service.js
 import type { ModelUsageMeter } from "../tasks/usage-meter.js";
 import { invokeEvalApiDefault, validateEvalApiBaseUrl } from "./adapters.js";
 import { listEvalCatalogCases } from "./datasets/index.js";
+import { InvestigationRequestSchema, investigationPreflight, runInvestigationMatrix } from "./investigation-matrix.js";
 import { diffEvalRuns } from "./reporter.js";
 import { runEvalMatrix } from "./runner.js";
 import type { SqliteEvalStore } from "./store.js";
@@ -184,15 +185,29 @@ export async function handleEvalsHttp(
     }
   }
 
-  if (pathname === "/api/v1/agent/evals/run" && req.method === "POST") {
-    const parsed = EvalRunRequestSchema.parse(await ctx.readBody(req, 64_000));
+  const investigation = pathname === "/api/v1/agent/evals/investigation";
+  if ((pathname === "/api/v1/agent/evals/run" || investigation) && req.method === "POST") {
+    const body = await ctx.readBody(req, 64_000);
     if (!(await ctx.lease.valid())) {
       ctx.sendJson(res, 403, { error: "eval_access_invalid" });
       return true;
     }
+    const study = investigation ? InvestigationRequestSchema.safeParse(body) : undefined;
+    if (study && !study.success) {
+      ctx.sendJson(res, 400, { error: "invalid_investigation_request" });
+      return true;
+    }
+    const parsed = study?.data ?? EvalRunRequestSchema.parse(body);
+    if ("maxCalls" in parsed) {
+      const error = investigationPreflight(parsed);
+      if (error) {
+        ctx.sendJson(res, 400, { error });
+        return true;
+      }
+    }
 
     const usesLiveChannel = parsed.targets.some(t => t.kind !== "replay")
-      || Boolean(parsed.judge && parsed.judge.kind !== "replay");
+      || Boolean("judge" in parsed && parsed.judge && parsed.judge.kind !== "replay");
     if (usesLiveChannel && parsed.consentToSend !== true) {
       ctx.sendJson(res, 400, {
         error: "eval_consent_required",
@@ -211,7 +226,8 @@ export async function handleEvalsHttp(
     const onClose = () => {
       if (!res.writableEnded) controller.abort();
     };
-    req.once("close", onClose);
+    const disconnect = investigation ? res : req;
+    disconnect.once("close", onClose);
 
     const chatGptFingerprints = new Map<string, string>();
     const nativeReasoners = new Map<string, Awaited<ReturnType<NativeAccountTools["reasoner"]>>>();
@@ -299,6 +315,15 @@ export async function handleEvalsHttp(
             await validateEvalApiBaseUrl(target, { resolveDns: !ctx.evalApiInvoke });
           }
         }
+        if ("maxCalls" in parsed) {
+          const report = await runInvestigationMatrix(parsed, deps, controller.signal);
+          if (!(await ctx.lease.valid())) {
+            ctx.sendJson(res, 403, { error: "eval_access_invalid" });
+            return;
+          }
+          ctx.sendJson(res, 200, { report });
+          return;
+        }
         if (parsed.judge?.kind === "api") {
           await validateEvalApiBaseUrl(parsed.judge, { resolveDns: !ctx.evalApiInvoke });
         }
@@ -332,7 +357,7 @@ export async function handleEvalsHttp(
     try {
       await runPromise;
     } finally {
-      req.off("close", onClose);
+      disconnect.off("close", onClose);
       if (activeRuns.get(ctx.ownerId)?.promise === settledPromise) {
         activeRuns.delete(ctx.ownerId);
       }

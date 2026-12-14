@@ -97,6 +97,9 @@ export function validateCheckedPrivateStore(ownerId: string, id: string, raw: un
         !Number.isSafeInteger(execution.repairs) ||
         execution.repairs < 0 ||
         (execution.modelPending !== undefined && typeof execution.modelPending !== "boolean") ||
+        (execution.requestedPageStart !== undefined &&
+          (!Number.isSafeInteger(execution.requestedPageStart) || execution.requestedPageStart < 0 ||
+            execution.requestedPageStart > s.recent.length)) ||
         (batch &&
           (!ProjectUnderstandingTaskDecisionSchema.safeParse({ kind: "read", requests: batch.requests }).success ||
             !Number.isSafeInteger(batch.cursor) ||
@@ -335,7 +338,7 @@ export class TaskSummaryScanner {
     fail("task_summary_changed", 503);
   }
 
-  private async refreshTaskSummary(): Promise<AgentTaskListSummary> {
+  private async readOrderedRows(): Promise<AgentTaskSummary[]> {
     if (this.deps.lifecycle.closed) fail("host_stopped", 503);
     let source = this.deps.taskJournal.summaryRows();
     if (this.deps.taskJournal.mode === "sqlite") {
@@ -364,6 +367,39 @@ export class TaskSummaryScanner {
       source = [...this.summaryIndex.values()].map(({ task }) => task);
     }
     if (this.deps.lifecycle.closed) fail("host_stopped", 503);
+    return (source ?? [])
+      .map((task) => ({
+        ...task,
+        status: task.status === "running" && !this.deps.lifecycle.has(task.id) ? ("interrupted" as const) : task.status,
+      }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+  }
+
+  /** Browse the owner index without loading every conversation, prompt and resume. */
+  async listRuns(offset: number, query: string, state: string) {
+    const needle = query.trim().toLowerCase();
+    if (this.deps.taskJournal.mode === "sqlite") {
+      if (this.deps.lifecycle.closed) fail("host_stopped", 503);
+      const read = () => this.deps.taskJournal.summaryPage(offset, needle, state, this.deps.lifecycle.entries().map(([id]) => id));
+      let page = read();
+      if (!page) {
+        await this.deps.atomic(() => this.deps.taskJournal.prepareSummary());
+        if (this.deps.lifecycle.closed) fail("host_stopped", 503);
+        page = read();
+      }
+      if (!page) fail("host_stopped", 503);
+      return { ownerId: this.deps.ownerId, ...page };
+    }
+    const rows = (await this.readOrderedRows()).filter(task => {
+      if (state === "active" && task.status !== "running") return false;
+      if (state === "attention" && !["failed", "paused", "interrupted", "budget_exhausted", "awaiting_review", "awaiting_answer"].includes(task.status)) return false;
+      return !needle || [task.title, task.kind, task.id].some(value => value.toLowerCase().includes(needle));
+    });
+    return { ownerId: this.deps.ownerId, total: rows.length, tasks: rows.slice(offset, offset + 50) };
+  }
+
+  private async refreshTaskSummary(): Promise<AgentTaskListSummary> {
+    const rows = await this.readOrderedRows();
     const summary: AgentTaskListSummary = {
       ownerId: this.deps.ownerId,
       totalTasks: 0,
@@ -376,12 +412,6 @@ export class TaskSummaryScanner {
       tasks: [],
       recentByKind: [],
     };
-    const rows = (source ?? [])
-      .map((task) => ({
-        ...task,
-        status: task.status === "running" && !this.deps.lifecycle.has(task.id) ? ("interrupted" as const) : task.status,
-      }))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
     const kindCounts = new Map<AgentTaskSummary["kind"], number>();
     for (const row of rows) {
       summary.totalTasks++;

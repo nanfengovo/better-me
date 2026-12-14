@@ -560,6 +560,39 @@ export class TrainingKits {
       return k;
     });
   }
+  // The career kernel already holds the source journal lock. Read only the
+  // signed kits here. Calling the interview resolver again would reenter it.
+  async resolvedInterviewSources(taskIds: string[], access: CareerTaskAccess) {
+    if (!taskIds.length) return [];
+    await this.prepare(access);
+    return this.store.run(access, db => {
+      const rows = db.prepare(`SELECT id,body FROM training_kits WHERE active=1
+        AND json_extract(body,'$.ownerId')=?
+        AND json_extract(body,'$.plan.mockInterviewSource.taskId') IN (SELECT value FROM json_each(?))
+        AND json_array_length(body,'$.attempts')=2
+        ORDER BY json_extract(body,'$.attempts[1].at') DESC, rowid DESC`)
+        .all(this.store.ownerId, JSON.stringify(taskIds));
+      const results: TrainingMockInterviewSource[] = [];
+      const seen = new Set<string>();
+      for (const row of rows) {
+        const kit = JSON.parse(String(row.body)) as Kit;
+        const source = kit.plan.mockInterviewSource;
+        if (!source || kit.id !== row.id || kit.version !== signature(kit) || !kit.saved) continue;
+        const identity = hash([source.taskId, source.answerId]);
+        if (seen.has(identity)) continue;
+        seen.add(identity);
+        const decision = kit.transferDecision;
+        if (decision?.direction !== "extend") continue;
+        const input = this.transferInput(kit);
+        if (decision.evidenceVersion === hash(input) && input.retest.independence === "independent" &&
+            input.retest.change && !input.retest.usedPreview && !input.evidence.some(e => e.phase === "retest" && e.status === "missed")) {
+          results.push(source);
+        }
+      }
+      return results;
+    });
+  }
+
   async get(id: string, access: CareerTaskAccess) {
     const kit = await this.read(id, access);
     await this.assertMemory(kit.plan, access);

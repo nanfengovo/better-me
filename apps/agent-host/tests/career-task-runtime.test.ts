@@ -23,6 +23,81 @@ const lease={session:"test-session",valid:async()=>true};
 const model=(baseUrl:string):Extract<UnderstandingRuntime,{kind:"model"}>=>({kind:"model",modelSettings:{provider:"custom",model:"fixture-model",baseUrl,apiKey:"never-a-real-key"}});
 const sample=(runtime:UnderstandingRuntime,preferred?:string)=>({id:"synthetic",runtimeBinding:careerRuntimeBinding(runtime,preferred)} as CareerTask);
 const none=async()=>{};
+test("quick local approval pins the selected model across adapters and rejects a replaced tag before and after each call", async t => {
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none });
+  t.after(() => resolve.close());
+  const runtime = { kind: "model" as const, modelSettings: {
+    provider: "ollama" as const, model: "synthetic-editor", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "",
+  } };
+  const localModelDigest = "1".repeat(64);
+  const replacement = "2".repeat(64);
+  let digest = localModelDigest;
+  let proxy: Record<string, string> = {};
+  let swapDuringCall = false;
+  let sent = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    assert.equal(init?.redirect, "error");
+    const path = new URL(url).pathname;
+    if (path === "/api/version") return Response.json({ version: "0.40.21" });
+    if (path === "/api/tags") return Response.json({ models: [{ name: "synthetic-editor", digest, ...proxy }] });
+    assert.equal(path, "/v1/chat/completions");
+    sent++;
+    if (swapDuringCall) digest = replacement;
+    return Response.json({ id: "synthetic", object: "chat.completion", model: "synthetic-editor",
+      choices: [{ index: 0, message: { role: "assistant", content: '{"text":"Reviewed."}' }, finish_reason: "stop" }] });
+  });
+  const target = { ...sample(runtime), localModelDigest };
+  const selected = await resolve(runtime, lease, target, none);
+  const invoke = () => selected.reasoner("only approved facts", new AbortController().signal, "resume_text_draft",
+    undefined, undefined, { mode: "resume_sentence_polish" });
+  let rechecked = false;
+  await assert.rejects(selected.reasoner("private excerpt", new AbortController().signal, "resume_text_draft",
+    undefined, undefined, { mode: "resume_sentence_polish" }, undefined, async () => {
+      rechecked = true;
+      throw new Error("project_context_changed");
+    }));
+  assert.equal(rechecked, true);
+  assert.equal(sent, 0);
+  await invoke();
+  for (const key of ["remote_model", "remote_host"]) {
+    proxy = { [key]: "remote" };
+    await assert.rejects(invoke(), /local_runtime_changed/);
+  }
+  proxy = {};
+  digest = replacement;
+  await assert.rejects(invoke(), /local_runtime_changed/);
+  assert.equal(sent, 1);
+  digest = localModelDigest;
+  swapDuringCall = true;
+  await assert.rejects(invoke(), error => error instanceof RejectedTaskModelOutput && error.message === "local_runtime_changed");
+  assert.equal(sent, 2);
+  const other = { ...runtime, modelSettings: { ...runtime.modelSettings, baseUrl: "http://127.0.0.1:1/v1" } };
+  await assert.rejects(resolve(other, lease, { ...sample(other), localModelDigest }, none), /local_runtime_changed/);
+});
+test("local bounded editing and complete short planning use direct JSON without changing the general plan", async t => {
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none });
+  t.after(() => resolve.close());
+  const runtime = { kind: "model" as const, modelSettings: {
+    provider: "ollama" as const, model: "synthetic-editor", baseUrl: "http://127.0.0.1:1/v1", apiKey: "",
+  } };
+  const wire: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: unknown, init?: { body?: unknown }) => {
+    const body = JSON.parse(String(init?.body));
+    wire.push(body.reasoning_effort);
+    if (wire.length === 2) {
+      assert.deepEqual(body.response_format.json_schema.schema.properties.selections.required, ["first", "second"]);
+    }
+    return Response.json({ id: "synthetic", object: "chat.completion", model: body.model,
+      choices: [{ index: 0, message: { role: "assistant", content: "{}" }, finish_reason: "stop" }] });
+  });
+  const selected = await resolve(runtime, lease, sample(runtime), none);
+  const plan = { mode: "resume_field_plan", fieldIds: ["first", "second"] };
+  const signal = new AbortController().signal;
+  await selected.reasoner("plan", signal, "resume_text_plan", undefined, undefined, plan);
+  await selected.reasoner("bounded plan", signal, "resume_text_plan", undefined, undefined, { ...plan, fixed: true });
+  await selected.reasoner("edit", signal, "resume_text_draft", undefined, undefined, { mode: "resume_sentence_polish" });
+  assert.deepEqual(wire, [undefined, "none", "none"]);
+});
 test("runtime inventory reports enabled BetterMe capabilities rather than raw CLI marketing capabilities",()=>{
   const enabled=BUILTIN_RUNTIME_DEFINITIONS.filter(def=>def.capabilities.length);
   assert.deepEqual(enabled.map(def=>def.id).sort(),["antigravity","claude-code","codex","gemini-cli","opencode"]);
@@ -501,6 +576,131 @@ test("native backend receives explicit Host phase contracts on one authorization
     await assert.rejects(Reflect.apply(runtime.reasoner,undefined,["source",signal]),/invalid_model_phase/);
     await assert.rejects(Reflect.apply(runtime.reasoner,undefined,["source",signal,"constructor"]),/invalid_model_phase/);assert.equal(prompts.length,8);
   }finally{runtime.release?.();}
+});
+
+test("local evidence decisions budget a 4k runner, preserve partial usage and never retry a truncated third decision", async t => {
+  const selected: UnderstandingRuntime = { kind: "model", modelSettings: {
+    provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "synthetic-gemma", apiKey: "",
+  } };
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "betterme-decision-window-"));
+  const service = new CareerTaskService({ ownerId: "synthetic", directory: temporary });
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none });
+  t.after(async () => { await service.close(); resolve.close(); await rm(temporary, { recursive: true, force: true }); });
+  const calls: number[] = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: { body?: unknown }) => {
+    if (String(url).endsWith("/api/ps")) return Response.json({ models: [{ name: "synthetic-gemma", context_length: 4096 }] });
+    assert.equal(String(url), "http://127.0.0.1:11434/api/chat");
+    const body = JSON.parse(String(init?.body));
+    calls.push(body.options.num_ctx);
+    assert.ok(body.options.num_ctx >= 8192);
+    assert.ok(body.options.num_predict >= 1024);
+    assert.equal(body.truncate, false);
+    assert.equal(body.shift, false);
+    assert.ok(body.format);
+    const grammar = JSON.stringify(body.format);
+    assert.doesNotMatch(grammar, /read_file|build_tool|use_tool|read_material/);
+    if (calls.length < 3) {
+      assert.doesNotMatch(grammar, /ask_user|draft_from_anchor/);
+      assert.match(grammar, /read_resume/);
+      if (calls.length === 1) assert.match(grammar, /read_job/);
+      else assert.doesNotMatch(grammar, /read_job/);
+    } else {
+      assert.match(grammar, /ask_user/);
+      assert.match(grammar, /draft_from_anchor/);
+      assert.doesNotMatch(grammar, /read_job|read_resume/);
+    }
+    return Response.json({ done: true, done_reason: calls.length === 3 ? "length" : "stop",
+      message: { content: calls.length === 3 ? '{"kind":"draft_from_anchor","patches":[' :
+        JSON.stringify({ kind: "tool", tool: calls.length === 1 ? "read_job" : "read_resume" }) },
+      prompt_eval_count: 3462, eval_count: 634 });
+  });
+  const task = await service.createTask({ workspaceKey: "synthetic", objective: "核对合成岗位", consent: true,
+    job: { title: "合成职位", company: "合成企业", description: "软件测试。" },
+    resume: { id: "r", name: "合成", sourceFingerprint: "fixed", fields: [
+      { id: "f", targetRef: { kind: "profile_headline", locale: "zh" }, originalText: "参与测试。" },
+    ] }, runtimeBinding: careerRuntimeBinding(selected), idempotencyKey: "synthetic-decision-length" }, lease);
+  await service.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.resume.sourceFingerprint,
+    runtimeBinding: task.runtimeBinding, consent: true }, await resolve(selected, lease, task, none), lease);
+  let result = await service.readTask(task.id);
+  for (let n = 0; n < 300 && result.status === "running"; n++) { await delay(10); result = await service.readTask(task.id); }
+  assert.equal(result.error, "model_output_incomplete");
+  assert.equal(calls.length, 3);
+  const sent = result.events.filter(entry => entry.kind === "model").at(-1)!;
+  assert.equal(sent.trace?.context?.budget?.windowTokens, calls[2]);
+  const receipt = result.events.find(entry => entry.trace?.resultOf === sent.sequence)!;
+  assert.equal(receipt.trace?.inputTokens, 3462);
+  assert.equal(receipt.trace?.outputTokens, 634);
+  assert.equal(receipt.trace?.outcome, "incomplete");
+});
+
+test("local decision grammar follows the model's chosen read order and scopes citations to the mounted sources", async t => {
+  const selected: UnderstandingRuntime = { kind: "model", modelSettings: {
+    provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "synthetic-gemma", apiKey: "",
+  } };
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-decision-scope-"));
+  const service = new CareerTaskService({ ownerId: "synthetic", directory });
+  t.after(async () => { await service.close(); await rm(directory, { recursive: true, force: true }); });
+  const task = await service.createTask({ workspaceKey: "synthetic", objective: "请核对两项原始资料，再等我确认。", consent: true,
+    job: { title: "合成职位", company: "合成企业", description: "软件测试。" },
+    resume: { id: "r", name: "合成", sourceFingerprint: "fixed", fields: [
+      { id: "f", targetRef: { kind: "profile_headline", locale: "zh" }, originalText: "参与测试。" },
+    ] }, runtimeBinding: careerRuntimeBinding(selected), idempotencyKey: "synthetic-reverse-order" }, lease);
+  let calls = 0;
+  await service.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.resume.sourceFingerprint,
+    runtimeBinding: task.runtimeBinding, consent: true }, {
+    runtimeFingerprint: "synthetic", readLocalChatWindow: async () => 4096,
+    reasoner: async (prompt, _signal, phase, _images, source, contract) => {
+      calls++;
+      const { schema } = careerTaskProtocol(phase, source, contract);
+      const readResume = { kind: "tool", tool: "read_resume" };
+      const readJob = { kind: "tool", tool: "read_job" };
+      const ask = { kind: "ask_user", question: "请确认你负责的范围。", evidenceIds: [] };
+      assert.equal(schema.safeParse(readResume).success, calls === 1);
+      assert.equal(schema.safeParse(readJob).success, calls <= 2);
+      assert.equal(schema.safeParse(ask).success, calls === 3);
+      if (calls < 3) return JSON.stringify(calls === 1 ? readResume : readJob);
+      const { citableEvidenceIds, fieldManifest } = JSON.parse(prompt.split("\n\n").at(-1)!);
+      assert.equal(schema.safeParse({ ...ask, evidenceIds: ["invented"] }).success, false);
+      assert.equal(schema.safeParse({ ...ask, evidenceIds: citableEvidenceIds }).success, true);
+      const proposal = (anchorEvidenceId: string) => ({ kind: "draft_from_anchor", patches: [{
+        anchorEvidenceId, supportingEvidenceIds: [], proposedText: "参与软件测试。", rationale: "核对表述",
+      }], unknowns: [] });
+      assert.equal(schema.safeParse(proposal("invented")).success, false);
+      assert.equal(schema.safeParse(proposal(fieldManifest[0].draftAnchorId)).success, true);
+      return JSON.stringify({ ...ask, evidenceIds: citableEvidenceIds });
+    },
+  }, lease);
+  let result = await service.readTask(task.id);
+  for (let n = 0; n < 300 && result.status === "running"; n++) { await delay(10); result = await service.readTask(task.id); }
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.equal(result.usage.modelCalls, 3);
+  assert.deepEqual(result.events.filter(entry => entry.kind === "tool_call").map(entry => entry.detail), ["read_resume", "read_job"]);
+});
+
+test("local decision errors distinguish exhausted context and incomplete SDK output without persisting provider text", async t => {
+  const selected: UnderstandingRuntime = { kind: "model", modelSettings: {
+    provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "synthetic-gemma", apiKey: "",
+  } };
+  const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: none });
+  t.after(() => resolve.close());
+  let sends = 0;
+  t.mock.method(globalThis, "fetch", async (url: unknown) => {
+    sends++;
+    if (String(url).endsWith("/api/chat")) {
+      return Response.json({ error: "input too long for context window SECRET_MUST_STAY_PRIVATE" }, { status: 400 });
+    }
+    return Response.json({ id: "local-partial", object: "chat.completion", created: 1, model: "synthetic-gemma",
+      choices: [{ index: 0, message: { role: "assistant", content: null }, finish_reason: "length" }],
+      usage: { prompt_tokens: 4012, completion_tokens: 84, total_tokens: 4096 } });
+  });
+  const adapter = await resolve(selected, lease, sample(selected), none);
+  const signal = new AbortController().signal;
+  await assert.rejects(adapter.reasoner("synthetic", signal, "decision", undefined, undefined,
+    { mode: "local_decision_budget", nativeWindow: 8192, replyTokens: 1024 }),
+    error => error instanceof Error && error.message === "local_chat_context_limit");
+  const partial = await adapter.reasoner("synthetic", signal, "decision");
+  assert.deepEqual(partial, { text: "", finishReason: "length" });
+  assert.equal(sends, 2);
 });
 
 test("a length-limited local project response preserves the original bytes and provider usage in one authorized call", async t => {

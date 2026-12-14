@@ -1,3 +1,4 @@
+import { compactToolReceipt } from "../memory/working-context.js";
 import { digest } from "../tasks/evidence.js";
 import type { ProjectStore } from "./project-understanding.js";
 
@@ -105,7 +106,7 @@ export function compileProjectContext(store: ProjectStore, render: (rows: Journa
   const batch = Math.max(1, Math.floor(cap / 4));
   const length = history.rows.length;
   const first = length > cap ? Math.min(length, batch * Math.ceil((length - cap) / batch)) : 0;
-  const rows = standalone === undefined && cap > 0 ? history.rows.slice(first) : [];
+  const rows = standalone === undefined && cap > 0 ? history.rows.slice(first).map(row => row.operation === "list" ? row : compactToolReceipt(row)) : [];
   const metadata=():JournalProjection=>({includedReceipts:rows.length,omittedReceipts:history.rows.length-rows.length,priorTurnReceipts:history.priorTurnReceipts,archivedModelOutputs:history.archivedModelOutputs});
   const overheadBytes=Buffer.byteLength(overhead);
   for(;;){

@@ -47,10 +47,15 @@ function interviewModeRules(task:MockInterviewTask){
   const evaluation=mode.interviewTrack==="technical"?"":" For behavioral answers, name which STAR element (Situation, Task, Action or Result) is missing or vague in gap, and keep improvedExpression in first person without new facts.";
   return {mode,role,question,language,evaluation};
 }
+import { memoryZones } from "../memory/working-context.js";
 export function interviewPrompt(task:MockInterviewTask,recent:unknown[],exposedIds:string[],executionBudget?:import("./budget-controller.js").DecisionBudgetHint){
   const custom=isDefaultMockInterviewMode(task.interview)?undefined:interviewModeRules(task);
   return [
     custom?`You are BetterMe's strict but fair ${custom.role} mock interviewer. ${INTERVIEW_TRUST_RULES}`:`You are BetterMe's strict but fair technical mock interviewer. ${INTERVIEW_TRUST_RULES}`,
+    ...memoryZones(task),
+    ...(task.memoryMount?.practiceIds?.length ? [
+      "Use a relevant prior gap only to choose a fresh question. Treat it as a coaching hypothesis. Assess this session solely on its own answers.",
+    ] : []),
     ...(custom?[custom.language]:[]),
     custom?custom.question:TECHNICAL_QUESTION_RULE,
     custom?`${RECEIPT_RULE}${custom.evaluation}`:RECEIPT_RULE,

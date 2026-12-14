@@ -35,6 +35,14 @@ test("career retrieval retains full source records/observations and exposes ever
   assert.equal(result.evidenceManifest.length,72);
   assert.deepEqual(result.recentObservations, recent);
   assert.equal(result.indexTruncated, false);
+  const committed = recent.slice(0, 2).map((row, index) => ({
+    ...row, status: "observed", call: index + 1, request: { kind: "tool", tool: row.tool, id: String(index) },
+  }));
+  const originalReceipts = structuredClone(committed);
+  const projected = taskContext(task, committed).recentObservations;
+  assert.match((projected[0] as { result: { ref: string } }).result.ref, /^journal:sha256:[a-f0-9]{64}$/);
+  assert.deepEqual(projected[1], originalReceipts[1], "the latest result is still directly readable");
+  assert.deepEqual(committed, originalReceipts, "projection does not replace journal observations");
 });
 
 test("Codex's exact pre-turn disabled-helper warning is metadata, not a truncated or tool-enabled result", () => {

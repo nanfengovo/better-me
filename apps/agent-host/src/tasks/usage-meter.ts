@@ -8,7 +8,13 @@ import { z } from "zod";
 import { writePrivateJson } from "../identity/private-json.js";
 import type { AccountModelBudget } from "./account-dispatch.js";
 
+const usageSource = z.object({
+  provider: z.string().min(1).max(40), location: z.enum(["local", "cloud", "unknown"]),
+}).strict();
+type ModelUsageSource = z.infer<typeof usageSource>;
+type ActiveModelCall = { label: string; startedAt: string; source?: ModelUsageSource };
 export type ModelUsageEntry = {
+  source?: ModelUsageSource;
   label: string; kind: "model" | "chatgpt" | "native";
   calls: number; failures: number; metered: boolean;
   inputTokens: number; outputTokens: number; lastAt: string;
@@ -19,6 +25,7 @@ export type ModelTelemetryEntry = {
   cachedInputTokens: number;
 };
 export type RecentModelCallEntry = {
+  source?: ModelUsageSource;
   at: string;
   label: string;
   kind: "model" | "chatgpt" | "native";
@@ -47,7 +54,7 @@ export type DailyUsageHistoryEntry = {
 export type ModelUsageSnapshot = {
   day: string; since: string;
   models: ModelUsageEntry[];
-  active: Array<{ label: string; startedAt: string }>;
+  active: ActiveModelCall[];
   telemetry?: Record<string, ModelTelemetryEntry>;
   recentCalls?: RecentModelCallEntry[];
   history?: DailyUsageHistoryEntry[];
@@ -62,6 +69,7 @@ const localDay = (date: Date) => `${date.getFullYear()}-${String(date.getMonth()
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
 const persistedEntrySchema = z.object({
+  source: usageSource.optional(),
   label: z.string().min(1).max(120),
   kind: z.enum(["model", "chatgpt", "native"]),
   calls: z.number().int().nonnegative(),
@@ -79,6 +87,7 @@ const persistedTelemetrySchema = z.object({
 }).strict();
 
 const persistedRecentCallSchema = z.object({
+  source: usageSource.optional(),
   at: z.string(),
   label: z.string().min(1).max(120),
   kind: z.enum(["model", "chatgpt", "native"]),
@@ -117,7 +126,7 @@ export function inferUsageProviderKey(label: string): string {
   if (normalized.startsWith("opencode") || normalized.includes("opencode")) return "opencode";
   if (normalized.startsWith("gemini-cli")) return "gemini";
   if (normalized.includes("deepseek")) return "deepseek";
-  if (normalized.includes("gemini") || normalized.includes("gemma") || normalized.includes("googleapis.com")) return "gemini";
+  if (normalized.includes("gemini") || normalized.includes("googleapis.com")) return "gemini";
   if (normalized.includes("local:") || normalized.includes("ollama") || normalized.includes("llama") || normalized.includes("qwen")) {
     return "ollama";
   }
@@ -135,7 +144,7 @@ function buildProviderHistoryBreakdown(
   if (!models.length) return undefined;
   const grouped = new Map<string, ModelUsageEntry[]>();
   for (const model of models) {
-    const key = inferUsageProviderKey(model.label);
+    const key = model.source?.provider ?? inferUsageProviderKey(model.label);
     const list = grouped.get(key);
     if (list) list.push(model);
     else grouped.set(key, [model]);
@@ -159,6 +168,10 @@ function buildProviderHistoryBreakdown(
     };
   }
   return Object.keys(result).length ? result : undefined;
+}
+
+function copyUsageSource<T extends { source?: ModelUsageSource }>(item: T): T {
+  return { ...item, ...(item.source && { source: { ...item.source } }) };
 }
 
 function cloneHistoryEntry(entry: DailyUsageHistoryEntry): DailyUsageHistoryEntry {
@@ -233,7 +246,7 @@ export class ModelUsageMeter {
   private telemetry = new Map<string, ModelTelemetryEntry>();
   private recentCalls: RecentModelCallEntry[] = [];
   private history = new Map<string, DailyUsageHistoryEntry>();
-  private active = new Map<number, { label: string; startedAt: string }>();
+  private active = new Map<number, ActiveModelCall>();
   private sequence = 0;
   private persistTimer?: ReturnType<typeof setTimeout>;
   private dirty = false;
@@ -395,23 +408,33 @@ export class ModelUsageMeter {
   }
 
   /** Returns a finish callback; call it exactly once with the provider usage, if any. */
-  begin(label: string, kind: ModelUsageEntry["kind"]) {
+  begin(label: string, kind: ModelUsageEntry["kind"], source?: ModelUsageSource) {
     this.roll();
     const startedTime = this.now();
     const startedMs = startedTime.getTime();
     const id = ++this.sequence, safeLabel = label.slice(0, 120) || "unknown";
-    if (this.active.size < MAX_ACTIVE) this.active.set(id, { label: safeLabel, startedAt: startedTime.toISOString() });
+    if (this.active.size < MAX_ACTIVE) this.active.set(id, { label: safeLabel, startedAt: startedTime.toISOString(), ...(source && { source: { ...source } }) });
     let done = false;
     return (outcome: { ok: boolean; usage?: ProviderTokenUsage }) => {
       if (done) return; done = true;
       this.active.delete(id); this.roll();
       const finishedTime = this.now();
       const durationMs = Math.max(0, Math.round(finishedTime.getTime() - startedMs));
-      let entry = this.models.get(safeLabel);
+      // Keep legacy and distinct runtime bindings separate even when they
+      // advertise the same model. Resolve at completion for concurrent calls.
+      const same = (entry: ModelUsageEntry) => entry.kind === kind && entry.source?.provider === source?.provider
+        && entry.source?.location === source?.location;
+      let key = safeLabel;
+      const suffix = " · " + (source ? source.provider + "/" + source.location : kind);
+      for (let n = 1; this.models.has(key) && !same(this.models.get(key)!); n++) {
+        const tail = suffix + (n === 1 ? "" : " " + n);
+        key = safeLabel.slice(0, 120 - tail.length) + tail;
+      }
+      let entry = this.models.get(key);
       if (!entry) {
         if (this.models.size >= MAX_MODELS) return;
-        entry = { label: safeLabel, kind, calls: 0, failures: 0, metered: false, inputTokens: 0, outputTokens: 0, lastAt: "" };
-        this.models.set(safeLabel, entry);
+        entry = { label: key, kind, ...(source ? { source: { ...source } } : {}), calls: 0, failures: 0, metered: false, inputTokens: 0, outputTokens: 0, lastAt: "" };
+        this.models.set(key, entry);
       }
       entry.calls++; if (!outcome.ok) entry.failures++;
       entry.lastAt = finishedTime.toISOString();
@@ -421,17 +444,18 @@ export class ModelUsageMeter {
         entry.outputTokens += outcome.usage.outputTokens;
       }
 
-      const tel = this.telemetry.get(safeLabel) ?? { totalDurationMs: 0, lastDurationMs: 0, cachedInputTokens: 0 };
+      const tel = this.telemetry.get(key) ?? { totalDurationMs: 0, lastDurationMs: 0, cachedInputTokens: 0 };
       tel.totalDurationMs += durationMs;
       tel.lastDurationMs = durationMs;
       if (outcome.usage?.cachedInputTokens) {
         tel.cachedInputTokens += outcome.usage.cachedInputTokens;
       }
-      this.telemetry.set(safeLabel, tel);
+      this.telemetry.set(key, tel);
 
       this.recentCalls.unshift({
+        ...(source && { source: { ...source } }),
         at: finishedTime.toISOString(),
-        label: safeLabel,
+        label: key,
         kind,
         ok: outcome.ok,
         durationMs,
@@ -457,11 +481,11 @@ export class ModelUsageMeter {
    * The durable account quota is reserved before any provider operation; actual
    * reported usage remains telemetry, not the quota authority. */
   async dispatch<T>(label: string, kind: ModelUsageEntry["kind"], signal: AbortSignal | undefined,
-    send: () => Promise<T>, usage?: (result: T) => ProviderTokenUsage | undefined, closingId?:string): Promise<T> {
+    send: () => Promise<T>, usage?: (result: T) => ProviderTokenUsage | undefined, closingId?:string, source?: ModelUsageSource): Promise<T> {
     signal?.throwIfAborted();
     await this.accountBudget?.reserve(signal,closingId);
     signal?.throwIfAborted();
-    const finish = this.begin(label, kind);
+    const finish = this.begin(label, kind, source);
     try {
       const result = await send();
       finish({ ok: true, usage: usage?.(result) });
@@ -479,10 +503,10 @@ export class ModelUsageMeter {
     return {
       day: this.day,
       since: this.since,
-      models: [...this.models.values()].map(entry => ({ ...entry })),
-      active: [...this.active.values()].map(item => ({ ...item })),
+      models: [...this.models.values()].map(copyUsageSource),
+      active: [...this.active.values()].map(copyUsageSource),
       telemetry: telemetryObj,
-      recentCalls: this.recentCalls.map(c => ({ ...c })),
+      recentCalls: this.recentCalls.map(copyUsageSource),
       history: [...this.history.values()].sort((a, b) => a.day.localeCompare(b.day)).map(cloneHistoryEntry),
     };
   }
