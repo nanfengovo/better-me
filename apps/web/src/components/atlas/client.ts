@@ -10,6 +10,7 @@ import { getAtlasDataCoverage, type AtlasCoverageOptions } from "./coverage";
 import { analyzeAiJobRelevance } from "./ai-job-relevance";
 import { AtlasClientError } from "./client-error";
 import { getDatasetIndex } from "./dataset-index";
+import { atlasDatasetScope, atlasReadScope } from "./read-identity";
 export { AtlasClientError } from "./client-error";
 
 export type { SnapshotOptions } from "./snapshot-transport";
@@ -18,10 +19,12 @@ export const isAtlasBrowseDataset = (data: AtlasDataset | null | undefined): dat
 /** Display-only projection. Complete export/ingestion callers keep readAtlasSnapshot. */
 export async function readAtlasBrowseSnapshot(endpoint: string, token: string, options: SnapshotOptions = {}): Promise<AtlasDataset> {
   if (atlasComputeAvailable()) return atlasCompute.readSnapshot(endpoint, token, { ...options, view: "browse" });
+  options = atlasReadScope(options);
   return (await directBrowse.read(endpoint, token, options))?.dataset ?? readAtlasSnapshotDirect(endpoint, token, options);
 }
 export async function readAtlasMetadata(data: AtlasDataset, options: AtlasCoverageOptions, text: string, signal?: AbortSignal) {
   if (atlasComputeAvailable()) return atlasCompute.metadata(data, options, text, signal);
+  signal = atlasDatasetScope(data, signal).signal;
   if (isAtlasBrowseDataset(data) && !directBrowse.has(data)) throw new AtlasClientError("invalid-response", "岗位浏览会话已释放，请重新读取索引。");
   const companies = new Map(data.companies.map(row => [row.id, row]));
   return { coverage: getAtlasDataCoverage(data, options), penetratedIds: directBrowse.has(data)
@@ -51,13 +54,13 @@ export function queryAtlasPage(data: AtlasDataset, query: JobQueryInput, options
 }
 
 export async function queryAtlasPageDirect(data: AtlasDataset, query: JobQueryInput, options: QueryOptions = {}, { cursor, pageIndex, selectedJobIds, signal }: AtlasPageOptions = {}): Promise<AtlasPageResult> {
-  signal?.throwIfAborted();
+  signal = atlasDatasetScope(data, signal).signal;
   if (directBrowse.has(data)) return directBrowse.query(data, query, options, { cursor, pageIndex, selectedJobIds, signal });
   if (isAtlasBrowseDataset(data)) throw new AtlasClientError("invalid-response", "岗位浏览会话已释放，请重新读取索引。");
   return queryJobPage(data, query, options, { cursor, pageIndex, selectedJobIds, signal });
 }
 
-export type AtlasJobAction = { title: string; jobTitle: string; company: string; text: string; url?: string; platform: string; observedAt?: string; sourcePublishedAt?: string; sourcePublishedText?: string };
+export type AtlasJobAction = { sourceJobId: string; opportunityId?: string; title: string; jobTitle: string; company: string; text: string; url?: string; platform: string; observedAt?: string; sourcePublishedAt?: string; sourcePublishedText?: string };
 
 /** A record update or a failed read never becomes a source capture timestamp. */
 export function buildAtlasJobAction(data: AtlasDataset, item: JobSearchItem): AtlasJobAction {
@@ -90,11 +93,12 @@ export function buildAtlasJobAction(data: AtlasDataset, item: JobSearchItem): At
     observation = matched[0];
   }
   const url = primary ? snapshot?.sourceUrl ?? primary.listing?.canonicalUrl : undefined;
+  const official = candidates.some(entry => entry.source.sourceId === "official-job-discovery");
   const company = item.company.names[0] || "目标企业";
   const jobTitle = item.job.title.value || "目标岗位";
   return {
-    title: `${company} · ${jobTitle}`, jobTitle, company, text: item.job.description,
-    ...(url ? { url } : {}), platform: primary?.source.label ?? "来源待核实",
+    sourceJobId: item.job.id, title: `${company} · ${jobTitle}`, jobTitle, company, text: item.job.description,
+    ...(url ? { url } : {}), platform: official ? "企业官网" : primary?.source.label ?? "来源待核实",
     ...(observation ? { observedAt: observation.fetchedAt } : {}),
     ...(observation?.sourcePublishedAt ? { sourcePublishedAt: observation.sourcePublishedAt } : {}),
     ...(observation?.sourcePublishedRaw ? { sourcePublishedText: observation.sourcePublishedRaw } : {}),

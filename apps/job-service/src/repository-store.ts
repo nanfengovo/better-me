@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   AtlasDatasetSchema, freezeValidatedAtlasSnapshot, markValidatedAtlasSnapshot,
@@ -16,11 +15,12 @@ import { createPublicSyncProjection } from "./public-sync-projection.js";
 import { DatasetSyncRequestSchema, type DatasetSyncRequest, type DatasetSyncResponse, type DatasetUpserts } from "./dataset-sync-contract.js";
 import { createProjectionSlice, type ProjectionSelection } from "./projection-slice.js";
 import { createProjectionDependencies } from "./projection-dependencies.js";
-import { DATASET_TABLES as TABLES } from "./dataset-tables.js";
-import { instrumentSqliteStatement, recordSqliteQuery } from "./telemetry.js";
+import { createSnapshotReader } from "./repository-snapshot.js";
+import { projectOwnerRows } from "./owner-projection.js";
+import { instrumentSqliteStatement } from "./telemetry.js";
 import { createDatasetWriter } from "./repository-writer.js";
 import {
-  BASE_ENTITIES_SCHEMA, RepositoryError, checked, compareIds, emptyDataset, json, ownerFor,
+  RepositoryError, checked, compareIds, json, ownerFor,
   projectPublicOfficeLocations, same, verifyContentHashes, type OwnerFilterOptions,
 } from "./repository-types.js";
 
@@ -49,8 +49,9 @@ export function createRepositoryStore(
   const statements = new Map<string, StatementSync>();
   let localWriteGen = 0;
   let activeTxReadOnly = false;
-  let cachedRead: { localWriteGen: number; dataVersion: number; revision: number; dataset: AtlasDataset } | undefined;
+  let cachedRead: { localWriteGen: number; dataVersion: number; revision: number; epoch: string; dataset: AtlasDataset } | undefined;
   let cachedSnapshot: { localWriteGen: number; dataVersion: number; revision: number; snapshot: AtlasDataset } | undefined;
+  let ownerBase: { dataVersion: number; epoch: string; base: AtlasDataset } | undefined;
   const cachedOwnerSnapshots = new Map<string, { localWriteGen: number; dataVersion: number; revision: number; snapshot: AtlasDataset }>();
 
   function prep(sql: string): StatementSync {
@@ -101,36 +102,28 @@ export function createRepositoryStore(
     return !rows.locations.length && !rows.observations.length ? rows : createPublicSyncProjection(db)(rows);
   }
   const datasetSync = createDatasetSyncStore(db, () => projectPublicOfficeLocations(read(), officeDecisions({ ownerId: DEFAULT_OWNER_ID })), publicSyncRows);
-  const baselineStore = createDatasetBaselineStore(path);
+  const baselineStore = createDatasetBaselineStore(path, {
+    readProjection: ownerId => transaction(() => datasetSync.ownerBaseline({
+      ownerId, snapshot: () => readSnapshotSync({ ownerId }),
+    }), true),
+  });
   const write = createDatasetWriter(db, prep, datasetSync);
 
+  const { snapshot: readValidatedSnapshot, baseRows, advanceBase, advanceRead } = createSnapshotReader(prep, readOnly);
   function read(): AtlasDataset {
     ensureOpen();
     const key = activeTxReadOnly ? snapshotKey() : undefined;
     if (key && cachedRead && cachedRead.localWriteGen === localWriteGen && cachedRead.dataVersion === key.dataVersion && cachedRead.revision === key.revision) {
       return cachedRead.dataset;
     }
-    const dataset = emptyDataset(key ? key.revision : revision());
-    for (const table of TABLES) {
-      const sql = `SELECT id,document FROM ${table}`;
-      const statement = prep(sql);
-      statement.setReturnArrays(true);
-      const entries: Array<[string, unknown]> = [];
-      const scanStart = performance.now();
-      // Sequential table scan avoids random non-rowid PK index lookups across multi-100MB tables.
-      for (const [id, document] of statement.iterate() as unknown as Iterable<[string, string]>) {
-        entries.push([id, JSON.parse(document) as unknown]);
-      }
-      recordSqliteQuery(sql, performance.now() - scanStart);
-      entries.sort((left, right) => compareIds(left[0], right[0]));
-      (dataset[table] as unknown[]) = entries.map(([, value]) => value);
-    }
-    const validated = checked(AtlasDatasetSchema, dataset);
-    verifyContentHashes(validated);
-    if (readOnly) freezeValidatedAtlasSnapshot(validated);
-    else markValidatedAtlasSnapshot(validated);
+    const cursor = key && readOnly ? datasetSync.currentCursor() : undefined;
+    const advanced = cursor && cachedRead && cachedRead.epoch === cursor.epoch && cachedRead.dataset.revision < cursor.revision
+      ? advanceRead(cachedRead.dataset, cursor)
+      : undefined;
+    const validated = advanced ?? readValidatedSnapshot(key ? key.revision : revision());
     if (key) {
-      cachedRead = { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, dataset: validated };
+      const epoch = cursor ? cursor.epoch : datasetSync.currentCursor().epoch;
+      cachedRead = { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, epoch, dataset: validated };
     }
     return validated;
   }
@@ -175,26 +168,32 @@ export function createRepositoryStore(
   }
 
   function baseSnapshot(current = read()): AtlasDataset {
-    const baseJobsRows = (prep("SELECT id,document FROM base_jobs").all() as Array<{ id: string; document: string }>)
-      .sort((a, b) => compareIds(a.id, b.id));
-    const baseLocationRows = (prep("SELECT id,document FROM base_locations").all() as Array<{ id: string; document: string }>)
-      .sort((a, b) => compareIds(a.id, b.id));
-    const { jobs, locations } = checked(BASE_ENTITIES_SCHEMA, {
-      jobs: baseJobsRows.map(row => JSON.parse(row.document)),
-      locations: baseLocationRows.map(row => JSON.parse(row.document)),
+    const jobs = baseRows("jobs");
+    const locations = baseRows("locations");
+    const owner = new Map<string, string>();
+    for (const job of jobs) for (const id of job.listingIds) owner.set(id, job.id);
+    const listings = current.listings.map(listing => {
+      const canonicalJobId = owner.get(listing.id);
+      return !canonicalJobId || canonicalJobId === listing.canonicalJobId ? listing : { ...listing, canonicalJobId };
     });
-    const owner = new Map(jobs.flatMap((job) => job.listingIds.map((id) => [id, job.id] as const)));
-    const result = { ...current, jobs, locations, listings: current.listings.map((listing) => ({ ...listing, ...(owner.has(listing.id) ? { canonicalJobId: owner.get(listing.id) } : {}) })) };
+    const result = { ...current, jobs, locations, listings };
     if (validateAtlasDatasetReferences(result).length) throw new RepositoryError("invalid-data");
     return result;
   }
-  function writeBaseJobs(jobs: readonly CanonicalJob[], replace = false) {
+  function writeBaseJobs(jobs: readonly CanonicalJob[], replace = false, nextRevision?: number) {
     if (replace) { projectionDependencies.clear(); db.exec("DELETE FROM base_jobs"); }
     const existing = prep("SELECT document FROM base_jobs WHERE id=?");
     const insert = prep("INSERT INTO base_jobs(id,document) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET document=excluded.document");
     for (const job of jobs) {
       const document = json(job);
-      if ((existing.get(job.id) as { document: string } | undefined)?.document !== document) {
+      const previous = existing.get(job.id) as { document: string } | undefined;
+      if (previous?.document !== document) {
+        // Enrichment may already have bumped the canonical revision. A later
+        // source-only revision change is still visible in the owner base.
+        // Never introduce a public marker for a job hidden behind a merge.
+        if (previous && nextRevision !== undefined && prep("SELECT 1 FROM jobs WHERE id=?").get(job.id)) {
+          datasetSync.changed("jobs", job.id, nextRevision);
+        }
         insert.run(job.id, document); projectionDependencies.save(job);
       }
     }
@@ -325,12 +324,30 @@ export function createRepositoryStore(
     if (ownerCached && ownerCached.localWriteGen === localWriteGen && ownerCached.dataVersion === key.dataVersion && ownerCached.revision === key.revision) {
       return ownerCached.snapshot;
     }
-    const stored = read();
-    const base = baseSnapshot(stored);
+    let base: AtlasDataset;
+    if (!readOnly) base = baseSnapshot();
+    else if (ownerBase?.dataVersion === key.dataVersion && ownerBase.base.revision === key.revision) base = ownerBase.base;
+    else {
+      const cursor = datasetSync.currentCursor();
+      // SQL markers track the default projection. They also describe the base
+      // graph while the default owner has no private decisions. Other owners'
+      // overlays are always replayed separately, even for an empty change set.
+      const canAdvance = ownerBase && ownerBase.epoch === cursor.epoch && ownerBase.base.revision < cursor.revision &&
+        (["merge_decisions", "location_decisions", "office_decisions"] as const).every(table =>
+          hasOwnerId.get(table) && !prep(`SELECT 1 FROM ${table} WHERE owner_id=? LIMIT 1`).get(DEFAULT_OWNER_ID));
+      const advanced = canAdvance ? advanceBase(ownerBase!.base, cursor) : undefined;
+      base = advanced ?? baseSnapshot();
+      freezeValidatedAtlasSnapshot(base);
+      ownerBase = { dataVersion: key.dataVersion, epoch: cursor.epoch, base };
+      cachedOwnerSnapshots.clear();
+    }
     const ownerFilter: OwnerFilterOptions = { ownerId: targetOwner };
     const ownerOffices = officeDecisions(ownerFilter);
-    const projected = projectOwnerDataset(base, locationDecisions(ownerFilter), ownerOffices, decisions(ownerFilter));
-    const snapshot = projectPublicOfficeLocations(checked(AtlasDatasetSchema, { ...projected.dataset, revision: stored.revision }), ownerOffices);
+    const areas = locationDecisions(ownerFilter);
+    const merges = decisions(ownerFilter);
+    const replay = (slice: AtlasDataset) => projectOwnerDataset(slice, areas, ownerOffices, merges).dataset;
+    const dataset = readOnly ? projectOwnerRows(base, areas, ownerOffices, merges, replay) : checked(AtlasDatasetSchema, replay(base));
+    const snapshot = projectPublicOfficeLocations(dataset, ownerOffices);
     if (readOnly) freezeValidatedAtlasSnapshot(snapshot);
     else markValidatedAtlasSnapshot(snapshot);
     cachedOwnerSnapshots.set(targetOwner, { localWriteGen, dataVersion: key.dataVersion, revision: key.revision, snapshot });
@@ -396,9 +413,11 @@ export function createRepositoryStore(
         };
       }, true);
     },
-    async syncSnapshot(input: DatasetSyncRequest = {}, paged = false): Promise<DatasetSyncResponse> {
+    async syncSnapshot(input: DatasetSyncRequest = {}, paged = false, actorScope = "local-owner"): Promise<DatasetSyncResponse> {
       const request = checked(DatasetSyncRequestSchema, input);
-      return transaction(() => datasetSync.read(request, paged), true);
+      const ownerId = ownerFor(actorScope);
+      const projection = ownerId === DEFAULT_OWNER_ID ? undefined : { ownerId, snapshot: () => readSnapshotSync({ ownerId }) };
+      return transaction(() => datasetSync.read(request, paged, projection), true);
     },
     async readBaselinePage(input: BaselineRequest = {}, actorScope = "local-owner"): Promise<BaselineResponse> {
       ensureOpen(); return baselineStore.read(checked(BaselineRequestSchema, input), actorScope);

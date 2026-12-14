@@ -8,13 +8,15 @@ export type WorkspaceReceiptInspection = { state:"current"; receipt?:ResumeRecei
 const sameIds = (a:string[], b:string[]) => a.length===b.length && a.every((id,i)=>id===b[i]);
 
 /** Both save and read-only reconciliation derive the same command from the approved host draft. */
-export function resumeSaveCommand(task:CareerTask, approvedPatchIds:string[]):CareerTaskResumeCommand {
+export function resumeSaveCommand(task:CareerTask, approvedPatchIds:string[], omittedClaimIds?:string[]):CareerTaskResumeCommand {
   const draft=task.draft, selected=new Set(approvedPatchIds);
   if(!draft || !selected.size || selected.size!==approvedPatchIds.length) throw Error("逐句批准清单不正确。");
   const patches=draft.patches.filter(p=>selected.has(p.id)), ids=patches.map(p=>p.id);
   if(!sameIds(approvedPatchIds,ids)) throw Error("逐句批准清单与草稿不一致。");
   return {taskId:task.id,sourceResumeId:task.resume.id,sourceFingerprint:task.resume.sourceFingerprint,approvalHash:draft.hash,
-    name:`${task.job.company} · ${task.job.title} 定制版`,job:{id:task.job.id,title:task.job.title,company:task.job.company},
+    ...(omittedClaimIds?.length ? { omittedClaimIds: [...omittedClaimIds].sort() } : {}),
+    name:`${task.job.company} · ${task.job.title} 定制版`.slice(0, 500),
+    job:{id:task.job.id,title:task.job.title,company:task.job.company,...(task.job.version && {version:task.job.version})},
     approvedPatchIds:ids,patches:patches.map(p=>({targetRef:p.targetRef,originalText:p.originalText,proposedText:p.proposedText,evidenceIds:p.evidenceIds}))};
 }
 
@@ -41,7 +43,7 @@ export async function inspectCareerTaskWorkspace(doc:BetterMeDocument|null,task:
     ||record.sourceFingerprint!==task.resume.sourceFingerprint||record.approvalHash!==task.draft?.hash||!ids
     ||hint&&(hint.versionId!==view.id||hint.receiptId!==undefined&&hint.receiptId!==record.id||hint.draftHash!==record.approvalHash||!sameIds(hint.approvedPatchIds,ids)))return {state:"conflict"};
   try {
-    if(await careerTaskCommandFingerprint(resumeSaveCommand(task,ids))!==record.contentHash)return {state:"conflict"};
+    if(await careerTaskCommandFingerprint(resumeSaveCommand(task,ids,record.omittedClaimIds))!==record.contentHash)return {state:"conflict"};
     if(await careerTaskSourceFingerprint(doc,view.id)!==record.snapshotHash)return {state:"edited"};
   } catch {return {state:"conflict"};}
   return {state:"current",receipt:{versionId:view.id,receiptId:record.id,draftHash:record.approvalHash,approvedPatchIds:[...ids]}};

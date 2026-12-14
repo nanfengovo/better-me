@@ -54,10 +54,12 @@ import {
   type ChatMessage,
 } from "../services/agent-client";
 import { AgentMarkdownRenderer } from "./AgentMarkdownRenderer";
-import { AgentReplyMeta } from "./AgentReplyMeta";
+import { ChatReplyStatus } from "./agent-workspace/ChatReplyStatus";
+import { isEmptyInterviewDefense } from "../lib/legacy-agent-card";
 import { InventoryJobCheck } from "./InventoryJobCheck";
 import { useRecoveryField, useWorkspaceRecovery } from "../lib/use-workspace-recovery";
-import { AdvisorRecoverySchema, initialAdvisorRecovery } from "../lib/advisor-recovery";
+import { displayedClaimText, useReviewedMatchHandoff, type ReviewedMatchPacket } from "../lib/reviewed-match";
+import { AdvisorRecoverySchema, advisorJobKey, advisorMatchKey, initialAdvisorRecovery } from "../lib/advisor-recovery";
 import { privateKey } from "../lib/private-storage";
 import { contextFingerprint } from "../lib/career-coach/state";
 import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
@@ -67,6 +69,7 @@ import {MockInterviewModePicker} from "./MockInterviewModePicker";
 import { assessBoutiqueOutreach } from "../lib/boutique-outreach-advisor";
 
 export interface DrawerJobContext {
+  opportunityId?: string;
   id?: string;
   sourceSnapshotId?: string;
   title: string;
@@ -91,17 +94,13 @@ export interface JdMatchDrawerProps {
   personalStatements?: readonly PersonalStatement[];
   llmConfig: LlmConfig;
   onOpenConfig: () => void;
-  onApplyToResume: (payload: {
-    acceptedProposals: MatchProposal[];
-    customResumeName: string;
-    targetJobTitle: string;
-    targetCompany: string;
-  }) => void;
+  onApplyToResume: (payload: ReviewedMatchPacket) => void;
   onSaveOpportunity?: (job: DrawerJobContext) => void;
 }
 
 export function JdMatchDrawer(props: JdMatchDrawerProps) {
-  const scope = JSON.stringify([props.workspaceKey ?? "active-resume", props.job?.id ?? contextFingerprint({ job: props.job ?? undefined })]);
+  const identity = props.job?.opportunityId ? advisorJobKey(props.job) : props.job?.id ?? contextFingerprint({ job: props.job ?? undefined });
+  const scope = JSON.stringify([props.workspaceKey ?? "active-resume", identity]);
   return <JdMatchDrawerSession key={privateKey(scope)} recoveryKey={scope} {...props} />;
 }
 
@@ -171,31 +170,37 @@ function JdMatchDrawerSession({
   // Matching state
   const [threadId, setThreadId] = useRecoveryField(recovery, "threadId");
   const [loading, setLoading] = useState(false);
-  const [resuming, setResuming] = useState(false);
+  const [drawerMatchKey, setDrawerMatchKey] = useRecoveryField(recovery, "drawerMatchKey");
+  const analysisSource = JSON.stringify([workspaceKey, activeResumeId, resume?.locale]);
+  const currentMatchKey = useMemo(() => advisorMatchKey(currentJob, resume, analysisSource, personalStatements),
+    [currentJob, resume, analysisSource, personalStatements]);
   const [structuredJd, setStructuredJd] = useRecoveryField(recovery, "structuredJd");
   const [proposals, setProposals] = useRecoveryField(recovery, "proposals");
   const [decisions, setDecisions] = useRecoveryField(recovery, "decisions");
   const [editingProposalId, setEditingProposalId] = useRecoveryField(recovery, "editingProposalId");
   const [editedText, setEditedText] = useRecoveryField(recovery, "editedText");
+  const staleMatch = proposals.length > 0 && (!currentMatchKey || currentMatchKey !== drawerMatchKey);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const [agentHostOnline, setAgentHostOnline] = useState<boolean | null>(null);
   const hasAttemptedAsyncMatchRef = useRef(false);
 
   // Initialize deterministic alignment proposals when no async proposals have loaded
   useEffect(() => {
-    if (alignmentReport && proposals.length === 0 && !loading && !hasAttemptedAsyncMatchRef.current && !errorNotice) {
+    if (alignmentReport && currentMatchKey && proposals.length === 0 && !loading && !hasAttemptedAsyncMatchRef.current && !errorNotice) {
       const generatedProposals: MatchProposal[] = alignmentReport.alignments.map((a) => ({
         id: a.id,
         jdItem: a.jdItem.originalQuote,
         evidenceType: a.status === "gap" ? "gap" : "claimed",
         profileEntryId: a.matchedClaimId,
+        evidenceIds: a.matchedClaimId ? [a.matchedClaimId] : [],
         suggestion: a.suggestedText || a.currentResumeText || a.jdItem.summary,
         rationale: a.rationale,
       }));
       setProposals(generatedProposals);
+      setDrawerMatchKey(currentMatchKey);
       setDecisions({});
     }
-  }, [alignmentReport, proposals.length, loading, errorNotice, setDecisions, setProposals]);
+  }, [alignmentReport, currentMatchKey, proposals.length, loading, errorNotice, setDecisions, setProposals, setDrawerMatchKey]);
 
   // Chat state
   const [messages, setMessages] = useRecoveryField(recovery, "messages");
@@ -214,9 +219,9 @@ function JdMatchDrawerSession({
   const [showGapsSummary, setShowGapsSummary] = useState(true);
 
   // Sync prop job changes to local currentJob
-  const previousJob = useRef(job);
+  const previousJob = useRef(recovery.value.jobSeed);
   useEffect(() => {
-    if (previousJob.current === job) return;
+    if (advisorJobKey(previousJob.current) === advisorJobKey(job)) return;
     previousJob.current = job;
     hasAttemptedAsyncMatchRef.current = false;
     if (job) {
@@ -273,8 +278,9 @@ function JdMatchDrawerSession({
 
   // Only an explicitly labeled user action grants this frozen JD + resume projection.
   // Mount, navigation and history restoration never dispatch analysis.
-  const runMatching = useCallback(async (jdText: string) => {
-    if(loading)return;
+  const runMatching = useCallback(async (target: DrawerJobContext) => {
+    if (loading || editingProposalId) return;
+    const jdText = target.description;
     matchAbortRef.current?.abort();
     const controller = new AbortController();
     matchAbortRef.current = controller;
@@ -299,6 +305,7 @@ function JdMatchDrawerSession({
       });
       if (controller.signal.aborted) return;
       setThreadId(task.id);
+      setDrawerMatchKey(advisorMatchKey(target, resume, analysisSource, personalStatements));
       setProposals(task.result!.proposals);
       if (task.structuredJd) setStructuredJd(task.structuredJd);
       setDecisions({});
@@ -311,9 +318,10 @@ function JdMatchDrawerSession({
         setLoading(false);
       }
     }
-  },[loading,routing,agent?.workspaceKey,workspaceKey,resume,personalStatements,llmConfig,t,setDecisions,setProposals,setStructuredJd,setThreadId]);
+  },[loading,editingProposalId,routing,agent?.workspaceKey,workspaceKey,resume,personalStatements,llmConfig,t,setDecisions,setProposals,setStructuredJd,setThreadId,analysisSource,setDrawerMatchKey]);
 
   const handleDecision = (proposalId: string, status: "accepted" | "rejected") => {
+    if (status === "accepted" && decisions[proposalId]?.status === "edited") return;
     setDecisions((prev) => ({
       ...prev,
       [proposalId]: { status },
@@ -333,6 +341,10 @@ function JdMatchDrawerSession({
   };
 
   const startEdit = (proposal: MatchProposal) => {
+    if (editingProposalId && editingProposalId !== proposal.id) {
+      setErrorNotice(t("请先保存或取消正在微调的句子。", "Save or cancel the current edit first."));
+      return;
+    }
     setEditingProposalId(proposal.id);
     const current = decisions[proposal.id];
     setEditedText(current && current.status === "edited" ? current.editedSuggestion : proposal.suggestion);
@@ -424,45 +436,13 @@ function JdMatchDrawerSession({
   };
 
   // Resume application
-  const handleApply = async () => {
-    const acceptedList: MatchProposal[] = proposals
-      .filter((p) => {
-        const d = decisions[p.id];
-        return d?.status === "accepted" || d?.status === "edited";
-      })
-      .map((p) => {
-        const d = decisions[p.id];
-        if (d?.status === "edited") {
-          return { ...p, suggestion: d.editedSuggestion };
-        }
-        return p;
-      });
-
-    if(!acceptedList.length||resuming)return;
-    if (/^ct_[a-f0-9]{32}$/.test(threadId)) {
-      setResuming(true);
-      try {
-        await defaultJdMatchTaskClient.review(threadId, decisions, proposals, {
-          rawJd: currentJob?.description ?? "",
-          ...jdMatchResumeMaterial(resume, personalStatements),
-        });
-      } catch (error) { setErrorNotice(error instanceof Error ? error.message : "任务选择未确认，未应用。"); return; }
-      finally { setResuming(false); }
-    }
-
-    const company = currentJob?.company || job?.company || "目标公司";
-    const title = currentJob?.title || job?.title || "岗位";
-    const customResumeName = `${company} · ${title} 定制版`;
-
-    onApplyToResume({
-      acceptedProposals: acceptedList,
-      customResumeName,
-      targetJobTitle: title,
-      targetCompany: company,
-    });
-
-    onClose();
-  };
+  const { apply: handleApply, reviewing: resuming } = useReviewedMatchHandoff({
+    active: isOpen && !isEditingJob && !loading && !staleMatch,
+    job: currentJob, resume, personalStatements, sourceResumeId: activeResumeId,
+    threadId, proposals, decisions, editingProposalId,
+    onApplyToResume: packet => { onApplyToResume(packet); onClose(); },
+    onError: setErrorNotice,
+  });
 
   // Counts and metrics
   const stats = useMemo(() => {
@@ -678,7 +658,7 @@ function JdMatchDrawerSession({
                       };
                       setCurrentJob(newJob);
                       setIsEditingJob(false);
-                      void runMatching(newJob.description);
+                      void runMatching(newJob);
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition disabled:opacity-50 shadow-2xs cursor-pointer"
                   >
@@ -802,12 +782,12 @@ function JdMatchDrawerSession({
                   type="button"
                   onClick={() => {
                     if (currentJob?.description) {
-                      void runMatching(currentJob.description);
+                      void runMatching(currentJob);
                     } else {
                       setIsEditingJob(true);
                     }
                   }}
-                  disabled={loading}
+                  disabled={loading || resuming || !!editingProposalId}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:border-slate-300 transition disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw size={12} className={loading ? "animate-spin text-emerald-600" : ""} />
@@ -819,6 +799,7 @@ function JdMatchDrawerSession({
             </div>
 
             {/* Error Notice */}
+            {staleMatch && <p role="alert" className="text-xs text-amber-700">{t("岗位或简历与这批建议的来源不一致。请重新分析后再采纳。", "The job or resume changed. Run a fresh analysis before applying.")}</p>}
             {errorNotice && (
               <div className="flex items-center gap-2 p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
                 <AlertTriangle size={14} className="shrink-0" />
@@ -1065,6 +1046,7 @@ function JdMatchDrawerSession({
                       const isEditing = editingProposalId === proposal.id;
 
                       const displayText = isEdited ? decision.editedSuggestion : proposal.suggestion;
+                      const originalText = displayedClaimText(resume, proposal.profileEntryId);
 
                       return (
                         <div
@@ -1110,6 +1092,7 @@ function JdMatchDrawerSession({
                           </div>
 
                           {/* Suggestion text or Inline Editor */}
+                          {originalText && !staleMatch && <p className="text-xs text-slate-600">{t("简历原文", "Original")} · {originalText}</p>}
                           {isEditing ? (
                             <div className="space-y-2">
                               <textarea
@@ -1588,7 +1571,7 @@ function JdMatchDrawerSession({
                     </div>
                   )}
 
-                  {messages.map((msg) => (
+                  {messages.map((msg, index) => (
                     <div
                       key={msg.id}
                       className={`flex flex-col ${msg.role === "user" ? "items-end" : "items-start"} space-y-2`}
@@ -1601,7 +1584,9 @@ function JdMatchDrawerSession({
                         }`}
                       >
                         {msg.role === "assistant" && <>
-                          <AgentReplyMeta meta={msg.meta} compact />
+                          <ChatReplyStatus message={msg} previous={messages[index - 1]} pending={chatLoading}
+                            onRetry={msg.id === lastAssistantMessageId && !messages[index - 1]?.interviewBriefing
+                              ? request => void handleSendMessage(request.content) : undefined} />
                           {msg.id === lastAssistantMessageId && msg.meta?.status === "truncated" && (
                             <button type="button" className="agent-continue-reply" onClick={() => void handleSendMessage(t("请从上一条不完整回复的结束处继续，避免重复已写内容，并补完尚未回答的部分。", "Continue from the end of the previous incomplete reply, avoid repeating completed text, and finish any unanswered parts."))} disabled={chatLoading}>
                               {chatLoading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
@@ -1615,7 +1600,7 @@ function JdMatchDrawerSession({
                       {/* Render Interactive Action Cards attached to Assistant reply */}
                       {msg.actions && msg.actions.length > 0 && (
                         <div className="w-full max-w-[95%] space-y-2 pl-2">
-                          {msg.actions.map((action, aIdx) => (
+                          {msg.actions.map((action, aIdx) => !isEmptyInterviewDefense(action) && (
                             <div
                               key={aIdx}
                               className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs space-y-2.5"
@@ -1929,11 +1914,11 @@ function JdMatchDrawerSession({
                 <button
                   type="button"
                   onClick={handleApply}
-                  disabled={stats.acceptedCount === 0 || resuming}
+                  disabled={stats.acceptedCount === 0 || resuming || !!editingProposalId || staleMatch || loading || isEditingJob}
                   className="bm-pill-cta inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   {resuming ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                  <span>{resuming ? t("同步中...", "Syncing...") : t("一键应用到当前定制简历", "Apply to custom resume")}</span>
+                  <span>{resuming ? t("核对中…", "Checking…") : editingProposalId ? t("请先保存或取消微调", "Finish editing first") : t("进入岗位定制核对", "Review in tailoring")}</span>
                 </button>
               </div>
             </div>

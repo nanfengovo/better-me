@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { afterEach, mock } from "node:test";
@@ -32,14 +33,17 @@ afterEach(() => mock.restoreAll());
 
 test("source reads use real authenticated routes, inert JSON and bounded one-page preview", async () => {
   const fetcher = mock.method(globalThis, "fetch", async (url: RequestInfo | URL) => new Response(envelope(String(url).endsWith("/preview") ? { page, localMatchedRecords: 0, localFilters: scope } : { sources: [source], adapters: [] })));
-  const signal = new AbortController().signal;
+  const controller = new AbortController(), { signal } = controller;
   assert.equal((await client().list({ signal })).sources[0]!.sourceId, source.sourceId);
   await client().preview(source.sourceId, { scope, maxRecords: 10 }, { signal });
   const [url, options] = fetcher.mock.calls[1]!.arguments as [URL, RequestInit];
   assert.equal(url.href, `http://127.0.0.1:5178/api/v1/sources/${source.sourceId}/preview`);
-  assert.equal(options.credentials, "omit"); assert.equal(options.redirect, "error"); assert.equal(options.cache, "no-store"); assert.equal(options.signal, signal);
+  assert.equal(options.credentials, "omit"); assert.equal(options.redirect, "error"); assert.equal(options.cache, "no-store"); assert.equal(options.signal?.aborted, false);
   assert.deepEqual(options.headers, { Authorization: "Bearer synthetic-token", "Content-Type": "application/json" });
   assert.deepEqual(JSON.parse(options.body as string), { scope, maxRecords: 10 });
+  const reason = new DOMException("cancel source preview", "AbortError");
+  controller.abort(reason);
+  assert.equal(options.signal?.reason, reason);
 });
 
 test("source JSON accepts checked-in arrays but does not enable, fetch, install or register anything", () => {
@@ -89,13 +93,14 @@ test("streaming response bytes are capped and cancellation propagates to fetch a
   const fetcher = mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ pull(controller) { controller.enqueue(new TextEncoder().encode("中文")); }, cancel() { cancelled = true; } })));
   await assert.rejects(client().list({ maxBytes: 8 }), (error: unknown) => error instanceof AtlasSourceServiceError && error.code === "too-large");
   assert.equal(cancelled, true); fetcher.mock.restore();
+  cancelled = false;
   const controller = new AbortController(); let options: RequestInit | undefined;
   mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, init?: RequestInit) => {
     options = init;
     return new Response(new ReadableStream({ start() { queueMicrotask(() => controller.abort(new DOMException("synthetic cancelled", "AbortError"))); }, cancel() { cancelled = true; } }));
   });
   await assert.rejects(client().list({ signal: controller.signal }), { name: "AbortError" });
-  assert.equal(options?.signal, controller.signal);
+  assert.equal(options?.signal?.reason, controller.signal.reason);
   assert.equal(cancelled, true);
 });
 
@@ -122,3 +127,6 @@ test("candidate discovery routes preserve original URLs, unknown licensing and i
   assert.equal(new Headers(init.headers).has("Idempotency-Key"), false);
   assert.equal(fetcher.mock.callCount(), 1);
 });
+
+test("source list reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => client().list({ signal })));

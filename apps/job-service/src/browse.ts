@@ -90,7 +90,6 @@ export function createAtlasBrowse(repository: {
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = await repository.syncSnapshot({}, true);
       if (before.kind !== "baseline-required") throw new ToolError("internal-error");
-      for (const entry of entries.values()) if (entry.ownerId === ownerId && sameDatasetCursor(entry.cursor, before.cursor)) return entry;
       if (repository.captureBrowseSnapshot) {
         ({ source, cursor } = await repository.captureBrowseSnapshot(filter));
         break;
@@ -100,9 +99,11 @@ export function createAtlasBrowse(repository: {
       if (after.kind === "baseline-required" && sameDatasetCursor(before.cursor, after.cursor) && candidate.revision === after.cursor.revision) { source = candidate; cursor = after.cursor; break; }
     }
     if (!source || !cursor) throw new ToolError("stale-version");
-    // Concurrent first readers may finish the same capture together. Reuse its
-    // identity so one observer cannot evict another observer's identical view.
-    for (const entry of entries.values()) if (entry.ownerId === ownerId && sameDatasetCursor(entry.cursor, cursor)) return entry;
+    // The repository checks WAL data_version even when epoch/revision did
+    // not advance. It returns the same snapshot object on a cache hit.
+    for (const entry of entries.values()) {
+      if (entry.ownerId === ownerId && entry.source === source && sameDatasetCursor(entry.cursor, cursor)) return entry;
+    }
     const id = randomBytes(16).toString("hex");
     const view: BrowseDataset = stripUndefinedProperties({ ...projectBrowseRows(source), schemaVersion: 1, revision: source.revision, view: "browse" });
     const viewResponse: BrowseResponse = markImmutableToolOutput(
@@ -161,11 +162,14 @@ export function createAtlasBrowse(repository: {
       const validatedSource = isValidatedAtlasSnapshot(entry.source);
       const { mapReferences: _ignoredMapRef, ...restOptions } = options ?? {};
       void _ignoredMapRef;
-      // Only cache queries that do not embed explicit `now` or mutable timestamps beyond day-bucketed options
-      const queryCacheKey = validatedSource
-        ? JSON.stringify([input.query, input.page, mapRefKey ? entry.lastMapReferences?.value.snapshotRevision : null, mapRefKey.length, mapRefKey, restOptions])
+      // A publication window may change within a day. Leave clock-dependent
+      // results to the query index, which tracks exact disclosure boundaries.
+      const cacheResult = validatedSource && (!input.query.publication || options?.now !== undefined);
+      const implicitDay = cacheResult && !options?.now ? new Date().toISOString().slice(0, 10) : undefined;
+      const queryCacheKey = cacheResult
+        ? JSON.stringify([input.query, input.page, mapRefKey ? entry.lastMapReferences?.value.snapshotRevision : null, mapRefKey.length, mapRefKey, restOptions, implicitDay])
         : "";
-      if (validatedSource && entry.queryCache?.has(queryCacheKey)) {
+      if (cacheResult && entry.queryCache?.has(queryCacheKey)) {
         const hit = entry.queryCache.get(queryCacheKey)!;
         entry.queryCache.delete(queryCacheKey);
         entry.queryCache.set(queryCacheKey, hit);
@@ -177,7 +181,7 @@ export function createAtlasBrowse(repository: {
       const output = validatedSource
         ? markImmutableToolOutput(cleaned, { prevalidatedSchema: BrowseQueryResultSchema })
         : cleaned;
-      if (validatedSource) {
+      if (cacheResult) {
         entry.queryCache ??= new Map();
         entry.queryCache.set(queryCacheKey, output);
         while (entry.queryCache.size > 8) {

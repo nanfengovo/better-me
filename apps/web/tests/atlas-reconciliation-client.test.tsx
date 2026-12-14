@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import {
@@ -65,8 +66,8 @@ function installFetch(handler: (call: Call) => Response | Promise<Response>) {
 }
 afterEach(() => mock.restoreAll());
 
-test("reconciliation reads use only explicit authenticated POSTs with strict defaults and cancellation identity", async () => {
-  const signal = new AbortController().signal;
+test("reconciliation reads use only explicit authenticated POSTs with strict defaults and caller cancellation", async () => {
+  const controller = new AbortController(), { signal } = controller;
   const calls = installFetch(call => response(call.path.endsWith("/candidates") ? candidates() : call.path.endsWith("/history") ? history()
     : call.path.endsWith("/preview-revoke") ? revokePreview() : preview()));
   const service = client(); assert.equal(calls.length, 0);
@@ -77,10 +78,13 @@ test("reconciliation reads use only explicit authenticated POSTs with strict def
   assert.deepEqual(calls.map(call => call.path), ["candidates", "history", "preview", "preview-revoke"].map(path => `/api/v1/jobs/reconciliation/${path}`));
   assert.deepEqual(calls[0]!.body, { limit: 50 }); assert.deepEqual(calls[1]!.body, { limit: 50 }); assert.deepEqual(calls[2]!.body, query);
   for (const call of calls) {
-    assert.equal(call.init?.method, "POST"); assert.equal(call.init?.signal, signal); assert.equal(call.init?.credentials, "omit");
+    assert.equal(call.init?.method, "POST"); assert.equal(call.init?.signal?.aborted, false); assert.equal(call.init?.credentials, "omit");
     assert.equal(call.init?.redirect, "error"); assert.equal(call.init?.cache, "no-store"); assert.equal(call.key, null);
     assert.deepEqual(call.init?.headers, { Authorization: "Bearer synthetic-reconciliation-token", "Content-Type": "application/json" });
   }
+  const reason = new DOMException("cancel all four review reads", "AbortError");
+  controller.abort(reason);
+  for (const call of calls) assert.equal(call.init?.signal?.reason, reason);
 });
 
 test("merge preview rejects another direction, original request, revision or evidence-side identity", async () => {
@@ -221,13 +225,19 @@ test("reconciliation shares bounded response streaming, abort propagation and re
   mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ pull(controller) { controller.enqueue(new TextEncoder().encode("中文")); }, cancel() { cancelled = true; } })));
   await assert.rejects(client().listMergeCandidates({}, { maxBytes: 8 }), (error: unknown) => error instanceof AtlasSourceServiceError && error.code === "too-large");
   assert.equal(cancelled, true); mock.restoreAll();
+  let fetchSignal: AbortSignal | null | undefined;
   const controller = new AbortController(); cancelled = false;
   mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, init?: RequestInit) => {
-    assert.equal(init?.signal, controller.signal);
+    fetchSignal = init?.signal;
+    assert.equal(fetchSignal?.aborted, false);
     return new Response(new ReadableStream({ start() { queueMicrotask(() => controller.abort(new DOMException("synthetic cancelled", "AbortError"))); }, cancel() { cancelled = true; } }));
   });
-  await assert.rejects(client().previewMerge(query, { signal: controller.signal }), { name: "AbortError" }); assert.equal(cancelled, true); mock.restoreAll();
+  await assert.rejects(client().previewMerge(query, { signal: controller.signal }), { name: "AbortError" }); assert.equal(cancelled, true);
+  assert.equal(fetchSignal?.reason, controller.signal.reason); mock.restoreAll();
   const redirected = response(preview()); Object.defineProperty(redirected, "redirected", { value: true });
   mock.method(globalThis, "fetch", async () => redirected);
   await assert.rejects(client().previewMerge(query), (error: unknown) => error instanceof AtlasSourceServiceError && error.code === "http-error");
 });
+
+test("reconciliation reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => client().previewMerge(query, { signal })));

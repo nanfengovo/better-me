@@ -215,9 +215,9 @@ html[data-theme] .opportunity-workspace.opportunity-workspace .is-compact .oppor
   justify-content: center;
   gap: 4px;
   padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--ui-danger-border) 72%, var(--ui-border));
-  background: color-mix(in srgb, var(--ui-danger-soft) 78%, var(--ui-surface));
-  color: var(--ui-danger);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text-secondary);
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -248,8 +248,8 @@ html[data-theme] .opportunity-workspace.opportunity-workspace .is-compact .oppor
     color: var(--ui-text);
   }
   .opportunity-card-remove:hover:not(:disabled) {
-    background: var(--ui-danger-soft);
-    border-color: var(--ui-danger);
+    background: var(--ui-hover);
+    border-color: var(--ui-border-strong);
   }
 }
 

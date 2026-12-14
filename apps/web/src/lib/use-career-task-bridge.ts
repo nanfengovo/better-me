@@ -3,12 +3,16 @@ import {
   careerTaskCommandFingerprint,
   careerTaskSourceFingerprint,
   createCareerTaskResume,
+  isEnglishAtsObjective,
+  missingEnglishParts,
   projectResume,
+  resolveResumeFactBase,
+  snapshotResumeFacts,
   type CareerTaskResumeCommand,
   type CareerTaskResumeReceipt,
   type FactBase,
 } from "@better-me/core";
-import { DocumentSchema, documentFingerprint, type BetterMeDocument, type DocumentVersion } from "@better-me/storage";
+import { DocumentSchema, documentFingerprint, type BetterMeDocument, type DocumentVersion, type LocalDocumentHistory } from "@better-me/storage";
 import { unacknowledgedSemanticPatchIds, type CareerTask } from "@better-me/agent-contracts";
 import { captureIdentityLease } from "./identity";
 import type { EditionReadbackNotice } from "../components/ResumeReplacementEditor";
@@ -38,6 +42,7 @@ export interface UseCareerTaskBridgeParams {
   ) => Promise<boolean>;
   readOfficialForReview: (current: BetterMeDocument) => Promise<BetterMeDocument | null>;
   listHistoryVersions: () => Promise<DocumentVersion[]>;
+  taskHistory?: LocalDocumentHistory;
   confirm: ReturnType<typeof useConfirm>;
   t: (zh: string, en: string) => string;
 }
@@ -49,12 +54,87 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
     saveReviewedVersion,
     readOfficialForReview,
     listHistoryVersions,
+    taskHistory,
     confirm,
     t,
   } = params;
 
   const listHistoryRef = useRef(listHistoryVersions);
   listHistoryRef.current = listHistoryVersions;
+
+  const captureCareerSource = useCallback(async (resumeId: string, sourceFingerprint: string, reference: string,
+    onRollback?: (release: () => Promise<void>) => void) => {
+    if (!taskHistory) return undefined;
+    const lease = captureIdentityLease();
+    const current = docRef.current;
+    if (!lease.ownerId || !current || statusExternalConflict) throw Error("请先打开当前账号的原始简历。");
+    lease.assert();
+    const snapshot = structuredClone(current);
+    if (await careerTaskSourceFingerprint(snapshot, resumeId) !== sourceFingerprint || docRef.current !== current) {
+      throw Error("原稿已变化，请重新核对。");
+    }
+    lease.assert();
+    const version = await taskHistory.retainCheckpoint(snapshot, reference, "岗位任务原稿");
+    onRollback?.(() => taskHistory.setCheckpointProtection(version.id, reference, false));
+    lease.assert();
+    return version.id;
+  }, [docRef, statusExternalConflict, taskHistory]);
+
+  const readCareerSourceVersion = useCallback(async (task: CareerTask) => {
+    const lease = captureIdentityLease();
+    lease.assert();
+    if (!lease.ownerId || task.ownerId !== lease.ownerId || !task.sourceHistoryId || task.sourceHistoryRevoked || task.status === "revoked") return undefined;
+    let version = (await listHistoryRef.current()).find(row => row.id === task.sourceHistoryId);
+    if (!version && task.sharedWorkspace && defaultCareerTaskClient.readSharedSource) {
+      const shared = await defaultCareerTaskClient.readSharedSource(task.id, lease.signal);
+      if (shared.historyId === task.sourceHistoryId) {
+        version = { id: task.sourceHistoryId, document: shared.document, kind: "checkpoint", createdAt: task.createdAt, label: "共享工作区原稿" };
+      }
+    }
+    if (!version || (version.document.documentId ?? "default") !== task.workspaceKey) return undefined;
+    if (await careerTaskSourceFingerprint(version.document, task.resume.id) !== task.resume.sourceFingerprint) return undefined;
+    const latest = await defaultCareerTaskClient.get(task.id, lease.signal);
+    lease.assert();
+    return latest.status !== "revoked" && !latest.sourceHistoryRevoked && latest.sourceHistoryId === version.id ? version : undefined;
+  }, []);
+
+  const shareCareerSource = useCallback(async (task: CareerTask) => {
+    const lease = captureIdentityLease();
+    const current = docRef.current;
+    if (!lease.ownerId || task.ownerId !== lease.ownerId || !current || statusExternalConflict ||
+        (current.documentId ?? "default") !== task.workspaceKey) throw Error("请核对当前账号和正式工作区。");
+    const version = task.sourceHistoryId ? await readCareerSourceVersion(task) : undefined;
+    if (task.sourceHistoryId && !version) throw Error("原稿历史版本已不可用，请重新比较。");
+    const document = version?.document ?? current;
+    const view = document.resumeViews.find(item => item.id === task.resume.id);
+    if (!view || await careerTaskSourceFingerprint(document, view.id) !== task.resume.sourceFingerprint || docRef.current !== current) {
+      throw Error("原稿已变化，请重新比较。");
+    }
+    if (!defaultCareerTaskClient.shareSource) throw Error("本机 Host 不支持共享工作区。");
+    lease.assert();
+    const { careerTaskReceipt: _receipt, isolatedFactBase: _facts, ...settings } = view;
+    const updated = await defaultCareerTaskClient.shareSource(task.id, task.revision, {
+      documentId: document.documentId, activeResumeId: view.id, resumeViews: [settings],
+      factBase: snapshotResumeFacts(resolveResumeFactBase(document.factBase, view)),
+    });
+    lease.assert();
+    return updated;
+  }, [docRef, readCareerSourceVersion, statusExternalConflict]);
+
+  const protectCareerSourceVersion = useCallback(async (task: CareerTask, reference: string, retain: boolean) => {
+    if (!taskHistory || !task.sourceHistoryId) return;
+    const lease = captureIdentityLease();
+    lease.assert();
+    if (task.ownerId !== lease.ownerId) throw Error("账号已变化，请重新核对历史版本。");
+    const local = (await listHistoryRef.current()).some(version => version.id === task.sourceHistoryId);
+    if (!local && task.sharedWorkspace) {
+      if (retain && !await readCareerSourceVersion(task)) throw Error("断点的历史版本已经不可用。");
+      return;
+    }
+    if (retain && !await readCareerSourceVersion(task)) throw Error("断点的历史版本已经不可用。");
+    await taskHistory.setCheckpointProtection(task.sourceHistoryId, reference, retain);
+    lease.assert();
+  }, [readCareerSourceVersion, taskHistory]);
 
   const [editionReadback, setEditionReadback] = useState<
     EditionReadbackNotice & {
@@ -362,7 +442,7 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
   }, [docRef, readOfficialForReview, t]);
 
   const handleSaveCareerTask = useCallback(
-    async (task: CareerTask, approvedPatchIds: string[], acknowledgedSemanticPatchIds: string[] = []) => {
+    async (task: CareerTask, approvedPatchIds: string[], acknowledgedSemanticPatchIds: string[] = [], omittedClaimIds?: string[]) => {
       const identity = captureIdentityLease();
       identity.assert();
       if (!identity.ownerId || identity.ownerId !== task.ownerId) throw new Error("任务账号已变化，未保存。");
@@ -373,7 +453,7 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
       if (unacknowledgedSemanticPatchIds(task.draft.semanticReview, approvedPatchIds, acknowledgedSemanticPatchIds).length) {
         throw new Error("有被语义核查标出的改写尚未逐条确认，未保存。");
       }
-      const command = resumeSaveCommand(task, approvedPatchIds);
+      const command = resumeSaveCommand(task, approvedPatchIds, omittedClaimIds);
       const verify = async () => {
         identity.assert();
         const latest = await defaultCareerTaskClient.get(task.id);
@@ -384,6 +464,11 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
       };
       await verify();
       const result = await createCareerTaskResume(current, command);
+      const savedView = result.document.resumeViews.find(view => view.id === result.receipt.resumeId);
+      if (!savedView || (savedView.locale !== "en" && isEnglishAtsObjective(task.objective)) ||
+        (savedView.locale === "en" && missingEnglishParts(projectResume(result.document.factBase, savedView)).length)) {
+        throw new Error(t("请核对交付语言，补齐英文译文或调整收录后再保存。", "Review the delivery language and complete translations or adjust the selection."));
+      }
       identity.assert();
       if (docRef.current !== current) throw new Error("保存前简历有新编辑，未覆盖，请刷新后重新核对。");
       if (result.editionState === "edited_since_save") {
@@ -414,7 +499,7 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
       identity.assert();
       return { versionId: result.receipt.resumeId, receiptId: result.receipt.id };
     },
-    [docRef, statusExternalConflict, saveReviewedVersion],
+    [docRef, statusExternalConflict, saveReviewedVersion, t],
   );
 
   const handleCommitCareerFact = useCallback(
@@ -527,6 +612,10 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
     saveReplacementEdition,
     checkReplacementReadback,
     handleSaveCareerTask,
+    captureCareerSource,
+    readCareerSourceVersion,
+    shareCareerSource,
+    protectCareerSourceVersion,
     handleCommitCareerFact,
     reconcileCareerWorkspace,
     createEvidenceWorkspace,

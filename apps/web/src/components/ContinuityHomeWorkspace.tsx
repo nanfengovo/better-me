@@ -27,13 +27,15 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Button, SegmentedControl } from "../design-system";
-import { currentPrincipal } from "../lib/identity";
+import { currentPrincipal, privateStorageEvent } from "../lib/identity";
+import { buildContinuityInbox, describeOpportunityAction, type OpportunityActionTarget } from "../lib/continuity-inbox";
+import { useOpportunityClock } from "../lib/use-opportunity-clock";
+import { useInterviewNoteList } from "../lib/use-interview-note-list";
 import { resolveUserDisplayName } from "../lib/user-display-name";
 import { isStaticPublicPreview } from "../lib/runtime-mode";
 import { useReducedMotion, useUiPreferences } from "../lib/ui-preferences";
 import {
-  applicationFollowupQueues,
-  opportunityDateTimeInput,
+  OPPORTUNITY_STORAGE_KEY,
   readOpportunityLibrary,
   type Opportunity,
 } from "../lib/opportunities";
@@ -45,6 +47,7 @@ import "./continuity-home.css";
 
 export interface ContinuityHomeWorkspaceProps {
   active: boolean;
+  workspaceKey?: string;
   factBase: FactBase;
   activeResume: ResumeView;
   resumeCount: number;
@@ -55,23 +58,12 @@ export interface ContinuityHomeWorkspaceProps {
   onOpenInventory: () => void;
   onOpenGrowthWorkshop: () => void;
   onAnalyzeOpportunity: (job: Opportunity) => void;
-  onOpenOpportunity?: (job: Opportunity) => void;
+  onOpenOpportunity?: (job: Opportunity, target?: OpportunityActionTarget) => void;
 }
 
 type InboxFilter = "all" | "retest" | "task" | "job";
 
 const DEFAULT_INBOX_VISIBLE_LIMIT = 4;
-
-const STAGE_PRIORITY: Record<Opportunity["application"]["stage"], number> = {
-  interview: 0,
-  preparing: 1,
-  evaluating: 2,
-  saved: 3,
-  offer: 4,
-  applied: 5,
-  rejected: 6,
-  withdrawn: 7,
-};
 
 const ATTENTION_STATUSES = new Set<AgentTaskSummary["status"]>([
   "interrupted",
@@ -187,26 +179,8 @@ function formatOpportunityLocation(job: Opportunity): string {
 
 function opportunityNextStepHint(
   job: Opportunity,
-  followupState: "overdue" | "today" | "upcoming" | undefined,
   t: (zh: string, en: string) => string,
 ): string {
-  const explicitNext = job.application.nextAction.trim();
-  const formattedTime = job.application.nextActionAt
-    ? opportunityDateTimeInput(job.application.nextActionAt).replace("T", " ")
-    : "";
-
-  if (explicitNext) {
-    if (formattedTime) {
-      return t(`下一步：${explicitNext}（计划 ${formattedTime}）`, `Next: ${explicitNext} (${formattedTime})`);
-    }
-    return t(`下一步：${explicitNext}`, `Next: ${explicitNext}`);
-  }
-  if (formattedTime) {
-    return followupState === "overdue"
-      ? t(`跟进时间已过（${formattedTime}）· 建议打开投递单更新最新进展`, `Follow-up overdue (${formattedTime}) · Open sheet to update progress`)
-      : t(`计划跟进时间：${formattedTime}`, `Scheduled follow-up: ${formattedTime}`);
-  }
-
   switch (job.application.stage) {
     case "saved":
       return job.description.trim()
@@ -228,6 +202,7 @@ function opportunityNextStepHint(
 export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
   const {
     active,
+    workspaceKey,
     factBase,
     activeResume,
     resumeCount,
@@ -306,9 +281,9 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
   }, []);
 
   const handleOpenOpportunity = useCallback(
-    (job: Opportunity) => {
+    (job: Opportunity, target?: OpportunityActionTarget) => {
       if (onOpenOpportunity) {
-        onOpenOpportunity(job);
+        onOpenOpportunity(job, target);
       } else {
         onNavigate("opportunities");
       }
@@ -357,36 +332,83 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
     [cancelPointerFrame],
   );
 
-  const refreshLocalSnapshots = useCallback(async () => {
-    const oppState = readOpportunityLibrary();
-    setOpportunities(oppState.library?.jobs ?? []);
+  const refreshOpportunities = useCallback(() => {
+    setOpportunities(readOpportunityLibrary().library.jobs);
+  }, []);
+  const interviewNotes = useInterviewNoteList(workspaceKey, active);
+  const followupNow = useOpportunityClock(opportunities, active, refreshOpportunities, interviewNotes);
+
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const lastSnapshotFetchRef = useRef<{ ownerId?: string; workspaceKey?: string; at: number } | null>(null);
+  const SNAPSHOT_FRESHNESS_MS = 15_000;
+
+  const refreshLocalSnapshots = useCallback(async (force = false) => {
+    refreshOpportunities();
     if (!ownerId || staticPreview) {
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      lastSnapshotFetchRef.current = null;
       setTelemetry(EMPTY_AUTOPILOT_TELEMETRY);
       setTrainingShelf([]);
       return;
     }
+    const last = lastSnapshotFetchRef.current;
+    if (
+      !force &&
+      last &&
+      last.ownerId === ownerId &&
+      last.workspaceKey === workspaceKey &&
+      Date.now() - last.at < SNAPSHOT_FRESHNESS_MS
+    ) {
+      return;
+    }
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     setLoading(true);
     try {
       const [kernelSummary, kits] = await Promise.all([
         fetchAutopilotKernelTelemetry(ownerId),
         defaultLearningClient.training.list().catch(() => [] as TrainingSummary[]),
       ]);
+      if (controller.signal.aborted) return;
+      lastSnapshotFetchRef.current = { ownerId, workspaceKey, at: Date.now() };
       setTelemetry(kernelSummary);
       setTrainingShelf(kits);
     } finally {
-      setLoading(false);
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+        setLoading(false);
+      }
     }
-  }, [ownerId, staticPreview]);
+  }, [ownerId, workspaceKey, staticPreview, refreshOpportunities]);
 
   useEffect(() => {
-    if (active) void refreshLocalSnapshots();
+    if (active) {
+      void refreshLocalSnapshots(false);
+      return;
+    }
+    refreshAbortRef.current?.abort();
+    refreshAbortRef.current = null;
   }, [active, refreshLocalSnapshots]);
 
+  useEffect(() => () => {
+    refreshAbortRef.current?.abort();
+    refreshAbortRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const onStorage = (event: StorageEvent) => {
+      const change = privateStorageEvent(event);
+      if (change && (change.key === OPPORTUNITY_STORAGE_KEY || change.key === null)) refreshOpportunities();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [active, refreshOpportunities]);
+
   useShellEvent("betterme:opportunities-updated", () => {
-    if (active) {
-      const oppState = readOpportunityLibrary();
-      setOpportunities(oppState.library?.jobs ?? []);
-    }
+    if (active) refreshOpportunities();
   });
 
   const displayName = resolveUserDisplayName(factBase, currentPrincipal(), {
@@ -412,33 +434,6 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
     [opportunities],
   );
 
-  const followupStatusByJobId = useMemo(() => {
-    const map = new Map<string, "overdue" | "today" | "upcoming">();
-    const queues = applicationFollowupQueues(opportunities);
-    for (const job of queues.overdue) map.set(job.id, "overdue");
-    for (const job of queues.today) map.set(job.id, "today");
-    for (const job of queues.upcoming) map.set(job.id, "upcoming");
-    return map;
-  }, [opportunities]);
-
-  const allActionableJobs = useMemo(() => {
-    const urgencyRank = (id: string) => {
-      const status = followupStatusByJobId.get(id);
-      if (status === "overdue") return 0;
-      if (status === "today") return 1;
-      return 2;
-    };
-    return opportunities
-      .filter(job => ["saved", "evaluating", "preparing", "interview"].includes(job.application.stage))
-      .sort((a, b) => {
-        const urgencyDiff = urgencyRank(a.id) - urgencyRank(b.id);
-        if (urgencyDiff !== 0) return urgencyDiff;
-        const stageDiff = STAGE_PRIORITY[a.application.stage] - STAGE_PRIORITY[b.application.stage];
-        if (stageDiff !== 0) return stageDiff;
-        return Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-      });
-  }, [opportunities, followupStatusByJobId]);
-
   const opportunityStageLabel = (stage: Opportunity["application"]["stage"]) => ({
     saved: t("已收藏", "Saved"),
     evaluating: t("评估中", "Evaluating"),
@@ -450,26 +445,18 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
     withdrawn: t("已放弃", "Withdrawn"),
   }[stage] ?? stage);
 
-  const totalInboxCount = allAttentionTasks.length + dueRetests.length + allActionableJobs.length;
-
-  type UnifiedInboxEntry =
-    | { key: string; kind: "retest"; kit: TrainingSummary }
-    | { key: string; kind: "task"; task: AgentTaskSummary }
-    | { key: string; kind: "job"; job: Opportunity };
-
-  const filteredInboxEntries = useMemo<UnifiedInboxEntry[]>(() => {
-    const entries: UnifiedInboxEntry[] = [];
-    if (inboxFilter === "all" || inboxFilter === "retest") {
-      for (const kit of dueRetests) entries.push({ key: `retest-${kit.id}`, kind: "retest", kit });
-    }
-    if (inboxFilter === "all" || inboxFilter === "task") {
-      for (const task of allAttentionTasks) entries.push({ key: `task-${task.id}`, kind: "task", task });
-    }
-    if (inboxFilter === "all" || inboxFilter === "job") {
-      for (const job of allActionableJobs) entries.push({ key: `job-${job.id}`, kind: "job", job });
-    }
-    return entries;
-  }, [inboxFilter, dueRetests, allAttentionTasks, allActionableJobs]);
+  const inboxEntries = useMemo(
+    () => buildContinuityInbox(opportunities, dueRetests, allAttentionTasks, followupNow, interviewNotes),
+    [opportunities, dueRetests, allAttentionTasks, followupNow, interviewNotes],
+  );
+  const totalInboxCount = inboxEntries.length;
+  function inboxCategory(entry: (typeof inboxEntries)[number]) {
+    if (entry.kind === "job" && entry.action === "retest" && entry.followupState !== "upcoming") return "retest";
+    return entry.kind;
+  }
+  const retestCount = inboxEntries.filter(entry => inboxCategory(entry) === "retest").length;
+  const jobCount = totalInboxCount - retestCount - allAttentionTasks.length;
+  const filteredInboxEntries = inboxFilter === "all" ? inboxEntries : inboxEntries.filter(entry => inboxCategory(entry) === inboxFilter);
 
   const visibleInboxEntries = inboxExpanded
     ? filteredInboxEntries
@@ -493,7 +480,7 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
           label: (
             <span className="continuity-filter-label">
               <span>{t("到期复测", "Retests")}</span>
-              <b data-nonzero={dueRetests.length > 0 || undefined}>{dueRetests.length}</b>
+              <b data-nonzero={retestCount > 0 || undefined}>{retestCount}</b>
             </span>
           ),
         },
@@ -511,12 +498,12 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
           label: (
             <span className="continuity-filter-label">
               <span>{t("岗位跟进", "Jobs")}</span>
-              <b data-nonzero={allActionableJobs.length > 0 || undefined}>{allActionableJobs.length}</b>
+              <b data-nonzero={jobCount > 0 || undefined}>{jobCount}</b>
             </span>
           ),
         },
       ] as const,
-    [t, totalInboxCount, dueRetests.length, allAttentionTasks.length, allActionableJobs.length],
+    [t, totalInboxCount, retestCount, allAttentionTasks.length, jobCount],
   );
 
   // Real local asset counts & readiness telemetry (zero synthetic metrics)
@@ -558,7 +545,7 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
     interview: opportunities.filter(job => job.application.stage === "interview").length,
   };
 
-  const todayStamp = new Date().toLocaleDateString(locale === "en" ? "en-US" : "zh-CN", {
+  const todayStamp = new Date(followupNow).toLocaleDateString(locale === "en" ? "en-US" : "zh-CN", {
     month: "long",
     day: "numeric",
     weekday: "short",
@@ -626,7 +613,7 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
                 type="button"
                 className="continuity-cta-icon"
                 disabled={loading}
-                onClick={() => void refreshLocalSnapshots()}
+                onClick={() => void refreshLocalSnapshots(true)}
                 aria-label={t("刷新今日状态", "Refresh status")}
                 title={t("刷新本地状态", "Refresh local status")}
               >
@@ -949,8 +936,9 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
                       );
                     }
 
-                    const { job } = entry;
-                    const followupState = followupStatusByJobId.get(job.id);
+                    const { job, followupState } = entry;
+                    const action = entry.action ? describeOpportunityAction(entry, t) : undefined;
+                    const openAction = () => handleOpenOpportunity(job, entry.target);
                     const locationLabel = formatOpportunityLocation(job);
                     const hasSalary = Boolean(job.salaryText.trim());
                     const hasDecisions = (job.decisions?.length ?? 0) > 0;
@@ -961,8 +949,9 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
                         key={entry.key}
                         className={itemClass}
                         data-kind="job"
+                        data-action={entry.action}
                         data-priority={isPrimaryAction ? "primary" : undefined}
-                        data-urgent={followupState === "overdue" ? "true" : undefined}
+                        data-urgent={followupState === "overdue" || entry.action === "verify" ? "true" : undefined}
                       >
                         <span className="bm-icon-well continuity-inbox-glyph" data-kind="job" aria-hidden="true">
                           {followupState === "overdue" ? <CalendarClock size={18} /> : <Briefcase size={18} />}
@@ -971,10 +960,10 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
                           <div className="continuity-inbox-meta-row">
                             {isPrimaryAction && <span className="continuity-tag priority">{t("首选推进", "Top priority")}</span>}
                             <span className="continuity-tag job">
-                              {t("岗位跟进", "Opportunity")} · {opportunityStageLabel(job.application.stage)}
+                              {entry.target?.section === "review" ? t("面试复盘", "Debrief") : t("岗位跟进", "Opportunity")} · {opportunityStageLabel(job.application.stage)}
                             </span>
                             {followupState === "overdue" && (
-                              <span className="continuity-tag urgent">{t("逾期跟进", "Overdue")}</span>
+                              <span className="continuity-tag urgent">{entry.action === "deadline" ? t("截止日已过", "Deadline passed") : t("逾期跟进", "Overdue")}</span>
                             )}
                             {followupState === "today" && (
                               <span className="continuity-tag today">{t("今日待办", "Due today")}</span>
@@ -1000,7 +989,7 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
                           <button
                             type="button"
                             className="continuity-inbox-title-btn"
-                            onClick={() => handleOpenOpportunity(job)}
+                            onClick={openAction}
                             title={t(`打开《${job.company} · ${job.title}》投递单`, `Open ${job.company} · ${job.title}`)}
                           >
                             <span className="continuity-inbox-company">{job.company}</span>
@@ -1008,17 +997,17 @@ export function ContinuityHomeWorkspace(props: ContinuityHomeWorkspaceProps) {
                             <strong className="continuity-inbox-role">{job.title}</strong>
                           </button>
 
-                          <p className="continuity-inbox-hint">
-                            {opportunityNextStepHint(job, followupState, t)}
-                          </p>
+                          <button type="button" className="continuity-inbox-hint" onClick={openAction}>
+                            {action ? <>{action.label}{action.time && <> · <time dateTime={entry.at}>{action.time}</time></>}</> : opportunityNextStepHint(job, t)}
+                          </button>
                         </div>
                         <div className="continuity-inbox-btns">
-                          <Button variant="tinted" size="sm" onClick={() => onAnalyzeOpportunity(job)}>
+                          {(!entry.action || entry.action === "followup") && <Button variant="tinted" size="sm" onClick={() => onAnalyzeOpportunity(job)}>
                             <Sparkles size={13} />
                             {t("攻防诊断", "Analyze")}
-                          </Button>
-                          <Button variant="secondary" size="sm" onClick={() => handleOpenOpportunity(job)}>
-                            {t("打开投递单", "Open")}
+                          </Button>}
+                          <Button variant={entry.action && entry.action !== "followup" ? "tinted" : "secondary"} size="sm" onClick={openAction}>
+                            {action?.button ?? t("打开投递单", "Open")}
                             <ArrowUpRight size={13} />
                           </Button>
                         </div>

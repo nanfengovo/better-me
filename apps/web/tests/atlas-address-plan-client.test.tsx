@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import type { PlanAddressEnrichmentInput } from "@better-me/opportunities";
@@ -29,7 +30,7 @@ test("address plans are authenticated, bounded read-only requests for the explic
   assert.deepEqual(await client().planAddressEnrichment(query, { signal: controller.signal }), value);
   const [url, init] = fetcher.mock.calls[0]!.arguments as [URL, RequestInit];
   assert.equal(url.pathname, "/api/v1/jobs/address-enrichment/plan");
-  assert.equal(init.method, "POST"); assert.equal(init.signal, controller.signal);
+  assert.equal(init.method, "POST"); assert.equal(init.signal?.aborted, false);
   assert.equal(init.credentials, "omit"); assert.equal(init.redirect, "error"); assert.equal(init.cache, "no-store");
   assert.deepEqual(JSON.parse(String(init.body)), query);
   const headers = new Headers(init.headers);
@@ -120,3 +121,6 @@ test("oversize and non-JSON plan responses fail without exposing the response bo
   await assert.rejects(client().planAddressEnrichment(query), error => invalidResponse(error)
     && !(error as Error).message.includes("PRIVATE"));
 });
+
+test("address plan reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => client().planAddressEnrichment(query, { signal })));

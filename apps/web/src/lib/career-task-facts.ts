@@ -8,6 +8,7 @@ export function approveCareerTaskStatement(base: FactBase, task: CareerTask, pro
   if (!proposal) throw new Error("个人事实提案已变化，请重新审阅。");
   const evidence = proposal.evidenceIds.map(id => {
     const source = task.evidence.find(item => item.id === id);
+    if (task.sourceHistoryRevoked || task.status === "revoked" || source?.revokedSource) throw new Error("来源已撤回，未写入长期事实。");
     if (!source) throw new Error("来源记录缺失，未写入长期事实。");
     return { id: source.id, hash: source.hash, excerpt: source.excerpt, label: source.label, kind: source.kind };
   });

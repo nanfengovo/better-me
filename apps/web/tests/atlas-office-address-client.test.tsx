@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import type { ConfirmOfficeAddressInput, PreviewOfficeConfirmationInput, RevokeOfficeAddressInput } from "@better-me/opportunities";
@@ -27,11 +28,14 @@ test("office tools use authenticated explicit routes and keep writes bound to th
   await client.confirmOfficeAddress(confirmInput, { idempotencyKey: key, signal: controller.signal });
   await client.revokeOfficeAddress(revokeInput, { idempotencyKey: "office-synthetic-revoke" });
   assert.deepEqual(calls.map(call => call.path), [officeRoutes.candidates, officeRoutes.preview, officeRoutes.confirm, officeRoutes.confirm, officeRoutes.revoke]);
-  assert.deepEqual(calls[0]!.body, candidateInput); assert.equal(calls[0]!.signal, controller.signal);
+  assert.deepEqual(calls[0]!.body, candidateInput); assert.equal(calls[0]!.signal?.aborted, false);
   assert.deepEqual(calls[2]!.body, confirmInput); assert.deepEqual(calls[3]!.body, confirmInput);
   assert.equal(calls[2]!.headers.get("Idempotency-Key"), key); assert.equal(calls[3]!.headers.get("Idempotency-Key"), key);
   assert.ok(calls.every(call => call.headers.get("Authorization") === "Bearer synthetic-office-client-token"));
   assert.equal(calls[0]!.headers.has("Idempotency-Key"), false);
+  const reason = new DOMException("synthetic cancelled", "AbortError");
+  controller.abort(reason);
+  for (const i of [0, 2, 3]) assert.equal(calls[i]!.signal?.reason, reason);
 });
 
 test("candidate responses must match the job, location, revision and explicit external-query scope", async () => {
@@ -97,3 +101,6 @@ test("invalid proposals, missing explicit review and invalid keys never reach th
   await assert.rejects(client.revokeOfficeAddress(revokeInput, { idempotencyKey: "bad key" }), invalidInput);
   assert.equal(requests, 0);
 });
+
+test("office candidates reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => createAtlasSourceClient("http://127.0.0.1:5178", "synthetic-office-client-token").officeAddressCandidates(candidateInput, { signal })));

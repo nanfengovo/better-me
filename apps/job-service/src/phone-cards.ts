@@ -252,7 +252,10 @@ function deduplicateCapturedCards(
   for (const card of cards) {
     const id = phoneCardRecordId(provider, card);
     const existing = byId.get(id);
-    if (!existing || (!existing.jdText && card.jdText)) {
+    const detail = Boolean(card.jdText?.trim());
+    const priorDetail = Boolean(existing?.jdText?.trim());
+    if (!existing || (detail && !priorDetail) ||
+        (detail === priorDetail && Date.parse(card.capturedAt) > Date.parse(existing.capturedAt))) {
       byId.set(id, card);
     }
   }
@@ -437,6 +440,8 @@ export function createPhoneCardsTools(options: {
       provider: input.provider,
       capturedAt: input.capturedAt,
       hashes: uniqueCards.map((c) => c.screenshotHash),
+      ...(uniqueCards.some(card => card.capturedAt !== input.capturedAt)
+        ? { observedAt: uniqueCards.map(card => card.capturedAt) } : {}),
     });
 
     const rawRecords = new Map(
@@ -454,6 +459,7 @@ export function createPhoneCardsTools(options: {
         mode: "user-reviewed-browser",
         isolateCompanyConflicts: true,
         reviewedCardRawRecords: rawRecords,
+        reviewedCardTimes: new Map(uniqueCards.map(card => [phoneCardRecordId(input.provider, card), card.capturedAt])),
         reviewedCardConfirmedLocations: new Set(before.confirmedLocationIds),
       },
     );
@@ -516,20 +522,23 @@ export function createPhoneCardsTools(options: {
     return { projection, preview, skipped };
   }
 
+  function selectionFingerprint(input: ImportPhoneCardsInput) {
+    if (phoneCardsPreviewFingerprint(input) !== input.previewFingerprint) throw new ToolError("stale-version");
+    return input.collectionCommandId ? digest({ version: VERSION, command: input.collectionCommandId,
+      provider: input.provider, capturedAt: input.capturedAt, cards: input.cards }) : undefined;
+  }
+
   function importOptions(input: ImportPhoneCardsInput, context: ToolHandlerContext) {
     context.throwIfCancelled();
     if (!context.idempotencyKey) throw new ToolError("invalid-context");
-    if (phoneCardsPreviewFingerprint(normalizePreviewInput(input)) !== input.previewFingerprint) {
-      throw new ToolError("stale-version");
-    }
-    if (input.collectionCommandId) {
+    const fingerprint = selectionFingerprint(input);
+    if (fingerprint) {
       // The accepted selection is immutable across re-preview. Still fence the actual write
       // against the previewed dataset revision, including a race inside the transaction.
       return {
         actorScope: context.actorScope,
         idempotencyKey: `phone-cards:${digest(context.idempotencyKey)}`,
-        requestFingerprint: digest({ version: VERSION, command: input.collectionCommandId,
-          provider: input.provider, capturedAt: input.capturedAt, cards: input.cards }),
+        requestFingerprint: fingerprint,
         projectedRevision: input.expectedRevision,
       };
     }
@@ -566,6 +575,7 @@ export function createPhoneCardsTools(options: {
         "用户明确核对后将手机镜像 OCR 采集的五平台职位写入统一岗位索引；要求预览指纹、索引版本及持久幂等键，保留截图哈希证据。",
       inputSchema: ImportPhoneCardsInputSchema,
       outputSchema: ImportReceiptSchema,
+      receiptFingerprint: selectionFingerprint,
       recoverInterrupted: lookup,
       execute: async (input, context) => {
         const write = importOptions(input, context);

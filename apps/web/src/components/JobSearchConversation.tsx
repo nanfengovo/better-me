@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown, ArrowUpRight, BookmarkPlus, Check, Compass, ExternalLink,
   MessageSquareText, Pencil, Plus, Radar, RefreshCw, Search, SendHorizontal,
@@ -11,6 +11,9 @@ import { HttpUrlSchema, normalizeOfficialPostingUrl } from "@better-me/opportuni
 import { JOB_SEARCH_PREVIEW_LIMITS as limits, JobSearchPreviewRowSchema, type JobSearchInputRow, type JobSearchPreviewRow } from "@better-me/agent-contracts";
 import { OfficialJobDiscoveryResultSchema } from "@better-me/source-adapters/browser-contracts";
 import { captureIdentityLease, capturePrivateStorage } from "../lib/identity";
+import { officialOpportunitySource, saveOfficialOpportunity } from "../lib/official-opportunity";
+import { findMatchingOpportunity, peekOpportunityLibrary } from "../lib/opportunities";
+import { emitShellEvent, useShellEvent } from "../lib/shell-bus";
 import { useAgentTaskRuntime } from "../lib/agent-task-runtime";
 import { DEFAULT_LLM_CONFIG } from "../lib/llm-config";
 import { interpretJobSearchTurn, JobSearchIntentSchema, type JobSearchIntent, type JobSearchModelSelection } from "../lib/job-search-intent";
@@ -182,7 +185,7 @@ function ConversationDialog({ scopeKey, onClose, ...props }: Props & { scopeKey:
       </div>
     }
   >
-    <Conversation key={active} id={active} scopeKey={scopeKey} storage={storage}
+    <Conversation key={active} id={active} scopeKey={scopeKey} storage={storage} onClose={onClose}
       initialMessage={active === seed.id ? seed.message : undefined}
       onNewDirection={message => {
         const next = crypto.randomUUID(); setSeed({ id: next, message }); select(next);
@@ -211,7 +214,7 @@ function previewInput(job: Batch["result"]["candidates"][number], index: number)
 }
 
 type Task = "运行临时比较" | "理解需求" | "查找官网岗位" | "核对本批原文" | "收藏岗位" | "核对收藏回执";
-function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llmConfig, onWatch, onUpdated, onNewDirection }: Omit<Props, "onClose"> & {
+function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llmConfig, onWatch, onUpdated, onNewDirection, onClose }: Props & {
   id: string; scopeKey: string; storage: Storage; onUpdated: (label: string) => void; onNewDirection: (message?: string) => void;
 }) {
   const prefix = storagePrefix(scopeKey), key = prefix + "session:" + id;
@@ -219,6 +222,10 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
   const state = useRef(session);
   const initialStored = useRef(storage.getItem(key));
   const [lease] = useState(captureIdentityLease);
+  const [personalJobs, setPersonalJobs] = useState(() => peekOpportunityLibrary().library.jobs);
+  useShellEvent("betterme:opportunities-updated", () => {
+    if (!lease.signal.aborted) setPersonalJobs(peekOpportunityLibrary().library.jobs);
+  });
   const runtime = useAgentTaskRuntime(llmConfig ?? DEFAULT_LLM_CONFIG);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState<Task>();
@@ -343,18 +350,41 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
     if (!job || !batch) throw new Error("请指定本批列表中显示的岗位序号。");
     const candidate = job.candidateId;
     if (!candidate || job.verification !== "official-detail") throw new Error("这条线索还没有可收藏的官网原文。");
-    if (postingReceipt(state.current.receipts, batch, job, index)) return;
-    const proof = batch.postingProofs?.[index] ?? await postingProof(job);
-    const savedKey = receiptKey(batch.endpoint, job, proof);
-    const { service, endpoint } = await client(signal);
-    if (endpoint !== batch.endpoint) throw new Error("岗位服务已更换，请重新搜索以核对原文。");
-    const existing = state.current.importKeys[candidate], requestKey = existing ?? "job-dialog:" + candidate;
-    if (!existing) update({ importKeys: { ...state.current.importKeys, [candidate]: requestKey } });
-    const receipt = await service.collect(candidate, requestKey, signal);
+    let receipt = postingReceipt(state.current.receipts, batch, job, index);
+    if (!receipt) {
+      const proof = batch.postingProofs?.[index] ?? await postingProof(job);
+      const savedKey = receiptKey(batch.endpoint, job, proof);
+      const { service, endpoint } = await client(signal);
+      if (endpoint !== batch.endpoint) throw new Error("岗位服务已更换，请重新搜索以核对原文。");
+      const existing = state.current.importKeys[candidate], requestKey = existing ?? "job-dialog:" + candidate;
+      if (!existing) update({ importKeys: { ...state.current.importKeys, [candidate]: requestKey } });
+      receipt = await service.collect(candidate, requestKey, signal);
+      signal.throwIfAborted();
+      if (!receipt.jobIds.length) throw new Error("回执未包含岗位编号，请重试核对。");
+      // Persist the remote receipt first. A local quota failure can then retry offline.
+      update({ receipts: { ...state.current.receipts, [savedKey]: receipt } });
+      invalidateResumeJobCandidates();
+    }
     signal.throwIfAborted();
-    if (!receipt.jobIds.length) throw new Error("回执未包含岗位编号，请重试核对。");
-    update({ receipts: { ...state.current.receipts, [savedKey]: receipt } });
-    invalidateResumeJobCandidates();
+    lease.assert();
+    try {
+      saveOfficialOpportunity(job, receipt.jobIds, batch.result.observedAt);
+      emitShellEvent("betterme:opportunities-updated");
+    } catch (failure) {
+      throw new Error(`已收录，尚未加入机会库。${failure instanceof Error ? failure.message : "请重试加入机会库。"}`, { cause: failure });
+    }
+  }
+  function openOpportunity(jobId: string) {
+    if (lease.signal.aborted) return;
+    const current = peekOpportunityLibrary();
+    const job = current.library.jobs.find(item => item.id === jobId);
+    if (!job) {
+      setPersonalJobs(current.library.jobs);
+      setError(current.error || "该岗位已从机会库移除，可从索引回执重新加入。");
+      return;
+    }
+    onClose();
+    emitShellEvent("betterme:open-opportunity", { jobId });
   }
   async function recoverReceipts(batch: Batch, signal: AbortSignal) {
     const { service, endpoint } = await client(signal);
@@ -470,6 +500,11 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
     if (element) element.scrollTop = element.scrollHeight;
   }, [session.messages.length]);
   const { intent, batch, revision, question } = session;
+  const linkedJobs = useMemo(() => batch?.result.candidates.map((job, index) => {
+    const receipt = postingReceipt(session.receipts, batch, job, index);
+    const source = receipt && officialOpportunitySource(job, receipt.jobIds);
+    return source && findMatchingOpportunity(personalJobs, source);
+  }), [batch, personalJobs, session.receipts]);
   const ready = goalReady(intent) && !question;
   const sameScope = Boolean(batch && intent && batch.criteria === criteria(intent));
   const evaluated = sameScope && !question && batch?.revision === revision && !!batch.grades;
@@ -581,7 +616,9 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
       })}/> : <>
         <p className="js-brief-summary">{[intent.role, intent.region, ...intent.skills].filter(Boolean).join(" · ") || "待补岗位或技能"}</p>
         {intent.rules.length > 0 && <ul className="js-rules">{intent.rules.map(r => <li key={r.id} className="js-rule-pill" data-mode={r.mode}>{modeLabels[r.mode]} · {r.label}</li>)}</ul>}
-        {question && <p className="js-status-banner" role="status">{question} 若先采用已列出的条件，可以回复“按现有条件确认”。</p>}
+        {question && <p className="js-status-banner" role="status">{question} {goalReady(intent)
+          ? "若先采用已列出的条件，可以回复“按现有条件确认”。"
+          : "可以通过“编辑条件”填写目标岗位或核心技能后确认需求。"}</p>}
       </>}
       {!!session.history.length && <details className="js-history-details"><summary>历史条件（{session.history.length} 版）</summary><ul className="js-history">
         {session.history.slice().reverse().map(saved => <li key={saved.revision}>
@@ -631,6 +668,8 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
         const rowId = String(index + 1);
         const old = grade && batch.previous?.find(g => g.id === rowId);
         const receipt = postingReceipt(session.receipts, batch, job, index);
+        const linked = linkedJobs?.[index];
+        const pending = receipt && !linked && job.candidateId && session.importKeys[job.candidateId];
         const ungrouped = !currentRules && job.verification === "official-detail" && job.availability === "open";
         const cardTier = grade ? (ungrouped ? "neutral" : grade.tier) : undefined;
         return <article key={rowId} className="js-job" data-job-tier={cardTier}><header><h4>{index + 1}. {job.title}</h4>{grade && <span data-tier={grade.tier} data-ungrouped={ungrouped ? "true" : undefined}>{comparison ? "正式条件 · " : ""}{groupText(grade.tier, job, currentRules)}</span>}</header>
@@ -644,7 +683,12 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
           <details className="js-jd-details"><summary>查看本轮原文</summary><p className="js-jd">{job.description || "此来源未提供岗位正文。"}</p></details>
           {job.description && job.description.length > limits.descriptionLength && <p className="js-job-note">正文超出本轮核对长度，请查看完整原文。</p>}
           <div className="js-actions js-job-actions">{(() => { const safeUrl = safeHref(job.url); return safeUrl ? <a className="js-source-link" href={safeUrl} target="_blank" rel="noreferrer"><ExternalLink size={13} aria-hidden="true" />打开来源</a> : null; })()}
-            {job.verification === "official-detail" && job.candidateId && <button type="button" className={receipt ? "js-btn-saved js-btn-compact" : "js-btn-secondary js-btn-compact"} disabled={!!busy || !!receipt} onClick={() => void run("收藏岗位", signal => collect(index, signal))}>{receipt ? <Check size={13} aria-hidden="true" /> : <BookmarkPlus size={13} aria-hidden="true" />}{receipt ? "已收藏" : "收藏岗位"}</button>}
+            {job.verification === "official-detail" && job.candidateId && !receipt && <button type="button" className="js-btn-secondary js-btn-compact" disabled={!!busy} onClick={() => void run("收藏岗位", signal => collect(index, signal))}><BookmarkPlus size={13} aria-hidden="true" />收藏岗位</button>}
+            {receipt && !pending && !linked?.unstarredAt && <span>{!linked && "岗位索引 "}<button type="button" className="js-btn-saved js-btn-compact" disabled><Check size={13} aria-hidden="true" />已收藏</button></span>}
+            {receipt && (!linked || linked.unstarredAt) && <button type="button" className="js-btn-secondary js-btn-compact" disabled={!!busy} onClick={() => void run("收藏岗位", signal => collect(index, signal))}>
+              {pending ? "重试加入机会库" : linked ? "恢复收藏" : "加入机会库"}
+            </button>}
+            {linked && <button type="button" className="js-btn-secondary js-btn-compact" disabled={!!busy} onClick={() => openOpportunity(linked.id)}>打开投递单<ArrowUpRight size={13} aria-hidden="true" /></button>}
           </div>
           {receipt && <p className="js-job-receipt" role="status">收藏回执 · {receipt.jobIds.join("、")} · 索引版本 {receipt.revision}</p>}
         </article>;

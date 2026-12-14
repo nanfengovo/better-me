@@ -17,7 +17,7 @@ import {
   type DevJobIndexBootstrap,
 } from "../dev-index-bootstrap";
 import { createAtlasDemo } from "../demo";
-import { projectLocalOpportunities } from "../local-opportunities";
+import { projectCurrentOpportunities } from "../local-opportunities";
 
 export interface UseAtlasIndexConnectionOptions {
   active: boolean;
@@ -120,7 +120,7 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     const abort = new AbortController();
     setLocalLoading(true);
     setLocalError("");
-    void projectLocalOpportunities(snapshot.library, { signal: abort.signal }).then(
+    void projectCurrentOpportunities(snapshot.library, abort.signal).then(
       (projection) => {
         if (!abort.signal.aborted) {
           lastProjectedLocalRevisionRef.current = projection.dataset.revision;

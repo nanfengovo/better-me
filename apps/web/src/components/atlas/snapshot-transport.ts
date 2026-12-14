@@ -1,4 +1,5 @@
-import { atlasPreviewOrigin, atlasAuthHeaders, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
+import { atlasPreviewOrigin, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
+import { atlasReadHeaders, atlasReadScope, bindAtlasDataset } from "./read-identity";
 import { AtlasDatasetSchema, type AtlasDataset, type BaselineProgress } from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
 
@@ -39,14 +40,14 @@ export function atlasConnection(endpoint: string, token: string, maxBytes = DEFA
 }
 
 /** Shared bounded UTF-8/envelope reader for both versioned sync and legacy export. */
-export async function readAtlasEnvelope(endpoint: string, token: string, { signal, maxBytes }: SnapshotOptions,
+export async function readAtlasEnvelope(endpoint: string, token: string, options: SnapshotOptions,
   request: { path: string; body?: unknown; allowUnsupported?: boolean }): Promise<{ supported: false } | { supported: true; value: unknown; bytes: number }> {
-  signal?.throwIfAborted();
+  const { signal, maxBytes, ownerId } = atlasReadScope(options);
   const connection = atlasConnection(endpoint, token, maxBytes);
   const sameOriginHttps = connection.url.protocol === "https:" && connection.url.origin === currentAtlasPageOrigin();
   const response = await fetch(new URL(request.path, connection.url), {
     signal, ...(request.body === undefined ? {} : { method: "POST" }),
-    headers: { ...atlasAuthHeaders(connection.url, connection.token), ...(request.body === undefined ? {} : { "Content-Type": "application/json" }) },
+    headers: { ...atlasReadHeaders(connection.url, connection.token, ownerId), ...(request.body === undefined ? {} : { "Content-Type": "application/json" }) },
     ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
     credentials: connection.url.origin === atlasPreviewOrigin() || sameOriginHttps || isAtlasSessionAuth(connection.url, connection.token) ? "same-origin" : "omit", redirect: "error", cache: "no-store",
   });
@@ -113,9 +114,10 @@ export async function readAtlasEnvelope(endpoint: string, token: string, { signa
 
 /** Retained reference adapter for older services and non-browser clients. */
 export async function readAtlasSnapshotLegacy(endpoint: string, token: string, options: SnapshotOptions = {}): Promise<AtlasDataset> {
+  options = atlasReadScope(options);
   const result = await readAtlasEnvelope(endpoint, token, options, { path: "/api/v1/dataset/export" });
   const parsed = AtlasDatasetSchema.safeParse(result.supported ? result.value : undefined);
   if (!parsed.success) throw new AtlasClientError("invalid-response", "服务返回的公开索引不符合岗位数据契约。");
   options.signal?.throwIfAborted();
-  return parsed.data;
+  return bindAtlasDataset(parsed.data, options.ownerId);
 }

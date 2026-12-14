@@ -1,21 +1,30 @@
+import {
+  OPPORTUNITY_MARKETS, OPPORTUNITY_STATUSES, type EmploymentType, type OpportunityMarket, type OpportunityPosting,
+  type OpportunityStatus, type PostingInput, type VerificationMethod, type WorkMode,
+} from "./opportunity-posting";
+export {
+  OPPORTUNITY_MARKETS, OPPORTUNITY_STATUSES, type EmploymentType, type OpportunityMarket,
+  type OpportunityStatus, type PublisherType, type VerificationMethod, type WorkMode,
+} from "./opportunity-posting";
 import { careerJobSnapshotVersion, type CareerTrainingJob } from "@better-me/agent-contracts";
 import { privateKey, privateStorage as localStorage } from "./private-storage";
+import { hasInterviewNotesForJob } from "./interview-notes";
 
-import { createDeliveryPlan, parseDeliveryPlans, transitionDelivery, type DeliveryCommand, type DeliveryInput, type DeliveryPlan } from "./domestic-delivery";
+import { createDeliveryPlan, originalDeliveryTarget, parseDeliveryPlans, transitionDelivery, type DeliveryCommand, type DeliveryInput, type DeliveryPlan } from "./domestic-delivery";
+import {
+  checkOccurredAt, interviewRoundKey, invitationCommunication, laterThanSubmission, materialReference, needsMaterialConfirmation,
+  parseApplicationRecords, validateApplicationRecords, type ScheduleChange,
+  type DirectInterviewInput, type InterviewInvitation, type InterviewInvitationInput, type PendingSubmission, type PendingSubmissionInput,
+  type Submission, type SubmissionInput,
+} from "./application-records";
+export { parseZonedInterviewTime } from "./application-records";
+export type { Submission, SubmissionInput, PendingSubmission, PendingSubmissionInput, InterviewInvitation, InterviewInvitationInput, DirectInterviewInput };
 
 /** Local opportunity records. Importing/opening a link never submits an application. */
 export const OPPORTUNITY_STORAGE_KEY = "betterme.opportunities.v1";
 export const OPPORTUNITY_RECOVERY_KEY = "betterme.opportunities-recovery.v1";
 export const OPPORTUNITY_STAGES = ["saved", "evaluating", "preparing", "applied", "interview", "offer", "rejected", "withdrawn"] as const;
-export const OPPORTUNITY_MARKETS = ["domestic", "overseas", "unknown"] as const;
-export const OPPORTUNITY_STATUSES = ["open", "closed", "unknown"] as const;
 export type ApplicationStage = typeof OPPORTUNITY_STAGES[number];
-export type OpportunityMarket = typeof OPPORTUNITY_MARKETS[number];
-export type OpportunityStatus = typeof OPPORTUNITY_STATUSES[number];
-export type WorkMode = "on-site" | "hybrid" | "remote" | "unknown";
-export type PublisherType = "company" | "recruiter" | "agency" | "unknown";
-export type EmploymentType = "social" | "campus" | "internship" | "unknown";
-export type VerificationMethod = "source-read" | "manual" | "unknown";
 export const OPPORTUNITY_ACTIONS = ["apply", "collect-evidence", "practice", "other"] as const;
 export const FEEDBACK_KINDS = ["unobserved", "reported", "interpretation"] as const;
 export type OpportunityRetestRef = { kitId: string; questionVersion: string; capabilityId: string; sourceVersion: string; completedAt?: string; result: "met" | "missed" | "recorded" };
@@ -61,6 +70,8 @@ export type OpportunityMaterial = {
   resumeUpdatedAt: string;
   locale: "zh" | "en";
   markdown: string;
+  /** null means an approval exists but its original JD is unavailable locally. */
+  preparedJdSnapshotId?: string | null;
   officialVersion?: OpportunityOfficialVersion;
   createdAt: string;
 };
@@ -76,36 +87,16 @@ export type OpportunityApplication = {
   communications: ApplicationCommunication[];
   history: ApplicationHistoryEntry[];
   actions?: OpportunityActionRecord[];
+  applications?: Submission[];
+  pendingSubmissions?: PendingSubmission[];
+  interviews?: InterviewInvitation[];
 };
-export type Opportunity = {
+export type Opportunity = OpportunityPosting & {
   id: string;
-  company: string;
-  title: string;
-  description: string;
-  sourceUrl: string;
+  /** Existing records are starred by default. This flag is independent of the application timeline. */
+  unstarredAt?: string;
   /** Exact source identity used by the Agent, before opportunity URL normalization. */
   careerSourceUrl?: string;
-  applicationUrl: string;
-  discoveryUrl: string;
-  sourcePlatform: string;
-  publisherType: PublisherType;
-  market: OpportunityMarket;
-  workMode: WorkMode;
-  location: { country: string; region: string; city: string };
-  remoteEligibleRegions: string[];
-  salaryText: string;
-  employmentType: EmploymentType;
-  sourceJobId?: string;
-  sourcePublishedText?: string;
-  sourcePublishedAt?: string;
-  sourceUpdatedAt?: string;
-  applicationDeadlineText: string;
-  applicationDeadlineDate?: string;
-  firstDiscoveredAt: string;
-  collectedAt: string;
-  lastVerifiedAt?: string;
-  lastVerificationMethod?: VerificationMethod;
-  status: OpportunityStatus;
   application: OpportunityApplication;
   materials: OpportunityMaterial[];
   jdSnapshots?: JobDescriptionSnapshot[];
@@ -114,11 +105,12 @@ export type Opportunity = {
   createdAt: string;
   updatedAt: string;
 };
-export type OpportunityLibrary = { schemaVersion: 1 | 2 | 3 | 4; revision: number; updatedAt: string; jobs: Opportunity[] };
-export type OpportunityInput = Pick<Opportunity, "company" | "title"> & Partial<Omit<Opportunity, "id" | "company" | "title" | "application" | "materials" | "jdSnapshots" | "decisions" | "careerSourceUrl" | "createdAt" | "updatedAt">>;
+export type OpportunityLibrary = { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7; revision: number; updatedAt: string; jobs: Opportunity[] };
+export type OpportunityInput = PostingInput & Pick<Opportunity, "deliveryPlans">;
 export type OpportunityPatch = Partial<Omit<Opportunity, "id" | "application" | "materials" | "jdSnapshots" | "decisions" | "careerSourceUrl" | "createdAt" | "updatedAt">>;
 export type OpportunityFilters = {
   search?: string;
+  bookmark?: "all" | "starred" | "unstarred";
   market?: OpportunityMarket | "all";
   stage?: ApplicationStage | "all";
   status?: OpportunityStatus | "all";
@@ -207,11 +199,11 @@ export function opportunityDateTimeInput(value?: string, precision: "minute" | "
 export function parseOpportunityDateTimeInput(value: string, originalValue?: string): string | undefined {
   if (!value) return undefined;
   const match = /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(value);
-  if (!match) throw new Error("请填写有效的本地日期时间（如北京时间）。");
+  if (!match) throw new Error("请填写有效的本地日期时间。");
   date(value, "本地时间");
   const precision = match[6] !== undefined ? "second" : "minute";
   if (originalValue && value === opportunityDateTimeInput(originalValue, precision)) return originalValue;
-  return new Date(
+  const parsed = new Date(
     Number(match[1]),
     Number(match[2]) - 1,
     Number(match[3]),
@@ -220,6 +212,8 @@ export function parseOpportunityDateTimeInput(value: string, originalValue?: str
     Number(match[6] ?? 0),
     0,
   ).toISOString();
+  if (opportunityDateTimeInput(parsed, precision) !== value) throw Error("当前时区不存在这个本地时间，请核对夏令时。");
+  return parsed;
 }
 
 export type ApplicationFollowupQueues = { overdue: Opportunity[]; today: Opportunity[]; upcoming: Opportunity[] };
@@ -378,15 +372,33 @@ function parseJdSnapshots(value: unknown): JobDescriptionSnapshot[] {
   return rows;
 }
 
+export function currentJdSnapshot(job: Opportunity) {
+  return job.jdSnapshots?.find(row => row.title === job.title && row.company === job.company && row.description === job.description
+    && row.sourceUrl === job.sourceUrl && row.sourceJobId === (job.sourceJobId || undefined) && row.sourcePlatform === job.sourcePlatform
+    && row.careerSourceUrl === job.careerSourceUrl);
+}
+
 /** Save one copy of each observed JD version per opportunity. */
 function captureJd(job: Opportunity, at: string): { jdSnapshots: JobDescriptionSnapshot[]; jdSnapshotId: string } {
   const snapshots = job.jdSnapshots ?? [];
   const { title, company, description, sourceUrl, sourcePlatform, careerSourceUrl } = job;
   const sourceJobId = job.sourceJobId || undefined;
-  const existing = snapshots.find(row => row.title === title && row.company === company && row.description === description && row.sourceUrl === sourceUrl && row.sourcePlatform === sourcePlatform && row.sourceJobId === sourceJobId && row.careerSourceUrl === careerSourceUrl);
+  const existing = currentJdSnapshot(job);
   if (existing) return { jdSnapshots: snapshots, jdSnapshotId: existing.id };
   const next = { id: crypto.randomUUID(), title, company, description, sourceUrl, sourcePlatform, ...(careerSourceUrl ? { careerSourceUrl } : {}), ...(sourceJobId ? { sourceJobId } : {}), capturedAt: at };
   return { jdSnapshots: [...snapshots, next], jdSnapshotId: next.id };
+}
+
+/** Freeze the full source before work starts, without advancing the application or rewriting old snapshots. */
+export function freezeOpportunityJd(library: OpportunityLibrary, id: string, now?: string): { library: OpportunityLibrary; jdSnapshotId: string } {
+  const job = library.jobs.find(item => item.id === id);
+  if (!job) throw new Error("岗位不存在，请重新载入机会库。");
+  if (!job.description.trim()) throw new Error("请先补充岗位原文，再准备简历。");
+  const at = currentTime(now);
+  const { jdSnapshots, jdSnapshotId } = captureJd(job, at);
+  if (jdSnapshots === job.jdSnapshots) return { library, jdSnapshotId };
+  const jobs = library.jobs.map(item => item.id === id ? { ...item, jdSnapshots } : item);
+  return { library: parseLibrary({ ...library, updatedAt: at, jobs }), jdSnapshotId };
 }
 
 function parseApplication(value: unknown): OpportunityApplication {
@@ -437,7 +449,7 @@ function parseApplication(value: unknown): OpportunityApplication {
     });
     if (new Set(actions.map(row => row.id)).size !== actions.length) throw new Error("实际行动编号重复。");
   }
-  return { ...(actions === undefined ? {} : { actions }), stage, notes: text(app.notes, "投递备注", 20_000), nextAction: text(app.nextAction, "下一步", 2_000), nextActionAt: date(app.nextActionAt, "下一步时间", true), submittedAt: date(app.submittedAt, "确认提交时间", true), channel: text(app.channel === undefined ? "" : app.channel, "申请渠道", 500), contactName: text(app.contactName === undefined ? "" : app.contactName, "联系人", 500), contactDetails: text(app.contactDetails === undefined ? "" : app.contactDetails, "联系方式", 2_000), communications, history };
+  return { ...parseApplicationRecords(app), ...(actions === undefined ? {} : { actions }), stage, notes: text(app.notes, "投递备注", 20_000), nextAction: text(app.nextAction, "下一步", 2_000), nextActionAt: date(app.nextActionAt, "下一步时间", true), submittedAt: date(app.submittedAt, "确认提交时间", true), channel: text(app.channel === undefined ? "" : app.channel, "申请渠道", 500), contactName: text(app.contactName === undefined ? "" : app.contactName, "联系人", 500), contactDetails: text(app.contactDetails === undefined ? "" : app.contactDetails, "联系方式", 2_000), communications, history };
 }
 
 function parseMaterials(value: unknown): OpportunityMaterial[] {
@@ -452,6 +464,9 @@ function parseMaterials(value: unknown): OpportunityMaterial[] {
       resumeUpdatedAt: date(item.resumeUpdatedAt, "简历修改时间")!,
       locale: choice(item.locale, ["zh", "en"], "材料语言"),
       markdown: text(item.markdown, "简历材料正文", 120_000, true),
+      ...(item.preparedJdSnapshotId === undefined ? {} : {
+        preparedJdSnapshotId: item.preparedJdSnapshotId === null ? null : text(item.preparedJdSnapshotId, "材料岗位版本", 150, true),
+      }),
       ...(item.officialVersion === undefined ? {} : { officialVersion: parseOfficialVersion(item.officialVersion) }),
       createdAt: date(item.createdAt, "材料快照时间")!,
     };
@@ -469,6 +484,11 @@ function parseOpportunity(value: unknown): Opportunity {
   const application = parseApplication(job.application);
   const jdSnapshots = job.jdSnapshots === undefined ? undefined : parseJdSnapshots(job.jdSnapshots);
   const materials = parseMaterials(job.materials);
+  for (const material of materials) {
+    if (material.preparedJdSnapshotId && !jdSnapshots?.some(snapshot => snapshot.id === material.preparedJdSnapshotId)) {
+      throw Error("材料对应的岗位版本不属于当前岗位。");
+    }
+  }
   let decisions: OpportunityDecisionReceipt[] | undefined;
   if (job.decisions !== undefined) {
     if (!Array.isArray(job.decisions) || job.decisions.length > 1000) throw new Error("建议记录格式不正确或超过上限。");
@@ -510,8 +530,9 @@ function parseOpportunity(value: unknown): Opportunity {
       if (JSON.stringify(action.evaluationSample) !== JSON.stringify(projectOpportunityEvaluation(decision, action))) throw new Error("匿名评审样本与已确认的复盘不一致。");
     }
   }
-  return {
+  const result: Opportunity = {
     id: text(job.id, "岗位编号", 150, true),
+    ...(job.unstarredAt === undefined ? {} : { unstarredAt: date(job.unstarredAt, "取消收藏时间")! }),
     company: text(job.company, "公司", 300, true),
     title: text(job.title, "职位", 500, true),
     description: text(job.description, "JD 正文", 120_000),
@@ -540,27 +561,59 @@ function parseOpportunity(value: unknown): Opportunity {
     application, materials, ...(jdSnapshots ? { jdSnapshots } : {}), ...(decisions ? { decisions } : {}),
     ...(job.deliveryPlans === undefined ? {} : { deliveryPlans: parseDeliveryPlans(job.deliveryPlans).map(plan => {
       if (plan.jobId !== job.id) throw new Error("投递行动不属于当前岗位。");
+      if (plan.jdSnapshotId) {
+        const snapshot = jdSnapshots?.find(row => row.id === plan.jdSnapshotId);
+        const target = originalDeliveryTarget(plan);
+        if (!snapshot || snapshot.company !== target.company || snapshot.title !== target.title
+          || snapshot.description !== target.description || snapshot.sourceUrl !== target.sourceUrl) {
+          throw Error("投递行动的岗位快照不存在或不一致。");
+        }
+      }
       return plan;
     }) }),
     createdAt: date(job.createdAt, "创建时间")!,
     updatedAt: date(job.updatedAt, "修改时间")!,
   };
+  validateApplicationRecords(result);
+  return result;
 }
 
 function parseLibrary(value: unknown): OpportunityLibrary {
   const library = record(value, "机会库");
-  if (library.schemaVersion !== 1 && library.schemaVersion !== 2 && library.schemaVersion !== 3 && library.schemaVersion !== 4) throw new Error("机会库版本不兼容，请保留原文件并使用支持此版本的程序。");
+  const version = library.schemaVersion;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1 || version > 7) {
+    throw new Error("机会库版本不兼容，请保留原文件并使用支持此版本的程序。");
+  }
   if (!Number.isSafeInteger(library.revision) || (library.revision as number) < 0) throw new Error("机会库修订号无效。");
   if (!Array.isArray(library.jobs) || library.jobs.length > MAX_JOBS) throw new Error(`机会库格式错误或超过 ${MAX_JOBS} 条上限。`);
   const jobs = library.jobs.map(parseOpportunity);
   if (new Set(jobs.map((job) => job.id)).size !== jobs.length) throw new Error("机会库岗位编号重复。");
-  const urls = jobs.map((job) => job.sourceUrl).filter(Boolean);
-  if (new Set(urls).size !== urls.length) throw new Error("机会库存在相同来源链接，请先核对重复岗位。");
+  // Distinct published IDs can legitimately share a URL. Historical IDs on different URLs
+  // must still load, so only reject unambiguous duplicate detail records here.
+  const details = new Map<string, Set<string>>();
+  for (const job of jobs) {
+    const url = detailIdentity(job);
+    if (!url) continue;
+    const ids = details.get(url) ?? new Set<string>();
+    const identity = scopedSourceId(job) ?? job.sourceJobId?.trim() ?? "";
+    if (ids.has(identity) || ids.has("") || (!identity && ids.size)) throw new Error("机会库存在相同来源链接，请先核对重复岗位。");
+    ids.add(identity);
+    details.set(url, ids);
+  }
   // Promote only when the extension is used. Old clients reject v2 rather than
   // silently stripping action cards and overwriting the original v1 storage key.
   const needsReviewVersion = jobs.some(job => job.jdSnapshots?.length || [...job.application.history, ...job.application.communications].some(event => event.review));
   const needsDecisionVersion = jobs.some(job => job.careerSourceUrl || job.jdSnapshots?.some(row => row.careerSourceUrl) || job.decisions?.length || job.application.actions?.length || job.materials.some(material => material.officialVersion));
-  const schemaVersion = library.schemaVersion === 4 || needsDecisionVersion ? 4 : library.schemaVersion === 3 || needsReviewVersion ? 3 : library.schemaVersion === 2 || jobs.some(job => job.deliveryPlans?.length) ? 2 : 1;
+  let schemaVersion = version as OpportunityLibrary["schemaVersion"];
+  if (schemaVersion === 7 || jobs.some(job => job.materials.some(material => material.preparedJdSnapshotId !== undefined)
+    || job.application.interviews?.some(row => row.changes)
+    || job.application.pendingSubmissions?.some(row => row.estimatedAt || row.jdBasis)
+    || job.application.applications?.some(row => row.jdBasis || row.sameFileConfirmed))) schemaVersion = 7;
+  else if (jobs.some(job => job.application.applications || job.application.pendingSubmissions || job.application.interviews || job.deliveryPlans?.some(plan => plan.jdSnapshotId))) schemaVersion = 6;
+  else if (schemaVersion < 5 && jobs.some(job => job.unstarredAt)) schemaVersion = 5;
+  else if (schemaVersion < 4 && needsDecisionVersion) schemaVersion = 4;
+  else if (schemaVersion < 3 && needsReviewVersion) schemaVersion = 3;
+  else if (schemaVersion < 2 && jobs.some(job => job.deliveryPlans?.length)) schemaVersion = 2;
   return { schemaVersion, revision: library.revision as number, updatedAt: date(library.updatedAt, "机会库更新时间")!, jobs };
 }
 
@@ -661,9 +714,60 @@ export function createOpportunity(input: OpportunityInput, now?: string): Opport
   return parseOpportunity(job);
 }
 
+type OpportunitySource = Pick<OpportunityInput, "sourcePlatform" | "sourceJobId" | "sourceUrl"> & { careerSourceUrl?: string };
+
+function scopedSourceId(input: OpportunitySource) {
+  const id = input.sourceJobId?.trim();
+  const platform = input.sourcePlatform?.trim().toLowerCase();
+  if (!id || !platform || platform === "手动录入") return undefined;
+  return JSON.stringify([platform, id]);
+}
+
+/** A careers landing/search page is not an identifier. Keep SPA posting routes distinct. */
+function detailIdentity(input: OpportunitySource): string | undefined {
+  const raw = input.careerSourceUrl || input.sourceUrl;
+  if (!raw) return undefined;
+  let url: URL;
+  try { url = new URL(raw); } catch { return undefined; }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return undefined;
+  const route = /^#!?\/(?!\/)/.test(url.hash) ? new URL(url.hash.replace(/^#!/, "#").slice(1), url.origin) : url;
+  const path = route.pathname.replace(/\/+$/, "");
+  const recordParam = [...route.searchParams].some(([name, value]) => value.trim()
+    && (/^(?:job_?id|gh_jid|jk|requisition_?id|position_?id|posting_?id|post_?id|vacancy_?id|currentJobId)$/i.test(name)
+      || (name.toLowerCase() === "id" && /\/(?:job|position|posting|vacancy|requisition|detail)s?$/i.test(path))));
+  const detailPath = /\/(?:jobs?|job[-_]details?|positions?|postings?|vacancies|openings?|requisitions?|roles?|offres?)\/(?:view\/)?[^/]+$/i.test(path)
+    && !/\/(?:search|find|browse|list|all|index|view|results|openings|apply|detail)(?:\.html?)?$/i.test(path);
+  if (!recordParam && !detailPath && !/\/[\w-]*\d{6,}(?:\.html?)?$/i.test(path)) return undefined;
+  return normalizeOpportunityUrl(raw) + (route === url ? "" : url.hash);
+}
+
+function sourceMatches(jobs: readonly Opportunity[], input: OpportunitySource) {
+  const identity = scopedSourceId(input);
+  const exact = identity ? jobs.filter(job => scopedSourceId(job) === identity) : [];
+  if (exact.length === 1) return exact;
+  const detail = detailIdentity(input);
+  if (!detail) return exact;
+  const pool = exact.length ? exact : jobs;
+  const baseUrl = detail.split("#", 1)[0];
+  const byUrl = pool.filter(job => {
+    if (job.sourceUrl !== baseUrl) return false;
+    if (input.sourceJobId?.trim() && job.sourceJobId?.trim() && input.sourceJobId.trim() !== job.sourceJobId.trim()) return false;
+    if (identity && scopedSourceId(job) && identity !== scopedSourceId(job)) return false;
+    return detailIdentity(job) === detail;
+  });
+  return byUrl.length ? byUrl : exact;
+}
+
+export function findMatchingOpportunity(jobs: readonly Opportunity[], input: OpportunitySource): Opportunity | undefined {
+  const matches = sourceMatches(jobs, input);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function addOpportunity(library: OpportunityLibrary, input: OpportunityInput, now?: string): { library: OpportunityLibrary; job: Opportunity; duplicate: boolean } {
   const job = createOpportunity(input, now);
-  const existing = job.sourceUrl ? library.jobs.find((item) => normalizeOpportunityUrl(item.sourceUrl) === job.sourceUrl) : undefined;
+  const matches = sourceMatches(library.jobs, job);
+  if (matches.length > 1) throw new Error("有多条相同来源记录，请在机会库核对岗位编号后再收藏。");
+  const [existing] = matches;
   if (existing) return { library, job: existing, duplicate: true };
   const result = parseLibrary({ ...library, updatedAt: job.updatedAt, jobs: [job, ...library.jobs] });
   return { library: result, job, duplicate: false };
@@ -675,23 +779,268 @@ export function updateOpportunity(library: OpportunityLibrary, id: string, patch
   const jobs = library.jobs.map(job => {
     if (job.id !== id) return job;
     const careerSourceUrl = patch.sourceUrl !== undefined && patch.sourceUrl !== job.sourceUrl ? (patch.sourceUrl.trim() ? patch.sourceUrl : undefined) : job.careerSourceUrl;
-    return parseOpportunity({ ...job, ...patch, careerSourceUrl, id: job.id, application: job.application, materials: job.materials, jdSnapshots: job.jdSnapshots, decisions: job.decisions, createdAt: job.createdAt, updatedAt: at });
+    const next = parseOpportunity({ ...job, ...patch, careerSourceUrl, id: job.id, application: job.application, materials: job.materials, jdSnapshots: job.jdSnapshots, decisions: job.decisions, createdAt: job.createdAt, updatedAt: at });
+    const nextId = scopedSourceId(next);
+    if (nextId && scopedSourceId(job) !== nextId && library.jobs.some(item => item.id !== id && scopedSourceId(item) === nextId)) {
+      throw new Error("机会库存在相同来源岗位编号，请先核对重复岗位。");
+    }
+    return next;
   });
   return parseLibrary({ ...library, jobs, updatedAt: at });
 }
 
+function requiredJob(library: OpportunityLibrary, jobId: string): Opportunity {
+  const job = library.jobs.find(item => item.id === jobId);
+  if (!job) throw Error("岗位不存在，请重新载入机会库。");
+  return job;
+}
+
+function replaceJob(library: OpportunityLibrary, updated: Opportunity, at: string): OpportunityLibrary {
+  const jobs = library.jobs.map(job => job.id === updated.id ? { ...updated, updatedAt: at } : job);
+  return parseLibrary({ ...library, updatedAt: at, jobs });
+}
+
+/** Keep a reference for timeline joins even when the exact posting is unknown.
+ * The UI only labels a version as submitted if an explicit selection or receipt supports it. */
+function submissionJd(job: Opportunity, input: PendingSubmissionInput, at: string, pending?: PendingSubmission) {
+  const { jdChoice, materialId, estimatedAt } = input;
+  const prepared = job.materials.find(row => row.id === materialId)?.preparedJdSnapshotId;
+  const sameMaterial = pending && pending.materialId === materialId;
+  const context = (jdSnapshotId: string, jdBasis: PendingSubmission["jdBasis"]) => ({
+    jdSnapshots: job.jdSnapshots, jdSnapshotId, jdBasis,
+  });
+  if (typeof jdChoice === "object") return context(jdChoice.snapshotId, "selected");
+  if (jdChoice === "current") return { ...captureJd(job, at), jdBasis: "selected" as const };
+  if (!jdChoice && sameMaterial && pending.jdBasis !== "material") {
+    return context(pending.jdSnapshotId, pending.jdBasis ?? "unknown");
+  }
+  if (prepared) {
+    const snapshot = job.jdSnapshots?.find(item => item.id === prepared);
+    const tooLate = snapshot && estimatedAt && laterThanSubmission(snapshot.capturedAt, estimatedAt);
+    return context(prepared, jdChoice === "unknown" || tooLate ? "unknown" : "material");
+  }
+  return { ...captureJd(job, at), jdBasis: "unknown" as const };
+}
+
+/** An omitted legacy choice preserves the original decision. An explicit
+ * choice must agree with the posting already bound to this operation. */
+function assertSamePosting(job: Opportunity, input: PendingSubmissionInput, previous: PendingSubmission | Submission, at: string) {
+  if (!input.jdChoice) return;
+  // Unknown is a statement about the submission, not a selection of today's JD.
+  if (input.jdChoice === "unknown" && (previous.jdBasis ?? "unknown") === "unknown") return;
+  const choice = submissionJd(job, input, at);
+  if (choice.jdSnapshotId !== previous.jdSnapshotId ||
+      (choice.jdBasis === "unknown") !== ((previous.jdBasis ?? "unknown") === "unknown")) {
+    throw Error("岗位版本与原记录不一致，请核对投递时的岗位版本。");
+  }
+}
+
+export function recordSubmissionPending(library: OpportunityLibrary, jobId: string, input: PendingSubmissionInput, now?: string): OpportunityLibrary {
+  const job = requiredJob(library, jobId);
+  const old = job.application;
+  const confirmed = old.applications?.find(row => row.id === input.id);
+  if (confirmed) {
+    if (confirmed.channel.toLowerCase() !== input.channel.trim().toLowerCase() || confirmed.materialId !== input.materialId) {
+      throw Error("同一投递记录的渠道或材料不一致，请核对已有记录。");
+    }
+    assertSamePosting(job, input, confirmed, currentTime(now));
+    return library;
+  }
+  const pending = old.pendingSubmissions ?? [];
+  const previous = pending.find(row => row.id === input.id);
+  if (previous) {
+    assertSamePosting(job, input, previous, currentTime(now));
+    if (previous.channel !== input.channel.trim() || previous.materialId !== input.materialId || previous.estimatedAt !== input.estimatedAt) {
+      throw Error("此待核实记录已存在，请核对原时间、渠道和材料。");
+    }
+    return library;
+  }
+  const at = currentTime(now);
+  const { jdSnapshots, jdSnapshotId, jdBasis } = submissionJd(job, input, at);
+  const item: PendingSubmission = { id: input.id, jobId, recordedAt: at, channel: input.channel.trim(),
+    ...(input.estimatedAt && { estimatedAt: input.estimatedAt }), jdSnapshotId, jdBasis, ...materialReference(job, input.materialId) };
+  return replaceJob(library, { ...job, jdSnapshots, application: { ...old, pendingSubmissions: [...pending, item] } }, at);
+}
+
+export function dismissPendingSubmission(library: OpportunityLibrary, jobId: string, id: string, now?: string): OpportunityLibrary {
+  const job = requiredJob(library, jobId);
+  const pending = job.application.pendingSubmissions ?? [];
+  if (!pending.some(row => row.id === id)) return library;
+  const application = { ...job.application, pendingSubmissions: pending.filter(row => row.id !== id) };
+  return replaceJob(library, { ...job, application }, currentTime(now));
+}
+
+/** Confirmation is a single local mutation for both manual entry and a platform receipt. */
+export function recordSubmission(library: OpportunityLibrary, jobId: string, input: SubmissionInput, now?: string): OpportunityLibrary {
+  return submitApplication(library, requiredJob(library, jobId), input, currentTime(now));
+}
+
+function submitApplication(library: OpportunityLibrary, job: Opportunity, input: SubmissionInput, at: string, plan?: DeliveryPlan): OpportunityLibrary {
+  if (input.confirmed !== true) throw Error("请先确认已在原站实际提交申请。");
+  checkOccurredAt(input.occurredAt, at);
+  const old = job.application;
+  const submissions = old.applications ?? [];
+  const channel = input.channel.trim();
+  const sameAction = (row: Submission) => row.channel.toLowerCase() === channel.toLowerCase()
+    && Date.parse(row.occurredAt) === Date.parse(input.occurredAt);
+  const previous = submissions.find(row => row.id === input.id) ?? submissions.find(sameAction);
+  if (previous && (!sameAction(previous) || previous.materialId !== input.materialId
+    || (plan && previous.deliveryPlanId && previous.deliveryPlanId !== plan.id))) {
+    throw Error("同一投递记录的时间、渠道或材料不一致，请核对已有记录。");
+  }
+  const pending = old.pendingSubmissions?.find(row => row.id === input.id);
+  if (previous) {
+    assertSamePosting(job, { ...input, estimatedAt: input.occurredAt }, previous, at);
+    if (plan?.jdSnapshotId && previous.jdSnapshotId !== plan.jdSnapshotId) {
+      throw Error("岗位版本与投递回执不一致，请核对原记录。");
+    }
+    if (!pending && !plan) return library;
+  }
+  const material = job.materials.find(row => row.id === input.materialId);
+  const sameFile = !previous && !plan && needsMaterialConfirmation(material, input.occurredAt);
+  if (sameFile && input.sameFileConfirmed !== true) throw Error("此材料晚于投递时间，请核对历史材料，确认同一文件或选择版本不详。");
+  const { jdSnapshots, jdSnapshotId, jdBasis } = plan?.jdSnapshotId
+    ? { jdSnapshots: job.jdSnapshots, jdSnapshotId: plan.jdSnapshotId, jdBasis: "receipt" as const }
+    : submissionJd(job, { ...input, estimatedAt: input.occurredAt }, at, pending);
+  const record: Submission = previous ?? {
+    id: input.id, jobId: job.id, occurredAt: input.occurredAt, recordedAt: at, channel,
+    jdSnapshotId, jdBasis, ...materialReference(job, input.materialId),
+    ...(sameFile && { sameFileConfirmed: true as const }), ...(plan ? { deliveryPlanId: plan.id } : {}),
+  };
+  const applications = previous
+    ? submissions.map(row => row === previous && plan ? { ...row, deliveryPlanId: plan.id } : row)
+    : [...submissions, record];
+  const latest = !old.submittedAt || Date.parse(input.occurredAt) >= parseLocalEpoch(old.submittedAt);
+  const promote = !previous && ["saved", "evaluating", "preparing"].includes(old.stage);
+  const application: OpportunityApplication = {
+    ...old, applications,
+    ...(pending && { pendingSubmissions: old.pendingSubmissions!.filter(row => row.id !== input.id) }),
+    ...(latest && { submittedAt: record.occurredAt, channel: channel || old.channel }),
+    ...(promote && { stage: "applied", history: [...old.history, {
+      id: crypto.randomUUID(), stage: "applied" as const, changedAt: at, notes: "", jdSnapshotId,
+    }] }),
+  };
+  return replaceJob(library, { ...job, jdSnapshots, application }, at);
+}
+
+export function recordInterviewInvitation(library: OpportunityLibrary, jobId: string, input: InterviewInvitationInput, now?: string): OpportunityLibrary {
+  return recordInterview(library, jobId, input, false, now);
+}
+
+export function recordDirectInterview(library: OpportunityLibrary, jobId: string, input: DirectInterviewInput, now?: string): OpportunityLibrary {
+  return recordInterview(library, jobId, { ...input, scheduledAt: undefined, channel: "", summary: "", closePrevious: false }, true, now);
+}
+
+/** Preserve the invitation, linked communication and notes under their original round ID. */
+export function changeInterviewSchedule(library: OpportunityLibrary, jobId: string, interviewId: string, change: ScheduleChange, now?: string) {
+  const job = requiredJob(library, jobId);
+  const rounds = job.application.interviews ?? [];
+  const original = rounds.find(row => row.id === interviewId);
+  if (!original || original.kind === "direct") throw Error("找不到本岗位的原邀约。");
+  const at = currentTime(now);
+  if (change.action === "cancel" && original.state === "cancelled") return library;
+  if (change.action === "complete" && original.state === "completed" && original.completedAt === change.completedAt) return library;
+  if (original.state) throw Error("面试已取消或已完成，请核对原轮次。");
+  if (change.action === "schedule" && change.scheduledAt === original.scheduledAt && change.timeZone === original.timeZone) return library;
+  const entry = {
+    action: change.action, recordedAt: at, previousTimeZone: original.timeZone,
+    ...(original.scheduledAt && { previousScheduledAt: original.scheduledAt }),
+  };
+  const next: InterviewInvitation = { ...original, changes: [...original.changes ?? [], entry] };
+  if (change.action === "schedule") {
+    next.scheduledAt = change.scheduledAt;
+    next.timeZone = change.timeZone.trim();
+  } else if (change.action === "complete") {
+    next.state = "completed";
+    next.completedAt = change.completedAt;
+  } else {
+    next.state = "cancelled";
+  }
+  const interviews = rounds.map(row => row === original ? next : row);
+  return replaceJob(library, { ...job, application: { ...job.application, interviews } }, at);
+}
+
+function recordInterview(library: OpportunityLibrary, jobId: string, input: InterviewInvitationInput, direct: boolean, now?: string): OpportunityLibrary {
+  if (input.confirmed !== true) throw Error(direct ? "请确认面试已经发生。" : "请确认已实际收到面试邀请。");
+  const job = requiredJob(library, jobId);
+  const old = job.application;
+  const at = currentTime(now);
+  checkOccurredAt(input.occurredAt, at);
+  const round = input.round.trim();
+  if (!round) throw Error("请填写面试轮次。");
+  const interviews = old.interviews ?? [];
+  const sameInvitation = (item: InterviewInvitation) => (item.kind === "direct") === direct && item.round === round && item.applicationId === input.applicationId
+    && Date.parse(item.occurredAt) === Date.parse(input.occurredAt);
+  const previous = interviews.find(row => row.id === input.id) ?? interviews.find(sameInvitation);
+  if (previous) {
+    if (!direct && previous.id === input.id && sameInvitation(previous) && !previous.scheduledAt && input.scheduledAt
+      && !previous.state && previous.channel === input.channel.trim() && previous.summary === input.summary.trim()) {
+      return changeInterviewSchedule(library, jobId, previous.id, { action: "schedule", scheduledAt: input.scheduledAt, timeZone: input.timeZone }, at);
+    }
+    if (!sameInvitation(previous) || previous.scheduledAt !== input.scheduledAt || previous.timeZone !== input.timeZone.trim()
+      || previous.channel !== input.channel.trim() || previous.summary !== input.summary.trim()) {
+      throw Error("此轮面试邀约已记录，请核对原时间和沟通内容。");
+    }
+    return library;
+  }
+  if (interviews.some(row => !row.state && row.kind !== "direct" && interviewRoundKey(row) === interviewRoundKey(input))) {
+    throw Error("已有这轮邀约，请在原轮次确认时间、改期或标记已面试。另一轮请使用不同名称。");
+  }
+  const submission = old.applications?.find(row => row.id === input.applicationId);
+  if (input.applicationId && !submission) throw Error("对应的投递记录不属于当前岗位。");
+  const { jdSnapshots, jdSnapshotId } = submission
+    ? { jdSnapshots: job.jdSnapshots, jdSnapshotId: submission.jdSnapshotId } : captureJd(job, at);
+  const closePrevious = input.closePrevious === true && !!(old.nextAction || old.nextActionAt);
+  const interview: InterviewInvitation = {
+    id: input.id, jobId, ...(input.applicationId && { applicationId: input.applicationId }), jdSnapshotId,
+    ...(direct ? { kind: "direct" as const } : { communicationId: crypto.randomUUID() }),
+    occurredAt: input.occurredAt, recordedAt: at, round, timeZone: input.timeZone.trim(), ...(input.scheduledAt && { scheduledAt: input.scheduledAt }),
+    channel: input.channel.trim(), summary: input.summary.trim(),
+    ...(closePrevious && { closedFollowup: { text: old.nextAction, ...(old.nextActionAt && { at: old.nextActionAt }) } }),
+  };
+  const promote = ["saved", "evaluating", "preparing", "applied"].includes(old.stage);
+  const application: OpportunityApplication = {
+    ...old, interviews: [...interviews, interview],
+    communications: direct ? old.communications : [...old.communications, invitationCommunication(interview, old.contactName)],
+    ...(closePrevious && { nextAction: "", nextActionAt: undefined }),
+    ...(promote && { stage: "interview", history: [...old.history, {
+      id: crypto.randomUUID(), stage: "interview" as const, changedAt: at, notes: round, jdSnapshotId,
+    }] }),
+  };
+  return replaceJob(library, { ...job, jdSnapshots, application }, at);
+}
+
 export function prepareOpportunityDelivery(library: OpportunityLibrary, id: string, input: DeliveryInput, now = new Date().toISOString()): OpportunityLibrary {
-  const job = library.jobs.find(item => item.id === id);
-  if (!job) throw new Error("岗位不存在，请重新载入机会库。");
+  const job = requiredJob(library, id);
   const deliveryPlans = createDeliveryPlan(job, input, job.deliveryPlans ?? [], now);
-  return parseLibrary({ ...library, updatedAt: now, jobs: library.jobs.map(item => item.id === id ? { ...item, deliveryPlans, updatedAt: now } : item) });
+  if (input.action !== "application") return replaceJob(library, { ...job, deliveryPlans }, now);
+  const { jdSnapshots, jdSnapshotId } = captureJd(job, now);
+  deliveryPlans.at(-1)!.jdSnapshotId = jdSnapshotId;
+  return replaceJob(library, { ...job, jdSnapshots, deliveryPlans }, now);
 }
 
 export function commandOpportunityDelivery(library: OpportunityLibrary, jobId: string, planId: string, command: DeliveryCommand, now = new Date().toISOString()): OpportunityLibrary {
-  const job = library.jobs.find(item => item.id === jobId);
-  if (!job) throw new Error("岗位不存在，请重新载入机会库。");
+  const job = requiredJob(library, jobId);
+  const prior = job.deliveryPlans?.find(plan => plan.id === planId);
+  const last = prior?.receipts.at(-1);
+  if (command.kind === "receipt" && command.confirmed && last && command.receipt.outcome === last.outcome
+    && command.receipt.note.trim() === last.note && command.receipt.basis === last.basis
+    && Date.parse(command.receipt.occurredAt) === Date.parse(last.occurredAt)) return library;
   const deliveryPlans = transitionDelivery(job.deliveryPlans ?? [], planId, job, command, now);
-  return parseLibrary({ ...library, updatedAt: now, jobs: library.jobs.map(item => item.id === jobId ? { ...item, deliveryPlans, updatedAt: now } : item) });
+  const plan = deliveryPlans.find(item => item.id === planId)!;
+  if (plan.action !== "application" || plan.status !== "confirmed") return replaceJob(library, { ...job, deliveryPlans }, now);
+  let jdSnapshots = job.jdSnapshots;
+  if (!plan.jdSnapshotId) {
+    // A legacy handoff may have outlived the original JD. Reconstruct only fields actually frozen then.
+    const snapshot = { ...originalDeliveryTarget(plan), id: crypto.randomUUID(), capturedAt: plan.createdAt };
+    plan.jdSnapshotId = snapshot.id;
+    jdSnapshots = [...jdSnapshots ?? [], snapshot];
+  }
+  const original = job.materials.find(row => row.id === plan.materialId && row.markdown === plan.materialSnapshot?.markdown);
+  const channel = { boss: "BOSS直聘", "51job": "51job", liepin: "猎聘" }[plan.platform];
+  return submitApplication(library, { ...job, deliveryPlans, jdSnapshots }, {
+    id: "delivery:" + plan.id, confirmed: true, occurredAt: plan.receipts.at(-1)!.occurredAt, channel, materialId: original?.id,
+  }, now, plan);
 }
 
 export function updateApplication(library: OpportunityLibrary, id: string, patch: { stage: ApplicationStage; notes?: string; nextAction?: string; nextActionAt?: string; channel?: string; contactName?: string; contactDetails?: string }, options: { submittedConfirmed?: boolean; now?: string } = {}): OpportunityLibrary {
@@ -700,10 +1049,15 @@ export function updateApplication(library: OpportunityLibrary, id: string, patch
   const at = currentTime(options.now);
   const old = existing.application;
   if (patch.stage === "applied" && old.stage !== "applied" && !old.submittedAt && !options.submittedConfirmed) throw new Error("请明确确认已在原网站提交申请，打开链接不会记为已投递。");
-  const capture = old.stage !== patch.stage ? captureJd(existing, at) : undefined;
+  const firstSubmission = patch.stage === "applied" && options.submittedConfirmed === true && !old.submittedAt;
+  const capture = old.stage !== patch.stage || firstSubmission ? captureJd(existing, at) : undefined;
   const application: OpportunityApplication = {
     ...old, ...patch,
-    submittedAt: old.submittedAt ?? (patch.stage === "applied" && options.submittedConfirmed ? at : undefined),
+    submittedAt: firstSubmission ? at : old.submittedAt,
+    ...(firstSubmission && capture && { applications: [...old.applications ?? [], {
+      id: crypto.randomUUID(), jobId: id, channel: patch.channel ?? old.channel,
+      occurredAt: at, recordedAt: at, jdSnapshotId: capture.jdSnapshotId,
+    }] }),
     history: old.stage === patch.stage ? old.history : [...old.history, { id: crypto.randomUUID(), stage: patch.stage, changedAt: at, notes: patch.notes ?? "", jdSnapshotId: capture?.jdSnapshotId }],
   };
   return parseLibrary({ ...library, updatedAt: at, jobs: library.jobs.map((job) => job.id === id ? { ...job, application, ...(capture ? { jdSnapshots: capture.jdSnapshots } : {}), updatedAt: at } : job) });
@@ -822,6 +1176,7 @@ export function reviewOpportunityEvent(library: OpportunityLibrary, jobId: strin
 export function deleteApplicationCommunication(library: OpportunityLibrary, id: string, communicationId: string, now?: string): OpportunityLibrary {
   const job = library.jobs.find((item) => item.id === id);
   if (!job?.application.communications.some((item) => item.id === communicationId)) throw new Error("沟通记录不存在，请重新载入机会库。");
+  if (job.application.interviews?.some(item => item.communicationId === communicationId)) throw Error("此沟通记录对应已登记的面试邀约，不能单独删除。");
   const at = currentTime(now);
   const actions = job.application.actions?.map(action => {
     const unlinkFeedback = (review: OpportunityEventReview) => review.feedbackCommunicationId === communicationId ? { ...review, feedbackCommunicationId: undefined } : review;
@@ -830,7 +1185,16 @@ export function deleteApplicationCommunication(library: OpportunityLibrary, id: 
   return parseLibrary({ ...library, updatedAt: at, jobs: library.jobs.map((item) => item.id === id ? { ...item, application: { ...item.application, ...(actions ? { actions } : {}), communications: item.application.communications.filter((entry) => entry.id !== communicationId) }, updatedAt: at } : item) });
 }
 
+export function setOpportunityStarred(library: OpportunityLibrary, id: string, starred: boolean, now?: string): OpportunityLibrary {
+  const job = library.jobs.find(item => item.id === id);
+  if (!job) throw new Error("岗位不存在，请重新载入机会库。");
+  if (starred === !job.unstarredAt) return library;
+  const at = currentTime(now);
+  return updateOpportunity(library, id, { unstarredAt: starred ? undefined : at }, at);
+}
+
 export function deleteOpportunity(library: OpportunityLibrary, id: string, now?: string): OpportunityLibrary {
+  if (hasInterviewNotesForJob(id)) throw Error("本岗位还有面试复盘，请在原文档中先处理笔记，或选择取消收藏。");
   return parseLibrary({ ...library, updatedAt: currentTime(now), jobs: library.jobs.filter((job) => job.id !== id) });
 }
 
@@ -839,14 +1203,20 @@ export function recordOpportunityMaterial(library: OpportunityLibrary, id: strin
   const job = library.jobs.find((item) => item.id === id);
   if (!job) throw new Error("岗位不存在，请重新载入机会库。");
   const at = currentTime(now);
-  const materials = parseMaterials([...(job.materials ?? []), { ...input, id: crypto.randomUUID(), createdAt: at }]);
-  return parseLibrary({ ...library, updatedAt: at, jobs: library.jobs.map((item) => item.id === id ? { ...item, materials, updatedAt: at } : item) });
+  const { jdSnapshots, jdSnapshotId } = input.preparedJdSnapshotId !== undefined
+    ? { jdSnapshots: job.jdSnapshots, jdSnapshotId: input.preparedJdSnapshotId } : captureJd(job, at);
+  const material = { ...input, id: crypto.randomUUID(), createdAt: at, preparedJdSnapshotId: jdSnapshotId };
+  return replaceJob(library, { ...job, jdSnapshots, materials: [...job.materials, material] }, at);
 }
 
 export function deleteOpportunityMaterial(library: OpportunityLibrary, id: string, materialId: string, now?: string): OpportunityLibrary {
   const job = library.jobs.find((item) => item.id === id);
   if (!job) throw new Error("岗位不存在，请重新载入机会库。");
   if (!job.materials.some((item) => item.id === materialId)) throw new Error("材料快照不存在，请重新载入机会库。");
+  if ([...job.application.applications ?? [], ...job.application.pendingSubmissions ?? []].some(item => item.materialId === materialId)
+    || job.deliveryPlans?.some(plan => plan.materialId === materialId && plan.action === "application" && ["handed_off", "outcome_unknown"].includes(plan.status))) {
+    throw Error("此材料已关联实际申请或待核实的投递，请保留原始快照。");
+  }
   const at = currentTime(now);
   // An explicit deletion removes the link as well, keeping the rest of the review.
   function unlink<T extends EventContext>(event: T): T {
@@ -864,6 +1234,8 @@ export function deleteOpportunityMaterial(library: OpportunityLibrary, id: strin
 export function queryOpportunities(library: OpportunityLibrary, filters: OpportunityFilters = {}): Opportunity[] {
   const search = filters.search?.trim().toLocaleLowerCase();
   return library.jobs.filter((job) => {
+    if (filters.bookmark === "starred" && job.unstarredAt) return false;
+    if (filters.bookmark === "unstarred" && !job.unstarredAt) return false;
     if (filters.market && filters.market !== "all" && job.market !== filters.market) return false;
     if (filters.stage && filters.stage !== "all" && job.application.stage !== filters.stage) return false;
     if (filters.status && filters.status !== "all" && job.status !== filters.status) return false;
@@ -903,12 +1275,11 @@ export function mergeOpportunityLibraries(current: OpportunityLibrary, incoming:
   const clean = parseLibrary(incoming);
   const jobs = [...current.jobs];
   const ids = new Set(jobs.map((job) => job.id));
-  const urls = new Set(jobs.map((job) => job.sourceUrl).filter(Boolean));
   let added = 0;
   let duplicates = 0;
   for (const job of clean.jobs) {
-    if (ids.has(job.id) || (job.sourceUrl && urls.has(job.sourceUrl))) { duplicates += 1; continue; }
-    jobs.push(job); ids.add(job.id); if (job.sourceUrl) urls.add(job.sourceUrl); added += 1;
+    if (ids.has(job.id) || sourceMatches(current.jobs, job).length) { duplicates += 1; continue; }
+    jobs.push(job); ids.add(job.id); added += 1;
   }
   return { library: parseLibrary({ ...current, jobs, updatedAt: currentTime(now) }), added, duplicates };
 }
@@ -922,7 +1293,7 @@ function csvCell(value: string): string {
 }
 
 export function exportOpportunitiesCsv(jobs: Opportunity[]): string {
-  const headers = ["岗位编号", "公司", "职位", "市场", "国家/地区", "省/州", "城市", "工作方式", "远程允许地区", "薪资原文", "招聘类型", "岗位状态", "投递阶段", "来源平台", "发布主体", "详情来源", "申请链接", "发现渠道", "来源岗位编号", "来源发布时间原文", "来源发布时间", "平台更新时间", "首次发现时间", "采集时间", "最近核验时间", "最近核验方式", "确认提交时间", "下一步", "下一步时间", "备注", "JD正文", "材料快照", "申请截止原文", "明确截止日期", "申请渠道", "联系人", "联系方式", "实际沟通记录JSON"];
-  const rows = jobs.map((job) => [job.id, job.company, job.title, job.market, job.location.country, job.location.region, job.location.city, job.workMode, job.remoteEligibleRegions.join("；"), job.salaryText, job.employmentType, job.status, job.application.stage, job.sourcePlatform, job.publisherType, job.sourceUrl, job.applicationUrl, job.discoveryUrl, job.sourceJobId ?? "", job.sourcePublishedText ?? "", job.sourcePublishedAt ?? "", job.sourceUpdatedAt ?? "", job.firstDiscoveredAt, job.collectedAt, job.lastVerifiedAt ?? "", job.lastVerificationMethod ?? "unknown", job.application.submittedAt ?? "", job.application.nextAction, job.application.nextActionAt ?? "", job.application.notes, job.description, (job.materials ?? []).map((material) => `${material.resumeName} (${material.locale}, ${material.createdAt})`).join("；"), job.applicationDeadlineText ?? "", job.applicationDeadlineDate ?? "", job.application.channel, job.application.contactName, job.application.contactDetails, JSON.stringify(job.application.communications)]);
+  const headers = ["岗位编号", "公司", "职位", "市场", "国家/地区", "省/州", "城市", "工作方式", "远程允许地区", "薪资原文", "招聘类型", "岗位状态", "投递阶段", "来源平台", "发布主体", "详情来源", "申请链接", "发现渠道", "来源岗位编号", "来源发布时间原文", "来源发布时间", "平台更新时间", "首次发现时间", "采集时间", "最近核验时间", "最近核验方式", "确认提交时间", "下一步", "下一步时间", "备注", "JD正文", "材料快照", "申请截止原文", "明确截止日期", "申请渠道", "联系人", "联系方式", "实际沟通记录JSON", "收藏状态", "取消收藏时间"];
+  const rows = jobs.map((job) => [job.id, job.company, job.title, job.market, job.location.country, job.location.region, job.location.city, job.workMode, job.remoteEligibleRegions.join("；"), job.salaryText, job.employmentType, job.status, job.application.stage, job.sourcePlatform, job.publisherType, job.sourceUrl, job.applicationUrl, job.discoveryUrl, job.sourceJobId ?? "", job.sourcePublishedText ?? "", job.sourcePublishedAt ?? "", job.sourceUpdatedAt ?? "", job.firstDiscoveredAt, job.collectedAt, job.lastVerifiedAt ?? "", job.lastVerificationMethod ?? "unknown", job.application.submittedAt ?? "", job.application.nextAction, job.application.nextActionAt ?? "", job.application.notes, job.description, (job.materials ?? []).map((material) => `${material.resumeName} (${material.locale}, ${material.createdAt})`).join("；"), job.applicationDeadlineText ?? "", job.applicationDeadlineDate ?? "", job.application.channel, job.application.contactName, job.application.contactDetails, JSON.stringify(job.application.communications), job.unstarredAt ? "已取消收藏" : "已收藏", job.unstarredAt ?? ""]);
   return `\uFEFF${[headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
 }

@@ -47,3 +47,10 @@ test("tailoring intent opens consent only for explicit preparation, not ordinary
   for (const text of ["针对这个岗位，帮我准备定制简历", "请根据这个职位优化简历", "Tailor my resume for this job"]) assert.equal(isCareerTailoringRequest(text), true);
   for (const text of ["如何设计定制简历Agent系统？", "解释一下这个岗位", "聊聊我的简历", "帮我改这一句话"]) assert.equal(isCareerTailoringRequest(text), false);
 });
+
+test("a valid quote cannot authorize an additional withdrawn citation", () => {
+  const task = fixture();
+  task.evidence.push({ ...task.evidence[0]!, id: "withdrawn", revokedSource: true, excerpt: "[已撤回来源]" });
+  task.facts[0]!.evidenceIds.push("withdrawn");
+  assert.throws(() => approveCareerTaskStatement(createInitialDocument().factBase, task, "fact-1"), /撤回/);
+});

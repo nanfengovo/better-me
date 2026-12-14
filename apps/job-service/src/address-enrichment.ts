@@ -34,7 +34,7 @@ export function createAddressEnrichmentTool(repository: Pick<JobRepository, "rea
     inputSchema: PlanAddressEnrichmentInputSchema, outputSchema: AddressEnrichmentPlanSchema,
     execute: async (input, context) => {
       context.throwIfCancelled();
-      const current = await repository.readSnapshot();
+      const current = await repository.readSnapshot({ actorScope: context.actorScope });
       context.throwIfCancelled();
       if (current.revision !== input.expectedRevision) throw new ToolError("stale-version");
       // Source baselines contain neither local area nor office overlays. Both

@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { AtlasDatasetSchema, type AtlasDataset } from "@better-me/opportunities";
+import { createJobApplication } from "../src/application.js";
 import { openJobRepository } from "../src/repository.js";
 import { createDatasetBaselineStore } from "../src/dataset-baseline.js";
-import { BaselineResponseSchema, BASELINE_MAX_BYTES, BASELINE_MAX_ENTITIES, type BaselinePage } from "../src/dataset-baseline-contract.js";
-import { DATASET_TABLES, datasetEntityId, applyDatasetDelta } from "../src/dataset-sync-contract.js";
+import { BaselineResponseSchema, BASELINE_MAX_BYTES, BASELINE_MAX_ENTITIES, type BaselinePage, type BaselineResponse } from "../src/dataset-baseline-contract.js";
+import { DATASET_TABLES, datasetEntityId, applyDatasetDelta, type DatasetSyncResponse } from "../src/dataset-sync-contract.js";
 import { syntheticAtlas } from "./synthetic-atlas.js";
 
 const owner = "synthetic-baseline-owner";
@@ -173,4 +174,94 @@ test("idle expiration, absolute lifetime, owner isolation, release and capacity 
     store.closeSession(fresh.session, owner); assert.equal(store.read({}, owner).kind, "page");
     time = 252; const afterIdle = store.read({}, owner); assert.equal(afterIdle.kind, "page");
   } finally { store.close(); await f.close(); }
+});
+
+test("owner sync isolates confirmations, version cursors and pinned baseline rows across identity switches", async () => {
+  const f = await fixture();
+  const reader = openJobRepository(f.path, { readOnly: true });
+  const app = createJobApplication({ repository: reader, backgroundEnrichment: false });
+  const execute = async <T>(actorScope: string, tool: string, input: object = {}) => {
+    const result = await app.registry.execute<T>(tool, input, {
+      actorScope, requestId: "synthetic-owner", signal: new AbortController().signal, allowedEffects: ["read-index"],
+      budget: { requests: 0, bytes: 2_000_000, timeoutMs: 5_000 },
+    });
+    assert.equal(result.ok, true);
+    return result.value;
+  };
+  const local = "local-owner", other = "owner:other", third = "owner:third";
+  const sync = (scope: string, cursor?: BaselinePage["cursor"], paged = false) =>
+    execute<DatasetSyncResponse>(scope, paged ? "jobs.sync-pages" : "jobs.sync-public", cursor ? { cursor } : {});
+  const page = (scope: string, cursor?: BaselinePage["next"]) =>
+    execute<BaselineResponse>(scope, "jobs.baseline-page", cursor ? { page: cursor } : {});
+  try {
+    const seed = syntheticAtlas(80);
+    await f.repo.importSnapshot(seed, options("seed"));
+    const initial = await sync(other);
+    assert.equal(initial.kind, "snapshot");
+    const confirm = async (actorScope: string, index: number, expectedRevision: number) => {
+      const input = {
+        jobId: seed.jobs[index]!.id, locationId: seed.locations[index]!.id, expectedRevision,
+        proposal: { locationKind: "office" as const, countryCode: "CN", area: { kind: "china-catalog" as const, provinceCode: "31", cityCode: "3101", districtCode: "310115" } },
+        reason: "Synthetic area confirmation",
+      };
+      const { previewFingerprint } = await f.repo.previewLocationConfirmation(input, { actorScope });
+      return f.repo.confirmLocation({ ...input, previewFingerprint, reviewed: true }, { actorScope, idempotencyKey: "confirm", expectedRevision });
+    };
+    const localDecision = await confirm(local, 1, 1);
+    const afterLocal = await sync(other);
+    assert.equal(afterLocal.kind, "snapshot");
+    assert.ok(!JSON.stringify(afterLocal).includes(localDecision.decisionId));
+    const reset = await sync(other, initial.cursor, true);
+    assert.equal(reset.kind, "delta");
+    assert.deepEqual(reset.to, afterLocal.cursor);
+    assert.deepEqual(applyDatasetDelta(initial.dataset, initial.cursor, reset), afterLocal.dataset);
+    assert.ok(DATASET_TABLES.every(table => !reset.upserts[table].length && !reset.deletes[table].length));
+    const ownDecision = await confirm(other, 2, 2);
+    const expected = await execute<AtlasDataset>(other, "jobs.export-public");
+    const update = await sync(other, afterLocal.cursor);
+    assert.equal(update.kind, "delta");
+    assert.deepEqual(applyDatasetDelta(afterLocal.dataset, afterLocal.cursor, update), expected);
+    assert.ok(JSON.stringify(update).includes(ownDecision.decisionId));
+    assert.ok(!JSON.stringify(update).includes(localDecision.decisionId));
+    const current = await sync(other);
+    assert.equal(current.kind, "snapshot");
+    assert.deepEqual(current.dataset, expected);
+    assert.ok(JSON.stringify(current).includes(ownDecision.decisionId));
+    const localSnapshot = await sync(local);
+    assert.equal(localSnapshot.kind, "snapshot");
+    assert.ok(JSON.stringify(localSnapshot).includes(localDecision.decisionId));
+    assert.ok(!JSON.stringify(localSnapshot).includes(ownDecision.decisionId));
+    assert.notEqual(current.cursor.epoch, localSnapshot.cursor.epoch);
+    assert.equal((await sync(other, current.cursor, true)).kind, "unchanged");
+    for (const [scope, cursor] of [[third, current.cursor], [local, current.cursor], [other, localSnapshot.cursor]] as const) {
+      const switched = await sync(scope, cursor, true);
+      assert.equal(switched.kind, "baseline-required");
+      assert.equal(switched.reason, "store-changed");
+    }
+    const first = await page(other);
+    assert.equal(first.kind, "page");
+    assert.deepEqual(first.cursor, current.cursor);
+    assert.ok(first.next);
+    assert.equal((await page(local, first.next)).kind, "expired");
+    assert.equal((await page(third, first.next)).kind, "expired");
+    await execute(third, "jobs.baseline-close", { session: first.session });
+    await f.repo.importSnapshot(syntheticAtlas(1, "concurrent"), { ...options("concurrent"), expectedRevision: 3 });
+    const pages = [first];
+    let next = first.next;
+    for (;;) {
+      const value = await page(other, next);
+      assert.equal(value.kind, "page");
+      assert.deepEqual(await page(other, next), value);
+      assert.deepEqual(value.cursor, current.cursor);
+      pages.push(value);
+      if (!value.next) break;
+      next = value.next;
+    }
+    assert.deepEqual(collect(pages), AtlasDatasetSchema.parse(expected));
+    assert.ok(!JSON.stringify(pages).includes(localDecision.decisionId));
+    const afterPages = await sync(other, current.cursor, true);
+    assert.equal(afterPages.kind, "delta");
+    assert.deepEqual(applyDatasetDelta(collect(pages), first.cursor, afterPages), await execute<AtlasDataset>(other, "jobs.export-public"));
+    assert.equal((await sync(local, localSnapshot.cursor, true)).kind, "delta");
+  } finally { await app.shutdown(); reader.close(); await f.close(); }
 });

@@ -3,6 +3,7 @@ import test from "node:test";
 import { queryJobs, type JobQueryInput } from "@better-me/opportunities";
 import { extractRecommendationProfile } from "../src/lib/resume-job-recommendations";
 import { readIndexRecommendationCandidates } from "../src/lib/resume-job-source";
+import { activatePrincipal } from "../src/lib/identity";
 import { fixtureResume, recommendationDataset } from "./fixtures/resume-recommendations";
 
 const endpoint = "http://127.0.0.1:5178";
@@ -137,6 +138,7 @@ test("publishes successful candidates before a slow term finishes and bounds tha
 });
 
 test("reuses only recent candidates for the same connection and query; explicit refresh bypasses cache", async context => {
+  context.after(() => activatePrincipal(undefined));
   let calls = 0;
   context.mock.method(globalThis, "fetch", async (_input: unknown, init: RequestInit) => { calls++; return reply(JSON.parse(String(init.body))); });
   const profile = extractRecommendationProfile(fixtureResume);
@@ -145,6 +147,9 @@ test("reuses only recent candidates for the same connection and query; explicit 
   const cached = await read(); assert.equal(calls, 4); assert.equal(cached.cached, true);
   await read("cache-test", true); assert.equal(calls, 8);
   await read("different-connection"); assert.equal(calls, 12);
+  activatePrincipal({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", username: "synthetic", displayName: "Synthetic" });
+  assert.equal((await read()).cached, undefined);
+  assert.equal(calls, 16, "a new login cannot reuse the previous generation's jobs");
 });
 
 test("reserves a bounded retrieval lane for a selected career direction and expands that lane beyond the home city", async context => {

@@ -16,7 +16,7 @@ import type { AtlasPageOptions, AtlasPageResult, SnapshotOptions } from "./clien
 import type { AtlasCoverageOptions } from "./coverage";
 import { ATLAS_CHUNK_SIZE, ATLAS_TABLES, emptyComputeSnapshot, type AtlasMapReferencesHandle, type AtlasMetadata, type ComputeOperation, type ComputeRequest, type ComputeResponse } from "./compute-protocol";
 import type { AtlasBrowseBinding } from "./browse-reader";
-import { currentPrincipal } from "../../lib/identity";
+import { atlasReadScope, atlasDatasetScope, bindAtlasDataset, currentAtlasDataset } from "./read-identity";
 
 export type AtlasComputePort = {
   postMessage(message: ComputeRequest): void;
@@ -29,7 +29,7 @@ type Installed = { key: string; valid: boolean; ready: Promise<void>; data: Atla
 type Pending = {
   resolve(value: unknown): void; reject(reason: unknown): void; cleanup(): void;
   snapshot?: AtlasDataset; snapshotKey?: string; page?: AtlasPageResult;
-  browseConnection?: Pick<AtlasBrowseBinding, "endpoint" | "token">; browseId?: string;
+  ownerId?: string; browseConnection?: Pick<AtlasBrowseBinding, "endpoint" | "token">; browseId?: string;
   knownSnapshots?: Map<string, AtlasDataset>; patch?: { base: AtlasDataset; delta: DatasetDelta };
   preview?: AtlasDataset; fragment?: DatasetUpserts; previewHeader?: Pick<AtlasDataset, "schemaVersion" | "revision">;
   onProgress?: SnapshotOptions["onProgress"];
@@ -86,8 +86,9 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
     if (pending.get(id) !== item || !item.snapshotKey) return;
     if ("view" in data && data.view === "browse") {
       if (!item.browseConnection || !item.browseId) { fail(); return; }
-      browseBindings.set(data, { ...item.browseConnection, id: item.browseId });
+      browseBindings.set(data, { ...item.browseConnection, id: item.browseId, ownerId: item.ownerId });
     }
+    bindAtlasDataset(data, item.ownerId);
     pending.delete(id); item.cleanup();
     const record: Installed = { key: item.snapshotKey, valid: true, ready: Promise.resolve(), data };
     byData.set(data, record); remember(record); item.resolve(data);
@@ -113,6 +114,7 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
           await yieldTask();
         }
         if (pending.get(message.id) !== item) return;
+        bindAtlasDataset(data, item.ownerId);
         const record: Installed = { key: item.snapshotKey, data, valid: true, ready: Promise.resolve() };
         byData.set(data, record); remember(record); item.knownSnapshots?.set(record.key, data);
         item.preview = data; item.fragment = undefined;
@@ -207,18 +209,19 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
     }).catch(error => { record.valid = false; installed.delete(record.key); throw error; });
     await record.ready; return record;
   }
-  async function onSnapshot<T>(data: AtlasDataset, operation: (key: string) => ComputeOperation, signal?: AbortSignal): Promise<T> {
+  async function onSnapshot<T>(data: AtlasDataset, operation: (key: string) => ComputeOperation, observerSignal?: AbortSignal): Promise<T> {
+    const { signal } = atlasDatasetScope(data, observerSignal);
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
       const upload = ensureSnapshot(data);
       // An observer can stop waiting immediately without cancelling the shared
       // upload that a newer search/metadata request may still need.
-      const record = await (signal ? new Promise<Installed>((resolve, reject) => {
+      const record = await new Promise<Installed>((resolve, reject) => {
         const abort = () => { signal.removeEventListener("abort", abort); reject(signal.reason); };
         signal.addEventListener("abort", abort, { once: true });
         if (signal.aborted) abort();
         void upload.then(value => { signal.removeEventListener("abort", abort); resolve(value); }, error => { signal.removeEventListener("abort", abort); reject(error); });
-      }) : upload);
+      });
       signal?.throwIfAborted();
       try { return await request<T>(id => port.postMessage({ type: "run", id, operation: operation(record.key) }), signal); }
       catch (error) {
@@ -227,16 +230,16 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
       }
     }
   }
-  function readSnapshot(endpoint: string, token: string, { signal, maxBytes, onProgress, view, ownerId: explicitOwnerId }: SnapshotOptions = {}): Promise<AtlasDataset> {
-    if (signal?.aborted) return Promise.reject(signal.reason);
-    const ownerId = explicitOwnerId ?? currentPrincipal()?.id;
+  async function readSnapshot(endpoint: string, token: string, options: SnapshotOptions = {}): Promise<AtlasDataset> {
+    const { signal, maxBytes, onProgress, view, ownerId } = atlasReadScope(options);
     const key = JSON.stringify([endpoint, token, ownerId ?? null, maxBytes, view]);
     let sharedRead = reads.get(key);
     if (!sharedRead) {
       const controller = new AbortController();
       const listeners = new Set<NonNullable<SnapshotOptions["onProgress"]>>();
       const promise = request<AtlasDataset>(id => {
-        const known = new Map([...installed].filter(([, record]) => record.valid).map(([name, record]) => [name, record.data]));
+        const known = new Map([...installed].filter(([, record]) => record.valid && currentAtlasDataset(record.data, ownerId)).map(([name, record]) => [name, record.data]));
+        pending.get(id)!.ownerId = ownerId;
         pending.get(id)!.knownSnapshots = known;
         if (view === "browse") pending.get(id)!.browseConnection = { endpoint, token };
         pending.get(id)!.onProgress = async (data, progress) => {
@@ -302,7 +305,7 @@ export function createAtlasComputeClient(port: AtlasComputePort, options: { yiel
     async mapReferences(data: AtlasDataset, endpoint: string, token: string, signal?: AbortSignal): Promise<MapReferencesResult | undefined> {
       const handle = await onSnapshot<AtlasMapReferencesHandle | null>(
         data,
-        snapshot => ({ kind: "mapReferences", snapshot, endpoint, token }),
+        snapshot => ({ kind: "mapReferences", snapshot, endpoint, token, ownerId: atlasDatasetScope(data).ownerId }),
         signal,
       );
       if (!handle) return undefined;

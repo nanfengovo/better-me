@@ -1,7 +1,5 @@
 /* 今日与目标中枢 (ContinuityHomeWorkspace)
    Archetype: Deep Obsidian-Ice Command Hero × Specular Top-Rim Bento Hub */
-@import "../design-system/tokens.css";
-@import "../design-system/primitives.css";
 
 .continuity-home-scroll {
   flex: 1 1 auto;
@@ -1148,6 +1146,18 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-sta
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+button.continuity-inbox-hint {
+  font-family: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: start;
+  cursor: pointer;
+}
+
+button.continuity-inbox-hint:hover,
+button.continuity-inbox-hint:focus-visible { color: var(--ui-text); }
 
 .continuity-tag {
   display: inline-flex;

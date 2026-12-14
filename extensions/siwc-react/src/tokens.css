@@ -12,6 +12,7 @@
   font-weight: 400 600;
   font-display: swap;
 }
+@layer plugin {
 :root {
   --siwc-font-ui: "SIWC Inter", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --siwc-font-heading: "SIWC Open Sans", "Open Sans", sans-serif;
@@ -89,4 +90,5 @@
   --siwc-action-gap: 8px;
   --siwc-action-padding-block: 11px;
   --siwc-action-padding-inline: 16px;
+}
 }

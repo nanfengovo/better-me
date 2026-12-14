@@ -22,10 +22,11 @@ import {
 } from "./browse-idb-cache";
 import type { AtlasPageOptions } from "./client";
 import type { SyncedSnapshot } from "./snapshot-sync";
-import { currentPrincipal } from "../../lib/identity";
+import { identityGenerationSnapshot } from "../../lib/identity";
+import { atlasReadScope, bindAtlasDataset, atlasDatasetScope } from "./read-identity";
 
 const invalid = () => new AtlasClientError("invalid-response", "岗位浏览投影或版本不一致，请重新读取索引；已入库数据不受影响。");
-export type AtlasBrowseBinding = { endpoint: string; token: string; id: string };
+export type AtlasBrowseBinding = { endpoint: string; token: string; id: string; ownerId?: string };
 type State = { data?: AtlasDataset; binding?: AtlasBrowseBinding; epoch?: string; tail: Promise<unknown> };
 
 const BROWSE_ID_RE = /^[a-f0-9]{32}$/;
@@ -100,7 +101,7 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
     return cached;
   }
   async function request(binding: AtlasBrowseBinding, path: string, body: unknown, signal?: AbortSignal) {
-    const result = await readAtlasEnvelope(binding.endpoint, binding.token, { signal }, { path, body });
+    const result = await readAtlasEnvelope(binding.endpoint, binding.token, { signal, ownerId: binding.ownerId }, { path, body });
     if (!result.supported) throw invalid(); return result.value;
   }
   return {
@@ -108,11 +109,13 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
     binding: (data: AtlasDataset) => bindings.get(data),
     attach: (data: AtlasDataset, binding: AtlasBrowseBinding) => {
       if (!("view" in data) || data.view !== "browse") throw invalid();
+      bindAtlasDataset(data, binding.ownerId);
       bindings.set(data, binding);
     },
     async read(endpoint: string, token: string, options: SnapshotOptions): Promise<SyncedSnapshot | undefined> {
-      const effectiveOwnerId = options.ownerId ?? currentPrincipal()?.id;
-      const key = JSON.stringify([endpoint, token, effectiveOwnerId ?? null, options.maxBytes]);
+      options = atlasReadScope(options);
+      const effectiveOwnerId = options.ownerId;
+      const key = JSON.stringify([endpoint, token, effectiveOwnerId ?? null, options.maxBytes, identityGenerationSnapshot()]);
       const state = states.get(key) ?? { tail: Promise.resolve() };
       states.delete(key); states.set(key, state);
       while (states.size > 3) states.delete(states.keys().next().value!);
@@ -136,17 +139,18 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
             allowUnsupported: true,
           },
         );
+        options.signal?.throwIfAborted();
         if (!response.supported) return undefined;
         const fastView = fastParseLargeBrowseView(response.value);
         if (fastView) {
           options.signal?.throwIfAborted();
           const memBase = state.data;
           const data = fastView.dataset;
-          const binding = { endpoint, token, id: fastView.snapshot };
+          const binding = { endpoint, token, ownerId: effectiveOwnerId, id: fastView.snapshot };
           bindings.set(data, binding); state.binding = binding; state.data = data; state.epoch ??= fastView.snapshot;
           scheduleCacheWrite({
             endpoint,
-            ...(effectiveOwnerId ? { ownerId: effectiveOwnerId } : {}),
+            ownerId: effectiveOwnerId ?? "",
             snapshot: fastView.snapshot,
             epoch: state.epoch,
             savedAt: Date.now(),
@@ -168,7 +172,7 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
           if (!effectiveBase || value.snapshot !== expectedSnapshot) throw invalid();
           options.signal?.throwIfAborted();
           if (!state.data) {
-            const binding = { endpoint, token, id: value.snapshot };
+            const binding = { endpoint, token, ownerId: effectiveOwnerId, id: value.snapshot };
             bindings.set(effectiveBase, binding);
             state.binding = binding;
             state.data = effectiveBase;
@@ -191,11 +195,11 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
             from: { epoch: effectiveEpoch, revision: effectiveBase.revision }, to: { epoch: effectiveEpoch, revision: data.revision }, upserts: value.upserts, deletes: value.deletes };
         }
         options.signal?.throwIfAborted();
-        const binding = { endpoint, token, id: value.snapshot };
+        const binding = { endpoint, token, ownerId: effectiveOwnerId, id: value.snapshot };
         bindings.set(data, binding); state.binding = binding; state.data = data; state.epoch ??= value.snapshot;
         scheduleCacheWrite({
           endpoint,
-          ...(effectiveOwnerId ? { ownerId: effectiveOwnerId } : {}),
+          ownerId: effectiveOwnerId ?? "",
           snapshot: value.snapshot,
           epoch: state.epoch,
           savedAt: Date.now(),
@@ -208,15 +212,21 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
         });
         return { dataset: data, ...(effectiveBase ? { base: effectiveBase } : {}), ...(delta ? { delta } : {}) };
       });
-      state.tail = work.then(() => {}, () => {}); return work;
+      state.tail = work.then(() => {}, () => {});
+      const result = await work;
+      options.signal?.throwIfAborted();
+      if (result) bindAtlasDataset(result.dataset, effectiveOwnerId);
+      return result;
     },
     async query(data: AtlasDataset, query: JobQueryInput, options: QueryOptions, { signal, ...page }: AtlasPageOptions) {
+      signal = atlasDatasetScope(data, signal).signal;
       const binding = bindings.get(data); if (!binding) throw invalid();
       const parsed = BrowseQueryResultSchema.safeParse(await request(binding, "/api/v1/atlas/query", { snapshot: binding.id, query, options, page }, signal));
       if (!parsed.success || parsed.data.summary.snapshotVersion !== data.revision || parsed.data.page.snapshotVersion !== data.revision) throw invalid();
       return parsed.data;
     },
     async penetration(data: AtlasDataset, text: string, signal: AbortSignal): Promise<string[]> {
+      signal = atlasDatasetScope(data, signal).signal;
       const binding = bindings.get(data); if (!binding) throw invalid();
       const parsed = BrowsePenetrationResultSchema.safeParse(await request(binding, "/api/v1/atlas/penetration", { snapshot: binding.id, text }, signal));
       const ids = getJobIdsSet(data);
@@ -224,6 +234,7 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
       return parsed.data.penetratedIds;
     },
     async detail(data: AtlasDataset, jobId: string, signal?: AbortSignal) {
+      signal = atlasDatasetScope(data, signal).signal;
       const binding = bindings.get(data); if (!binding) throw invalid();
       const parsed = AtlasJobEvidenceSchema.safeParse(await request(binding, "/api/v1/atlas/detail", { snapshot: binding.id, jobId }, signal));
       if (!parsed.success || parsed.data.snapshotRevision !== data.revision || parsed.data.job.id !== jobId || parsed.data.company.id !== parsed.data.job.companyId) throw invalid();

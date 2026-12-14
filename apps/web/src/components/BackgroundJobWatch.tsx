@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bell, BellRing, Briefcase, ChevronLeft, ChevronRight, Clock, ExternalLink, FileText, Globe, Info, Pause, Play, Radar, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { z } from "zod";
@@ -9,7 +9,9 @@ import {
 } from "@better-me/source-adapters/browser-contracts";
 import { captureIdentityLease, capturePrivateStorage } from "../lib/identity";
 import { resolveResumeJobConnection } from "../lib/resume-job-connection";
-import { primaryResumeSkills, uniqueSkills } from "../lib/resume-discovery-criteria";
+import { primaryResumeSkills, resumeDiscoveryCriteria, uniqueSkills } from "../lib/resume-discovery-criteria";
+import type { ResumeDiscoverySelection } from "./ResumeJobDiscoveryDialog";
+import { BACKGROUND_WATCH_KEY as storageKey, BACKGROUND_WATCH_CHANGED as changedEvent } from "../lib/background-watch-presence";
 import { invalidateResumeJobCandidates } from "../lib/resume-job-source";
 import { useUiPreferences } from "../lib/ui-preferences";
 import type { DrawerJobContext } from "./JdMatchDrawer";
@@ -22,9 +24,7 @@ import "./resume-job-discovery-dialog.css";
 import "./atlas/resume-discovery.css";
 import "./background-job-watch.css";
 
-const storageKey = "betterme:background-job-watches:v1";
 const noticeKey = "betterme:background-job-watch-notice:";
-const changedEvent = "betterme:background-job-watch-changed";
 const recordSchema = z.object({ scopeKey: z.string(), name: z.string(), handle: JobWatchHandleSchema, config: JobWatchConfigSchema }).strict();
 type WatchRecord = z.infer<typeof recordSchema>;
 type PageSource = AtlasConnectionIdentity & { handle: JobWatchHandle };
@@ -34,6 +34,10 @@ export type BackgroundWatchTarget = {
   scopeKey: string; name: string;
   conversationRules?: NonNullable<JobWatchConfig["rules"]>;
   defaults: { targetRole: string; skills: readonly string[]; location?: string; preferBoutiqueEmployer?: boolean; avoidStrictDegree?: boolean };
+};
+export type BackgroundWatchRequest = BackgroundWatchTarget | {
+  scopeKey: string; name: string;
+  source: Pick<ResumeDiscoverySelection, "resume" | "facts" | "direction">;
 };
 const pageSize = 30;
 const pollMs = 12_000;
@@ -91,9 +95,14 @@ function defaultsFor(target: BackgroundWatchTarget) {
 const timeText = (value: string | undefined, locale: string) => value
   ? new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(value)) : "—";
 
-export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onAnalyzeJob }: {
-  target?: BackgroundWatchTarget; onCloseTarget: () => void; onOpenMap: () => void; onAnalyzeJob?: (job: DrawerJobContext) => void;
+export function BackgroundJobWatchCenter({ target: request, onCloseTarget, onOpenMap, onAnalyzeJob }: {
+  target?: BackgroundWatchRequest; onCloseTarget: () => void; onOpenMap: () => void; onAnalyzeJob?: (job: DrawerJobContext) => void;
 }) {
+  const target = useMemo<BackgroundWatchTarget | undefined>(() => {
+    if (!request || !("source" in request)) return request;
+    const { scopeKey, name, source } = request;
+    return { scopeKey, name, defaults: resumeDiscoveryCriteria(source.resume, source.facts, source.direction) };
+  }, [request]);
   const { t, locale } = useUiPreferences();
   const [storage] = useState(capturePrivateStorage);
   const [entries, setEntries] = useState<WatchEntry[]>(() => readRecords(storage).map(record => ({ record })));
@@ -140,6 +149,7 @@ export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onA
     if (!lease.ownerId) return;
     const abort = new AbortController();
     const signal = AbortSignal.any([abort.signal, lease.signal]);
+    const unauthorizedWatchIds = new Set<string>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       let delay = pollMs;
@@ -163,9 +173,14 @@ export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onA
         };
         const summaries = records.filter(record => !coveredByPage(record));
         const results = await Promise.all(summaries.map(async (record): Promise<WatchEntry> => {
-          if (!connection) return { record, error: true };
+          if (!connection || unauthorizedWatchIds.has(record.handle.watchId)) return { record, error: true };
           try { return { record, status: await createBackgroundJobWatchClient(connection).status(record.handle, requestSignal) }; }
-          catch { return { record, error: true }; }
+          catch (err) {
+            if (err && typeof err === "object" && ("status" in err && err.status === 403 || "code" in err && err.code === "not-authorized")) {
+              unauthorizedWatchIds.add(record.handle.watchId);
+            }
+            return { record, error: true };
+          }
         }));
         if (signal.aborted) return;
         lease.assert();
@@ -179,7 +194,7 @@ export function BackgroundJobWatchCenter({ target, onCloseTarget, onOpenMap, onA
         // on the normal interval, even when all remaining watches are idle.
         delay = Math.min(
           summaries.length < records.length ? pollMs : idleInboxPollMs,
-          ...results.map(entry => nextInboxPollMs(entry.status)),
+          ...results.map(entry => entry.error ? idleInboxPollMs : nextInboxPollMs(entry.status)),
         );
         for (const { record, status } of results) {
           if (status && !coveredByPage(record)) observeNotice(record.handle.watchId, status);

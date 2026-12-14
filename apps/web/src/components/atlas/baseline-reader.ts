@@ -14,6 +14,7 @@ import {
 } from "@better-me/opportunities";
 import { readAtlasEnvelope, atlasConnection, type SnapshotOptions } from "./snapshot-transport";
 import { AtlasClientError } from "./client-error";
+import { atlasReadScope, bindAtlasDataset } from "./read-identity";
 
 const invalid = () => new AtlasClientError("invalid-response", "岗位分页基线不完整或版本不一致；已显示结果保留，请重试读取。");
 const empty = (revision: number): AtlasDataset => ({ schemaVersion: 1, revision, sources: [], companies: [], jobs: [], locations: [], compensations: [], listings: [], observations: [], snapshots: [] });
@@ -23,6 +24,7 @@ const empty = (revision: number): AtlasDataset => ({ schemaVersion: 1, revision,
  * query, sort and array copy for every network page.
  */
 export async function readAtlasBaseline(endpoint: string, token: string, options: SnapshotOptions, previous?: DatasetCursor): Promise<{ dataset: AtlasDataset; cursor: DatasetCursor }> {
+  options = atlasReadScope(options);
   const maxBytes = atlasConnection(endpoint, token, options.maxBytes).maxBytes;
   let session: string | undefined, cursor: DatasetCursor | undefined, sequence = 0, bytes = 0, pages = 0;
   let totals: number | undefined, advertisedJobs = 0, publishedJobs = 0;
@@ -32,6 +34,7 @@ export async function readAtlasBaseline(endpoint: string, token: string, options
     do {
       options.signal?.throwIfAborted();
       const response = await readAtlasEnvelope(endpoint, token, { ...options, maxBytes: Math.min(maxBytes, BASELINE_MAX_ROW_BYTES + 4096) }, { path: "/api/v1/dataset/baseline", body: next ? { page: next } : {} });
+      options.signal?.throwIfAborted();
       if (!response.supported) throw invalid();
       bytes += response.bytes; pages++;
       if (bytes > maxBytes) throw new AtlasClientError("too-large", "分页基线累计超过读取字节上限；已显示结果保留，请缩小数据范围。");
@@ -66,7 +69,7 @@ export async function readAtlasBaseline(endpoint: string, token: string, options
           const left = datasetEntityId(table, a), right = datasetEntityId(table, b); return left < right ? -1 : left > right ? 1 : 0;
         });
         if (validateAtlasDatasetReferences(dataset).length) throw invalid();
-        published = dataset; publishedJobs = page.loadedJobs;
+        published = bindAtlasDataset(dataset, options.ownerId); publishedJobs = page.loadedJobs;
         const progress: BaselineProgress = { loadedJobs: page.loadedJobs, totalJobs: totals, pages, complete: page.complete };
         await options.onProgress?.(dataset, progress);
         options.signal?.throwIfAborted();
@@ -81,7 +84,7 @@ export async function readAtlasBaseline(endpoint: string, token: string, options
     if (session) {
       // Cancellation must release the WAL view too. A separate short signal is
       // deliberate: the caller's aborted signal cannot send the release request.
-      await readAtlasEnvelope(endpoint, token, { signal: AbortSignal.timeout(2000), maxBytes: 4096 }, { path: "/api/v1/dataset/baseline/close", body: { session } }).catch(() => {});
+      await readAtlasEnvelope(endpoint, token, { ownerId: options.ownerId, signal: AbortSignal.timeout(2000), maxBytes: 4096 }, { path: "/api/v1/dataset/baseline/close", body: { session } }).catch(() => {});
     }
   }
 }

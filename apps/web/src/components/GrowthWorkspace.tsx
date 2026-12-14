@@ -81,37 +81,41 @@ export function GrowthWorkspace({
 
   return (
     <div ref={hostRef} className="growth-workspace" hidden={hibernated} aria-hidden={hibernated || undefined}>
-      <nav className="learning-tabs" aria-label={t("成长练习方式", "Learning exercise type")}>
-        <button type="button" className="bm-context-pill" aria-pressed={tab === "materials"} onClick={() => setTab("materials")}>
-          {t("资料与隔时复测", "Materials & delayed retest")}
-        </button>
-        <button type="button" className="bm-context-pill" aria-pressed={tab === "workshop"} onClick={() => setTab("workshop")}>
-          {t("按需训练工坊", "Personal training workshop")}
-        </button>
-        <button type="button" className="bm-context-pill" aria-pressed={tab === "planner"} onClick={() => setTab("planner")}>
-          {t("长短期规划", "Long & Short Plans")}
-        </button>
-        <button type="button" className="bm-context-pill" data-tone="warm" aria-pressed={tab === "synthetic"} onClick={() => setTab("synthetic")}>
-          {t("演示练习（非掌握证明）", "Demo exercise (not proof of mastery)")}
-        </button>
-      </nav>
-      <Suspense
-        fallback={
-          <p className="learning-loading" role="status">
-            {t("正在打开成长记录…", "Opening learning records…")}
-          </p>
-        }
-      >
-        {tab === "materials" ? (
-          <LearningPathWorkspace cloudConfig={cloudConfig} />
-        ) : tab === "workshop" ? (
-          <TrainingKitPanel mockInterviewSeed={mockInterviewSeed} />
-        ) : tab === "planner" ? (
-          <DualHorizonPlanner onNavigateRoute={handlePlannerNavigate} />
-        ) : (
-          <Synthetic />
-        )}
-      </Suspense>
+      {!hibernated && (
+        <>
+          <nav className="learning-tabs" aria-label={t("成长练习方式", "Learning exercise type")}>
+            <button type="button" className="bm-context-pill" aria-pressed={tab === "materials"} onClick={() => setTab("materials")}>
+              {t("资料与隔时复测", "Materials & delayed retest")}
+            </button>
+            <button type="button" className="bm-context-pill" aria-pressed={tab === "workshop"} onClick={() => setTab("workshop")}>
+              {t("按需训练工坊", "Personal training workshop")}
+            </button>
+            <button type="button" className="bm-context-pill" aria-pressed={tab === "planner"} onClick={() => setTab("planner")}>
+              {t("长短期规划", "Long & Short Plans")}
+            </button>
+            <button type="button" className="bm-context-pill" data-tone="warm" aria-pressed={tab === "synthetic"} onClick={() => setTab("synthetic")}>
+              {t("演示练习（非掌握证明）", "Demo exercise (not proof of mastery)")}
+            </button>
+          </nav>
+          <Suspense
+            fallback={
+              <p className="learning-loading" role="status">
+                {t("正在打开成长记录…", "Opening learning records…")}
+              </p>
+            }
+          >
+            {tab === "materials" ? (
+              <LearningPathWorkspace cloudConfig={cloudConfig} />
+            ) : tab === "workshop" ? (
+              <TrainingKitPanel mockInterviewSeed={mockInterviewSeed} />
+            ) : tab === "planner" ? (
+              <DualHorizonPlanner onNavigateRoute={handlePlannerNavigate} />
+            ) : (
+              <Synthetic />
+            )}
+          </Suspense>
+        </>
+      )}
     </div>
   );
 }

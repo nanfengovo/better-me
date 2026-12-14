@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   AtlasDatasetSchema, CanonicalJobSchema, CompanySchema, JobLocationSchema, CompensationSchema, RevisionSchema, SourceDefinitionSchema, SourceListingSchema, SourceObservationSchema, JdSnapshotSchema,
-  EntityIdSchema, createJobQueryService, createJobsSearchTool, createToolRegistry, defineTool, isImmutableToolOutput, normalizeSearchText, stripUndefinedProperties, ToolError,
+  EntityIdSchema, createJobQueryService, createJobsSearchTool, createToolRegistry, defineTool, isFrozenValidatedAtlasSnapshot, isImmutableToolOutput, markImmutableToolOutput, normalizeSearchText, stripUndefinedProperties, ToolError,
   type QueryOptions, type SourceDefinition, type ToolHandlerContext, type ToolDefinition,
 } from "@better-me/opportunities";
 import {
@@ -155,6 +155,20 @@ export function createJobApplication(options: JobApplicationOptions) {
     ...(input.mapCityReferences ? { mapReferences: await projectAllCityMapReferences(snapshot, mapReferenceProvider, context) } : {}),
   });
   const searchTool = createJobsSearchTool(query, resolveSearchOptions);
+  // Keep an index per owner while the repository retains that owner's
+  // immutable projection. The closures never capture a request or its lease.
+  const ownerSearchTools = new Map<string, typeof searchTool>();
+  function searchToolFor(actorScope: string) {
+    const ownerId = resolveOwnerId(actorScope);
+    if (ownerId === DEFAULT_OWNER_ID) return searchTool;
+    const known = ownerSearchTools.get(ownerId);
+    if (known) return known;
+    const scoped = createJobQueryService({ readSnapshot: () => repository.readSnapshot({ actorScope }) });
+    const tool = createJobsSearchTool(scoped, resolveSearchOptions);
+    ownerSearchTools.set(ownerId, tool);
+    if (ownerSearchTools.size > 8) ownerSearchTools.delete(ownerSearchTools.keys().next().value!);
+    return tool;
+  }
   const detailTransport = options.officialJobDetailTransport ?? createControlledSourceTransport({ allowFakeIp: false, timeoutMs: 5000 });
   const jobWatch = options.backgroundEnrichment !== false && options.jobWatchDatabasePath ? createBackgroundJobWatch({
     databasePath: options.jobWatchDatabasePath, repository, transport, detailTransport, searchProvider: options.careerWebSearchProvider,
@@ -199,10 +213,7 @@ export function createJobApplication(options: JobApplicationOptions) {
     ...createCompanyControllerTools(repository).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
     ...createCompensationAuditTools(repository).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => definition.execute(input, context)) })),
     defineTool({ ...searchTool, execute: (input, context) => guarded(async () => {
-      if (resolveOwnerId(context.actorScope) === DEFAULT_OWNER_ID) return searchTool.execute(input, context);
-      const scopedQuery = createJobQueryService({ readSnapshot: () => repository.readSnapshot({ actorScope: context.actorScope }) });
-      const scopedSearch = createJobsSearchTool(scopedQuery, resolveSearchOptions);
-      return scopedSearch.execute(input, context);
+      return searchToolFor(context.actorScope).execute(input, context);
     }) }),
     defineTool({ ...mapReferenceTool, execute: (input, context) => guarded(async () => mapReferenceTool.execute(input, context)) }),
     defineTool({ ...geocodingTool, execute: (input, context) => guarded(async () => {
@@ -418,9 +429,17 @@ export function createJobApplication(options: JobApplicationOptions) {
     defineTool({ name: "jobs.import-public", version: 1, description: "只导入公共白名单快照；私人绑定与投递材料应留在浏览器。", effect: "local-write", inputSchema: z.object({ dataset: AtlasDatasetSchema, expectedRevision: z.number().int().nonnegative().optional() }).strict(), outputSchema: ImportReceiptSchema,
       execute: (input, context) => guarded(async () => { context.throwIfCancelled(); return repository.importSnapshot(input.dataset, { expectedRevision: input.expectedRevision, actorScope: context.actorScope, idempotencyKey: key(context) }); }),
     }),
-    defineTool({ name: "jobs.export-public", version: 1, description: "导出公共岗位快照，不包含浏览器简历、投递记录或服务凭据。", effect: "read-index", inputSchema: emptyInput, outputSchema: AtlasDatasetSchema, execute: (_input, context) => guarded(() => repository.readSnapshot({ actorScope: context.actorScope })) }),
-    defineTool({ name: "jobs.sync-public", version: 1, description: "按已提交版本同步公共岗位增量；首次连接或版本断档时返回同版本公共快照。", effect: "read-index", inputSchema: DatasetSyncRequestSchema, outputSchema: DatasetSyncResponseSchema, execute: input => guarded(() => repository.syncSnapshot(input)) }),
-    defineTool({ name: "jobs.sync-pages", version: 1, description: "同步公共增量；缺少基线时仅返回分页指引，不构造整库快照。", effect: "read-index", inputSchema: DatasetSyncRequestSchema, outputSchema: DatasetSyncResponseSchema, execute: input => guarded(() => repository.syncSnapshot(input, true)) }),
+    defineTool({ name: "jobs.export-public", version: 1, description: "导出公共岗位快照，不包含浏览器简历、投递记录或服务凭据。", effect: "read-index", inputSchema: emptyInput, outputSchema: AtlasDatasetSchema,
+      execute: (_input, context) => guarded(async () => {
+        const snapshot = await repository.readSnapshot({ actorScope: context.actorScope });
+        // Only the immutable public projection has already passed this exact
+        // contract. The registry still enforces budgets and detaches results.
+        return isFrozenValidatedAtlasSnapshot(snapshot)
+          ? markImmutableToolOutput(snapshot, { prevalidatedSchema: AtlasDatasetSchema, cacheSerialization: false })
+          : snapshot;
+      }) }),
+    defineTool({ name: "jobs.sync-public", version: 1, description: "按已提交版本同步公共岗位增量；首次连接或版本断档时返回同版本公共快照。", effect: "read-index", inputSchema: DatasetSyncRequestSchema, outputSchema: DatasetSyncResponseSchema, execute: (input, context) => guarded(() => repository.syncSnapshot(input, false, context.actorScope)) }),
+    defineTool({ name: "jobs.sync-pages", version: 1, description: "同步公共增量；缺少基线时仅返回分页指引，不构造整库快照。", effect: "read-index", inputSchema: DatasetSyncRequestSchema, outputSchema: DatasetSyncResponseSchema, execute: (input, context) => guarded(() => repository.syncSnapshot(input, true, context.actorScope)) }),
     defineTool({ name: "jobs.baseline-page", version: 1, description: "分批读取同一只读版本的公共基线，不锁住采集写入。", effect: "read-index", inputSchema: BaselineRequestSchema, outputSchema: BaselineResponseSchema,
       execute: (input, context) => guarded(() => { context.throwIfCancelled(); return repository.readBaselinePage(input, context.actorScope); }) }),
     defineTool({ name: "jobs.baseline-close", version: 1, description: "释放本执行身份的只读基线会话，不修改岗位数据。", effect: "read-index", inputSchema: BaselineCloseSchema, outputSchema: z.object({ closed: z.literal(true) }).strict(),

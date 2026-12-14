@@ -580,13 +580,45 @@ export function createAmapOfficeProvider(transport: SourceTransport, options: { 
     } catch { /* Ignore unusable cache data. */ }
   }
 
-  const savePersistentCache = async () => {
-    if (!persistentCachePath) return;
-    const staged = persistentCachePath + "." + randomUUID() + ".tmp";
-    try {
-      await writeFile(staged, JSON.stringify(Object.fromEntries(persistentMap)), { encoding: "utf8", mode: 0o600, flag: "wx" });
-      await rename(staged, persistentCachePath);
-    } catch { try { await rm(staged, { force: true }); } catch { /* Cache is optional. */ } }
+  let saveQueue: Promise<void> = Promise.resolve();
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let saveDirty = false;
+  let lastSaveAt = -Infinity;
+  const PERSISTENT_SAVE_DEBOUNCE_MS = 250;
+
+  const flushPersistentCache = (): Promise<void> => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
+    if (!persistentCachePath || !saveDirty) return saveQueue;
+    saveDirty = false;
+    lastSaveAt = Date.now();
+    const payload = JSON.stringify(Object.fromEntries(persistentMap));
+    saveQueue = saveQueue.then(async () => {
+      const staged = `${persistentCachePath}.${process.pid}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(staged, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        await rename(staged, persistentCachePath);
+      } catch { try { await rm(staged, { force: true }); } catch { /* Cache is optional. */ } }
+    });
+    return saveQueue;
+  };
+
+  const savePersistentCache = (): Promise<void> => {
+    if (!persistentCachePath) return Promise.resolve();
+    saveDirty = true;
+    if (Date.now() - lastSaveAt >= PERSISTENT_SAVE_DEBOUNCE_MS) {
+      return flushPersistentCache();
+    }
+    if (!saveTimer) {
+      saveTimer = setTimeout(() => {
+        saveTimer = undefined;
+        void flushPersistentCache();
+      }, PERSISTENT_SAVE_DEBOUNCE_MS);
+      saveTimer.unref?.();
+    }
+    return saveQueue;
   };
 
   return Object.freeze({

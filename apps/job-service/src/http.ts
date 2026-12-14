@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-import { brotliCompress, constants as zlibConstants, createBrotliCompress, gzip, gzipSync } from "node:zlib";
+import { brotliCompress, constants as zlibConstants, createBrotliCompress, createGzip, gzip, gzipSync } from "node:zlib";
 import { createToolRegistry, type TrustedToolContext } from "@better-me/opportunities";
 import type { JobRuntimeHealth, SerializedToolResult } from "./application-runtime-protocol.js";
 import { OwnerIdSchema, actorScopeForOwner } from "./repository-schema.js";
@@ -185,19 +186,29 @@ const ROUTES: Array<{ method: string; path: RegExp; tool: string; key?: string }
 export function toolResponseBudgetBytes(tool: string): number {
   return (tool === "jobs.sync-public" || tool === "jobs.export-public" ? 96 : 64) * 1024 * 1024;
 }
-function negotiateEncoding(acceptEncoding: string | string[] | undefined): "br" | "gzip" | null {
-  if (!acceptEncoding) return null;
-  const header = Array.isArray(acceptEncoding) ? acceptEncoding.join(",") : acceptEncoding;
-  const lower = header.toLowerCase();
-  if (/\bbr\b/.test(lower)) return "br";
-  if (/\bgzip\b/.test(lower)) return "gzip";
-  return null;
+function negotiateEncoding(header: string | string[] | undefined): "br" | "gzip" | null {
+  if (!header) return null;
+  const weights = new Map<string, number>();
+  for (const raw of (Array.isArray(header) ? header.join(",") : header).toLowerCase().split(",")) {
+    const [name, ...params] = raw.trim().split(/\s*;\s*/);
+    if (!name || !["br", "gzip", "*", "identity"].includes(name)) continue;
+    const q = params.length ? /^q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.exec(params.join(";")) : undefined;
+    weights.set(name, params.length ? Number(q?.[1] ?? 0) : 1);
+  }
+  const br = weights.get("br") ?? weights.get("*") ?? 0;
+  const gzip = weights.get("gzip") ?? weights.get("*") ?? 0;
+  if (Math.max(br, gzip) <= 0 || (weights.get("identity") ?? 0) > Math.max(br, gzip)) return null;
+  return br >= gzip ? "br" : "gzip";
 }
-function acceptsGzip(acceptEncoding: string | string[] | undefined): boolean {
-  if (!acceptEncoding) return false;
-  const header = Array.isArray(acceptEncoding) ? acceptEncoding.join(",") : acceptEncoding;
-  return /\bgzip\b/i.test(header);
+
+// A full export can be tens of MB. Keep only one bounded slice waiting on
+// zlib/socket backpressure instead of materializing a second whole response.
+const STREAM_THRESHOLD = 1024 * 1024;
+function* responseSlices(raw: Buffer) {
+  const size = 256 * 1024;
+  for (let offset = 0; offset < raw.length; offset += size) yield raw.subarray(offset, offset + size);
 }
+
 async function sendPayload(
   request: IncomingMessage,
   response: ServerResponse,
@@ -253,7 +264,7 @@ async function sendPayload(
             const suffixBuf = isString
               ? Buffer.from(payload.slice(markerIndex), "utf8")
               : Buffer.from(payload.buffer, payload.byteOffset + markerIndex, payload.byteLength - markerIndex);
-            suffixPromise = compressBrowseBrotliSuffix(Buffer.from(suffixBuf)).catch((error) => {
+            suffixPromise = compressBrowseBrotliSuffix(suffixBuf).catch((error) => {
               browseCaches.br.delete(snapshotId);
               throw error;
             });
@@ -272,13 +283,13 @@ async function sendPayload(
           response.end(suffixBr);
           return;
         }
-        if (negotiated === "gzip" || acceptsGzip(acceptEncoding)) {
+        if (negotiated === "gzip") {
           let suffixPromise = browseCaches.gzip.get(snapshotId);
           if (!suffixPromise) {
             const suffixBuf = isString
               ? Buffer.from(payload.slice(markerIndex), "utf8")
               : Buffer.from(payload.buffer, payload.byteOffset + markerIndex, payload.byteLength - markerIndex);
-            suffixPromise = gzipAsync(Buffer.from(suffixBuf), { level: 4 }).catch((error) => {
+            suffixPromise = gzipAsync(suffixBuf, { level: 4 }).catch((error) => {
               browseCaches.gzip.delete(snapshotId);
               throw error;
             });
@@ -301,6 +312,23 @@ async function sendPayload(
     }
   }
   const raw = typeof payload === "string" ? Buffer.from(payload, "utf8") : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+  if (raw.byteLength >= STREAM_THRESHOLD) {
+    if (negotiated) headers["content-encoding"] = negotiated;
+    else headers["content-length"] = raw.byteLength;
+    response.writeHead(status, headers);
+    if (!negotiated) await pipeline(responseSlices(raw), response);
+    else {
+      const compressor = negotiated === "gzip" ? createGzip({ level: 3 }) : createBrotliCompress({
+        params: {
+          [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+          [zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+        },
+      });
+      await pipeline(responseSlices(raw), compressor, response);
+    }
+    return;
+  }
   if (raw.byteLength >= COMPRESS_MIN_BYTES && negotiated) {
     const compressed = negotiated === "br"
       ? await brotliAsync(raw, {
@@ -473,12 +501,12 @@ export function createJobHttpServer(options: JobHttpOptions) {
         ...(typeof key === "string" ? { idempotencyKey: key } : {}),
       };
       const negotiatedBrowse = route.tool === "jobs.browse" ? negotiateEncoding(request.headers["accept-encoding"]) : null;
-      const knownBrowseSnapshots = negotiatedBrowse === "br"
-        ? [...browseCaches.br.keys()]
-        : negotiatedBrowse === "gzip"
-          ? [...browseCaches.gzip.keys()]
-          : undefined;
-      const knownOpts = knownBrowseSnapshots?.length ? { knownBrowseSnapshots } : undefined;
+      // Pin the promises advertised to this worker until its reply. A hit
+      // returns only an envelope prefix. Concurrent revisions may evict the
+      // shared entry while the request is still waiting for its read lane.
+      const advertised = negotiatedBrowse && browseCaches[negotiatedBrowse].size
+        ? new Map(browseCaches[negotiatedBrowse]) : undefined;
+      const knownOpts = advertised ? { knownBrowseSnapshots: [...advertised.keys()] } : undefined;
       const serialized = options.registry.executeSerializedBytes
         ? await options.registry.executeSerializedBytes(route.tool, input, context, knownOpts)
         : options.registry.executeSerialized
@@ -491,7 +519,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
         const hit = serialized.browseViewHit;
         const prefixBuf = Buffer.from(hit.prefix.buffer, hit.prefix.byteOffset, hit.prefix.byteLength);
         if (negotiatedBrowse === "br" && prefixBuf.byteLength <= BROWSE_BROTLI_MAX_PREFIX_BYTES) {
-          const suffixPromise = browseCaches.br.get(hit.snapshotId);
+          const suffixPromise = advertised?.get(hit.snapshotId);
           if (suffixPromise) {
             const prefixBr = encodePaddedBrotliPrefix192(prefixBuf);
             const suffixBr = await suffixPromise;
@@ -509,7 +537,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
             return;
           }
         } else if (negotiatedBrowse === "gzip") {
-          const suffixPromise = browseCaches.gzip.get(hit.snapshotId);
+          const suffixPromise = advertised?.get(hit.snapshotId);
           if (suffixPromise) {
             const prefixGz = gzipSync(prefixBuf, { level: 1 });
             const suffixGz = await suffixPromise;
@@ -527,6 +555,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
             return;
           }
         }
+        throw new Error("invalid-browse-cache-reply");
       }
       const result = serialized ? undefined : await options.registry.execute(route.tool, input, context);
       const ok = serialized?.ok ?? result!.ok;
@@ -538,6 +567,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
         await sendPayload(request, response, status, JSON.stringify(result), route.tool === "jobs.browse" && ok ? browseCaches : undefined);
       }
     } catch (error) {
+      if (response.headersSent) { response.destroy(); return; }
       send(response, error instanceof Error && error.message === "too-large" ? 413 : 400, { error: "invalid-request" });
     }
   }));

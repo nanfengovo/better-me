@@ -77,7 +77,7 @@ export async function runJobServiceCli(args: readonly string[], options: {
   stdout?: (text: string) => void;
   stderr?: (text: string) => void;
   signals?: JobServiceSignalSource;
-  start?: (config: JobServiceConfig) => Promise<LocalJobServiceHandle>;
+  start?: (config: JobServiceConfig, dependencies?: { signal?: AbortSignal }) => Promise<LocalJobServiceHandle>;
 } = {}): Promise<number> {
   const output = options.stdout ?? ((text) => { process.stdout.write(text); });
   const errors = options.stderr ?? ((text) => { process.stderr.write(text); });
@@ -86,23 +86,40 @@ export async function runJobServiceCli(args: readonly string[], options: {
   catch (error) { errors(`${error instanceof LocalJobServiceError ? error.message : "Invalid service options."}\n`); return 2; }
   if (parsed.help) { output(JOB_SERVICE_USAGE); return 0; }
   const signals = options.signals ?? process;
+  const stopController = new AbortController();
+  let stopSignalReceived = false;
   let notifyStop!: () => void;
   const stopRequested = new Promise<void>((resolveStop) => { notifyStop = resolveStop; });
-  signals.on("SIGINT", notifyStop);
-  signals.on("SIGTERM", notifyStop);
+  const onStopSignal = () => {
+    stopSignalReceived = true;
+    stopController.abort();
+    notifyStop();
+  };
+  signals.on("SIGINT", onStopSignal);
+  signals.on("SIGTERM", onStopSignal);
   try {
-    const service = await (options.start ?? startLocalJobService)(parsed.config);
+    const startFn = options.start ?? ((config: JobServiceConfig, dependencies?: { signal?: AbortSignal }) => startLocalJobService(config, dependencies));
+    const service = await startFn(parsed.config, { signal: stopController.signal });
+    if (stopSignalReceived) {
+      await service.close();
+      output("Job service stopped after pending writes finished.\n");
+      return 0;
+    }
     output(`BetterMe job service: ${service.url}\nData directory: ${JSON.stringify(service.dataDirectory)}\nDatabase: ${JSON.stringify(service.databasePath)}\nToken file: ${JSON.stringify(service.tokenPath)}\nAllowed UI origins: ${JSON.stringify(service.allowedOrigins)}\nDNS provider: ${service.dns}\nProxy: ${formatProxyLogLabel(parsed.config.proxy)}\nCareer search: ${parsed.config.careerSearch?.provider ?? "disabled"}\nOffice address lookup: ${parsed.config.officeGeocoder?.provider ?? "disabled"}\nRecovered interrupted runs: ${service.recoveredRuns}\n`);
     await stopRequested;
     await service.close();
     output("Job service stopped after pending writes finished.\n");
     return 0;
   } catch (error) {
+    if (stopSignalReceived && error instanceof LocalJobServiceError && error.code === "startup-failed") {
+      output("Job service stopped before listening.\n");
+      return 0;
+    }
     errors(`${error instanceof LocalJobServiceError ? error.message : "The job service failed; inspect its local configuration and data directory."}\n`);
     return 1;
   } finally {
-    signals.off("SIGINT", notifyStop);
-    signals.off("SIGTERM", notifyStop);
+    signals.off("SIGINT", onStopSignal);
+    signals.off("SIGTERM", onStopSignal);
   }
 }
 

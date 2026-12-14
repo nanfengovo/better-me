@@ -6,7 +6,7 @@ import {
   type SkillConstellationSceneFactory, type SkillConstellationSceneHandle,
   type SkillConstellationSceneOptions, type SkillConstellationSceneStatus,
 } from "../lib/skill-constellation";
-import "cesium/Build/Cesium/Widgets/widgets.css";
+import "cesium/Build/Cesium/Widgets/CesiumWidget/CesiumWidget.css";
 import "./AtlasSkillConstellation.css";
 
 export interface AtlasSkillConstellationProps extends SkillConstellationInput {

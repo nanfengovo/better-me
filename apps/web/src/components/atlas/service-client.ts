@@ -126,7 +126,8 @@ function input<T>(schema: z.ZodType<T, unknown>, value: unknown): T {
   if (!parsed.success) throw new AtlasSourceServiceError("invalid-input", "输入不符合来源工具契约，请检查 JSON、范围或限制。");
   return parsed.data;
 }
-import { atlasPreviewOrigin, atlasAuthHeaders, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
+import { atlasPreviewOrigin, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
+import { atlasReadHeaders, atlasReadScope } from "./read-identity";
 function baseUrl(endpoint: string, token: string): URL {
   let url: URL;
   try { url = new URL(endpoint); } catch { throw new AtlasClientError("invalid-endpoint", "请输入有效的本机服务地址。"); }
@@ -165,8 +166,10 @@ async function bodyJson(response: Response, { signal, maxBytes = 32 * 1024 * 102
 }
 
 /** Browser access to the real authenticated tool routes. Source configs remain inert data. */
-export function createAtlasToolRequest(endpoint: string, token: string) {
+export function createAtlasToolRequest(endpoint: string, token: string, ownerId?: string) {
+  const identity = atlasReadScope({ ownerId });
   return async function request<T>(path: string, schema: z.ZodType<T, unknown>, options: Options = {}, payload?: unknown, key?: string): Promise<T> {
+    options = { ...options, signal: options.signal ? AbortSignal.any([options.signal, identity.signal]) : identity.signal };
     options.signal?.throwIfAborted(); const base = baseUrl(endpoint, token);
     if (key !== undefined) input(KeySchema, key);
     const trimmedToken = token.trim();
@@ -175,7 +178,7 @@ export function createAtlasToolRequest(endpoint: string, token: string) {
     try {
       response = await fetch(new URL(`/api/v1/${path}`, base), { method: payload === undefined ? "GET" : "POST", signal: options.signal,
         credentials: base.origin === atlasPreviewOrigin() || sameOriginHttps || isAtlasSessionAuth(base, trimmedToken) ? "same-origin" : "omit", redirect: "error", cache: "no-store",
-        headers: { ...atlasAuthHeaders(base, trimmedToken), ...(payload === undefined ? {} : { "Content-Type": "application/json" }), ...(key === undefined ? {} : { "Idempotency-Key": key }) },
+        headers: { ...atlasReadHeaders(base, trimmedToken, identity.ownerId), ...(payload === undefined ? {} : { "Content-Type": "application/json" }), ...(key === undefined ? {} : { "Idempotency-Key": key }) },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
       });
     } catch (error) {
@@ -202,8 +205,11 @@ export function createAtlasToolRequest(endpoint: string, token: string) {
 
 export { ReceiptSchema as AtlasImportReceiptSchema };
 
-export function createAtlasSourceClient(endpoint: string, token: string) {
-  const request = createAtlasToolRequest(endpoint, token);
+export function createAtlasSourceClient(endpoint: string, token: string, ownerId?: string) {
+  const request = createAtlasToolRequest(endpoint, token, ownerId);
+  const identity = atlasReadScope({ ownerId });
+  const scoped = (options: Options) => ({ ...options, ownerId: identity.ownerId,
+    signal: options.signal ? AbortSignal.any([identity.signal, options.signal]) : identity.signal });
   const sourcePath = (id: string) => `sources/${encodeURIComponent(input(EntityIdSchema, id))}`;
   return {
     mapReferences: async (value: MapReferencesInput, options: Options = {}) => {
@@ -377,8 +383,8 @@ export function createAtlasSourceClient(endpoint: string, token: string) {
         || !sameIds(result.items.map(item => item.jobId), query.jobIds)) throw new AtlasSourceServiceError("invalid-response", "办公地点补全计划与当前岗位或索引版本不一致，请重新读取。");
       return result;
     },
-    snapshot: (options: Options = {}) => readAtlasSnapshot(endpoint, token, options),
-    browseSnapshot: (options: Options = {}) => readAtlasBrowseSnapshot(endpoint, token, options),
+    snapshot: (options: Options = {}) => readAtlasSnapshot(endpoint, token, scoped(options)),
+    browseSnapshot: (options: Options = {}) => readAtlasBrowseSnapshot(endpoint, token, scoped(options)),
     // Reuse the authenticated metadata route. CAS does not require downloading
     // every historical job/snapshot, and this read never starts enrichment.
     indexRevision: (options: Options = {}) => request("enrichment/status", z.object({ revision: count().max(Number.MAX_SAFE_INTEGER) }).strip(), options),

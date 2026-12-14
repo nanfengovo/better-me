@@ -248,7 +248,7 @@ html[data-theme="dark"] .atlas-scene-preparing {
 .atlas-cesium .cesium-viewer-cesiumWidgetContainer,
 .atlas-cesium .cesium-widget,
 .atlas-cesium .cesium-widget canvas { width: 100%; height: 100%; }
-.atlas-cesium .cesium-viewer-bottom {
+.atlas-cesium .cesium-widget-credits {
   bottom: 6px !important;
   left: 10px !important;
   right: auto !important;
@@ -263,7 +263,7 @@ html[data-theme="dark"] .atlas-scene-preparing {
   color: var(--scene-muted) !important;
   box-shadow: var(--scene-shadow);
 }
-.atlas-cesium .cesium-viewer-bottom *,
+.atlas-cesium .cesium-widget-credits *,
 .atlas-cesium .cesium-widget-credits,
 .atlas-cesium .cesium-credit-textContainer {
   text-shadow: none !important;

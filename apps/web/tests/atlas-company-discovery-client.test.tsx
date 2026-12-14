@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { afterEach, mock } from "node:test";
@@ -24,8 +25,14 @@ test("company discovery capabilities uses an authenticated read without a source
     const [url, init] = call.arguments as [URL, RequestInit];
     assert.equal(url.pathname, "/api/v1/companies/discovery-capabilities"); assert.equal(init.method, "GET");
     assert.equal(init.body, undefined); assert.equal(init.credentials, "omit"); assert.equal(init.cache, "no-store"); assert.equal(init.redirect, "error");
-    assert.equal(init.signal, controller.signal); assert.equal(new Headers(init.headers).get("Authorization"), "Bearer synthetic-discovery-token");
+    assert.equal(init.signal?.aborted, false); assert.equal(new Headers(init.headers).get("Authorization"), "Bearer synthetic-discovery-token");
     assert.equal(new Headers(init.headers).has("Idempotency-Key"), false);
+  }
+  const reason = new DOMException("cancel capability reads", "AbortError");
+  controller.abort(reason);
+  for (const call of fetcher.mock.calls) {
+    const [, init] = call.arguments as [URL, RequestInit];
+    assert.equal(init.signal?.reason, reason);
   }
 });
 
@@ -86,3 +93,6 @@ test("metadata and discovery reads share cancellation and bounded response handl
   mock.method(globalThis, "fetch", async () => response({ schemaVersion: 1, webSearch: { configured: false } }));
   await assert.rejects(client().companyDiscoveryCapabilities({ maxBytes: 8 }), (error: unknown) => error instanceof AtlasSourceServiceError && error.code === "too-large");
 });
+
+test("company capabilities reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => client().companyDiscoveryCapabilities({ signal })));

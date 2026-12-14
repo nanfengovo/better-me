@@ -1,5 +1,6 @@
 @import "./tokens.css";
 
+@layer plugin {
 .siwc {
   box-sizing: border-box;
   color: var(--siwc-color-text);
@@ -125,4 +126,5 @@
   .siwc-usage__copy { min-width: 140px; }
   .siwc-usage > .siwc-manage { margin-left: auto; }
   .siwc-connection__header { flex-wrap: wrap; }
+}
 }

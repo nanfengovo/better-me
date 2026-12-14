@@ -512,3 +512,26 @@ test("two connections reject stale writers and newer schema databases are left i
   const inspector = new DatabaseSync(futurePath);
   try { assert.equal((inspector.prepare("SELECT value FROM untouched").get() as { value: string }).value, "keep"); } finally { inspector.close(); }
 }));
+
+test("owner snapshots reuse only identical frozen base rows and recheck changed documents in the same revision", async () => tempRepo(async (writer, path) => {
+  await writer.importSnapshot(fixture("one"), options("base"));
+  const reader = openJobRepository(path, { readOnly: true });
+  const editor = new DatabaseSync(path);
+  const owner = { ownerId: "synthetic-reader" };
+  try {
+    const initial = await reader.readSnapshot();
+    const view = await reader.readSnapshot(owner);
+    assert.notStrictEqual(view, initial);
+    assert.ok(Object.isFrozen(view.jobs[0]!.title));
+    assert.strictEqual(view.snapshots[0], initial.snapshots[0]);
+    assert.strictEqual(view.jobs[0], initial.jobs[0]);
+    editor.exec("UPDATE base_jobs SET document=json_set(document,'$.description','synthetic new description')");
+    const changed = await reader.readSnapshot(owner);
+    assert.equal(changed.revision, initial.revision);
+    assert.notStrictEqual(changed.jobs[0], view.jobs[0]);
+    assert.equal(changed.jobs[0]!.description, "synthetic new description");
+    assert.deepEqual(await reader.readSnapshot(), initial);
+    editor.exec("UPDATE base_jobs SET document=json_set(document,'$.id','wrong-key')");
+    await assert.rejects(reader.readSnapshot(owner), code("invalid-data"));
+  } finally { editor.close(); reader.close(); }
+}));

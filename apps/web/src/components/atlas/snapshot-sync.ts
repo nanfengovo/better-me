@@ -9,6 +9,8 @@ import {
 import { AtlasClientError } from "./client-error";
 import { atlasConnection, readAtlasEnvelope, readAtlasSnapshotLegacy, type SnapshotOptions } from "./snapshot-transport";
 import { readAtlasBaseline } from "./baseline-reader";
+import { atlasReadScope, bindAtlasDataset } from "./read-identity";
+import { identityGenerationSnapshot } from "../../lib/identity";
 
 export type SyncedSnapshot = { dataset: AtlasDataset; base?: AtlasDataset; delta?: DatasetDelta };
 type State = { dataset?: AtlasDataset; cursor?: DatasetCursor; legacyUntil?: number; paged?: boolean; tail: Promise<unknown> };
@@ -19,9 +21,9 @@ export function createAtlasSnapshotSynchronizer() {
   const connections = new Map<string, State>();
   return {
     async read(endpoint: string, token: string, options: SnapshotOptions = {}): Promise<SyncedSnapshot> {
-      options.signal?.throwIfAborted();
+      options = atlasReadScope(options);
       const connection = atlasConnection(endpoint, token, options.maxBytes);
-      const key = JSON.stringify([connection.url.origin, connection.token, connection.maxBytes]);
+      const key = JSON.stringify([connection.url.origin, connection.token, connection.maxBytes, options.ownerId, identityGenerationSnapshot()]);
       const state = connections.get(key) ?? { tail: Promise.resolve() };
       connections.delete(key); connections.set(key, state);
       while (connections.size > 3) connections.delete(connections.keys().next().value!);
@@ -72,7 +74,10 @@ export function createAtlasSnapshotSynchronizer() {
       });
       // A failed/cancelled poll does not poison the next one or advance its cursor.
       state.tail = work.then(() => {}, () => {});
-      return work;
+      const result = await work;
+      options.signal?.throwIfAborted();
+      bindAtlasDataset(result.dataset, options.ownerId);
+      return result;
     },
   };
 }

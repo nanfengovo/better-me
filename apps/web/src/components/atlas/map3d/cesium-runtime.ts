@@ -56,12 +56,10 @@ function countMarkerImage(count: number) {
   return uri;
 }
 
-/** One Viewer owns the scene. Source, quality, data and theme updates never reconstruct it. */
+/** One CesiumWidget owns the scene. Source, quality, data and theme updates never reconstruct it. */
 export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeProps, callbacks: Callbacks): CesiumAtlasHandle {
-  const viewer = new C.Viewer(element, {
-    baseLayer: false, terrainProvider: new C.EllipsoidTerrainProvider(), baseLayerPicker: false,
-    geocoder: false, homeButton: false, sceneModePicker: false, navigationHelpButton: false,
-    fullscreenButton: false, animation: false, timeline: false, infoBox: false, selectionIndicator: false,
+  const viewer = new C.CesiumWidget(element, {
+    baseLayer: false, terrainProvider: new C.EllipsoidTerrainProvider(),
     scene3DOnly: true, requestRenderMode: true, maximumRenderTimeChange: Infinity,
     useBrowserRecommendedResolution: true,
     shouldAnimate: false, shadows: false, skyBox: false, showRenderLoopErrors: false,

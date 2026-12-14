@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import { GeocodingResultSchema, type GeocodingInput } from "@better-me/opportunities";
@@ -28,7 +29,7 @@ test("city candidate client uses the authenticated read-only route and preserves
   assert.deepEqual(await client().geocodeCandidates(query, { signal }), result);
   const [url, init] = fetcher.mock.calls[0]!.arguments as unknown as [URL, RequestInit];
   assert.equal(url.href, "http://127.0.0.1:5178/api/v1/locations/geocode-candidates"); assert.equal(init.method, "POST");
-  assert.equal(init.signal, signal); assert.equal(init.credentials, "omit"); assert.equal(init.redirect, "error"); assert.equal(init.cache, "no-store");
+  assert.equal(init.signal?.aborted, false); assert.equal(init.credentials, "omit"); assert.equal(init.redirect, "error"); assert.equal(init.cache, "no-store");
   assert.deepEqual(init.headers, { Authorization: "Bearer synthetic-token", "Content-Type": "application/json" });
   assert.deepEqual(JSON.parse(String(init.body)), result.request);
 });
@@ -62,14 +63,20 @@ test("city candidate client rejects a valid result bound to another original pla
 });
 
 test("city candidate requests forward cancellation and enforce response byte limits", async () => {
+  let fetchSignal: AbortSignal | null | undefined;
   const controller = new AbortController(); let bodyCancelled = false;
   const fetcher = mock.method(globalThis, "fetch", async (_url: RequestInfo | URL, init?: RequestInit) => {
-    assert.equal(init?.signal, controller.signal);
+    fetchSignal = init?.signal;
+    assert.equal(fetchSignal?.aborted, false);
     return new Response(new ReadableStream({ start() { queueMicrotask(() => controller.abort(new DOMException("synthetic cancelled", "AbortError"))); }, cancel() { bodyCancelled = true; } }));
   });
   await assert.rejects(client().geocodeCandidates(query, { signal: controller.signal }), { name: "AbortError" }); assert.equal(bodyCancelled, true);
+  assert.equal(fetchSignal?.reason, controller.signal.reason);
   fetcher.mock.restore(); bodyCancelled = false;
   mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({ pull(stream) { stream.enqueue(new TextEncoder().encode("中文")); }, cancel() { bodyCancelled = true; } })));
   await assert.rejects(client().geocodeCandidates(query, { maxBytes: 8 }), (error: unknown) => error instanceof AtlasSourceServiceError && error.code === "too-large");
   assert.equal(bodyCancelled, true);
 });
+
+test("city candidate reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => client().geocodeCandidates(query, { signal })));

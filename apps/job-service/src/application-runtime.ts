@@ -1,6 +1,16 @@
 import { Worker, type WorkerOptions } from "node:worker_threads";
 import { ToolError, type ToolResult, type TrustedToolContext } from "@better-me/opportunities";
 import { READ_LANE_TOOLS, type JobRuntimeHealth, type RuntimeConfig, type RuntimeRequest, type RuntimeResponse, type SerializedToolResult } from "./application-runtime-protocol.js";
+import { DEFAULT_OWNER_ID } from "./repository-schema.js";
+
+function hashOwner(owner: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < owner.length; i++) {
+    hash ^= owner.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
 
 function fixedFailure(context: TrustedToolContext, code: "cancelled" | "timeout" | "budget-exceeded" | "internal-error", temporarilyUnavailable = false): SerializedToolResult {
   const error = new ToolError(code);
@@ -176,9 +186,18 @@ export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "re
     started = true;
   } catch (error) { await shutdown().catch(() => {}); throw error; }
 
-  function chooseReader(tool: string) {
+  function chooseReader(tool: string, actorScope: string) {
     // Keep each cursor-based family on a sticky primary reader, failing over to
     // any available reader slot whenever the primary reader is unavailable.
+    // Non-default owners shard deterministically across readPool so baseline/sync
+    // and cached owner snapshots remain sticky per owner without overloading slot 0.
+    const ownerScope = actorScope.startsWith("owner:") ? actorScope.slice("owner:".length) : DEFAULT_OWNER_ID;
+    if (ownerScope && ownerScope !== DEFAULT_OWNER_ID) {
+      const targetIndex = hashOwner(ownerScope) % readPool.length;
+      const target = readPool[targetIndex]?.lane;
+      if (target?.available) return target;
+      return readPool.find(slot => slot.lane?.available)?.lane;
+    }
     if (tool.startsWith("jobs.browse") || tool.startsWith("jobs.baseline-") || tool === "locations.map-references") {
       const primary = readPool[primaryReaderIndex]?.lane;
       if (primary?.available) return primary;
@@ -197,7 +216,7 @@ export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "re
   }
   async function executeSerialized(tool: string, input: unknown, context: TrustedToolContext, options?: { knownBrowseSnapshots?: readonly string[] }) {
     if (context.signal.aborted) return fixedFailure(context, "cancelled");
-    const lane = READ_LANE_TOOLS.has(tool) ? chooseReader(tool) : writerSlot.lane;
+    const lane = READ_LANE_TOOLS.has(tool) ? chooseReader(tool, context.actorScope) : writerSlot.lane;
     if (stopping || !lane) return fixedFailure(context, "internal-error", true);
     return lane.execute(tool, input, context, options?.knownBrowseSnapshots);
   }

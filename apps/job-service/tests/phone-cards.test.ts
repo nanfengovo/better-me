@@ -6,6 +6,7 @@ import { createJobHttpServer } from "../src/http.js";
 import {
   PHONE_MIRROR_ENTRY_URLS,
   phoneCardRecordId,
+  phoneCardsPage,
   phoneMirrorSource,
 } from "../src/phone-cards.js";
 import { openJobRepository } from "../src/repository.js";
@@ -80,7 +81,7 @@ test("phone-cards preview and import preserve honest phone-mirror provenance, pa
       cardText:
         "自动化控制工程师，软件 (MJ012919)\n20-40K\n特斯拉 Tesla 已上市 10000人以上\n3-5年 本科 PLC 运动控制\n崔女士·Recruiter 浦东新区 临港",
       screenshotHash: HASH_1,
-      capturedAt: at,
+      capturedAt: "2026-11-29T09:10:00Z",
     };
 
     const pddCard = {
@@ -156,6 +157,10 @@ test("phone-cards preview and import preserve honest phone-mirror provenance, pa
     assert.equal(detail.listings[0].canonicalUrl, PHONE_MIRROR_ENTRY_URLS.boss);
     assert.equal(detail.snapshots[0].completeness, "excerpt");
     assert.equal(detail.observations[0].availability, "unknown");
+    assert.equal(detail.listings[0].recordLastSeenAt, teslaCard.capturedAt);
+    assert.equal(detail.observations[0].fetchedAt, teslaCard.capturedAt);
+    assert.equal(detail.snapshots[0].createdAt, teslaCard.capturedAt);
+    assert.equal(detail.job.title.evidence[0].observedAt, teslaCard.capturedAt);
     assert.equal(detail.compensations[0].min, 20_000);
     assert.equal(detail.compensations[0].max, 40_000);
     assert.equal(
@@ -175,8 +180,14 @@ test("phone-cards preview and import preserve honest phone-mirror provenance, pa
       jdText:
         "职位描述\n1. 负责超级工厂产线自动化软件与PLC控制逻辑研发；\n2. 参与设备视觉引导与运动控制调试。\n任职要求\n精通 IEC61131-3、C++ 或 C#，具备大型自动化产线落地经验。",
       screenshotHash: HASH_2,
-      capturedAt: at,
+      capturedAt: "2026-11-29T09:19:00Z",
     };
+    const older = { ...fullJdCard, capturedAt: teslaCard.capturedAt, jdText: "上一次详情" };
+    for (const cards of [[older, fullJdCard], [fullJdCard, older], [fullJdCard, { ...teslaCard, capturedAt: at }]]) {
+      const page = phoneCardsPage({ provider: "boss", cards, capturedAt: at });
+      assert.equal(page.records.length, 1);
+      assert.equal(page.records[0]!.description, fullJdCard.jdText);
+    }
     const upgradePreviewInput = {
       provider: "boss" as const,
       capturedAt: at,
@@ -242,15 +253,18 @@ test("phone-cards preview and import preserve honest phone-mirror provenance, pa
     assert.equal(liReceipt.counts.newJobs, 1);
     // An accepted Host selection can be re-previewed against a later index version
     // after a lost response. Changed card content must still conflict with the old key.
-    const memoryInput = { ...previewInput, expectedRevision: (await repository.readSnapshot()).revision };
+    const memoryInput = { ...previewInput, cards: [{ ...pddCard, title: "独立批次测试工程师" }], expectedRevision: (await repository.readSnapshot()).revision };
     const admit = { reviewed: true, collectionCommandId: HASH_2 };
     const prepare = await request("jobs/phone-cards/preview", memoryInput);
     const accepted = await request("jobs/phone-cards/import", { ...memoryInput, ...admit, previewFingerprint: prepare.previewFingerprint }, "memory-selection-1");
+    assert.equal(accepted.revision, memoryInput.expectedRevision + 1);
     const retryInput = { ...memoryInput, expectedRevision: accepted.revision };
     const repreview = await request("jobs/phone-cards/preview", retryInput);
     const retry = { ...retryInput, ...admit, previewFingerprint: repreview.previewFingerprint };
     assert.deepEqual(await request("jobs/phone-cards/import", retry, "memory-selection-1"), accepted);
     assert.equal((await repository.readSnapshot()).revision, accepted.revision);
+    const tampered = await postRaw("jobs/phone-cards/import", { ...retry, previewFingerprint: HASH_1 }, "memory-selection-1");
+    assert.equal(tampered.status, 409);
     const different = { ...retryInput, cards: [pddCard] };
     const differentPreview = await request("jobs/phone-cards/preview", different);
     const conflict = await postRaw("jobs/phone-cards/import", {

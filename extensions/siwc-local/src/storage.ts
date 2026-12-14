@@ -111,7 +111,21 @@ export class ConnectionStore {
     }
   }
 
-  async withLock<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  withLock<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.#withFileLock(this.#lock, operation, signal, true);
+  }
+
+  // Serialize the network exchange for one profile without blocking other storage operations.
+  withRefreshLock<T>(profileId: string, operation: () => Promise<T>): Promise<T> {
+    return this.#withFileLock(join(this.directory, ".chatgpt-refresh-" + profileId + ".lock"), operation);
+  }
+
+  async #withFileLock<T>(
+    lockfilePath: string,
+    operation: () => Promise<T>,
+    signal?: AbortSignal,
+    storageAccess = false,
+  ): Promise<T> {
     const context = { compromised: false };
     let release: (() => Promise<void>) | undefined;
     try {
@@ -120,8 +134,10 @@ export class ConnectionStore {
       for (;;) {
         signal?.throwIfAborted();
         try {
-          release = await lockfile.lock(this.directory, {
-            lockfilePath: this.#lock,
+          // proper-lockfile keys its process-local ownership by the target path.
+          release = await lockfile.lock(storageAccess ? this.directory : lockfilePath, {
+            lockfilePath,
+            realpath: storageAccess,
             stale: 120_000,
             update: 20_000,
             retries: 0,
@@ -130,14 +146,14 @@ export class ConnectionStore {
           break;
         } catch (error) {
           if (!hasCode(error, "ELOCKED")) throw error;
-          if (Date.now() - started > 45_000) {
+          if (Date.now() - started > (storageAccess ? 45_000 : 90_000)) {
             throw new ChatGPTError("storage_busy", "Another app process is updating this ChatGPT connection. Try again shortly.", true);
           }
           await delay(100, undefined, signal ? { signal } : {});
         }
       }
       signal?.throwIfAborted();
-      const value = await this.#context.run(context, operation);
+      const value = await (storageAccess ? this.#context.run(context, operation) : operation());
       if (context.compromised) throw new ChatGPTError("storage_lock_lost", "The credential storage lock was interrupted. Close other copies of the app and reconnect.");
       return value;
     } catch (error) {

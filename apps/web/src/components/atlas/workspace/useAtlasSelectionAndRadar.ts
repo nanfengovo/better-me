@@ -15,6 +15,7 @@ import { buildAtlasCityCandidateQuery } from "../city-candidate-query";
 import { buildAtlasJobAction, queryAtlasPage, type AtlasJobAction } from "../client";
 import type { AtlasDataMode } from "../connection-session";
 import { getDatasetIndex } from "../dataset-index";
+import { localOpportunityId } from "../local-opportunities";
 import { selectHarvestIndexJobIds } from "../harvest-scope";
 
 type ScopedLiveCardItem = Parameters<typeof selectHarvestIndexJobIds>[1][number];
@@ -72,7 +73,7 @@ export interface UseAtlasSelectionAndRadarOptions {
   setSourceSearchError: Dispatch<SetStateAction<string>>;
   clearNarrowRoleFilters: (keyword: string) => void;
   searchSourceJobs: (companyName?: string) => Promise<void>;
-  onSaveOpportunity: (seed: OpportunitySeed) => void;
+  onSaveOpportunity: (seed: OpportunitySeed & { opportunityId?: string }) => void;
   onAnalyze: (item: AtlasJobAction) => void;
   commuteState: ReturnType<typeof useAtlasCommuteState>;
   mapReferences: ReturnType<typeof useAtlasMapReferences>;
@@ -513,8 +514,18 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
     if (!data || resultData !== data || !getDatasetIndex(data).getJobs().has(item.job.id)) return;
     if (selectedEvidence.loading || selectedEvidence.error || !selectedEvidence.data) return;
     const input = buildAtlasJobAction(selectedEvidence.data, item);
-    if (analyze) onAnalyze(input);
-    else onSaveOpportunity({ token: crypto.randomUUID(), title: input.jobTitle, company: input.company, description: input.text, sourceUrl: input.url, sourcePlatform: input.platform, collectedAt: input.observedAt, sourcePublishedAt: input.sourcePublishedAt, sourcePublishedText: input.sourcePublishedText });
+    const opportunityId = dataMode === "local" ? localOpportunityId(data, item.job.id) : undefined;
+    if (dataMode === "local" && !opportunityId) {
+      setSourceSearchError("本机岗位来源已变化，请重新读取机会库。");
+      return;
+    }
+    if (analyze) onAnalyze({ ...input, opportunityId });
+    else onSaveOpportunity({
+      token: crypto.randomUUID(), title: input.jobTitle, company: input.company, description: input.text,
+      sourceUrl: input.url, sourcePlatform: input.platform, collectedAt: input.observedAt,
+      sourcePublishedAt: input.sourcePublishedAt, sourcePublishedText: input.sourcePublishedText,
+      ...(opportunityId ? { opportunityId } : { sourceJobId: input.sourceJobId }),
+    });
   }
 
   const radar = useAtlasNearbyRadarController({

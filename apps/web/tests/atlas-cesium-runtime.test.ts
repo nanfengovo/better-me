@@ -54,7 +54,7 @@ const fetchBefore=globalThis.fetch;
 globalThis.fetch=async()=>new Response(JSON.stringify({type:"FeatureCollection",features:[]}));
 const actual=import.meta.resolve("cesium");
 const hooks=registerHooks({resolve(specifier,context,next){
-  if(specifier==="cesium")return {url:`data:text/javascript,${encodeURIComponent(`export * from ${JSON.stringify(actual)}; const s=globalThis.__atlasCesiumStub; export const Viewer=s.Viewer,BillboardCollection=s.BillboardCollection,ScreenSpaceEventHandler=s.ScreenSpaceEventHandler,createGooglePhotorealistic3DTileset=s.createGooglePhotorealistic3DTileset,Cesium3DTileset=s.Cesium3DTileset,GeoJsonDataSource=s.GeoJsonDataSource,TileMapServiceImageryProvider=s.TileMapServiceImageryProvider,UrlTemplateImageryProvider=s.UrlTemplateImageryProvider,buildModuleUrl=s.buildModuleUrl;`)}`,shortCircuit:true};
+  if(specifier==="cesium")return {url:`data:text/javascript,${encodeURIComponent(`export * from ${JSON.stringify(actual)}; const s=globalThis.__atlasCesiumStub; export const CesiumWidget=s.Viewer,BillboardCollection=s.BillboardCollection,ScreenSpaceEventHandler=s.ScreenSpaceEventHandler,createGooglePhotorealistic3DTileset=s.createGooglePhotorealistic3DTileset,Cesium3DTileset=s.Cesium3DTileset,GeoJsonDataSource=s.GeoJsonDataSource,TileMapServiceImageryProvider=s.TileMapServiceImageryProvider,UrlTemplateImageryProvider=s.UrlTemplateImageryProvider,buildModuleUrl=s.buildModuleUrl;`)}`,shortCircuit:true};
   if(specifier.endsWith("?url"))return{url:"data:text/javascript,export default '/synthetic-boundary';",shortCircuit:true};
   return next(specifier,context);
 }});

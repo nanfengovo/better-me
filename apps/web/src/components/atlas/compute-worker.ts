@@ -104,7 +104,7 @@ export function startAtlasComputeWorker(port: WorkerPort) {
         let previewKey: string | undefined;
         const relayed = new Map(ATLAS_TABLES.map(table => [table, new Set<string>()]));
         const browseResult = operation.view === "browse" ? await browse.read(operation.endpoint, operation.token, { signal: controller.signal, maxBytes: operation.maxBytes, ...(operation.ownerId ? { ownerId: operation.ownerId } : {}) }) : undefined;
-        const { dataset, base, delta } = browseResult ?? await synchronizer.read(operation.endpoint, operation.token, { signal: controller.signal, maxBytes: operation.maxBytes,
+        const { dataset, base, delta } = browseResult ?? await synchronizer.read(operation.endpoint, operation.token, { signal: controller.signal, maxBytes: operation.maxBytes, ownerId: operation.ownerId,
           onProgress: async (partial, progress) => {
             controller.signal.throwIfAborted();
             const key = `service-${++snapshotSequence}`; put(key, partial); previewKey = key;
@@ -197,10 +197,10 @@ export function startAtlasComputeWorker(port: WorkerPort) {
           port.postMessage({ type: "result", id, value: null });
           return;
         }
-        const mapRefKey = `${operation.endpoint}|${dataset.revision}|${eligibleIds.length}|${eligibleIds[0]}|${eligibleIds[eligibleIds.length - 1]}`;
+        const mapRefKey = JSON.stringify([operation.ownerId, operation.endpoint, operation.snapshot]);
         let merged = mapRefsCache.get(mapRefKey);
         if (!merged) {
-          const sourceClient = createAtlasSourceClient(operation.endpoint, operation.token);
+          const sourceClient = createAtlasSourceClient(operation.endpoint, operation.token, operation.ownerId);
           if (dataset.locations.length <= MAP_REFERENCE_BATCH_SIZE) {
             merged = await sourceClient.mapReferences({ expectedRevision: dataset.revision }, { signal: controller.signal });
           } else {
@@ -216,7 +216,7 @@ export function startAtlasComputeWorker(port: WorkerPort) {
                 const idx = nextSlice++;
                 if (idx >= slices.length) return;
                 const chunk = slices[idx]!;
-                const chunkKey = `${operation.endpoint}|${dataset.revision}|${idx}|${chunk.length}|${chunk[0]}|${chunk[chunk.length - 1]}`;
+                const chunkKey = `${mapRefKey}|${idx}`;
                 let batch = mapRefChunkCache.get(chunkKey);
                 if (!batch) {
                   batch = await sourceClient.mapReferences(

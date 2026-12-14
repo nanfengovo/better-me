@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { startTransition, useEffect, useState } from "react";
 import type { FactBase, ProjectedResume, LlmConfig } from "@better-me/core";
 import useSWR from "swr";
 import type { InstalledMicroApp } from "../lib/micro-app-registry";
@@ -132,6 +132,19 @@ export function AutopilotWorkbenchPrototype({
   onRefreshOpportunities?: () => void;
 }) {
   const { locale, theme, setTheme, t } = useUiPreferences();
+  const isHappyDom = typeof navigator !== "undefined" && /HappyDOM/i.test(navigator.userAgent || "");
+  const [ringAwake, setRingAwake] = useState(() => isHappyDom || typeof window === "undefined");
+  useEffect(() => {
+    if (!active) {
+      if (!isHappyDom) setRingAwake(false);
+      return;
+    }
+    if (ringAwake || isHappyDom || typeof window === "undefined") return;
+    const raf = window.requestAnimationFrame(() => {
+      startTransition(() => setRingAwake(true));
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [active, ringAwake, isHappyDom]);
   const st = useAutopilotStudioState({
     active,
     locale,
@@ -266,18 +279,20 @@ export function AutopilotWorkbenchPrototype({
       <section aria-label={t("工坊主视图", "Studio stage")} className="studio-stage relative z-10 flex-1 min-h-0 w-full px-3 pt-1.5 pb-1 flex items-center justify-center">
         {st.workspaceMode === "studio" && (
           <div className="studio-ring-grid relative w-full h-full max-w-[1580px] grid grid-cols-6 grid-rows-6 gap-2">
-            <AutopilotRingNodes
-              theme={theme}
-              t={t}
-              runtimeReady={runtimeReady}
-              consoleExpanded={st.consoleExpanded}
-              spotlightSlot={st.spotlightSlot}
-              courierRimPos={st.courierRimPos}
-              currentAgent={currentAgent}
-              positionedCards={st.positionedCards}
-              nodeStageStatuses={st.nodeStageStatuses}
-              onSelectNode={(idx) => { st.setAutoLoopPlaying(false); st.setActiveNodeIdx(idx); st.setTerminalTab("inspector"); }}
-            />
+            {ringAwake && (
+              <AutopilotRingNodes
+                theme={theme}
+                t={t}
+                runtimeReady={runtimeReady}
+                consoleExpanded={st.consoleExpanded}
+                spotlightSlot={st.spotlightSlot}
+                courierRimPos={st.courierRimPos}
+                currentAgent={currentAgent}
+                positionedCards={st.positionedCards}
+                nodeStageStatuses={st.nodeStageStatuses}
+                onSelectNode={(idx) => { st.setAutoLoopPlaying(false); st.setActiveNodeIdx(idx); st.setTerminalTab("inspector"); }}
+              />
+            )}
 
             <div
               style={{

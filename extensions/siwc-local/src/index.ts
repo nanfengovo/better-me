@@ -119,11 +119,14 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
     if (existing && existing.grantId === startedGrantId) {
       return existing.promise;
     }
-    const promise = (async () => {
+    const promise = store.withRefreshLock(key, async () => {
+      // A second Host may already have rotated and saved these credentials.
+      const latest = await readRequestCredentials(undefined, key, initialProfile);
+      if (latest.kind === "ready") return latest;
       try {
         // Finish and persist rotation even if the calling request is cancelled.
-        // Network refresh runs outside the filesystem lock so reauthorization never deadlocks.
-        const refreshed = await refreshConnection(initialProfile, AbortSignal.timeout(60_000), async (rotation) => {
+        // The network call holds only the profile refresh lock, so sign-in and removal can proceed.
+        const refreshed = await refreshConnection(latest.profile, AbortSignal.timeout(60_000), async (rotation) => {
           await store.withLock(async () => {
             const latest = (await store.read()) ?? emptyState();
             const current = latest.profiles.find((entry) => entry.id === initialProfile.id);
@@ -182,7 +185,7 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
         }
         throw typed;
       }
-    })();
+    });
 
     const entry = { grantId: startedGrantId, promise };
     activeRefreshes.set(key, entry);
@@ -193,14 +196,23 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
     return promise;
   };
 
-  const credentialsForRequest = async (signal: AbortSignal, profileId?: string) => {
-    const initial = await store.withLock(async () => {
+  const readRequestCredentials = (signal?: AbortSignal, profileId?: string, previous?: StoredProfile) =>
+    store.withLock(async () => {
       const saved = (await store.read()) ?? emptyState();
       const profile = selectedProfile(saved, profileId);
+      if (previous && (!profile || profile.grantId !== previous.grantId)) {
+        throw new ChatGPTError("authorization_changed", "The selected ChatGPT authorization was replaced.");
+      }
       if (!profile || profile.status !== "connected") throw new ChatGPTError("sign_in_required", "Sign in with ChatGPT to continue.");
       if (!profile.scopes.includes(SHARING_SCOPE)) throw new ChatGPTError("sharing_not_enabled", "You are signed in, but token sharing is disabled. Enable token sharing in your account settings to continue.");
       if (!profile.credentials) throw new ChatGPTError("sign_in_required", "Your ChatGPT connection has no usable credentials. Sign in again.");
-      const needsRefresh = Boolean(profile.pendingRefresh) || profile.credentials.expiresAt <= Date.now() + 60_000;
+      const refreshed = previous?.credentials && (
+        profile.credentials.refreshToken !== previous.credentials.refreshToken ||
+        profile.credentials.accessToken !== previous.credentials.accessToken ||
+        profile.credentials.expiresAt !== previous.credentials.expiresAt
+      );
+      const now = Date.now();
+      const needsRefresh = Boolean(profile.pendingRefresh) || profile.credentials.expiresAt <= now + (refreshed ? 0 : 60_000);
       if (!needsRefresh) {
         return { kind: "ready" as const, accessToken: profile.credentials.accessToken, session: safeSession(saved) };
       }
@@ -210,15 +222,17 @@ export function createChatGPT(config: ChatGPTConfig): ChatGPTClient {
         : typeof earliest === "string"
           ? Date.parse(earliest)
           : 0;
-      if (profile.pendingRefresh || earliestMs <= Date.now() || !Number.isFinite(earliestMs)) {
+      if (profile.pendingRefresh || earliestMs <= now || !Number.isFinite(earliestMs)) {
         return { kind: "refresh" as const, profile: structuredClone(profile) };
       }
-      if (profile.credentials.expiresAt <= Date.now()) {
+      if (profile.credentials.expiresAt <= now) {
         throw new ChatGPTError("refresh_not_ready", "Your ChatGPT connection cannot refresh yet. Try again shortly.", true);
       }
       return { kind: "ready" as const, accessToken: profile.credentials.accessToken, session: safeSession(saved) };
     }, signal);
 
+  const credentialsForRequest = async (signal: AbortSignal, profileId?: string) => {
+    const initial = await readRequestCredentials(signal, profileId);
     if (initial.kind === "ready") {
       return { accessToken: initial.accessToken, session: initial.session };
     }

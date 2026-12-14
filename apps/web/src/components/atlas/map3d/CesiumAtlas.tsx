@@ -8,7 +8,7 @@ import { mapBucketPrecisionLabel } from "../prototypes/map-performance";
 import { isSceneOffice } from "./scene-model";
 import { activeMapFocus } from "../map-focus";
 import { useAnimatedPresence } from "../../../lib/useAnimatedPresence";
-import "cesium/Build/Cesium/Widgets/widgets.css";
+import "cesium/Build/Cesium/Widgets/CesiumWidget/CesiumWidget.css";
 
 export type CesiumAtlasProps = AtlasPrototypeProps & {
   source: SceneSource; quality: SceneQuality; surface: SceneSurface; onStatus: (status: SceneStatus) => void;

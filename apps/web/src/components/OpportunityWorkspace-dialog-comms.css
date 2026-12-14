@@ -130,6 +130,60 @@
   gap: 0 16px;
 }
 
+.opportunity-form details[open] > .opportunity-form-grid {
+  margin-top: 14px;
+}
+
+.opportunity-duplicate,
+.opportunity-range {
+  margin-block: 14px;
+  padding: 14px;
+  background: var(--ui-surface-soft);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--bm-radius-sm, 10px);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.opportunity-duplicate details,
+.opportunity-range details {
+  border-top: 0;
+  padding: 0;
+}
+
+.opportunity-duplicate pre,
+.opportunity-range pre {
+  max-height: 13rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.opportunity-range-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-block: 12px;
+}
+
+.opportunity-range input,
+.opportunity-range textarea {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--bm-radius-sm, 10px);
+  background: var(--ui-input);
+  color: var(--ui-text);
+  font: inherit;
+}
+
+.opportunity-range input {
+  width: 9em;
+}
+
 .opportunity-dialog details {
   border-top: 1px solid var(--ui-border);
   padding: 14px 0;
@@ -201,6 +255,70 @@ details[open] > summary .opportunity-disclosure-chevron {
   flex-wrap: wrap;
   gap: 8px;
   margin: 14px 0 18px;
+}
+
+.opportunity-detail > .opportunity-detail-actions > .primary {
+  order: -1;
+}
+
+.opportunity-activity:not(:empty) {
+  margin-block: 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.opportunity-activity article,
+.opportunity-activity-form {
+  padding: 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--bm-radius-sm, 10px);
+  background: var(--ui-surface-soft);
+  margin-block: 10px;
+}
+
+.opportunity-activity p,
+.opportunity-activity-form small {
+  color: var(--ui-text-secondary);
+  line-height: 1.5;
+  margin: 6px 0;
+}
+
+.opportunity-activity-form [role="alert"] {
+  color: var(--ui-danger);
+}
+
+.opportunity-activity-form label {
+  display: grid;
+  gap: 6px;
+  margin-block: 8px;
+}
+
+.opportunity-activity-form label.activity-check {
+  display: flex;
+  align-items: center;
+}
+
+.opportunity-activity-form :is(input:not([type="checkbox"]), select, textarea) {
+  border: 1px solid var(--ui-border);
+  background: var(--ui-input);
+  color: var(--ui-text);
+  min-width: 0;
+  width: 100%;
+  padding: 8px;
+  font: inherit;
+  border-radius: var(--bm-radius-sm, 10px);
+}
+
+.opportunity-activity pre {
+  white-space: pre-wrap;
+  max-height: 16rem;
+  overflow: auto;
+  font: inherit;
+}
+
+.opportunity-dialog :is([data-opportunity-section], [data-delivery-plan-id], [data-application-id], [data-interview-id]):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 3px;
 }
 
 .opportunity-detail-badges {

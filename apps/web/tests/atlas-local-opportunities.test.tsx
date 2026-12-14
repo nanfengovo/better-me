@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { AtlasDatasetSchema, queryJobs } from "@better-me/opportunities";
 import { createOpportunity, type Opportunity, type OpportunityLibrary } from "../src/lib/opportunities.ts";
-import { LocalOpportunityProjectionError, projectLocalOpportunities } from "../src/components/atlas/local-opportunities.ts";
+import { localOpportunityId, LocalOpportunityProjectionError, projectCurrentOpportunities, projectLocalOpportunities } from "../src/components/atlas/local-opportunities.ts";
 import { getAtlasDataCoverage } from "../src/components/atlas/coverage.ts";
 
 const CAPTURED = "2026-10-17T10:11:12.000Z";
@@ -50,6 +50,33 @@ test("current-library projection includes four platforms and arbitrary reviewed 
   assert.equal(result.unlocatedJobs, 6);
   for (const location of projected.dataset.locations) { assert.equal(location.coordinates, undefined); assert.equal(location.precision, "unknown"); }
   for (const compensation of projected.dataset.compensations) { assert.equal(compensation.currency, undefined); assert.equal(compensation.period, "unknown"); }
+});
+
+test("modern personal libraries map back to the original job even without a public URL, without publishing private identifiers", async () => {
+  for (const schemaVersion of [2, 3, 4, 5, 6]) {
+    const snapshot = fixture();
+    snapshot.jobs[0]!.sourceUrl = "";
+    const savedId = snapshot.jobs[0]!.id;
+    const result = await projectLocalOpportunities({ ...snapshot, schemaVersion }, { selectedOpportunityIds: [savedId] });
+    const projected = result.dataset.jobs[0]!.id;
+    assert.equal(localOpportunityId(result.dataset, projected), savedId);
+    assert.equal(localOpportunityId(structuredClone(result.dataset), projected), undefined);
+    assert.equal(JSON.stringify(result).includes(savedId), false);
+    assert.equal(JSON.stringify(result).includes(PRIVATE), false);
+  }
+  await assert.rejects(projectLocalOpportunities({ ...fixture(), schemaVersion: 999 }));
+});
+
+test("the current local Atlas keeps different jobs that share a hiring portal independently addressable", async () => {
+  const snapshot = fixture();
+  snapshot.jobs = snapshot.jobs.slice(0, 3).map((job, index) => ({ ...job, sourceUrl: "https://careers.example.invalid/",
+    sourcePlatform: "企业官网", sourceJobId: "posting-" + index }));
+  const { dataset } = await projectCurrentOpportunities(snapshot);
+  assert.equal(dataset.jobs.length, 3);
+  assert.equal(dataset.sources.length, 1);
+  assert.equal(new Set(dataset.jobs.map(job => job.id)).size, 3);
+  assert.deepEqual(dataset.jobs.map(job => localOpportunityId(dataset, job.id)), snapshot.jobs.map(job => job.id));
+  assert.ok(!JSON.stringify(dataset).includes(PRIVATE));
 });
 
 test("capture, publication and platform update remain separate and a missing publication is never invented", async () => {

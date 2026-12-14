@@ -125,6 +125,9 @@ test("mixed-location plans honor the current reviewed location kind before propo
       assert.deepEqual(result.items[0]!.sourceStreetTargets.map(target => target.locationId), [first.jobs[0]!.locationIds[1]],
         "the original street remains auditable but a current non-office location cannot become an office-enrichment action");
       assert.deepEqual(result.items[0]!.currentOffice, []);
+      const other = value(await createToolRegistry([createAddressEnrichmentTool(repository)])
+        .execute(TOOL, { jobIds: [id!], expectedRevision: saved.dataset.revision }, trusted({ actorScope: "owner:other" })));
+      assert.deepEqual(other.items[0]!.sourceStreetTargets.map(target => target.locationId), first.jobs[0]!.locationIds);
       assert.deepEqual(await repository.backup(), saved);
     }
   } finally { repository.close(); }

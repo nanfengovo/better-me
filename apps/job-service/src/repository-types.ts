@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import {
-  AtlasDatasetObjectSchema, type AtlasDataset, type Company, type CanonicalJob, type SourceListing,
+  type AtlasDataset, type Company, type CanonicalJob, type SourceListing,
   type OfficeAddressDecision,
 } from "@better-me/opportunities";
 import {
@@ -30,7 +30,6 @@ export const SOURCE_CONTINUATION_PREFIX = "source-continuation:";
 export const MAX_SOURCE_CONTINUATIONS = 64;
 export const LEGACY_INFERRED_OFFICE_REASON_PREFIX = "企业公开办公区与园区坐标核实：";
 export const LEGACY_INFERRED_OFFICE_WARNING = "legacy-office-coordinate-quarantined：历史批量推定的办公地址和坐标已从公共视图隔离；保留来源地点及既有行政区核对，需重新核对实际工作地址。";
-export const BASE_ENTITIES_SCHEMA = AtlasDatasetObjectSchema.pick({ jobs: true, locations: true });
 
 export type OwnerFilterOptions = { ownerId?: string; actorScope?: string };
 export type ImportOptions = {
@@ -180,14 +179,15 @@ export function emptyDataset(revision = 0): AtlasDataset {
   return { schemaVersion: 1, revision, sources: [], companies: [], jobs: [], locations: [], compensations: [], listings: [], observations: [], snapshots: [] };
 }
 
-export function verifyContentHashes(dataset: AtlasDataset, errorCode: RepositoryErrorCode = "invalid-data"): void {
+export function verifyContentHashes(dataset: AtlasDataset, errorCode: RepositoryErrorCode = "invalid-data",
+  snapshotsToHash = dataset.snapshots): void {
   const snapshots = new Map(dataset.snapshots.map((snapshot) => [snapshot.id, snapshot]));
-  for (const snapshot of dataset.snapshots) {
-    if (createHash("sha256").update(snapshot.text).digest("hex") !== snapshot.contentHash) throw new RepositoryError(errorCode);
+  for (const snapshot of snapshotsToHash) {
+    if (hash("sha256", snapshot.text, "hex") !== snapshot.contentHash) throw new RepositoryError(errorCode);
   }
   for (const observation of dataset.observations) {
     if (observation.snapshotId && observation.contentHash && snapshots.get(observation.snapshotId)?.contentHash !== observation.contentHash) throw new RepositoryError(errorCode);
-    if (observation.rawText !== undefined && observation.contentHash && createHash("sha256").update(observation.rawText).digest("hex") !== observation.contentHash) throw new RepositoryError(errorCode);
+    if (observation.rawText !== undefined && observation.contentHash && hash("sha256", observation.rawText, "hex") !== observation.contentHash) throw new RepositoryError(errorCode);
   }
 }
 

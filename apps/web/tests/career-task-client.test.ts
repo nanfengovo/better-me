@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test,{afterEach} from "node:test";
 import type { CareerTask, FreeChatTask } from "@better-me/agent-contracts";
+import { projectTaskProgress } from "@better-me/agent-contracts";
+import { observeTaskAgUi } from "../src/services/task-ag-ui-events";
 import { activatePrincipal, IdentityBoundaryError } from "../src/lib/identity";
 import { CareerTaskError, createCareerTaskClient } from "../src/services/career-task-client";
 const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222";
@@ -10,6 +12,29 @@ const task:CareerTask={id:"ct_fixture",ownerId:a,workspaceKey:"ws",objective:"Sy
   materials:[],directories:[],runtimeBinding:{id:"model:ollama:demo",label:"demo",location:"local"},budget:{maxModelCalls:12,maxToolCalls:30,maxActiveMs:600000},
   usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],evidence:[],facts:[]};
 afterEach(()=>activatePrincipal(undefined));
+
+test("AG-UI progress hides source identifiers, tolerates split frames and only delivers contiguous events once", async () => {
+  const receipt = projectTaskProgress(task.id, {
+    kind: "model", detail: "private prompt", sequence: 2, at: "2026-12-11T00:00:00Z",
+    trace: { generation: 1, sourceIds: ["private_id"], context: { beforeBytes: 120, afterBytes: 60,
+      parts: [{ kind: "resume", beforeBytes: 120, afterBytes: 60, sourceIds: ["private_source"] }] } },
+  });
+  const frame = (value: unknown) => `data: ${JSON.stringify({ type: "CUSTOM", name: "betterme.task.progress", value })}\r\n\r\n`;
+  assert.doesNotMatch(frame(receipt), /private/);
+  const seen: (number | undefined)[] = [];
+  const read = (data: string) => observeTaskAgUi(new ReadableStream({
+    start(controller) {
+      for (const part of [data.slice(0, 7), data.slice(7, -1), data.slice(-1)]) controller.enqueue(new TextEncoder().encode(part));
+      controller.close();
+    },
+  }), task.id, () => {}, async () => {}, { after: 1, onProgress: item => seen.push(item?.sequence) });
+  await read(frame(receipt).repeat(540));
+  assert.deepEqual(seen, [2]);
+  await assert.rejects(read(frame({ ...receipt, sequence: 4 })), /history_gap/);
+  assert.deepEqual(seen, [2, undefined]);
+  await assert.rejects(read(frame({ ...receipt, taskId: "another" })), /wrong_task/);
+  await assert.rejects(read('data: {"type":"CUSTOM","name":"betterme.task.history_reset","value":{"cursor":20}}\n\n'), /history_reset/);
+});
 test("client requires an owner, includes the owned transport guard, and checks owner and task ID on receipt",async()=>{
   let calls=0,reply=task;
   const client=createCareerTaskClient(async (url,init)=>{calls++;assert.match(String(url),/\/api\/v1\/agent\/tasks\/ct_fixture$/);

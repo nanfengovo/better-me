@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -6,6 +7,7 @@ import { AtlasDatasetSchema, queryJobs, type AtlasDataset } from "@better-me/opp
 import { createAtlasDemo } from "../src/components/atlas/demo.ts";
 import { AtlasClientError, buildAtlasJobAction, queryAtlasPage, readAtlasSnapshot } from "../src/components/atlas/client.ts";
 import { shouldAutoReconnectAtlas } from "../src/components/atlas/connection-recovery.ts";
+import { addOpportunity, emptyOpportunityLibrary } from "../src/lib/opportunities.ts";
 
 const NOW = { now: "2026-10-18T12:00:00.000Z" };
 const encoder = new TextEncoder();
@@ -61,8 +63,13 @@ test("loopback snapshot read uses the authenticated public export with no browse
   assert.deepEqual(await readAtlasSnapshot("http://127.0.0.1:5178", " synthetic-test-token ", { signal: abort.signal }), data);
   const [url, options] = fetchMock.mock.calls[0]!.arguments;
   assert.equal(String(url), "http://127.0.0.1:5178/api/v1/dataset/export");
-  assert.deepEqual(options, {
-    signal: abort.signal, headers: { Authorization: "Bearer synthetic-test-token" }, credentials: "omit", redirect: "error", cache: "no-store",
+  const { signal, ...transport } = options!;
+  assert.equal(signal?.aborted, false);
+  const reason = new DOMException("synthetic cancelled", "AbortError");
+  abort.abort(reason);
+  assert.equal(signal?.reason, reason);
+  assert.deepEqual(transport, {
+    headers: { Authorization: "Bearer synthetic-test-token" }, credentials: "omit", redirect: "error", cache: "no-store",
   });
 });
 
@@ -238,6 +245,27 @@ test("job actions keep the primary source URL and successful observation time in
   assert.equal(buildAtlasJobAction(data, item).sourcePublishedAt, undefined);
 });
 
+test("official search, map and advisor reuse the indexed posting ID even when its URL has no recognizable job path", async () => {
+  const data = createAtlasDemo();
+  const job = data.jobs[0]!;
+  const item = (await queryJobs(data, { jobIds: [job.id] }, NOW)).items[0]!;
+  const listing = data.listings.find(row => row.id === item.sources[0]!.listingId)!;
+  listing.sourceId = "official-job-discovery";
+  listing.canonicalUrl = "https://careers.example.invalid/teams/platform/836bec0d-c758-4703-8dff-41546cf2626c";
+  item.sources[0]!.sourceId = listing.sourceId;
+  item.sources[0]!.label = "企业招聘原文 · 按岗位发现";
+  const action = buildAtlasJobAction(data, item);
+  assert.equal(action.sourceJobId, job.id);
+  assert.equal(action.platform, "企业官网");
+  const initial = addOpportunity(emptyOpportunityLibrary(), { company: action.company, title: action.jobTitle,
+    sourcePlatform: "企业官网", sourceJobId: job.id, sourceUrl: "https://careers.example.invalid/older-link" });
+  const map = addOpportunity(initial.library, { company: action.company, title: action.jobTitle, sourceUrl: action.url,
+    sourcePlatform: action.platform, sourceJobId: action.sourceJobId, description: action.text });
+  assert.equal(map.duplicate, true);
+  assert.equal(map.job.id, initial.job.id);
+  assert.equal(map.library.jobs.length, 1);
+});
+
 test("observation timestamps from other listings or unrelated sources cannot leak into a job action", async () => {
   const data = createAtlasDemo();
   const item = (await queryJobs(data, { jobIds: [data.jobs[0]!.id] }, NOW)).items[0]!;
@@ -277,3 +305,6 @@ test("a selected immutable JD snapshot determines its own source and exact captu
   assert.equal(buildAtlasJobAction(data, item).observedAt, undefined);
   assert.equal(buildAtlasJobAction(data, item).sourcePublishedAt, undefined);
 });
+
+test("snapshot export reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => readAtlasSnapshot("http://127.0.0.1:5178", "synthetic-test-token", { signal })));

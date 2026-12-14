@@ -1,3 +1,4 @@
+import { assertAtlasReadCancellation } from "./fixtures/atlas-read-cancellation.ts";
 import assert from "node:assert/strict";
 import test, { afterEach, mock } from "node:test";
 import { createAtlasSourceClient, AtlasSourceServiceError } from "../src/components/atlas/service-client.ts";
@@ -14,7 +15,7 @@ test("map references use one authenticated read-only POST bound to the requested
   assert.deepEqual(await client().mapReferences({ expectedRevision: data.revision }, { signal: controller.signal }), batch);
   const [url, init] = fetcher.mock.calls[0]!.arguments as unknown as [URL, RequestInit];
   assert.equal(url.pathname, "/api/v1/locations/map-references"); assert.equal(init.method, "POST"); assert.equal(init.credentials, "omit");
-  assert.equal(init.redirect, "error"); assert.equal(init.cache, "no-store"); assert.equal(init.signal, controller.signal);
+  assert.equal(init.redirect, "error"); assert.equal(init.cache, "no-store"); assert.equal(init.signal?.aborted, false);
   assert.deepEqual(init.headers, { Authorization: "Bearer synthetic-map-token", "Content-Type": "application/json" });
   assert.deepEqual(JSON.parse(String(init.body)), { expectedRevision: data.revision, limit: 1000 });
   assert.equal(new Headers(init.headers).has("Idempotency-Key"), false);
@@ -59,3 +60,6 @@ test("an older service's non-JSON 404 is recognized without displaying its body"
   await assert.rejects(client().mapReferences({ expectedRevision: 1 }), (error: unknown) => error instanceof AtlasSourceServiceError
     && error.status === 404 && /尚不支持城市分布参考/.test(error.message) && !error.message.includes("PRIVATE"));
 });
+
+test("map references reads cancel on caller abort and account switch", t =>
+  assertAtlasReadCancellation(t, signal => client().mapReferences({ expectedRevision: 1 }, { signal })));

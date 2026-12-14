@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { useReducedMotion } from "../lib/ui-preferences";
-import { ArrowUpRight, BookmarkX, Building2, CalendarClock, MapPin, RotateCcw } from "lucide-react";
+import { ArrowUpRight, BookmarkPlus, BookmarkX, Building2, CalendarClock, MapPin, RotateCcw } from "lucide-react";
 import type { Opportunity } from "../lib/opportunities";
 import { SourcePublicationBadges } from "./atlas/JobSourceBadges";
 
@@ -18,12 +18,12 @@ type Props = {
   frontLabel: string;
   backLabel: string;
   deadlineLabel: string;
-  removeLabel?: string;
+  bookmarkLabel?: string;
   disabled: boolean;
   stageOptions: Array<[Opportunity["application"]["stage"], string]>;
   onOpen: () => void;
   onStageChange: (stage: Opportunity["application"]["stage"]) => void;
-  onRemove?: () => void;
+  onToggleBookmark?: () => void;
 };
 
 const TILT_LERP = 0.22;
@@ -43,13 +43,14 @@ export const OpportunityCard3D = memo(function OpportunityCard3D({
   frontLabel,
   backLabel,
   deadlineLabel,
-  removeLabel = "取消收藏",
+  bookmarkLabel = job.unstarredAt ? "恢复收藏" : "取消收藏",
   disabled,
   stageOptions,
   onOpen,
   onStageChange,
-  onRemove,
+  onToggleBookmark,
 }: Props) {
+  const BookmarkIcon = job.unstarredAt ? BookmarkPlus : BookmarkX;
   const [backVisible, setFlipped] = useState(false);
   const flipped = !compact && backVisible;
   const reducedMotion = useReducedMotion();
@@ -235,22 +236,16 @@ export const OpportunityCard3D = memo(function OpportunityCard3D({
               <div className="opportunity-row-side">
                 <span className={`job-status ${job.status}`}>{statusLabel}</span>
                 <select aria-label={`${job.company} ${job.title} ${stageLabel}`} value={job.application.stage} disabled={disabled} onChange={(event) => {
-                  if (event.target.value === "__unsave__") {
-                    event.currentTarget.value = job.application.stage;
-                    onRemove?.();
-                    return;
-                  }
                   onStageChange(event.target.value as Opportunity["application"]["stage"]);
                 }}>
                   {stageOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                  {onRemove && <option value="__unsave__">{removeLabel}</option>}
                 </select>
                 {job.applicationDeadlineDate && <small className="application-deadline-list"><CalendarClock size={12} /> {deadlineLabel} {job.applicationDeadlineDate}</small>}
               </div>
               <div className="opportunity-card-actions">
-                {onRemove && (
-                  <button type="button" className="opportunity-card-remove opportunity-card-remove-front" onClick={onRemove} disabled={disabled} tabIndex={flipped ? -1 : 0} aria-label={`${removeLabel}：${job.title}`}>
-                    <BookmarkX size={13} />{removeLabel}
+                {onToggleBookmark && (
+                  <button type="button" className="opportunity-card-remove opportunity-card-remove-front" onClick={onToggleBookmark} disabled={disabled} tabIndex={flipped ? -1 : 0} aria-label={`${bookmarkLabel}：${job.title}`}>
+                    <BookmarkIcon size={13} />{bookmarkLabel}
                   </button>
                 )}
                 <button type="button" className="opportunity-card-flip" aria-label={`${compact ? detailsLabel : backLabel}：${job.title}`} aria-pressed={flipped} ref={frontTrigger} onClick={() => compact ? onOpen() : flip(true)} tabIndex={flipped ? -1 : 0}>
@@ -275,7 +270,7 @@ export const OpportunityCard3D = memo(function OpportunityCard3D({
             </div>
             <footer>
               <button type="button" className="opportunity-card-detail" ref={backAction} onClick={onOpen} tabIndex={flipped ? 0 : -1}>{detailsLabel}<ArrowUpRight /></button>
-              {onRemove && <button type="button" className="opportunity-card-remove" onClick={onRemove} disabled={disabled} tabIndex={flipped ? 0 : -1} aria-label={`${removeLabel}：${job.title}`}><BookmarkX size={13} />{removeLabel}</button>}
+              {onToggleBookmark && <button type="button" className="opportunity-card-remove" onClick={onToggleBookmark} disabled={disabled} tabIndex={flipped ? 0 : -1} aria-label={`${bookmarkLabel}：${job.title}`}><BookmarkIcon size={13} />{bookmarkLabel}</button>}
               <button type="button" className="opportunity-card-flip" aria-label={`${frontLabel}：${job.title}`} onClick={() => flip(false)} tabIndex={flipped ? 0 : -1}><RotateCcw />{frontLabel}</button>
             </footer>
           </section>

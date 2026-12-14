@@ -22,7 +22,7 @@ export type ComputeOperation =
   | { kind: "page"; snapshot: string; query: JobQueryInput; options: QueryOptions; mapReferencesKey?: string; page: Omit<AtlasPageOptions, "signal"> }
   | { kind: "detail"; snapshot: string; jobId: string }
   | { kind: "metadata"; snapshot: string; options: AtlasCoverageOptions; text: string }
-  | { kind: "mapReferences"; snapshot: string; endpoint: string; token: string };
+  | { kind: "mapReferences"; snapshot: string; endpoint: string; token: string; ownerId?: string };
 export type ComputeRequest =
   | { type: "run"; id: number; operation: ComputeOperation }
   | { type: "cancel"; id: number }

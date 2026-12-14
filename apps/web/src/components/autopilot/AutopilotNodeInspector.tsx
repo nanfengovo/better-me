@@ -1,5 +1,6 @@
 import { Activity, ArrowUpRight, CheckCircle2, Clock3, Cpu, FileText, Mic, PauseCircle, ShieldAlert } from "lucide-react";
 import { useUiPreferences } from "../../lib/ui-preferences";
+import { RunLauncher } from "../agent-runs/RunLauncher";
 import type { StudioNode } from "./autopilot-nodes";
 import { toSafeHttpUrl } from "../agent-workspace/safe-url";
 import type { JobPipelineItem } from "./CyberJobCard3D";
@@ -207,6 +208,7 @@ export function AutopilotNodeInspector({
                   )}
                   <span className="truncate">{task.kind} · {task.title}</span>
                 </span>
+                <RunLauncher taskId={task.id}/>
                 <span className={`px-1.5 py-0.5 rounded text-[9.5px] shrink-0 ${
                   task.status === "completed"
                     ? "bg-emerald-500/15 text-emerald-500"

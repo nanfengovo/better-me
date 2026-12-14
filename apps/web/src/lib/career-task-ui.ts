@@ -50,7 +50,7 @@ export function getObjectivePresets(uiLocale: UiLocale): ObjectivePreset[] {
     {
       id: "ats",
       label: "精简适配英文 ATS",
-      value: "按目标岗位关键词与外企 ATS 规范，逐条提炼克制、可核对的动词开头表达，不虚构任何未证实数据。",
+      value: "用英文撰写适合目标岗位的 ATS 简历。以具体动作开头，突出已证实的技术机制、成果和本人分工，保留指标的适用条件。",
     },
   ];
 }

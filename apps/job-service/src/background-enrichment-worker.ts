@@ -23,6 +23,7 @@ type WorkerOptions = {
   actorScope?: string;
   batchSize?: number;
   pollIntervalMs?: number;
+  batchPacingMs?: number;
   now?: () => number;
   schedule?: (callback: () => void, delayMs: number) => () => void;
   /** Serialize only the bounded local repository batch, never remote lookups. */
@@ -39,7 +40,8 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
   if (existing) return existing;
   const batchSize = options.batchSize ?? 16;
   const interval = options.pollIntervalMs ?? 1000;
-  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 32 || !Number.isFinite(interval) || interval < 1) {
+  const batchPacingMs = options.batchPacingMs ?? 150;
+  if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 32 || !Number.isFinite(interval) || interval < 1 || !Number.isFinite(batchPacingMs) || batchPacingMs < 0) {
     throw new Error("Invalid background enrichment worker limits.");
   }
   const schedule = options.schedule ?? ((callback, delayMs) => {
@@ -105,7 +107,7 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
       state = { workerState: "idle" };
       if (totalProcessed > 0) {
         idleStreak = 0;
-        delayMs = 0;
+        delayMs = batchPacingMs;
       } else if (earliestRetryAt) {
         idleStreak = 0;
         const retryAt = Date.parse(earliestRetryAt);

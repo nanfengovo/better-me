@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { captureIdentityLease, capturePrivateStorage } from "../lib/identity";
 import { useUiPreferences } from "../lib/ui-preferences";
+import { GitCheckpointWorktree } from "./agent-workspace/GitCheckpointWorktree";
 import { CodingHttpError, CodingInputSchema, sandboxCodingClient, validCodingModelName, type CodingInput, type CodingSummary, type CodingTask, type SandboxCodingClient } from "../services/sandbox-coding-client";
 import "./sandbox-coding-lab.css";
 
@@ -216,7 +217,9 @@ function Lab({client}:{client:SandboxCodingClient}){
       {last&&<p role="status">{t(`第 ${last.number} 轮 · 目标用例 ${last.targetCaseId}`,`Attempt ${last.number} · Target case ${last.targetCaseId}`)} · {outcomes[last.outcome]}{last.error&&<>：{last.error}</>}</p>}
       {task.history&&task.history.length>0&&<details><summary>{t(`逐轮记录（${task.history.length}）`,`Attempt history (${task.history.length})`)}</summary>
         <ol>{task.history.map(h=><li key={h.number}>{t(`第 ${h.number} 轮 · 目标 ${h.targetCaseId}`,`Attempt ${h.number} · Target ${h.targetCaseId}`)} · {outcomes[h.outcome]} · {h.passedIds.length+h.failedIds.length
-          ? t(`检查通过 ${h.passedIds.length}/${task.cases.length}`,`Checks passed ${h.passedIds.length}/${task.cases.length}`) : t("没有完成检查","No checks completed")} · {h.activeMs} ms{h.error&&<>（{h.error}）</>}</li>)}</ol>
+          ? t(`检查通过 ${h.passedIds.length}/${task.cases.length}`,`Checks passed ${h.passedIds.length}/${task.cases.length}`) : t("没有完成检查","No checks completed")} · {h.activeMs} ms{h.error&&<>（{h.error}）</>}
+          <GitCheckpointWorktree key={task.id + ":" + h.number} origin={{taskId:task.id,revision:task.revision,attempt:h.number,sourceHash:h.sourceHash}} />
+        </li>)}</ol>
       </details>}
       {busy==="step"&&<p role="status">{t("正在等待宿主返回本轮结果。关闭面板不会额外发起一轮；返回可从目录核对。","Waiting for the Host to return this attempt. Closing the panel will not start another attempt; reopen the catalog to verify the result.")}</p>}
       {task.autoRunning&&<p role="status"><strong>{t("连续修复授权中。","Continuous repair is authorized.")}</strong> {t("宿主会在授权范围内推进；关闭面板不等于暂停，重新打开只读取进度。可随时暂停。","The Host will advance within the grant. Closing the panel does not pause it; reopening only reads progress. You can pause at any time.")}</p>}

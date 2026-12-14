@@ -1,6 +1,8 @@
 import { resolveResumeJobConnection } from "./resume-job-connection";
 import { JobQueryResultSchema, normalizeSearchText, type JobSearchItem } from "@better-me/opportunities";
 import { readAtlasEnvelope } from "../components/atlas/snapshot-transport";
+import { atlasReadScope } from "../components/atlas/read-identity";
+import { identityGenerationSnapshot } from "./identity";
 import { projectLocalOpportunities } from "../components/atlas/local-opportunities";
 import { readOpportunityLibrary } from "./opportunities";
 import type { RecommendationPool, RecommendationProfile } from "./resume-job-recommendations";
@@ -29,7 +31,7 @@ export function recommendationPoolFromItems(items: JobSearchItem[]): Recommendat
  * Only public search keywords and a disclosed city go to the paired loopback service,
  * never a resume, name, contact details, source document or model provider. */
 export async function readIndexRecommendationCandidates(endpoint: string, token: string, profile: RecommendationProfile, signal: AbortSignal, options: RecommendationReadOptions = {}): Promise<RecommendationSource> {
-  signal.throwIfAborted();
+  signal = atlasReadScope({ signal }).signal;
   const generic = /^(?:docker|git|linux|sql|kubernetes|k8s)$/i;
   const skills = [...profile.skills.filter(skill => !generic.test(skill)), ...profile.skills.filter(skill => generic.test(skill))];
   const role = profile.targetRole?.trim().split(" / ")[0];
@@ -37,7 +39,7 @@ export async function readIndexRecommendationCandidates(endpoint: string, token:
   const terms = [...new Set((role ? [role, ...candidates] : candidates).map(term => term.slice(0, 100)))].slice(0, 3);
   if (!terms.length) return { dataset: recommendationPoolFromItems([]), kind: "index", bounded: true };
   const area = profile.locationAliases.length ? { workRegionGroups: [profile.locationAliases], ...(profile.countryCode ? { workCountryCodes: [profile.countryCode] } : {}) } : {};
-  const cacheKey = JSON.stringify([endpoint, token, terms, area]);
+  const cacheKey = JSON.stringify([identityGenerationSnapshot(), endpoint, token, terms, area]);
   const cached = recentCandidates.get(cacheKey);
   if (!options.forceRefresh && cached && Date.now() - (cached.fetchedAt ?? 0) < (options.cacheTtlMs ?? 0)) return { ...cached, cached: true };
   async function read(term: string, useArea: boolean) {
@@ -85,10 +87,11 @@ export async function readIndexRecommendationCandidates(endpoint: string, token:
 
 /** Requests read public jobs only; full FactBase objects are never accepted here. */
 export async function readRecommendationSource(signal: AbortSignal, profile: RecommendationProfile, options: RecommendationReadOptions = {}): Promise<RecommendationSource> {
-  signal.throwIfAborted();
+  signal = atlasReadScope({ signal }).signal;
   let unavailable = false;
   try {
     const identity = await resolveResumeJobConnection(signal);
+    signal.throwIfAborted();
     if (identity) {
       return await readIndexRecommendationCandidates(identity.endpoint, identity.token, profile, signal, { cacheTtlMs: 120_000, ...options });
     }

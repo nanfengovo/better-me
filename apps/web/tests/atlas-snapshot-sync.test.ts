@@ -11,6 +11,14 @@ import { openJobRepository } from "../../job-service/src/repository.ts";
 import { syntheticAtlas } from "../../job-service/tests/synthetic-atlas.ts";
 import { compute } from "./fixtures/atlas-compute-harness.ts";
 import { prepareAtlasMapGeometry } from "../src/components/atlas/prototypes/map-performance.ts";
+import { activatePrincipal, IdentityBoundaryError } from "../src/lib/identity.ts";
+import { SESSION_AUTH_TOKEN } from "../src/lib/runtime-connection.ts";
+import { readAtlasEnvelope } from "../src/components/atlas/snapshot-transport.ts";
+import { createAtlasBrowseReader } from "../src/components/atlas/browse-reader.ts";
+import { BASELINE_PROTOCOL, BROWSE_PROTOCOL } from "@better-me/opportunities";
+
+const alice = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", username: "alice", displayName: "Alice" };
+const bob = { ...alice, id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", username: "bob", displayName: "Bob" };
 
 const opts = (idempotencyKey: string) => ({ actorScope: "synthetic", idempotencyKey });
 const envelope = (value: unknown) => JSON.stringify({ ok: true, requestId: "synthetic-sync", value });
@@ -25,6 +33,110 @@ async function mockServer(handler: (path: string, input: any, request: IncomingM
   const address = server.address(); assert.ok(address && typeof address !== "string");
   return { endpoint: `http://127.0.0.1:${address.port}`, close: async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
+
+test("Atlas identity: worker does not share a cursor, cached view or page across owners", async t => {
+  const reads: Array<{ owner: string | undefined; input: unknown }> = [];
+  const server = await mockServer((_path, input, request) => {
+    const owner = request.headers["x-betterme-owner"] as string | undefined;
+    reads.push({ owner, input });
+    return { value: input.cursor ? { protocol: DATASET_SYNC_PROTOCOL, kind: "unchanged", cursor }
+      : { protocol: DATASET_SYNC_PROTOCOL, kind: "snapshot", cursor, reason: "initial",
+        dataset: { ...syntheticAtlas(owner === bob.id ? 2 : 1), revision: 1 } } };
+  });
+  const { client } = compute();
+  t.after(async () => { client.dispose(); await server.close(); activatePrincipal(undefined); });
+  activatePrincipal(alice);
+  const first = await client.readSnapshot(server.endpoint, "fixture");
+  assert.equal((await client.queryPage(first, {})).summary.totalJobs, 1);
+  assert.equal(await client.readSnapshot(server.endpoint, "fixture"), first);
+  activatePrincipal(bob);
+  const second = await client.readSnapshot(server.endpoint, "fixture");
+  assert.equal(second.jobs.length, 2);
+  assert.deepEqual(reads, [{ owner: alice.id, input: {} }, { owner: alice.id, input: { cursor } }, { owner: bob.id, input: {} }]);
+  await assert.rejects(client.queryPage(first, {}), IdentityBoundaryError);
+  await assert.rejects(client.readSnapshot(server.endpoint, "fixture", { ownerId: alice.id }), IdentityBoundaryError);
+  activatePrincipal(undefined);
+  await client.readSnapshot(server.endpoint, "fixture");
+  assert.deepEqual(reads.at(-1), { owner: undefined, input: {} });
+});
+
+test("Atlas identity: an account change cancels every old observer and discards late fetch results", async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; activatePrincipal(undefined); });
+  const started = Promise.withResolvers<void>();
+  const completion = Promise.withResolvers<Response>();
+  let requestSignal: AbortSignal | undefined;
+  globalThis.fetch = async (_url, init) => {
+    requestSignal = init?.signal ?? undefined;
+    started.resolve();
+    return completion.promise;
+  };
+  activatePrincipal(alice);
+  const sync = createAtlasSnapshotSynchronizer();
+  const read = () => sync.read("http://127.0.0.1:5178", "fixture");
+  const a = read(), queued = read();
+  await started.promise;
+  activatePrincipal(bob);
+  const value = { protocol: DATASET_SYNC_PROTOCOL, kind: "snapshot", cursor, reason: "initial", dataset: { ...syntheticAtlas(1), revision: 1 } };
+  completion.resolve(new Response(envelope(value)));
+  const results = await Promise.allSettled([a, queued]);
+  assert.equal(requestSignal?.aborted, true);
+  assert.deepEqual(results.map(result => result.status), ["rejected", "rejected"]);
+});
+
+test("Atlas identity: every baseline page and cancellation release retain the same owner", async t => {
+  const { schemaVersion: _schema, revision: _revision, ...rows } = syntheticAtlas(1);
+  const session = "b".repeat(32);
+  const reads: Array<[string, string | undefined]> = [];
+  const server = await mockServer((path, input, request) => {
+    reads.push([path, request.headers["x-betterme-owner"] as string | undefined]);
+    if (path.endsWith("/sync-page")) return { value: { protocol: DATASET_SYNC_PROTOCOL, kind: "baseline-required", cursor, reason: "initial" } };
+    if (path.endsWith("/close")) return { value: { closed: true } };
+    const complete = Boolean(input.page);
+    return { value: { protocol: BASELINE_PROTOCOL, kind: "page", session, cursor, sequence: complete ? 1 : 0,
+      ...(!complete ? { next: { session, sequence: 1 } } : {}), loadedJobs: 1, totalJobs: 1,
+      checkpoint: true, complete, rows: complete ? emptyDatasetUpserts() : rows } };
+  });
+  t.after(async () => { await server.close(); activatePrincipal(undefined); });
+  activatePrincipal(alice);
+  const controller = new AbortController();
+  await assert.rejects(createAtlasSnapshotSynchronizer().read(server.endpoint, "fixture", {
+    signal: controller.signal, onProgress: (_data, progress) => { if (progress.complete) controller.abort(); },
+  }), { name: "AbortError" });
+  assert.deepEqual(reads, ["sync-page", "baseline", "baseline", "baseline/close"].map(name => ["/api/v1/dataset/" + name, alice.id]));
+});
+
+test("Atlas identity: a browse binding cannot switch owners and a worker uses the exact session origin", async t => {
+  const original = globalThis.fetch;
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  t.after(() => {
+    globalThis.fetch = original;
+    if (location) Object.defineProperty(globalThis, "location", location);
+    else Reflect.deleteProperty(globalThis, "location");
+    activatePrincipal(undefined);
+  });
+  const origin = "http://127.0.0.1:8080";
+  Object.defineProperty(globalThis, "location", { value: { origin }, configurable: true });
+  const requests: RequestInit[] = [];
+  globalThis.fetch = async (_url, init) => {
+    requests.push(init!);
+    return new Response(envelope({ protocol: BROWSE_PROTOCOL, kind: "view", snapshot: "a".repeat(32),
+      dataset: { schemaVersion: 1, revision: 1, view: "browse", ...emptyDatasetUpserts() } }));
+  };
+  activatePrincipal(alice);
+  const browse = createAtlasBrowseReader({ idbFactory: null });
+  const first = await browse.read(origin, SESSION_AUTH_TOKEN, {});
+  assert.ok(first);
+  const headers = new Headers(requests[0]!.headers);
+  assert.equal(headers.has("Authorization"), false);
+  assert.equal(headers.get("X-BetterMe-Expected-Owner"), alice.id);
+  assert.equal(requests[0]!.credentials, "same-origin");
+  activatePrincipal(bob);
+  await assert.rejects(browse.detail(first.dataset, "job"), IdentityBoundaryError);
+  await readAtlasEnvelope(origin, SESSION_AUTH_TOKEN, {}, { path: "/api/v1/atlas/browse" });
+  assert.equal(requests.length, 2);
+  assert.equal(new Headers(requests[1]!.headers).get("X-BetterMe-Expected-Owner"), bob.id);
+});
 
 test("real worker installs one baseline, relays only changed rows, and automatically updates query/list/map on one revision", async () => {
   const repo = openJobRepository(":memory:");

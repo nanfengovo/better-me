@@ -4,7 +4,7 @@ import {
   OPPORTUNITY_STORAGE_KEY, OPPORTUNITY_RECOVERY_KEY,
   emptyOpportunityLibrary, createOpportunity, addOpportunity, updateOpportunity, updateApplication,
   readOpportunityLibrary, saveOpportunityLibrary, replaceCorruptOpportunityLibrary,
-  normalizeOpportunityUrl, queryOpportunities, summarizeOpportunities,
+  normalizeOpportunityUrl, queryOpportunities, summarizeOpportunities, setOpportunityStarred, applicationFollowupQueues,
   exportOpportunityJson, importOpportunityJson, mergeOpportunityLibraries, exportOpportunitiesCsv,
   recordOpportunityMaterial, deleteOpportunityMaterial, reviewOpportunityEvent, recordApplicationCommunication, deleteApplicationCommunication, MAX_OPPORTUNITY_MATERIALS,
   captureOpportunityDecision, recommendOpportunityAction, opportunityDecisionCareerJob, opportunityDecisionSnapshotJob, recordOpportunityDecisionAction, recordOpportunityEvaluation, exportOpportunityEvaluations, consentedOpportunityEvaluations,
@@ -48,6 +48,37 @@ test("手动收藏不推断工作地点、远程资格、原始发布时间或�
   assert.equal(job.lastVerificationMethod, "unknown");
   assert.equal(job.application.stage, "saved");
   assert.equal(job.application.submittedAt, undefined);
+});
+
+test("取消收藏和恢复独立于投递、跟进、沟通与简历快照，旧备份默认已收藏", () => {
+  const legacy = fixture();
+  const id = legacy.jobs[0]!.id;
+  assert.equal(queryOpportunities(legacy, { bookmark: "starred" }).length, 1);
+  let library = updateApplication(legacy, id, { stage: "applied", nextAction: "回访", nextActionAt: LATER }, { submittedConfirmed: true, now: AT });
+  library = recordApplicationCommunication(library, id, {
+    direction: "inbound", method: "email", occurredAt: AT, contact: "HR", summary: "已收到申请",
+  }, { occurredConfirmed: true, now: AT });
+  library = recordOpportunityMaterial(library, id, {
+    resumeViewId: "v1", resumeName: "英文简历", resumeUpdatedAt: AT, locale: "en", markdown: "Senior engineer",
+  }, AT);
+  const original = library.jobs[0]!;
+  const unstarred = setOpportunityStarred(library, id, false, LATER);
+  assert.equal(unstarred.schemaVersion, 7);
+  assert.equal(unstarred.jobs[0]!.application.applications?.length, 1);
+  assert.equal(setOpportunityStarred(unstarred, id, false), unstarred);
+  assert.equal(queryOpportunities(unstarred, { bookmark: "starred" }).length, 0);
+  assert.equal(queryOpportunities(unstarred, { bookmark: "unstarred", stage: "applied" })[0]!.id, id);
+  assert.equal(queryOpportunities(unstarred)[0]!.id, id);
+  assert.equal(applicationFollowupQueues(unstarred.jobs, AT).upcoming[0]!.id, id);
+  assert.match(exportOpportunitiesCsv(unstarred.jobs), /已取消收藏/);
+  const imported = importOpportunityJson(exportOpportunityJson(unstarred));
+  assert.deepEqual(imported.jobs[0], { ...original, unstarredAt: LATER, updatedAt: LATER });
+  assert.equal(mergeOpportunityLibraries(emptyOpportunityLibrary(), imported).library.jobs[0]!.unstarredAt, LATER);
+  assert.throws(() => importOpportunityJson(JSON.stringify({ ...unstarred, jobs: [{ ...original, unstarredAt: "invalid" }] })), /取消收藏时间/);
+  const restored = setOpportunityStarred(imported, id, true, LATER);
+  assert.deepEqual(restored.jobs[0], { ...original, updatedAt: LATER });
+  assert.equal(queryOpportunities(restored, { bookmark: "starred" }).length, 1);
+  assert.equal(queryOpportunities(restored, { bookmark: "unstarred" }).length, 0);
 });
 
 test("来源归一化只清理追踪参数，岗位身份保留，凭据和可执行链接拒绝", () => {
@@ -308,7 +339,7 @@ test("reopens the original JD, chosen resume material, rationale and feedback ty
   assert.deepEqual(persisted, { ...decision, reviewedAt: AT });
   assert.equal(reopened.materials.find(item => item.id === persisted.materialId)?.markdown, "Original resume");
   assert.equal(reopened.application.submittedAt, undefined);
-  assert.equal(library.schemaVersion, 3);
+  assert.equal(library.schemaVersion, 7);
   assert.throws(() => reviewOpportunityEvent(library, job.id, "stage", event.id, { ...decision, materialId: "foreign" }), /此岗位/);
   const removed = deleteOpportunityMaterial(library, job.id, materialId);
   assert.equal(removed.jobs[0]!.application.history.find(row => row.id === event.id)!.review!.materialId, undefined);

@@ -1638,12 +1638,13 @@ test("details occupy a third grid pane while the list, map instance and keyboard
   assert.equal(grid.classList.contains("has-detail"), true);
   assert.ok(grid.querySelector("[data-map-probe]") === map, "the map DOM instance stays present"); assert.ok(grid.querySelector(".atlas-results") === list, "the list DOM instance stays present");
   assert.equal(mapMounts, before, "opening the right column resizes the existing map without remounting its camera");
-  assert.ok(dom.document.activeElement === card, "the job card retains keyboard focus");
+  assert.equal(dom.document.activeElement, card, "the job card retains keyboard focus");
   await act(async () => pointerDoubleClick(card));
   assert.ok(mapProps!.focus?.requestId); assert.equal(mapProps!.selectedJobId, mapProps!.focus?.jobId);
   await act(async () => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" })));
   assert.equal(grid.classList.contains("has-detail"), false); assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 2);
-  assert.ok(grid.querySelector("[data-map-probe]") === map, "the map DOM instance stays present"); assert.ok(dom.document.activeElement === card, "the job card retains keyboard focus");
+  assert.ok(grid.querySelector("[data-map-probe]") === map, "the map DOM instance stays present");
+  assert.equal(dom.document.activeElement, card, "the job card retains keyboard focus");
 });
 
 test("desktop keeps the reading pane collapsed until a job is selected", async () => {

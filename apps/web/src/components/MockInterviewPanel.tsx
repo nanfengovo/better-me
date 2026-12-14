@@ -90,6 +90,8 @@ export function MockInterviewPanel({workspaceKey,selection,resume,personalStatem
     <WorkspaceRecoveryNotice {...recovery}/>
     <div className="mock-interview-scroll">
       <blockquote>{selection.focus.question}</blockquote>
+      {!!task?.memoryMount?.practiceIds?.length && task.status !== "completed" &&
+        <p className="ct-muted">已参考 {task.memoryMount.practiceIds.length} 条同主题复盘。可在「知识库 → 记忆」中暂缓或标记解决。</p>}
       <details><summary>本次资料与提问背景</summary><h3>岗位原文</h3><pre>{selection.matching.rawJd}</pre><h3>简历自述</h3>{Object.entries(selection.matching.sessionClaims).map(([id,text])=><div key={id}><small>{id}</small><pre>{text}</pre></div>)}<h3>提问要点（不是本人事实）</h3>{selection.focus.corePoints.map((point,index)=><p key={index}>{point}</p>)}</details>
       {!sourceCurrent&&<p role="alert">当前简历资料已变化。原会话和草稿保留，未发送旧资料；请返回攻防点重新核对。</p>}
       {!runtimeCurrent&&<p role="alert">原根任务固定了另一底座，未换模型或重置预算。请在模型设置中核对。</p>}

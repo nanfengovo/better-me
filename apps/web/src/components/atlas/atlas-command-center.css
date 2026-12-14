@@ -217,21 +217,21 @@
 
 /* Only the active Atlas shell is compacted; résumé editing keeps its full header. */
 @media (max-width: 620px) {
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header { height: auto; min-height: 54px; padding: 8px 12px; gap: 6px; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .studio-brand { display: none; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .header-actions { width: 100%; min-width: 0; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-preferences { display: flex; flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; gap: 4px; min-width: 0; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-preference-label { display: none; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-theme-picker { min-width: 0; flex: 1 1 100px; max-width: 130px; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-theme-picker select { width: 100%; min-width: 0; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-preference-group button { min-height: 36px; padding-inline: 7px; }
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-preference-group[aria-label="界面主题"] button span,
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-preference-group[aria-label="Workspace theme"] button span,
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .save-indicator > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header { height: auto; min-height: 54px; padding: 8px 12px; gap: 6px; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .studio-brand { display: none; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .header-actions { width: 100%; min-width: 0; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-preferences { display: flex; flex: 1 1 100%; flex-wrap: nowrap; justify-content: space-between; gap: 4px; min-width: 0; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-preference-label { display: none; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-theme-picker { min-width: 0; flex: 1 1 100px; max-width: 130px; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-theme-picker select { width: 100%; min-width: 0; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-preference-group button { min-height: 36px; padding-inline: 7px; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-preference-group[aria-label="界面主题"] button span,
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-preference-group[aria-label="Workspace theme"] button span,
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .save-indicator > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 @media (max-width: 620px) and (pointer: coarse) {
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-preference-group button,
-  .studio-workspace:has(> .secondary-workspace:not([hidden]) .atlas-workspace) > .studio-header .workspace-theme-picker select { min-height: 44px; min-width: 44px; }
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-preference-group button,
+  .studio-workspace[data-workspace-page="atlas"] > .studio-header .workspace-theme-picker select { min-height: 44px; min-width: 44px; }
   .atlas-workspace.atlas-command-center .atlas-search-tools > button { min-height: 44px; }
 }
 @media (pointer: coarse) {

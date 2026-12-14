@@ -18,7 +18,6 @@ function hasStoredCareerTask(workspaceKey: string): boolean {
 export function UnifiedCareerTaskSurface(props: Omit<CareerTaskPanelProps, "job" | "initialObjective" | "onTaskChange">) {
   const sidebar = useAgentSidebar();
   const setTaskState = sidebar?.setTaskState;
-  const [pinnedJob, setPinnedJob] = useState<CareerTask["job"]>();
   const shouldActivateNow =
     !sidebar ||
     sidebar.open ||
@@ -35,7 +34,6 @@ export function UnifiedCareerTaskSurface(props: Omit<CareerTaskPanelProps, "job"
   const observe = useCallback(
     (task: CareerTask | undefined) => {
       setTaskState?.(task ? { id: task.id, status: task.status } : undefined);
-      setPinnedJob(task?.job);
     },
     [setTaskState],
   );
@@ -46,8 +44,11 @@ export function UnifiedCareerTaskSurface(props: Omit<CareerTaskPanelProps, "job"
     <AgentSurface name="task">
       <Suspense fallback={null}>
         <LazyCareerTaskPanel
+          key={sidebar?.taskRequest?.inspect?.key}
+          initialTaskId={sidebar?.taskRequest?.inspect?.id}
+          initialRestoreSequence={sidebar?.taskRequest?.inspect?.restoreSequence}
           {...props}
-          job={sidebar?.taskRequest?.job ?? pinnedJob}
+          job={sidebar?.taskRequest?.job}
           initialObjective={sidebar?.taskRequest?.objective}
           initialFocus={sidebar?.taskRequest?.focus}
           onTaskChange={observe}

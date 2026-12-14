@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, realpath, rename, rmdir, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -86,6 +86,27 @@ async function writeOwner(lockPath: string, owner: LockOwner): Promise<void> {
   try { await handle.writeFile(`${JSON.stringify(owner)}\n`, "utf8"); await handle.sync(); }
   finally { await handle.close(); }
 }
+async function pruneStaleLocks(lockDirectory: string): Promise<void> {
+  try {
+    const entries = await readdir(lockDirectory, { withFileTypes: true });
+    const staleDirs: { path: string; mtimeMs: number }[] = [];
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^\.job-service-stale-/.test(entry.name)) continue;
+      const fullPath = join(lockDirectory, entry.name);
+      const info = await lstat(fullPath).catch(() => undefined);
+      if (!info || !info.isDirectory() || info.isSymbolicLink()) continue;
+      staleDirs.push({ path: fullPath, mtimeMs: info.mtimeMs });
+    }
+    if (staleDirs.length <= 3) return;
+    staleDirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (const entry of staleDirs.slice(3)) {
+      await rm(entry.path, { recursive: true, force: true }).catch(() => undefined);
+    }
+  } catch {
+    // Best-effort pruning must never block lock acquisition.
+  }
+}
+
 export type DataDirectoryLock = { dataDirectory: string; lockPath: string; release: () => Promise<void> };
 
 /** Atomic directory ownership. A stale owner is quarantined only after a single reclaimer verifies its dead PID again. */
@@ -140,6 +161,7 @@ export async function acquireDataDirectoryLock(dataDirectory: string, options: {
     // A partial owner file remains conservative evidence; do not guess whether it is safe to erase.
     throw new LocalJobServiceError("invalid-lock", "Service ownership metadata could not be written completely.");
   }
+  await pruneStaleLocks(lockDirectory);
   let released = false;
   return { dataDirectory: directory, lockPath, release: async () => {
     if (released) return;
@@ -185,6 +207,7 @@ type HttpListener = Pick<ReturnType<typeof createJobHttpServer>, "listen" | "clo
 export type JobServiceDependencies = {
   /** Only for embedders already holding an exclusive persistent-volume lease. */
   lockDirectory?: string;
+  signal?: AbortSignal;
   openRepository?: (path: string) => JobRepository;
   createApplication?: (options: Parameters<typeof createJobApplication>[0]) => Application;
   createHttpServer?: (options: JobHttpOptions) => HttpListener;
@@ -196,6 +219,12 @@ export type LocalJobServiceHandle = {
 };
 export async function startLocalJobService(input: JobServiceConfig, dependencies: JobServiceDependencies = {}): Promise<LocalJobServiceHandle> {
   const config = validateJobServiceConfig(input);
+  const checkAborted = () => {
+    if (dependencies.signal?.aborted) {
+      throw new LocalJobServiceError("startup-failed", "The local job service startup was aborted.");
+    }
+  };
+  checkAborted();
   const lock = await acquireDataDirectoryLock(config.dataDirectory, { lockDirectory: dependencies.lockDirectory });
   let repository: JobRepository | undefined;
   let application: Application | undefined;
@@ -219,11 +248,14 @@ export async function startLocalJobService(input: JobServiceConfig, dependencies
     return closing;
   };
   try {
+    checkAborted();
     const { token, tokenPath } = await loadOrCreateServiceToken(lock.dataDirectory);
+    checkAborted();
     const databasePath = join(lock.dataDirectory, "jobs.sqlite");
     repository = (dependencies.openRepository ?? openJobRepository)(databasePath);
     // Recovery cannot classify a still-running owner's work as interrupted: the lock is already exclusive.
     const recovered = await repository.recoverInterruptedRuns();
+    checkAborted();
     if (dependencies.openRepository || dependencies.createApplication) {
       // Preserve the explicit in-process seam for embedders and focused tests.
       application = (dependencies.createApplication ?? createJobApplication)(configuredApplicationOptions(config, repository));
@@ -233,12 +265,14 @@ export async function startLocalJobService(input: JobServiceConfig, dependencies
       repository.close(); repositoryClosed = true;
       application = await startJobApplicationRuntime({ databasePath, config });
     }
+    checkAborted();
     http = (dependencies.createHttpServer ?? createJobHttpServer)({
       registry: application.registry, ...(application.health ? { health: application.health } : {}),
       token, allowedOrigins: config.allowedOrigins, host: config.host, port: config.port,
     });
     const address = await http.listen();
     listening = true;
+    checkAborted();
     return { ...address, dataDirectory: lock.dataDirectory, databasePath, tokenPath, allowedOrigins: config.allowedOrigins, dns: config.dns, recoveredRuns: recovered.recovered, close };
   } catch (error) {
     await close();

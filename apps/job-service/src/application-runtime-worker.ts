@@ -17,12 +17,13 @@ const calls = new Map<number, AbortController>();
 const pending = new Set<Promise<void>>();
 const textEncoder = new TextEncoder();
 let closing = false;
+const IDLE_SNAPSHOT_WARMUP_DELAY_MS = 10_000;
 const idleSnapshotWarmupTimer = readOnly && warmSnapshotWhenIdle
   ? setTimeout(() => {
       if (!closing && pending.size === 0) {
         void repository.readSnapshot().catch(() => {});
       }
-    }, 1_500)
+    }, IDLE_SNAPSHOT_WARMUP_DELAY_MS)
   : undefined;
 idleSnapshotWarmupTimer?.unref();
 const send = (message: RuntimeResponse, transfer: ArrayBuffer[] = []) => port.postMessage(message, transfer);

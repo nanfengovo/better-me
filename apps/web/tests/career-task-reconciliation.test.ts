@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { careerTaskSourceFingerprint, createCareerTaskResume } from "@better-me/core";
+import { careerTaskSourceFingerprint, createCareerTaskResume, projectResume } from "@better-me/core";
+import { isEnglishAtsObjective, missingEnglishParts, previewCareerDelivery, recommendCareerFields } from "../src/lib/career-delivery";
+import { getObjectivePresets } from "../src/lib/career-task-ui";
 import { createInitialDocument } from "@better-me/storage";
 import type { CareerTask } from "@better-me/agent-contracts";
 import { resumeSaveCommand, inspectCareerTaskWorkspace } from "../src/lib/career-task-reconciliation";
@@ -18,6 +20,39 @@ async function scenario() {
       proposedText:"一条合成改写",evidenceIds:["e"],rationale:"合成依据"}]} };
   return {doc,task};
 }
+test("the approved edition and its recovery command both bind the exact JD version", async () => {
+  const { doc, task } = await scenario();
+  task.job.version = "snapshot-one";
+  const result = await createCareerTaskResume(doc, resumeSaveCommand(task, ["p"]));
+  assert.equal(result.receipt.job.version, task.job.version);
+  assert.equal((await inspectCareerTaskWorkspace(result.document, task, { kind: "resume" })).state, "current");
+  task.job.version = "snapshot-two";
+  assert.equal((await inspectCareerTaskWorkspace(result.document, task, { kind: "resume" })).state, "conflict");
+});
+test("an English delivery identifies remaining untranslated content, and exclusions match the durable receipt", async () => {
+  const {doc,task} = await scenario();
+  for (const locale of ["zh","en"] as const) {
+    assert.ok(isEnglishAtsObjective(getObjectivePresets(locale).find(row => row.id === "ats")!.value));
+  }
+  const source = projectResume(doc.factBase, doc.resumeViews[0]!);
+  const bullet = source.experiences.flatMap(item => item.claims).at(-1)!;
+  assert.ok(bullet);
+  const preview = previewCareerDelivery(source,task,["p"],[bullet.id]);
+  assert.ok(missingEnglishParts(source).length);
+  assert.ok(!preview.experiences.some(exp => exp.claims.some(item => item.id === bullet.id)));
+  const {document} = await createCareerTaskResume(doc,resumeSaveCommand(task,["p"],[bullet.id]));
+  assert.equal((await inspectCareerTaskWorkspace(document,task,{kind:"resume"})).state, "current");
+  assert.deepEqual(projectResume(document.factBase,document.resumeViews.at(-1)!).experiences, preview.experiences);
+  delete document.resumeViews.at(-1)!.careerTaskReceipt!.omittedClaimIds;
+  assert.equal((await inspectCareerTaskWorkspace(document,task,{kind:"resume"})).state, "conflict");
+});
+
+test("local recommendations rank relevant fields without selecting unrelated work", () => {
+  const fields = ["Validated transaction retries", "Maintained CSV exports", "使用唯一约束防止重复入账"].map((text,index) =>
+    ({id:String(index),label:"role",text,targetRef:{kind:"claim_text" as const, locale:"zh" as const, claimId:String(index),experienceId:"project"}}));
+  assert.deepEqual(new Set(recommendCareerFields(fields,"Payment transaction retries · 回调重复入账")), new Set(["0","2"]));
+});
+
 test("receipt recovery without a pointer or the source matches only the durable, exact approved edition and never creates a view", async () => {
   const {doc,task} = await scenario();
   const request = {kind:"resume" as const};

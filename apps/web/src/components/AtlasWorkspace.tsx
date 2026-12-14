@@ -91,9 +91,9 @@ export default function AtlasWorkspace({
   useEffect(() => {
     if (!active) { setMapAwake(false); setFiltersAwake(false); setRowsAwake(false); return; }
     if (IS_HAPPY_DOM_ENV || typeof window === "undefined") { setMapAwake(true); setFiltersAwake(true); setRowsAwake(true); return; }
-    const t0 = !mapAwake ? window.setTimeout(() => startTransition(() => setMapAwake(true)), 16) : undefined;
-    const t1 = !filtersAwake ? window.setTimeout(() => startTransition(() => setFiltersAwake(true)), 44) : undefined;
-    const t2 = !rowsAwake ? window.setTimeout(() => startTransition(() => setRowsAwake(true)), 76) : undefined;
+    const t1 = !filtersAwake ? window.setTimeout(() => startTransition(() => setFiltersAwake(true)), 12) : undefined;
+    const t2 = !rowsAwake ? window.setTimeout(() => startTransition(() => setRowsAwake(true)), 36) : undefined;
+    const t0 = !mapAwake ? window.setTimeout(() => startTransition(() => setMapAwake(true)), 110) : undefined;
     return () => {
       if (t0 !== undefined) window.clearTimeout(t0);
       if (t1 !== undefined) window.clearTimeout(t1);

@@ -1,9 +1,10 @@
 import { useUiPreferences } from "../lib/ui-preferences";
-import { memo, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useAgentSidebar } from "./agent-sidebar-context";
+import { memo, startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDownToLine, ArrowUpRight, BriefcaseBusiness, CalendarClock, Check, ChevronRight, ExternalLink, FileText, Globe2, LayoutList, MapPin, Plus, Search, SlidersHorizontal, Upload, X } from "lucide-react";
 import {
-  addOpportunity, deleteApplicationCommunication, deleteOpportunity, deleteOpportunityMaterial, emptyOpportunityLibrary, exportOpportunitiesCsv, exportOpportunityJson,
-  importOpportunityJson, mergeOpportunityLibraries, queryOpportunities, readOpportunityLibrary,
+  addOpportunity, deleteApplicationCommunication, deleteOpportunity, deleteOpportunityMaterial, emptyOpportunityLibrary, exportOpportunitiesCsv, exportOpportunityJson, OPPORTUNITY_STORAGE_KEY,
+  freezeOpportunityJd, importOpportunityJson, mergeOpportunityLibraries, queryOpportunities, readOpportunityLibrary, setOpportunityStarred,
   opportunityDateTimeInput, parseOpportunityDateTimeInput, recordApplicationCommunication, recordOpportunityMaterial, replaceCorruptOpportunityLibrary, saveOpportunityLibrary, summarizeOpportunities, updateApplication, updateOpportunity,
   prepareOpportunityDelivery, commandOpportunityDelivery, reviewOpportunityEvent, captureOpportunityDecision, opportunityDecisionSnapshotJob, recordOpportunityDecisionAction, recordOpportunityEvaluation, consentedOpportunityEvaluation, consentedOpportunityEvaluations, exportOpportunityEvaluations,
   type Opportunity, type OpportunityFilters, type OpportunityInput, type OpportunityLibrary, type OpportunityMaterial, type OpportunityDecisionEvidence,
@@ -11,20 +12,28 @@ import {
 import "./opportunities.css";
 import { OpportunitySourcePanel } from "./OpportunitySourcePanel";
 import { ApplicationCommunicationLog, ApplicationFollowups } from "./ApplicationFollowups";
-import { DomesticDeliveryPanel, DeliveryAttentionQueue } from "./DomesticDeliveryPanel";
+import { DomesticDeliveryPanel } from "./DomesticDeliveryPanel";
+import { InterviewNoteFocus, InterviewNoteWriteStatus, OpportunityActivity, localOpportunityZone, type ActivityEditor } from "./OpportunityActivity";
+import type { OpportunityActionTarget } from "../lib/continuity-inbox";
+import { hasInterviewNotesForJob } from "../lib/interview-notes";
 import { useConfirm } from "./ConfirmationDialog";
 import { SourcePublicationBadges } from "./atlas/JobSourceBadges";
 import { OpportunityEventReviewPanel } from "./OpportunityEventReview";
 import { summarizeOpportunityEvaluations } from "../lib/opportunity-evaluation";
-import { captureIdentityLease } from "../lib/identity";
+import { captureIdentityLease, privateStorageEvent } from "../lib/identity";
+import { emitShellEvent, subscribeShellEvent } from "../lib/shell-bus";
 import { OpportunityCard3D } from "./OpportunityCard3D";
+import { pinnedMaterial, rememberMaterial } from "../lib/job-journey";
 import { Button, EmptyState, FilterBar, PageHeader, SelectMenu, StatusPill } from "../design-system";
 
 export type OpportunitySeed = { token: string; title?: string; description: string; sourceUrl?: string; sourcePlatform?: string; sourceJobId?: string; company?: string; collectedAt?: string; sourcePublishedAt?: string; sourcePublishedText?: string };
 type Props = {
+  active?: boolean;
+  workspaceKey?: string;
   seed?: OpportunitySeed | null;
   onSeedConsumed: () => void;
   focusOpportunityId?: string | null;
+  focusAction?: OpportunityActionTarget | null;
   onFocusOpportunityConsumed?: () => void;
   onOpenJd: () => void;
   onOpenNetworkSettings: () => void;
@@ -33,6 +42,10 @@ type Props = {
   getDecisionContext?: (job: Opportunity) => Promise<{ evidence: OpportunityDecisionEvidence; officialVersion?: OpportunityMaterial["officialVersion"] }>;
   onAnalyze: (job: Opportunity) => void;
   onCreateResume: (job: Opportunity) => void;
+  onPrepare?: (job: Opportunity, description: string, snapshotId: string) => void;
+  hasPreparation?: (job: Opportunity) => boolean;
+  renderInterviewNotes?: (job: Opportunity) => ReactNode;
+  renderResumeActions?: (job: Opportunity, pin: (material: Omit<OpportunityMaterial, "id" | "createdAt">, existingMaterialId?: string) => boolean, applicationPending: boolean) => ReactNode;
   linkedResumeNames: Record<string, string[]>;
 };
 
@@ -58,7 +71,7 @@ const VirtualizedOpportunityList = memo(function VirtualizedOpportunityList({
   t,
   onOpenJob,
   onChangeStage,
-  onRemoveJob,
+  onToggleBookmark,
 }: {
   jobs: readonly Opportunity[];
   compact: boolean;
@@ -71,7 +84,7 @@ const VirtualizedOpportunityList = memo(function VirtualizedOpportunityList({
   t: (zh: string, en: string) => string;
   onOpenJob: (job: Opportunity) => void;
   onChangeStage: (job: Opportunity, stage: Opportunity["application"]["stage"]) => void;
-  onRemoveJob: (job: Opportunity) => void;
+  onToggleBookmark: (job: Opportunity) => void;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef(0);
@@ -220,12 +233,12 @@ const VirtualizedOpportunityList = memo(function VirtualizedOpportunityList({
             frontLabel={t("返回正面", "Show front")}
             backLabel={t("查看背面", "Show back")}
             deadlineLabel={t("截止", "Deadline")}
-            removeLabel={t("取消收藏", "Unsave")}
+            bookmarkLabel={job.unstarredAt ? t("恢复收藏", "Save again") : t("取消收藏", "Unsave")}
             disabled={conflict}
             stageOptions={stageOptionEntries}
             onOpen={() => onOpenJob(job)}
             onStageChange={(stage) => onChangeStage(job, stage)}
-            onRemove={() => onRemoveJob(job)}
+            onToggleBookmark={() => onToggleBookmark(job)}
           />
         );
       })}
@@ -268,18 +281,78 @@ function createDraft(job?: Opportunity, seed?: OpportunitySeed): Draft {
   };
 }
 
-export function OpportunityWorkspace({ seed, onSeedConsumed, focusOpportunityId, onFocusOpportunityConsumed, onAnalyze, onCreateResume, onOpenJd, onOpenNetworkSettings, getCurrentResumeMaterial, getDecisionEvidence, getDecisionContext, linkedResumeNames }: Props) {
+const MAX_PREPARATION_JD = 64_000;
+
+// Textarea selections count CRLF as one character. Snapshot offsets refer to the unmodified source.
+function originalOffset(text: string, offset: number) {
+  let actual = offset;
+  for (const match of text.matchAll(/\r\n/g)) {
+    if (match.index! >= actual) break;
+    actual++;
+  }
+  return actual;
+}
+
+function JdRangePicker({ text, disabled, onUse, onAnalyze }: {
+  text: string;
+  disabled: boolean;
+  onUse?: (quote: string) => void;
+  onAnalyze: (quote: string) => void;
+}) {
+  const { t } = useUiPreferences();
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const from = Number(start) - 1;
+  const to = Number(end);
+  const valid = Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from < to && to <= text.length;
+  const quote = valid ? text.slice(from, to) : "";
+  const allowed = !!quote.trim() && quote.length <= MAX_PREPARATION_JD && !/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(quote);
+  return <section className="opportunity-range" aria-label={t("选择 JD 范围", "Choose JD range")}>
+    <p>{t(`完整原文共 ${text.length} 字符。请选中职责与要求，或填写起止位置。每次最多使用 64,000 字符。`,
+      `The full JD has ${text.length} characters. Select the requirements or enter positions, up to 64,000 characters.`)}</p>
+    <textarea readOnly rows={7} value={text} aria-label={t("选取 JD 原文", "Select original JD text")} onSelect={event => {
+      const { selectionStart, selectionEnd } = event.currentTarget;
+      if (selectionStart === selectionEnd) return;
+      setStart(String(originalOffset(text, selectionStart) + 1));
+      setEnd(String(originalOffset(text, selectionEnd)));
+    }} />
+    <div className="opportunity-range-controls">
+      <label>{t("起始位置", "Start")}<input type="number" min={1} max={text.length} value={start} onChange={event => setStart(event.target.value)} /></label>
+      <label>{t("结束位置", "End")}<input type="number" min={1} max={text.length} value={end} onChange={event => setEnd(event.target.value)} /></label>
+      {onUse && <button type="button" className="studio-button primary" disabled={disabled || !allowed} onClick={() => onUse(quote)}>
+        {t("用选段准备简历", "Prepare with selection")}
+      </button>}
+      <button type="button" className="studio-button" disabled={disabled || !allowed} onClick={() => onAnalyze(quote)}>
+        {t("分析选段", "Analyze selection")}
+      </button>
+    </div>
+    {start && end && <p role="status">{allowed
+      ? t(`本次使用第 ${start}–${end} 位，共 ${quote.length} 字符。其余 ${text.length - quote.length} 字符保留在原文。`,
+        `Using positions ${start}–${end} (${quote.length} characters). The other ${text.length - quote.length} characters stay in the original.`)
+      : t("请选择连续且非空的原文，长度不超过 64,000 字符。", "Select a nonempty continuous passage of up to 64,000 characters.")}</p>}
+    {allowed && <details><summary>{t("预览本次使用的原文", "Preview selected passage")}</summary><pre>{quote}</pre></details>}
+  </section>;
+}
+
+function pendingResult(job: Opportunity) {
+  const pending = job.application.pendingSubmissions?.[0];
+  if (pending) return { id: pending.id, manual: true };
+  const plan = job.deliveryPlans?.find(item => item.status === "handed_off" || item.status === "outcome_unknown");
+  return plan && { id: plan.id, manual: false };
+}
+
+export function OpportunityWorkspace({ active = true, workspaceKey, seed, onSeedConsumed, focusOpportunityId, focusAction, onFocusOpportunityConsumed, onAnalyze, onCreateResume, onPrepare, hasPreparation, renderResumeActions, renderInterviewNotes, onOpenJd, onOpenNetworkSettings, getCurrentResumeMaterial, getDecisionEvidence, getDecisionContext, linkedResumeNames }: Props) {
   const { t, locale } = useUiPreferences();
   const uiTextRef = useRef(t);
   uiTextRef.current = t;
 
-const STAGES: Record<Opportunity["application"]["stage"], string> = { saved: t("已收藏", "Saved"), evaluating: t("待评估", "To evaluate"), preparing: t("准备中", "Preparing"), applied: t("已投递", "Applied"), interview: t("面试中", "Interviewing"), offer: "Offer", rejected: t("未通过", "Rejected"), withdrawn: t("已撤回", "Withdrawn") };
+const STAGES: Record<Opportunity["application"]["stage"], string> = { saved: t("未开始", "Not started"), evaluating: t("待评估", "To evaluate"), preparing: t("准备中", "Preparing"), applied: t("已投递", "Applied"), interview: t("面试中", "Interviewing"), offer: "Offer", rejected: t("未通过", "Rejected"), withdrawn: t("已撤回", "Withdrawn") };
 const MARKETS = { all: t("全部机会", "All opportunities"), domestic: t("国内", "China"), overseas: t("海外", "International"), unknown: t("地区待确认", "Market unconfirmed") } as const;
 const MODES = { unknown: t("未提供", "Not provided"), "on-site": t("现场办公", "On site"), hybrid: t("混合办公", "Hybrid"), remote: t("远程", "Remote") } as const;
 const JOB_STATUS = { open: t("开放", "Open"), closed: t("已关闭", "Closed"), unknown: t("待核验", "Unverified") } as const;
 const EMPLOYMENT = { unknown: t("未分类", "Unclassified"), social: t("社招", "Experienced hires"), campus: t("校招", "Graduate hiring"), internship: t("实习", "Internship") } as const;
 const PUBLISHERS = { unknown: t("未核实", "Unverified"), company: t("企业", "Company"), recruiter: t("猎头", "Recruiter"), agency: t("中介", "Agency") } as const;
-function displayDate(value?: string) { return value ? locale === "en" ? new Date(value).toLocaleString("en-US", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : opportunityDateTimeInput(value).replace("T", " ") : t("未提供", "Not provided"); }
+function displayDate(value?: string) { return value ? opportunityDateTimeInput(value).replace("T", " ") : t("未提供", "Not provided"); }
 function locationText(job: Opportunity) { return [job.location.country, job.location.region, job.location.city].filter(Boolean).join(" · ") || t("地点待确认", "Location unconfirmed"); }
 
   const confirmAction = useConfirm();
@@ -300,6 +373,10 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
   const [draft, setDraft] = useState<Draft>(() => createDraft());
   const [formCollectedAt, setFormCollectedAt] = useState<string | undefined>();
   const [formPublishedAt, setFormPublishedAt] = useState<string | undefined>();
+  const [duplicate, setDuplicate] = useState<{ draft: Draft; manual: boolean } | null>(null);
+  const [choosingRange, setChoosingRange] = useState(false);
+  const handledSeed = useRef<string | null>(null);
+  const focusJd = useRef(false);
   const [notes, setNotes] = useState("");
   const [nextAction, setNextAction] = useState("");
   const [nextActionAt, setNextActionAt] = useState("");
@@ -309,6 +386,18 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
   const [communicationDirty, setCommunicationDirty] = useState(false);
   const [reviewDirty, setReviewDirty] = useState(false);
   const [deliveryDirty, setDeliveryDirty] = useState(false);
+  const [activityEditor, setActivityEditor] = useState<ActivityEditor | null>(null);
+  const [focusRequest, setFocusRequest] = useState<OpportunityActionTarget | null>(null);
+  const [unwrittenNotes, setUnwrittenNotes] = useState<Set<string>>(() => new Set());
+  const reportNoteWrite = useCallback((roundId: string, unsaved: boolean) => {
+    setUnwrittenNotes(current => {
+      if (current.has(roundId) === unsaved) return current;
+      const next = new Set(current);
+      if (unsaved) next.add(roundId);
+      else next.delete(roundId);
+      return next;
+    });
+  }, []);
   const fileInput = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const viewToggleRef = useRef<HTMLDivElement>(null);
@@ -354,9 +443,21 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
     };
   }, [activeViewIndex, library.jobs.length, locale]);
   const jobs = useMemo(() => queryOpportunities(library, filters), [library, filters]);
+  // Changing a bookmark must not dismiss a scheduled follow-up.
+  const followupJobs = useMemo(() => filters.bookmark && filters.bookmark !== "all"
+    ? queryOpportunities(library, { ...filters, bookmark: "all" })
+    : jobs, [library, filters, jobs]);
   const stats = useMemo(() => summarizeOpportunities(jobs), [jobs]);
   const allStats = useMemo(() => summarizeOpportunities(library.jobs), [library.jobs]);
   const selected = library.jobs.find((job) => job.id === selectedId);
+  const [pickedMaterial, setPickedMaterial] = useState<{ jobId: string; materialId: string }>();
+  const preparedMaterial = selected && (selected.materials.find(item => pickedMaterial?.jobId === selected.id && pickedMaterial.materialId === item.id) ?? pinnedMaterial(selected));
+  const pending = selected && pendingResult(selected);
+  const hasSubmitted = !!(selected?.application.applications?.length || selected?.application.submittedAt);
+  const interviewNext = selected?.application.stage === "applied" || selected?.application.stage === "interview";
+  const followupNext = selected?.application.stage === "offer";
+  const prepareNext = !pending && !interviewNext && !followupNext && !preparedMaterial;
+  const jdChanged = !!selected && !!duplicate?.draft.description.trim() && duplicate.draft.description !== selected.description;
   const evaluationSummary = showEvaluation ? summarizeOpportunityEvaluations(consentedOpportunityEvaluations(library)) : undefined;
   const currentSelection = useRef(selectedId);
   currentSelection.current = selectedId;
@@ -366,50 +467,135 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
     if (currentSelection.current !== jobId || currentRevision.current !== revision) throw new Error(t("岗位或记录已变化，请重新核对。", "The opportunity or its records changed. Please review again."));
   }
   const followupDirty = !!selected && (notes !== selected.application.notes || nextAction !== selected.application.nextAction || nextActionAt !== inputDate(selected.application.nextActionAt) || channel !== selected.application.channel || contactName !== selected.application.contactName || contactDetails !== selected.application.contactDetails);
+  const unsaved = draftDirty || followupDirty || communicationDirty || reviewDirty || deliveryDirty || !!duplicate?.manual || !!activityEditor || unwrittenNotes.size > 0;
+  const busy = editing || unsaved || !!duplicate || choosingRange || conflict || recoveryRaw !== undefined;
   useEffect(() => {
-    if (!draftDirty && !followupDirty && !communicationDirty && !reviewDirty && !deliveryDirty) return;
+    if (!unsaved) return;
     const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", protect); return () => window.removeEventListener("beforeunload", protect);
-  }, [draftDirty, followupDirty, communicationDirty, reviewDirty, deliveryDirty]);
+  }, [unsaved]);
 
+  const receiveLibraryUpdate = useEffectEvent(() => {
+    const latest = readOpportunityLibrary();
+    if (latest.error) {
+      setConflict(true);
+      setError(latest.error);
+      return;
+    }
+    if (latest.library.revision === currentRevision.current) return;
+    const targetId = editing ? editingId : selectedId;
+    const previous = targetId && library.jobs.find(item => item.id === targetId);
+    const next = targetId && latest.library.jobs.find(item => item.id === targetId);
+    const targetChanged = !!targetId && JSON.stringify(previous) !== JSON.stringify(next);
+    if (targetChanged && busy) {
+      setConflict(true);
+      setError(t("当前岗位已在别处更新。请先保留本页输入，再重新读取。", "This job was updated elsewhere. Keep a copy of your edits before reloading."));
+      return;
+    }
+    // Changes to other jobs can safely advance the library revision even while typing.
+    setLibrary(latest.library);
+    if (targetChanged) {
+      if (next) openJob(next);
+      else resetDialog();
+    }
+  });
   useEffect(() => {
     const changed = (event: StorageEvent) => {
-      if (event.key?.includes("opportunit") || event.key === null) {
-        setConflict(true); setError(uiTextRef.current("另一窗口更新了岗位库。请先复制未保存内容，再点击重新读取，避免覆盖。", "Another window updated the job library. Copy any unsaved content before reloading to avoid overwriting it."));
-      }
+      const local = privateStorageEvent(event);
+      if (local && (local.key === OPPORTUNITY_STORAGE_KEY || local.key === null)) receiveLibraryUpdate();
     };
-    window.addEventListener("storage", changed); return () => window.removeEventListener("storage", changed);
+    const unsubscribe = subscribeShellEvent("betterme:opportunities-updated", () => receiveLibraryUpdate());
+    window.addEventListener("storage", changed);
+    return () => { unsubscribe(); window.removeEventListener("storage", changed); };
   }, []);
-  useEffect(() => {
-    if (!seed) return;
-    if (editing) { setNotice(uiTextRef.current("先保存或取消当前岗位编辑，再重新从 JD 保存。", "Save or cancel the current job edit before saving from the JD again.")); onSeedConsumed(); return; }
-    setDraft(createDraft(undefined, seed)); setDraftDirty(true); setEditingId(null); setFormCollectedAt(seed.collectedAt); setFormPublishedAt(seed.sourcePublishedAt); setEditing(true); setSelectedId(null); onSeedConsumed();
-  }, [seed, editing, onSeedConsumed]);
-  useEffect(() => {
-    if (!focusOpportunityId) return;
+  const receiveSeed = useEffectEvent((incoming: OpportunitySeed) => {
+    const fields = createDraft(undefined, incoming);
+    setFormCollectedAt(incoming.collectedAt);
+    setFormPublishedAt(incoming.sourcePublishedAt);
+    setError("");
+    setNotice("");
     const latest = readOpportunityLibrary();
-    const pool = latest.error ? library.jobs : latest.library.jobs;
-    if (!latest.error && latest.library.revision !== library.revision) {
-      setLibrary(latest.library);
+    if (!latest.error) setLibrary(latest.library);
+    const complete = fields.company.trim() && fields.title.trim() && fields.company !== "目标企业" && fields.title !== "目标岗位";
+    if (complete && !latest.error) {
+      try {
+        const result = addOpportunity(latest.library, {
+          company: fields.company, title: fields.title, description: fields.description,
+          sourceUrl: fields.sourceUrl, sourcePlatform: fields.sourcePlatform, sourceJobId: fields.sourceJobId || undefined,
+          sourcePublishedText: fields.sourcePublishedText, sourcePublishedAt: incoming.sourcePublishedAt,
+          ...(incoming.collectedAt ? { collectedAt: incoming.collectedAt } : {}),
+        });
+        if (result.duplicate) {
+          if (openDuplicate(result.library, result.job, fields, false)) return;
+        } else if (commit(result.library)) {
+          openJob(result.job);
+          setNotice(t("已收藏到机会库", "Saved to opportunities"));
+          return;
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t("请核对岗位信息。", "Review the job details."));
+      }
     }
-    const target = pool.find(item => item.id === focusOpportunityId);
-    if (target && !editing) {
-      openJob(target);
-    }
+    if (latest.error) setError(latest.error);
+    setDraft(fields);
+    setDraftDirty(true);
+    setEditingId(null);
+    setEditing(true);
+    setSelectedId(null);
+  });
+  useEffect(() => {
+    if (!seed || busy || handledSeed.current === seed.token) return;
+    handledSeed.current = seed.token;
+    receiveSeed(seed);
+    onSeedConsumed();
+  }, [seed, busy, onSeedConsumed]);
+  const receiveFocus = useEffectEvent((id: string) => {
+    const latest = readOpportunityLibrary();
+    if (latest.error) { setError(latest.error); return; }
+    const target = latest.library.jobs.find(item => item.id === id);
+    if (!target) { setError(uiTextRef.current("未找到目标岗位，请重新读取机会库。", "Job not found. Reload your opportunities.")); return; }
+    if (latest.library.revision !== library.revision) setLibrary(latest.library);
+    openJob(target, focusAction ?? undefined);
     onFocusOpportunityConsumed?.();
-  }, [focusOpportunityId, editing, library.jobs, library.revision, onFocusOpportunityConsumed]);
+  });
+  useEffect(() => {
+    if (focusOpportunityId && !busy && !seed) receiveFocus(focusOpportunityId);
+  }, [focusOpportunityId, focusAction, busy, seed, library.revision]);
   useEffect(() => {
     const node = dialog.current;
     if (!node) return;
-    if ((editing || selected) && !node.open) node.showModal();
-    else if (!editing && !selected && node.open) node.close();
-  }, [editing, selected]);
+    if (!editing && !selectedId) { if (node.open) node.close(); return; }
+    if (!node.open) node.showModal();
+    node.scrollTop = 0;
+    const selector = editing ? (focusJd.current ? ".opportunity-form textarea" : ".opportunity-form input") : "#opportunity-dialog-title";
+    node.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    focusJd.current = false;
+  }, [editing, selectedId]);
+
+  useEffect(() => {
+    const node = dialog.current;
+    if (!node?.open || !focusRequest || editing || !selectedId) return;
+    const { section, itemId } = focusRequest;
+    if (section === "review" && itemId) return; // The requested note may mount lazily.
+    const anchors = node.querySelectorAll<HTMLElement>("[data-application-id], [data-interview-id], [data-delivery-plan-id]");
+    const item = itemId && (section === "delivery" || section === "interview")
+      ? [...anchors].find(el => (section === "interview" ? el.dataset.interviewId : el.dataset.applicationId ?? el.dataset.deliveryPlanId) === itemId)
+      : undefined;
+    const target = item ?? node.querySelector<HTMLElement>(`[data-opportunity-section="${section}"]`);
+    if (!target) return;
+    const details = target.closest("details");
+    if (details) details.open = true;
+    const control = target.querySelector<HTMLElement>("form input:not([type=hidden]), form select, form textarea") ?? target;
+    control.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "nearest" });
+  }, [focusRequest, editing, selectedId]);
 
   useEffect(() => {
     const save = (event: KeyboardEvent) => {
       if (!dialog.current?.open || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s" || event.shiftKey) return;
       event.preventDefault();
       const focusedForm = event.target instanceof Element ? event.target.closest("form") : null;
+      if (focusedForm?.matches(".opportunity-activity-form, .delivery-receipt")) return;
       const form = focusedForm && dialog.current.contains(focusedForm) ? focusedForm : dialog.current.querySelector<HTMLFormElement>("form.opportunity-form");
       if (form) form.requestSubmit();
       else dialog.current.querySelector<HTMLButtonElement>("[data-save-followup]")?.click();
@@ -419,7 +605,15 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
   }, []);
 
   function commit(next: OpportunityLibrary) {
-    try { const saved = saveOpportunityLibrary(next); setLibrary(saved); setError(""); setNotice(t("已保存到此浏览器", "Saved in this browser")); window.dispatchEvent(new CustomEvent("betterme:opportunities-updated")); return true; }
+    try {
+      const saved = saveOpportunityLibrary(next);
+      currentRevision.current = saved.revision;
+      setLibrary(saved);
+      setError("");
+      setNotice(t("已保存到此浏览器", "Saved in this browser"));
+      emitShellEvent("betterme:opportunities-updated");
+      return true;
+    }
     catch (err) { const message = err instanceof Error ? err.message : t("岗位保存失败，请导出备份。", "Could not save the job. Export a backup."); setError(message); if (message.includes("另一个窗口")) setConflict(true); return false; }
   }
   async function captureResumeMaterialFor(job: Opportunity): Promise<string | undefined> {
@@ -432,40 +626,183 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
       return commit(next) ? next.jobs.find(row => row.id === job.id)?.materials.at(-1)?.id : undefined;
     } catch (err) { setError(err instanceof Error ? err.message : t("快照失败。", "Could not save the snapshot.")); return undefined; }
   }
-  async function removeSavedJob(job: Opportunity) {
-    if (!await confirmAction(t("取消收藏并删除这个岗位记录？可先导出机会库备份。", "Unsave and delete this job record? Export a library backup first if needed."), { title: t("取消收藏岗位", "Unsave job"), confirmLabel: t("取消收藏", "Unsave"), danger: true })) return;
-    const latest = readOpportunityLibrary();
-    if (latest.error) { setError(latest.error); return; }
-    if (!latest.library.jobs.some((item) => item.id === job.id)) {
-      setLibrary(latest.library);
-      setConflict(false);
-      setError("");
-      setNotice(t("已取消收藏", "Removed from saved jobs"));
-      if (selectedId === job.id) { setSelectedId(null); setCommunicationDirty(false); }
-      window.dispatchEvent(new CustomEvent("betterme:opportunities-updated"));
-      return;
-    }
-    if (commit(deleteOpportunity(latest.library, job.id)) && selectedId === job.id) {
-      setSelectedId(null);
-      setCommunicationDirty(false);
+  async function removeMaterial(job: Opportunity, materialId: string) {
+    try {
+      const identity = captureIdentityLease();
+      const next = deleteOpportunityMaterial(library, job.id, materialId);
+      if (!await confirmAction(t("删除这份材料快照？其他快照和简历保留。", "Delete this material snapshot? Other snapshots and resumes are kept."),
+        { title: t("删除材料快照", "Delete material snapshot"), confirmLabel: t("删除快照", "Delete snapshot"), danger: true })) return;
+      identity.assert();
+      assertSelected(job.id, library.revision);
+      commit(next);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : t("材料快照删除失败。", "Could not delete the material snapshot."));
+      dialog.current?.scrollTo?.({ top: 0 });
     }
   }
-  async function canLeave() { return !((editing && draftDirty) || followupDirty || communicationDirty || reviewDirty || deliveryDirty) || await confirmAction(t("有未保存的岗位信息、投递行动卡、跟进或沟通内容，确认放弃这些修改？", "Discard unsaved job details, application action cards, follow-ups or communication notes?"), { title: t("未保存的求职记录", "Unsaved job search records"), confirmLabel: t("放弃修改", "Discard changes") }); }
+  function pinEdition(job: Opportunity, material: Omit<OpportunityMaterial, "id" | "createdAt">, existingId?: string) {
+    try {
+      assertSelected(job.id, library.revision);
+      if (pendingResult(job)) throw Error(t("请先核实上次投递结果，再选择新材料。", "Verify the previous outcome before selecting a new resume."));
+      if (conflict || recoveryRaw !== undefined || readOpportunityLibrary().library.revision !== library.revision) {
+        throw Error(t("岗位已变化，请刷新后选择材料。", "Reload the job before selecting a resume."));
+      }
+      const existing = job.materials.find(row => row.id === existingId && row.resumeViewId === material.resumeViewId
+        && row.markdown === material.markdown && row.locale === material.locale);
+      const next = existing ? library : recordOpportunityMaterial(library, job.id, material);
+      const id = existing?.id ?? next.jobs.find(row => row.id === job.id)?.materials.at(-1)?.id;
+      if (!id || (next !== library && !commit(next))) return false;
+      setPickedMaterial({ jobId: job.id, materialId: id });
+      rememberMaterial(job.id, id);
+      setNotice(t(`已选《${material.resumeName}》。请在原站提交后记录结果。`, `Selected ${material.resumeName}. Record the result after submitting.`));
+      return true;
+    } catch (error) {
+      setError(error instanceof Error ? error.message : t("未能选择材料，请重试。", "Could not select the resume. Try again."));
+      return false;
+    }
+  }
+  function toggleBookmark(job: Opportunity) {
+    const starred = !!job.unstarredAt;
+    try {
+      if (!commit(setOpportunityStarred(library, job.id, starred))) return;
+      setNotice(starred ? t("已恢复收藏", "Saved again") : t("已取消收藏，岗位记录与跟进提醒已保留。", "Unsaved. Job records and reminders are retained."));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("收藏状态更新失败。", "Could not update the bookmark."));
+    }
+  }
+  async function permanentlyDeleteJob(job: Opportunity) {
+    try {
+      const identity = captureIdentityLease();
+      if (hasInterviewNotesForJob(job.id)) {
+        setError(t("当前账号在这个岗位下仍有面试笔记或草稿。请先在对应文档中处理笔记，或选择取消收藏。", "This job has interview notes or drafts. Manage them in their original documents first, or unsave the job."));
+        dialog.current?.scrollTo?.({ top: 0 });
+        return;
+      }
+      if (!await canLeave()) return;
+      identity.assert();
+      assertSelected(job.id, library.revision);
+      const { history, communications, actions, nextActionAt } = job.application;
+      const message = t(
+        `永久删除「${job.company} · ${job.title}」及其 ${job.application.applications?.length ?? 0} 次投递、${job.application.interviews?.length ?? 0} 场面试、${history.length} 条阶段记录、${communications.length} 条沟通、${job.materials.length} 份材料、${job.deliveryPlans?.length ?? 0} 张投递行动卡、${actions?.length ?? 0} 条行动复盘和 ${nextActionAt ? 1 : 0} 项跟进提醒？此操作无法撤销。`,
+        `Permanently delete “${job.company} · ${job.title}” with ${job.application.applications?.length ?? 0} submissions, ${job.application.interviews?.length ?? 0} interviews, ${history.length} stage records, ${communications.length} communications, ${job.materials.length} snapshots, ${job.deliveryPlans?.length ?? 0} delivery plans, ${actions?.length ?? 0} action reviews and ${nextActionAt ? 1 : 0} reminders? This cannot be undone.`,
+      );
+      if (!await confirmAction(message, { title: t("永久删除岗位记录", "Permanently delete job record"), confirmLabel: t("永久删除", "Delete permanently"), danger: true })) return;
+      identity.assert();
+      assertSelected(job.id, library.revision);
+      if (!commit(deleteOpportunity(library, job.id))) return;
+      resetDialog();
+      setNotice(t("已永久删除岗位记录", "Job record permanently deleted"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("岗位删除失败。", "Could not delete the job."));
+    }
+  }
+  async function canLeave() {
+    if (!unsaved && !dialog.current?.querySelector("[data-interview-note-unsaved=true]")) return true;
+    return confirmAction(t("有未保存的岗位、面试或跟进内容，确认放弃这些修改？", "Discard unsaved job details, interview notes or follow-ups?"),
+      { title: t("未保存的求职记录", "Unsaved job search records"), confirmLabel: t("放弃修改", "Discard changes") });
+  }
+  function resetDialog() {
+    setEditing(false);
+    setDraftDirty(false);
+    setSelectedId(null);
+    setCommunicationDirty(false);
+    setReviewDirty(false);
+    setDeliveryDirty(false);
+    setActivityEditor(null);
+    setFocusRequest(null);
+    setUnwrittenNotes(current => current.size ? new Set() : current);
+    setDuplicate(null);
+    setChoosingRange(false);
+  }
   async function reload() {
     if (!await canLeave()) return;
-    const result = readOpportunityLibrary(); setLibrary(result.library); setError(result.error ?? ""); setRecoveryRaw(result.recoveryRaw); setConflict(false); setEditing(false); setDraftDirty(false); setSelectedId(null);
+    const result = readOpportunityLibrary(); setLibrary(result.library); setError(result.error ?? ""); setRecoveryRaw(result.recoveryRaw); setConflict(false); resetDialog();
   }
-  function openJob(job: Opportunity) {
-    setEditing(false); setDraftDirty(false); setSelectedId(job.id); setNotes(job.application.notes); setNextAction(job.application.nextAction); setNextActionAt(inputDate(job.application.nextActionAt)); setChannel(job.application.channel); setContactName(job.application.contactName); setContactDetails(job.application.contactDetails); setCommunicationDirty(false); setError(""); setNotice("");
+  function openJob(job: Opportunity, target?: OpportunityActionTarget) {
+    if (selectedId === job.id && !editing && dialog.current?.open) {
+      dialog.current.scrollTop = 0;
+      dialog.current.querySelector<HTMLElement>("#opportunity-dialog-title")?.focus({ preventScroll: true });
+    }
+    resetDialog();
+    if (target) setFocusRequest({ ...target });
+    setSelectedId(job.id); setNotes(job.application.notes); setNextAction(job.application.nextAction); setNextActionAt(inputDate(job.application.nextActionAt)); setChannel(job.application.channel); setContactName(job.application.contactName); setContactDetails(job.application.contactDetails); setError(""); setNotice("");
   }
   function openCreate() { setDraft(createDraft()); setDraftDirty(false); setEditingId(null); setFormCollectedAt(undefined); setFormPublishedAt(undefined); setSelectedId(null); setEditing(true); setError(""); setNotice(""); }
   async function closeDialog() {
     if (!await canLeave()) return;
-    setEditing(false); setDraftDirty(false); setSelectedId(null); setCommunicationDirty(false);
+    resetDialog();
   }
-  function saveDraft(event: React.FormEvent) {
+  async function editJob(job: Opportunity, focusDescription = false) {
+    if (!await canLeave()) return;
+    resetDialog();
+    focusJd.current = focusDescription;
+    setEditingId(job.id);
+    setDraft(createDraft(job));
+    setFormCollectedAt(undefined);
+    setFormPublishedAt(undefined);
+    setEditing(true);
+    setError("");
+    setNotice("");
+  }
+  function openDuplicate(source: OpportunityLibrary, job: Opportunity, fields: Draft, manual: boolean) {
+    const restored = setOpportunityStarred(source, job.id, true);
+    if (restored !== source && !commit(restored)) return false;
+    openJob(job);
+    if (manual || (fields.description.trim() && fields.description !== job.description)) setDuplicate({ draft: fields, manual });
+    setNotice(job.unstarredAt ? t("已恢复原岗位的收藏", "Saved the existing job again") : t("已打开已有岗位", "Opened the existing job"));
+    return true;
+  }
+  function saveNewJd(job: Opportunity, description: string) {
+    try {
+      const before = job.description.trim() ? freezeOpportunityJd(library, job.id).library : library;
+      const updated = updateOpportunity(before, job.id, { description });
+      if (!commit(freezeOpportunityJd(updated, job.id).library)) return;
+      setDuplicate(null);
+      setChoosingRange(false);
+      setNotice(t("已保存新版 JD，原有投递记录和历史版本已保留。", "New JD saved. Application records and previous versions are retained."));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("保存新版 JD 失败。", "Could not save the new JD."));
+    }
+  }
+  function startPreparation(source: OpportunityLibrary, job: Opportunity, quote: string) {
+    if (!onPrepare || !quote.trim() || quote.length > MAX_PREPARATION_JD || !job.description.includes(quote)) return;
+    const frozen = freezeOpportunityJd(source, job.id);
+    if (frozen.library !== library) {
+      if (!commit(frozen.library)) return;
+    } else {
+      const latest = readOpportunityLibrary();
+      if (latest.error || latest.library.revision !== library.revision) {
+        setError(latest.error ?? t("岗位已更新，请重新读取后准备简历。", "The job changed. Reload before preparing."));
+        setConflict(true);
+        return;
+      }
+    }
+    resetDialog();
+    dialog.current?.close();
+    onPrepare(frozen.library.jobs.find(item => item.id === job.id)!, quote, frozen.jdSnapshotId);
+  }
+  async function prepareExisting(job: Opportunity, quote: string) {
+    try {
+      const identity = captureIdentityLease();
+      if (!await canLeave()) return;
+      identity.assert();
+      assertSelected(job.id, library.revision);
+      startPreparation(library, job, quote);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("准备简历失败。", "Could not prepare your resume."));
+    }
+  }
+  async function analyzeJob(job: Opportunity, quote: string) {
+    if (quote.length > MAX_PREPARATION_JD) { setChoosingRange(true); return; }
+    if (!await canLeave()) return;
+    resetDialog();
+    dialog.current?.close();
+    onAnalyze(quote === job.description ? job : { ...job, description: quote });
+  }
+  function saveDraft(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     try {
+      const prepare = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "prepare" && !!onPrepare;
       const original = editingId ? library.jobs.find((job) => job.id === editingId) : undefined;
       const input: OpportunityInput = {
         company: draft.company, title: draft.title, description: draft.description, sourceUrl: draft.sourceUrl,
@@ -478,21 +815,64 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
         sourcePublishedAt: parseInputDate(draft.sourcePublishedAt, original?.sourcePublishedAt ?? formPublishedAt), sourceUpdatedAt: parseInputDate(draft.sourceUpdatedAt, original?.sourceUpdatedAt), lastVerifiedAt: parseInputDate(draft.lastVerifiedAt, original?.lastVerifiedAt), lastVerificationMethod: draft.lastVerificationMethod,
         ...(formCollectedAt ? { collectedAt: formCollectedAt } : {}),
       };
-      if (editingId) {
-        const next = updateOpportunity(library, editingId, input);
-        if (commit(next)) { setEditing(false); setDraftDirty(false); const job = next.jobs.find((item) => item.id === editingId); if (job) openJob(job); }
+      let next: OpportunityLibrary;
+      let job: Opportunity;
+      if (editingId && original) {
+        const base = original.description.trim() && original.description !== input.description
+          ? freezeOpportunityJd(library, editingId).library : library;
+        next = updateOpportunity(base, editingId, input);
+        job = next.jobs.find(item => item.id === editingId)!;
       } else {
+        if (editingId) throw new Error(t("岗位已移除，请重新读取。", "The job has been removed. Reload your opportunities."));
         const result = addOpportunity(library, input);
-        if (result.duplicate) { setError(t("这个来源链接已经收藏。为保护你刚填写的内容，当前表单仍保留；请取消后打开已有岗位，或改用另一个来源链接。", "This source link is already saved. Your form is kept. Cancel to open the existing job, or use a different source link.")); return; }
-        if (commit(result.library)) { setEditing(false); setDraftDirty(false); openJob(result.job); }
+        if (result.duplicate) { openDuplicate(result.library, result.job, draft, true); return; }
+        next = result.library;
+        job = result.job;
+      }
+      if (prepare && job.description.trim() && job.description.length <= MAX_PREPARATION_JD) {
+        startPreparation(next, job, job.description);
+      } else if (commit(next)) {
+        openJob(job);
+        setChoosingRange(prepare && job.description.length > MAX_PREPARATION_JD);
       }
     } catch (err) { setError(err instanceof Error ? err.message : t("请检查岗位信息。", "Please check the job details.")); }
   }
-  async function changeStage(job: Opportunity, stage: Opportunity["application"]["stage"]) {
+  function beginActivity(job: Opportunity, kind: ActivityEditor["kind"], pendingId?: string) {
+    if (activityEditor) return;
+    if (selectedId !== job.id) openJob(job);
+    const unknown = pendingResult(job);
+    if (kind === "submission" && unknown && !pendingId && !unknown.manual) {
+      setFocusRequest({ section: "delivery", itemId: unknown.id });
+      return;
+    }
+    const id = pendingId ?? (kind === "submission" && unknown?.manual ? unknown.id : crypto.randomUUID());
+    setActivityEditor({ kind, id });
+    setFocusRequest({ section: kind === "submission" ? "delivery" : "interview", itemId: kind === "schedule" ? id : undefined });
+    setNotice("");
+    setError("");
+  }
+  function commitActivity(next: OpportunityLibrary, notice: string) {
+    const updated = next.jobs.find(job => job.id === selectedId);
+    if (!selected || !updated) return false;
+    if (next === library) {
+      setActivityEditor(null);
+      setNotice(t("已找到相同记录，沿用原记录。", "An identical record already exists."));
+      return true;
+    }
+    if (!commit(next)) return false;
+    if (channel === selected.application.channel) setChannel(updated.application.channel);
+    if (nextAction === selected.application.nextAction) setNextAction(updated.application.nextAction);
+    if (nextActionAt === inputDate(selected.application.nextActionAt)) setNextActionAt(inputDate(updated.application.nextActionAt));
+    if (activityEditor?.kind === "direct") setFocusRequest({ section: "review", itemId: activityEditor.id });
+    setActivityEditor(null);
+    setNotice(notice);
+    return true;
+  }
+  function changeStage(job: Opportunity, stage: Opportunity["application"]["stage"]) {
     if (stage === job.application.stage) return;
-    const confirmed = stage !== "applied" || !!job.application.submittedAt || await confirmAction(t("确认你已经在外部平台完成投递？打开申请链接或准备好简历不算已投递。", "Have you submitted the application on the external platform? Opening its link or preparing a resume does not count as applying."), { title: t("记录真实投递", "Record an actual application"), confirmLabel: t("我已完成投递", "I have submitted the application") });
-    if (!confirmed) return;
-    try { commit(updateApplication(library, job.id, { stage }, { submittedConfirmed: stage === "applied" })); }
+    if (stage === "applied") { beginActivity(job, "submission"); return; }
+    if (stage === "interview") { beginActivity(job, "invitation"); return; }
+    try { commit(updateApplication(library, job.id, { stage })); }
     catch (err) { setError(err instanceof Error ? err.message : t("状态更新失败。", "Could not update the status.")); }
   }
   function saveFollowup(job: Opportunity) {
@@ -536,6 +916,9 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
     [locale],
   );
   const sectionRef = useRef<HTMLElement>(null);
+  const sidebar = useAgentSidebar();
+  const register = sidebar?.register;
+  const registerPaper = useCallback((element: HTMLDivElement | null) => register?.("job-review", element), [register]);
   const [slotHibernated, setSlotHibernated] = useState(false);
   useEffect(() => {
     const slot = sectionRef.current?.closest<HTMLElement>(".secondary-workspace");
@@ -596,6 +979,8 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
   }, [asideReady, jobs, locale]);
 
   return <section ref={sectionRef} className="opportunity-workspace" aria-label={t("机会与投递工作区", "Opportunities and applications workspace")}>
+    {sidebar?.open && sidebar.tab === "conversation" && sidebar.conversation === "task" && !hideOffscreenBody &&
+      <div className="job-review-paper" ref={registerPaper} />}
     <input type="file" hidden ref={fileInput} accept=".json,application/json" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; void importFile(file); }} />
     {!hideOffscreenBody && <>
     <PageHeader
@@ -654,6 +1039,16 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
         }}
         controls={<>
           <SelectMenu
+            ariaLabel={t("筛选收藏状态", "Filter bookmarks")}
+            value={filters.bookmark ?? "all"}
+            options={[
+              { value: "all", label: t("全部收藏状态", "All bookmarks") },
+              { value: "starred", label: t("已收藏", "Saved") },
+              { value: "unstarred", label: t("已取消收藏", "Unsaved") },
+            ]}
+            onChange={(value) => setFilters({ ...filters, bookmark: value as OpportunityFilters["bookmark"] })}
+          />
+          <SelectMenu
             ariaLabel={t("筛选投递阶段", "Filter application stage")}
             value={filters.stage ?? "all"}
             options={[{ value: "all", label: t("全部阶段", "All stages") }, ...Object.entries(STAGES).map(([value, label]) => ({ value, label }))]}
@@ -677,8 +1072,7 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
           <Button variant="secondary" size="sm" onClick={exportCsv}><ArrowDownToLine size={13} />{t("导出当前 CSV", "Export current CSV")}</Button>
         </>}
       />
-      {followupsReady && <ApplicationFollowups jobs={jobs} onOpen={(job) => { void (async () => { if (await canLeave()) openJob(job); })(); }} />}
-      {followupsReady && <DeliveryAttentionQueue jobs={library.jobs} onOpen={(job) => { void (async () => { if (await canLeave()) openJob(job); })(); }} />}
+      {followupsReady && <ApplicationFollowups workspaceKey={workspaceKey} active={active} jobs={followupJobs} onOpen={(job, target) => { void (async () => { if (await canLeave()) openJob(job, target); })(); }} />}
     </>}
     <div className="opportunity-content" data-board={board || undefined} style={!library.jobs.length ? { gridTemplateColumns: "1fr" } : undefined}><div className="opportunity-results">
       {!jobs.length ? (
@@ -698,11 +1092,166 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
         />
       )
         : board ? <div className="opportunity-board" aria-label={t("按投递阶段分组", "Group by application stage")}>{Object.entries(STAGES).map(([stage, label]) => { const group = jobs.filter((job) => job.application.stage === stage); return <section key={stage} className="opportunity-column"><h2><span>{label}</span><small>{group.length}</small></h2>{group.map((job) => <button className="opportunity-board-card" key={job.id} onClick={() => openJob(job)}><small>{job.company}</small><strong>{job.title}</strong><span><MapPin size={12} />{locationText(job)}</span><SourcePublicationBadges sourceLabel={job.sourcePlatform} publishedAt={job.sourcePublishedAt} publishedRaw={job.sourcePublishedText} /><em>{job.application.nextAction || t("添加下一步", "Add a next step")}</em></button>)}{!group.length && <p className="opportunity-column-empty">{t("暂无岗位", "No jobs yet")}</p>}</section>; })}</div>
-          : <VirtualizedOpportunityList jobs={jobs} compact={compact} conflict={conflict} stageOptionEntries={stageOptionEntries} locationText={locationText} modes={MODES} jobStatus={JOB_STATUS} stages={STAGES} t={t} onOpenJob={openJob} onChangeStage={(job, stage) => { void changeStage(job, stage); }} onRemoveJob={(job) => { void removeSavedJob(job); }} />}
+          : <VirtualizedOpportunityList jobs={jobs} compact={compact} conflict={conflict} stageOptionEntries={stageOptionEntries} locationText={locationText} modes={MODES} jobStatus={JOB_STATUS} stages={STAGES} t={t} onOpenJob={openJob} onChangeStage={(job, stage) => { void changeStage(job, stage); }} onToggleBookmark={toggleBookmark} />}
     </div>{asideReady && library.jobs.length > 0 && <aside className="opportunity-context"><div className="opportunity-context-card"><Globe2 size={19} /><h2>{t("工作地点分布", "Job locations")}</h2>{[...distributions.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([place, count]) => <div className="opportunity-place" key={place}><span>{place}</span><strong>{count}</strong></div>)}{!jobs.length && <span className="opportunity-muted">{t("保存岗位后显示分布", "Locations appear after you save jobs")}</span>}</div></aside>}</div>
     </>}
     <dialog className="opportunity-dialog" aria-labelledby="opportunity-dialog-title" ref={dialog} onCancel={(event) => { event.preventDefault(); closeDialog(); }} onClick={(event) => { if (event.target === event.currentTarget) { const rect = event.currentTarget.getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeDialog(); } }}>
-      <div className="opportunity-dialog-header"><div><small>{editing ? "SAVE AN OPPORTUNITY" : selected?.company}</small><h2 id="opportunity-dialog-title">{editing ? editingId ? t("编辑岗位信息", "Edit job details") : t("收藏一个岗位", "Save a job") : selected?.title}</h2></div><button aria-label={t("关闭岗位详情", "Close job details")} className="studio-button icon-button" onClick={closeDialog}><X size={18} /></button></div>
+      <div className="opportunity-dialog-header"><div><small>{editing ? "SAVE AN OPPORTUNITY" : selected?.company}</small><h2 id="opportunity-dialog-title" tabIndex={-1}>{editing ? editingId ? t("编辑岗位信息", "Edit job details") : t("收藏一个岗位", "Save a job") : selected?.title}</h2></div><button aria-label={t("关闭岗位详情", "Close job details")} className="studio-button icon-button" onClick={closeDialog}><X size={18} /></button></div>
+      {error && <div role="alert" className="opportunity-form-error">{error}</div>}
+      {!error && notice && <div role="status" className="opportunity-dialog-status">{notice}</div>}
+      {(seed && handledSeed.current !== seed.token || focusOpportunityId) && busy && <div className="opportunity-dialog-status" role="status">
+        {t("还有一个岗位待打开。完成当前编辑或关闭详情后继续。", "One more job is waiting. Finish your edits or close the details to continue.")}
+      </div>}
+      {editing ? <form className="opportunity-form" onSubmit={saveDraft} onInvalidCapture={event => {
+        const section = (event.target as HTMLElement).closest("details");
+        if (section) section.open = true;
+      }}>
+          <div className="opportunity-form-grid">
+            <label>{t("公司名称", "Company name")}<input required maxLength={200} value={draft.company} onChange={(event) => updateDraft("company", event.target.value)} /></label>
+            <label>{t("岗位名称", "Job title")}<input required maxLength={300} value={draft.title} onChange={(event) => updateDraft("title", event.target.value)} /></label>
+          </div>
+            <label>{t("详情来源链接", "Job details source URL")}<input type="url" placeholder="https://…" value={draft.sourceUrl} onChange={(event) => updateDraft("sourceUrl", event.target.value)} /></label>
+            <label>{t("岗位正文 / JD", "Job description / JD")}<textarea rows={7} value={draft.description} onChange={(event) => updateDraft("description", event.target.value)} placeholder={t("粘贴职责、要求和限制，保留原文便于回看。", "Paste responsibilities, requirements and constraints; keep the original wording for review.")} /></label>
+          {onPrepare && !draft.description.trim() && <p className="opportunity-muted">{t("可先收藏岗位，补充 JD 正文后即可准备简历。", "Save now and add the JD when you are ready to prepare.")}</p>}
+          {draft.description.length > MAX_PREPARATION_JD && <p className="opportunity-muted" role="status">{draft.description.length > 120_000
+            ? t("原文超过 120,000 字符。请保留原始文件并缩短后再保存。", "The JD exceeds 120,000 characters. Keep the original file and shorten this copy before saving.")
+            : t("完整 JD 将保留在机会库。准备简历时请选择不超过 64,000 字符的原文。", "The full JD will be kept. Choose up to 64,000 characters for this resume.")}</p>}
+          <details>
+            <summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" />{t("申请链接、工作地点与待遇", "Application link, location and compensation")}</summary>
+            <div className="opportunity-form-grid">
+            <label>{t("原始申请链接", "Original application URL")}<input type="url" placeholder={t("可与详情链接不同", "May differ from the details URL")} value={draft.applicationUrl} onChange={(event) => updateDraft("applicationUrl", event.target.value)} /></label>
+            <label>{t("来源平台", "Source platform")}<input value={draft.sourcePlatform} onChange={(event) => updateDraft("sourcePlatform", event.target.value)} /></label>
+            <label>{t("发布主体", "Publisher")}<select value={draft.publisherType} onChange={(event) => updateDraft("publisherType", event.target.value as Draft["publisherType"])}>{Object.entries(PUBLISHERS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label>{t("工作市场", "Job market")}<select value={draft.market} onChange={(event) => updateDraft("market", event.target.value as Draft["market"])}><option value="unknown">{t("待确认", "Unconfirmed")}</option><option value="domestic">{t("国内", "China")}</option><option value="overseas">{t("海外", "International")}</option></select></label>
+            <label>{t("工作方式", "Work mode")}<select value={draft.workMode} onChange={(event) => updateDraft("workMode", event.target.value as Draft["workMode"])}>{Object.entries(MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label>{t("国家 / 地区", "Country / territory")}<input value={draft.country} onChange={(event) => updateDraft("country", event.target.value)} /></label>
+            <label>{t("省 / 州", "Province / state")}<input value={draft.region} onChange={(event) => updateDraft("region", event.target.value)} /></label>
+            <label>{t("工作城市", "Work city")}<input value={draft.city} onChange={(event) => updateDraft("city", event.target.value)} /></label>
+            <label>{t("远程允许工作地区", "Eligible remote regions")}<input placeholder={t("例如：加拿大、美国；未知请留空", "For example: Canada, US; leave blank if unknown")} value={draft.remoteEligibleRegions} onChange={(event) => updateDraft("remoteEligibleRegions", event.target.value)} /></label>
+            <label>{t("招聘类型", "Hiring type")}<select value={draft.employmentType} onChange={(event) => updateDraft("employmentType", event.target.value as Draft["employmentType"])}>{Object.entries(EMPLOYMENT).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label>{t("薪资原文", "Salary as published")}<input placeholder={t("未披露请留空", "Leave blank if not disclosed")} value={draft.salaryText} onChange={(event) => updateDraft("salaryText", event.target.value)} /></label>
+            <label>{t("申请截止原文", "Deadline as published")}<input maxLength={2000} placeholder={t("例如：招满即止 / 10 月底前", "For example: until filled / by the end of October")} value={draft.applicationDeadlineText} onChange={(event) => updateDraft("applicationDeadlineText", event.target.value)} /></label>
+            <label>{t("明确截止日期", "Explicit deadline date")}<input type="date" value={draft.applicationDeadlineDate} onChange={(event) => updateDraft("applicationDeadlineDate", event.target.value)} /><small>{t("仅录入来源明确日期，不将原文推算成日期。", "Enter only dates explicitly stated by the source; do not infer a date from wording.")}</small></label>
+            </div>
+          </details>
+          <details><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("来源链、发布时间与核验", "Sources, publication and verification")}</span></summary><p className="opportunity-muted">{t(`时间使用本机时区 ${localOpportunityZone}，相对日期只保留原文。`, `Times use your local zone, ${localOpportunityZone}. Keep relative dates as written.`)}</p><div className="opportunity-form-grid">
+            <label>{t("发现渠道链接", "Discovery channel URL")}<input type="url" value={draft.discoveryUrl} onChange={(event) => updateDraft("discoveryUrl", event.target.value)} /></label>
+            <label>{t("来源岗位编号", "Source job ID")}<input value={draft.sourceJobId} onChange={(event) => updateDraft("sourceJobId", event.target.value)} /></label>
+            <label>{t("发布时间原文", "Publication time as written")}<input placeholder={t("例如：3 天前；不推造精确日期", "For example: 3 days ago; do not invent an exact date")} value={draft.sourcePublishedText} onChange={(event) => updateDraft("sourcePublishedText", event.target.value)} /></label>
+            <label>{t("原始发布时间", "Original publication time")}<input type="datetime-local" value={draft.sourcePublishedAt} onChange={(event) => updateDraft("sourcePublishedAt", event.target.value)} /></label>
+            <label>{t("平台更新 / 刷新时间", "Platform update / refresh time")}<input type="datetime-local" value={draft.sourceUpdatedAt} onChange={(event) => updateDraft("sourceUpdatedAt", event.target.value)} /></label>
+            <label>{t("岗位状态", "Job status")}<select value={draft.status} onChange={(event) => updateDraft("status", event.target.value as Draft["status"])}>{Object.entries(JOB_STATUS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label>{t("最近核验时间（修改后记为人工）", "Last verified (edits recorded as manual)")}<input type="datetime-local" value={draft.lastVerifiedAt} onChange={(event) => { setDraftDirty(true); setDraft((current) => ({ ...current, lastVerifiedAt: event.target.value, lastVerificationMethod: "manual" })); }} /></label>
+            </div>
+          </details>
+          <div className="opportunity-form-footer">
+            <button type="button" className="studio-button" onClick={closeDialog}>{t("取消", "Cancel")}</button>
+            <button className={onPrepare && draft.description.trim() ? "studio-button" : "studio-button primary"} disabled={conflict || recoveryRaw !== undefined} type="submit">
+              <Check size={14} />{t("保存岗位", "Save job")}
+            </button>
+            {onPrepare && !!draft.description.trim() && <button className="studio-button primary" disabled={conflict || recoveryRaw !== undefined} type="submit" value="prepare">
+              {editingId ? t("保存并准备简历", "Save and prepare resume") : t("收藏并准备简历", "Save and prepare resume")}
+            </button>}
+          </div>
+        </form>
+        : selected && <div className="opportunity-detail"><SourcePublicationBadges sourceLabel={selected.sourcePlatform} publishedAt={selected.sourcePublishedAt} publishedRaw={selected.sourcePublishedText} sourceUrl={selected.sourceUrl} link />
+          {duplicate && <div className="opportunity-duplicate">
+            {jdChanged && <details>
+              <summary>{t("核对新 JD", "Compare job descriptions")}</summary>
+              <h3>{t("已保存的正文", "Saved JD")}</h3>
+              <pre>{selected.description || t("暂无正文", "No description yet")}</pre>
+              <h3>{t("本次带入的正文", "Incoming JD")}</h3>
+              <pre>{duplicate.draft.description}</pre>
+              <div className="opportunity-detail-actions">
+                <button type="button" className="studio-button" onClick={() => setDuplicate(null)}>{t("保留原 JD", "Keep current JD")}</button>
+                <button type="button" className="studio-button" disabled={conflict} onClick={() => saveNewJd(selected, duplicate.draft.description)}>
+                  {t("保存新版 JD", "Save new JD version")}
+                </button>
+              </div>
+            </details>}
+            {duplicate.manual && <button type="button" className="studio-button" onClick={async () => {
+              if ((followupDirty || communicationDirty || reviewDirty || deliveryDirty) && !await canLeave()) return;
+              resetDialog();
+              setDraft(duplicate.draft);
+              setDraftDirty(true);
+              setEditingId(null);
+              setEditing(true);
+              setNotice("");
+            }}>{t("返回刚才的草稿", "Return to draft")}</button>}
+          </div>}
+          {jdChanged && <p className="opportunity-muted">{t("新 JD 与已保存的正文不同。当前使用已保存的版本。", "The incoming JD differs. The saved version is active.")}</p>}
+          {!selected.description.trim() && <p className="opportunity-muted">{t("已保存岗位，补充 JD 正文后即可准备简历。", "Job saved. Add the JD to prepare a resume.")}</p>}
+          {selected.description.length > MAX_PREPARATION_JD && <p className="opportunity-muted">{t("完整原文已保存。准备简历前请选择不超过 64,000 字符的范围。", "Full JD saved. Select up to 64,000 characters for this resume.")}</p>}
+          <div className="opportunity-detail-actions">
+            {pending ? <button type="button" className="studio-button primary" disabled={conflict || !!activityEditor} onClick={() => beginActivity(selected, "submission")}>
+              {t("核实投递结果", "Verify submission")}
+            </button> : <>
+              {followupNext && <button className="studio-button primary" type="button" onClick={() => setFocusRequest({ section: "followup" })}>
+                {t("跟进 Offer", "Follow up on offer")}
+              </button>}
+              <button type="button" className={interviewNext ? "studio-button primary" : "studio-button"}
+                disabled={conflict || !!activityEditor} onClick={() => beginActivity(selected, "invitation")}>
+                {t("记录面试邀约", "Record interview invitation")}
+              </button>
+              <button type="button" className={!prepareNext && !interviewNext && !followupNext ? "studio-button primary" : "studio-button"}
+                disabled={conflict || !!activityEditor} onClick={() => beginActivity(selected, "submission")}>
+                {hasSubmitted ? t("再次投递", "Record another submission") : t("记录投递", "Record submission")}
+              </button>
+            </>}
+            {!selected.description.trim() ? <button data-opportunity-section="prepare" className={prepareNext ? "studio-button primary" : "studio-button"} disabled={conflict} onClick={() => void editJob(selected, true)}>
+              {t("补充 JD", "Add JD")}
+            </button> : onPrepare && (selected.description.length > MAX_PREPARATION_JD
+              ? <button data-opportunity-section="prepare" className={prepareNext ? "studio-button primary" : "studio-button"} disabled={conflict} aria-expanded={choosingRange} onClick={() => setChoosingRange(!choosingRange)}>
+                {t("选择 JD 范围", "Choose JD range")}
+              </button>
+              : <button data-opportunity-section="prepare" className={prepareNext ? "studio-button primary" : "studio-button"} disabled={conflict} onClick={() => void prepareExisting(selected, selected.description)}>
+                <FileText size={13} />{hasPreparation?.(selected) || linkedResumeNames[selected.id]?.length ? t("继续准备", "Continue preparation") : t("准备简历", "Prepare resume")}
+              </button>)}
+            <button className="studio-button" onClick={async () => {
+              if (!await canLeave()) return;
+              resetDialog();
+              dialog.current?.close();
+              onCreateResume(selected);
+            }}>{t("手动编辑岗位版", "Edit job resume manually")}</button>
+            <button className="studio-button" disabled={!selected.description.trim()} onClick={() => void analyzeJob(selected, selected.description)}>
+              <Search size={13} />{t("分析 JD", "Analyze JD")}
+            </button>
+            <button className="studio-button" disabled={conflict} onClick={() => void editJob(selected)}>{t("编辑信息", "Edit details")}</button>
+            <button type="button" className="studio-button" disabled={conflict} onClick={() => toggleBookmark(selected)}>
+              {selected.unstarredAt ? t("恢复收藏", "Save again") : t("取消收藏", "Unsave")}
+            </button>
+            {!pending && (selected.applicationUrl || selected.sourceUrl) && <a className="studio-button" href={selected.applicationUrl || selected.sourceUrl} target="_blank" rel="noreferrer">
+              {t("打开原申请页", "Open original application page")}<ExternalLink size={13} />
+            </a>}
+          </div>
+          {choosingRange && selected.description.length > MAX_PREPARATION_JD && <JdRangePicker
+            key={`range:${selected.id}`}
+            text={selected.description}
+            disabled={conflict}
+            onUse={onPrepare ? quote => void prepareExisting(selected, quote) : undefined}
+            onAnalyze={quote => void analyzeJob(selected, quote)}
+          />}
+          <div className="opportunity-detail-badges"><span><MapPin size={13} />{locationText(selected)}</span><span>{MARKETS[selected.market]}</span><span>{MODES[selected.workMode]}</span><span>{selected.salaryText || t("薪资未披露", "Salary not disclosed")}</span></div>{(selected.applicationDeadlineDate || selected.applicationDeadlineText) && <p className="application-deadline"><CalendarClock size={14} /><span>{t("申请截止：", "Application deadline:")}{selected.applicationDeadlineDate || t("日期未明确", "Date unspecified")}{selected.applicationDeadlineText && t(` · 原文：${selected.applicationDeadlineText}`, ` · Original: ${selected.applicationDeadlineText}`)}</span></p>}{selected.workMode === "remote" && <p className="opportunity-remote">{t("允许工作地区：", "Eligible work regions:")}{selected.remoteEligibleRegions.join("、") || t("未提供，需要确认，不能据此视为全球远程", "Not provided; confirm eligibility before assuming worldwide remote work")}</p>}{!renderResumeActions && linkedResumeNames[selected.id]?.length ? <p className="opportunity-linked">{t("岗位简历：", "Tailored resumes:")}{linkedResumeNames[selected.id]?.join("、")}</p> : null}
+          {renderResumeActions?.(selected, (material, existingId) => pinEdition(selected, material, existingId), !!pending)}
+          {preparedMaterial && <p className="opportunity-muted" role="status">{t("本次投递材料", "Selected resume")} · {preparedMaterial.resumeName} · {preparedMaterial.locale.toUpperCase()}
+            {!pending && !hasSubmitted && t(" · 已选定，尚未投递", " · Ready to submit")}
+          </p>}
+          <OpportunityActivity job={selected} library={library} editor={activityEditor} preparedMaterial={preparedMaterial}
+            disabled={conflict || recoveryRaw !== undefined} onCancel={() => setActivityEditor(null)}
+            onCommit={commitActivity} onVerify={id => beginActivity(selected, "submission", id)}
+            onManageRound={id => beginActivity(selected, "schedule", id)} />
+          {renderInterviewNotes && <div data-opportunity-section="review" tabIndex={-1}>
+            <div className="opportunity-review-heading">
+              <h3>{t("面试复盘", "Interview notes")}</h3>
+              <button type="button" className="studio-button" disabled={conflict || !!activityEditor} onClick={() => beginActivity(selected, "direct")}>
+                {t("直接记面试", "Log an interview")}
+              </button>
+            </div>
+            <InterviewNoteWriteStatus.Provider value={reportNoteWrite}>
+              <InterviewNoteFocus.Provider value={focusRequest}>{renderInterviewNotes(selected)}</InterviewNoteFocus.Provider>
+            </InterviewNoteWriteStatus.Provider>
+          </div>}
+          <div className="opportunity-followup" data-opportunity-section="followup" tabIndex={-1}><label>{t("投递阶段", "Application stage")}<select value={selected.application.stage} disabled={conflict || !!activityEditor} onChange={(event) => changeStage(selected, event.target.value as Opportunity["application"]["stage"])}>{Object.entries(STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>{t("申请渠道（手动记录）", "Application channel (manual record)")}<input maxLength={500} value={channel} onChange={(event) => setChannel(event.target.value)} placeholder={t("例如：公司官网 / 内推 / BOSS", "For example: company website / referral / BOSS")} /></label><label>{t("联系人（手动记录）", "Contact (manual record)")}<input maxLength={500} value={contactName} onChange={(event) => setContactName(event.target.value)} placeholder={t("例如：招聘负责人，未知可留空", "For example: hiring manager; leave blank if unknown")} /></label><label>{t("联系方式 / 备注", "Contact details / notes")}<input maxLength={2000} value={contactDetails} onChange={(event) => setContactDetails(event.target.value)} placeholder={t("只保存你主动填写的信息", "Only information you choose to enter is saved")} /></label><label>{t("下一步", "Next step")}<input maxLength={2000} value={nextAction} onChange={(event) => setNextAction(event.target.value)} placeholder={t("例如：补项目说明 / 准备一面", "For example: add project details / prepare for first interview")} /></label><label>{t(`跟进时间（${localOpportunityZone}）`, `Follow-up time (${localOpportunityZone})`)}<input type="datetime-local" value={nextActionAt} onChange={(event) => setNextActionAt(event.target.value)} /></label><label>{t("私人备注", "Private notes")}<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} /></label><button className="studio-button" disabled={conflict} data-save-followup onClick={() => saveFollowup(selected)}><Check size={13} />{t("保存跟进", "Save follow-up")}</button></div><ApplicationCommunicationLog key={selected.id} job={selected} disabled={conflict} onDirtyChange={setCommunicationDirty} onRecord={(input) => { try { const saved = commit(recordApplicationCommunication(library, selected.id, input, { occurredConfirmed: true })); if (saved) setNotice(t("实际沟通已记录；投递阶段保持原记录。", "Communication recorded. The application stage is unchanged.")); return saved; } catch (err) { setError(err instanceof Error ? err.message : t("沟通记录保存失败。", "Could not save the communication record.")); return false; } }} onDelete={async (id) => { if (!await confirmAction(t("删除这条实际沟通记录？可先导出机会备份。", "Delete this communication record? You can export an opportunity backup first."), { title: t("删除沟通记录", "Delete communication record"), confirmLabel: t("删除记录", "Delete record"), danger: true })) return; try { commit(deleteApplicationCommunication(library, selected.id, id)); } catch (err) { setError(err instanceof Error ? err.message : t("删除失败。", "Deletion failed.")); } }} /><details data-opportunity-section="materials" tabIndex={-1}><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("投递材料快照（", "Application material snapshots (")}{selected.materials.length} / 30）</span></summary><p className="opportunity-muted">{t("记录当前简历的 Markdown 内容。后续编辑或删除简历，不会改变这里的快照；PDF / Word 附件尚未保存。", "Keep the current resume as Markdown. Later resume edits or deletion do not change this snapshot. PDF / Word attachments are not saved.")}</p><button className="studio-button" disabled={conflict} onClick={() => void captureResumeMaterialFor(selected)}><FileText size={13} />{t("记录当前简历快照", "Snapshot current resume")}</button>{selected.materials.map((material) => <div className="opportunity-material" key={material.id}><strong>{material.resumeName}</strong><small>{material.locale} · {displayDate(material.createdAt)} · {material.officialVersion ? t("正式版本", "Official version") : t("未核实版本", "Unverified version")}</small><div><button className="studio-button" onClick={() => downloadOpportunityFile(material.markdown, `better-me-material-${material.id}.md`, "text/markdown;charset=utf-8")}>{t("下载 MD", "Download MD")}</button><button className="studio-button" disabled={conflict} onClick={() => void removeMaterial(selected, material.id)}>{t("删除", "Delete")}</button></div><details><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("查看当时内容", "View saved content")}</span></summary><pre>{material.markdown}</pre></details></div>)}</details><h3>{t("原始岗位正文", "Original job description")}</h3><div className="opportunity-jd">{selected.description || t("尚未保存正文", "No description saved")}</div><details className="opportunity-provenance"><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("查看来源与时间记录", "View sources and timestamps")}</span></summary><dl><dt>{t("详情来源", "Details source")}</dt><dd>{selected.sourcePlatform} {selected.sourceUrl && <a href={selected.sourceUrl} target="_blank" rel="noreferrer">{t("原文", "Original source")}<ArrowUpRight size={12} /></a>}</dd><dt>{t("发布主体", "Publisher")}</dt><dd>{PUBLISHERS[selected.publisherType]}</dd><dt>{t("发现渠道", "Discovery channel")}</dt><dd>{selected.discoveryUrl ? <a href={selected.discoveryUrl} target="_blank" rel="noreferrer">{t("查看发现来源", "View discovery source")}</a> : t("未提供", "Not provided")}</dd><dt>{t("源岗位编号", "Source job ID")}</dt><dd>{selected.sourceJobId || t("未提供", "Not provided")}</dd><dt>{t("原始发布时间", "Original publication time")}</dt><dd>{displayDate(selected.sourcePublishedAt)}{selected.sourcePublishedText && t(`（原文：${selected.sourcePublishedText}）`, ` (Original: ${selected.sourcePublishedText})`)}</dd><dt>{t("平台刷新时间", "Platform refresh time")}</dt><dd>{displayDate(selected.sourceUpdatedAt)}</dd><dt>{t("首次发现时间", "First discovered")}</dt><dd>{displayDate(selected.firstDiscoveredAt)}</dd><dt>{t("本次采集时间", "Collected")}</dt><dd>{displayDate(selected.collectedAt)}</dd><dt>{t("最近核验时间与方式", "Last verification time and method")}</dt><dd>{displayDate(selected.lastVerifiedAt)} · {selected.lastVerificationMethod === "source-read" ? t("公开招聘接口读取", "Public recruitment API") : selected.lastVerificationMethod === "manual" ? t("人工记录", "Manual record") : t("方式未记录", "Method not recorded")} · {JOB_STATUS[selected.status]}</dd><dt>{t("记录的投递时间", "Recorded application time")}</dt><dd>{displayDate(selected.application.submittedAt)}</dd></dl></details><details><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("阶段变更记录", "Stage history")}</span></summary><ol className="opportunity-timeline">{selected.application.history.map((entry, index) => <li key={index}>{STAGES[entry.stage]}<span>{displayDate(entry.changedAt)}</span></li>)}</ol></details>
       {selected && !editing && <OpportunityEventReviewPanel key={`review:${selected.id}`} job={selected} stages={STAGES} disabled={conflict || recoveryRaw !== undefined}
         onDirtyChange={setReviewDirty}
         onRecommend={getDecisionContext && (async () => {
@@ -737,11 +1286,16 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
           try { return commit(reviewOpportunityEvent(library, selected.id, kind, eventId, review)); }
           catch (err) { setError(err instanceof Error ? err.message : t("复盘保存失败。", "Could not save the review.")); return false; }
         }} />}
-      {selected && !editing && <DomesticDeliveryPanel key={selected.id} job={selected} disabled={conflict || recoveryRaw !== undefined} onDirtyChange={setDeliveryDirty} onPrepare={(input) => { try { return commit(prepareOpportunityDelivery(library, selected.id, input)); } catch (error) { setError(error instanceof Error ? error.message : t("行动草稿保存失败。", "Could not save the action draft.")); return false; } }} onCommand={(id, command) => { try { return commit(commandOpportunityDelivery(library, selected.id, id, command)); } catch (error) { setError(error instanceof Error ? error.message : t("行动记录保存失败。", "Could not save the action record.")); return false; } }} />}
-      {error && <div role="alert" className="opportunity-form-error">{error}</div>}
-      {!error && notice && <div role="status" className="opportunity-dialog-status">{notice}</div>}
-      {editing ? <form className="opportunity-form" onSubmit={saveDraft}><div className="opportunity-form-grid"><label>{t("公司名称", "Company name")}<input required maxLength={200} value={draft.company} onChange={(event) => updateDraft("company", event.target.value)} /></label><label>{t("岗位名称", "Job title")}<input required maxLength={300} value={draft.title} onChange={(event) => updateDraft("title", event.target.value)} /></label><label>{t("详情来源链接", "Job details source URL")}<input type="url" placeholder="https://…" value={draft.sourceUrl} onChange={(event) => updateDraft("sourceUrl", event.target.value)} /></label><label>{t("原始申请链接", "Original application URL")}<input type="url" placeholder={t("可与详情链接不同", "May differ from the details URL")} value={draft.applicationUrl} onChange={(event) => updateDraft("applicationUrl", event.target.value)} /></label><label>{t("来源平台", "Source platform")}<input value={draft.sourcePlatform} onChange={(event) => updateDraft("sourcePlatform", event.target.value)} /></label><label>{t("发布主体", "Publisher")}<select value={draft.publisherType} onChange={(event) => updateDraft("publisherType", event.target.value as Draft["publisherType"])}>{Object.entries(PUBLISHERS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>{t("工作市场", "Job market")}<select value={draft.market} onChange={(event) => updateDraft("market", event.target.value as Draft["market"])}><option value="unknown">{t("待确认", "Unconfirmed")}</option><option value="domestic">{t("国内", "China")}</option><option value="overseas">{t("海外", "International")}</option></select></label><label>{t("工作方式", "Work mode")}<select value={draft.workMode} onChange={(event) => updateDraft("workMode", event.target.value as Draft["workMode"])}>{Object.entries(MODES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>{t("国家 / 地区", "Country / territory")}<input value={draft.country} onChange={(event) => updateDraft("country", event.target.value)} /></label><label>{t("省 / 州", "Province / state")}<input value={draft.region} onChange={(event) => updateDraft("region", event.target.value)} /></label><label>{t("工作城市", "Work city")}<input value={draft.city} onChange={(event) => updateDraft("city", event.target.value)} /></label><label>{t("远程允许工作地区", "Eligible remote regions")}<input placeholder={t("例如：加拿大、美国；未知请留空", "For example: Canada, US; leave blank if unknown")} value={draft.remoteEligibleRegions} onChange={(event) => updateDraft("remoteEligibleRegions", event.target.value)} /></label><label>{t("招聘类型", "Hiring type")}<select value={draft.employmentType} onChange={(event) => updateDraft("employmentType", event.target.value as Draft["employmentType"])}>{Object.entries(EMPLOYMENT).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>{t("薪资原文", "Salary as published")}<input placeholder={t("未披露请留空", "Leave blank if not disclosed")} value={draft.salaryText} onChange={(event) => updateDraft("salaryText", event.target.value)} /></label><label>{t("申请截止原文", "Deadline as published")}<input maxLength={2000} placeholder={t("例如：招满即止 / 10 月底前", "For example: until filled / by the end of October")} value={draft.applicationDeadlineText} onChange={(event) => updateDraft("applicationDeadlineText", event.target.value)} /></label><label>{t("明确截止日期", "Explicit deadline date")}<input type="date" value={draft.applicationDeadlineDate} onChange={(event) => updateDraft("applicationDeadlineDate", event.target.value)} /><small>{t("仅录入来源明确日期，不将原文推算成日期。", "Enter only dates explicitly stated by the source; do not infer a date from wording.")}</small></label></div><label>{t("岗位正文 / JD", "Job description / JD")}<textarea rows={7} value={draft.description} onChange={(event) => updateDraft("description", event.target.value)} placeholder={t("粘贴职责、要求和限制，保留原文便于回看。", "Paste responsibilities, requirements and constraints; keep the original wording for review.")} /></label><details><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("来源链、发布时间与核验", "Sources, publication and verification")}</span></summary><p className="opportunity-muted">{t("时间按北京时间（Asia/Shanghai）填写，仅填写原文明确披露的信息；相对日期只保留原文。", "Enter times in Beijing time (Asia/Shanghai), using only information explicitly published. Keep relative dates as original text.")}</p><div className="opportunity-form-grid"><label>{t("发现渠道链接", "Discovery channel URL")}<input type="url" value={draft.discoveryUrl} onChange={(event) => updateDraft("discoveryUrl", event.target.value)} /></label><label>{t("来源岗位编号", "Source job ID")}<input value={draft.sourceJobId} onChange={(event) => updateDraft("sourceJobId", event.target.value)} /></label><label>{t("发布时间原文", "Publication time as written")}<input placeholder={t("例如：3 天前；不推造精确日期", "For example: 3 days ago; do not invent an exact date")} value={draft.sourcePublishedText} onChange={(event) => updateDraft("sourcePublishedText", event.target.value)} /></label><label>{t("原始发布时间", "Original publication time")}<input type="datetime-local" value={draft.sourcePublishedAt} onChange={(event) => updateDraft("sourcePublishedAt", event.target.value)} /></label><label>{t("平台更新 / 刷新时间", "Platform update / refresh time")}<input type="datetime-local" value={draft.sourceUpdatedAt} onChange={(event) => updateDraft("sourceUpdatedAt", event.target.value)} /></label><label>{t("岗位状态", "Job status")}<select value={draft.status} onChange={(event) => updateDraft("status", event.target.value as Draft["status"])}>{Object.entries(JOB_STATUS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>{t("最近核验时间（修改后记为人工）", "Last verified (edits recorded as manual)")}<input type="datetime-local" value={draft.lastVerifiedAt} onChange={(event) => { setDraftDirty(true); setDraft((current) => ({ ...current, lastVerifiedAt: event.target.value, lastVerificationMethod: "manual" })); }} /></label></div></details><div className="opportunity-form-footer"><span /><button type="button" className="studio-button" onClick={closeDialog}>{t("取消", "Cancel")}</button><button className="studio-button primary" disabled={conflict || recoveryRaw !== undefined} type="submit"><Check size={14} />{t("保存岗位", "Save job")}</button></div></form>
-        : selected && <div className="opportunity-detail"><SourcePublicationBadges sourceLabel={selected.sourcePlatform} publishedAt={selected.sourcePublishedAt} publishedRaw={selected.sourcePublishedText} sourceUrl={selected.sourceUrl} link /><div className="opportunity-detail-actions">{(selected.applicationUrl || selected.sourceUrl) && <a className="studio-button primary" href={selected.applicationUrl || selected.sourceUrl} target="_blank" rel="noreferrer">{t("打开原申请页", "Open original application page")}<ExternalLink size={13} /></a>}<button className="studio-button" onClick={async () => { if (!await canLeave()) return; setCommunicationDirty(false); setEditingId(selected.id); setDraft(createDraft(selected)); setFormCollectedAt(undefined); setEditing(true); }}>{t("编辑信息", "Edit details")}</button><button className="studio-button" onClick={async () => { if (selected.description.trim()) { if (!await canLeave()) return; setCommunicationDirty(false); setSelectedId(null); onAnalyze(selected); } else setError(t("先编辑并补充 JD 正文，再进行匹配。", "Add the job description before running a match.")); }}><Search size={13} />{t("分析 JD", "Analyze JD")}</button><button className="studio-button" onClick={async () => { if (!await canLeave()) return; setCommunicationDirty(false); setSelectedId(null); onCreateResume(selected); }}><FileText size={13} />{t("创建岗位简历", "Create tailored resume")}</button></div><div className="opportunity-detail-badges"><span><MapPin size={13} />{locationText(selected)}</span><span>{MARKETS[selected.market]}</span><span>{MODES[selected.workMode]}</span><span>{selected.salaryText || t("薪资未披露", "Salary not disclosed")}</span></div>{(selected.applicationDeadlineDate || selected.applicationDeadlineText) && <p className="application-deadline"><CalendarClock size={14} /><span>{t("申请截止：", "Application deadline:")}{selected.applicationDeadlineDate || t("日期未明确", "Date unspecified")}{selected.applicationDeadlineText && t(` · 原文：${selected.applicationDeadlineText}`, ` · Original: ${selected.applicationDeadlineText}`)}</span></p>}{selected.workMode === "remote" && <p className="opportunity-remote">{t("允许工作地区：", "Eligible work regions:")}{selected.remoteEligibleRegions.join("、") || t("未提供，需要确认，不能据此视为全球远程", "Not provided; confirm eligibility before assuming worldwide remote work")}</p>}{linkedResumeNames[selected.id]?.length ? <p className="opportunity-linked">{t("岗位简历：", "Tailored resumes:")}{linkedResumeNames[selected.id]?.join("、")}</p> : null}<div className="opportunity-followup"><label>{t("投递阶段", "Application stage")}<select value={selected.application.stage} disabled={conflict} onChange={(event) => changeStage(selected, event.target.value as Opportunity["application"]["stage"])}>{Object.entries(STAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>{t("申请渠道（手动记录）", "Application channel (manual record)")}<input maxLength={500} value={channel} onChange={(event) => setChannel(event.target.value)} placeholder={t("例如：公司官网 / 内推 / BOSS", "For example: company website / referral / BOSS")} /></label><label>{t("联系人（手动记录）", "Contact (manual record)")}<input maxLength={500} value={contactName} onChange={(event) => setContactName(event.target.value)} placeholder={t("例如：招聘负责人，未知可留空", "For example: hiring manager; leave blank if unknown")} /></label><label>{t("联系方式 / 备注", "Contact details / notes")}<input maxLength={2000} value={contactDetails} onChange={(event) => setContactDetails(event.target.value)} placeholder={t("只保存你主动填写的信息", "Only information you choose to enter is saved")} /></label><label>{t("下一步", "Next step")}<input maxLength={2000} value={nextAction} onChange={(event) => setNextAction(event.target.value)} placeholder={t("例如：补项目说明 / 准备一面", "For example: add project details / prepare for first interview")} /></label><label>{t("跟进时间（北京时间）", "Follow-up time (Beijing time)")}<input type="datetime-local" value={nextActionAt} onChange={(event) => setNextActionAt(event.target.value)} /></label><label>{t("私人备注", "Private notes")}<textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={3} /></label><button className="studio-button" disabled={conflict} data-save-followup onClick={() => saveFollowup(selected)}><Check size={13} />{t("保存跟进", "Save follow-up")}</button></div><ApplicationCommunicationLog key={selected.id} job={selected} disabled={conflict} onDirtyChange={setCommunicationDirty} onRecord={(input) => { try { const saved = commit(recordApplicationCommunication(library, selected.id, input, { occurredConfirmed: true })); if (saved) setNotice(t("实际沟通已记录；投递阶段保持原记录。", "Communication recorded. The application stage is unchanged.")); return saved; } catch (err) { setError(err instanceof Error ? err.message : t("沟通记录保存失败。", "Could not save the communication record.")); return false; } }} onDelete={async (id) => { if (!await confirmAction(t("删除这条实际沟通记录？可先导出机会备份。", "Delete this communication record? You can export an opportunity backup first."), { title: t("删除沟通记录", "Delete communication record"), confirmLabel: t("删除记录", "Delete record"), danger: true })) return; try { commit(deleteApplicationCommunication(library, selected.id, id)); } catch (err) { setError(err instanceof Error ? err.message : t("删除失败。", "Deletion failed.")); } }} /><details><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("投递材料快照（", "Application material snapshots (")}{selected.materials.length} / 30）</span></summary><p className="opportunity-muted">{t("记录当前简历的 Markdown 内容。后续编辑或删除简历，不会改变这里的快照；PDF / Word 附件尚未保存。", "Keep the current resume as Markdown. Later resume edits or deletion do not change this snapshot. PDF / Word attachments are not saved.")}</p><button className="studio-button" disabled={conflict} onClick={() => void captureResumeMaterialFor(selected)}><FileText size={13} />{t("记录当前简历快照", "Snapshot current resume")}</button>{selected.materials.map((material) => <div className="opportunity-material" key={material.id}><strong>{material.resumeName}</strong><small>{material.locale} · {displayDate(material.createdAt)} · {material.officialVersion ? t("正式版本", "Official version") : t("未核实版本", "Unverified version")}</small><div><button className="studio-button" onClick={() => downloadOpportunityFile(material.markdown, `better-me-material-${material.id}.md`, "text/markdown;charset=utf-8")}>{t("下载 MD", "Download MD")}</button><button className="studio-button" onClick={async () => { if (await confirmAction(t("删除这份材料快照？其他快照和简历保留。", "Delete this material snapshot? Other snapshots and resumes are kept."), { title: t("删除材料快照", "Delete material snapshot"), confirmLabel: t("删除快照", "Delete snapshot"), danger: true })) commit(deleteOpportunityMaterial(library, selected.id, material.id)); }}>{t("删除", "Delete")}</button></div><details><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("查看当时内容", "View saved content")}</span></summary><pre>{material.markdown}</pre></details></div>)}</details><h3>{t("原始岗位正文", "Original job description")}</h3><div className="opportunity-jd">{selected.description || t("尚未保存正文", "No description saved")}</div><details className="opportunity-provenance"><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("查看来源与时间记录", "View sources and timestamps")}</span></summary><dl><dt>{t("详情来源", "Details source")}</dt><dd>{selected.sourcePlatform} {selected.sourceUrl && <a href={selected.sourceUrl} target="_blank" rel="noreferrer">{t("原文", "Original source")}<ArrowUpRight size={12} /></a>}</dd><dt>{t("发布主体", "Publisher")}</dt><dd>{PUBLISHERS[selected.publisherType]}</dd><dt>{t("发现渠道", "Discovery channel")}</dt><dd>{selected.discoveryUrl ? <a href={selected.discoveryUrl} target="_blank" rel="noreferrer">{t("查看发现来源", "View discovery source")}</a> : t("未提供", "Not provided")}</dd><dt>{t("源岗位编号", "Source job ID")}</dt><dd>{selected.sourceJobId || t("未提供", "Not provided")}</dd><dt>{t("原始发布时间", "Original publication time")}</dt><dd>{displayDate(selected.sourcePublishedAt)}{selected.sourcePublishedText && t(`（原文：${selected.sourcePublishedText}）`, ` (Original: ${selected.sourcePublishedText})`)}</dd><dt>{t("平台刷新时间", "Platform refresh time")}</dt><dd>{displayDate(selected.sourceUpdatedAt)}</dd><dt>{t("首次发现时间", "First discovered")}</dt><dd>{displayDate(selected.firstDiscoveredAt)}</dd><dt>{t("本次采集时间", "Collected")}</dt><dd>{displayDate(selected.collectedAt)}</dd><dt>{t("最近核验时间与方式", "Last verification time and method")}</dt><dd>{displayDate(selected.lastVerifiedAt)} · {selected.lastVerificationMethod === "source-read" ? t("公开招聘接口读取", "Public recruitment API") : selected.lastVerificationMethod === "manual" ? t("人工记录", "Manual record") : t("方式未记录", "Method not recorded")} · {JOB_STATUS[selected.status]}</dd><dt>{t("记录的投递时间", "Recorded application time")}</dt><dd>{displayDate(selected.application.submittedAt)}</dd></dl></details><details><summary><ChevronRight size={14} className="opportunity-disclosure-chevron" aria-hidden="true" /><span>{t("阶段变更记录", "Stage history")}</span></summary><ol className="opportunity-timeline">{selected.application.history.map((entry, index) => <li key={index}>{STAGES[entry.stage]}<span>{displayDate(entry.changedAt)}</span></li>)}</ol></details><button className="studio-button" onClick={async () => { if (await confirmAction(t("删除这个岗位及其投递记录、沟通日志、材料快照？可先导出机会库备份。", "Delete this job, application history, communication log and material snapshots? Export a library backup first if needed."), { title: t("删除岗位记录", "Delete job record"), confirmLabel: t("删除岗位", "Delete job"), danger: true }) && commit(deleteOpportunity(library, selected.id))) { setSelectedId(null); setCommunicationDirty(false); } }}>{t("删除岗位记录", "Delete job record")}</button></div>}
+      {selected && !editing && <DomesticDeliveryPanel key={`delivery:${selected.id}`} job={selected} suggestedMaterialId={preparedMaterial?.id} disabled={conflict || recoveryRaw !== undefined || !!activityEditor} onDirtyChange={setDeliveryDirty} onPrepare={(input) => { try { return commit(prepareOpportunityDelivery(library, selected.id, input)); } catch (error) { setError(error instanceof Error ? error.message : t("行动草稿保存失败。", "Could not save the action draft.")); return false; } }} onCommand={(id, command) => { try { const next = commandOpportunityDelivery(library, selected.id, id, command);
+        const plan = selected.deliveryPlans?.find(row => row.id === id);
+        if (command.kind === "receipt" && command.receipt.outcome === "confirmed" && plan?.action === "application") {
+          return commitActivity(next, t("回执、投递阶段和材料已一并记录。", "Recorded receipt, submission and materials together."));
+        }
+        return commit(next); } catch (error) { setError(error instanceof Error ? error.message : t("行动记录保存失败。", "Could not save the action record.")); return false; } }} />}
+          <button type="button" className="studio-button" disabled={conflict} onClick={() => void permanentlyDeleteJob(selected)}>
+            {t("永久删除岗位记录", "Permanently delete job record")}
+          </button>
+        </div>}
     </dialog>
   </section>;
 }

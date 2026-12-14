@@ -3,15 +3,31 @@ import test, { after, afterEach, beforeEach } from "node:test";
 import { registerHooks } from "node:module";
 import { setImmediate as next } from "node:timers/promises";
 import { Window } from "happy-dom";
-import type { CareerTask, CareerTaskInput, ResumeEditContext } from "@better-me/agent-contracts";
-import { careerRuntimeBinding } from "@better-me/agent-contracts";
+import { projectResume } from "@better-me/core";
+import { createInitialDocument } from "@better-me/storage";
+import type { CareerTask, CareerTaskInput, CorrectionMemoryCommand, CorrectionMemoryItem, ProjectMemoryItem, ResumeEditContext } from "@better-me/agent-contracts";
+import { careerRuntimeBinding, projectMemoryFieldKey } from "@better-me/agent-contracts";
 import type { CareerTaskClient } from "../src/services/career-task-client";
+import { CareerTaskError } from "../src/services/career-task-client";
 import type { CareerTaskPanelProps } from "../src/components/CareerTaskPanel";
-import { activatePrincipal } from "../src/lib/identity";
+import { activatePrincipal, capturePrivateStorage } from "../src/lib/identity";
+import { addOpportunity, emptyOpportunityLibrary, readOpportunityLibrary, saveOpportunityLibrary } from "../src/lib/opportunities";
 import { setTimeout as delay } from "node:timers/promises";
 
-registerHooks({ load(url, context, step) { return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : step(url, context); } });
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    // The global sidebar checks for a running phone session even with no
+    // collector UI. Keep the watcher mounted, with an idle synthetic phone.
+    if (context.parentURL?.endsWith("/phone-collection-notice.tsx") && specifier.endsWith("/phone-use-client")) {
+      return { url: "data:text/javascript,export async function getPhoneCollectionStatus(){return null}", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
+  load(url, context, step) { return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : step(url, context); },
+});
 const win = new Window({ url: "https://career-fixture.invalid" });
+// happy-dom has no lock manager. Exercise the same cross-window API using Node's Web Locks.
+Object.defineProperty(win.navigator, "locks", { value: globalThis.navigator.locks });
 const React = await import("react");
 const original = new Map<string, PropertyDescriptor | undefined>();
 let attemptedNetwork = 0;
@@ -24,6 +40,8 @@ const { createRoot } = await import("react-dom/client");
 const { default: Panel } = await import("../src/components/CareerTaskPanel");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { AgentSidebarProvider, AgentSurface, useAgentSidebar } = await import("../src/components/AgentSidebar");
+const { CareerReviewField, ReviewResumeId } = await import("../src/components/CareerReviewSurface");
+const { careerWordDiff } = await import("../src/lib/career-word-diff");
 const owner = "11111111-1111-4111-8111-111111111111";
 const context: ResumeEditContext = { locale: "zh", profile: { headline: { targetRef: { kind: "profile_headline", locale: "zh" }, text: "合成标题" }, skills: [] },
   experiences: [{id:"test-project",organization:"演示机构",title:"演示工程",type:"work",
@@ -38,7 +56,10 @@ async function mount(client: Partial<CareerTaskClient>, changes: Partial<CareerT
   await settle(() => root!.render(React.createElement(UiPreferencesProvider,{initialPreferences:{locale,theme:"light"}},React.createElement(Panel,{ ...props, ...changes, client: client as CareerTaskClient }))));
 }
 async function unmount() { await settle(() => { root?.unmount(); root = undefined; }); win.document.body.replaceChildren(); }
-beforeEach(() => activatePrincipal({ id:owner,username:"fixture",displayName:"Fixture" }));
+beforeEach(() => {
+  attemptedNetwork = 0;
+  activatePrincipal({ id:owner,username:"fixture",displayName:"Fixture" });
+});
 afterEach(async () => { await unmount(); activatePrincipal(undefined); win.localStorage.clear(); assert.equal(attemptedNetwork,0); });
 after(() => { win.happyDOM.abort(); for(const [key,desc] of original){if(desc) Object.defineProperty(globalThis,key,desc); else Reflect.deleteProperty(globalThis,key);} });
 function button(pattern:RegExp) { const item = [...win.document.querySelectorAll("button")].find(node => pattern.test(node.textContent??"")); assert.ok(item,`missing button ${pattern}`); return item; }
@@ -60,6 +81,46 @@ function resumeFixtureInput({ investigation, ...input }: CareerTaskInput) {
   assert.equal(investigation, undefined);
   return input;
 }
+
+test("project memory requires a matching selected field and fresh consent to hand off its reference", async () => {
+  const record: ProjectMemoryItem = { reference: { id: "a".repeat(64), revision: 1 }, label: "前次项目",
+    scope: { workspaceKey: "fixture-workspace:cv-one:older-job",
+      projectKey: projectMemoryFieldKey(context.experiences[0]!.claims[0]!.targetRef, "cv-one") },
+    sourceTaskId: `ct_${"c".repeat(32)}`, status: "active", updatedAt: "2026-12-10T12:00:00Z" };
+  const source = { path: "local-only.txt", startLine: 5, endLine: 5, hash: "b".repeat(64), excerpt: "另一个项目任务里确认过的合成证据。" };
+  let created: CareerTaskInput | undefined;
+  let ready: CareerTask;
+  await mount({
+    list: async () => [],
+    projectMemory: async command => {
+      if (!command) return [record, { ...record, label: "隔离简历的项目", scope: { ...record.scope, workspaceKey: "fixture-workspace:other-resume:older-job" } }];
+      assert.deepEqual(command, { action: "search", scope: record.scope, query: "" });
+      return [{ ...record, source }];
+    },
+    create: async input => {
+      created = input as CareerTaskInput;
+      ready = reviewFixture({ resume: created.resume, runtimeBinding: created.runtimeBinding, workflow: "text_v1",
+        status: "ready", draft: undefined, evidence: [] });
+      return ready;
+    },
+    run: async () => ({ ...ready, status: "paused", revision: ready.revision + 1 }),
+  });
+  await check(/不勾选的保密合成文本/);
+  await click(/查找所选经历的项目记忆/);
+  const project = [...win.document.querySelectorAll("select")].find(select => select.textContent?.includes("前次项目"));
+  assert.ok(project);
+  assert.doesNotMatch(project.textContent!, /隔离简历的项目/);
+  await settle(() => { project.selectedIndex = 1; project.dispatchEvent(new win.Event("change", { bubbles: true })); });
+  await click(/核对并读取原文/);
+  await check(/允许本任务/);
+  await check(/本次用来核对本人贡献/);
+  assert.equal(button(/授权并启动/).disabled, true);
+  await check(/允许本任务/);
+  await click(/授权并启动/);
+  assert.deepEqual(created?.memoryReference, record.reference);
+  assert.equal(created?.resume.fields.length, 1);
+  assert.ok(!JSON.stringify(created).includes(source.excerpt));
+});
 
 test("English locale covers the career task setup and service states", async () => {
   await mount({ list: async () => [] }, {}, "en");
@@ -202,6 +263,674 @@ function reviewFixture(overrides:Partial<CareerTask>={}):CareerTask{
     ...overrides};
 }
 async function openHistory(client:Partial<CareerTaskClient>,changes:Partial<CareerTaskPanelProps>={}){await mount(client,changes);await click(/演示岗位 ·/);}
+
+test("the selected execution node forks once, dispatches against the child and reopens its parent", async () => {
+  const at = "2026-12-11T00:01:02Z";
+  const parent = reviewFixture({
+    workflow: "text_v1", checkpoints: [{ sequence: 1, kind: "created", status: "ready", at }],
+    events: [
+      { sequence: 1, kind: "created", at, detail: "Created" },
+      { sequence: 2, kind: "model", at, detail: "Private", trace: { generation: 1, phase: "resume_text_plan", restartFrom: 1, restartMode: "plan" } },
+    ],
+  });
+  const child = reviewFixture({ id: "ct_child", parentTaskId: parent.id, status: "ready", revision: 1,
+    draft: undefined, workflow: parent.workflow, branch: { eventSequence: 2, checkpointSequence: 1, note: "" } });
+  const calls: string[] = [];
+  await openHistory({
+    list: async () => [parent],
+    get: async id => { assert.equal(id, parent.id); return parent; },
+    fork: async (id, command) => {
+      calls.push("fork:" + id);
+      assert.equal(command.expectedRevision, parent.revision);
+      assert.equal(command.eventSequence, 2);
+      assert.equal(command.checkpointSequence, 1);
+      return child;
+    },
+    run: async (id, action, input) => {
+      calls.push(action + ":" + id);
+      assert.equal(input.expectedRevision, child.revision);
+      assert.equal(input.consent, true);
+      return { ...child, revision: 2, status: "paused" };
+    },
+  });
+  await click(/分析岗位与选材/);
+  assert.match(win.document.querySelector(".ai-detail")?.textContent ?? "", /#2/);
+  await click(/回滚或重跑/);
+  assert.deepEqual(calls, []);
+  await click(/新建分支并重跑/);
+  assert.deepEqual(calls, ["fork:ct_demo", "start:ct_child"]);
+  await click(/父任务 #2/);
+  assert.match(win.document.querySelector(".cra-branches")?.textContent ?? "", /#2/);
+  assert.equal(checkedChoice(/批准第 1 条/), false);
+});
+
+function checkedChoice(pattern: RegExp) {
+  const label = [...win.document.querySelectorAll("label")].find(node => pattern.test(node.textContent ?? "") && node.querySelector('input[type="checkbox"]'));
+  assert.ok(label, `missing checkbox ${pattern}`);
+  return label.querySelector("input")!.checked;
+}
+
+function textValue(pattern: RegExp) {
+  const label = [...win.document.querySelectorAll("label")].find(node => pattern.test(node.textContent ?? "") && node.querySelector("textarea"));
+  assert.ok(label, `missing text field ${pattern}`);
+  return label.querySelector("textarea")!.value;
+}
+
+const anotherJob = { ...props.job!, company: "测试公司", id: "job-b", title: "物流工程师", description: "虚构的物流岗位" };
+
+async function selectSavedJob(jobId: string) {
+  const select = win.document.querySelector('select[aria-label="从机会库选择岗位"]');
+  assert.ok(select);
+  await settle(() => { select.value = jobId; select.dispatchEvent(new win.Event("change", { bubbles: true })); });
+}
+
+function reviewCard(id: string) {
+  const card = win.document.querySelector<import("happy-dom").HTMLElement>(`[data-review-card="${id}"]`);
+  assert.ok(card, `missing review card ${id}`);
+  return card;
+}
+
+async function clickReview(id: string, label: RegExp) {
+  const button = [...reviewCard(id).querySelectorAll("button")].find(node => label.test(node.textContent ?? ""));
+  assert.ok(button, `missing review action ${label}`);
+  await settle(() => button.click());
+}
+
+function independentReviews(): CareerTask {
+  const task = reviewFixture({ workflow: "text_v1" });
+  task.evidence.push({ ...task.evidence[0]!, id: "ev-other", sourceId: "answer:other", excerpt: "仅参与压测。", hash: "other-hash" });
+  task.draft!.patches[1]!.evidenceIds = ["ev-other"];
+  task.draft!.semanticReview = { version: "semantic-review-v1", draftHash: task.draft!.hash, status: "checked",
+    flaggedPatchIds: ["p1"], findings: [{ patchId: "p1", sentenceIndex: 0, claim: "设计服务接口", verdict: "not_supported", issues: [] }] };
+  return task;
+}
+
+test("review decisions and an unsent edit survive reload, and changing one patch preserves only its unchanged peer", async () => {
+  let server = independentReviews(), calls = 0;
+  const client: Partial<CareerTaskClient> = {
+    list: async () => [server],
+    draftFeedback: async input => {
+      calls++;
+      assert.equal(input.patchId, "p2");
+      assert.equal(input.text, "只在压测环境验证。");
+      const { patches, semanticReview } = server.draft!;
+      server = { ...server, revision: 5, draft: { ...server.draft!, hash: "revised",
+        patches: [patches[0]!, { ...patches[1]!, proposedText: input.text }],
+        semanticReview: { ...semanticReview!, status: "partial", draftHash: "revised", flaggedPatchIds: ["p1", "p2"] } } };
+      return server;
+    },
+  };
+  await openHistory(client);
+  await check(/我已核对第 1 条/);
+  await check(/批准第 1 条/);
+  await check(/批准第 2 条/);
+  await clickReview("p2", /^修改建议$/);
+  await fill(/本人修改后的表述/, "只在压测环境验证。");
+  assert.equal(button(/保存已批准/).disabled, true);
+  await unmount();
+  await mount(client);
+  assert.equal(calls, 0);
+  assert.equal(checkedChoice(/我已核对第 1 条/), true);
+  assert.equal(checkedChoice(/批准第 1 条/), true);
+  assert.equal(checkedChoice(/批准第 2 条/), false);
+  assert.equal(textValue(/本人修改后的表述/), "只在压测环境验证。");
+  await clickReview("p2", /更新待审稿/);
+  assert.equal(calls, 1);
+  assert.equal(checkedChoice(/我已核对第 1 条/), true);
+  assert.equal(checkedChoice(/批准第 1 条/), true);
+  assert.equal(checkedChoice(/我已核对第 2 条/), false);
+  assert.equal(checkedChoice(/批准第 2 条/), false);
+  assert.equal(button(/保存已批准的 1 条/).disabled, false);
+  assert.equal(reviewCard("p2").querySelector("textarea"), null);
+});
+
+test("a verified early card can be reviewed during writing, but can only be saved after the final draft", async () => {
+  const task = independentReviews();
+  const partial: CareerTask = { ...task, revision: task.revision - 1, status: "running",
+    draft: { ...task.draft!, hash: "early", patches: task.draft!.patches.slice(0, 1) } };
+  let latest = partial;
+  await openHistory({ list: async () => [partial], get: async () => latest,
+    observe: async (_id, signal) => new Promise(resolve => signal.addEventListener("abort", () => resolve())) });
+  await check(/我已核对第 1 条/);
+  await check(/批准第 1 条/);
+  assert.equal(checkedChoice(/批准第 1 条/), true);
+  assert.doesNotMatch(reviewCard("p1").textContent!, /修改建议/);
+  assert.equal([...win.document.querySelectorAll("button")].some(node => node.textContent?.includes("保存已批准")), false);
+  latest = task;
+  await click(/刷新状态/);
+  assert.equal(checkedChoice(/批准第 1 条/), true);
+  assert.equal(checkedChoice(/批准第 2 条/), false);
+  assert.equal(button(/保存已批准的 1 条/).disabled, false);
+});
+
+test("known review errors are recoverable in the card, but a lost response still needs a readback", async () => {
+  const task = independentReviews();
+  let submissions = 0;
+  await openHistory({
+    list: async () => [task],
+    draftFeedback: async () => {
+      if (++submissions === 1) throw new CareerTaskError("generic", 422, "metric_subject_mismatch");
+      throw new CareerTaskError("lost response", 503);
+    },
+  });
+  await clickReview("p2", /^修改建议$/);
+  const revised = "我协助验证缓存。只在压测环境测量。";
+  await fill(/本人修改后的表述/, revised);
+  assert.equal(button(/更新待审稿/).disabled, true);
+  await check(/^我协助验证缓存/);
+  await check(/^只在压测环境测量/);
+  await clickReview("p2", /更新待审稿/);
+  assert.match(reviewCard("p2").querySelector('[role="alert"]')!.textContent!, /数值对应的业务/);
+  assert.equal(textValue(/本人修改后的表述/), revised);
+  assert.equal(reviewCard("p2").querySelector("fieldset")!.disabled, false);
+  await clickReview("p2", /^取消$/);
+  await clickReview("p2", /^修改建议$/);
+  await fill(/本人修改后的表述/, "只在压测环境测量。");
+  await clickReview("p2", /更新待审稿/);
+  assert.equal(submissions, 2);
+  assert.equal(reviewCard("p2").querySelector("fieldset")!.disabled, true);
+});
+
+test("evidence changes invalidate only the linked item, and even a same-revision revocation blocks stale save", async () => {
+  let server = independentReviews(), writes = 0;
+  const client: Partial<CareerTaskClient> = { list: async () => [server], get: async () => server };
+  await openHistory(client, { onSave: async () => { writes++; return { versionId: "must-not-save" }; } });
+  await check(/我已核对第 1 条/);
+  await check(/批准第 1 条/);
+  await check(/批准第 2 条/);
+  server = { ...server, revision: 5, evidence: server.evidence.map(item => item.id === "ev-other" ? { ...item, excerpt: "新的证据范围" } : item) };
+  await click(/刷新状态/);
+  assert.equal(checkedChoice(/批准第 1 条/), true);
+  assert.equal(checkedChoice(/批准第 2 条/), false);
+  server = { ...server, evidence: server.evidence.map(item => item.id === "ev" ? { ...item, revokedSource: true } : item) };
+  await click(/保存已批准/);
+  assert.equal(writes, 0);
+  assert.equal(checkedChoice(/批准第 1 条/), false);
+  assert.equal(checkedChoice(/我已核对第 1 条/), false);
+  assert.match(reviewCard("p1").textContent, /依据已撤回/);
+});
+
+test("an older window cannot erase a newer revision's review decisions", async () => {
+  const task = independentReviews();
+  let revision = 6;
+  const client = { list: async () => [{ ...task, revision }] };
+  await openHistory(client);
+  await check(/批准第 2 条/);
+  await unmount();
+  revision = 5;
+  await mount(client);
+  assert.equal(checkedChoice(/批准第 2 条/), false);
+  assert.match(win.document.body.textContent!, /另一窗口已有更新的审阅进度/);
+  await unmount();
+  revision = 6;
+  await mount(client);
+  assert.equal(checkedChoice(/批准第 2 条/), true);
+});
+
+test("J and K move focus between review cards, leave text input untouched, and a local keep decision is reversible", async () => {
+  const server = independentReviews();
+  const client: Partial<CareerTaskClient> = { list: async () => [server], draftFeedback: async () => { throw Error("local choices must stay local"); } };
+  await openHistory(client);
+  const first = reviewCard("p1"), second = reviewCard("p2");
+  const keyEvent = (key: string) => new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  await settle(() => { first.focus(); first.dispatchEvent(keyEvent("j")); });
+  assert.equal(win.document.activeElement, second);
+  await settle(() => { second.dispatchEvent(keyEvent("k")); });
+  assert.equal(win.document.activeElement, first);
+  await clickReview("p1", /^保留原文$/);
+  await clickReview("p2", /^驳回$/);
+  await fill(/驳回理由/, "不属于本人分工");
+  const input = second.querySelector("textarea")!;
+  await settle(() => { input.focus(); input.dispatchEvent(keyEvent("k")); });
+  assert.equal(win.document.activeElement, input);
+  await unmount();
+  await mount(client);
+  assert.equal(textValue(/驳回理由/), "不属于本人分工");
+  assert.match(reviewCard("p1").textContent, /已保留原文/);
+  await clickReview("p1", /已保留原文/);
+  await clickReview("p2", /^取消$/);
+  assert.equal(reviewCard("p2").querySelector("textarea"), null);
+  assert.doesNotMatch(reviewCard("p1").textContent, /已保留原文/);
+});
+
+test("identical proposed selections omit a duplicate step but still require explicit confirmation and a fresh model grant", async () => {
+  const server = reviewFixture({ workflow: "text_v1", status: "awaiting_answer", draft: undefined, question: "核对选材" });
+  server.writingPlan = { kind: "material_plan", hash: "complete", questions: [],
+    selections: server.resume.fields.map(field => ({ fieldId: field.id, include: true, reason: "与岗位匹配", evidenceIds: ["ev"] })) };
+  let requests = 0;
+  await openHistory({ list: async () => [server], run: async (_id, action, input) => {
+    assert.equal(action, "answer");
+    assert.deepEqual(JSON.parse(input.answer!).selectedFieldIds, ["f1", "f2"]);
+    requests++;
+    return { ...server, status: "running", revision: 5 };
+  } });
+  assert.match(win.document.body.textContent!, /沿用已选的 2 条经历/);
+  assert.doesNotMatch(win.document.body.textContent!, /核对本次选材与补充/);
+  await check(/我确认本次选材与回答/);
+  assert.equal(button(/确认回答并继续/).disabled, true);
+  await check(/允许本任务/);
+  assert.equal(requests, 0);
+  await click(/确认回答并继续/);
+  assert.equal(requests, 1);
+});
+
+test("the receipt routes preview, export and application to the approved version, independent of the current editor", async () => {
+  const saved = reviewFixture({ status: "completed", receipt: { versionId: "approved-version", draftHash: "draft-one", approvedPatchIds: ["p2"], at: "now" } });
+  const calls: string[] = [];
+  await openHistory({ list: async () => [saved] }, { sourceResumeId: "other-view", onEditionAction: (id, action) => calls.push(`${id}:${action}`) });
+  await click(/^预览这版$/);
+  await click(/^导出这版$/);
+  await click(/^去投递$/);
+  assert.deepEqual(calls, ["approved-version:preview", "approved-version:export", "approved-version:apply"]);
+});
+
+test("the saved-job picker freezes one JD and the sidebar reopens exactly that local job and version", async () => {
+  const synthetic = addOpportunity(emptyOpportunityLibrary(), { title: "支付后端", company: "合成企业", sourceJobId: "upstream-number", description: "维护支付接口" });
+  saveOpportunityLibrary(synthetic.library);
+  let created: CareerTaskInput | undefined;
+  let host: CareerTask | undefined;
+  let runs = 0;
+  const client: Partial<CareerTaskClient> = {
+    list: async () => host ? [host] : [],
+    create: async input => {
+      created = input as CareerTaskInput;
+      host = reviewFixture({ ...resumeFixtureInput(created), status: "ready", draft: undefined, directories: [] });
+      return host;
+    },
+    run: async () => {
+      runs++;
+      host = { ...host!, status: "paused", revision: 5 };
+      return host;
+    },
+  };
+  await mount(client, { job: undefined });
+  await selectSavedJob(synthetic.job.id);
+  const frozen = readOpportunityLibrary().library;
+  const snapshot = frozen.jobs[0]!.jdSnapshots?.[0];
+  assert.equal(snapshot?.description, "维护支付接口");
+  assert.equal(snapshot?.sourceJobId, "upstream-number");
+  await check(/合成标题/);
+  await check(/允许本任务将以上资料/);
+  await click(/授权并启动/);
+  assert.equal(created?.job.id, synthetic.job.id);
+  assert.equal(created?.job.version, snapshot!.id);
+  await unmount();
+  await mount(client, { job: { ...created!.job, version: "different-version" } });
+  assert.equal(win.document.querySelector(".ct-status"), null);
+  await mount(client, { job: created!.job });
+  assert.match(win.document.querySelector(".ct-status")!.textContent!, /已暂停/);
+  assert.equal(checkedChoice(/允许本任务/), false);
+  await click(/打开新任务配置/);
+  await unmount();
+  await mount(client, { job: created!.job });
+  assert.equal(win.document.querySelector(".ct-status"), null, "an explicit new setup wins over an older open task");
+  assert.equal(readOpportunityLibrary().library.revision, frozen.revision);
+  assert.equal(runs, 1);
+});
+
+test("a missing model offers configuration and manual editing while keeping the selected fields unsent", async () => {
+  const client = { list: async () => [] };
+  const edits: string[] = [];
+  let settings = "";
+  const receive = (event: Event) => { settings = (event as CustomEvent<string>).detail; };
+  win.addEventListener("betterme:open-settings", receive);
+  try {
+    await mount(client, { llmConfig: undefined, onEditJobResume: id => edits.push(id) });
+    await check(/合成标题/);
+    await click(/^配置模型$/);
+    assert.equal(settings, "connections");
+    await click(/^手动编辑岗位版$/);
+    assert.deepEqual(edits, ["demo-job"]);
+    assert.equal(button(/授权并启动/).disabled, true);
+    await mount(client);
+    assert.equal(checkedChoice(/合成标题/), true);
+    assert.equal(checkedChoice(/允许本任务/), false);
+  } finally { win.removeEventListener("betterme:open-settings", receive); }
+});
+
+test("empty and oversized saved JDs route to the exact opportunity before a task or snapshot is created", async () => {
+  const empty = addOpportunity(emptyOpportunityLibrary(), { title: "合成待补岗位", company: "合成公司" });
+  const long = addOpportunity(empty.library, { title: "合成长岗位", company: "合成公司", description: "A".repeat(64001) });
+  const saved = saveOpportunityLibrary(long.library);
+  const destinations: string[] = [];
+  const receive = (event: Event) => { destinations.push((event as CustomEvent<{jobId: string}>).detail.jobId); };
+  win.addEventListener("betterme:open-opportunity", receive);
+  try {
+    await mount({ list: async () => [] }, { job: undefined });
+    await selectSavedJob(empty.job.id);
+    await click(/回岗位补充 JD/);
+    await selectSavedJob(long.job.id);
+    await click(/回岗位选择 JD 范围/);
+    assert.equal(button(/授权并启动/).disabled, true);
+    assert.deepEqual(destinations, [empty.job.id, long.job.id]);
+    assert.equal(readOpportunityLibrary().library.revision, saved.revision);
+  } finally { win.removeEventListener("betterme:open-opportunity", receive); }
+});
+
+test("manual job text is never silently cut off and the full 64,000 character limit is available", async () => {
+  await mount({ list: async () => [] }, { job: undefined });
+  await click(/粘贴 JD 原文/);
+  assert.equal(button(/使用此岗位/).disabled, true);
+  await fill(/岗位原文 JD/, "A".repeat(64001));
+  assert.equal(textValue(/岗位原文 JD/).length, 64001);
+  assert.match(win.document.body.textContent!, /最多 64,000 字/);
+  assert.equal(button(/使用此岗位/).disabled, true);
+  await fill(/岗位原文 JD/, "A".repeat(64000));
+  assert.equal(button(/使用此岗位/).disabled, false);
+  await click(/使用此岗位/);
+  assert.equal(win.document.querySelector(".ct-job-snapshot blockquote")?.textContent?.length, 64000);
+});
+
+test("switching to the saved edition while the Host receipt is pending still displays the completed receipt", async () => {
+  let server = reviewFixture();
+  const receipt = Promise.withResolvers<CareerTask>();
+  const client: Partial<CareerTaskClient> = { list: async () => [server], get: async () => server, receipt: async () => receipt.promise };
+  await openHistory(client, { onSave: async () => ({ versionId: "edition-1" }) });
+  await check(/批准第 1 条/);
+  await click(/保存已批准/);
+  await mount(client, { sourceResumeId: "edition-1", sourceFingerprint: "new-fp" });
+  server = { ...server, status: "completed", revision: 5,
+    receipt: { versionId: "edition-1", draftHash: "draft-one", approvedPatchIds: ["p1"], at: server.updatedAt } };
+  await settle(() => receipt.resolve(server));
+  assert.match(win.document.body.textContent!, /已保存独立版本：edition-1/);
+  assert.doesNotMatch(win.document.body.textContent!, /宿主回执待核对/);
+});
+
+test("recommended job fields cannot mask an approved edition when the editor switches before the receipt arrives", async () => {
+  const document = createInitialDocument();
+  const sourceProjection = projectResume(document.factBase, document.resumeViews[0]!);
+  const job = { ...reviewFixture().job, version: "frozen-job" };
+  let server = reviewFixture({ job });
+  const receipt = Promise.withResolvers<CareerTask>();
+  const client: Partial<CareerTaskClient> = { list: async () => [server], get: async () => server, receipt: async () => receipt.promise };
+  const configuration = { job, sourceProjection, llmConfig: undefined };
+  await openHistory(client, { ...configuration, onSave: async () => ({ versionId:"edition-1" }) });
+  await check(/批准第 1 条/);
+  await click(/保存已批准/);
+  await mount(client, { ...configuration, sourceResumeId: "edition-1", sourceFingerprint: "new-fp" });
+  server = { ...server, status: "completed", revision: 5,
+    receipt: { versionId: "edition-1", draftHash: "draft-one", approvedPatchIds: ["p1"], at: server.updatedAt } };
+  await settle(() => receipt.resolve(server));
+  assert.match(win.document.body.textContent!, /已保存独立版本：edition-1/);
+  assert.equal(attemptedNetwork, 0);
+});
+
+test("A → B → A and restart restore selected fields, goal and unsent material without permissions or automatic requests", async () => {
+  let dispatches = 0;
+  const client: Partial<CareerTaskClient> = { list: async () => [], create: async () => { dispatches++; throw Error("unexpected send"); } };
+  await mount(client, { initialObjective: "初始目标" });
+  await check(/合成标题/);
+  await fill(/交付目标/, "只改支付接口");
+  await click(/添加项目材料/);
+  await fill(/材料名称/, "个人补充");
+  await fill(/材料内容/, "仅参与支付压测");
+  await chooseMode(/Agent 取证/);
+  await fill(/授权的项目目录/, "/private/synthetic-dir");
+  await check(/允许在本任务内构建纯 JSON 工具/);
+  await check(/允许本任务将以上资料/);
+  assert.equal(button(/授权并启动/).disabled, false);
+  await mount(client, { job: anotherJob });
+  assert.equal(checkedChoice(/合成标题/), false);
+  assert.equal(checkedChoice(/允许本任务将以上资料/), false);
+  assert.equal(win.document.querySelector(".ct-material-item textarea"), null);
+  await check(/不勾选的保密合成文本/);
+  await click(/添加项目材料/);
+  await fill(/材料内容/, "物流资料尚未写完");
+  await mount(client, { initialObjective: "再次打开支付岗位" });
+  assert.equal(checkedChoice(/合成标题/), true);
+  assert.equal(checkedChoice(/不勾选的保密合成文本/), false);
+  assert.equal(textValue(/交付目标/), "只改支付接口");
+  assert.equal(textValue(/材料内容/), "仅参与支付压测");
+  assert.equal(textValue(/授权的项目目录/), "");
+  assert.equal(checkedChoice(/允许在本任务内构建纯 JSON 工具/), false);
+  assert.equal(checkedChoice(/允许本任务将以上资料/), false);
+  assert.equal(button(/授权并启动/).disabled, true);
+  const stored = Array.from({ length: win.localStorage.length }, (_, i) => win.localStorage.getItem(win.localStorage.key(i)!));
+  assert.doesNotMatch(JSON.stringify(stored), /private\/synthetic-dir|allowBuild|toolPolicy|apiKey|consent|不勾选的保密合成文本/);
+  await unmount();
+  await mount(client, { job: anotherJob });
+  assert.equal(textValue(/材料内容/), "物流资料尚未写完");
+  assert.equal(checkedChoice(/不勾选的保密合成文本/), true);
+  assert.equal(checkedChoice(/合成标题/), false);
+  assert.equal(dispatches, 0);
+});
+
+test("drafts never transfer to a different JD snapshot, resume, language, workspace or account", async () => {
+  const client = { list: async () => [] };
+  await mount(client);
+  await check(/合成标题/);
+  await click(/添加项目材料/);
+  await fill(/材料内容/, "当前岗位未发送内容");
+  for (const change of [
+    { job: { ...props.job!, description: "本岗位改版后的新 JD" } },
+    { sourceResumeId: "cv-2" },
+    { sourceFingerprint: "new-fingerprint" },
+    { resumeFields: { ...context, locale: "en" as const } },
+    { workspaceKey: "another-workspace" },
+  ]) {
+    await mount(client, change);
+    assert.equal(checkedChoice(/合成标题/), false);
+    assert.equal(win.document.querySelector(".ct-material-item textarea"), null);
+  }
+  await mount(client);
+  assert.equal(textValue(/材料内容/), "当前岗位未发送内容");
+  await settle(() => activatePrincipal({ id: "22222222-2222-4222-8222-222222222222", username: "fixture-b", displayName: "B" }));
+  assert.equal(checkedChoice(/合成标题/), false);
+  assert.equal(win.document.querySelector(".ct-material-item textarea"), null);
+  await settle(() => activatePrincipal({ id: owner, username: "fixture", displayName: "Fixture" }));
+  assert.equal(textValue(/材料内容/), "当前岗位未发送内容");
+});
+
+test("the old workspace pointer cannot open A in B, and each pending answer returns only on its own task revision", async () => {
+  const a = reviewFixture({ status: "awaiting_answer", question: "支付由谁负责？", draft: undefined });
+  let b = reviewFixture({ id: "ct_logistics", job: anotherJob, status: "awaiting_answer", question: "物流由谁负责？", draft: undefined });
+  const client = { list: async () => [a, b] };
+  capturePrivateStorage().setItem(`career-task.v1:${props.workspaceKey}`, a.id);
+  await mount(client);
+  await fill(/只用于这项任务的回答/, "支付答复草稿");
+  await check(/允许本任务/);
+  await mount(client, { job: anotherJob });
+  assert.doesNotMatch(win.document.body.textContent!, /支付由谁负责/);
+  await click(/物流工程师 ·/);
+  await fill(/只用于这项任务的回答/, "物流答复草稿");
+  await mount(client);
+  assert.equal(textValue(/只用于这项任务的回答/), "支付答复草稿");
+  assert.equal(checkedChoice(/允许本任务/), false);
+  await unmount();
+  await mount(client, { job: anotherJob });
+  assert.equal(textValue(/只用于这项任务的回答/), "物流答复草稿");
+  await unmount();
+  b = { ...b, revision: b.revision + 1, question: "物流二次追问" };
+  await mount(client, { job: anotherJob });
+  assert.equal(textValue(/只用于这项任务的回答/), "");
+});
+
+test("a delayed A task list cannot reset B while switching jobs, even if the request ignores abort", async () => {
+  const old = Promise.withResolvers<CareerTask[]>();
+  const a = reviewFixture();
+  let requests = 0;
+  const client = { list: async () => ++requests === 1 ? old.promise : [a] };
+  capturePrivateStorage().setItem(`career-task.v1:${props.workspaceKey}`, a.id);
+  await mount(client);
+  await mount(client, { job: anotherJob });
+  await check(/合成标题/);
+  await fill(/交付目标/, "只准备物流岗位");
+  await settle(() => old.resolve([a]));
+  assert.equal(checkedChoice(/合成标题/), true);
+  assert.equal(textValue(/交付目标/), "只准备物流岗位");
+  assert.doesNotMatch(win.document.body.textContent!, /第二条改写/);
+  await mount(client);
+  assert.match(win.document.body.textContent!, /第二条改写/);
+});
+
+test("a late A creation only restores A’s ready agreement, it cannot spend its grant in B", async () => {
+  const pending = Promise.withResolvers<CareerTask>();
+  const ready = reviewFixture({ status: "ready", draft: undefined, revision: 1 });
+  let created = 0, runs = 0;
+  const client: Partial<CareerTaskClient> = {
+    list: async () => created ? [ready] : [],
+    create: async () => { created++; return pending.promise; },
+    run: async () => { runs++; throw Error("unexpected model request"); },
+  };
+  await mount(client);
+  await check(/合成标题/);
+  await check(/允许本任务将以上资料/);
+  await click(/授权并启动/);
+  assert.equal(created, 1);
+  await mount(client, { job: anotherJob });
+  await fill(/交付目标/, "物流岗的目标");
+  await settle(() => pending.resolve(ready));
+  assert.equal(textValue(/交付目标/), "物流岗的目标");
+  await mount(client);
+  assert.match(win.document.querySelector(".ct-status")!.textContent!, /等待启动/);
+  assert.equal(checkedChoice(/允许本任务/), false);
+  assert.equal(runs, 0);
+});
+
+test("a pasted JD owns its first selection and survives reopening the picker without leaking into a second role", async () => {
+  const client = { list: async () => [] };
+  await mount(client, { job: undefined });
+  await check(/合成标题/);
+  await click(/添加项目材料/);
+  await fill(/材料内容/, "仅给支付岗");
+  await click(/粘贴 JD 原文/);
+  await fill(/岗位名称/, "支付岗");
+  await fill(/岗位原文 JD/, "支付业务的合成 JD");
+  await click(/使用此岗位/);
+  assert.equal(checkedChoice(/合成标题/), true);
+  assert.equal(textValue(/材料内容/), "仅给支付岗");
+  await unmount();
+  await mount(client, { job: undefined });
+  assert.equal(textValue(/材料内容/), "仅给支付岗");
+  await click(/^更换$/);
+  await click(/粘贴 JD 原文/);
+  await fill(/岗位名称/, "物流岗");
+  await fill(/岗位原文 JD/, "物流业务的合成 JD");
+  await click(/使用此岗位/);
+  assert.equal(checkedChoice(/合成标题/), false);
+  assert.equal(win.document.querySelector(".ct-material-item textarea"), null);
+});
+
+test("selecting a job with the wrong base hides its source material and offers a matching resume", async () => {
+  let reads = 0;
+  const client = { list: async () => { reads++; return []; } };
+  const switches: string[] = [];
+  const linked = { sourceOpportunityId: "demo-job", onSelectJobBase: (id: string) => switches.push(id) };
+  await mount(client, { ...linked, job: anotherJob });
+  assert.doesNotMatch(win.document.body.textContent!, /不勾选的保密合成文本|授权并启动/);
+  assert.equal(reads, 0);
+  await click(/切换到适用底稿/);
+  await mount(client, { ...linked, job: { title: "独立粘贴", description: "没有本地编号" } });
+  await click(/切换到适用底稿/);
+  assert.deepEqual(switches, ["job-b", ""]);
+  await mount(client, { job: anotherJob, sourceOpportunityId: "job-b" });
+  assert.ok(button(/授权并启动/).disabled);
+  assert.equal(reads, 1);
+});
+test("correction memory is prepared, approved, recalled, and revoked as separate actions", async () => {
+  const workflow = reviewFixture({ workflow: "text_v1" });
+  const commands: CorrectionMemoryCommand[] = [];
+  let record: CorrectionMemoryItem | undefined;
+  const client: Partial<CareerTaskClient> = {
+    list: async () => [workflow],
+    listCorrections: async scope => {
+      assert.ok(scope);
+      assert.equal(scope.sourceFingerprint, workflow.resume.sourceFingerprint);
+      return record && record.status !== "revoked" ? [record] : [];
+    },
+    changeCorrection: async command => {
+      commands.push(command);
+      record = {
+        reference: { id: "a".repeat(64), revision: commands.length },
+        sourceTaskId: workflow.id, evidenceId: "ev", focus: "environment",
+        status: command.action === "prepare" ? "pending" : command.action === "approve" ? "active" : "revoked",
+        source: { field: "合成标题", quote: "我负责设计。" },
+      };
+      return record;
+    },
+  };
+  await openHistory(client);
+  const panel = [...win.document.querySelectorAll("details")].find(node => node.querySelector("summary")?.textContent === "更正记忆");
+  assert.ok(panel);
+  const select = panel.querySelector("select")!;
+  await settle(() => { select.value = "ev"; select.dispatchEvent(new win.Event("change", { bubbles: true })); });
+  await click(/准备更正记忆/);
+  assert.deepEqual(commands, [{ action: "prepare", sourceTaskId: workflow.id, expectedRevision: workflow.revision,
+    evidenceId: "ev", focus: "environment" }]);
+  assert.match(panel.textContent!, /待审阅/);
+  await click(/启用为后续核对提示/);
+  assert.equal(commands[1]?.action, "approve");
+  await click(/打开新任务配置/);
+  await click(/读取当前简历的更正记忆/);
+  await check(/本任务使用这个核对提示/);
+  assert.equal(commands.length, 2, "recall is a local selection, with no new mutation");
+  await click(/^撤回$/);
+  assert.equal(commands[2]?.action, "revoke");
+  assert.match(win.document.body.textContent!, /当前原稿暂无更正记忆/);
+});
+test("editing a proposal clears previous approval and presents a reversible implicit suggestion", async () => {
+  let current = reviewFixture({ workflow: "text_v1" });
+  let record: CorrectionMemoryItem | undefined;
+  await openHistory({
+    list: async () => [current],
+    listCorrections: async () => record ? [record] : [],
+    draftFeedback: async input => {
+      assert.equal(input.action, "edit");
+      assert.equal(input.patchId, "p1");
+      assert.equal(input.draftHash, current.draft!.hash);
+      assert.equal(input.expectedRevision, current.revision);
+      record = { sourceTaskId: current.id, evidenceId: "review-1", origin: "edit", focus: "environment", status: "pending",
+        reference: { id: "d".repeat(64), revision: 1 }, source: { field: "合成标题", quote: input.text } };
+      current = { ...current, revision: current.revision + 1, draft: { ...current.draft!, hash: "draft-2",
+        patches: [{ ...current.draft!.patches[0]!, id: "p3", proposedText: input.text }] } };
+      return current;
+    },
+    changeCorrection: async change => {
+      assert.ok(record && change.action !== "prepare");
+      record = { ...record, status: change.action === "approve" ? "active" : "revoked",
+        reference: { ...record.reference, revision: record.reference.revision + 1 } };
+      return record;
+    },
+  });
+  await check(/批准第 1 条/);
+  await click(/^修改建议$/);
+  await fill(/本人修改后的表述/, "只在测试环境验证服务。");
+  await click(/更新待审稿/);
+  assert.match(win.document.body.textContent!, /发现可复用的更正/);
+  assert.equal(button(/保存已批准的 0 条/).disabled, true);
+  await click(/^记住$/);
+  assert.match(win.document.body.textContent!, /已记住/);
+  await click(/^撤回$/);
+  assert.equal(record?.status, "revoked");
+});
+
+test("a direct review edit shows one undo receipt for its checks, without approving a new fact", async () => {
+  const workflow = reviewFixture({ workflow: "text_v1", autoMemory: true });
+  const records: CorrectionMemoryItem[] = (["metric", "environment"] as const).map((focus, index) => ({
+    sourceTaskId: workflow.id, evidenceId: "edit-1", origin: "edit", focus, status: "active", activation: "direct",
+    reference: { id: String(index).repeat(64), revision: 1 },
+    source: { field: "合成原句", quote: "压测吞吐量 12000 QPS", previousProposal: "生产吞吐量 12000 QPS" },
+  }));
+  const commands: CorrectionMemoryCommand[] = [];
+  await openHistory({
+    list: async () => [workflow],
+    listCorrections: async () => [...records, { ...records[0]!, sourceTaskId: "unrelated", evidenceId: "unrelated" }],
+    changeCorrection: async command => {
+      commands.push(command);
+      assert.equal(command.action, "revoke");
+      const row = records.find(item => item.reference.id === command.reference.id)!;
+      return { ...row, status: "revoked", reference: { ...row.reference, revision: 2 } };
+    },
+  });
+  assert.equal(commands.length, 0);
+  assert.match(win.document.body.textContent!, /已记住 · 指标口径 · 执行环境/);
+  assert.equal([...win.document.querySelectorAll("button")].filter(node => node.textContent === "撤回").length, 1);
+  assert.equal([...win.document.querySelectorAll("button")].some(node => node.textContent === "记住"), false);
+  await click(/^撤回$/);
+  assert.deepEqual(commands, records.map(row => ({ action: "revoke", reference: row.reference, consent: true })));
+  assert.doesNotMatch(win.document.body.textContent!, /已记住 · 指标口径/);
+});
+
 test("opening a saved workflow uses its persisted mode, regardless of the new-task mode", async () => {
   const workflow = reviewFixture({ workflow: "text_v1" });
   await mount({ list: async () => [workflow] });
@@ -297,6 +1026,74 @@ test("a new instruction changes the form, and changing the model clears its earl
   assert.equal(button(/授权并启动/).disabled,true);assert.match(win.document.body.textContent!,/second-model/);
   await mount(client,{llmConfig:undefined});assert.equal(button(/授权并启动/).disabled,true);assert.match(win.document.body.textContent!,/没有明确选择/);
 });
+test("word review preserves punctuation and isolates edits in mixed-language and long fields", () => {
+  for (const [before, after] of [
+    ["负责接口开发。", "负责 .NET Web API 接口开发与联调。"],
+    ["Built queue workers.\nReviewed logs.", "Built resilient workers.\nReviewed logs."],
+    ["项目 " + "甲 ".repeat(1000), "项目 " + "乙 ".repeat(1000)],
+  ] as const) {
+    const changes = careerWordDiff(before, after);
+    assert.equal(changes.filter(item => item.kind !== "insert").map(item => item.text).join(""), before);
+    assert.equal(changes.filter(item => item.kind !== "remove").map(item => item.text).join(""), after);
+    assert.ok(changes.some(item => item.kind === "same"));
+  }
+});
+
+test("paper review shares the active card, evidence and save path, and detaches on preview mismatch", async () => {
+  let server = independentReviews();
+  const [first, second] = server.draft!.patches;
+  const client: Partial<CareerTaskClient> = {
+    list: async () => [server], get: async () => server,
+    receipt: async (_id, body) => {
+      assert.deepEqual(body.approvedPatchIds, ["p1"]);
+      assert.deepEqual(body.acknowledgedSemanticPatchIds, ["p1"]);
+      server = { ...server, status: "completed", revision: 5, receipt: { ...body, at: "2026-01-01T00:01:02Z" } };
+      return server;
+    },
+  };
+  function Surface() {
+    const sidebar = useAgentSidebar()!;
+    const [current, setCurrent] = React.useState(true);
+    const setTask = sidebar.setTaskState;
+    const observe = React.useCallback((task: CareerTask | undefined) => {
+      setTask(task ? { id: task.id, status: task.status } : undefined);
+    }, [setTask]);
+    return <>
+      <button onClick={() => sidebar.show("conversation", "task")}>打开纸面审阅</button>
+      <button onClick={() => setCurrent(value => !value)}>切换预览</button>
+      <ReviewResumeId.Provider value={current ? server.resume.id : "another-resume"}>
+        <CareerReviewField target={first!.targetRef} original={first!.originalText}>{first!.originalText}</CareerReviewField>
+        <CareerReviewField target={second!.targetRef} original="已变更">已变更</CareerReviewField>
+      </ReviewResumeId.Provider>
+      <AgentSurface name="task"><Panel {...props} client={client as CareerTaskClient} onTaskChange={observe} /></AgentSurface>
+    </>;
+  }
+  const container = win.document.createElement("div");
+  win.document.body.append(container);
+  root = createRoot(container as unknown as HTMLElement);
+  await settle(() => root!.render(<AgentSidebarProvider><Surface /></AgentSidebarProvider>));
+  await click(/打开纸面审阅/);
+  await click(/演示岗位 ·/);
+  assert.equal(win.document.querySelectorAll(".career-paper-review").length, 1);
+  assert.equal(win.document.querySelector(".career-paper-original")?.textContent, first!.originalText);
+  assert.equal(win.document.querySelector(".career-paper-slot.no-print ins")?.textContent, first!.proposedText);
+  assert.ok(win.document.querySelector(".career-paper-review input:disabled"));
+  await settle(() => win.document.querySelector<import("happy-dom").HTMLButtonElement>(".career-paper-source")!.click());
+  assert.ok(win.document.querySelector('[data-review-card="p1"] [data-review-evidence][open]'));
+  await check(/我已核对第 1 条/);
+  await click(/定位到简历/);
+  assert.equal(win.document.activeElement?.getAttribute("data-paper-patch"), "p1");
+  await settle(() => win.document.querySelector<import("happy-dom").HTMLInputElement>(".career-paper-review input")!.click());
+  assert.equal(checkedChoice(/批准第 1 条/), true);
+  await click(/切换预览/);
+  assert.equal(win.document.querySelector(".career-paper-review"), null);
+  await click(/切换预览/);
+  assert.equal(win.document.querySelector(".career-paper-review")?.getAttribute("data-checked"), "true");
+  await click(/保存已批准/);
+  assert.equal(server.status, "completed");
+  assert.equal(win.document.querySelector(".career-paper-review"), null);
+});
+
 test("advisor and sidecar share a mounted task, preserving review choices when hidden or given another instruction",async()=>{
   const server=reviewFixture();let mutations=0;
   const client:Partial<CareerTaskClient>={list:async()=>[server],get:async()=>server,run:async()=>{mutations++;return server;}};
@@ -534,4 +1331,231 @@ test("semantic review unavailable and partial states render clear warnings in Ch
   await mount({ list: async () => [partial], get: async () => partial }, {}, "en");
   await click(/演示岗位 ·/);
   assert.match(win.document.body.textContent!, /did not cover 1 sentence\(s\) \(the task tool quota ran out\)/);
+});
+
+for (const mode of ["invalid", "rejected", "uncertain"] as const) {
+  test(`task checkpoint retention when creation is ${mode}`, async () => {
+    let retained = 0, released = 0, submitted = 0;
+    await mount({
+      list: async () => [],
+      create: async () => {
+        submitted++;
+        if (mode === "rejected") throw new CareerTaskError("invalid", 422, "invalid_task_request");
+        throw new CareerTaskError("offline", undefined, "outcome_unknown");
+      },
+    }, {
+      ...(mode === "invalid" ? { sourceResumeName: "A".repeat(501) } : {}),
+      onCaptureSourceVersion: async (_resume, _fingerprint, _ref, onRollback) => {
+        retained++;
+        onRollback?.(async () => { released++; });
+        return "version-fixture";
+      },
+    });
+    await check(/合成标题/);
+    await check(/允许本任务/);
+    await click(/授权并启动/);
+    assert.equal(submitted, mode === "invalid" ? 0 : 1);
+    assert.equal(retained, mode === "invalid" ? 0 : 1);
+    assert.equal(released, mode === "rejected" ? 1 : 0);
+  });
+}
+
+for (const pinnedElsewhere of [false, true]) test(`denied pin reconciles its reference with another client (pinned=${pinnedElsewhere})`, async () => {
+  const current = reviewFixture({
+    workflow: "text_v1", sourceHistoryId: "version-checked",
+    checkpoints: [{ sequence: 1, kind: "created", status: "ready", at: "2026-12-11T00:01:02Z" }],
+  });
+  const protection: boolean[] = [];
+  await openHistory({
+    list: async () => [current],
+    get: async () => current,
+    pinCheckpoint: async () => {
+      if (pinnedElsewhere) current.pinnedCheckpoints = [1];
+      throw new CareerTaskError("changed", 409, "task_revision_conflict");
+    },
+  }, {
+    onProtectSourceVersion: async (_task, ref, retain) => {
+      assert.equal(ref, "pin:ct_demo:1");
+      protection.push(retain);
+    },
+  });
+  await click(/#1 建立任务/);
+  await click(/保留此断点/);
+  assert.deepEqual(protection, pinnedElsewhere ? [true] : [true, false]);
+});
+
+test("owner changes during checkpoint capture cancel creation and release only the new reference", async () => {
+  let released = 0, submitted = 0;
+  await mount({
+    list: async () => [],
+    create: async () => { submitted++; throw Error("unexpected submission under a different owner"); },
+  }, {
+    onCaptureSourceVersion: async (_resume, _fingerprint, reference, onRollback) => {
+      assert.match(reference, /^career:/);
+      onRollback?.(async () => { released++; });
+      activatePrincipal({ id: "22222222-2222-4222-8222-222222222222", username: "fixture-b", displayName: "B" });
+      return "version-fixture";
+    },
+  });
+  await check(/合成标题/);
+  await check(/允许本任务/);
+  await click(/授权并启动/);
+  assert.equal(submitted, 0);
+  assert.equal(released, 1);
+});
+
+for (const rejected of [true, false]) test("branch checkpoint keeps its command reference unless rejected (rejected=" + rejected + ")", async () => {
+  const parent = reviewFixture({
+    workflow: "text_v1", sourceHistoryId: "version-checked",
+    checkpoints: [{ sequence: 1, kind: "created", status: "ready", at: "2026-12-11T00:01:02Z" }],
+  });
+  const actions: string[] = [];
+  let key = "";
+  await openHistory({
+    list: async () => [parent],
+    get: async () => parent,
+    fork: async (id, command) => {
+      assert.equal(id, parent.id);
+      key = command.idempotencyKey;
+      actions.push("fork");
+      if (rejected) throw new CareerTaskError("changed", 409, "task_revision_conflict");
+      throw new CareerTaskError("offline", undefined, "outcome_unknown");
+    },
+  }, {
+    onProtectSourceVersion: async (task, reference, retain) => {
+      assert.equal(task.sourceHistoryId, parent.sourceHistoryId);
+      actions.push((retain ? "protect " : "release ") + reference);
+    },
+  });
+  await click(/#1 建立任务/);
+  await fill(/为新分支添加批注/, "仅核对原稿");
+  await click(/按批注创建分支/);
+  assert.ok(key);
+  assert.deepEqual(actions, ["protect career:" + key, "fork", ...(rejected ? ["release career:" + key] : [])]);
+});
+
+test("an old observation cannot overwrite a different history selection or its review", async () => {
+  const first = reviewFixture({ id: "ct_observed", status: "running", draft: undefined });
+  const second = reviewFixture({ id: "ct_chosen" });
+  const late = Promise.withResolvers<CareerTask>();
+  let signal: AbortSignal | undefined;
+  let reads = 0;
+  const calls: string[] = [];
+  await mount({
+    list: async () => [first, second],
+    observe: async (id, current, changed) => {
+      assert.equal(id, first.id);
+      signal = current;
+      await changed({ taskId: first.id, status: first.status, revision: first.revision + 1, cursor: 2, usage: first.usage, action: null });
+    },
+    get: async () => { reads++; return late.promise; },
+  }, { initialTaskId: first.id, onTaskChange: task => { if (task) calls.push(task.id); } });
+  assert.equal(reads, 1);
+  await click(/演示岗位 · 等待逐条审阅/);
+  assert.equal(signal?.aborted, true);
+  await check(/批准第 1 条/);
+  await settle(() => late.resolve({ ...first, revision: first.revision + 1, status: "paused" }));
+  assert.equal(checkedChoice(/批准第 1 条/), true);
+  assert.deepEqual(calls, [first.id, second.id]);
+});
+
+test("review save and a concurrent fact decision share one command lock", async () => {
+  const task = reviewFixture();
+  const read = Promise.withResolvers<CareerTask>();
+  const operations: string[] = [];
+  await openHistory({
+    list: async () => [task],
+    get: async () => { operations.push("get"); return read.promise; },
+    fact: async () => { operations.push("fact"); return task; },
+    receipt: async (_id, receipt) => {
+      operations.push("receipt");
+      return { ...task, revision: 5, status: "completed", receipt: { ...receipt, at: task.updatedAt } };
+    },
+  }, { onSave: async () => { operations.push("save"); return { versionId: "synthetic-edition" }; } });
+  await check(/批准第 1 条/);
+  const save = button(/保存已批准/);
+  const reject = button(/不记入长期事实/);
+  await settle(() => { save.click(); reject.click(); save.click(); });
+  assert.deepEqual(operations, ["get"]);
+  assert.equal(win.document.querySelector(".career-task-panel")?.getAttribute("aria-busy"), "true");
+  await settle(() => read.resolve(task));
+  assert.deepEqual(operations, ["get", "save", "receipt"]);
+  assert.equal(win.document.querySelector(".career-task-panel")?.getAttribute("aria-busy"), "false");
+});
+
+test("opening a history record preserves the unsubmitted manual job but drops its model grant", async () => {
+  const task = reviewFixture();
+  await mount({ list: async () => [task] }, { job: undefined });
+  await click(/粘贴 JD/);
+  await fill(/岗位原文 JD/, "合成岗位待修改，尚未确认使用。");
+  await check(/允许本任务/);
+  await click(/演示岗位 · 等待逐条审阅/);
+  await click(/打开新任务配置/);
+  assert.equal(textValue(/岗位原文 JD/), "合成岗位待修改，尚未确认使用。");
+  assert.equal(checkedChoice(/允许本任务/), false);
+});
+
+test("scope comparisons honor every source identity and exclude revoked shared history", async () => {
+  const { taskSourceScope, selectedMemory } = await import("../src/components/career-task/sources");
+  const task = reviewFixture();
+  const bound = taskSourceScope(task, props, props.job);
+  assert.equal(bound.localSourceMatches, true);
+  assert.equal(bound.sourceMatches, true);
+  for (const change of [{ id: "other" }, { version: "new" }, { title: "其他" }, { company: "甲" }, { description: "改过" }]) {
+    const result = taskSourceScope(task, props, { ...task.job, ...change });
+    assert.equal(result.sourceMatches, false);
+    assert.notEqual(result.sourceSignature, bound.sourceSignature);
+  }
+  for (const change of [{ sourceResumeId: "other" }, { sourceFingerprint: "other" }]) {
+    const source = { ...props, ...change };
+    assert.equal(taskSourceScope(task, source, props.job).sourceMatches, false);
+    const shared = { ...task, sharedWorkspace: true as const };
+    assert.equal(taskSourceScope(shared, source, props.job).sourceMatches, true);
+    assert.equal(taskSourceScope({ ...shared, sourceHistoryRevoked: true }, source, props.job).sourceMatches, false);
+  }
+  const selection = {
+    fingerprint: task.resume.sourceFingerprint, resumeId: task.resume.id,
+    projectFieldId: "f1", reference: { id: "a".repeat(64), revision: 1 },
+  };
+  assert.equal(selectedMemory(props, ["f1"], selection), selection);
+  assert.equal(selectedMemory(props, ["f2"], selection), undefined);
+  assert.equal(selectedMemory({ ...props, sourceFingerprint: "other" }, ["f1"], selection), undefined);
+});
+
+test("a failed browser write cannot hide the second unacknowledged fact behind an older pointer", async () => {
+  const { createTaskStorage } = await import("../src/components/career-task/taskStorage");
+  let failures = 0;
+  const storage = createTaskStorage(props.workspaceKey, () => { failures++; });
+  storage.writeFacts("ct_test", ["first"]);
+  storage.storage.setItem = () => { throw Error("quota"); };
+  storage.writeFacts("ct_test", ["first", "second"]);
+  assert.equal(failures, 1);
+  assert.deepEqual(storage.readFacts("ct_test"), ["first", "second"]);
+});
+
+test("pending receipt reads and writes are bound to one login even for the same owner", async () => {
+  const { createTaskStorage } = await import("../src/components/career-task/taskStorage");
+  const storage = createTaskStorage(props.workspaceKey, () => assert.fail("storage error"));
+  const record = { versionId: "synthetic", draftHash: "hash", approvedPatchIds: ["p1"] };
+  storage.writePending("ct_test", record);
+  activatePrincipal({ id: owner, username: "fixture", displayName: "Fixture" });
+  assert.throws(() => storage.readPending("ct_test"));
+  assert.throws(() => storage.writePending("ct_test", undefined));
+  const current = createTaskStorage(props.workspaceKey, () => assert.fail("storage error"));
+  assert.deepEqual(current.readPending("ct_test"), record);
+});
+
+test("rendering an evidence history reads each source a bounded number of times", async t => {
+  let reads = 0;
+  const sample = reviewFixture().evidence[0]!;
+  const evidence = Array.from({ length: 120 }, (_, index) => ({
+    ...sample, get id() { reads++; return "e" + index; }, kind: "source" as const,
+    excerpt: "材料 " + index, revokedSource: index === 0,
+  }));
+  const task = reviewFixture({ status: "paused", draft: undefined, facts: [], evidence });
+  await mount({ list: async () => [task] }, { initialTaskId: task.id });
+  assert.equal(win.document.querySelectorAll(".ct-sources li").length, evidence.length);
+  assert.match(win.document.querySelector(".ct-sources li")!.textContent!, /已撤回/);
+  t.diagnostic("Evidence ID reads for 120 sources: " + reads);
+  assert.ok(reads <= 12 * evidence.length, "evidence id reads: " + reads);
 });

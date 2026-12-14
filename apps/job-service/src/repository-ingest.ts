@@ -147,7 +147,8 @@ export function createRepositoryIngest(store: RepositoryStore, receipts: Reposit
         if (changed) {
           if (invalidation) prep("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(invalidation.id, invalidation.revision, json(invalidation), ownerFor(importOptions.actorScope, importOptions.ownerId));
           const jobIds = new Set(incoming.jobs.map(job => job.id)), locationIds = new Set(incoming.locations.map(location => location.id));
-          writeBaseJobs(nextBase.jobs.filter(job => jobIds.has(job.id))); writeBaseLocations(nextBase.locations.filter(location => locationIds.has(location.id)));
+          writeBaseJobs(nextBase.jobs.filter(job => jobIds.has(job.id)), false, next.revision);
+          writeBaseLocations(nextBase.locations.filter(location => locationIds.has(location.id)));
           write(next, false, new Set(current.jobs.map(job => job.id))); saveAliases(projection.aliases, next.revision, now(), undefined, true);
           enqueueEnrichment(base, nextBase, importOptions.actorScope, importOptions.ownerId);
         }

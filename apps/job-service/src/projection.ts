@@ -32,6 +32,8 @@ export type SourceProjectionOptions = {
   mode?: "source" | "user-reviewed-browser";
   isolateCompanyConflicts?: boolean;
   officialDetailJobId?: string;
+  /** Per-record observation time for reviewed batches captured across multiple frames. */
+  reviewedCardTimes?: ReadonlyMap<string, string>;
   reviewedCardRawRecords?: ReadonlyMap<string, SourceJobRecord>;
   reviewedCardConfirmedLocations?: ReadonlySet<string>;
 };
@@ -122,6 +124,7 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     const record = SourceJobRecordSchema.parse(input);
     const identity = record.sourceRecordId ?? normalizeSourceUrl(record.url!);
     const listingId = await deriveEntityId("listing", [source.sourceId, identity]);
+    const observedAt = (reviewedBrowser ? options.reviewedCardTimes?.get(identity) : undefined) ?? page.observedAt;
     const rawRecord = reviewedBrowser ? options.reviewedCardRawRecords?.get(identity) : undefined;
     // The same observed card retains its identity when parsers learn to interpret more fields.
     const signature = reviewedBrowser
@@ -134,7 +137,7 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     seen.set(listingId, signature);
     // Campaigns, directories and incomplete employer identities remain discoverable leads.
     if (record.entityType !== "job-posting" || !record.companyName) {
-      leads.push({ id: await deriveEntityId("lead", [source.sourceId, identity]), sourceId: source.sourceId, observedAt: page.observedAt,
+      leads.push({ id: await deriveEntityId("lead", [source.sourceId, identity]), sourceId: source.sourceId, observedAt,
         record: { ...record, entityType: record.entityType === "recruitment-campaign" ? "recruitment-campaign" : "discovery-lead", completeness: "lead" } });
       continue;
     }
@@ -162,7 +165,7 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       conflicts.push({ reason: "company-ownership-conflict", sourceId: source.sourceId, sourceRecordId: identity,
         jobId, listingId, url: record.url!, title: record.title, company: record.companyName,
         existingCompanyId: oldCompany.id, existingCompanyNames: [...oldCompany.names],
-        pageUrl: record.evidence[0]!.sourceUrl, capturedAt: page.observedAt });
+        pageUrl: record.evidence[0]!.sourceUrl, capturedAt: observedAt });
       continue;
     }
     // Cursor overlap is common. Replaying an identical record in one run must not conflict
@@ -174,8 +177,8 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
         if (field === "locations" && /^locations\.\d+(?:\.|$)/u.test(entry.field)) return false;
         return entry.field === field || entry.field.startsWith(`${field}.`);
       });
-      if (entries.length) return entries.slice(0, 200).map(({ sourceUrl, selector, quote }) => ({ observationId, sourceUrl, observedAt: page.observedAt, ...(selector ? { selector } : {}), ...(quote ? { quote } : {}) }));
-      return record.url && quote ? [{ observationId, sourceUrl: record.url, observedAt: page.observedAt, quote: quote.slice(0, 20_000) }] : [];
+      if (entries.length) return entries.slice(0, 200).map(({ sourceUrl, selector, quote }) => ({ observationId, sourceUrl, observedAt, ...(selector ? { selector } : {}), ...(quote ? { quote } : {}) }));
+      return record.url && quote ? [{ observationId, sourceUrl: record.url, observedAt, quote: quote.slice(0, 20_000) }] : [];
     };
     if (!snapshotCompaniesById.has(companyId) && !deltaCompanyIds.has(companyId)) {
       deltaCompanyIds.add(companyId);
@@ -293,7 +296,7 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
     const snapshotId = description ? oldSnapshot?.id ?? await deriveEntityId("snapshot", [listingId, contentHash, record.completeness, extractionMethod]) : undefined;
     if (snapshotId && !oldSnapshot && !deltaSnapshotIds.has(snapshotId)) {
       deltaSnapshotIds.add(snapshotId);
-      delta.snapshots.push({ id: snapshotId, listingId, observationId, text: description, contentHash, createdAt: page.observedAt, ...(record.url ? { sourceUrl: record.url } : {}), extractionMethod, completeness: record.completeness });
+      delta.snapshots.push({ id: snapshotId, listingId, observationId, text: description, contentHash, createdAt: observedAt, ...(record.url ? { sourceUrl: record.url } : {}), extractionMethod, completeness: record.completeness });
     }
     const keepOther = (current: string[], oldContribution: string[] | undefined) => oldJob && (oldJob.listingIds.length > 1 || previouslySaved || reviewedOfficialJobId) ? current.filter((id) => !oldContribution?.includes(id)) : [];
     const title: CanonicalJob["title"] = oldJob?.title.value === record.title || oldJob?.title.method === "manual" ? oldJob.title : { value: record.title, evidence: evidence("title", record.title), method: titleMethod, verification: "unverified", revision: (oldJob?.title.revision ?? -1) + 1 };
@@ -304,21 +307,21 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       listingIds: unique([...(oldJob?.listingIds ?? []), listingId]),
       ...(snapshotId && !retainDescription ? { selectedSnapshotId: snapshotId } : {}), workMode, employmentType,
       remoteEligibleRegions: unique(record.remoteEligibleRegions.length ? record.remoteEligibleRegions : oldJob?.remoteEligibleRegions ?? []), status: record.availability === "unknown" ? oldJob?.status ?? "unknown" : record.availability,
-      revision: oldJob?.revision ?? 0, updatedAt: oldJob?.updatedAt ?? page.observedAt,
+      revision: oldJob?.revision ?? 0, updatedAt: oldJob?.updatedAt ?? observedAt,
     };
     const changed = !oldJob || digest(next) !== digest(oldJob);
-    if (changed && oldJob) { next.revision++; next.updatedAt = page.observedAt; }
+    if (changed && oldJob) { next.revision++; next.updatedAt = observedAt; }
     if (!changed) unchangedJobs++;
     delta.jobs.push(next);
     delta.listings.push({
       ...oldListing, id: listingId, sourceId: source.sourceId, ...(record.sourceRecordId ? { sourceRecordId: record.sourceRecordId } : {}),
       ...(record.url ? { canonicalUrl: normalizeSourceUrl(record.url) } : {}), ...(record.applicationUrl ? { applicationUrl: record.applicationUrl } : {}),
       canonicalJobId: jobId, locationIds: unique(locationIds), compensationIds: unique(compensationIds), observationIds: unique([...(oldListing?.observationIds ?? []), observationId]),
-      firstDiscoveredAt: oldListing?.firstDiscoveredAt ?? page.observedAt, recordLastSeenAt: page.observedAt,
+      firstDiscoveredAt: oldListing?.firstDiscoveredAt ?? observedAt, recordLastSeenAt: observedAt,
     });
-    delta.observations.push({ id: observationId, listingId, fetchedAt: page.observedAt, feedFetchedAt: page.observedAt,
+    delta.observations.push({ id: observationId, listingId, fetchedAt: observedAt, feedFetchedAt: observedAt,
       result: record.completeness === "detail" ? "read" : "partial", availability: record.availability,
-      ...(record.availability !== "unknown" && record.availabilityBasis ? { availabilityMethod: record.availabilityBasis, availabilityVerifiedAt: page.observedAt } : {}),
+      ...(record.availability !== "unknown" && record.availabilityBasis ? { availabilityMethod: record.availabilityBasis, availabilityVerifiedAt: observedAt } : {}),
       ...(snapshotId ? { snapshotId, contentHash } : {}), completeness: record.completeness,
       ...(record.sourcePublishedRaw ? { sourcePublishedRaw: record.sourcePublishedRaw } : {}), ...(record.sourcePublishedAt ? { sourcePublishedAt: record.sourcePublishedAt } : {}),
       ...(record.sourceUpdatedRaw ? { sourceUpdatedRaw: record.sourceUpdatedRaw } : {}), ...(record.sourceUpdatedAt ? { sourceUpdatedAt: record.sourceUpdatedAt } : {}), warnings: record.warnings,
