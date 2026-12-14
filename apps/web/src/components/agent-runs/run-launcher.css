@@ -1,0 +1,54 @@
+.bm-run-trigger.bm-run-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 9px;
+  color: var(--ui-accent, #2975af);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 580;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 160ms ease, box-shadow 200ms, transform 220ms cubic-bezier(.16,1,.3,1);
+}
+.bm-run-trigger.bm-run-trigger:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.bm-run-trigger svg { flex: none; }
+.bm-run-trigger svg:last-child { transition: transform 230ms cubic-bezier(.16,1,.3,1); }
+.bm-run-trigger:hover svg:last-child { transform: translate(1px,-1px); }
+.bm-run-trigger.bm-run-trigger:active { transform: scale(.96); }
+.bm-run-trigger.bm-run-trigger:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.bm-run-trigger b { font-size: 10px; font-variant-numeric: tabular-nums; }
+.os-menubar .bm-run-trigger.is-menu {
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  color: inherit;
+  font-size: 12.5px;
+  min-height: 22px;
+  padding: 2px 6px;
+}
+.os-menubar .bm-run-trigger.is-menu:hover { background: #ffffff21; }
+.os-menubar .bm-run-trigger.is-menu[data-running=true] svg { color: #8de5cc; }
+.agent-sidebar .agent-sidebar-header .agent-sidebar-header-actions > button.bm-run-trigger.is-side[type=button] {
+  display: inline-flex; gap: 5px; width: auto; min-width: 28px; min-height: 28px; padding: 3px 8px; border-radius: 9px;
+  color: var(--ui-accent); background: color-mix(in srgb,var(--ui-accent) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 13%,transparent);
+}
+.bm-run-trigger.is-context {
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+}
+.bm-runs-wait { position: fixed; z-index: 1101; top: 54px; right: 24px; color: var(--ui-accent); padding: 15px; border-radius: 14px; background: var(--ui-surface-raised); box-shadow: 0 6px 24px #0001; }
+@media (max-width: 1320px) { .os-menubar .bm-run-trigger.is-menu span { display: none; } }
+@container (max-width: 560px) { .agent-sidebar-header .bm-run-trigger.is-side span { display: none; } }
+@media (prefers-reduced-motion: reduce) { .bm-run-trigger.bm-run-trigger, .bm-run-trigger svg { transition: none; } }

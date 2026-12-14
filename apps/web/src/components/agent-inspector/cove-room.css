@@ -1,0 +1,17 @@
+.agent-inspector .ai-room {
+  flex: none; max-height: 37%; overflow: auto; padding: 12px var(--ai-pad); color: var(--ai-muted);
+  font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; border-top: 1px solid var(--ai-line);
+}
+.ai-room b { color: var(--ai-mint); }
+.ai-room article { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ai-line); }
+.ai-room article p { white-space: pre-wrap; font-size: 14px; color: var(--ai-ink); user-select: text; margin: 4px 0; }
+.ai-room-seats, .ai-room-start, .ai-room-seats label { display: flex; gap: 8px; align-items: center; }
+.ai-room-seats { flex-wrap: wrap; }
+.ai-room-seats label { white-space: nowrap; }
+.ai-room-start { margin: 8px 0 4px; }
+.ai-room-start textarea, .ai-room-seats select {
+  border: 1px solid var(--ai-line); background: var(--ai-soft); border-radius: 7px; padding: 5px;
+}
+.ai-room-seats select { width: 125px; }
+.ai-room-start textarea { flex: 1; min-width: 0; resize: vertical; }
+.ai-room small { font-size: 11px; }

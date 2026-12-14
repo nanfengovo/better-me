@@ -1,0 +1,32 @@
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:#101e35;color:#edf6ff;display:flex;flex-direction:column;font:13px/1.5 system-ui,sans-serif}
+main{flex:1;position:relative;min-height:0}
+canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab}
+nav,#people,header{display:flex;align-items:center;gap:6px}
+nav{position:absolute;inset:9px 10px auto}
+#people{overflow:auto;flex:1;scrollbar-width:thin}
+button{background:#091a30df;color:inherit;border:1px solid #bbccdd52;padding:5px 10px;border-radius:14px;white-space:nowrap;cursor:pointer;min-width:32px;font:inherit}
+button[aria-pressed=true],button:hover{color:#ffe2b2;border-color:#ffe2b2}
+#loading{position:absolute;inset:48% 0 auto;text-align:center;pointer-events:none}
+section{border-top:1px solid #5d8f9b77;max-height:34%;overflow:auto;background:#0c1a2f}
+header{position:sticky;top:0;background:#14243e;padding:8px 14px;justify-content:space-between;color:#ffdfac}
+header span{color:#80e3d5}
+header span[data-status=error]{color:#ff9f9c}
+ol{padding:0 14px;margin:0}
+li{display:flex;gap:12px;border-top:1px solid #91aac022;padding:7px 0;overflow-wrap:anywhere}
+time{color:#a2bedf;font-variant-numeric:tabular-nums;white-space:nowrap}
+[hidden]{display:none!important}
+#actions,#links {display:flex; gap:5px;align-items:center;overflow:auto;scrollbar-width:thin}
+#actions {position:absolute;bottom:9px;left:50%;transform:translateX(-50%);max-width:calc(100% - 16px);padding:5px;border-radius:20px;background:#0d1e31cc;backdrop-filter:blur(12px);box-shadow:0 6px 20px #07142f55}
+#actions button,#target{background:transparent;border:1px solid transparent;padding:4px 8px;font:inherit;border-radius:16px;color:#deeaf3}
+#target{color:#a6e9da;max-width:105px;cursor:pointer;border-color:#a6e9da4f}
+#target option{background:#112439}
+#actions button:hover,#actions button[aria-pressed=true]{background:#8af1d8;color:#102838}
+#links{padding:7px 12px}
+#links button{color:#92f4df;border-color:#61cabe55;font-size:12px}
+#notice {position:absolute;top:49px;left:50%;transform:translateX(-50%);max-width:94%;padding:4px 12px;background:#102234df;border-radius:10px;color:#b3f2e4;font-size:12px;text-align:center;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body[data-room=true] section{max-height:23%}
+body[data-room=true] ol,body[data-room=true] header{display:none}
+body[data-room=true] section:not(:has(#links:not([hidden]))){display:none}
+@media(max-height:460px){nav{top:5px}#actions{bottom:4px;padding:2px}#notice{top:40px;font-size:11px}section{max-height:27%}header{padding:4px 12px}body{font-size:12px}}
+@media(max-width:480px){#actions{gap:1px}#actions button,#target{padding:4px 5px}#target{max-width:78px}}

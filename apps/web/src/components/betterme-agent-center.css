@@ -98,6 +98,18 @@
 @media (hover: hover) and (pointer: fine) {
   .agent-sidebar .betterme-agent-center > nav button[aria-pressed=true]:hover { background: var(--ui-surface); color: var(--ui-text); }
 }
-@media (max-width: 840px), (pointer: coarse) {
+  @media (max-width: 840px), (pointer: coarse) {
   .betterme-agent-center > nav button, .betterme-agent-center .betterme-agent-task-actions button, .betterme-agent-center > footer button { min-height: 44px; }
 }
+.betterme-agent-quick-launchers { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.betterme-agent-memory-hub { display: grid; gap: 8px; margin: 6px 0 14px; }
+.betterme-agent-center .betterme-agent-hub-btn { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 11px 13px; border-radius: 12px; text-align: left; background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-surface)); border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, var(--ui-border)); transition: border-color 150ms ease, transform 150ms ease; }
+.betterme-agent-center .betterme-agent-hub-btn.is-cove { background: color-mix(in srgb, #10b981 8%, var(--ui-surface)); border-color: color-mix(in srgb, #10b981 26%, var(--ui-border)); }
+.betterme-agent-center .betterme-agent-hub-btn:hover { transform: translateY(-1px); border-color: var(--ui-accent); }
+.betterme-agent-hub-btn svg { flex: none; margin-top: 2px; color: var(--ui-accent); }
+.betterme-agent-hub-btn.is-cove svg { color: #10b981; }
+.betterme-agent-hub-btn span { display: grid; gap: 2px; min-width: 0; }
+.betterme-agent-hub-btn strong { font-size: 12.5px; font-weight: 620; line-height: 1.35; }
+.betterme-agent-hub-btn small { font-size: 11px; opacity: .76; line-height: 1.4; }
+.betterme-agent-v8-panels { display: grid; gap: 12px; margin-bottom: 16px; }
+.betterme-agent-section-head { margin: 16px 0 4px; font-size: 12.5px; font-weight: 600; color: var(--ui-text-muted); }

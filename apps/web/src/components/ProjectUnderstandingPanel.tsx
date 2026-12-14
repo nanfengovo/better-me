@@ -10,6 +10,7 @@ import { defaultUnderstandingClient, understandingModelRuntime, UnderstandingCli
 import { agentBaseLabel, useAgentRouting } from "../lib/agent-routing";
 import "./project-understanding-panel.css";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
+import { ProjectMemoryPanel } from "./ProjectMemoryPanel";
 import { ProjectContributionReview } from "./ProjectContributionReview";
 import { AgentExecutionLog } from "./AgentExecutionLog";
 import { useAgentSidebar } from "./AgentSidebar";
@@ -467,6 +468,7 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
     <details className="understanding-context-card"><summary><strong>{t("项目上下文", "Project context")}</strong><small>{session?.messages.length ?? 0} {t("条记录", "records")} · {session?.evidence.length ?? 0} {t("段证据", "excerpts")}</small></summary><div><p>{t("当前原文", "Source text")} · {label}</p><p>{t("有效只读授权", "Active read-only grants")} · {session?.grants.filter(grant => !grant.revokedAt).length ?? 0}</p><p>{t("项目理解", "Project understanding")} · {session?.phase === "confirmed" ? t("已由你确认", "Confirmed by you") : session?.understanding ? t("待你核对", "Awaiting review") : t("尚未生成", "Not generated")}</p><p>{t("这里是保存的记录数量；实际本轮有效消息与证据准备情况见执行回执。个人贡献与简历修改仍需独立确认。", "These are stored record counts; see execution receipts for active messages and evidence prepared for the current request. Personal contributions and resume changes require separate confirmation.")}</p></div></details>
     <AgentExecutionLog live running={running || operation === "send"} uncertain={uncertain || Boolean(error && running)} status={sessionPhaseLabel} entries={(session?.events ?? []).map(event => ({ id: String(event.sequence), at: event.at, kind: event.kind, label: event.label, important: !["reading", "thinking"].includes(event.kind) }))} />
     {!session?.messages.length && !session?.understanding && !running && !initializing && <div className="understanding-welcome"><span><MessageCircle size={23} strokeWidth={1.7} /></span><h3>{t("从项目背景开始", "Start with the project background")}</h3><p>{t("描述项目解决了什么问题、系统如何协作。也可以先让 Agent 提问，一起逐步梳理。", "Describe the problem and how the system works, or let the Agent ask questions to work through it with you.")}</p></div>}
+    {session?.phase === "confirmed" && !sourceChanged && <ProjectMemoryPanel key={session.id} session={session} />}
     {sourceChanged && <div className="understanding-alert" role="alert"><p>{t("原文已变化，旧共识暂不可用于伴写。对话历史仍保留；只有你确认后才会更新本次材料。", "The source text changed, so the old shared view cannot be used for writing help for now. The conversation history is kept, and the material is updated only after you confirm.")}</p><button type="button" disabled={busy || running || sourceText.length > 16000 || !sourceText.trim()} onClick={() => void perform("source", async signal => {
       if (!session) return; confirmedCallback.current(undefined);
       const next = await client.updateSource(session.id, { expectedRevision: session.revision, sourceText }, signal);

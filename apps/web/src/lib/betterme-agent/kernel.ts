@@ -112,7 +112,9 @@ export class BetterMeAgent {
     await this.pending; this.blocked = false; await this.load(); await this.flush();
   }
   setCenterOpen = (centerOpen: boolean) => this.publish({ centerOpen });
-  setChatGptReady = (chatGptReady: boolean) => this.publish({ chatGptReady });
+  setChatGptReady = (chatGptReady: boolean) => {
+    if (chatGptReady !== this.snapshot.chatGptReady) this.publish({ chatGptReady });
+  };
   setAntigravityReady = (antigravityReady: boolean) => this.publish({ antigravityReady });
   setNativeReady = (nativeReady: boolean) => this.publish({ nativeReady });
   setSelection(selection: AgentState["selection"]) {
@@ -124,9 +126,12 @@ export class BetterMeAgent {
       ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
       ...(selection.permissionMode !== undefined ? { permissionMode: selection.permissionMode } : {}),
     };
-    if (JSON.stringify(normalized) === JSON.stringify(this.snapshot.data.selection)) return;
+    const previous = this.snapshot.data.selection;
+    if (JSON.stringify(normalized) === JSON.stringify(previous)) return;
+    const sameChatGptModel = previous.kind === "chatgpt" && normalized.kind === "chatgpt"
+      && previous.profileId === normalized.profileId && previous.model === normalized.model;
     this.publish({
-      chatGptReady: false,
+      ...(!sameChatGptModel ? { chatGptReady: false } : {}),
       ...(normalized.kind !== "antigravity" ? { antigravityReady: false } : {}),
       ...(normalized.kind !== "native" ? { nativeReady: false } : {}),
     });
@@ -311,11 +316,14 @@ export class BetterMeAgent {
     });
   }
   /** Historical results derived from revoked context remain visible, never silently resent. */
-  reusableCompanionHistory(includeShared = false, includeResume = false): AgentMessage[] {
+  reusableCompanionHistory(includeShared = false, includeResume = false, threadMessageIds?: ReadonlySet<string>): AgentMessage[] {
     this.identity.assert();
     const taskStatus = new Map(this.snapshot.data.tasks.map(task => [task.id, task.status]));
     return this.snapshot.data.messages.filter(message => {
-      if (message.archived || message.origin !== "companion" || message.role === "event") return false;
+      if (message.origin !== "companion" || message.role === "event") return false;
+      // Reopening an archived thread selects only that thread. Sharing and task
+      // status checks below still apply to every selected message.
+      if (threadMessageIds ? !threadMessageIds.has(message.id) : message.archived) return false;
       if (message.taskId) {
         const status = taskStatus.get(message.taskId);
         if (status === "failed" || status === "cancelled" || status === "interrupted") return false;

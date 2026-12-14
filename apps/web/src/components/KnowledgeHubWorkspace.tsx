@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import {
   ArrowUpRight,
   BookOpen,
+  Box,
+  Brain,
   Database,
   FileText,
   FolderGit2,
@@ -27,9 +29,18 @@ import { safeHref } from "../lib/safe-href";
 import { sourcesClient } from "../services/sources-client";
 import { useConfirmOrFallback } from "./ConfirmationDialog";
 import { ResourceLibrary } from "./ResourceLibrary";
+import { CorrectionMemoryPanel } from "./CorrectionMemoryPanel";
+import { ProjectMemoryPanel } from "./ProjectMemoryPanel";
+import { MemoryMaintenancePanel } from "./MemoryMaintenancePanel";
+import { MemorySkillPanel } from "./MemorySkillPanel";
+import { defaultCareerTaskClient } from "../services/career-task-client";
+import { identityGenerationSnapshot, subscribeIdentityChange } from "../lib/identity";
+import { emitShellEvent } from "../lib/shell-bus";
+import { inspectAgent } from "./agent-runs/RunLauncher";
 import "./knowledge-hub.css";
 
 export interface KnowledgeHubWorkspaceProps {
+  active?: boolean;
   onOpenProjectUnderstanding?: () => void;
   onOpenGrowthMaterials?: () => void;
 }
@@ -78,13 +89,15 @@ function sourceIconFor(sourceKind: string) {
 }
 
 export function KnowledgeHubWorkspace({
+  active = true,
   onOpenProjectUnderstanding,
   onOpenGrowthMaterials,
 }: KnowledgeHubWorkspaceProps = {}) {
   const { t } = useUiPreferences();
   const confirmAction = useConfirmOrFallback();
   const staticPreview = isStaticPublicPreview();
-  const [tab, setTab] = useState<"sources" | "curated">(staticPreview ? "curated" : "sources");
+  const [tab, setTab] = useState<"sources" | "curated" | "memory">(staticPreview ? "curated" : "sources");
+  const identity = useSyncExternalStore(subscribeIdentityChange, identityGenerationSnapshot, identityGenerationSnapshot);
   const [library, setLibrary] = useState<AccountSourceLibraryItem[] | null>(null);
   const libraryCount = library?.length ?? 0;
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -171,6 +184,10 @@ export function KnowledgeHubWorkspace({
     }
   };
 
+  if (!active) {
+    return <div className="knowledge-hub-workspace" hidden aria-hidden="true" />;
+  }
+
   return (
     <div className="knowledge-hub-workspace" aria-label={t("知识与取证中心", "Knowledge & Evidence Hub")}>
       <div className="knowledge-hub-topbar">
@@ -195,10 +212,19 @@ export function KnowledgeHubWorkspace({
                 options={[
                   { value: "sources", label: t("我的取证来源库", "My Evidence Sources") },
                   { value: "curated", label: t("精选求职参考", "Curated References") },
+                  ...(!staticPreview ? [{ value: "memory" as const, label: t("记忆", "Memory") }] : []),
                 ]}
                 onChange={setTab}
                 ariaLabel={t("知识中心视图", "Knowledge hub view")}
               />
+              {!staticPreview && <Button variant="secondary" size="sm" onClick={() => emitShellEvent("betterme:open-memory-network")}>
+                <Brain size={14} />
+                {t("记忆星云", "Memory Nebula")}
+              </Button>}
+              {!staticPreview && <Button variant="secondary" size="sm" onClick={() => inspectAgent({ coveMode: "roundtable" })}>
+                <Box size={14} />
+                {t("3D 多 Agent 工位", "3D Agent Cove")}
+              </Button>}
               <Button variant="secondary" size="sm" onClick={() => openSystemSettings("sources")}>
                 <Settings2 size={14} />
                 {t("来源与凭据设置", "Sources & Credentials")}
@@ -210,6 +236,13 @@ export function KnowledgeHubWorkspace({
 
       {tab === "curated" ? (
         <ResourceLibrary />
+      ) : tab === "memory" ? (
+        <section className="knowledge-hub-sources" aria-label={t("记忆中心", "Memory center")}>
+          <CorrectionMemoryPanel key={identity} client={defaultCareerTaskClient} disabled={false} />
+          <ProjectMemoryPanel key={`project:${identity}`} />
+          <MemoryMaintenancePanel key={`maintenance:${identity}`} />
+          <MemorySkillPanel key={`skill:${identity}`} />
+        </section>
       ) : (
         <section className="knowledge-hub-sources" aria-label={t("我的取证来源库", "My Evidence Sources")}>
           <div className="knowledge-hub-summary-strip">

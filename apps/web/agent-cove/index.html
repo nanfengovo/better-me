@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Agent Cove · 3D</title>
+<link rel="stylesheet" href="./stage.css">
+</head>
+<body>
+<main>
+<canvas aria-label="3D"></canvas>
+<nav><button hidden id="all">全景</button><div id="people"></div><button id="light" title="昼夜">☼</button><button id="reset" title="复位">◎</button></nav>
+<div id="notice" hidden></div>
+<div id="actions" hidden><button id="walk"></button><select id="target"></select><button id="visit"></button><button id="meet"></button><button id="screen"></button><button id="home"></button></div>
+<div id="loading" role="status">3D ···</div>
+</main>
+<section hidden><header><strong></strong><span></span></header><div id="links" hidden></div><ol></ol></section>
+<script type="module" src="./stage.js"></script>
+</body>
+</html>

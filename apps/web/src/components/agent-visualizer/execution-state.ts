@@ -30,6 +30,8 @@ export interface AgentExecutionState {
   thoughtText: string;
   thoughtNodes: string[];
   thoughtNodeCount: number;
+  thoughtCompletedNodes?: readonly string[];
+  thoughtTail?: string;
   thoughtSummary?: string;
   thoughtStartedAtMs?: number;
   thoughtFinishedAtMs?: number;
@@ -76,6 +78,71 @@ function parseTimestampMs(iso: string | undefined): number | undefined {
   if (!iso) return undefined;
   const parsed = Date.parse(iso);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function normalizeThoughtLine(rawLine: string): string {
+  return rawLine.replace(/\r/g, "").replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim();
+}
+
+function appendThoughtDelta(
+  base: AgentExecutionState,
+  delta: string,
+): Pick<AgentExecutionState, "thoughtText" | "thoughtNodes" | "thoughtNodeCount" | "thoughtCompletedNodes" | "thoughtTail"> {
+  const thoughtText = base.thoughtText + delta;
+  let completed: readonly string[];
+  let prevTail: string;
+  if (base.thoughtCompletedNodes !== undefined && base.thoughtTail !== undefined) {
+    completed = base.thoughtCompletedNodes;
+    prevTail = base.thoughtTail;
+  } else if (base.thoughtText) {
+    const lastNl = base.thoughtText.lastIndexOf("\n");
+    if (lastNl >= 0) {
+      completed = extractThoughtNodes(base.thoughtText.slice(0, lastNl));
+      prevTail = base.thoughtText.slice(lastNl + 1);
+    } else {
+      completed = [];
+      prevTail = base.thoughtText;
+    }
+  } else {
+    completed = [];
+    prevTail = "";
+  }
+
+  const combinedTail = prevTail + delta;
+  let nextCompleted = completed;
+  let nextTail = combinedTail;
+
+  if (combinedTail.includes("\n")) {
+    const parts = combinedTail.split("\n");
+    const added: string[] = [];
+    for (let i = 0; i < parts.length - 1; i++) {
+      const normalized = normalizeThoughtLine(parts[i]!);
+      if (normalized) added.push(normalized);
+    }
+    if (added.length > 0) {
+      nextCompleted = [...completed, ...added];
+    }
+    nextTail = parts[parts.length - 1] ?? "";
+  }
+
+  const tailNode = normalizeThoughtLine(nextTail);
+  let thoughtNodes: string[];
+  if (tailNode) {
+    thoughtNodes = [...nextCompleted, tailNode];
+  } else if (nextCompleted.length > 0) {
+    thoughtNodes = [...nextCompleted];
+  } else {
+    const trimmed = thoughtText.trim();
+    thoughtNodes = trimmed ? [trimmed] : [];
+  }
+
+  return {
+    thoughtText,
+    thoughtNodes,
+    thoughtNodeCount: Math.max(base.thoughtNodeCount, thoughtNodes.length),
+    thoughtCompletedNodes: nextCompleted,
+    thoughtTail: nextTail,
+  };
 }
 
 /**
@@ -237,6 +304,8 @@ export function createInitialExecutionState(
     thoughtText: "",
     thoughtNodes: [],
     thoughtNodeCount: 0,
+    thoughtCompletedNodes: [],
+    thoughtTail: "",
     isThinkingActive: phase === "thinking",
     hasStartedOutput: false,
     toolCalls: [],
@@ -387,8 +456,7 @@ export function applyExecutionEvent(
 
     case "thought_delta": {
       if (!event.text) return base;
-      const thoughtText = base.thoughtText + event.text;
-      const thoughtNodes = extractThoughtNodes(thoughtText);
+      const incremental = appendThoughtDelta(base, event.text);
       const thoughtStartedAtMs = base.thoughtStartedAtMs ?? eventMs;
       const liveDuration =
         eventMs !== undefined && thoughtStartedAtMs !== undefined
@@ -402,9 +470,7 @@ export function applyExecutionEvent(
         ...base,
         phase: canActivateThinking ? "thinking" : base.phase,
         isThinkingActive: canActivateThinking ? true : base.isThinkingActive,
-        thoughtText,
-        thoughtNodes,
-        thoughtNodeCount: Math.max(base.thoughtNodeCount, thoughtNodes.length),
+        ...incremental,
         ...(thoughtStartedAtMs !== undefined ? { thoughtStartedAtMs } : {}),
         ...(liveDuration !== undefined ? { thoughtDurationMs: liveDuration } : {}),
       };
@@ -557,6 +623,15 @@ export function applyExecutionEvent(
       };
     }
 
+    case "model_finished":
+      // The next call has a new JSON envelope. Keep the turn's tool history
+      // and the last readable preview until another call starts producing text.
+      return {
+        ...base, ...finalizeThinkingWindow(base, eventMs), phase: "executing",
+        hasStartedOutput: false, rawOutputText: "", previewContentOffset: undefined,
+        previewEscapeRemainder: undefined, previewIsPlain: undefined,
+      };
+
     case "completed": {
       const closedThinking = finalizeThinkingWindow(base, eventMs);
       const finishedAtMs = eventMs ?? base.finishedAtMs;
@@ -567,7 +642,9 @@ export function applyExecutionEvent(
       const summary = event.summary;
       const thoughtText =
         base.thoughtText || summary.thoughtPreview || "";
-      const extractedNodes = extractThoughtNodes(thoughtText);
+      const extractedNodes = base.thoughtText
+        ? base.thoughtNodes
+        : extractThoughtNodes(thoughtText);
       const thoughtNodeCount = Math.max(
         summary.thoughtNodeCount ?? 0,
         base.thoughtNodeCount,

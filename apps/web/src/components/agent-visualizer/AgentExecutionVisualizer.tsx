@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type {
   AgentExecutionPhase,
@@ -127,6 +127,75 @@ function buildPostRunSummaryText(
   return parts.join(" · ");
 }
 
+const ExecutionElapsedBadge = memo(function ExecutionElapsedBadge({
+  live,
+  startedAtMs,
+  durationMs,
+}: {
+  live: boolean;
+  startedAtMs?: number;
+  durationMs?: number;
+}) {
+  const mountTimestampRef = useRef<number>(startedAtMs ?? Date.now());
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!live) return;
+    mountTimestampRef.current = startedAtMs ?? Date.now();
+    let timer: number | undefined;
+
+    const sync = () => setLiveNowMs(Date.now());
+    const startTimer = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (timer === undefined) {
+        sync();
+        timer = window.setInterval(sync, 100);
+      }
+    };
+    const stopTimer = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        stopTimer();
+      } else {
+        startTimer();
+      }
+    };
+
+    sync();
+    startTimer();
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      stopTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
+  }, [live, startedAtMs]);
+
+  const label = useMemo(() => {
+    if (live) {
+      const origin = startedAtMs ?? mountTimestampRef.current;
+      const elapsedSec = Math.max(0, (liveNowMs - origin) / 1000);
+      return `${elapsedSec.toFixed(1).padStart(4, "0")}s`;
+    }
+    return formatCompactDuration(durationMs) ?? undefined;
+  }, [live, liveNowMs, startedAtMs, durationMs]);
+
+  if (!label) return null;
+  return (
+    <span className="bm-exec-elapsed" data-testid="execution-elapsed-timer">
+      {label}
+    </span>
+  );
+});
+
 export function AgentExecutionVisualizer({
   state,
   summary,
@@ -151,19 +220,6 @@ export function AgentExecutionVisualizer({
   const [crabEnabled, setCrabEnabled] = useState<boolean>(() => readInitialCrabPreference());
   const [postRunExpanded, setPostRunExpanded] = useState<boolean>(defaultPostRunExpanded);
 
-  const mountTimestampRef = useRef<number>(Date.now());
-  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
-
-  useEffect(() => {
-    if (!live) return;
-    mountTimestampRef.current = effectiveState.startedAtMs ?? Date.now();
-    setLiveNowMs(Date.now());
-    const timer = window.setInterval(() => {
-      setLiveNowMs(Date.now());
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [live, effectiveState.startedAtMs]);
-
   const resolvedEffort = live
     ? effectiveState.appliedEffort ?? undefined
     : effectiveState.effort ?? effort;
@@ -185,14 +241,10 @@ export function AgentExecutionVisualizer({
     return resolvedModel || effortBadgeText || null;
   }, [resolvedModel, effortBadgeText]);
 
-  const elapsedLabel = useMemo(() => {
-    if (live) {
-      const origin = effectiveState.startedAtMs ?? mountTimestampRef.current;
-      const elapsedSec = Math.max(0, (liveNowMs - origin) / 1000);
-      return `${elapsedSec.toFixed(1).padStart(4, "0")}s`;
-    }
-    return formatCompactDuration(effectiveState.durationMs) ?? undefined;
-  }, [live, liveNowMs, effectiveState.startedAtMs, effectiveState.durationMs]);
+  const postRunElapsedLabel = useMemo(
+    () => (live ? undefined : formatCompactDuration(effectiveState.durationMs) ?? undefined),
+    [live, effectiveState.durationMs],
+  );
 
   const isTerminal =
     !live ||
@@ -288,11 +340,11 @@ export function AgentExecutionVisualizer({
         )}
 
         <div className="bm-exec-phase-actions">
-          {elapsedLabel && (
-            <span className="bm-exec-elapsed" data-testid="execution-elapsed-timer">
-              {elapsedLabel}
-            </span>
-          )}
+          <ExecutionElapsedBadge
+            live={live}
+            startedAtMs={effectiveState.startedAtMs}
+            durationMs={effectiveState.durationMs}
+          />
           {modelPillText && (!isCompact || live) && (
             <span
               className={`bm-exec-model-pill ${isCosmic ? "is-cosmic" : ""}`}
@@ -337,7 +389,7 @@ export function AgentExecutionVisualizer({
               modelLabel={resolvedModel}
               usedTokens={effectiveState.usedTokens}
               contextWindow={effectiveState.contextWindow}
-              elapsedLabel={elapsedLabel}
+              elapsedLabel={postRunElapsedLabel}
               compact={isCompact}
             />
           )}

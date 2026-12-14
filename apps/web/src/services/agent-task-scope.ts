@@ -112,13 +112,14 @@ export function createTaskLedgerClient(options:TaskClientOptions={}):TaskLedgerC
     },
     async read(rootScopeKey:string,signal?:AbortSignal){
       const lease=captureIdentityLease();lease.assert();
-      const rows=z.object({tasks:z.array(AgentTaskSchema)}).parse((await transport.request("",undefined,signal)).raw);lease.assert();
+      const scope=TaskRootScopeKeySchema.parse(rootScopeKey);
+      const rows=z.object({tasks:z.array(AgentTaskSchema)}).parse((await transport.request(`?rootScopeKey=${encodeURIComponent(scope)}`,undefined,signal)).raw);lease.assert();
       if(rows.tasks.some(task=>task.ownerId!==lease.ownerId))throw new IdentityBoundaryError();
-      return selectTaskRoot(rows.tasks,rootScopeKey);
+      return selectTaskRoot(rows.tasks,scope);
     },
     async overview(baseScopeKey:string,signal?:AbortSignal){
       const lease=captureIdentityLease();lease.assert();
-      const rows=z.object({tasks:z.array(AgentTaskSchema)}).parse((await transport.request("",undefined,signal)).raw);lease.assert();
+      const rows=z.object({tasks:z.array(AgentTaskSchema)}).parse((await transport.request(`?baseScopeKey=${encodeURIComponent(baseScopeKey)}`,undefined,signal)).raw);lease.assert();
       if(rows.tasks.some(task=>task.ownerId!==lease.ownerId))throw new IdentityBoundaryError();
       return selectWorkspaceUsageOverview(rows.tasks,baseScopeKey);
     },
