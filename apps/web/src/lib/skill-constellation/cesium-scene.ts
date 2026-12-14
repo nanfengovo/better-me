@@ -15,10 +15,8 @@ export const createSkillConstellationScene: SkillConstellationSceneFactory = asy
   if (shared?.isDestroyed()) throw new Error("WebGL shared viewer is unavailable");
   const bounds = (shared?.scene.canvas ?? host).getBoundingClientRect();
   if (bounds.width <= 0 || bounds.height <= 0) throw new Error("WebGL host has no observable dimensions");
-  const viewer = shared ?? new C.Viewer(host, {
-    baseLayer: false, terrainProvider: new C.EllipsoidTerrainProvider(), baseLayerPicker: false,
-    geocoder: false, homeButton: false, sceneModePicker: false, navigationHelpButton: false,
-    fullscreenButton: false, animation: false, timeline: false, infoBox: false, selectionIndicator: false,
+  const viewer = shared ?? new C.CesiumWidget(host, {
+    baseLayer: false, terrainProvider: new C.EllipsoidTerrainProvider(),
     scene3DOnly: true, requestRenderMode: true, maximumRenderTimeChange: Infinity,
     shouldAnimate: false, shadows: false, skyBox: false, showRenderLoopErrors: false,
   });

@@ -8,7 +8,8 @@ import {
   type ApplicationStage, type OpportunityLibrary,
 } from "../src/lib/opportunities.ts";
 
-const AT = "2026-10-17T02:00:00.000Z"; // 10:00 Asia/Shanghai
+const AT = "2026-10-17T02:00:00.000Z";
+const localTime = (day: number, hour: number, minute = 0, second = 0) => new Date(2026, 9, day, hour, minute, second).toISOString();
 const LATER = "2026-10-18T03:00:00.000Z";
 const COMMUNICATION = { direction: "outbound" as const, method: "email" as const, occurredAt: "2026-10-17T01:00:00.000Z", contact: "招聘负责人", summary: "已发送项目说明，对方约定下周反馈。" };
 function fixture() { return addOpportunity(emptyOpportunityLibrary(), { company: "示例公司", title: "工程师", sourceUrl: "https://example.com/jobs/1" }, AT).library; }
@@ -128,13 +129,13 @@ test("沟通删除只移除指定实际事件；超过200条明确拒绝，不�
   assert.equal(full.jobs[0]!.application.communications.length, 200);
 });
 
-test("北京时间输入在UTC跨日前后往返一致，非法日期不会自动归一到另一日", () => {
-  assert.equal(opportunityDateTimeInput("2026-10-16T16:30:00.000Z"), "2026-10-17T00:30");
-  assert.equal(opportunityDateTimeInput("2026-10-17T15:59:00.000Z"), "2026-10-17T23:59");
+test("本地时间输入在跨日前后往返一致，非法日期不会自动归一到另一日", () => {
+  assert.equal(opportunityDateTimeInput(localTime(17, 0, 30)), "2026-10-17T00:30");
+  assert.equal(opportunityDateTimeInput(localTime(17, 23, 59)), "2026-10-17T23:59");
   assert.equal(opportunityDateTimeInput("2026-10-17T00:30"), "2026-10-17T00:30");
-  assert.equal(parseOpportunityDateTimeInput("2026-10-17T00:30"), "2026-10-16T16:30:00.000Z");
+  assert.equal(parseOpportunityDateTimeInput("2026-10-17T00:30"), localTime(17, 0, 30));
   assert.equal(parseOpportunityDateTimeInput(""), undefined);
-  assert.equal(parseOpportunityDateTimeInput("2024-02-29T23:59"), "2024-02-29T15:59:00.000Z");
+  assert.equal(parseOpportunityDateTimeInput("2024-02-29T23:59"), new Date(2024, 1, 29, 23, 59).toISOString());
   for (const invalid of ["2026-02-29T10:00", "2026-10-17T24:00", "2026-10-17T12:60", "2026-10-17"]) assert.throws(() => parseOpportunityDateTimeInput(invalid));
 });
 
@@ -142,48 +143,48 @@ test("只保存其他字段时保留原始时间秒数和时区表示，不让�
   for (const original of ["2026-10-17T01:00:59.123Z", "2026-10-17T09:00:59+08:00", "2026-10-17T09:00:59", "2026-10-17"]) {
     assert.equal(parseOpportunityDateTimeInput(opportunityDateTimeInput(original), original), original);
   }
-  assert.equal(parseOpportunityDateTimeInput("2026-10-17T09:01", "2026-10-17T01:00:59.123Z"), "2026-10-17T01:01:00.000Z");
+  assert.equal(parseOpportunityDateTimeInput("2026-10-17T09:01", localTime(17, 9, 0, 59)), localTime(17, 9, 1));
   assert.equal(parseOpportunityDateTimeInput("", "2026-10-17T01:00:59.123Z"), undefined);
 });
 
 function queuesFixture(): OpportunityLibrary {
   let library = emptyOpportunityLibrary();
   for (const [title, stage, nextActionAt] of [
-    ["昨天", "applied", "2026-10-16T15:30:00Z"],
-    ["今天已过", "interview", "2026-10-17T01:30:00Z"],
-    ["恰好到期", "offer", AT],
-    ["今天稍后", "saved", "2026-10-17T15:59:00Z"],
-    ["明天", "preparing", "2026-10-17T16:00:00Z"],
-    ["失败不列入", "rejected", "2026-10-16T15:30:00Z"],
-    ["撤回不列入", "withdrawn", "2026-10-16T15:30:00Z"],
+    ["昨天", "applied", localTime(16, 23, 30)],
+    ["今天已过", "interview", localTime(17, 9, 30)],
+    ["恰好到期", "offer", localTime(17, 10)],
+    ["今天稍后", "saved", localTime(17, 23, 59)],
+    ["明天", "preparing", localTime(18, 0)],
+    ["失败不列入", "rejected", localTime(16, 23, 30)],
+    ["撤回不列入", "withdrawn", localTime(16, 23, 30)],
     ["无时间", "interview", undefined],
   ] as const) {
-    const added = addOpportunity(library, { company: "A", title }, AT);
-    library = updateApplication(added.library, added.job.id, { stage: stage as ApplicationStage, nextAction: "跟进", nextActionAt }, { submittedConfirmed: true, now: AT });
+    const added = addOpportunity(library, { company: "A", title }, localTime(17, 10));
+    library = updateApplication(added.library, added.job.id, { stage: stage as ApplicationStage, nextAction: "跟进", nextActionAt }, { submittedConfirmed: true, now: localTime(17, 10) });
   }
   return library;
 }
 
-test("队列按实际过期/北京时间今日/未来分组，Offer可跟进，终止阶段保留但排除", () => {
+test("队列按实际过期/本地时间今日/未来分组，Offer可跟进，终止阶段保留但排除", () => {
   const library = queuesFixture();
-  const queues = applicationFollowupQueues(library.jobs, AT);
+  const queues = applicationFollowupQueues(library.jobs, localTime(17, 10));
   assert.deepEqual(queues.overdue.map((job) => job.title), ["昨天", "今天已过"]);
   assert.deepEqual(queues.today.map((job) => job.title), ["恰好到期", "今天稍后"]);
   assert.deepEqual(queues.upcoming.map((job) => job.title), ["明天"]);
   assert.equal(library.jobs.length, 8);
-  const tomorrow = applicationFollowupQueues(library.jobs, "2026-10-17T16:00:00Z");
+  const tomorrow = applicationFollowupQueues(library.jobs, localTime(18, 0));
   assert.deepEqual(tomorrow.today.map((job) => job.title), ["明天"]);
   assert.equal(tomorrow.overdue.length, 4);
 });
 
-test("队列使用传入筛选结果，旧无时区时间按北京时间，截止日不冒充跟进提醒", () => {
+test("队列使用传入筛选结果，旧无时区时间按本地时间，截止日不冒充跟进提醒", () => {
   let library = fixture();
   const id = library.jobs[0]!.id;
-  library = updateOpportunity(library, id, { applicationDeadlineDate: "2026-10-17" }, AT);
-  assert.deepEqual(applicationFollowupQueues(library.jobs, AT), { overdue: [], today: [], upcoming: [] });
-  library = updateApplication(library, id, { stage: "saved", nextActionAt: "2026-10-17T11:00" }, { now: AT });
-  assert.equal(applicationFollowupQueues(library.jobs, AT).today.length, 1);
-  assert.deepEqual(applicationFollowupQueues(queryOpportunities(library, { market: "overseas" }), AT), { overdue: [], today: [], upcoming: [] });
+  library = updateOpportunity(library, id, { applicationDeadlineDate: "2026-10-17" }, localTime(17, 10));
+  assert.deepEqual(applicationFollowupQueues(library.jobs, localTime(17, 10)), { overdue: [], today: [], upcoming: [] });
+  library = updateApplication(library, id, { stage: "saved", nextActionAt: "2026-10-17T11:00" }, { now: localTime(17, 10) });
+  assert.equal(applicationFollowupQueues(library.jobs, localTime(17, 10)).today.length, 1);
+  assert.deepEqual(applicationFollowupQueues(queryOpportunities(library, { market: "overseas" }), localTime(17, 10)), { overdue: [], today: [], upcoming: [] });
 });
 
 test("CSV保留截止原文/联系人/实际事件，用户字段公式前缀继续转义", () => {
@@ -202,12 +203,12 @@ test("CSV保留截止原文/联系人/实际事件，用户字段公式前缀继
 
 
 test("actual events preserve seconds and milliseconds when a communication is recorded in the same minute as an action", () => {
-  const actualAction = "2026-10-17T02:00:25.123Z";
-  const actualFeedback = "2026-10-17T02:00:45.789Z";
+  const actualAction = localTime(17, 10, 0, 25).replace(".000Z", ".123Z");
+  const actualFeedback = localTime(17, 10, 0, 45).replace(".000Z", ".789Z");
   const input = opportunityDateTimeInput(actualFeedback, "second");
   assert.equal(input, "2026-10-17T10:00:45");
   assert.equal(parseOpportunityDateTimeInput(input, actualFeedback), actualFeedback);
-  assert.equal(parseOpportunityDateTimeInput("2026-10-17T10:00:46", actualFeedback), "2026-10-17T02:00:46.000Z");
+  assert.equal(parseOpportunityDateTimeInput("2026-10-17T10:00:46", actualFeedback), localTime(17, 10, 0, 46));
   assert.ok(Date.parse(parseOpportunityDateTimeInput(input, actualFeedback)!) > Date.parse(actualAction));
-  assert.throws(() => parseOpportunityDateTimeInput("2026-10-17T10:00:60"), /北京时间/);
+  assert.throws(() => parseOpportunityDateTimeInput("2026-10-17T10:00:60"), /本地日期时间/);
 });

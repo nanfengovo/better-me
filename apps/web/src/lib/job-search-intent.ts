@@ -14,17 +14,32 @@ export type JobSearchModelSelection = { runtime: UnderstandingRuntime; preferred
 type Options = { llmConfig?: LlmConfig; signal?: AbortSignal; model?: JobSearchModelSelection };
 type Turn = { intent: JobSearchIntent; question?: string };
 
-const requestVerb = /(?:帮我|替我|给我)?(?:寻找|搜索|搜集|查询|搜一下|搜一搜|查找|找找|找一下|找一找|采集|收集|推荐|看看|找|搜)/;
+const requestLead = /^(?:(?:我想请你|我希望你|请你?|麻烦你?|能否|能不能|可不可以|可以|帮我|替我|给我|帮忙|先|再|直接|通过对话|按(?:以下|上述|这些|我的)条件)\s*)+/;
+const requestVerb = /^(?:寻找|查询|查找|采集|收集|推荐|看看|找|搜)(?!到|过|了|不到)/;
+const englishSearch = /^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:help\s+me\s+)?(?:find|search(?:\s+for)?|look\s+for)\s+(?:.{1,50}\s+)?(?:jobs?|openings?|vacanc(?:y|ies))\b/i;
 const work = /岗位|职位|工作机会|工作|招聘|职缺|机会|工程师|开发|研发|设计师|经理|研究员|分析师|架构师|实习|运营|财务|护士|教师|电工|顾问|项目管理|数据分析|后端|前端|产品|律师|设计|总监|程序员|架构|编辑|销售|采购|会计|医师|技术员|秘书|翻译|机械|文员|治疗师|技师|厨师|[A-Za-z]+\s+(?:engineer|developer|manager|designer)/i;
 const advice = /怎么|如何|教程|策略|技巧|历程|经验分享|功能设计|可行性|建议我|帮我(?:改|写|润色|优化)|(?:准备|修改|优化|定制|撰写|润色|检查|分析)(?:.{0,10})(?:简历|自我介绍|求职信|面试)|(?:简历|自我介绍|求职信|面试).{0,12}(?:修改|优化|准备|写|润色|分析|合适吗)|(?:简历|求职信)模板|(?:用于|用来|练习|准备)面试|岗位.{0,4}(?:关键词|职责).{0,8}(?:分析|拆解)/;
 
 export function isJobSearchRequest(text: string): boolean {
   const clean = text.normalize("NFKC").trim();
+  // A copied clarification answer includes the Agent's original question text.
+  if (/^(?:以下是我的澄清回答|Here are my clarification answers)[ \t]*:[ \t]*\r?\n[ \t]*\d+\.\s/i.test(clean)) return false;
   const materialReview = /(?:看看|评估|分析|审阅|检查|读读).{0,20}(?:简历|履历|经历|作品集)|(?:简历|履历|工作经历).{0,16}(?:怎样|怎么样|写得|合理吗)|岗位(?:采集|搜索)(?:的)?(?:技术|原理|接口|模块)/.test(clean);
   if (!clean || materialReview || advice.test(clean) || /(?:别|不用|不要|先不|暂停|停止).{0,5}(?:找工作|搜岗位|找岗位|采集)/.test(clean)) return false;
-  if (/(?:岗位|职位)(?:采集|搜索|发现)|找工作|找岗|搜岗|寻岗|岗位需求.{0,10}(?:采集|找岗|搜索)|(?:find|search for|look for)\s+(?:me\s+)?(?:.{0,50}\s+)?(?:jobs?|openings?|vacancies)\b/i.test(clean)) return true;
-  if (/(?:拟|起草|构建|制定|整理|梳理|定制|确定).{0,48}(?:需求|意向|条件|方向|草案)/.test(clean) && /(?:岗位|职位|求职|找岗|找工作)|工程师|开发|研发|运营|设计师|经理|分析师/.test(clean)) return true;
-  return requestVerb.test(clean) && work.test(clean);
+  // Only a request can change workspaces. A status update or copied question may
+  // mention the same search verb and role anywhere in the user's answer.
+  return clean.split(/[,。;!?\n]+|\.(?=\s)/).some(part => {
+    const clause = part.trim();
+    if (englishSearch.test(clause)) return true;
+    const action = clause.replace(requestLead, "").replace(/^(?:我想|想)?先?(?:聊聊|讨论一下|聊一下)/, "");
+    if (/^(?:拟|起草|构建|制定|整理|梳理|定制|确定).{0,48}(?:需求|意向|条件|方向|草案)/.test(action)) {
+      // The role may follow the drafting request in the next clause.
+      return /岗位|职位|求职|找岗|找工作|工程师|开发|研发|运营|设计师|经理|分析师/.test(clean);
+    }
+    if (/^(?:开始|启动|打开)?(?:(?:岗位|职位)(?:采集|搜索|发现)|找岗|搜岗|寻岗)(?:吧|一下)?$/.test(action)) return true;
+    if (action === clause && /(?:吗|了|没|没有)$/.test(action)) return false;
+    return requestVerb.test(action) && work.test(action);
+  });
 }
 
 const locationNames = [...new Set(["新加坡", "东京", "大阪", "首尔", "伦敦", "柏林", "纽约", "多伦多", "温哥华", "悉尼", "旧金山", "西雅图", ...getChinaProvinces().flatMap(province => [
@@ -80,7 +95,9 @@ function matchingRule(intent: JobSearchIntent, topic: string) {
 }
 
 const background = /^(?:我)?(?:之前|以前|过去|原来|曾经|目前(?:是|做|负责)|现在(?:是|做|负责)|一直(?:做|在)|熟悉|擅长|做过|有.{0,5}年)/;
-const threshold = /(?:薪(?:资|酬|水)|工资|通勤|公里|分钟|半小时|不少于|不多于|至多|至少|以上|以下|不低于|不超过|超过|上限|下限|[>=≤≥<>]|\d+\s*[%万块KkWw])/;
+const threshold = /薪(?:资|酬|水)|工资|通勤|公里|分钟|半小时|不少于|不多于|至多|至少|不低于|不超过|超过|上限|下限|[>=≤≥<>]|\d+\s*[%万块KkWw]/;
+const upperOrLowerBound = /(?:[\d零〇一二两三四五六七八九十百千万亿半%](?:\s*(?:个?月|个?工作日|年|周|天|日|小时|分钟|秒|公里|千米|米|元|块|周?岁|次|成|[kw]))?|(?:中专|高中|大专|专科|本科|学士|硕士|研究生|博士)(?:学历|学位)?)\s*(?:及|或)?\s*以[上下]/i;
+const hasThreshold = (clause: string) => threshold.test(clause) || upperOrLowerBound.test(clause);
 const split = (text: string) => normalize(text).split(/[,，。;；！？!?\n]+|(?:但是|不过|另外|同时|而且|并且|但(?=[\u4e00-\u9fff]))/).map(s => s.trim()).filter(Boolean);
 const operationWords = /(?:麻烦|请|帮我|先|再|就|直接|马上|按这个|按此|开始|去|试|小范围|试着|找找|找|搜一搜|搜搜|搜索|搜|采集|试采|看看|看|查|一轮|一下|一批|机会|岗位|职位|工作|工作机会|有哪些|有没有|吧|了|即可|都行|谢谢)\s*/g;
 const operationOnly = (s: string) => !s.replace(operationWords, "").trim() || /^(?:先|再)?(?:看看|看下|重新核对|重排)(?:原批次|本批|这批|会多出哪些|会增加哪些|有哪些变化|现有结果)$/.test(s);
@@ -165,7 +182,7 @@ function localTurn(text: string, original?: JobSearchIntent) {
       continue;
     }
     // Thresholds and alternatives need evidence that literal JD-term matching cannot validate.
-    if (threshold.test(clause) || /要么|除非|[或且]|如果|除.{1,16}以外|至少其一/.test(clause)) { unresolved.push(clause); continue; }
+    if (hasThreshold(clause) || /要么|除非|[或且]|如果|除.{1,16}以外|至少其一/.test(clause)) { unresolved.push(clause); continue; }
 
     const cities = locationNames.filter(name => name.length >= 2 && clause.includes(name));
     const directRegion = clause.match(/^(?:工作地(?:点)?|城市|地区|地点)(?:改为|换成|改成|是|为|[:：])\s*([\p{L} -]{2,24})$/u);
@@ -228,7 +245,7 @@ function followUp(unresolved: string[], intent: JobSearchIntent): string | undef
   const clause = unresolved[0];
   if (clause) {
     const excerpt = clause.length > 64 ? clause.slice(0, 64) + "…" : clause;
-    if (threshold.test(clause)) return `「${excerpt}」涉及数值门槛，目前无法按岗位原文可靠比较。可以先保留这项要求暂停采集，或明确改成可由 JD 核实的关键词。你想怎么处理？`;
+    if (hasThreshold(clause)) return `「${excerpt}」涉及数值门槛，目前无法按岗位原文可靠比较。可以先保留这项要求暂停采集，或明确改成可由 JD 核实的关键词。你想怎么处理？`;
     return `我还没能准确处理「${excerpt}」。你希望它怎样影响找岗结果？可以说说要找哪种工作，或举一个应该留下或排除的岗位例子。`;
   }
   return intent.role || intent.skills.length ? undefined : "你想先看哪类岗位？可以直接告诉我岗位名称或想做的工作。";
@@ -242,7 +259,7 @@ function applyModelEdits(draft: JobSearchIntent, unknown: string[], content: str
   for (const { index, op, term } of edits) {
     const source = unknown[index];
     if (!source) throw new Error("片段不在本轮范围");
-    if (op === "ask" || threshold.test(source) || /要么|除非|如果|或者|或是/.test(source)) { remaining.push(source); continue; }
+    if (op === "ask" || hasThreshold(source) || /要么|除非|如果|或者|或是/.test(source)) { remaining.push(source); continue; }
     if (!safeTerm(term) || !normalize(source).toLowerCase().includes(normalize(term).toLowerCase())) throw new Error("搜索词无法对应用户本轮原话");
     const hard = /必须|一定|至少|底线|仅限|只考虑|务必/.test(source);
     const reject = /排除|拒绝|不要|不接受|不考虑|不想|不能/.test(source);
@@ -306,7 +323,7 @@ export async function interpretJobSearchTurn(text: string, previous: JobSearchIn
   const config = options.llmConfig;
   const selection = options.model ?? (config && config.baseUrl.trim() && config.model.trim() && (config.provider === "ollama" || config.apiKey?.trim())
     ? { runtime: understandingModelRuntime(config), workspaceKey: "job-search-intent" } : undefined);
-  if (selection && unresolved.length && unresolved.some(clause => !threshold.test(clause))) {
+  if (selection && unresolved.length && unresolved.some(clause => !hasThreshold(clause))) {
     try {
       ({ intent, unresolved } = await modelEdits(selection, intent, unresolved, options.signal));
     } catch (error) {

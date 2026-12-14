@@ -1,4 +1,5 @@
 import { jsonObjectOptions, type fetchChatCompletionResult, type LlmConfig } from "@better-me/core";
+import { projectMemoryFieldKey } from "@better-me/agent-contracts";
 import type { ProjectUnderstanding, ResumeEditContext, ResumeProposalTarget, UnderstandingSession } from "@better-me/agent-contracts";
 import { z } from "zod";
 import { resolveWritingQuote, type WritingQuote } from "./writing-anchor";
@@ -39,13 +40,11 @@ export function confirmedWritingProjectContext(session: UnderstandingSession): C
 }
 
 export function writingTargetKey(target: ResumeProposalTarget): string {
-  return JSON.stringify(target.kind === "claim_text"
-    ? [target.kind, target.experienceId, target.claimId, target.locale]
-    : [target.kind, target.locale]);
+  return projectMemoryFieldKey(target);
 }
 /** Shared views originally identified the same field; an edition owns its own evidence. */
 export function writingProjectSourceKey(target: ResumeProposalTarget, isolatedResumeId?: string): string {
-  return (isolatedResumeId ? `isolated:${isolatedResumeId}:` : "") + writingTargetKey(target);
+  return projectMemoryFieldKey(target, isolatedResumeId);
 }
 export function writingSources(context: ResumeEditContext): WritingSource[] {
   return [

@@ -7,8 +7,11 @@ export function getResumePrintCss(resume: Pick<ProjectedResume, "layout" | "them
   return `
     @page { size: A4; margin: ${margin}mm; background: ${paper}; }
     html:root, html:root body { background: ${paper} !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    #root .agent-layout, #root .os-business-window {
+    #root, #root .agent-layout, #root .os-desktop, #root .os-stage, #root .os-business-window, #root .os-window-content, #root .studio-workspace, #root .resume-preview, #root .resume-preview-canvas, #root .resume-preview-stage, #root .resume-preview-scale, #root .resume-sheet {
       background: transparent !important; transition: none !important; border-radius: 0 !important;
+      contain: none !important; content-visibility: visible !important;
+      filter: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+      transform: none !important; will-change: auto !important;
     }
   `;
 }

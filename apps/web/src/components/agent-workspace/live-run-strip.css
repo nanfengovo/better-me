@@ -1,0 +1,41 @@
+.lrs { display: grid; gap: 6px; font-variant-numeric: tabular-nums; --lrs-model: #8e6cf0; --lrs-tool: #3d8bfd; --lrs-human: #2fb37a; --lrs-task: #9aa3b2; --lrs-fail: #e5484d; }
+.lrs button { font: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; text-align: left; }
+.lrs-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 0; font-size: 12.5px; }
+.lrs-head b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lrs-meta { margin-left: auto; color: var(--color-ink-muted, #7a8394); font-size: 11px; white-space: nowrap; }
+.lrs-chevron { color: var(--color-ink-muted, #7a8394); transition: transform 200ms cubic-bezier(.16,1,.3,1); }
+.lrs[data-collapsed="true"] .lrs-chevron { transform: rotate(-90deg); }
+.lrs-dot { width: 8px; height: 8px; border-radius: 99px; background: #23ba91; flex: none; }
+.lrs-dot[data-state="running"] { background: var(--lrs-tool); animation: lrs-pulse 1.4s ease-in-out infinite; }
+.lrs-dot[data-state="failed"] { background: var(--lrs-fail); }
+.lrs-dot[data-state="waiting"] { background: #e8a33d; }
+.lrs-cells { display: flex; gap: 2px; flex-wrap: wrap; }
+.lrs-cell { width: 9px; height: 9px; padding: 0; border-radius: 2.5px; background: var(--lrs-task); opacity: .85; transition: transform 140ms cubic-bezier(.23,1,.32,1), opacity 140ms ease; }
+@media (hover: hover) and (pointer: fine) { .lrs-cell:hover { transform: scale(1.18); opacity: 1; } }
+.lrs-cell[data-lane="model"] { background: var(--lrs-model); }
+.lrs-cell[data-lane="tool"] { background: var(--lrs-tool); }
+.lrs-cell[data-lane="human"] { background: var(--lrs-human); }
+.lrs-cell[data-failed="true"] { background: var(--lrs-fail); }
+.lrs-cell:last-child { animation: lrs-pop 260ms cubic-bezier(.16,1,.3,1); }
+.lrs[data-collapsed="true"] .lrs-cells { opacity: .75; }
+.lrs-steps { list-style: none; margin: 2px 0 0; padding: 0; display: grid; gap: 1px; }
+.lrs-steps li > button { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; align-items: start; width: 100%; padding: 5px 4px; border-radius: 8px; }
+.lrs-steps li > button:hover { background: color-mix(in srgb, var(--lrs-tool) 7%, transparent); }
+.lrs-mark { display: grid; place-items: center; width: 16px; height: 16px; margin-top: 1px; border-radius: 99px; color: #23ba91; background: color-mix(in srgb, #23ba91 14%, transparent); }
+.lrs li[data-state="running"] .lrs-mark { color: var(--lrs-tool); background: color-mix(in srgb, var(--lrs-tool) 14%, transparent); }
+.lrs li[data-state="failed"] .lrs-mark { color: var(--lrs-fail); background: color-mix(in srgb, var(--lrs-fail) 14%, transparent); }
+.lrs li[data-state="waiting"] .lrs-mark { color: #b9770e; background: color-mix(in srgb, #e8a33d 20%, transparent); }
+.lrs li[data-kind="memory"] .lrs-mark { color: var(--lrs-model); background: color-mix(in srgb, var(--lrs-model) 14%, transparent); }
+.lrs li[data-kind="compaction"] .lrs-mark { color: #b9770e; background: color-mix(in srgb, #e8a33d 18%, transparent); }
+.lrs-body { display: grid; gap: 2px; min-width: 0; }
+.lrs-title { font-size: 12.5px; font-weight: 550; }
+.lrs-title em { margin-left: 6px; font-style: normal; font-size: 10.5px; padding: 0 6px; border-radius: 99px; background: color-mix(in srgb, var(--lrs-fail) 12%, transparent); color: var(--lrs-fail); }
+.lrs-sub { font-size: 11.5px; color: var(--color-ink-muted, #7a8394); line-height: 1.45; overflow-wrap: anywhere; }
+.lrs-preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.lrs-preview svg { margin-right: 4px; vertical-align: -1px; opacity: .7; }
+.lrs-steps time { font-size: 11px; color: var(--color-ink-muted, #7a8394); padding-top: 2px; }
+.lrs-spin { animation: lrs-spin 1s linear infinite; }
+@keyframes lrs-spin { to { transform: rotate(360deg); } }
+@keyframes lrs-pulse { 50% { opacity: .35; } }
+@keyframes lrs-pop { from { opacity: 0; transform: scale(.88); } to { opacity: 1; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .lrs *, .lrs-cell:last-child { animation: none !important; transition: none !important; } }

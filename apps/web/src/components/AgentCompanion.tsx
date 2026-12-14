@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { FactBase, LlmConfig, ProjectedResume, ResumeView } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
+import { careerRuntimeBinding, usesLocalChatBudget } from "@better-me/agent-contracts";
 import {
   Bot,
   ChevronRight,
@@ -18,14 +19,21 @@ import {
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useLocalAgentRuntime } from "../lib/local-agent-runtime";
 import { MAX_CHAT_IMAGES } from "../lib/chat-images";
-import type { ResumeProposalWrite } from "../lib/resume-agent-context";
-import { sendAgentChat, type ResumeTextReference } from "../services/agent-client";
+import { createCompanionResumeSummary, createResumeAgentContext, type ResumeProposalWrite } from "../lib/resume-agent-context";
+import { createComposerBudgetEstimator } from "../lib/fast-composer-budget";
+import { sendAgentChat, type ChatMessage, type ResumeTextReference } from "../services/agent-client";
+import { matchesSharedResume } from "../services/free-chat-task-client";
 import { getModelImageCapability } from "../lib/model-image-capability";
-import { AgentWorkflowStepper } from "./agent-workspace/AgentWorkflowStepper";
+import { ChatInvestigationControl } from "./agent-workspace/ChatInvestigationPicker";
+import { AgentWorkflowStepper, type AgentWorkflowStageId } from "./agent-workspace/AgentWorkflowStepper";
 import { AgentCompanionHeader } from "./agent-workspace/AgentCompanionHeader";
 import { AgentCompanionToolsPanel } from "./agent-workspace/AgentCompanionToolsPanel";
 import { AgentCompanionBanners } from "./agent-workspace/AgentCompanionBanners";
 import { AgentCompanionThread } from "./agent-workspace/AgentCompanionThread";
+import { ChatQuoteSelection } from "./agent-workspace/ChatQuoteSelection";
+import { ChatAnnotations } from "./agent-workspace/ChatAnnotations";
+import { CompanionComposerContext } from "./agent-workspace/CompanionComposerContext";
+import { MemoryNebulaLauncher } from "./agent-runs/RunLauncher";
 import { AgentCompanionCanvasPortals } from "./agent-workspace/AgentCompanionCanvasPortals";
 import { ContextLengthHintBar, ConversationThreadSwitcher } from "./agent-workspace/ConversationThreadSwitcher";
 import { useCompanionStorageAndTasks } from "./agent-workspace/useCompanionStorageAndTasks";
@@ -39,11 +47,12 @@ import { defaultChatGptClient, type ChatGptClient } from "../services/chatgpt-cl
 import type { AntigravityAcpClient } from "../services/acp-client";
 import type { NativeAccountsClient } from "../services/native-accounts-client";
 import { useRecoveryField, useWorkspaceRecovery } from "../lib/use-workspace-recovery";
-import { CompanionRecoverySchema } from "../lib/advisor-recovery";
+import { CompanionRecoverySchema, type ChatThreadSnapshot } from "../lib/advisor-recovery";
 import { privateKey } from "../lib/identity";
 import { AgentAutoSpeechToggle, useAgentSpeech, useSessionAutoSpeech } from "./AgentSpeechControl";
 import { AgentVoiceTray, AgentVoiceTriggerButton, useCompanionVoiceInput } from "./AgentVoiceInput";
 import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
+import { useConfirmOrFallback } from "./ConfirmationDialog";
 
 export interface ImportedIntakeSignal {
   token: number;
@@ -77,6 +86,8 @@ export interface AgentCompanionProps {
   nativeAccountsClient?: NativeAccountsClient;
   sendChat?: typeof sendAgentChat;
 }
+
+const EMPTY_COMPANION_THREADS: readonly ChatThreadSnapshot[] = [];
 
 export function AgentCompanion(props: AgentCompanionProps) {
   return <AgentCompanionSession key={privateKey(props.workspaceKey ?? "active-resume")} {...props} />;
@@ -148,7 +159,17 @@ function AgentCompanionSession({
   const imageCapability = getModelImageCapability(llmConfig);
   const [chatMessages, setChatMessages] = useRecoveryField(recovery, "messages");
   const autoSpeech = useSessionAutoSpeech(chatMessages, speech, open, workspaceKey);
-  const [chatDraft, setChatDraft] = useRecoveryField(recovery, "draft");
+  const { draft: chatDraft, pendingAction } = recovery.value;
+  const setRecovery = recovery.set;
+  const setChatDraft = useCallback((change: SetStateAction<string>, action?: ChatMessage["requestedAction"]) => {
+    setRecovery(prev => {
+      const draft = typeof change === "function" ? change(prev.draft) : change;
+      if (typeof change === "function" && draft === prev.draft) return prev;
+      // Editing or replacing a workflow draft releases its original output contract.
+      return { ...prev, draft, pendingAction: draft ? action : undefined };
+    });
+  }, [setRecovery]);
+  const confirmHandoff = useConfirmOrFallback();
   const [chatReferences, setChatReferences] = useRecoveryField(recovery, "references");
   const [chatAttachments, setChatAttachments] = useRecoveryField(recovery, "attachments");
 
@@ -162,11 +183,15 @@ function AgentCompanionSession({
 
   const storageAndTasks = useCompanionStorageAndTasks({
     workspaceKey,
+    latestMessageId: chatMessages.at(-1)?.id,
+    activeThreadId: recovery.value.activeThreadId,
+    threads: recovery.value.threads,
     llmConfig,
     open,
     routing,
     taskRuntime,
     setChatMessages,
+    setChatDraft,
     setChatNotice: (msg) => setChatNoticeProxyRef.current(msg),
     setChatError: (msg) => setChatErrorProxyRef.current(msg),
     t,
@@ -208,6 +233,7 @@ function AgentCompanionSession({
     chatMessages,
     setChatMessages,
     chatDraft,
+    pendingAction,
     setChatDraft,
     chatReferences,
     setChatReferences,
@@ -229,6 +255,38 @@ function AgentCompanionSession({
 
   const { agent, agentSnapshot, agentStorageAlert, storageBannerRef, taskGuidance, setTaskGuidance, taskRecoveryBusy, taskBannerRef } = storageAndTasks;
   const { account, selection, chatLoading, readingChatAttachments, handleSendChat, handleStopChat, handleStartNewChat, handleAddChatImages } = session;
+  const retryFollowUp = taskGuidance?.retryFollowUp;
+  const sharedResume = useMemo(() => session.shareResumeContext ? {
+    resumeSummary: createCompanionResumeSummary(resume),
+    resumeEditContext: factBase && resumeView ? createResumeAgentContext(factBase, resumeView, resume ?? undefined) : undefined,
+  } : undefined, [session.shareResumeContext, factBase, resumeView, resume]);
+  const { reading, clearReading, taskProgress, recoveringReply } = storageAndTasks;
+  const readingPreview = useMemo(() => {
+    if (!reading || (!chatLoading && !recoveringReply) || !sharedResume) return;
+    if (taskProgress && (taskProgress.taskId !== reading.taskId || taskProgress.status !== "running")) return;
+    return matchesSharedResume(reading.resume, sharedResume) ? reading.content : undefined;
+  }, [reading, sharedResume, taskProgress, chatLoading, recoveringReply]);
+  useEffect(() => {
+    if (reading && !readingPreview) clearReading();
+  }, [reading, readingPreview, clearReading]);
+  const grants = { resume: sharedResume, memory: session.shareAgentMemory, projects: session.mountedProjects.length > 0 };
+  const latestGrants = useRef(grants);
+  latestGrants.current = grants;
+  const retrySavedTurn = (id: string, expectedDraft?: string) => storageAndTasks.handleResumeTask(id, () => latestGrants.current,
+    expectedDraft === undefined ? undefined : {
+    content: expectedDraft, requestedAction: pendingAction, references: chatReferences, attachments: chatAttachments,
+  });
+  const retryResumeReading = taskGuidance?.code === "local_chat_context_limit" && taskGuidance.actions.includes("resume_task");
+  const sendComposer = () => {
+    if (chatLoading || taskRecoveryBusy || readingChatAttachments || agentStorageAlert) return;
+    if (!session.investigation.selected.length && (taskGuidance?.code === "model_output_incomplete" || taskGuidance?.code === "decision_repair_exhausted"
+        || retryResumeReading) && taskGuidance.taskId
+        && chatDraft.trim() && !chatAttachments.length && !chatReferences.length) {
+      void retrySavedTurn(taskGuidance.taskId, chatDraft);
+      return;
+    }
+    void handleSendChat();
+  };
 
   const companionVoice = useCompanionVoiceInput({
     active: open,
@@ -320,12 +378,177 @@ function AgentCompanionSession({
     }
     return undefined;
   }, [chatMessages]);
+  const surfaceVisible = Boolean(sidebar || open);
+  const composerBudgetSettings = useMemo(() => {
+    if (!surfaceVisible) return undefined;
+    const runtime = taskRuntime.runtime;
+    if (
+      runtime.kind !== "model" ||
+      runtime.modelSettings.provider !== "ollama" ||
+      chatAttachments.length ||
+      chatMessages.some((message) => message.attachments?.length)
+    ) {
+      return undefined;
+    }
+    let binding;
+    try {
+      binding = careerRuntimeBinding(runtime);
+      if (!usesLocalChatBudget(binding)) return undefined;
+    } catch {
+      return undefined;
+    }
+    const meta = lastAssistantMessage?.meta;
+    const priorWindow =
+      meta?.source === "agent-host" &&
+      meta.provider === "ollama" &&
+      meta.model === runtime.modelSettings.model &&
+      binding.label === `${meta.providerLabel} · ${meta.model}`
+        ? meta.runTrace?.contextBudget?.windowTokens
+        : undefined;
+    const referenceDate =
+      sharedResume?.resumeEditContext?.diagnostics?.referenceDate ?? new Date().toISOString().slice(0, 10);
+    const estimator = createComposerBudgetEstimator({
+      messages: chatMessages,
+      sharedResume,
+      referenceDate,
+      windowTokens: priorWindow,
+    });
+    return { estimator, previousWindow: Boolean(priorWindow) };
+  }, [
+    surfaceVisible,
+    taskRuntime.runtime,
+    chatAttachments.length,
+    chatMessages,
+    sharedResume,
+    lastAssistantMessage,
+  ]);
+  const composerContext = useMemo(() => {
+    if (!composerBudgetSettings) return undefined;
+    const { budget, canPage } = composerBudgetSettings.estimator.estimateDraft(chatDraft, chatReferences);
+    return { budget, canPage, previousWindow: composerBudgetSettings.previousWindow };
+  }, [composerBudgetSettings, chatDraft, chatReferences]);
   const keepChatAtBottom = useCallback(() => { const thread = chatThreadRef.current; if (chatAutoScrollRef.current && thread) thread.scrollTop = thread.scrollHeight; }, []);
   const handleChatScroll = useCallback(() => {
     const thread = chatThreadRef.current;
     if (thread) chatAutoScrollRef.current = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 36;
     return chatAutoScrollRef.current;
   }, []);
+
+  const threadHandlersRef = useRef({
+    session,
+    handleSendChat,
+    handleStartNewChat,
+    setOpen,
+    setChatDraft,
+    setChatReferences,
+    setChatAttachments,
+    onNavigateToResume,
+    onOpenJobSearch,
+  });
+  threadHandlersRef.current = {
+    session,
+    handleSendChat,
+    handleStartNewChat,
+    setOpen,
+    setChatDraft,
+    setChatReferences,
+    setChatAttachments,
+    onNavigateToResume,
+    onOpenJobSearch,
+  };
+
+  const handleSelectWorkflowStageStable = useCallback(
+    (stage: AgentWorkflowStageId) =>
+      threadHandlersRef.current.session.handleSelectWorkflowStage(stage),
+    [],
+  );
+  const handleDismissIntakeStable = useCallback(
+    () => threadHandlersRef.current.session.setProactiveIntake(null),
+    [],
+  );
+  const handleDecideProposalStable = useCallback(
+    (key: string, action: NonNullable<ChatMessage["actions"]>[number], approve: boolean) =>
+      void threadHandlersRef.current.session.proposalReview.decide(key, action, approve),
+    [],
+  );
+  const handleMarkClarificationSubmittedStable = useCallback(
+    (key: string, formattedAnswer: string) =>
+      threadHandlersRef.current.session.setSubmittedClarifications((prev) => ({
+        ...prev,
+        [key]: formattedAnswer,
+      })),
+    [],
+  );
+  const handleApproveResumeShareStable = useCallback(
+    (key: string, continuePrompt: string) =>
+      threadHandlersRef.current.session.handleApproveResumeShareRequest(key, continuePrompt),
+    [],
+  );
+  const handleSendChatStable = useCallback<typeof handleSendChat>(
+    (nextPrompt, options) => threadHandlersRef.current.handleSendChat(nextPrompt, options),
+    [],
+  );
+  const handleNavigateToResumeCallback = useCallback(() => {
+    threadHandlersRef.current.setOpen(false);
+    threadHandlersRef.current.onNavigateToResume?.();
+  }, []);
+  const handleSelectGuidePromptStable = useCallback((suggestion: string) => {
+    threadHandlersRef.current.setChatDraft((cur) => (cur.trim() ? `${cur.trim()}\n\n${suggestion}` : suggestion));
+    chatComposerRef.current?.focus();
+  }, []);
+  const handleOpenJobSearchCallback = useCallback(() => {
+    threadHandlersRef.current.setOpen(false);
+    threadHandlersRef.current.onOpenJobSearch?.();
+  }, []);
+  const handleRemoveReferenceStable = useCallback(
+    (index: number) => threadHandlersRef.current.setChatReferences((prev) => prev.filter((_, i) => i !== index)),
+    [],
+  );
+  const handleRemoveAttachmentStable = useCallback(
+    (index: number) => threadHandlersRef.current.setChatAttachments((prev) => prev.filter((_, i) => i !== index)),
+    [],
+  );
+  const handleRetrySendStable = useCallback(() => void threadHandlersRef.current.handleSendChat(), []);
+  const handleStartNewThreadStable = useCallback(() => threadHandlersRef.current.handleStartNewChat(true), []);
+  const handleSelectThreadStable = useCallback(
+    (threadId: string) => threadHandlersRef.current.session.handleSelectThread(threadId),
+    [],
+  );
+  const handleDeleteThreadStable = useCallback(
+    (threadId: string) => threadHandlersRef.current.session.handleDeleteThread(threadId),
+    [],
+  );
+  const handleCloseCompanion = useCallback(() => setOpen(false), [setOpen]);
+  const handleToggleShareMemory = useCallback(
+    (value: boolean) => {
+      if (!value) threadHandlersRef.current.session.handleStopChat();
+      threadHandlersRef.current.session.setShareAgentMemory(value);
+    },
+    [],
+  );
+  const handleToggleProviderExpanded = useCallback(() => setProviderExpanded((cur) => !cur), []);
+  const handleProbeProvider = useCallback(() => void storageAndTasks.probeProvider(), [storageAndTasks]);
+  const handleToggleTools = useCallback(() => setToolsExpanded((cur) => !cur), []);
+  const handleToggleRuntimeExpanded = useCallback(() => setRuntimeExpanded((cur) => !cur), []);
+  const handleToggleQuickRun = useCallback(() => setQuickRunExpanded((cur) => !cur), []);
+  const handleForceRefresh = useCallback(() => void refresh(true), [refresh]);
+  const recoveryDownloadRef = useRef(recovery.download);
+  recoveryDownloadRef.current = recovery.download;
+  const handleRecoveryDownloadStable = useCallback(() => recoveryDownloadRef.current(), []);
+  const recoveryHeaderProps = useMemo(
+    () => ({ error: recovery.error, restored: recovery.restored, download: handleRecoveryDownloadStable }),
+    [recovery.error, recovery.restored, handleRecoveryDownloadStable],
+  );
+
+  const stoppedTools = useMemo(
+    () =>
+      session.stoppedRunTools?.taskId === storageAndTasks.taskProgress?.taskId
+        ? session.stoppedRunTools?.tools
+        : storageAndTasks.recoveryExecutionState?.taskId === storageAndTasks.taskProgress?.taskId
+          ? storageAndTasks.recoveryExecutionState?.toolCalls
+          : undefined,
+    [session.stoppedRunTools, storageAndTasks.taskProgress?.taskId, storageAndTasks.recoveryExecutionState],
+  );
   const sharedRunning = agentSnapshot?.data.tasks.filter((task) => task.status === "running").length ?? 0;
 
   return (
@@ -337,8 +560,8 @@ function AgentCompanionSession({
               sidebar={Boolean(sidebar)}
               online={online}
               availableCount={available.length}
-              onClose={() => setOpen(false)}
-              recovery={recovery}
+              onClose={handleCloseCompanion}
+              recovery={recoveryHeaderProps}
               agent={agent}
               agentSnapshot={agentSnapshot}
               routing={routing}
@@ -348,12 +571,12 @@ function AgentCompanionSession({
               chatLoading={chatLoading}
               chatGptClient={chatGptClient}
               shareAgentMemory={session.shareAgentMemory}
-              onToggleShareAgentMemory={(value) => { if (!value) handleStopChat(); session.setShareAgentMemory(value); }}
+              onToggleShareAgentMemory={handleToggleShareMemory}
               providerCheck={storageAndTasks.providerCheck}
               providerMessage={storageAndTasks.providerMessage}
               providerExpanded={providerExpanded}
-              onToggleProviderExpanded={() => setProviderExpanded((cur) => !cur)}
-              onProbeProvider={() => void storageAndTasks.probeProvider()}
+              onToggleProviderExpanded={handleToggleProviderExpanded}
+              onProbeProvider={handleProbeProvider}
               onOpenAiConfig={onOpenAiConfig}
               t={t}
             />
@@ -376,10 +599,10 @@ function AgentCompanionSession({
                   runtimeExpanded={runtimeExpanded}
                   quickRunExpanded={quickRunExpanded}
                   prompt={prompt}
-                  onToggleTools={() => setToolsExpanded((cur) => !cur)}
-                  onToggleRuntimeExpanded={() => setRuntimeExpanded((cur) => !cur)}
-                  onToggleQuickRun={() => setQuickRunExpanded((cur) => !cur)}
-                  onRefresh={() => void refresh(true)}
+                  onToggleTools={handleToggleTools}
+                  onToggleRuntimeExpanded={handleToggleRuntimeExpanded}
+                  onToggleQuickRun={handleToggleQuickRun}
+                  onRefresh={handleForceRefresh}
                   onPromptChange={setPrompt}
                   t={t}
                 />
@@ -409,7 +632,7 @@ function AgentCompanionSession({
                   <div className="agent-companion-chat-heading-actions">
                     <div className="agent-companion-chat-heading-threads">
                       <ConversationThreadSwitcher
-                        threads={recovery.value.threads ?? []}
+                        threads={recovery.value.threads ?? EMPTY_COMPANION_THREADS}
                         activeThreadId={recovery.value.activeThreadId}
                         currentMessages={chatMessages}
                         disabled={chatLoading || taskRecoveryBusy}
@@ -419,9 +642,9 @@ function AgentCompanionSession({
                         showNewWhenEmpty={false}
                         newButtonTestId="agent-companion-new-chat"
                         historyButtonTestId="agent-companion-thread-history"
-                        onStartNewThread={() => handleStartNewChat(true)}
-                        onSelectThread={session.handleSelectThread}
-                        onDeleteThread={session.handleDeleteThread}
+                        onStartNewThread={handleStartNewThreadStable}
+                        onSelectThread={handleSelectThreadStable}
+                        onDeleteThread={handleDeleteThreadStable}
                         t={t}
                       />
                     </div>
@@ -437,9 +660,11 @@ function AgentCompanionSession({
                   </div>
                 </div>
                 {factBase && resumeView && resume && (
-                  <AgentWorkflowStepper t={t} isDark={theme === "dark"} hasIntake={Boolean(session.proactiveIntake)} intakeSubmitted={Boolean(session.proactiveSubmittedSummary)} pendingFactAudits={session.pendingFactAudits} mountedProjectsCount={session.mountedProjects.length} hasRefactorPlan={Boolean(session.latestRefactorPlanCard)} interviewNotesCount={session.interviewNotesCount} estimatedPages={session.proactiveIntake?.diagnostics.estimatedPages} onSelectStage={session.handleSelectWorkflowStage} />
+                  <AgentWorkflowStepper t={t} isDark={theme === "dark"} hasIntake={Boolean(session.proactiveIntake)} intakeSubmitted={Boolean(session.proactiveSubmittedSummary)} pendingFactAudits={session.pendingFactAudits} mountedProjectsCount={session.mountedProjects.length} hasRefactorPlan={Boolean(session.latestRefactorPlanCard)} interviewNotesCount={session.interviewNotesCount} estimatedPages={session.proactiveIntake?.diagnostics.estimatedPages} onSelectStage={handleSelectWorkflowStageStable} />
                 )}
 
+                <ChatQuoteSelection key={"quote-" + recovery.value.activeThreadId} threadRef={chatThreadRef}
+                  composerRef={chatComposerRef} references={chatReferences} setReferences={setChatReferences} t={t} />
                 <AgentCompanionThread
                   key={recovery.value.activeThreadId ?? "legacy-companion"}
                   chatThreadRef={chatThreadRef}
@@ -462,11 +687,17 @@ function AgentCompanionSession({
                   mountedProjects={session.mountedProjects}
                   onFactAuditDecision={session.handleFactAuditDecision}
                   onMountedProjectsChange={session.setMountedProjects}
-                  onDismissIntake={() => session.setProactiveIntake(null)}
+                  onDismissIntake={handleDismissIntakeStable}
                   onIntakeSubmitted={session.setProactiveSubmittedSummary}
                   speech={speech}
                   postRunSummaries={session.postRunSummaries}
-                  liveExecutionState={session.liveExecutionState}
+                  liveExecutionState={storageAndTasks.recoveringReply ? storageAndTasks.recoveryExecutionState : session.liveExecutionState}
+                  liveTaskProgress={storageAndTasks.taskProgress}
+                  readingPreview={readingPreview}
+                  stoppedTools={stoppedTools}
+                  recoveringReply={storageAndTasks.recoveringReply}
+                  readReplyTrace={storageAndTasks.readReplyTrace}
+                  onRestoreA2ui={taskRecoveryBusy ? undefined : storageAndTasks.handleSyncTaskHistory}
                   liveModelLabel={taskRuntime.label}
                   liveEffort={activeEffort}
                   typingReplyId={session.typingReplyId}
@@ -475,30 +706,28 @@ function AgentCompanionSession({
                   copiedActionId={session.copiedActionId}
                   onCopyAction={session.handleCopyAction}
                   resumeProposalStates={session.proposalReview.states}
-                  onDecideProposal={(key, action, approve) => void session.proposalReview.decide(key, action, approve)}
+                  onDecideProposal={handleDecideProposalStable}
                   submittedClarifications={session.submittedClarifications}
-                  onMarkClarificationSubmitted={(key, formattedAnswer) => session.setSubmittedClarifications((prev) => ({ ...prev, [key]: formattedAnswer }))}
+                  onMarkClarificationSubmitted={handleMarkClarificationSubmittedStable}
                   resumeShareRequestStates={session.resumeShareRequestStates}
-                  onApproveResumeShareRequest={session.handleApproveResumeShareRequest}
+                  onApproveResumeShareRequest={handleApproveResumeShareStable}
                   onDismissResumeShareRequest={session.handleDismissResumeShareRequest}
-                  onSendChat={handleSendChat}
+                  onSendChat={handleSendChatStable}
                   onOpenStrategyBriefing={session.setActiveBriefing}
                   onOpenRefactorPlan={resumeDoc && onApplyRefactorDocument ? session.setActiveRefactorPlan : undefined}
-                  onSelectGuidePrompt={(suggestion) => {
-                    setChatDraft((cur) => (cur.trim() ? `${cur.trim()}\n\n${suggestion}` : suggestion));
-                    chatComposerRef.current?.focus();
-                  }}
-                  onOpenJobSearch={onOpenJobSearch ? () => { setOpen(false); onOpenJobSearch(); } : undefined}
-                  onRemoveReference={(index) => setChatReferences((prev) => prev.filter((_, i) => i !== index))}
-                  onRemoveAttachment={(index) => setChatAttachments((prev) => prev.filter((_, i) => i !== index))}
+                  onNavigateToResume={onNavigateToResume ? handleNavigateToResumeCallback : undefined}
+                  onSelectGuidePrompt={handleSelectGuidePromptStable}
+                  onOpenJobSearch={onOpenJobSearch ? handleOpenJobSearchCallback : undefined}
+                  onRemoveReference={handleRemoveReferenceStable}
+                  onRemoveAttachment={handleRemoveAttachmentStable}
                   onOpenAiConfig={onOpenAiConfig}
                   chatGptClient={chatGptClient}
                   acpClient={acpClient}
                   nativeAccountsClient={nativeAccountsClient}
                   onQuotaSwitched={session.handleQuotaSwitched}
                   onOpenModelPicker={openCompanionModelPicker}
-                  onRetrySend={() => void handleSendChat()}
-                  onStartNewThread={() => handleStartNewChat(true)}
+                  onRetrySend={handleRetrySendStable}
+                  onStartNewThread={handleStartNewThreadStable}
                   onOpenBudget={openSharedBudget}
                   rootScopeKey={session.sessionRootScopeKey}
                 />
@@ -519,8 +748,10 @@ function AgentCompanionSession({
                   taskGuidance={taskGuidance}
                   taskBannerRef={taskBannerRef}
                   taskRecoveryBusy={taskRecoveryBusy}
+                  taskRecovery={storageAndTasks.taskRecovery}
                   chatLoading={chatLoading}
-                  canRetrySend={Boolean(chatDraft.trim() || chatReferences.length > 0 || chatAttachments.length > 0)}
+                  canRetrySend={Boolean(retryFollowUp || chatDraft.trim() || chatReferences.length > 0 || chatAttachments.length > 0)}
+                  canHandoff={Boolean(chatDraft.trim()) && !taskRuntime.error}
                   rootScopeKey={session.sessionRootScopeKey}
                   chatGptClient={chatGptClient}
                   acpClient={acpClient}
@@ -528,10 +759,21 @@ function AgentCompanionSession({
                   onDismissTaskGuidance={() => setTaskGuidance(null)}
                   onQuotaSwitched={session.handleQuotaSwitched}
                   onOpenModelPicker={openCompanionModelPicker}
-                  onRetrySend={() => void handleSendChat()}
+                  onRetrySend={() => retryFollowUp
+                    ? void handleSendChat(retryFollowUp.content, { replyRetry: true, interviewBriefing: retryFollowUp.interviewBriefing, requestedAction: retryFollowUp.requestedAction })
+                    : void handleSendChat()}
                   onOpenModels={() => { if (sidebar) sidebar.show("settings"); else onOpenAiConfig(); }}
                   onSyncTaskHistory={(id) => void storageAndTasks.handleSyncTaskHistory(id)}
-                  onResumeTask={(id) => void storageAndTasks.handleResumeTask(id)}
+                  onResumeTask={(id) => void retrySavedTurn(id, retryResumeReading && !retryFollowUp ? chatDraft : undefined)}
+                  onHandoffTask={(id) => {
+                    void (async () => {
+                      const confirmed = await confirmHandoff(
+                        t("新模型会收到已完成的历史对话文字和当前草稿。文字可能包含先前提过的个人信息。附件、简历引用与共享授权留在原任务中。", "The new model will receive completed chat text and your current draft. The text may mention personal information. Attachments, resume references and sharing grants stay with the original task."),
+                        { title: t("用当前模型继续对话", "Continue with selected model"), confirmLabel: t("确认并发送", "Confirm and send") },
+                      );
+                      if (confirmed) void handleSendChat(undefined, { handoffTaskId: id });
+                    })();
+                  }}
                   onStartNewChat={() => handleStartNewChat(true)}
                   onOpenBudget={openSharedBudget}
                   onOpenAiConfig={onOpenAiConfig}
@@ -543,11 +785,15 @@ function AgentCompanionSession({
                   threadKey={recovery.value.activeThreadId ?? "legacy-companion"}
                   disabled={chatLoading || taskRecoveryBusy}
                   isDark={theme === "dark"}
-                  onStartNewThread={() => handleStartNewChat(true)}
+                  onStartNewThread={handleStartNewThreadStable}
                   t={t}
                 />
 
                 <div className="agent-companion-chat-compose">
+                  {chatReferences.some(reference => reference.type === "assistant_text") && (
+                    <ChatAnnotations key={recovery.value.activeThreadId} references={chatReferences} setReferences={setChatReferences} t={t} />
+                  )}
+                  <ChatInvestigationControl picker={session.investigation} t={t} disabled={chatLoading || taskRecoveryBusy || readingChatAttachments || Boolean(agentStorageAlert)} />
                   <AgentVoiceTray voice={companionVoice} disabled={chatLoading || readingChatAttachments || Boolean(agentStorageAlert)} t={t} />
                   <input
                     ref={chatImageInputRef}
@@ -581,7 +827,7 @@ function AgentCompanionSession({
                       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                       if (event.key === "Enter" && !event.shiftKey) {
                         event.preventDefault();
-                        void handleSendChat();
+                        sendComposer();
                       }
                     }}
                     placeholder={
@@ -597,10 +843,18 @@ function AgentCompanionSession({
                     </button>
                     <AgentVoiceTriggerButton voice={companionVoice} disabled={chatLoading || readingChatAttachments || Boolean(agentStorageAlert)} t={t} />
                     <ChatGptComposerMenu llmConfig={llmConfig} disabled={chatLoading} compact client={chatGptClient} acpClient={acpClient} nativeAccountsClient={nativeAccountsClient} onOpenAiConfig={onOpenAiConfig} />
+                    <MemoryNebulaLauncher placement="context" label={t("记忆星云", "Memory")} />
+                    {composerContext && <CompanionComposerContext
+                      key={recovery.value.activeThreadId ?? "legacy-companion"}
+                      {...composerContext}
+                      hidden={!chatDraft.trim() && !chatReferences.length}
+                      taskId={storageAndTasks.taskProgress?.taskId ?? chatMessages.at(-1)?.meta?.taskId}
+                      t={t}
+                    />}
                     {chatLoading ? (
                       <button type="button" className="agent-companion-chat-send agent-companion-stop-chat" aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} title={t("停止并修改", "Stop and edit")} onClick={handleStopChat}><Square size={13} /></button>
                     ) : (
-                      <button type="button" className="agent-companion-chat-send" aria-label={t("发送消息", "Send message")} title={agentStorageAlert ? t("请先处理上方本地记录冲突后再发送", "Resolve the local record conflict above before sending") : undefined} onClick={() => void handleSendChat()} disabled={Boolean(agentStorageAlert) || readingChatAttachments || (chatAttachments.length > 0 && imageCapability === "unsupported") || (!chatDraft.trim() && chatReferences.length === 0 && chatAttachments.length === 0)}><Send size={13} /></button>
+                      <button type="button" className="agent-companion-chat-send" aria-label={t("发送消息", "Send message")} title={agentStorageAlert ? t("请先处理上方本地记录冲突后再发送", "Resolve the local record conflict above before sending") : undefined} onClick={sendComposer} disabled={Boolean(agentStorageAlert) || taskRecoveryBusy || readingChatAttachments || (chatAttachments.length > 0 && imageCapability === "unsupported") || (!chatDraft.trim() && chatReferences.length === 0 && chatAttachments.length === 0)}><Send size={13} /></button>
                     )}
                   </div>
                 </div>
@@ -633,9 +887,11 @@ function AgentCompanionSession({
         </button>
       )}
       <AgentCompanionCanvasPortals
+        key={recovery.value.activeThreadId ?? "legacy-companion"}
         activeRefactorPlan={session.activeRefactorPlan}
         activeBriefing={session.activeBriefing}
         resumeDoc={resumeDoc}
+        mountedProjects={session.mountedProjects}
         onApplyRefactorDocument={onApplyRefactorDocument}
         isDark={theme === "dark"}
         t={t}
@@ -645,7 +901,7 @@ function AgentCompanionSession({
         onCloseBriefing={() => session.setActiveBriefing(null)}
         onOpenJobSearch={onOpenJobSearch}
         onNavigateToResume={onNavigateToResume}
-        onSendFollowUp={(followPrompt) => void handleSendChat(followPrompt)}
+        onSendFollowUp={handleSendChat}
         chatBusy={chatLoading}
       />
     </div>

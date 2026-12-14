@@ -38,8 +38,10 @@ export interface AgentCompanionBannersProps {
   taskGuidance: CompanionTaskGuidance | null;
   taskBannerRef: RefObject<HTMLElement | null>;
   taskRecoveryBusy: boolean;
+  taskRecovery: "sync" | "resume" | null;
   chatLoading: boolean;
   canRetrySend: boolean;
+  canHandoff: boolean;
   rootScopeKey?: string;
   chatGptClient: ChatGptClient;
   acpClient?: AntigravityAcpClient;
@@ -51,6 +53,7 @@ export interface AgentCompanionBannersProps {
   onOpenModels: () => void;
   onSyncTaskHistory: (taskId: string) => void;
   onResumeTask: (taskId: string) => void;
+  onHandoffTask: (taskId: string) => void;
   onStartNewChat: () => void;
   onOpenBudget: () => void;
   onOpenAiConfig: () => void;
@@ -73,8 +76,10 @@ export function AgentCompanionBanners({
   taskGuidance,
   taskBannerRef,
   taskRecoveryBusy,
+  taskRecovery,
   chatLoading,
   canRetrySend,
+  canHandoff,
   rootScopeKey,
   chatGptClient,
   acpClient,
@@ -86,6 +91,7 @@ export function AgentCompanionBanners({
   onOpenModels,
   onSyncTaskHistory,
   onResumeTask,
+  onHandoffTask,
   onStartNewChat,
   onOpenBudget,
   onOpenAiConfig,
@@ -253,8 +259,8 @@ export function AgentCompanionBanners({
                   disabled={taskRecoveryBusy || chatLoading}
                   onClick={() => onSyncTaskHistory(taskGuidance.taskId!)}
                 >
-                  <RefreshCw size={12} className={taskRecoveryBusy ? "is-spinning" : ""} aria-hidden="true" />
-                  <span>{taskRecoveryBusy ? t("正在同步…", "Syncing…") : t("同步原对话记录", "Sync saved thread")}</span>
+                  <RefreshCw size={12} className={taskRecovery === "sync" ? "is-spinning" : ""} aria-hidden="true" />
+                  <span>{taskRecovery === "sync" ? t("正在同步…", "Syncing…") : t("同步原对话记录", "Sync saved thread")}</span>
                 </button>
               )}
               {taskGuidance.actions.includes("resume_task") && taskGuidance.taskId && (
@@ -265,7 +271,20 @@ export function AgentCompanionBanners({
                   onClick={() => onResumeTask(taskGuidance.taskId!)}
                 >
                   <Play size={12} aria-hidden="true" />
-                  <span>{t("继续原对话", "Resume thread")}</span>
+                  <span>{taskRecovery === "resume" ? t("正在恢复…", "Resuming…")
+                    : taskGuidance.code === "model_output_incomplete" ? t("原处重试简短答复", "Retry here with a shorter reply")
+                    : taskGuidance.code === "local_chat_context_limit" ? t("原处重试", "Retry this turn") : t("继续原对话", "Resume thread")}</span>
+                </button>
+              )}
+              {taskGuidance.actions.includes("handoff_task") && taskGuidance.taskId && (
+                <button
+                  type="button"
+                  className={taskGuidance.primaryAction === "handoff_task" ? "is-primary" : undefined}
+                  disabled={!canHandoff || taskRecoveryBusy || chatLoading}
+                  onClick={() => onHandoffTask(taskGuidance.taskId!)}
+                >
+                  <Cpu size={12} aria-hidden="true" />
+                  <span>{t("用当前模型继续", "Continue with selected model")}</span>
                 </button>
               )}
               {taskGuidance.actions.includes("start_new_chat") && !taskGuidance.actions.includes("open_budget") && (

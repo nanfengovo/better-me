@@ -102,9 +102,9 @@ export function useComposerRuntimeControllers({
     && !modelError
     && !error
     && !waiting
-    && !operation
     && Boolean(selection.profileId)
     && activeProfile?.id === selection.profileId
+    && modelsLoadedFor === selection.profileId
     && models.some(item => item.slug === selection.model);
 
   useEffect(() => {
@@ -123,7 +123,7 @@ export function useComposerRuntimeControllers({
     if (!connectedWithSharing || blocked || Boolean(error) || Boolean(modelError) || modelsLoadedFor === activeProfile?.id) {
       agent.setChatGptReady(ready);
     }
-  }, [agent, activeProfile?.id, blocked, connectedWithSharing, error, isChatGptSelected, modelError, modelsLoadedFor, ready, state]);
+  }, [agent, activeProfile?.id, blocked, connectedWithSharing, error, isChatGptSelected, modelError, modelsLoadedFor, ready, selection.model, state]);
 
   useEffect(() => {
     if (selection.kind === "chatgpt") {
@@ -332,7 +332,11 @@ export function useComposerRuntimeControllers({
         if (routing?.enabled && routing.policy) {
           void routing.update({ ...routing.policy, mode: "legacy" }).catch(() => undefined);
         }
-        agent.setSelection({ kind: "chatgpt", profileId: completedId, model: latestModelByProfile.current[completedId] ?? "" });
+        const current = agent.getSnapshot().data.selection;
+        if (current.kind !== "chatgpt" || current.profileId !== completedId) {
+          agent.setSelection({ kind: "chatgpt", profileId: completedId, model: latestModelByProfile.current[completedId] ?? "" });
+        }
+        setRefreshTick(tick => tick + 1);
       }
       notifyChatGptStateChanged();
     }
@@ -366,10 +370,15 @@ export function useComposerRuntimeControllers({
     setLoadingModels(true);
     const targetId = activeProfileId;
     void client.models(targetId, controller.signal)
-      .then(next => { if (!controller.signal.aborted && alive.current) setModels(next); })
+      .then(next => {
+        if (controller.signal.aborted || !alive.current) return;
+        setModels(next);
+        if (activeProfile?.issue?.kind === "auth") void refreshState(controller.signal).catch(() => undefined);
+      })
       .catch(err => {
         if (!controller.signal.aborted && alive.current) {
           setModelError(err instanceof Error ? err.message : t("模型目录暂不可读。", "Could not load models."));
+          void refreshState(controller.signal).catch(() => undefined);
         }
       })
       .finally(() => {
@@ -379,7 +388,9 @@ export function useComposerRuntimeControllers({
         }
       });
     return () => controller.abort();
-  }, [shouldHydrateChatGpt, client, activeProfileId, activeProfileState, refreshTick, t]);
+    // The current issue only decides whether to reread Host status after this lookup.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shouldHydrateChatGpt, client, activeProfileId, activeProfileState, refreshState, refreshTick, t]);
 
   useEffect(() => {
     if (!waiting) return;
@@ -483,13 +494,12 @@ export function useComposerRuntimeControllers({
   }
 
   function handleSelectProfile(nextProfileId: string) {
-    if (!nextProfileId || busy) return;
+    if (!nextProfileId || busy || (nextProfileId === activeProfile?.id && nextProfileId === state?.activeProfileId)) return;
     void runAction("select-profile", async () => {
       const next = await client.selectProfile(nextProfileId);
       if (!alive.current) return;
       setState(next);
-      setModels([]);
-      if (isChatGptSelected) {
+      if (isChatGptSelected && nextProfileId !== selection.profileId) {
         switchToLegacyMode("chatgpt", nextProfileId, latestModelByProfile.current[nextProfileId] ?? "");
       }
       notifyChatGptStateChanged();

@@ -1,15 +1,18 @@
 /** @jsxRuntime automatic */
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
+import type { HarvestedProjectEvidence } from "@better-me/agent-contracts";
 import type { BetterMeDocument } from "@better-me/storage";
 import type { UiTranslator } from "../../lib/ui-preferences";
-import { ResumeRefactorCanvas, type ResumeRefactorPlanViewData } from "./ResumeRefactorCanvas";
-import { StrategyBriefingCanvas, type StrategyBriefingData } from "./StrategyBriefingCanvas";
+import type { ResumeRefactorPlanViewData } from "../../services/agent-client";
+import { ResumeRefactorCanvas } from "./ResumeRefactorCanvas";
+import { StrategyBriefingCanvas, useStrategyRequest, type StrategyBriefingData, type StrategyFollowUp } from "./StrategyBriefingCanvas";
 
 export interface AgentCompanionCanvasPortalsProps {
   activeRefactorPlan: ResumeRefactorPlanViewData | null;
   activeBriefing: StrategyBriefingData | null;
   resumeDoc?: BetterMeDocument | null;
+  mountedProjects?: readonly HarvestedProjectEvidence[];
   onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string) => Promise<boolean> | boolean;
   isDark: boolean;
   t: UiTranslator;
@@ -19,7 +22,7 @@ export interface AgentCompanionCanvasPortalsProps {
   onCloseBriefing: () => void;
   onOpenJobSearch?: (query?: string) => void;
   onNavigateToResume?: () => void;
-  onSendFollowUp: (prompt: string) => void;
+  onSendFollowUp: StrategyFollowUp;
   chatBusy: boolean;
 }
 
@@ -27,6 +30,7 @@ export function AgentCompanionCanvasPortals({
   activeRefactorPlan,
   activeBriefing,
   resumeDoc,
+  mountedProjects,
   onApplyRefactorDocument,
   isDark,
   t,
@@ -39,6 +43,7 @@ export function AgentCompanionCanvasPortals({
   onSendFollowUp,
   chatBusy,
 }: AgentCompanionCanvasPortalsProps) {
+  const request = useStrategyRequest(activeBriefing, t);
   useEffect(() => {
     if (!activeBriefing && !activeRefactorPlan) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -73,6 +78,7 @@ export function AgentCompanionCanvasPortals({
               <ResumeRefactorCanvas
                 plan={activeRefactorPlan}
                 doc={resumeDoc}
+                mountedProjects={mountedProjects}
                 isDark={isDark}
                 t={t}
                 copiedId={copiedId}
@@ -98,6 +104,7 @@ export function AgentCompanionCanvasPortals({
             <div className="companion-canvas-sheet">
               <StrategyBriefingCanvas
                 briefing={activeBriefing}
+                request={request}
                 isDark={isDark}
                 t={t}
                 copiedId={copiedId}
@@ -119,9 +126,9 @@ export function AgentCompanionCanvasPortals({
                       }
                     : undefined
                 }
-                onSendFollowUp={(followPrompt) => {
+                onSendFollowUp={(followPrompt, options) => {
                   onCloseBriefing();
-                  onSendFollowUp(followPrompt);
+                  onSendFollowUp(followPrompt, options);
                 }}
                 chatBusy={chatBusy}
               />

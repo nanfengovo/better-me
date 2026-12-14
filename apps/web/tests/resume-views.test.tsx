@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createInitialDocument } from "@better-me/storage";
 import { careerTaskSourceFingerprint, createCareerTaskResume } from "@better-me/core";
-import { addResumeView, duplicateResumeView, removeResumeView, resumeNamesByOpportunity } from "../src/lib/resume-views";
+import { addResumeView, duplicateResumeView, isolateJobDraft, openJobDraft, removeResumeView, resumeNamesByOpportunity, selectJobBase, selectJobLanguage } from "../src/lib/resume-views";
 
 test("multiple views keep one factual source and distinct stable identities", () => {
   const original = createInitialDocument();
@@ -45,6 +45,48 @@ test("a job-specific copy preserves deliberate exclusions and isolates nested pr
   copy.layout!.accentColor = "#654321";
   assert.equal(view.layout.accentColor, "#123456");
   assert.equal(next.factBase, document.factBase);
+  assert.notEqual(copy.isolatedFactBase?.experiences, document.factBase.experiences);
+  assert.deepEqual(copy.isolatedFactBase?.experiences, document.factBase.experiences);
+});
+
+test("job language uses a bilingual copy and reuses an existing matching edition without changing the master", () => {
+  const master = createInitialDocument();
+  const en = selectJobLanguage(master, "job", "en");
+  assert.equal(master.resumeViews[0]!.locale, "zh");
+  assert.equal(en.resumeViews.at(-1)!.locale, "en");
+  assert.equal(en.resumeViews.at(-1)!.targetJdId, "job");
+  assert.equal(selectJobLanguage(en, "different-job", "zh"), en);
+  const zh = selectJobLanguage(en, "job", "zh");
+  assert.equal(selectJobLanguage(zh, "job", "en").activeResumeId, en.activeResumeId);
+  assert.equal(selectJobBase(en, "other-job").activeResumeId, master.activeResumeId);
+});
+
+test("J03: repeat, reload and switch jobs without propagating job-specific wording", () => {
+  const master = createInitialDocument();
+  const job = { id: "payments", company: "Northwind", title: "Engineer" };
+  const a = openJobDraft(master, job);
+  const original = master.factBase.profile.headline!.zh;
+  a.resumeViews.at(-1)!.isolatedFactBase!.profile.headline!.zh = "XYZ-42";
+  assert.equal(openJobDraft(a, job), a);
+  assert.equal(selectJobBase(a, "logistics").activeResumeId, master.activeResumeId);
+  const b = openJobDraft(a, { ...job, id: "logistics" });
+  assert.equal(b.resumeViews.at(-1)?.isolatedFactBase?.profile.headline?.zh, original);
+  const again = openJobDraft(JSON.parse(JSON.stringify(b)), job);
+  assert.equal(again.activeResumeId, a.activeResumeId);
+  assert.equal(again.resumeViews.length, 3);
+  assert.equal(again.resumeViews[1]?.isolatedFactBase?.profile.headline?.zh, "XYZ-42");
+  assert.equal(again.factBase.profile.headline?.zh, original);
+});
+
+test("legacy shared job drafts split only once without copying the import or statement ledger", () => {
+  const original = createInitialDocument();
+  original.resumeViews[0]!.targetJdId = "legacy";
+  const next = isolateJobDraft(original);
+  const facts = next.resumeViews[0]!.isolatedFactBase!;
+  assert.notEqual(facts.experiences, original.factBase.experiences);
+  assert.equal(facts.importSource, undefined);
+  assert.equal(isolateJobDraft(next), next);
+  assert.equal(original.resumeViews[0]!.isolatedFactBase, undefined);
 });
 
 test("removing a view preserves facts, chooses a surviving view and protects the final one", () => {

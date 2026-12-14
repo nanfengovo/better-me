@@ -142,7 +142,9 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
     observedAt: "",
     warning: t("这条回复没有可验证的模型来源信息。", "This reply has no verifiable model provenance."),
   };
-  const statusIcon = safeMeta.status === "ready"
+  const awaitingInput = safeMeta.status === "ready" && safeMeta.runTrace?.activity?.at(-1)?.assessment === "needs_input";
+  const statusText = awaitingInput ? t("等待你的回应", "Waiting for your input") : statusLabel(safeMeta.status, t);
+  const statusIcon = awaitingInput ? <Clock aria-hidden="true" /> : safeMeta.status === "ready"
     ? <CheckCircle2 aria-hidden="true" />
     : safeMeta.status === "fallback"
       ? <CircleSlash2 aria-hidden="true" />
@@ -194,9 +196,9 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
         {safeMeta.source === "agent-host" ? <HardDrive aria-hidden="true" /> : <Cloud aria-hidden="true" />}
         <span className="agent-reply-badge-label">{sourceLabel(safeMeta.source, t)}</span>
       </span>
-      <span className={`agent-reply-badge agent-reply-status status-${safeMeta.status}`} title={safeMeta.warning || statusLabel(safeMeta.status, t)}>
+      <span className={`agent-reply-badge agent-reply-status status-${safeMeta.status}`} title={safeMeta.warning || statusText}>
         {statusIcon}
-        <span className="agent-reply-badge-label">{statusLabel(safeMeta.status, t)}</span>
+        <span className="agent-reply-badge-label">{statusText}</span>
       </span>
       {observedLabel && <time className="agent-reply-observed" dateTime={safeMeta.observedAt}>{observedLabel}</time>}
       {safeMeta.warning && (

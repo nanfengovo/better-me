@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Calendar,
   Check,
@@ -8,33 +8,34 @@ import {
   Download,
   FileEdit,
   Layers,
-  Mic,
+  Send,
   Search,
   ShieldAlert,
   Sparkles,
   X,
 } from "lucide-react";
-import type {
-  StrategyBilingualScript,
-  StrategyBriefingAnchor,
-  StrategyPathTier,
-  StrategyPhaseItem,
-  StrategyResumeRefactorItem,
-} from "@better-me/agent-contracts";
+import type { InterviewBriefingRef } from "@better-me/agent-contracts";
+import type { StrategyBriefingData } from "../../services/agent-client";
 
+export type { StrategyBriefingData };
+const exampleRequest = {
+  zh: "请按这套方案，直接写出我的 4 段核心面试中英双语逐字稿（含 2 分钟自我介绍、核心架构项目、求职动机与反问清单）。",
+  en: "Write 4 ready-to-practice bilingual interview scripts based on this strategy.",
+} as const;
+
+export type StrategyFollowUp = (prompt: string, options: { interviewBriefing: InterviewBriefingRef }) => void;
 type TranslateFn = (zh: string, en: string) => string;
 
-export interface StrategyBriefingData {
-  title: string;
-  subtitle?: string;
-  executiveSummary: string;
-  anchors: StrategyBriefingAnchor[];
-  riskChecklist?: string[];
-  bilingualScripts?: StrategyBilingualScript[];
-  pathMatrix?: StrategyPathTier[];
-  resumeRefactor?: StrategyResumeRefactorItem[];
-  phases?: StrategyPhaseItem[];
-  suggestedSearchQuery?: string;
+// Keep edits with their source even when the companion sheet closes on send.
+export function useStrategyRequest(briefing: StrategyBriefingData | null, t: TranslateFn) {
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const source = briefing?.source;
+  if (!source) return;
+  const key = JSON.stringify([source.messageId, source.actionIndex]);
+  return {
+    text: drafts[key] ?? t(exampleRequest.zh, exampleRequest.en),
+    setText: (text: string) => setDrafts(current => ({ ...current, [key]: text })),
+  };
 }
 
 export function formatStrategyBriefingMarkdown(data: StrategyBriefingData): string {
@@ -111,7 +112,8 @@ export interface StrategyBriefingCanvasProps {
   onClose: () => void;
   onOpenJobSearch?: (query?: string) => void;
   onNavigateToResume?: () => void;
-  onSendFollowUp?: (prompt: string) => void;
+  onSendFollowUp?: StrategyFollowUp;
+  request?: ReturnType<typeof useStrategyRequest>;
   chatBusy?: boolean;
 }
 
@@ -125,8 +127,12 @@ export function StrategyBriefingCanvas({
   onOpenJobSearch,
   onNavigateToResume,
   onSendFollowUp,
+  request: sharedRequest,
   chatBusy = false,
 }: StrategyBriefingCanvasProps) {
+  const source = briefing.source;
+  const localRequest = useStrategyRequest(briefing, t);
+  const request = sharedRequest ?? localRequest;
   const fullMarkdown = useMemo(() => formatStrategyBriefingMarkdown(briefing), [briefing]);
   const derivedSearchQuery = useMemo(() => {
     const explicit = briefing.suggestedSearchQuery?.trim();
@@ -257,7 +263,7 @@ export function StrategyBriefingCanvas({
         )}
 
         {/* Native BetterMe OS Handoff Bar */}
-        {(onOpenJobSearch || onNavigateToResume || onSendFollowUp) && (
+        {(onOpenJobSearch || onNavigateToResume || (onSendFollowUp && source)) && (
           <section
             className={`rounded-2xl border p-3 flex flex-wrap items-center gap-2 ${
               isDark ? "border-emerald-500/25 bg-emerald-500/8" : "border-emerald-200/80 bg-emerald-50/60"
@@ -295,27 +301,29 @@ export function StrategyBriefingCanvas({
                 <span>{t("打开简历工坊同步修改", "Open Resume Studio")}</span>
               </button>
             )}
-            {onSendFollowUp && (
-              <button
-                type="button"
-                disabled={chatBusy}
-                onClick={() =>
-                  onSendFollowUp(
-                    t(
-                      "请按这套方案，直接写出我的 4 段核心面试中英双语逐字稿（含 2 分钟自我介绍、核心架构项目、求职动机与反问清单）。",
-                      "Write 4 ready-to-practice bilingual interview scripts based on this strategy.",
-                    ),
-                  )
-                }
-                className={`agent-btn-press inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer disabled:opacity-45 ${
-                  isDark
-                    ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface,#27282f)] text-[var(--ui-text,#edeef4)] hover:border-emerald-400/45"
-                    : "border-slate-200 bg-white text-slate-800 hover:border-emerald-300"
-                }`}
-              >
-                <Mic size={12} />
-                <span>{t("生成 4 段面试逐字稿", "Draft 4 interview scripts")}</span>
-              </button>
+            {onSendFollowUp && source && request && (
+              <div className={`mt-1 flex w-full flex-col gap-2 rounded-xl border p-2.5 focus-within:ring-2 focus-within:ring-emerald-500/30 ${
+                isDark ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface,#27282f)] text-[var(--ui-text,#edeef4)]"
+                  : "border-emerald-200 bg-white text-slate-800"
+              }`}>
+                <textarea
+                  aria-label={t("基于此方案的需求", "Request for this strategy")}
+                  placeholder={t("希望我根据这份方案做什么？", "What would you like me to do with this strategy?")}
+                  rows={3}
+                  className="w-full resize-y bg-transparent text-xs leading-relaxed outline-none"
+                  value={request.text}
+                  onChange={event => request.setText(event.currentTarget.value)}
+                />
+                <button
+                  type="button"
+                  disabled={chatBusy || !request.text.trim()}
+                  onClick={() => onSendFollowUp(request.text, { interviewBriefing: source })}
+                  className="agent-btn-press inline-flex items-center gap-1.5 self-end rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-45"
+                >
+                  <Send size={12} aria-hidden="true" />
+                  {t("按此方案发送", "Send with strategy")}
+                </button>
+              </div>
             )}
           </section>
         )}

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Check, CheckCircle2, ListChecks, Loader2, Send, ShieldCheck, SkipForward } from "lucide-react";
+import { Check, ListChecks, Loader2, Send, ShieldCheck, SkipForward } from "lucide-react";
 import type { ClarificationQuestion } from "../../services/agent-client";
 import { normalizeClarificationQuestions } from "../../lib/clarification-normalize";
 import type { TranslateFn } from "./AgentReplyActionsCard";
@@ -27,23 +27,17 @@ export function formatClarificationResponse(
 ): string {
   const lines = questions.map((question, index) => {
     const num = index + 1;
+    const prefix = `${num}. ${question.prompt.replace(/[?？。.：:]+$/, "")}${t("：", ": ")}`;
     if (skipped[question.id]) {
-      return `${num}. ${question.prompt}：${t("暂时跳过", "Skipped for now")}`;
+      return prefix + t("暂时跳过", "Skipped for now");
     }
     const pickedLabels = (selectedIds[question.id] ?? [])
       .map((optionId) => question.options.find((opt) => opt.id === optionId)?.label)
       .filter((label): label is string => Boolean(label));
     const note = (freeTexts[question.id] ?? "").trim();
-    if (pickedLabels.length > 0 && note) {
-      return `${num}. ${question.prompt}：${pickedLabels.join("、")}（${t("补充", "Note")}：${note}）`;
-    }
-    if (pickedLabels.length > 0) {
-      return `${num}. ${question.prompt}：${pickedLabels.join("、")}`;
-    }
-    if (note) {
-      return `${num}. ${question.prompt}：${note}`;
-    }
-    return `${num}. ${question.prompt}：${t("暂未填写", "Not specified")}`;
+    const choices = pickedLabels.join(t("、", ", "));
+    if (choices && note) return prefix + choices + t(`（补充：${note}）`, ` (Note: ${note})`);
+    return prefix + (choices || note || t("暂未填写", "Not specified"));
   });
   return `${t("以下是我的澄清回答：", "Here are my clarification answers:")}\n${lines.join("\n")}`;
 }
@@ -191,15 +185,7 @@ export function ClarificationBundleCard({
         )}
       </header>
 
-      {isSubmitted ? (
-        <div className="clarify-submitted">
-          <div className="clarify-submitted-head">
-            <CheckCircle2 size={13} aria-hidden="true" />
-            <span>{t("已作为下一轮回答提交", "Sent as your next reply")}</span>
-          </div>
-          {submittedSummary}
-        </div>
-      ) : (
+      {!isSubmitted && (
         <>
           <div className="clarify-body">
             {normalizedQuestions.map((question, idx) => {
@@ -214,6 +200,7 @@ export function ClarificationBundleCard({
                 <fieldset
                   key={question.id}
                   className="clarify-question"
+                  aria-label={question.prompt}
                   data-answered={answered ? "true" : undefined}
                   data-skipped={isSkipped ? "true" : undefined}
                 >
@@ -279,6 +266,9 @@ export function ClarificationBundleCard({
                               )}
                             </span>
                             {renderOptionLabel(option.label)}
+                            {question.recommendedOptionId === option.id && (
+                              <span className="clarify-recommendation">{t("推荐", "Recommended")}</span>
+                            )}
                           </button>
                         );
                       })}
@@ -317,8 +307,8 @@ export function ClarificationBundleCard({
               <ShieldCheck size={12} aria-hidden="true" />
               <span>
                 {t(
-                  "提交后仅作为你的下一条对话发送，不会自动修改简历或执行外部动作。",
-                  "Submits only as your next chat reply; does not edit your resume or run tools.",
+                  "提交后，答案将发到当前对话。",
+                  "Your answers will be sent to this chat.",
                 )}
               </span>
             </div>

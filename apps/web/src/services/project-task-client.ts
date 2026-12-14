@@ -19,7 +19,7 @@ export function projectSessionView(task: ProjectUnderstandingTask): Understandin
 /** The session UI is a projection of the authoritative task, never a second executor. */
 export function createProjectTaskClient(options:TaskClientOptions={}){
   const {request,read}=createTaskTransport(ProjectUnderstandingTaskSchema,options);
-  async function create(input:UnderstandingCreateInput&{runtimeBinding?:CareerRuntimeBinding;parentTaskId?:string},signal?:AbortSignal){
+  async function create(input:UnderstandingCreateInput&{preparationFor?:"free_chat";runtimeBinding?:CareerRuntimeBinding;parentTaskId?:string},signal?:AbortSignal){
     const lease=captureIdentityLease();lease.assert();
     const result=await request("",undefined,signal),parsed=z.object({tasks:z.array(AgentTaskSchema)}).safeParse(result.raw);
     if(!parsed.success)throw new AgentTaskClientError("任务列表无法核对，未新建或重置预算。","invalid_response");
@@ -28,7 +28,7 @@ export function createProjectTaskClient(options:TaskClientOptions={}){
     if(matches.length>1)throw new AgentTaskClientError("无法唯一核对原项目任务，未新建清账。","project_task_unresolved");
     if(matches[0]){assertTaskScope(matches[0],input.rootScopeKey);return projectSessionView(matches[0]);}
     const {workspaceKey,projectKey,label,sourceText,runtimeBinding,parentTaskId,rootScopeKey}=input;
-    const created=await request("",{kind:"project_understanding",workspaceKey,rootScopeKey,project:{projectKey,label,sourceText},runtimeBinding,...(parentTaskId?{parentTaskId}:{}),objective:"逐步建立本人确认的项目共识；源码不证明个人贡献或生产使用。",consent:true,idempotencyKey:`project:${await hash([workspaceKey,projectKey])}`},signal);
+    const created=await request("",{kind:"project_understanding",workspaceKey,rootScopeKey,preparationFor:input.preparationFor,project:{projectKey,label,sourceText},runtimeBinding,...(parentTaskId?{parentTaskId}:{}),objective:"逐步建立本人确认的项目共识；源码不证明个人贡献或生产使用。",consent:true,idempotencyKey:`project:${await hash([workspaceKey,projectKey])}`},signal);
     const task=one.parse(created.raw).task;lease.assert();if(task.ownerId!==lease.ownerId)throw new IdentityBoundaryError();assertTaskScope(task,rootScopeKey);return projectSessionView(task);
   }
   async function start(id:string,input:UnderstandingTurnRequest,signal?:AbortSignal){

@@ -3,15 +3,24 @@ import type { InstalledMicroApp } from "./micro-app-registry";
 import type { SettingsSection } from "./settings-navigation";
 
 export interface BetterMeShellEventMap {
+  "betterme:inspect-agent": {
+    taskId?: string;
+    sequence?: number;
+    tab?: "trace" | "context" | "workflow";
+    traceMode?: "tree" | "waterfall" | "sequence";
+    coveMode?: "task" | "roundtable";
+  };
   "betterme:open-settings": SettingsSection;
   "betterme:open-public-view": "landing" | "app";
   "betterme:open-micro-app": InstalledMicroApp;
   "betterme:open-growth": undefined;
   "betterme:open-companion": undefined;
+  "betterme:open-memory-network": undefined;
   "betterme:open-system-status": undefined;
   "betterme:native-tools-changed": undefined;
   "betterme:llm-config-changed": undefined;
   "betterme:opportunities-updated": undefined;
+  "betterme:open-opportunity": { jobId: string };
   "betterme:inventory-profile": undefined;
   "betterme:before-sign-out": Array<Promise<unknown>>;
 }

@@ -4,7 +4,8 @@ import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Window } from "happy-dom";
 import type { LlmConfig, ProjectedResume } from "@better-me/core";
-import type { MatchProposal } from "../src/services/agent-client";
+import type { MatchProposal, ProposalDecision } from "../src/services/agent-client";
+import type { ReviewedMatchPacket } from "../src/lib/reviewed-match";
 
 registerHooks({
   load(url, context, nextLoad) {
@@ -75,6 +76,9 @@ const { createElement: h, act } = React;
 const { createRoot } = await import("react-dom/client");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
 const { JdMatchDrawer } = await import("../src/components/JdMatchDrawer.tsx");
+const { AgentWorkspace } = await import("../src/components/AgentWorkspace.tsx");
+const { defaultJdMatchTaskClient } = await import("../src/services/jd-match-task-client.ts");
+const { reviewedResumeFingerprint } = await import("../src/lib/reviewed-match.ts");
 
 let root: ReturnType<typeof createRoot> | undefined;
 
@@ -262,7 +266,7 @@ test("JdMatchDrawer handles proposal actions and triggers onApplyToResume", asyn
 
   // Find the apply button
   const buttons = Array.from(dom.document.querySelectorAll("button"));
-  const applyButton = buttons.find((b) => b.textContent?.includes("一键应用到当前定制简历"));
+  const applyButton = buttons.find((b) => b.textContent?.includes("进入岗位定制核对"));
   assert.ok(applyButton, "Apply button should exist in footer");
 
   assert.equal(applyButton.disabled, true, "local alignment must not automatically adopt a claim");
@@ -282,6 +286,90 @@ test("JdMatchDrawer handles proposal actions and triggers onApplyToResume", asyn
   assert.equal(capturedPayload.targetCompany, "创新工坊");
   assert.equal(capturedPayload.targetJobTitle, "全栈架构师");
 });
+
+for (const variant of ["advisor", "drawer"] as const) {
+  test(`${variant} hands off bound choices only after the host confirms the exact reviewed set`, async t => {
+    const id = `ct_${"a".repeat(32)}`;
+    const job = { id: "external-42", opportunityId: "47d452c2-606a-4b54-86ad-5db31dae0442", sourceSnapshotId: "jd-snapshot-1",
+      title: "Platform engineer", company: "Example", description: "Maintain the gateway. Test the cache. Own deployment." };
+    const claims = [
+      { id: "claim-gateway", kind: "action" as const, text: "Maintained the gateway.", tags: [] },
+      { id: "claim-cache", kind: "action" as const, text: "Tested the cache.", tags: [] },
+    ];
+    const resume: ProjectedResume = { ...mockResume, locale: "en", experiences: [{ ...mockResume.experiences[0]!, claims }] };
+    const proposals: MatchProposal[] = [
+      { id: "p1", jdItem: "Maintain the gateway.", evidenceType: "claimed", profileEntryId: claims[0]!.id,
+        suggestion: "Maintained gateway services.", rationale: "Gateway", evidenceIds: ["ev-gateway"] },
+      { id: "p2", jdItem: "Test the cache.", evidenceType: "claimed", profileEntryId: claims[1]!.id,
+        suggestion: "Ran cache checks.", rationale: "Cache", evidenceIds: ["ev-cache"] },
+      { id: "p3", jdItem: "Own deployment.", evidenceType: "gap", suggestion: "Confirm deployment ownership.", rationale: "Gap", evidenceIds: [] },
+    ];
+    t.mock.method(defaultJdMatchTaskClient, "match", async () => ({ id, status: "awaiting_review", result: { proposals } }));
+    let verified = false;
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const host = t.mock.method(defaultJdMatchTaskClient, "review", async (threadId: string, decisions: Record<string, ProposalDecision>) => {
+      assert.equal(threadId, id);
+      if (!verified) throw new Error("模拟主机拒绝过期选择");
+      await pending;
+      return { id, status: "completed", result: { proposals }, review: decisions };
+    });
+    const reports: ReviewedMatchPacket[] = [];
+    const common = {
+      workspaceKey: "synthetic-document", job, resume, llmConfig: mockLlmConfig, onOpenConfig() {},
+      onApplyToResume(packet: ReviewedMatchPacket) { reports.push(packet); },
+    };
+    const sourceResumeId = "resume-primary";
+    await mount(variant === "advisor"
+      ? h(AgentWorkspace, { ...common, careerTaskConfig: { workspaceKey: common.workspaceKey, sourceResumeId }, onNavigateToResume() {} })
+      : h(JdMatchDrawer, { ...common, activeResumeId: sourceResumeId, isOpen: true, onClose() {} }));
+    const button = (text: string, index = 0) => {
+      const control = [...dom.document.querySelectorAll("button")].filter(item => item.textContent?.trim() === text)[index];
+      assert.ok(control, `Missing ${text} #${index}`);
+      return control;
+    };
+    await flush(() => button("授权当前简历并分析").click());
+    await flush(() => button("采纳").click());
+    await flush(() => button("微调", 1).click());
+    assert.ok(button("请先保存或取消微调").disabled);
+    await flush(() => {
+      const field = [...dom.document.querySelectorAll("textarea")].find(item => item.value === proposals[1]!.suggestion)!;
+      assert.ok(field);
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(field, "Validated the cache.");
+      field.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => button("保存修改").click());
+    await flush(() => button("采纳", 1).click());
+    await flush(() => button("忽略", 2).click());
+    const applyLabel = variant === "advisor" ? "核对已采纳 (2)" : "进入岗位定制核对";
+    await flush(() => button(applyLabel).click());
+    assert.equal(host.mock.callCount(), 1);
+    assert.equal(reports.length, 0);
+    assert.match(dom.document.body.textContent ?? "", /模拟主机拒绝过期选择/);
+    verified = true;
+    await flush(() => button(applyLabel).click());
+    await flush(() => button("忽略").click());
+    await flush(() => release());
+    assert.equal(reports.length, 0, "a late confirmation cannot apply the previous selection");
+    await flush(() => button("采纳").click());
+    await flush(() => button(applyLabel).click());
+    assert.equal(reports.length, 1);
+    const packet = reports[0]!;
+    assert.deepEqual(packet.job, job);
+    assert.equal(packet.threadId, id);
+    assert.equal(packet.sourceResumeId, sourceResumeId);
+    assert.equal(packet.locale, "en");
+    assert.equal(packet.resumeFingerprint, reviewedResumeFingerprint(resume));
+    assert.deepEqual(packet.acceptedProposals.map(p => p.suggestion), ["Maintained gateway services.", "Validated the cache."]);
+    assert.deepEqual(packet.reviews.map(row => row.status), ["accepted", "edited", "rejected"]);
+    assert.equal(packet.reviews[1]!.originalText, "Tested the cache.");
+    assert.equal(packet.reviews[1]!.profileEntryId, "claim-cache");
+    assert.equal(packet.reviews[1]!.suggestion, "Ran cache checks.");
+    assert.equal(packet.reviews[1]!.chosenText, "Validated the cache.");
+    assert.deepEqual(packet.reviews[1]!.evidenceIds, ["ev-cache"]);
+    assert.equal(packet.reviews[2]!.chosenText, "");
+  });
+}
 
 test("JdMatchDrawer renders in modeless copilot mode with non-blocking left-side and width toggle", async () => {
   const sampleJob = {

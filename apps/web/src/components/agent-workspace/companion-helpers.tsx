@@ -212,17 +212,27 @@ export function hydrateSavedCompanionMessages(data: AgentSnapshot["data"]): Chat
     }));
 }
 
-export function mapFreeChatTaskMessages(task: FreeChatTask, includeCompleteness = false): ChatMessage[] {
-  return task.conversation.messages.map((msg) => ({
+// Inactive projections cannot rehydrate a continuation containing submitted values.
+export function mapFreeChatTaskMessages(task: FreeChatTask, includeCompleteness = false, restoreReplyId?: string): ChatMessage[] {
+  const latest = task.status === "awaiting_answer" ? task.reply?.id : undefined;
+  return task.conversation.messages.map((msg, index, messages) => ({
     id: msg.id,
     role: msg.role,
     content: msg.content,
+    ...(msg.role === "user" && msg.a2ui ? { submittedA2ui: true as const } : {}),
+    ...(msg.actions?.length ? { actions: msg.actions.map(action =>
+      action.type === "a2ui" && (msg.id !== latest || index !== messages.length - 1 ||
+        (messages[index - 1]?.a2ui && msg.id !== restoreReplyId))
+        ? { type: "a2ui" as const } : action) } : {}),
     ...(msg.attachments?.length ? { attachments: msg.attachments } : {}),
     ...(msg.references?.length ? { references: msg.references } : {}),
+    ...(msg.interviewBriefing ? { interviewBriefing: msg.interviewBriefing } : {}),
+    ...(msg.requestedAction ? { requestedAction: msg.requestedAction } : {}),
     ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
     ...(msg.role === "assistant"
       ? {
           meta: {
+            ...(msg.meta?.localInvestigation ? { localInvestigation: true as const } : {}),
             provider: msg.meta?.provider ?? "custom",
             providerLabel: msg.meta?.providerLabel ?? "Agent Host",
             model: msg.meta?.model ?? "selected runtime",
@@ -235,9 +245,23 @@ export function mapFreeChatTaskMessages(task: FreeChatTask, includeCompleteness 
             ...(msg.meta?.effort ? { effort: msg.meta.effort } : {}),
             ...(msg.meta?.durationMs !== undefined ? { durationMs: msg.meta.durationMs } : {}),
             ...(msg.meta?.executionSummary ? { executionSummary: msg.meta.executionSummary } : {}),
+            ...(msg.meta?.runTrace ? { runTrace: msg.meta.runTrace } : {}),
             taskId: task.id,
           },
         }
       : {}),
   }));
+}
+
+export function mergeFreeChatTaskMessages(task: FreeChatTask, visible: ChatMessage[]): ChatMessage[] {
+  const byId = new Map(visible.map(message => [message.id, message]));
+  return mapFreeChatTaskMessages(task, true, task.reply?.id).map(message => {
+    const previous = byId.get(message.id);
+    // Equal text does not imply equal cards. The local journal may hold only
+    // redacted slots or, in older versions, omit those actions entirely.
+    if (message.meta?.localInvestigation || previous?.a2ui || previous?.submittedA2ui !== message.submittedA2ui ||
+        message.actions?.some(action => action.type === "a2ui") || previous?.actions?.some(action => action.type === "a2ui")) return message;
+    if (previous?.interviewBriefing || message.interviewBriefing || previous?.requestedAction !== message.requestedAction) return message;
+    return previous?.content === message.content && previous.role === message.role ? previous : message;
+  });
 }

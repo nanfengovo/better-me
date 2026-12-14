@@ -44,7 +44,7 @@ test("bundled importer reads Chinese CMaps offline and routes mixed PDFs without
     root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, logLevel: "silent",
     build: { write: false, minify: false, lib: { entry, formats: ["es"], fileName: "parser" },
       rollupOptions: { external: ["mammoth", "pdfjs-dist/legacy/build/pdf.mjs"],
-        output: { paths: id => pathToFileURL(require.resolve(id)).href } } },
+        output: { inlineDynamicImports: true, paths: id => pathToFileURL(require.resolve(id)).href } } },
   });
   const output = Array.isArray(built) ? built[0] : built;
   assert.ok(output && "output" in output);

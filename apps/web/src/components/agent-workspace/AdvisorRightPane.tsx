@@ -3,7 +3,7 @@ import type { PersonalStatement } from "@better-me/core";
 import { PanelRightOpen } from "lucide-react";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import type { DrawerJobContext } from "../JdMatchDrawer";
-import { StrategyBriefingCanvas, type StrategyBriefingData } from "./StrategyBriefingCanvas";
+import { StrategyBriefingCanvas, useStrategyRequest, type StrategyBriefingData, type StrategyFollowUp } from "./StrategyBriefingCanvas";
 import { AdvisorSetupRightPane } from "./AdvisorJobSetupPane";
 import { AdvisorSplitDivider } from "./AdvisorSplitDivider";
 import { AgentFitAnalyticsHeader } from "./AgentFitAnalyticsHeader";
@@ -28,7 +28,7 @@ export interface AdvisorRightPaneProps {
   onHideRightPane: () => void;
   onOpenJobSearch?: (message?: string) => void;
   onNavigateToResume: () => void;
-  onSendFollowUp: (prompt: string) => void;
+  onSendFollowUp: StrategyFollowUp;
   chatLoading: boolean;
   split: ReturnType<typeof useAdvisorSplitPane>;
   currentJob: DrawerJobContext | null;
@@ -87,6 +87,7 @@ export function AdvisorRightPane({
   linkableRequirements,
   onLinkRequirement,
 }: AdvisorRightPaneProps) {
+  const request = useStrategyRequest(activeStrategyBriefing, t);
   return (
     <>
       {!isSetupMode && !showRightPane && (!isGlobalAdvisorActive || Boolean(activeStrategyBriefing)) && (
@@ -130,6 +131,7 @@ export function AdvisorRightPane({
           {showStrategyCanvasInRightPane && activeStrategyBriefing ? (
             <StrategyBriefingCanvas
               briefing={activeStrategyBriefing}
+              request={request}
               isDark={isDark}
               t={t}
               copiedId={copiedId}
@@ -161,6 +163,7 @@ export function AdvisorRightPane({
               t={t}
               loading={matching.loading}
               isApplying={matching.isApplying}
+              hasPendingEdit={!!matching.editingProposalId}
               stats={matching.stats}
               jobTitle={currentJob?.title}
               company={currentJob?.company ? currentJobView.company : undefined}

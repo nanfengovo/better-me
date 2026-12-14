@@ -7,9 +7,13 @@ import type { VisualArtifactCard } from "@better-me/agent-contracts";
 import { RecoveryMessageSchema } from "../src/lib/advisor-recovery";
 import { isResumeSkillRadarRequest } from "../src/lib/resume-skill-radar";
 
-test("only explicit radar creation is held for resume authorization", () => {
+test("only a request to create a personal skills chart is held for resume authorization", () => {
   assert.equal(isResumeSkillRadarRequest("你能根据我简历的情况帮我生成一个高级的3D 技能雷达图吗"), true);
   assert.equal(isResumeSkillRadarRequest("Please create a 3D skills radar chart from my CV."), true);
+  assert.equal(isResumeSkillRadarRequest("你会画图吗，给我画一个个人技能图"), true);
+  assert.equal(isResumeSkillRadarRequest("Draw a personal skills chart for me."), true);
+  assert.equal(isResumeSkillRadarRequest("你会画图吗？"), false);
+  assert.equal(isResumeSkillRadarRequest("怎么用软件画我的个人技能图？"), false);
   assert.equal(isResumeSkillRadarRequest("技能雷达图的原理是什么？我想自己写一个"), false);
   assert.equal(isResumeSkillRadarRequest("先不要根据简历生成技能雷达图"), false);
   assert.equal(isResumeSkillRadarRequest("给团队的模拟数据生成技能雷达图"), false);

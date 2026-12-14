@@ -16,15 +16,16 @@
 .agent-sidebar-resize-hud{position:absolute;right:16px;top:50%;transform:translateY(-50%) scale(.96);z-index:34;pointer-events:none;opacity:0;padding:4px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-line) 85%,color-mix(in srgb,var(--ui-surface) 40%,transparent));background:color-mix(in srgb,var(--color-panel) 88%,transparent);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);box-shadow:var(--bm-specular-rim,none),var(--bm-shadow-card,0 6px 20px color-mix(in srgb,var(--ui-text) 14%,transparent));color:var(--color-ink);font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.35;white-space:nowrap;transition:opacity 120ms ease,transform 140ms var(--sidebar-ease)}
 .agent-layout.is-agent-resizing .agent-sidebar-resize-hud{opacity:1;transform:translateY(-50%) scale(1)}
 html[data-theme="dark"] .agent-sidebar-resize-hud{border-color:var(--ui-border-strong);background:color-mix(in srgb,var(--ui-surface-raised) 90%,transparent);box-shadow:var(--bm-highlight-top,none),0 8px 24px rgba(0,0,0,.44)}
-.agent-sidebar{position:relative;z-index:30;display:flex;flex-direction:column;flex:0 0 var(--agent-sidebar-width);width:var(--agent-sidebar-width);min-width:0;height:100dvh;min-height:0;overflow:hidden;background:var(--color-panel);border-left:1px solid var(--ui-border);box-shadow:-6px 0 24px color-mix(in srgb,var(--ui-text) 6%,transparent);font-size:13px;transform-origin:right center;will-change:width,flex-basis,transform,opacity}
+.agent-sidebar{position:relative;z-index:30;display:flex;flex-direction:column;flex:0 0 var(--agent-sidebar-width);width:var(--agent-sidebar-width);min-width:0;height:100dvh;min-height:0;overflow:hidden;background:var(--color-panel);border-left:1px solid var(--ui-border);box-shadow:-6px 0 24px color-mix(in srgb,var(--ui-text) 6%,transparent);font-size:13px;transform-origin:right center;contain:layout paint style;will-change:transform,opacity}
 html[data-theme="dark"] .agent-sidebar{box-shadow:-10px 0 32px rgba(0,0,0,.38)}
 @media(min-width:1100px) and (min-height:501px){
   .agent-layout.is-agent-open:not([data-user-resized="true"]):not(.is-agent-resizing):has([data-agent-yield-editor="true"])>.agent-sidebar[data-state=open]{min-width:min(580px,50vw)}
   .agent-layout.is-agent-open .studio-notices:not(:has(details[open])){max-height:84px;overflow:auto}
 }
-.agent-sidebar[data-state=open]{animation:agent-sidebar-enter 220ms var(--sidebar-ease) both}
-.agent-sidebar[data-state=closed]{pointer-events:none;animation:agent-sidebar-exit 180ms cubic-bezier(.4,0,.2,1) both}
+.agent-sidebar[data-state=open]{animation:agent-sidebar-enter 180ms var(--sidebar-ease) both}
+.agent-sidebar[data-state=closed]{pointer-events:none;animation:agent-sidebar-exit 150ms cubic-bezier(.4,0,.2,1) both}
 @media(min-width:941px) and (min-height:501px){
+  .agent-layout[data-desktop-page]>.agent-sidebar[data-state=closed]{position:absolute;top:0;right:0;bottom:0}
   .agent-layout[data-desktop-page]{position:relative;background:var(--ui-canvas) url('./desktop/assets/wallpaper.webp') center/cover}
   .agent-layout[data-desktop-page]>.agent-sidebar{height:100dvh;margin:0;border:0;border-left:1px solid var(--ui-border);border-radius:0;background:color-mix(in srgb,var(--color-panel) 97%,transparent);box-shadow:none;backdrop-filter:blur(28px) saturate(1.4);-webkit-backdrop-filter:blur(28px) saturate(1.4)}
   .agent-layout[data-desktop-page]>.agent-sidebar-resizer::before{inset:0 5.5px;background:var(--color-line);box-shadow:none}
@@ -155,8 +156,8 @@ html[data-theme="dark"] .agent-sidebar .agent-sidebar-tabs button[aria-selected=
 .agent-sidebar .agent-companion-tools{margin-top:12px}.agent-sidebar .agent-companion-tools-content{max-height:none}
 .agent-sidebar-launcher{position:fixed;right:20px;bottom:20px;z-index:30;display:flex;justify-content:center;gap:6px;align-items:center;border-radius:999px;padding:0 11px;min-height:44px;min-width:44px;box-shadow:0 4px 16px #0002;color:var(--color-accent);font-weight:600;transform-origin:bottom right;animation:agent-launcher-enter 180ms var(--sidebar-ease) both}
 .agent-sidebar-launcher span{font-size:11px}
-@keyframes agent-sidebar-enter{from{flex-basis:0;width:0;opacity:0;transform:translateX(28px) scale(.985)}to{flex-basis:var(--agent-sidebar-width);width:var(--agent-sidebar-width);opacity:1;transform:translateX(0) scale(1)}}
-@keyframes agent-sidebar-exit{from{flex-basis:var(--agent-sidebar-width);width:var(--agent-sidebar-width);opacity:1;transform:translateX(0) scale(1)}to{flex-basis:0;width:0;opacity:0;transform:translateX(24px) scale(.985)}}
+@keyframes agent-sidebar-enter{from{opacity:0;transform:translate3d(24px,0,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+@keyframes agent-sidebar-exit{from{opacity:1;transform:translate3d(0,0,0)}to{opacity:0;transform:translate3d(24px,0,0)}}
 @keyframes agent-panel-enter{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 @keyframes agent-launcher-enter{from{opacity:0;transform:translateY(6px) scale(.95)}to{opacity:1;transform:translateY(0) scale(1)}}
 @media(prefers-reduced-motion:reduce){.agent-sidebar,.agent-sidebar-resizer::before,.agent-sidebar-resizer::after,.agent-sidebar-resize-hud,.agent-sidebar button,.agent-sidebar-launcher,.agent-sidebar-conversation,.agent-sidebar-memory,.agent-sidebar-settings{animation:none;transition:none}.agent-sidebar button:active:not(:disabled),.agent-sidebar-launcher:active:not(:disabled),.agent-sidebar-launcher:hover:not(:disabled){transform:none}}

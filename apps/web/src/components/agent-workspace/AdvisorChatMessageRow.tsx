@@ -9,23 +9,27 @@ import type { AntigravityAcpClient } from "../../services/acp-client";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
 import { isQuotaOrRateLimitError } from "../../lib/quota-fallback";
 import { AgentMarkdownRenderer } from "../AgentMarkdownRenderer";
-import { legacyAgentCardKind, recoverLegacyClarificationCard, sanitizeDuplicateCardJsonContent } from "../../lib/legacy-agent-card";
+import { PhoneJobSearchLink } from "./PhoneJobSearchLink";
+import { legacyAgentCardKind, presentChatReply } from "../../lib/legacy-agent-card";
 import { LegacyAgentCardOutput } from "./LegacyAgentCardOutput";
 import { AgentSpeechControl, type useAgentSpeech } from "../AgentSpeechControl";
 import { QuotaAccountSwitchBar } from "../ChatGptComposerMenu";
 import { AntigravityQuickLoginBar } from "../composer/AntigravityQuickLoginBar";
 import { WorkspaceBudgetQuickExpandBar } from "../composer/WorkspaceBudgetQuickExpandBar";
-import { AgentReplyMeta } from "../AgentReplyMeta";
+import { ChatReplyStatus } from "./ChatReplyStatus";
 import { AgentExecutionVisualizer } from "../agent-visualizer/AgentExecutionVisualizer";
+import { RunLauncher } from "../agent-runs/RunLauncher";
 import { getMessageExecutionSummary } from "../agent-visualizer/execution-state";
 import { AgentReplyActionsCard } from "./AgentReplyActionsCard";
+import { SentChatAnnotations } from "./ChatAnnotations";
 import { buildFallbackResumeShareRequestCard, shouldSynthesizeResumeShareRequest } from "../../lib/resume-share-request";
 import type { StrategyBriefingData } from "./StrategyBriefingCanvas";
 import type { ProposalReviewStateMap } from "./ProposalReviewPrimitive";
 
 export interface AdvisorChatRowCallbacks {
   handleCopy: (text: string, id: string) => void;
-  handleSendMessage: (messageText?: string) => Promise<boolean>;
+  restoreA2ui?: (taskId: string, replyId: string) => Promise<void>;
+  handleSendMessage: (messageText?: string, options?: { a2ui?: ChatMessage["a2ui"]; authorizeResumeShare?: boolean; clarificationReply?: boolean; clarificationReplyTo?: string; replyRetry?: boolean; interviewBriefing?: ChatMessage["interviewBriefing"]; requestedAction?: ChatMessage["requestedAction"] }) => Promise<boolean>;
   decideResumeProposal: (
     key: string,
     action: NonNullable<ChatMessage["actions"]>[number],
@@ -47,6 +51,7 @@ export interface AdvisorChatRowCallbacks {
 
 export interface AdvisorChatMessageRowProps {
   msg: ChatMessage;
+  previous?: ChatMessage;
   isDark: boolean;
   t: UiTranslator;
   copiedId: string | null;
@@ -64,6 +69,7 @@ export interface AdvisorChatMessageRowProps {
 
 export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
   msg,
+  previous,
   isDark,
   t,
   copiedId,
@@ -79,8 +85,7 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
   callbacksRef,
 }: AdvisorChatMessageRowProps) {
   const legacyCard = legacyAgentCardKind(msg);
-  const recoveredClarify = recoverLegacyClarificationCard(msg);
-  const displayContent = sanitizeDuplicateCardJsonContent(msg, recoveredClarify);
+  const { actions: baseActions, displayContent, clarificationReplyTo } = presentChatReply(msg, isLastAssistant);
   const isCopied = copiedId === msg.id;
   const isLocalErrorNotice = msg.role === "assistant" && !msg.meta && msg.id.startsWith("msg-err-");
   const cleanErrorText = isLocalErrorNotice ? msg.content.replace(/^(?:⚠️\s*)+/, "").trim() : "";
@@ -173,7 +178,8 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
           {msg.role === "user" ? (
             <>
               {msg.content && <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.content}</p>}
-              {msg.references?.map((reference, index) => (
+              <SentChatAnnotations references={msg.references} t={t} />
+              {msg.references?.filter(reference => reference.type === "resume_text").map((reference, index) => (
                 <div key={`${msg.id}-reference-${index}`} className="mt-2 max-w-full rounded-xl border border-white/20 bg-black/10 p-2.5 text-[11px]">
                   <div className="mb-1 flex items-center gap-1.5 font-semibold opacity-85">
                     <FileText size={12} />
@@ -226,7 +232,9 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
                 </button>
               </div>
               <AgentSpeechControl message={msg} speech={speech} />
-              <AgentReplyMeta meta={msg.meta} compact isDark={isDark} />
+              {msg.meta?.taskId && <RunLauncher taskId={msg.meta.taskId} sequence={msg.meta.runTrace?.activity?.at(-1)?.sequence}/>}
+              <ChatReplyStatus message={msg} previous={previous} isDark={isDark} pending={chatLoading}
+                onRetry={isLastAssistant ? request => void callbacksRef.current?.handleSendMessage(request.content, { replyRetry: true, interviewBriefing: request.interviewBriefing, requestedAction: request.requestedAction }) : undefined} />
               {resolvedExecSummary && (
                 <AgentExecutionVisualizer
                   variant="wide"
@@ -259,14 +267,14 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
               {legacyCard ? (
                 <LegacyAgentCardOutput kind={legacyCard} source={msg.content} shared={shareResumeEnabled} pending={chatLoading} t={t}
                   retry={isLastAssistant ? prompt => void callbacksRef.current?.handleSendMessage(prompt) : undefined} />
-              ) : <AgentMarkdownRenderer content={displayContent} isDark={isDark} />}
+              ) : <AgentMarkdownRenderer content={displayContent} isDark={isDark} replyId={msg.role === "assistant" && !msg.meta?.localInvestigation ? msg.id : undefined} />}
+              {msg.phoneCollectionSessionId && <PhoneJobSearchLink sessionId={msg.phoneCollectionSessionId} t={t} />}
             </>
           )}
         </div>
       )}
 
       {(() => {
-        const baseActions = recoveredClarify ? [...(msg.actions ?? []), recoveredClarify] : (msg.actions ?? []);
         const effectiveActions =
           isLastAssistant &&
           canShareResume &&
@@ -278,7 +286,7 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
         if (effectiveActions.length === 0) return null;
         return (
           <AgentReplyActionsCard
-            msgId={msg.id}
+            taskId={msg.meta?.taskId} msgId={msg.id}
             actions={effectiveActions}
             isDark={isDark}
             t={t}
@@ -289,9 +297,15 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
               callbacksRef.current?.decideResumeProposal(key, action, approve) ?? Promise.resolve()
             }
             chatBusy={chatLoading}
+            clarificationActive={isLastAssistant}
             submittedClarifications={submittedClarifications}
+            onRestoreA2ui={(taskId, replyId) => void callbacksRef.current?.restoreA2ui?.(taskId, replyId)}
+            onSubmitA2ui={isLastAssistant && msg.meta?.taskId && !chatLoading
+              ? async submission => submission.replyId === msg.id &&
+                ((await callbacksRef.current?.handleSendMessage("A2UI", { a2ui: submission })) ?? false)
+              : undefined}
             onSubmitClarification={async (key, formattedAnswer) => {
-              const sent = (await callbacksRef.current?.handleSendMessage(formattedAnswer)) ?? false;
+              const sent = (await callbacksRef.current?.handleSendMessage(formattedAnswer, { clarificationReply: true, clarificationReplyTo })) ?? false;
               if (sent) callbacksRef.current?.setSubmittedClarification(key, formattedAnswer);
               return sent;
             }}

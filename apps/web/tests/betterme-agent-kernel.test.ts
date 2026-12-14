@@ -171,6 +171,10 @@ test("resume-derived conversation remains archived but cannot be resent after re
   await agent.run({ ...descriptor, resumeShared: true }, async () => "基于本轮授权摘要的回复", text => text);
   assert.equal(agent.reusableCompanionHistory().length, 0);
   assert.equal(agent.reusableCompanionHistory(false, true).length, 2);
+  const selected = new Set(agent.getSnapshot().data.messages.map(message => message.id));
+  agent.archiveCompanionHistory();
+  assert.equal(agent.reusableCompanionHistory(false, false, selected).length, 0);
+  assert.equal(agent.reusableCompanionHistory(false, true, selected).length, 2);
   assert.equal(agent.getSnapshot().data.messages.filter(message => message.origin === "companion").length, 2);
 });
 test("failed companion turns never poison reusableCompanionHistory, and archiveCompanionHistory starts clean without erasing history", async () => {
@@ -190,4 +194,8 @@ test("failed companion turns never poison reusableCompanionHistory, and archiveC
   await agent.flush();
   assert.equal(agent.reusableCompanionHistory().length, 0);
   assert.equal(agent.getSnapshot().data.messages.filter(m => m.origin === "companion").length, 3);
+  const selected = new Set(agent.getSnapshot().data.messages.map(message => message.id));
+  await agent.run(descriptor, async () => "另外的会话", text => text);
+  const reopened = agent.reusableCompanionHistory(false, false, selected);
+  assert.deepEqual(reopened.map(message => message.text), [descriptor.input, "第一轮正常回复"]);
 });

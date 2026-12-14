@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Check, History, MessageSquarePlus, Sparkles, Trash2, X } from "lucide-react";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { deriveChatThreadTitle, type ChatThreadSnapshot } from "../../lib/advisor-recovery";
@@ -22,7 +22,7 @@ export interface ConversationThreadSwitcherProps {
   t: UiTranslator;
 }
 
-export function ConversationThreadSwitcher({
+export const ConversationThreadSwitcher = memo(function ConversationThreadSwitcher({
   threads,
   activeThreadId,
   currentMessages,
@@ -202,7 +202,7 @@ export function ConversationThreadSwitcher({
       )}
     </div>
   );
-}
+});
 
 export interface ContextLengthHintBarProps {
   messagesCount: number;
@@ -214,7 +214,7 @@ export interface ContextLengthHintBarProps {
   t: UiTranslator;
 }
 
-export function ContextLengthHintBar({
+export const ContextLengthHintBar = memo(function ContextLengthHintBar({
   messagesCount,
   threadKey,
   disabled = false,
@@ -265,4 +265,4 @@ export function ContextLengthHintBar({
       </div>
     </div>
   );
-}
+});

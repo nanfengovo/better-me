@@ -12,6 +12,7 @@ import { Printer, FileDown, FileText, FileCode2, Image, Copy, Check, Layout, Zoo
 import { Button, SegmentedControl, SplitButton, type SplitButtonMenuEntry } from "../design-system";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { resolveResumeTemplate, ResumeTemplate } from "./ResumeTemplate";
+import { ReviewResumeId } from "./CareerReviewSurface";
 import { getTemplateUiMetadata } from "./template-catalog";
 import { ResumeTemplatePicker } from "./ResumeTemplatePicker";
 import { ExportCompliancePrecheckPopover } from "./ExportCompliancePrecheckPopover";
@@ -610,7 +611,18 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
       const result = await desktopPdf(`${candidateName}-resume-${resume.locale}.pdf`);
       if (result.cancelled) return;
       if (result.ok && result.filePath) {
-        setExportNotes([t(`已将高保真 A4 PDF 保存至：${result.filePath}`, `Saved A4 PDF to: ${result.filePath}`)]);
+        const checkNote = result.preflight?.warning
+          ? result.preflight.warning
+          : result.preflight?.hasFontResources
+            ? t(
+                `ATS 文字层自检通过：已内嵌真实可提取字体字典，保留 ${result.preflight.linkCount} 个可点击链接。`,
+                `ATS text-layer preflight passed: embedded extractable font resources and ${result.preflight.linkCount} clickable link(s).`,
+              )
+            : "";
+        setExportNotes([
+          t(`已将高保真 A4 PDF 保存至：${result.filePath}`, `Saved A4 PDF to: ${result.filePath}`),
+          ...(checkNote ? [checkNote] : []),
+        ]);
       } else {
         setCopyError(result.error ?? t("PDF 导出失败，请重试。", "PDF export failed. Try again."));
       }
@@ -844,7 +856,9 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
         >
           <div ref={stageRef} className="resume-preview-stage" onLoadCapture={() => followCurrentTarget()}>
             <div ref={paperRef} className="resume-preview-scale resume-preview-paper" style={{ zoom: zoom / 100, position: "relative" }}>
-              <ResumeTemplate resume={resume} templateId={templateId} showAvatar={showAvatar} />
+              <ReviewResumeId.Provider value={view?.id}>
+                <ResumeTemplate resume={resume} templateId={templateId} showAvatar={showAvatar} />
+              </ReviewResumeId.Provider>
               {showPageBreaks && pageCount > 1 && (
                 <div className="bm-page-break-overlay no-print" aria-hidden="true">
                   {Array.from({ length: pageCount - 1 }, (_, index) => (

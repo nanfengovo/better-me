@@ -3,7 +3,7 @@ export const PET_FLOAT_MAX_ZOOM = 2;
 export const PET_FLOAT_DEFAULT = { x: 1, y: 1, zoom: 1 } as const;
 
 export interface PetPlacement { x: number; y: number; zoom: number }
-export interface Viewport { left: number; top: number; width: number; height: number }
+export interface Viewport { left: number; top: number; width: number; height: number; telemetry?: boolean }
 export interface Point { x: number; y: number }
 export interface Size { width: number; height: number }
 
@@ -27,7 +27,8 @@ export function projectPet(placement: PetPlacement, viewport: Viewport) {
   const availableWidth = viewport.width - 2 * edge;
   const availableHeight = viewport.height - ceiling - floor;
   const baseHeight = viewport.width <= 640 ? clamp(viewport.height * 0.23, 132, 174) : clamp(viewport.height * 0.28, 166, 224);
-  const height = Math.min(baseHeight * placement.zoom, availableHeight, availableWidth / 0.65);
+  const chromeHeight = viewport.telemetry ? 62 : 0;
+  const height = Math.min(baseHeight * placement.zoom + chromeHeight, availableHeight, availableWidth / 0.65);
   const width = height * 0.65;
   const left = viewport.left + edge;
   const top = viewport.top + ceiling;

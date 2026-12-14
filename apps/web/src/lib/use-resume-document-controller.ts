@@ -22,12 +22,12 @@ import {
 import type { InventoryView } from "@better-me/agent-contracts";
 import { applyResumeTranslations, translationCandidateAnchors, type TranslationCandidate, type TranslationField } from "./resume-translation";
 import { applyResumeProposal, type ResumeProposalWrite } from "./resume-agent-context";
-import { duplicateResumeView, removeResumeView } from "./resume-views";
+import { isolateJobDraft, openJobDraft, removeResumeView, selectJobBase, selectJobLanguage } from "./resume-views";
 import { preserveRequirementReviews } from "./requirement-evidence";
 import { rebaseViewTextStyles } from "./text-formatting";
 import type { PreviewFollowChannel } from "./preview-follow";
 import type { IssueNavigationRequest } from "./issue-navigation";
-import type { Opportunity } from "./opportunities";
+import { peekOpportunityLibrary, type Opportunity } from "./opportunities";
 import type { WorkspacePage, WorkspaceTab } from "./workspace-navigation";
 import type { useDocumentUndo } from "./useDocumentUndo";
 import type { DocumentUpdateOptions } from "./useDocumentPersistence";
@@ -221,6 +221,7 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
 
   const edit = useCallback(
     (next: BetterMeDocument, options: DocumentUpdateOptions = { immediate: true }) => {
+      next = isolateJobDraft(next);
       if (docRef.current) docUndo.record(docRef.current);
       restoreOperationRef.current += 1;
       setIsRestoring(prev => (prev ? false : prev));
@@ -261,8 +262,8 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
 
   const updateFactBase = useCallback(
     (factBase: FactBase) => {
-      const current = docRef.current;
-      if (!current) return;
+      if (!docRef.current) return;
+      const current = isolateJobDraft(docRef.current);
       const next = { ...factBase, updatedAt: new Date().toISOString() };
       const view = current.resumeViews.find(item => item.id === current.activeResumeId);
       const previous = view ? resolveResumeFactBase(current.factBase, view) : current.factBase;
@@ -328,7 +329,7 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
       fields: TranslationField[],
       candidates: TranslationCandidate[],
     ) => {
-      const current = docRef.current;
+      const current = docRef.current && isolateJobDraft(docRef.current);
       const view = current?.resumeViews.find(item => item.id === current.activeResumeId);
       if (!current || !view || current.documentId !== documentId || view.id !== resumeId || statusExternalConflict) {
         throw new Error(t("简历已切换或存在其他窗口修改，未写入。", "The resume changed or has an external conflict. Nothing was written."));
@@ -641,16 +642,43 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
     [restoreField, t, setIssueNavigation, previewFollowChannel],
   );
 
+  const selectJobResumeBase = useCallback((jobId: string) => {
+    const current = docRef.current;
+    if (!current || statusExternalConflict) return;
+    const next = selectJobBase(current, jobId);
+    if (next !== current) edit(next);
+  }, [docRef, edit, statusExternalConflict]);
+
+  const switchJobLanguage = useCallback((jobId: string, sourceId: string, locale: Locale) => {
+    const current = docRef.current;
+    if (!current || current.activeResumeId !== sourceId || statusExternalConflict) {
+      throw new Error(t("请先核对当前底稿与其他窗口的更改。", "Review the current source and any changes in another window."));
+    }
+    const next = selectJobLanguage(current, jobId, locale);
+    if (next !== current) edit(next);
+  }, [docRef, edit, statusExternalConflict, t]);
+
   const createJobResume = useCallback(
     (job: Opportunity) => {
       const current = docRef.current;
       if (!current) return;
-      edit(duplicateResumeView(current, current.activeResumeId, { name: `${job.company} · ${job.title}`, targetJdId: job.id }));
+      if (statusExternalConflict) {
+        setActionError(t("请先处理另一窗口的简历更改，再打开岗位版。", "Resolve the other window’s changes before opening this draft."));
+        return;
+      }
+      const next = openJobDraft(current, job);
+      if (next !== current) edit(next);
       setPage("resume");
       setWorkspaceTab("content");
     },
-    [docRef, edit, setPage, setWorkspaceTab],
+    [docRef, edit, setPage, setWorkspaceTab, statusExternalConflict, t],
   );
+
+  const editJobById = useCallback((jobId: string) => {
+    const job = peekOpportunityLibrary().library.jobs.find(item => item.id === jobId);
+    if (job) createJobResume(job);
+    else setActionError(t("请先在机会库确认目标岗位。", "Confirm the saved job first."));
+  }, [createJobResume, t]);
 
   return {
     isRestoring,
@@ -679,5 +707,8 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
     restoreVersion,
     restoreVersionField,
     createJobResume,
+    selectJobResumeBase,
+    switchJobLanguage,
+    editJobById,
   };
 }

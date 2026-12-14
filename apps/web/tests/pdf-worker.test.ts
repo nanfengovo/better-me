@@ -24,7 +24,7 @@ test("PDF worker remains readable with linked dependencies and a restricted Vite
     const address = server.httpServer?.address();
     assert.ok(address && typeof address !== "string");
     const origin = `http://127.0.0.1:${address.port}`;
-    const parser = await fetch(`${origin}/src/lib/file-parsers.ts`);
+    const parser = await fetch(new URL("/src/lib/pdf-import.ts", origin));
     assert.equal(parser.status, 200);
     const parserSource = await parser.text();
     const workerImport = parserSource.match(/import pdfWorkerUrl from "([^"]+)"/);
@@ -54,7 +54,7 @@ test("PDF worker remains readable with linked dependencies and a restricted Vite
 test("production PDF extraction bundles a local worker without a CDN fallback", async () => {
   const result = await build({
     root: webRoot, configFile: false, logLevel: "silent",
-    build: { write: false, minify: false, assetsInlineLimit: 0, rollupOptions: { input: path.join(webRoot, "src/lib/file-parsers.ts") } },
+    build: { write: false, minify: false, assetsInlineLimit: 0, rollupOptions: { input: path.join(webRoot, "src/lib/file-parsers.ts"), preserveEntrySignatures: "strict" } },
   });
   assert.ok(!Array.isArray(result) && "output" in result);
   const assets = result.output.filter(file => file.type === "asset");

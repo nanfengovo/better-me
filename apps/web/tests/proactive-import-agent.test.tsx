@@ -175,6 +175,11 @@ test("buildProactiveResumeIntake detects strengths, friction signals, and tailor
 
 test("importing a resume proactively opens local intake in AgentCompanion with 0 LLM calls, then sends sanitized diagnostics + opens Strategy Canvas on explicit submit", async () => {
   globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/evidence-harvester/scan-local-dir")) {
+      return Response.json({ projects: ["SECRET-A", "SECRET-B"].map(name => ({
+        id: name, name, relativePath: "test/" + name, readmeSummary: "fixture-only", detectedStack: ["TypeScript"],
+      })) });
+    }
     if (String(url).endsWith("/api/v1/agent/runtimes")) {
       return Response.json({ runtimes: [] });
     }
@@ -239,6 +244,15 @@ test("importing a resume proactively opens local intake in AgentCompanion with 0
   assert.match(intakeCard.textContent ?? "", /本机离线扫描/);
   assert.match(intakeCard.textContent ?? "", /存在 ≤ 6 个月短期经历/);
 
+  await flush(() => intakeCard.querySelector<HTMLButtonElement>(".proactive-repo-toggle")!.click());
+  await flush(() => intakeCard.querySelector<HTMLButtonElement>(".proactive-repo-scan-btn")!.click());
+  const projects = [...intakeCard.querySelectorAll<HTMLInputElement>(".proactive-repo-item input")];
+  assert.equal(projects.length, 2);
+  assert.match(intakeCard.textContent ?? "", /发现 2 个项目/);
+  assert.ok(projects.every(input => !input.checked), "finding projects grants no disclosure permission");
+  await flush(() => projects[0]!.click());
+  assert.equal(sentRequests.length, 0);
+
   // 2. User selects a quick answer chip and explicitly clicks submit
   const optionBtn = [...intakeCard.querySelectorAll("button")].find((btn) =>
     btn.textContent?.includes("不出差 / 不驻场"),
@@ -257,6 +271,9 @@ test("importing a resume proactively opens local intake in AgentCompanion with 0
   const reqContext = sentRequests[0]!.context as Record<string, unknown> | undefined;
   assert.ok(reqContext?.resumeSummary, "sanitized resumeSummary should be included after explicit submit");
   assert.ok(reqContext?.resumeEditContext, "sanitized resumeEditContext with diagnostics should be included");
+  assert.deepEqual(sentRequests[0]!.context?.harvestedProjects?.map(project => project.name), ["SECRET-A"]);
+  assert.equal(sentRequests[0]!.context?.investigation, undefined);
+  assert.doesNotMatch(JSON.stringify(sentRequests[0]!.messages), /SECRET-|fixture-only/);
   const ctxJson = JSON.stringify(reqContext);
   assert.ok(!ctxJson.includes("保密姓名林某某"), "PII name must never leave device");
   assert.ok(!ctxJson.includes("synthetic-user@example.invalid"), "PII email must never leave device");

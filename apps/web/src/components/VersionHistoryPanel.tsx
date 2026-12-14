@@ -16,6 +16,8 @@ import { Clock3, GitBranch, RotateCcw, Save, Trash2, X } from "lucide-react";
 import { ResumeTemplate, resolveResumeTemplate } from "./ResumeTemplate";
 import { useConfirm } from "./ConfirmationDialog";
 import { localizeFieldChangeLabel, localizeFieldRestoreReason, localizeDocumentSummary } from "../lib/ui-document-diff";
+import { captureIdentityLease } from "../lib/identity";
+import { defaultCareerTaskClient } from "../services/career-task-client";
 
 type Props = {
   history: LocalDocumentHistory;
@@ -45,10 +47,12 @@ export function VersionHistoryPanel({ history, currentDocument, persistenceStatu
   const [notice, setNotice] = useState("");
   const busyRef = useRef(false);
   const operation = useRef(0);
+  const loadedIdentity = useRef<ReturnType<typeof captureIdentityLease> | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const refresh = useCallback(async (forceReset = false) => {
     const request = ++operation.current;
+    const identity = captureIdentityLease();
     setLoading(true);
     try {
       if (forceReset) {
@@ -56,6 +60,8 @@ export function VersionHistoryPanel({ history, currentDocument, persistenceStatu
       }
       const next = await history.list();
       if (request !== operation.current) return;
+      identity.assert();
+      loadedIdentity.current = identity;
       setVersions(next);
       setSelectedId((previous) => next.some((item) => item.id === previous) ? previous : next[0]?.id ?? "");
       setError("");
@@ -146,13 +152,42 @@ export function VersionHistoryPanel({ history, currentDocument, persistenceStatu
     } finally { finishOperation(); }
   }
   async function deleteSelected() {
-    if (!selected || !beginOperation()) return;
+    if (!selected || !loadedIdentity.current || !beginOperation()) return;
+    const identity = loadedIdentity.current;
+    const generation = operation.current;
+    // The dialog and the history queue can both outlive an account change.
+    // Keep the lease that loaded this snapshot, including across re-login.
+    const assertCurrent = () => {
+      identity.assert();
+      if (generation !== operation.current) throw Error("历史视图已变化，请重新确认。");
+    };
     try {
-      if (!(await confirm(t(`删除「${selected.label}」的本地历史快照？当前正在编辑的简历将继续保留。`, `Delete the local history snapshot “${selected.label}”? Your current resume edits will be retained.`), { title: t("删除历史快照", "Delete history snapshot"), confirmLabel: t("删除快照", "Delete snapshot"), danger: true }))) return;
-      await history.delete(selected.id);
+      assertCurrent();
+      const linked = selected.protectedBy !== undefined;
+      const message = linked
+        ? t(`删除「${selected.label}」并撤回关联 Agent 断点的读取权限？`, `Delete “${selected.label}” and revoke access for linked Agent checkpoints?`)
+        : t(`删除「${selected.label}」的本地历史快照？当前正在编辑的简历将继续保留。`, `Delete the local history snapshot “${selected.label}”? Your current resume edits will be retained.`);
+      if (!(await confirm(message, { title: t("删除历史快照", "Delete history snapshot"), confirmLabel: t("删除快照", "Delete snapshot"), danger: true }))) return;
+      assertCurrent();
+      await history.delete(selected.id, selected, async () => {
+        assertCurrent();
+        await defaultCareerTaskClient.revokeHistory!(selected.document.documentId ?? "default", selected.id);
+        assertCurrent();
+      });
+      assertCurrent();
       await refresh();
     }
-    catch (err) { setError(err instanceof Error ? err.message : t("版本删除失败。", "Could not delete the version.")); }
+    catch (err) {
+      if (generation !== operation.current) return;
+      if (identity.signal.aborted) {
+        setVersions([]);
+        setSelectedId("");
+        onClose();
+        return;
+      }
+      await refresh();
+      setError(err instanceof Error ? err.message : t("版本删除失败。", "Could not delete the version."));
+    }
     finally { finishOperation(); }
   }
 

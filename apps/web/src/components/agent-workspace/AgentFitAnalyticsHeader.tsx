@@ -56,6 +56,7 @@ export interface AgentFitAnalyticsHeaderProps {
   t: TranslateFn;
   loading: boolean;
   isApplying: boolean;
+  hasPendingEdit?: boolean;
   stats: AgentFitStats;
   jobTitle?: string;
   company?: string;
@@ -74,6 +75,7 @@ export function AgentFitAnalyticsHeader({
   t,
   loading,
   isApplying,
+  hasPendingEdit,
   stats,
   jobTitle,
   company,
@@ -245,14 +247,15 @@ export function AgentFitAnalyticsHeader({
             <button
               type="button"
               onClick={onApply}
-              disabled={stats.acceptedCount === 0 || isApplying}
+              disabled={stats.acceptedCount === 0 || isApplying || hasPendingEdit || loading}
               className="agent-btn-press inline-flex h-8 items-center gap-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold shadow-sm transition-[background-color,transform,opacity] duration-150 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               {isApplying ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
               <span>
                 {isApplying
-                  ? t("应用中…", "Applying…")
-                  : t(`应用已采纳 (${stats.acceptedCount})`, `Apply accepted (${stats.acceptedCount})`)}
+                  ? t("核对中…", "Checking…")
+                  : hasPendingEdit ? t("请先保存或取消微调", "Finish editing first")
+                  : t(`核对已采纳 (${stats.acceptedCount})`, `Review accepted (${stats.acceptedCount})`)}
               </span>
             </button>
           </div>

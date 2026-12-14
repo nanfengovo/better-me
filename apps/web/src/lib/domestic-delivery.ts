@@ -11,6 +11,7 @@ export type DeliveryInput = { platform: DeliveryPlatform; action: DeliveryAction
 export type DeliveryReceipt = { outcome: "confirmed" | "not_sent" | "outcome_unknown"; basis: "platform_record" | "personal_confirmation"; note: string; occurredAt: string; recordedAt: string };
 export type DeliveryPlan = DeliveryInput & {
   id: string; jobId: string; company: string; title: string; url: string; targetSnapshot: string;
+  jdSnapshotId?: string;
   materialSnapshot?: DeliveryMaterial; status: DeliveryStatus; createdAt: string; reviewedAt?: string; handedOffAt?: string;
   receipts: DeliveryReceipt[];
 };
@@ -50,6 +51,18 @@ function officialUrl(value: unknown, platform: DeliveryPlatform): string {
 function targetSnapshot(job: DeliveryJob): string {
   return JSON.stringify([job.id, job.company, job.title, job.description, job.sourceUrl, job.applicationUrl]);
 }
+/** Legacy plans predate JD version IDs but retain the full original target. */
+export function originalDeliveryTarget(plan: DeliveryPlan) {
+  let fields: unknown;
+  try { fields = JSON.parse(plan.targetSnapshot); }
+  catch (cause) { throw Error("投递行动缺少可核对的原岗位，请保留回执并手动登记。", { cause }); }
+  if (!Array.isArray(fields) || fields.length !== 6 || !fields.every(value => typeof value === "string")
+    || fields[0] !== plan.jobId || fields[1]?.trim() !== plan.company || fields[2]?.trim() !== plan.title) {
+    throw Error("投递行动与原岗位不一致，请保留回执并手动登记。");
+  }
+  const [, company, title, description, sourceUrl] = fields as [string, string, string, string, string, string];
+  return { company, title, description, sourceUrl };
+}
 function material(value: unknown): DeliveryMaterial {
   const item = object(value);
   text(item.markdown, "简历快照", 120_000, true);
@@ -84,7 +97,8 @@ export function parseDeliveryPlans(value: unknown): DeliveryPlan[] {
     if (materialId && !materialSnapshot) throw new Error("所选材料快照不存在。");
     if (action !== "greeting" && (!materialSnapshot || materialSnapshot.id !== materialId)) throw new Error("共享简历或申请必须绑定材料快照。");
     if (materialSnapshot && materialSnapshot.id !== materialId) throw new Error("材料与快照不一致。");
-    return { id: text(item.id, "行动编号", 150, true), jobId: text(item.jobId, "岗位编号", 150, true), company: text(item.company, "公司", 300, true), title: text(item.title, "岗位", 500, true), platform, action, status, url: officialUrl(item.url, platform), targetSnapshot: text(item.targetSnapshot, "岗位核对快照", 150_000, true), account: text(item.account, "平台账号标记", 200, true), recipient: text(item.recipient, "接收对象", 300, true), materialId, materialSnapshot, onlineResume: text(item.onlineResume, "在线简历版本", 500, action !== "greeting"), attachments: text(item.attachments, "平台附件与分享范围", 1000, action !== "greeting"), message: text(item.message, "待发文案", 5000), createdAt, reviewedAt, handedOffAt, receipts };
+    const jdSnapshotId = item.jdSnapshotId === undefined ? undefined : text(item.jdSnapshotId, "岗位版本", 150, true);
+    return { id: text(item.id, "行动编号", 150, true), jobId: text(item.jobId, "岗位编号", 150, true), company: text(item.company, "公司", 300, true), title: text(item.title, "岗位", 500, true), platform, action, status, url: officialUrl(item.url, platform), targetSnapshot: text(item.targetSnapshot, "岗位核对快照", 150_000, true), account: text(item.account, "平台账号标记", 200, true), recipient: text(item.recipient, "接收对象", 300, true), materialId, materialSnapshot, onlineResume: text(item.onlineResume, "在线简历版本", 500, action !== "greeting"), attachments: text(item.attachments, "平台附件与分享范围", 1000, action !== "greeting"), message: text(item.message, "待发文案", 5000), createdAt, reviewedAt, handedOffAt, receipts, ...(jdSnapshotId ? { jdSnapshotId } : {}) };
   });
   if (new Set(plans.map(plan => plan.id)).size !== plans.length) throw new Error("投递行动编号重复。");
   return plans;

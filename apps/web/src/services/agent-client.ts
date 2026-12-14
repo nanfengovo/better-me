@@ -1,25 +1,32 @@
 import { decomposeJdText, type LlmConfig } from "@better-me/core";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { agentOrigin, ownedFetch as fetch, captureIdentity } from "../lib/identity";
+import type { UiTranslator } from "../lib/ui-preferences";
+import { isPlaceholderScript } from "@better-me/agent-contracts";
 import type {
   AgentChatContext,
   AgentExecutionEvent,
   AgentExecutionSummary,
   AgentMessageReasoningEffort,
+  ChatReference,
   CompanionInterviewNote,
+  ConversationRunTrace,
   FactOwnershipLevel,
   FreeChatTask,
   HarvestedProjectEvidence,
+  InterviewBriefingRef,
   JdMatchTask,
   JdMatchMaterial,
   ResumeEditContext,
   ResumeProposalTarget,
   ResumeRefactorModuleItem,
+  ResumeRefactorPlanCard,
   StrategyBilingualScript,
   StrategyBriefingAnchor,
   StrategyPathTier,
   StrategyPhaseItem,
   StrategyResumeRefactorItem,
+  TaskAgUiProjection,
   VisualArtifactCard,
 } from "@better-me/agent-contracts";
 import { findResumeContextSource } from "../lib/resume-agent-context";
@@ -66,6 +73,7 @@ export interface ClarificationQuestion {
   id: string;
   prompt: string;
   whyItMatters?: string;
+  recommendedOptionId?: string;
   selection: "single" | "multiple";
   options: ClarificationOption[];
   allowFreeText: boolean;
@@ -85,8 +93,13 @@ export type BoundResumeRefactorModuleItem = ResumeRefactorModuleItem & {
   sourceIssue?: "missing_target" | "not_shared" | "original_mismatch";
 };
 
+export type ResumeRefactorPlanViewData = Omit<ResumeRefactorPlanCard, "type" | "modules"> & {
+  modules: BoundResumeRefactorModuleItem[];
+};
+
 export interface AgentActionCard {
-  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing" | "resume_refactor_plan" | "resume_share_request" | "visual_artifact";
+  type: "company_card" | "resume_proposal" | "job_match" | "interview_defense" | "badge_3d" | "clarification_bundle" | "next_steps" | "strategy_briefing" | "resume_refactor_plan" | "resume_share_request" | "visual_artifact" | "a2ui";
+  messages?: import("@better-me/agent-contracts").A2uiCard["messages"];
   chart?: VisualArtifactCard["chart"];
   evidence?: VisualArtifactCard["evidence"];
   companyName?: string;
@@ -116,12 +129,7 @@ export interface AgentActionCard {
   resumeRefactor?: StrategyResumeRefactorItem[];
   phases?: StrategyPhaseItem[];
   targetPageBudget?: number;
-  headlineProposal?: {
-    originalText?: string;
-    zh: string;
-    en?: string;
-    rationale: string;
-  };
+  headlineProposal?: ResumeRefactorPlanCard["headlineProposal"];
   modules?: BoundResumeRefactorModuleItem[];
   company?: string;
   salary?: string;
@@ -146,6 +154,7 @@ export type AgentResponseStatus = "ready" | "fallback" | "error" | "truncated";
 
 /** Safe, non-secret provenance shown beside every assistant response. */
 export interface AgentMessageMeta {
+  localInvestigation?: true;
   provider: LlmConfig["provider"] | "antigravity";
   providerLabel: string;
   model: string;
@@ -159,27 +168,99 @@ export interface AgentMessageMeta {
   effort?: AgentMessageReasoningEffort;
   durationMs?: number;
   executionSummary?: AgentExecutionSummary;
+  runTrace?: ConversationRunTrace;
 }
 
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  /** Local navigation handle. It is never inferred from a model's response text. */
+  phoneCollectionSessionId?: string;
   attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
-  references?: ResumeTextReference[];
+  references?: ChatReference[];
+  interviewBriefing?: InterviewBriefingRef;
+  requestedAction?: AgentActionCard["type"];
+  a2ui?: import("@better-me/agent-contracts").A2uiSubmission;
+  /** Local-only marker. A user can also write the literal text "A2UI". */
+  submittedA2ui?: true;
   actions?: AgentActionCard[];
   createdAt?: string;
   meta?: AgentMessageMeta;
 }
 
-/** Preserve every authorized historical image; the task transports exact bytes as image parts. */
-export function chatMessagesForRequest(messages:ChatMessage[]):ChatMessage[]{return messages;}
-
-export interface ResumeTextReference {
-  type: "resume_text";
-  text: string;
-  sourceLabel: string;
+export interface StrategyBriefingData {
+  source?: InterviewBriefingRef;
+  title: string;
+  subtitle?: string;
+  executiveSummary: string;
+  anchors: StrategyBriefingAnchor[];
+  riskChecklist?: string[];
+  bilingualScripts?: StrategyBilingualScript[];
+  pathMatrix?: StrategyPathTier[];
+  resumeRefactor?: StrategyResumeRefactorItem[];
+  phases?: StrategyPhaseItem[];
+  suggestedSearchQuery?: string;
 }
+
+export function strategyBriefingData(action: AgentActionCard | undefined, messageId: string, actionIndex: number): StrategyBriefingData | null {
+  if (action?.type !== "strategy_briefing" || !action.title || !action.executiveSummary || !action.anchors?.length) return null;
+  return {
+    source: { messageId, actionIndex },
+    title: action.title, subtitle: action.subtitle, executiveSummary: action.executiveSummary, anchors: action.anchors,
+    riskChecklist: action.riskChecklist,
+    bilingualScripts: action.bilingualScripts?.filter(row =>
+      !isPlaceholderScript(row.scenario) && !isPlaceholderScript(row.zh) && !isPlaceholderScript(row.en)),
+    pathMatrix: action.pathMatrix, resumeRefactor: action.resumeRefactor, phases: action.phases,
+  };
+}
+
+export function hasInterviewBriefing(messages: readonly ChatMessage[], source: InterviewBriefingRef): boolean {
+  const reply = messages.find(message => message.role === "assistant" && message.id === source.messageId);
+  return reply?.actions?.[source.actionIndex]?.type === "strategy_briefing";
+}
+
+/** A consent card can continue only the request immediately preceding that reply. */
+export function continuedAction(messages: readonly ChatMessage[], cardKey: string, prompt: string) {
+  const reply = messages.at(-1);
+  const request = messages.at(-2);
+  if (reply?.role !== "assistant" || request?.role !== "user" || !request.requestedAction) return;
+  if (!cardKey.startsWith(reply.id + ":share:") || request.content !== prompt) return;
+  return request.requestedAction;
+}
+
+/** Preserve every authorized historical image; the task transports exact bytes as image parts. */
+export function chatMessagesForRequest(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map(({ phoneCollectionSessionId: _localPhoneSession, submittedA2ui: _localSubmission, ...message }) => {
+    // Only the UI journal contains redacted form slots, never the Host protocol.
+    if (message.actions?.some(action => action.type === "a2ui" && !action.messages)) {
+      message.actions = message.actions.filter(action => action.type !== "a2ui" || action.messages);
+    }
+    if (!message.actions?.some((action) => action.type === "resume_refactor_plan")) return message;
+    return {
+      ...message,
+      actions: message.actions.map((action) => {
+        if (action.type !== "resume_refactor_plan") return action;
+        const { sourceVerified: _headlineVerified, modules, ...plan } = action;
+        return {
+          ...plan,
+          modules: modules?.map(({ sourceVerified: _moduleVerified, sourceIssue: _moduleIssue, ...module }) => module),
+        };
+      }),
+    };
+  });
+}
+
+/** Inline answers travel with their own excerpts, so no extra prompt is needed. */
+export function referenceOnlyPrompt(references: ChatReference[], t: UiTranslator): string {
+  if (!references.length || references.some(ref => ref.type === "assistant_text" && ref.comment?.trim())) return "";
+  return references.some(ref => ref.type === "assistant_text")
+    ? t("请进一步解释我引用的内容。", "Please explain the quoted passage in more detail.")
+    : t("请结合引用的简历内容帮我分析。", "Please analyze the quoted resume text.");
+}
+
+export type { ChatReference };
+export type ResumeTextReference = Extract<ChatReference, { type: "resume_text" }>;
 
 export interface JdMatchStartResponse {
   status: "awaiting_review" | "complete";
@@ -549,9 +630,12 @@ export interface AgentChatRequest {
   workspaceKey?: string;
   rootScopeKey?: string;
   parentTaskId?: string;
+  handoffTaskId?: string;
+  clarificationReplyTo?: string;
   runtime?: UnderstandingRuntime;
   preferredRuntimeId?: string;
   onTask?: (task: FreeChatTask) => void;
+  onAgUiState?: (state: TaskAgUiProjection) => void;
   onExecutionEvent?: (event: AgentExecutionEvent) => void;
 }
 
@@ -594,6 +678,7 @@ export async function sendAgentChat(params: AgentChatRequest): Promise<ChatMessa
       },
     },
     params.context?.resumeEditContext,
+    params.context?.harvestedProjects,
   );
 }
 export const pauseAgentChatTask=(id:string)=>defaultFreeChatTaskClient.pause(id);
@@ -649,15 +734,48 @@ export async function checkPublicResumeLinks(
   return Array.isArray(data.results) ? data.results : [];
 }
 
-export function bindResumeProposalSources(reply: ChatMessage, context?: ResumeEditContext): ChatMessage {
+export function isReviewableRefactorModule(module: BoundResumeRefactorModuleItem): boolean {
+  return module.sourceVerified === true && Boolean(module.targetRef || module.newAddition);
+}
+
+export function getResumeRefactorReviewPlan(action: AgentActionCard): ResumeRefactorPlanViewData | null {
+  if (action.type !== "resume_refactor_plan" || !action.title) return null;
+  const modules = action.modules?.filter(isReviewableRefactorModule) ?? [];
+  const headlineProposal = action.sourceVerified === true ? action.headlineProposal : undefined;
+  if (!modules.length && !headlineProposal) return null;
+  return { title: action.title, subtitle: action.subtitle, targetPageBudget: action.targetPageBudget ?? 2, headlineProposal, modules };
+}
+
+export function bindResumeProposalSources(
+  reply: ChatMessage,
+  context?: ResumeEditContext,
+  harvestedProjects?: readonly HarvestedProjectEvidence[],
+): ChatMessage {
   if (!reply.actions?.length) return reply;
+  const grantedProjectIds = new Set((harvestedProjects ?? []).map((p) => p.id));
+  const grantedExpIds = new Set((context?.experiences ?? []).map((e) => e.id));
   return {
     ...reply,
     actions: reply.actions.map((action) => {
       if (action.type === "resume_refactor_plan" && action.modules?.length) {
+        const headline = action.headlineProposal;
+        const sharedHeadline = context?.profile.headline?.text;
         return {
           ...action,
+          sourceVerified: Boolean(headline && sharedHeadline && headline.originalText === sharedHeadline),
           modules: action.modules.map((mod) => {
+            if (!mod.targetRef && mod.newAddition) {
+              if (!context || !grantedProjectIds.has(mod.newAddition.sourceProjectId)) {
+                return { ...mod, sourceVerified: false, sourceIssue: "not_shared" as const };
+              }
+              if (
+                mod.newAddition.kind === "new_claim" &&
+                (!mod.newAddition.experienceId || !grantedExpIds.has(mod.newAddition.experienceId))
+              ) {
+                return { ...mod, sourceVerified: false, sourceIssue: "not_shared" as const };
+              }
+              return { ...mod, sourceVerified: true };
+            }
             if (!mod.targetRef || !context) {
               return { ...mod, sourceVerified: false, sourceIssue: mod.targetRef ? ("not_shared" as const) : ("missing_target" as const) };
             }

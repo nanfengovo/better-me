@@ -18,6 +18,8 @@ const hooks = registerHooks({ load(url, context, next) {
 } });
 const { createRoot } = await import("react-dom/client");
 const { activatePrincipal, capturePrivateStorage } = await import("../src/lib/identity");
+const { OPPORTUNITY_STORAGE_KEY, readOpportunityLibrary, saveOpportunityLibrary, setOpportunityStarred } = await import("../src/lib/opportunities");
+const { subscribeShellEvent } = await import("../src/lib/shell-bus");
 const { writeAtlasConnectionSession } = await import("../src/components/atlas/connection-session");
 const { defaultFreeChatTaskClient } = await import("../src/services/free-chat-task-client");
 const { JobSearchConversation } = await import("../src/components/JobSearchConversation");
@@ -136,6 +138,46 @@ test("an independent draft searches only on request, shows evidence in tier orde
   assert.match(body(), /上一批搜索结果，搜索范围已变/); assert.equal(searches.length, 1);
   await unmount(); activatePrincipal(second); await mount();
   assert.doesNotMatch(body(), /isolated-job|测试岗位|后端工程师 · 北京/);
+});
+
+test("an index receipt survives a failed personal save and reopens the exact role on an offline retry", async t => {
+  const description = "A full requirement\n" + "X".repeat(30_000);
+  const { keys } = transport(fixture(["Other role", description]));
+  const storage = capturePrivateStorage();
+  storage.setItem(OPPORTUNITY_STORAGE_KEY, "damaged backup");
+  const opened: string[] = [];
+  t.after(subscribeShellEvent("betterme:open-opportunity", ({ jobId }) => opened.push(jobId)));
+  await mount("上海的后端工程师");
+  await search();
+  await say("收藏第 2 个");
+  assert.equal(keys.length, 1);
+  assert.equal(storage.getItem(OPPORTUNITY_STORAGE_KEY), "damaged backup");
+  assert.match(body(), /已收录，尚未加入机会库/);
+  assert.ok(button("重试加入机会库"));
+  await unmount();
+  storage.removeItem(OPPORTUNITY_STORAGE_KEY);
+  await mount();
+  await click("重试加入机会库");
+  const { library } = readOpportunityLibrary();
+  const saved = library.jobs[0]!;
+  assert.equal(saved.sourcePlatform, "企业官网");
+  assert.equal(saved.sourceJobId, receipt.jobIds[0]);
+  assert.equal(saved.description, description);
+  assert.equal(saved.application.stage, "saved");
+  assert.equal(saved.sourceUrl, "https://careers.example.org/jobs/1");
+  await click("打开投递单");
+  assert.deepEqual(opened, [saved.id]);
+  await say("收藏第 2 个");
+  assert.equal(readOpportunityLibrary().library.revision, library.revision);
+  await unmount();
+  saveOpportunityLibrary(setOpportunityStarred(library, saved.id, false));
+  await mount();
+  await click("恢复收藏");
+  assert.deepEqual(readOpportunityLibrary().library.jobs.map(job => [job.id, job.unstarredAt]), [[saved.id, undefined]]);
+  assert.equal(keys.length, 1);
+  await unmount();
+  activatePrincipal(second);
+  assert.equal(readOpportunityLibrary().library.jobs.length, 0);
 });
 
 test("a repeated search retains the same posting's import receipt across candidate IDs and older saved sessions", async () => {
@@ -273,11 +315,21 @@ test("an unclarified constraint blocks search and watch until edited, including 
   await mount("帮我找上海的后端工程师，月薪至少三万");
   assert.equal(searches.length, 0);
   assert.ok(button("按这版需求搜索").disabled);
+  assert.match(body(), /可以回复“按现有条件确认”/);
   await say("开始"); await say("开启持续寻岗");
   await say("换成北京"); assert.ok(button("按这版需求搜索").disabled);
   assert.equal(searches.length, 0); assert.equal(watch.length, 0);
   await click("编辑条件"); await click("按编辑后的条件确认需求");
   await click("按这版需求搜索"); assert.equal(searches.length, 1);
+});
+
+test("a draft without a role or skill offers to edit before confirmation", async () => {
+  const { searches } = transport(fixture([]));
+  await mount("以下是我的澄清回答：\n1. 请为未来 3 个月的求职确定一个主攻方向");
+  assert.doesNotMatch(body(), /涉及数值门槛|可以回复“按现有条件确认”/);
+  assert.match(body(), /通过“编辑条件”填写目标岗位或核心技能/);
+  assert.ok(button("按这版需求搜索").disabled);
+  assert.equal(searches.length, 0);
 });
 
 test("oversized and unverified descriptions remain visible without preventing the other chunks from being ranked", async () => {

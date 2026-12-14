@@ -43,6 +43,7 @@ export const taskIssueText: Record<string, string> = {
   pause_before_adjusting_budget: "请先停止整组运行，再核对根上限；没有自动中止或调额。",
   budget_below_usage: "根上限不能小于整组已经发生的用量；没有清零历史或修改额度。",
   task_revision_conflict: "任务状态已变化，请先读取现有结果；没有自动重发。",
+  replay_node_unavailable: "所选节点的输入或授权已变化，请刷新记录并核对可恢复的节点。",
   committee_wording_changed: "复核资料、报告或已批准措辞发生变化。请重新核对后再采用。",
   studio_source_changed: "引用的项目资料已变化。请重新复核后再采用。",
   studio_source_check_timeout: "引用的项目资料未在时限内完成核对。请确认资料仍可读取后再采用。",
@@ -52,6 +53,8 @@ export const taskIssueText: Record<string, string> = {
   runtime_authorization_changed_new_task_required: "模型端点或账号授权已变化，本任务未继续。",
   root_runtime_authorization_changed: "此工作区原先使用的模型连接或账号授权已变化，本次没有发送。请在「共识与进度 → 任务 → 工作区共享额度」查看原模型，再到「系统设置 → 工具与授权」核对来源。重新保存 Key 不会改绑旧任务。",
   task_images_not_supported: "所选底座不支持图片；图片完整保留，未丢弃或换用其他通道。",
+  local_chat_context_limit: "本轮必需材料超过本地模型的上下文计划，草稿已保留。",
+  invalid_local_decision_completion: "本地模型的决策回执不完整。请检查轨迹中的输入与输出用量，再从该节点重跑。",
   model_output_incomplete: "模型报告输出未完成；原始输出已保存，未自动续答或标记为完整。",
   decision_output_budget: "输出超过任务解析额度，完整原文已另存到本任务，没有裁短或自动重试。",
   project_context_changed: "项目共识或来源已变化，本轮已停止；请重新核对完整项目理解，没有自动采用候选或重置额度。",
@@ -98,10 +101,12 @@ export const taskIssueText: Record<string, string> = {
   acp_client_closed: "Antigravity ACP 连接已关闭，请重试。",
   acp_service_closed: "Antigravity 服务已关闭，请刷新或重启本地 Agent 服务后重试。",
   invalid_free_chat_reply: "模型未能按结构化协议返回完整答复，输入草稿已保留，未自动重试；请再试一次或开启新对话。",
-  decision_repair_exhausted: "模型连续多次未按结构化回复格式返回内容，输入草稿已保留，未自动重试；请再试一次或切换其他模型。",
+  decision_repair_exhausted: "多次尝试后，回复仍未通过校验。可从原任务继续，或调整要求后重试。",
+  chat_delivery_retry_exhausted: "修正后的内容仍未通过校验，本轮已停止。可以修改问题后接着聊。",
 };
 
 const taskIssueTextEn: Record<string, string> = {
+  replay_node_unavailable: "The input or authorization changed. Refresh the history and choose an available checkpoint.",
   committee_wording_changed: "The review input, report or approved wording has changed. Review the proposal again before applying it.",
   studio_source_changed: "The cited project source has changed. Run a new review before applying the wording.",
   studio_source_check_timeout: "The cited project source could not be checked in time. Confirm that the source is still available before applying the wording.",
@@ -144,7 +149,8 @@ const taskIssueTextEn: Record<string, string> = {
   acp_client_closed: "Antigravity ACP connection is closed. Please retry.",
   acp_service_closed: "Antigravity service is closed. Refresh or restart the local agent host and try again.",
   invalid_free_chat_reply: "The model did not return a valid structured reply. Your draft is preserved and was not retried; try again or start a new chat.",
-  decision_repair_exhausted: "The model repeatedly failed to match the structured reply format. Your draft is preserved; try again or switch models.",
+  decision_repair_exhausted: "The reply still failed validation after retries. Resume the saved task or revise the request and try again.",
+  chat_delivery_retry_exhausted: "The revised output still failed validation. This turn has stopped. Edit your request to continue.",
 };
 
 export function describeTaskIssue(code: string | undefined, t?: (zh: string, en: string) => string): string | undefined {
@@ -203,7 +209,7 @@ export type TaskClientOptions = { fetch?: typeof fetch; baseUrl?: string; pollMs
 
 /** Authenticated transport only; never dispatches a model or retries an inference. */
 export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, unknown>, options: TaskClientOptions = {}) {
-  async function request(path: string, body?: unknown, signal?: AbortSignal) {
+  async function requestResponse(path: string, body?: unknown, signal?: AbortSignal, stream = false) {
     const lease = captureIdentityLease();
     lease.assert();
     if (!lease.ownerId) {
@@ -217,6 +223,7 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
           method: body === undefined ? "GET" : "POST",
           headers: {
             "Content-Type": "application/json",
+            ...(stream ? { Accept: "text/event-stream" } : {}),
             Authorization: `Bearer ${readRuntimeConnection()?.agentToken ?? "better-me-agent-token"}`,
           },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -228,12 +235,10 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
       if (signal?.aborted || error instanceof IdentityBoundaryError) throw error;
       throw new AgentTaskClientError("未收到任务服务回执。结果尚未确认；请读取现有任务，没有自动重发或切换模型。", "outcome_unknown");
     }
-    const raw: unknown = await response.json().catch((error: unknown) => {
-      if (error instanceof IdentityBoundaryError) throw error;
-      return undefined;
-    });
     lease.assert();
     if (!response.ok) {
+      const raw: unknown = await response.json().catch(() => undefined);
+      lease.assert();
       const issue = z.object({ error: z.string() }).safeParse(raw);
       const code = issue.success ? issue.data.error : "task_request_failed";
       throw new AgentTaskClientError(
@@ -241,7 +246,25 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
         code,
       );
     }
+    return { response, lease };
+  }
+
+  async function request(path: string, body?: unknown, signal?: AbortSignal) {
+    const { response, lease } = await requestResponse(path, body, signal);
+    const raw: unknown = await response.json().catch((error: unknown) => {
+      if (error instanceof IdentityBoundaryError) throw error;
+      return undefined;
+    });
+    lease.assert();
     return { raw, ownerId: lease.ownerId };
+  }
+
+  async function resolveInterrupt(id: string, body: unknown, signal?: AbortSignal) {
+    const { response } = await requestResponse(`/${encodeURIComponent(id)}/ag-ui`, body, signal, true);
+    // A successful stream header acknowledges dispatch. Read the authoritative
+    // task and use the regular observation path, even after a lost connection.
+    void response.body?.cancel().catch(() => undefined);
+    return read(id, signal);
   }
 
   function listWorkspaceTasks(kind: NonNullable<T["kind"]>, workspaceKey: string, signal?: AbortSignal) {
@@ -253,6 +276,7 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
     workspaceKey: string;
     signal?: AbortSignal;
     queryFiltered?: boolean;
+    includeReplay?: boolean;
     invalidMessage?: string;
   }): Promise<T[]> {
     const lease = captureIdentityLease();
@@ -270,7 +294,10 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
     }
     return rows.data.tasks
       .filter(row => row.kind === params.kind && row.workspaceKey === params.workspaceKey)
-      .map(row => schema.parse(row));
+      .map(row => schema.parse(row))
+      // Single-operation clients reconcile their original request by scope.
+      // A replay shares that scope but must be selected by its own task ID.
+      .filter(row => params.includeReplay || !("replay" in row && row.replay));
   }
 
   async function read(id: string, signal?: AbortSignal, body?: unknown, suffix = "") {
@@ -289,7 +316,7 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
     initialTask: T,
     signal?: AbortSignal,
     onTask?: (task: T) => void,
-    optionsOverride?: { emitInitial?: boolean; throwOnFinalAbort?: boolean; onRegisterWake?: (wake: () => void) => void },
+    optionsOverride?: { pollDelayMs?: () => number; emitInitial?: boolean; throwOnFinalAbort?: boolean; onRegisterWake?: (wake: () => void) => void },
   ): Promise<T> {
     const lease = captureIdentityLease();
     lease.assert();
@@ -312,7 +339,15 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
           clearTimeout(timer);
           reject(signal?.reason ?? new DOMException("Observer stopped", "AbortError"));
         };
-        const timer = setTimeout(wake, options.pollMs ?? 400);
+        const pollDelay = () => options.pollMs ?? optionsOverride?.pollDelayMs?.() ?? 400;
+        const firstDelay = pollDelay();
+        // The initial snapshot can arrive while the fallback timer is armed.
+        // Defer at most once so continued stream traffic cannot starve verification.
+        let timer = setTimeout(() => {
+          const remaining = pollDelay() - firstDelay;
+          if (remaining > 0) timer = setTimeout(wake, remaining);
+          else wake();
+        }, firstDelay);
         optionsOverride?.onRegisterWake?.(wake);
         signal?.addEventListener("abort", abort, { once: true });
         if (signal?.aborted) abort();
@@ -344,5 +379,5 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
     throw new AgentTaskClientError("停止结果尚未确认，请读取任务。", "outcome_unknown", id);
   }
 
-  return { request, read, pause, listWorkspaceTasks, listOwnedTasks, observeUntilSettled };
+  return { request, read, resolveInterrupt, pause, listWorkspaceTasks, listOwnedTasks, observeUntilSettled };
 }

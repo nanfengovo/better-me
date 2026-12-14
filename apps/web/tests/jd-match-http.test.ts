@@ -39,7 +39,22 @@ test("production JD facade uses only tasks, shares the chat root/runtime, restor
       };}});
     await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const baseUrl=`http://127.0.0.1:${address.port}`;
     const a=await registerTestIdentity(baseUrl,token,"jd-http-alice"),b=await registerTestIdentity(baseUrl,token,"jd-http-bob");activatePrincipal(a.principal);
-    const fetcher:typeof fetch=async(url,init)=>{wire.push({path:new URL(String(url)).pathname,method:init?.method??"GET",...(init?.body?{body:JSON.parse(String(init.body))}:{})});const headers=new Headers(init?.headers);for(const [key,value]of Object.entries(a.headers))headers.set(key,value);headers.set("Authorization",`Bearer ${token}`);return originalFetch(url,{...init,headers});};
+    const fetcher: typeof fetch = async (url, init) => {
+      const target = new URL(String(url));
+      // Host and browser share fetch in this fixture. Isolate the Host's loopback capacity probe.
+      if (target.href === "http://127.0.0.1:1/api/ps") {
+        assert.equal(init?.method ?? "GET", "GET");
+        assert.equal(init?.body, undefined);
+        assert.equal(new Headers(init?.headers).has("Authorization"), false);
+        return Response.json({ models: [] });
+      }
+      assert.equal(target.origin, baseUrl);
+      wire.push({ path: target.pathname, method: init?.method ?? "GET", ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}) });
+      const headers = new Headers(init?.headers);
+      for (const [key, value] of Object.entries(a.headers)) headers.set(key, value);
+      headers.set("Authorization", `Bearer ${token}`);
+      return originalFetch(url, { ...init, headers });
+    };
     t.mock.method(globalThis,"fetch",fetcher);
     const rootResponse=await fetcher(`${baseUrl}/api/v1/agent/tasks`,{method:"POST",body:JSON.stringify({kind:"free_chat",workspaceKey:"explicit-jd-root",rootScopeKey:"synthetic-jd-scope",objective:"已核对总额度",runtimeBinding:careerRuntimeBinding(runtime),budget:{maxModelCalls:2,maxToolCalls:4,maxActiveMs:60000},conversation:{messages:[{id:"root-u1",role:"user",content:"只讨论已授权范围。"}]},consent:true,idempotencyKey:"synthetic-jd-http-root"})});
     const root=AgentTaskSchema.parse((await rootResponse.json()).task);
@@ -54,7 +69,7 @@ test("production JD facade uses only tasks, shares the chat root/runtime, restor
     assert.equal(review.accepted.length,1);assert.equal(review.edited.length,0);assert.equal((await client.get(task.id)).status,"completed");assert.equal(calls,2);
     await assert.rejects(resumeJdMatch({threadId:first.threadId,decisions,currentProposals:first.proposals,llmConfig:runtime.modelSettings,baseUrl,matching:{...material,rawJd:"changed"}}),/当前岗位或简历已变化/);
     await assert.rejects(startJdMatch({...params,rawJd:material.rawJd+"\n具备 Vue 经验。"}),/额度已用尽/);assert.equal(calls,2);assert.equal(adapters,1);
-    assert.ok(wire.every(row=>row.path.startsWith("/api/v1/agent/tasks")),"no legacy graph, browser LLM, or routing.respond request");
+    assert.deepEqual(wire.map(row => row.path).filter(path => !path.startsWith("/api/v1/agent/tasks")), [], "no legacy graph, browser LLM, or routing.respond request");
     const unauthorized=await originalFetch(`${baseUrl}/api/v1/agent/tasks/${task.id}`,{headers:{...b.headers,Authorization:`Bearer ${token}`}});assert.equal(unauthorized.status,404);
     for(const route of ["start","resume"]){const response=await originalFetch(`${baseUrl}/api/v1/agent/jd-match/${route}`,{method:"POST",headers:{...a.headers,Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:"{}"});assert.equal(response.status,410);assert.equal((await response.json()).error,"jd_match_moved_to_tasks");}
     assert.equal(calls,2);

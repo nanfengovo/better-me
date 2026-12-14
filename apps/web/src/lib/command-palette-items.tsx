@@ -1,6 +1,8 @@
 import {
   BookOpenCheck,
   Bot,
+  Box,
+  Brain,
   Check,
   Compass,
   Database,
@@ -27,6 +29,7 @@ import type { CommandItem } from "../design-system";
 import { formatShortcutTokens, type ShortcutMap } from "./shortcuts";
 import { openSystemSettings } from "./settings-navigation";
 import { emitShellEvent } from "./shell-bus";
+import { inspectAgent } from "../components/agent-runs/RunLauncher";
 import type { WorkspacePage, WorkspaceTab } from "./workspace-navigation";
 
 const QUICK_TEMPLATES = [
@@ -343,6 +346,22 @@ export function buildWorkspaceCommandItems(params: WorkspaceCommandItemsParams):
       keywords: "knowledge sources resources evidence 知识 来源 资料 取证",
       icon: <Database size={14} />,
       onSelect: () => setPage("resources"),
+    },
+    {
+      id: "open-agent-cove",
+      group: t("工作台", "Workspaces"),
+      label: t("3D 多 Agent 工位 · 本地圆桌", "3D Multi-Agent Cove & Local Roundtable"),
+      keywords: "3d cove multi-agent roundtable office 多agent 工位 圆桌 串门 共屏 漫游",
+      icon: <Box size={14} />,
+      onSelect: () => inspectAgent({ coveMode: "roundtable" }),
+    },
+    {
+      id: "open-memory-network",
+      group: t("工作台", "Workspaces"),
+      label: t("记忆星云 · 四臂召回与原文溯源", "Memory Nebula · 4-Arm Recall & Source Grounding"),
+      keywords: "memory nebula network rrf forget recall pin source 记忆 星云 网络 四臂 召回 连回原文 遗忘 唤起 固定",
+      icon: <Brain size={14} />,
+      onSelect: () => emitShellEvent("betterme:open-memory-network"),
     },
     {
       id: "nav-autopilot",

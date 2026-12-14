@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { ChevronUp, Cpu, Loader2, Terminal } from "lucide-react";
 import type { LlmConfig } from "@better-me/core";
@@ -59,7 +59,7 @@ export interface ChatGptComposerMenuProps {
   onOpenAiConfig?: () => void;
 }
 
-export function ChatGptComposerMenu({
+export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
   llmConfig,
   disabled = false,
   compact = false,
@@ -564,4 +564,4 @@ export function ChatGptComposerMenu({
       )}
     </div>
   );
-}
+});

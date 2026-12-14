@@ -34,7 +34,8 @@ const button=(label:string)=>[...dom.document.querySelectorAll<HTMLButtonElement
 const consent=()=>dom.document.querySelector<HTMLInputElement>('.agent-companion-run input[type="checkbox"]')!;
 async function input(text:string){const field=dom.document.querySelector<HTMLTextAreaElement>(".agent-companion-field textarea")!;assert.ok(field);await flush(()=>{Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype,"value")!.set!.call(field,text);field.dispatchEvent(new dom.Event("input",{bubbles:true}));});}
 
-async function fixture(reasoner:NonNullable<Parameters<typeof createAgentServer>[0]["careerTaskReasoner"]>,modelProbe=false){
+async function fixture(reasoner:NonNullable<Parameters<typeof createAgentServer>[0]["careerTaskReasoner"]>,modelProbe=false,
+  chatConfig: Omit<typeof config, "provider"> & { provider: "ollama" | "openai-compatible" } = config){
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-one-off-http-")),originalFetch=globalThis.fetch,wire:{path:string;method:string}[]=[];
   const server=createAgentServer({host:"127.0.0.1",port:0,authToken:"synthetic-one-off-token",allowedOrigins:[],identityDirectory:path.join(directory,"identity"),runtimeDefinitions:[],checkpointer:new MemorySaver() as never,careerTaskReasoner:reasoner});
   await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const base=`http://127.0.0.1:${address.port}`;
@@ -63,7 +64,7 @@ async function fixture(reasoner:NonNullable<Parameters<typeof createAgentServer>
   };
   dom.localStorage.clear();dom.document.body.innerHTML='<main id="fixture"></main>';
   let root=createRoot(dom.document.getElementById("fixture")!);
-  const render=()=>root.render(h(UiPreferencesProvider,null,modelProbe?h(AiConfigModal,{isOpen:true,rootScopeKey:scope,config:probeConfig,onClose(){},onSave(){}}):h(AgentCompanion,{workspaceKey:scope,llmConfig:config,onOpenAiConfig(){},onOpenWorkspace(){}})));
+  const render=()=>root.render(h(UiPreferencesProvider,null,modelProbe?h(AiConfigModal,{isOpen:true,rootScopeKey:scope,config:probeConfig,onClose(){},onSave(){}}):h(AgentCompanion,{workspaceKey:scope,llmConfig:chatConfig,onOpenAiConfig(){},onOpenWorkspace(){}})));
   const open=async()=>{
     if(modelProbe){await flush(()=>button("测试文本生成（计入总额度）")!.click());await until(()=>Boolean(dom.document.querySelector('#model-probe-guidance:not([data-state="checking"])')));return;}
     await flush(()=>dom.document.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
@@ -79,9 +80,13 @@ async function fixture(reasoner:NonNullable<Parameters<typeof createAgentServer>
 
 test("actual Companion one-off uses authenticated tasks, full long text/reply and the prior chat root/runtime; remount only reads",async()=>{
   let calls=0,adapters=0;const source="  完整原文😀\r\n"+"不裁剪输入。".repeat(9000)+"SOURCE-END  ",answer="  最终完整答复_START_\r\n"+"完整输出".repeat(22000)+"_END  ";
-  const f=await fixture(async()=>{adapters++;return async(prompt,_signal,phase)=>{calls++;assert.equal(phase,"free_chat");if(calls===2){assert.ok(prompt.includes(JSON.stringify(source).slice(1,-1)));assert.ok(!prompt.includes("PRIVATE-CHAT-ONLY"));}return {text:JSON.stringify({kind:"reply",content:calls===1?"先前聊天结果":answer}),finishReason:"stop"};};});
+  // This case verifies unabridged transport, using a synthetic compatible
+  // adapter. A 4K local runner would reject this 54,000-character request.
+  const fullConfig = { ...config, provider: "openai-compatible" as const };
+  const fullRuntime = { ...runtime, modelSettings: { ...runtime.modelSettings, provider: fullConfig.provider } };
+  const f=await fixture(async()=>{adapters++;return async(prompt,_signal,phase)=>{calls++;assert.equal(phase,"free_chat");if(calls===2){assert.ok(prompt.includes(JSON.stringify(source).slice(1,-1)));assert.ok(!prompt.includes("PRIVATE-CHAT-ONLY"));}return {text:JSON.stringify({kind:"reply",content:calls===1?"先前聊天结果":answer}),finishReason:"stop"};};},false,fullConfig);
   try{
-    const prior=await f.client.send({workspaceKey:"companion:prior",rootScopeKey:scope,runtime,messages:[{id:"prior-user",role:"user",content:"PRIVATE-CHAT-ONLY"}]});
+    const prior=await f.client.send({workspaceKey:"companion:prior",rootScopeKey:scope,runtime:fullRuntime,messages:[{id:"prior-user",role:"user",content:"PRIVATE-CHAT-ONLY"}]});
     await f.render();await f.open();assert.equal(button("开始运行")!.disabled,true);await input(source);assert.equal(calls,1);
     await flush(()=>consent().click());await flush(()=>button("开始运行")!.click());await until(()=>Boolean(dom.document.querySelector(".agent-output-text")));
     const tasks=await f.tasks(),task=tasks.find(row=>row.workspaceKey===`one-off:${scope}`)!;

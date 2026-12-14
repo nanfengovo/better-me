@@ -387,7 +387,7 @@ test("a completed review cannot apply a proposal after switching jobs", async (t
   dom.localStorage.setItem(`betterme.recovery.v1:advisor:${props.workspaceKey}`, JSON.stringify({ version: 1, value: journal }));
   await mount(h(AgentWorkspace, props));
   await flush(() => {
-    const apply = [...dom.document.querySelectorAll("button")].find(button => button.textContent?.includes("应用已采纳"));
+    const apply = [...dom.document.querySelectorAll("button")].find(button => button.textContent?.includes("核对已采纳"));
     assert.ok(apply && !apply.disabled);
     apply.click();
   });
@@ -726,14 +726,14 @@ test("AgentWorkspace handles proposal accept and triggers onApplyToResume", asyn
   const fixture = dom.document.getElementById("fixture");
   assert.ok(fixture !== null);
 
-  const initialApply = Array.from(fixture.querySelectorAll("button")).find(btn => btn.textContent?.includes("应用已采纳"));
+  const initialApply = Array.from(fixture.querySelectorAll("button")).find(btn => btn.textContent?.includes("核对已采纳"));
   assert.ok(initialApply?.disabled, "verified proposals are not automatically accepted");
   assert.equal(matchingRequestCount, beforeMatching, "restoring a candidate is not consent for model analysis");
   const accept = Array.from(fixture.querySelectorAll("button")).find(btn => btn.textContent?.trim() === "采纳");
   assert.ok(accept, "explicit acceptance is available");
   await flush(() => accept.click());
   const buttons = Array.from(fixture.querySelectorAll("button"));
-  const applyButton = buttons.find((btn) => btn.textContent?.includes("应用已采纳"));
+  const applyButton = buttons.find((btn) => btn.textContent?.includes("核对已采纳"));
   assert.ok(applyButton, "Apply button should be present");
 
   await flush(() => {

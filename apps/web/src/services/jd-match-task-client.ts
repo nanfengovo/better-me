@@ -37,7 +37,8 @@ export function createJdMatchTaskClient(options:TaskClientOptions={}){
     const rows=z.object({tasks:z.array(z.object({ownerId:z.string()}).passthrough())}).safeParse(reply.raw);
     if(!rows.success)throw new AgentTaskClientError("任务列表无法核对，未新建或派送。","invalid_response");
     if(rows.data.tasks.some(row=>row.ownerId!==reply.ownerId))throw new IdentityBoundaryError();
-    const candidates=rows.data.tasks.filter(row=>row.kind==="jd_match"&&row.workspaceKey===workspaceKey).map(row=>JdMatchTaskSchema.parse(row));
+    const candidates=rows.data.tasks.filter(row=>row.kind==="jd_match"&&row.workspaceKey===workspaceKey)
+      .map(row=>JdMatchTaskSchema.parse(row)).filter(row=>!row.replay);
     if(candidates.length>1)throw new AgentTaskClientError("无法唯一核对岗位分析任务，未新建清账。","jd_task_unresolved");
     return {workspaceKey,task:candidates[0]};
   }

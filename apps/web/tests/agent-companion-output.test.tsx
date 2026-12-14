@@ -1,11 +1,13 @@
 import {widgetChat} from "./fixtures/widget-chat";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Window } from "happy-dom";
 import { projectResume, type LlmConfig } from "@better-me/core";
 import { createInitialDocument } from "@better-me/storage";
+import { ChatMessageSchema, type ConversationActivityData, type ConversationRunTrace, type FreeChatTask, type LocalChatBudgetReceipt } from "@better-me/agent-contracts";
+import type { ChatMessage } from "../src/services/agent-client";
 
 registerHooks({
   load(url, context, nextLoad) {
@@ -50,6 +52,7 @@ const { createElement: h, act } = React;
 const { createRoot } = await import("react-dom/client");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
 const { AgentCompanion } = await import("../src/components/AgentCompanion.tsx");
+const { defaultFreeChatTaskClient, FreeChatTaskError } = await import("../src/services/free-chat-task-client.ts");
 const originalFetch = globalThis.fetch;
 
 
@@ -68,6 +71,186 @@ async function flushImageRead(action: () => void) {
   });
 }
 test.afterEach(() => dom.localStorage.clear());
+
+test("the trace distinguishes the catalog offer, model choice, and actual response cards", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { CompanionRunTrace } = await import("../src/components/agent-workspace/CompanionRunTrace");
+  const at = "2026-12-10T08:00:01.000Z";
+  function render(steps: ConversationActivityData[], actions?: ChatMessage["actions"]) {
+    const activity = steps.map((step, index) => ({ ...step, sequence: index + 1, at }));
+    const message: ChatMessage = {
+      id: "reply", role: "assistant", content: "请选择你的目标", actions,
+      meta: { provider: "ollama", providerLabel: "Ollama", model: "fixture", source: "agent-host", status: "ready", observedAt: at,
+        runTrace: { startedAt: at, replyAt: at, modelCalls: steps.filter(step => step.stage === "generating").length, activity } },
+    };
+    return renderToStaticMarkup(h(CompanionRunTrace, { message, t: zh => zh, readTrace: async () => undefined }));
+  }
+  const offered = { stage: "generating", skillCatalog: "offered" } as const;
+  const selected = render([offered, { stage: "skills", skills: ["ag-ui"] }, { stage: "generating", skillCatalog: "using_loaded" }]);
+  assert.match(selected, /已提供技能目录.*模型选择并加载.*ag-ui.*纯文字回复/s);
+  assert.doesNotMatch(selected, /模型选择直接回答|可选问题/);
+  const directCard = render([offered], [{ type: "clarification_bundle", questions: [
+    { id: "q1", prompt: "目标岗位", selection: "single", allowFreeText: true, canSkip: true,
+      options: [{ id: "a", label: "后端" }, { id: "b", label: "全栈" }] },
+  ] }]);
+  assert.match(directCard, /模型选择直接回答.*可选问题 1 个/s);
+  const retried = render([offered, { stage: "retry" }, { stage: "generating", skillCatalog: "model_budget" }]);
+  assert.match(retried, /已提供技能目录.*模型调用额度不足/s);
+  assert.doesNotMatch(retried, /模型选择直接回答/);
+  assert.match(render([{ stage: "generating", skillCatalog: "context_budget" }]), /上下文余量不足/);
+  assert.doesNotMatch(render([{ stage: "generating" }]), /技能目录|模型选择|纯文字回复/);
+  const draft = { stage: "generating", delivery: "draft", expectedItems: 5, criteriaCount: 2 } as const;
+  const review = { stage: "generating", delivery: "review", criteriaCount: 2 } as const;
+  const delivery = render([offered, draft, review]);
+  assert.match(delivery, /按需求生成正文.*目标 5 项.*验收条件 2 条.*对照用户要求复核.*验收条件 2 条/s);
+  assert.doesNotMatch(delivery, /模型选择直接回答/);
+  const planning = { ...offered, delivery: "plan" } as const;
+  const waiting = render([planning, { stage: "validating", assessment: "needs_input" }]);
+  assert.match(waiting, /已提供技能目录.*等待补充材料或回答/s);
+  assert.doesNotMatch(waiting, /回复就绪|模型选择直接回答/);
+  const repaired = render([planning, draft, review, { stage: "retry", assessment: "replan" },
+    planning, draft, review, { stage: "validating", assessment: "verified", criteriaCount: 2 }]);
+  assert.match(repaired, /重新选择下一步.*已核对 2 条要求的正文引文/s);
+  assert.doesNotMatch(render([offered, { stage: "skills", skills: ["grill-me"] },
+    { stage: "generating", skillCatalog: "using_loaded" }, draft, review]), /模型选择直接回答/);
+  assert.doesNotMatch(render([review]), /目标 \d+ 项|模型选择直接回答/);
+});
+
+test("the saved trace distinguishes the local window decision from last-call timing and preserves absent measurements", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { CompanionRunTrace } = await import("../src/components/agent-workspace/CompanionRunTrace");
+  const at = "2026-12-11T08:49:23.000Z";
+  function render(runtime?: LocalChatBudgetReceipt["runtime"], localTiming?: ConversationRunTrace["localTiming"], english = false) {
+    const message: ChatMessage = {
+      id: "local-trace", role: "assistant", content: "合成复盘",
+      meta: { provider: "ollama", providerLabel: "Ollama", model: "fixture", source: "agent-host", status: "ready", observedAt: at,
+        runTrace: { startedAt: at, replyAt: at, modelCalls: 4, localTiming,
+          contextBudget: { windowTokens: 4096, inputLimit: 3072, estimatedInputTokens: 2210, replyTokens: 768,
+            foldedReplies: 0, fits: true, runtime, reading: { page: 3, pages: 3, covered: 38, total: 38 } } } },
+    };
+    const container = dom.document.createElement("section");
+    container.innerHTML = renderToStaticMarkup(h(CompanionRunTrace, {
+      message, historical: true, t: (zh, en) => english ? en : zh, readTrace: async () => undefined,
+    }));
+    return container.textContent ?? "";
+  }
+  const detailed = render({ source: "loaded", backend: "llamacpp", pressure: "warning", recommended: 8192 },
+    { queuedMs: 0, loadMs: 1300, prefillMs: 336, decodeMs: 5231, cachedTokens: 1430 });
+  assert.match(detailed, /历史回复执行记录.*运行窗口 4,096 tokens · 已加载模型.*llama\.cpp.*内存压力偏高.*建议窗口 8,192 tokens/s);
+  assert.match(detailed, /第 3\/3 批预计输入.*最后一次调用实耗.*缓存命中 1,430 tokens.*排队 0 ms.*加载 1\.3 s.*预填充 336 ms.*生成 5\.2 s/s);
+  const adaptive = render({ source: "adaptive", backend: "mlx", pressure: "normal", recommended: 4096 }, { queuedMs: 15 }, true);
+  assert.match(adaptive, /Adaptive.*MLX.*Normal memory pressure.*Latest call usage.*Queued 15 ms/s);
+  assert.doesNotMatch(adaptive, /Recommended window|Prefill|Decode|Cached/);
+  const fallback = render({ source: "fallback", pressure: "critical", recommended: 4096 });
+  assert.match(fallback, /保守默认值.*内存压力过高/s);
+  assert.doesNotMatch(fallback, /排队|缓存命中|其他后端/);
+  assert.doesNotMatch(render(), /已加载模型|保守默认值|自动调节|内存压力|缓存命中|排队/);
+});
+
+test("sending the same draft retries a truncated local-model turn inside the same conversation",
+  t => exerciseSavedTurn(t, "model_output_incomplete"));
+test("a rejected delivery offers explicit retry of the original request in the same task",
+  t => exerciseSavedTurn(t, "decision_repair_exhausted"));
+
+async function exerciseSavedTurn(t: TestContext, failure: "model_output_incomplete" | "decision_repair_exhausted") {
+  const truncated = failure === "model_output_incomplete";
+  const scope = "synthetic-truncated-companion";
+  const taskId = "ct_" + "a".repeat(32);
+  const user = { id: "synthetic-incomplete-user", role: "user" as const, content: "请给出两项行动。" };
+  const tool = { toolCallId: "synthetic-tool", name: "查询工具", title: "查询工具", kind: "search" as const,
+    startedAt: "2026-12-10T08:00:01.000Z", status: "failed" as const };
+  const reply = { id: "synthetic-incomplete-reply", role: "assistant" as const, content: "先列出两项行动。",
+    meta: { provider: "ollama" as const, model: "fixture", source: "agent-host" as const, status: "ready" as const,
+      executionSummary: { toolCalls: [tool], toolCount: 1 },
+      runTrace: { startedAt: "2026-12-10T08:00:22.000Z", modelAt: "2026-12-10T08:00:22.000Z", replyAt: "2026-12-10T08:00:25.400Z",
+        modelCalls: 2, inputTokens: 486, outputTokens: 131, activity: [
+          { stage: "accepted", sequence: 1, at: "2026-12-10T08:00:00.000Z" },
+          { stage: "generating", sequence: 2, at: "2026-12-10T08:00:00.000Z" },
+          { stage: "stopped", reason: "incomplete", sequence: 3, at: "2026-12-10T08:00:18.000Z" },
+          { stage: "resumed", sequence: 4, at: "2026-12-10T08:00:22.000Z" },
+          { stage: "generating", sequence: 5, at: "2026-12-10T08:00:22.000Z" },
+          { stage: "validating", sequence: 6, at: "2026-12-10T08:00:25.300Z" },
+        ] } } } satisfies NonNullable<FreeChatTask["reply"]>;
+  const saved: FreeChatTask = {
+    id: taskId, kind: "free_chat", ownerId: "synthetic-owner", workspaceKey: "companion:" + scope,
+    rootScopeKey: scope, rootTaskId: taskId, objective: "合成自由对话", status: truncated ? "paused" : "failed", revision: 2,
+    error: failure, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    sourceFingerprint: "synthetic-source", turn: 1, events: [], budget: { maxModelCalls: 4, maxActiveMs: 60000, maxToolCalls: 0 },
+    usage: { modelCalls: 1, toolCalls: 0, activeMs: 10 }, runtimeBinding: { id: "synthetic", label: "合成模型", location: "local" },
+    conversation: { messages: [user] }, partialOutput: truncated ? { text: "{", finishReason: "length" } : undefined,
+  };
+  t.mock.method(defaultFreeChatTaskClient, "get", async () => saved);
+  const finish = Promise.withResolvers<void>();
+  const resume = t.mock.method(defaultFreeChatTaskClient, "resume", async ({ task, rootScopeKey, onAgUiState, onExecutionEvent }: Parameters<typeof defaultFreeChatTaskClient.resume>[0]) => {
+    assert.equal(task.id, taskId);
+    assert.equal(rootScopeKey, scope);
+    onAgUiState?.({ taskId, revision: 3, status: "running", cursor: 4, usage: saved.usage, action: null, chatStage: "generating" });
+    onExecutionEvent?.({ seq: 1, taskId, type: "tool_call", timestamp: tool.startedAt, toolCall: { ...tool, status: "in_progress" } });
+    onExecutionEvent?.({ seq: 2, taskId, type: "tool_call_update", timestamp: tool.startedAt, toolCallId: tool.toolCallId, status: "failed" });
+    await finish.promise;
+    return { ...saved, error: undefined, status: "awaiting_answer", reply, conversation: { messages: [user, reply] } } satisfies FreeChatTask;
+  });
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  globalThis.fetch = async () => Response.json({ runtimes: [] });
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(AgentCompanion, {
+      workspaceKey: scope, llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:1/v1", model: "fixture", apiKey: "", temperature: 0 },
+      onOpenWorkspace() {}, onOpenAiConfig() {},
+      sendChat: async () => { throw new FreeChatTaskError("本轮未完成", failure, taskId); },
+    }))));
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
+    const context = dom.document.querySelector<HTMLDetailsElement>(".agent-companion-chat-compose-bar [data-testid='agent-companion-composer-context']");
+    assert.ok(context, "context information is available inside the composer toolbar");
+    assert.equal(context.open, false);
+    assert.match(context.querySelector("summary")?.getAttribute("aria-label") ?? "", /查看本轮上下文预算/);
+    assert.match(context.textContent ?? "", /预计输入.*输入上限3,072 tokens.*回复预留768 tokens/s);
+    const blankEstimate = Number(context.querySelector("meter")?.getAttribute("value"));
+    const input = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, user.content);
+      input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    assert.ok(Number(context.querySelector("meter")?.getAttribute("value")) > blankEstimate);
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    assert.equal(input.value, user.content);
+    assert.match(dom.document.body.textContent ?? "", truncated ? /本轮回复未生成完整/ : /仍未通过校验/);
+    const retry = [...dom.document.querySelectorAll("button")].find(button =>
+      button.textContent?.trim() === (truncated ? "原处重试简短答复" : "继续原对话"));
+    assert.ok(retry);
+    assert.doesNotMatch(dom.document.body.textContent ?? "", /开启新对话（保留草稿）/);
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, "先改一下问题");
+      input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    assert.equal(resume.mock.callCount(), 0);
+    assert.equal(input.value, "先改一下问题");
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, user.content);
+      input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => truncated ? dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click() : retry.click());
+    assert.equal(resume.mock.callCount(), 1);
+    assert.match(dom.document.querySelector(".agent-companion-live-run")?.textContent ?? "", /模型正在生成回复/);
+    assert.match(dom.document.querySelector(".agent-companion-run-tools")?.textContent ?? "", /查询工具.*失败/);
+    await flush(() => finish.resolve());
+    assert.equal(input.value, "");
+    assert.match(dom.document.body.textContent ?? "", /先列出两项行动/);
+    const trace = dom.document.querySelector<HTMLDetailsElement>(".agent-companion-run-trace");
+    assert.ok(trace);
+    assert.equal(trace.open, false);
+    assert.match(trace.querySelector("summary")?.textContent ?? "", /执行记录.*已恢复.*总耗时 25\.4 s/);
+    assert.match(trace.textContent ?? "", /调用模型.*回复就绪.*最后一次调用.*输入 486 tokens.*输出 131 tokens/s);
+    assert.match(trace.textContent ?? "", /查询工具.*失败/);
+    assert.doesNotMatch(context.textContent ?? "", /486 tokens/);
+    assert.equal(dom.document.querySelector(".agent-companion-live-run"), null);
+  } finally {
+    finish.resolve();
+    await flush(() => root.unmount());
+    globalThis.fetch = originalFetch;
+  }
+}
 
 test("four provider replies expose local-only read/stop controls; hide, page exit and remount never replay or lose the draft", async () => {
   const spoken: Array<{text:string;voice?:{localService:boolean};onstart?:()=>void;onend?:()=>void}> = [];
@@ -749,6 +932,160 @@ test("Companion exposes local offline voice input trigger and renders nested inl
     assert.match(voiceTray.textContent ?? "", /离线 · 不上传音频/);
     await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="关闭语音面板"]')?.click());
     assert.equal(dom.document.querySelector('[data-testid="agent-companion-voice-tray"]'), null);
+  } finally {
+    await flush(() => root.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("the companion budgets compact shared material, shows progress and keeps the original turn on overflow", async t => {
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const ownerId = "11111111-1111-4111-8111-111111111111";
+  activatePrincipal({ id: ownerId, username: "test-preview", displayName: "Synthetic preview" });
+  t.after(() => activatePrincipal(undefined));
+  const { factBase, resumeViews: [view] } = createInitialDocument("2026-12-11T00:00:00.000Z");
+  const example = factBase.experiences[0].claims[0];
+  factBase.experiences[0].claims = Array.from({ length: 37 }, (_, i) => ({
+    ...example, id: "case-" + i, text: { zh: `第 ${i} 项${"负责支付缓存模块的测试，未部署到生产环境。".repeat(4)}`, en: "Sample " + i },
+  }));
+  const resume = projectResume(factBase, view);
+  const scope = "synthetic-paged-companion";
+  const taskId = "ct_" + "b".repeat(32);
+  const draft = "根据当前的简历有什么建议";
+  const at = "2026-12-11T08:49:23.000Z";
+  const reading = { page: 2, pages: 2, covered: 20, total: 38 };
+  const saved: FreeChatTask = {
+    id: taskId, kind: "free_chat", ownerId, workspaceKey: "companion:" + scope,
+    rootScopeKey: scope, rootTaskId: taskId, objective: draft, status: "failed", revision: 3,
+    error: "local_chat_context_limit", createdAt: at, updatedAt: at,
+    sourceFingerprint: "synthetic", turn: 1, events: [], budget: { maxModelCalls: 6, maxActiveMs: 60000, maxToolCalls: 0 },
+    usage: { modelCalls: 1, toolCalls: 0, activeMs: 12 }, runtimeBinding: { id: "synthetic", label: "模型", location: "local" },
+    conversation: { messages: [] },
+  };
+  const reply: NonNullable<FreeChatTask["reply"]> = {
+    id: "saved-reply", role: "assistant", content: "建议明确压测环境。",
+    meta: { taskId, observedAt: at, provider: "ollama", model: "fixture", providerLabel: "http://127.0.0.1:1", source: "agent-host", status: "ready",
+      runTrace: { startedAt: at, replyAt: at, modelCalls: 3, inputTokens: 507,
+        contextBudget: { windowTokens: 8192, estimatedInputTokens: 1702, inputLimit: 7168, foldedReplies: 0, replyTokens: 768, counting: "tokenizer", fits: true },
+        activity: [{ stage: "validating", reading: { ...reading, covered: 38 }, at, sequence: 4 },
+          { stage: "generating", delivery: "draft", at, sequence: 5 }] } },
+  };
+  const finished = Promise.withResolvers<void>();
+  let onReading: ((task: FreeChatTask) => void) | undefined;
+  const started = t.mock.method(defaultFreeChatTaskClient, "resume", async ({ onAgUiState, onTask }: Parameters<typeof defaultFreeChatTaskClient.resume>[0]) => {
+    onReading = onTask;
+    onAgUiState?.({ taskId, revision: 4, status: "running", cursor: 3, usage: saved.usage, action: null, chatStage: "generating",
+      chatActivity: [{ at, sequence: 3, stage: "generating", reading }] });
+    await finished.promise;
+    return { ...saved, status: "awaiting_answer", error: undefined, reply,
+      conversation: { ...saved.conversation, messages: [...saved.conversation.messages, reply] } } satisfies FreeChatTask;
+  });
+  t.mock.method(defaultFreeChatTaskClient, "get", async () => saved);
+  globalThis.fetch = async () => Response.json({ runtimes: [] });
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(AgentCompanion, {
+      workspaceKey: scope, resume, resumeView: view, factBase,
+      llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:1/v1", model: "fixture", apiKey: "", temperature: 0 },
+      onOpenWorkspace() {}, onOpenAiConfig() {},
+      sendChat: async ({ messages, context }) => {
+        saved.conversation = { messages: messages.map(message => ChatMessageSchema.parse(message)), context };
+        throw new FreeChatTaskError("本轮超限", "local_chat_context_limit", taskId);
+      },
+    }))));
+    const click = (label: string) => flush(() => dom.document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
+    await click("打开 Agent 伴侣");
+    const meter = dom.document.querySelector('[data-testid="agent-companion-composer-context"]')!;
+    const composer = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    const type = (text: string) => flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await type(draft);
+    assert.equal(meter.getAttribute("data-pressure"), null);
+    await click("允许 Agent 读取简历字段");
+    assert.equal(meter.getAttribute("data-pressure"), "batch");
+    assert.match(meter.textContent ?? "", /分段阅读.*预估窗口4,096 tokens/s);
+    await type(draft.repeat(400));
+    assert.equal(meter.getAttribute("data-pressure"), "over", "oversize user input cannot be paged like a resume");
+    await type(draft);
+    await click("发送消息");
+    assert.equal(saved.conversation.context?.resumeEditContext?.experiences[0].claims.length, 37);
+    assert.ok(saved.conversation.context?.resumeSummary?.recentExperience);
+    assert.equal(composer.value, draft);
+    const retry = dom.document.querySelector<HTMLButtonElement>(".agent-companion-storage-actions .is-primary")!;
+    assert.equal(retry.textContent?.trim(), "原处重试");
+    assert.equal(started.mock.callCount(), 0);
+    await type("已修改本次请求");
+    await flush(() => retry.click());
+    assert.equal(started.mock.callCount(), 0, "avoid replaying a replaced draft");
+    assert.equal(composer.value, "已修改本次请求");
+    await type(draft);
+    const savedClaim = saved.conversation.context!.resumeEditContext!.experiences[0].claims[0];
+    const originalText = savedClaim.text;
+    savedClaim.text = "另一份简历的旧经历";
+    await flush(() => retry.click());
+    assert.equal(started.mock.callCount(), 0, "avoid replaying a changed resume");
+    assert.match(dom.document.body.textContent ?? "", /当前简历或授权已变化/);
+    savedClaim.text = originalText;
+    await flush(() => retry.click());
+    assert.equal(started.mock.callCount(), 1);
+    assert.match(dom.document.querySelector(".agent-companion-live-run-head")?.textContent ?? "", /第 2\/2 批/);
+    const pending: FreeChatTask = { ...saved, status: "running", error: undefined,
+      readingPreview: { turn: 1, sourceFingerprint: saved.sourceFingerprint, content: "**E1.1**　已核验的临时建议" } };
+    const preview = () => dom.document.querySelector('[data-testid="companion-reading-preview"]');
+    for (const invalid of [{ turn: 2 }, { workspaceKey: "other" }, { ownerId: "other" },
+      { sourceFingerprint: "other" }, { rootScopeKey: "other" }, { status: "paused" as const }]) {
+      await flush(() => onReading?.({ ...pending, ...invalid }));
+      assert.equal(preview(), null);
+    }
+    await flush(() => onReading?.(pending));
+    assert.match(preview()?.textContent ?? "", /首条建议.*E1\.1.*已核验的临时建议/);
+    assert.equal(preview()?.querySelector(".agent-markdown-content strong")?.textContent, "E1.1");
+    assert.doesNotMatch(dom.document.querySelector(".agent-companion-chat-thread")?.textContent ?? "", /已核验的临时建议/);
+    await flush(() => onReading?.({ ...pending, status: "interrupted" }));
+    assert.equal(preview(), null);
+    await flush(() => onReading?.(pending));
+    await flush(() => finished.resolve());
+    assert.equal(preview(), null);
+    assert.doesNotMatch(dom.document.body.textContent ?? "", /已核验的临时建议/);
+    assert.equal(composer.value, "");
+    assert.ok(meter.hasAttribute("hidden"));
+    assert.match(dom.document.querySelector(".agent-companion-run-trace")?.textContent ?? "", /已读 38\/38 条原句.*成稿预计输入.*按模型词表计数.*最后一次调用实耗/s);
+    assert.match(meter.textContent ?? "", /上次运行窗口8,192 tokens/);
+    assert.ok(dom.document.querySelector('[aria-label="已授权 Agent 读取简历字段"]'));
+  } finally {
+    finished.resolve();
+    await flush(() => root.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a local context limit keeps the full draft and offers a fresh conversation", async () => {
+  globalThis.fetch = async () => Response.json({ runtimes: [] });
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  const draft = "请保留下面这段资料原文。".repeat(320);
+  let calls = 0;
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(AgentCompanion, {
+      workspaceKey: "synthetic-local-context-limit",
+      llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:1/v1", model: "fixture", apiKey: "", temperature: 0 },
+      onOpenWorkspace() {}, onOpenAiConfig() {},
+      sendChat: async () => { calls++; throw new FreeChatTaskError("本轮空间不足", "local_chat_context_limit"); },
+    }))));
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
+    const composer = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, draft);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    assert.equal(dom.document.querySelector('[data-testid="agent-companion-composer-context"]')?.getAttribute("data-pressure"), "over");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    assert.equal(calls, 1);
+    assert.equal(composer.value, draft);
+    assert.match(dom.document.body.textContent ?? "", /本地模型放不下本轮材料.*草稿已保留/s);
   } finally {
     await flush(() => root.unmount());
     globalThis.fetch = originalFetch;

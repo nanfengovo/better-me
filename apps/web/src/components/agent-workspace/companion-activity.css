@@ -1,0 +1,113 @@
+.bm-chat-trace, .agent-companion-live-run {
+  --bm-live: light-dark(#117c69,#69dcc5);
+  --bm-track: color-mix(in srgb, var(--ui-text) 9%, transparent);
+  --bm-track-spring: cubic-bezier(.16,1,.3,1);
+  position: relative;
+  min-width: 0;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+html[data-theme=dark] :is(.bm-chat-trace,.agent-companion-live-run) { --bm-live: #70dfc9; }
+.bm-chat-trace > .agent-companion-run-trace,
+.agent-companion-live-run.agent-companion-live-run {
+  padding: 0;
+  background: color-mix(in srgb, var(--ui-surface-soft) 65%, var(--ui-surface-raised));
+  border: 1px solid var(--bm-track);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 2px 6px #05112004;
+  border-radius: 14px;
+  overflow: clip;
+  font-size: 12px;
+}
+html[data-theme=dark] :is(.bm-chat-trace > .agent-companion-run-trace,.agent-companion-live-run) {
+  background: linear-gradient(135deg,#141b23,#10151c);
+  border-color: #ffffff10;
+}
+.bm-chat-trace .agent-companion-run-trace > summary,
+.agent-companion-live-run .agent-companion-live-run-head {
+  min-height: 43px;
+  padding: 9px 110px 9px 14px;
+  font-size: 12.5px;
+  font-weight: 570;
+}
+.bm-chat-trace .agent-companion-run-duration { font: 11.5px var(--bm-font-mono,ui-monospace,monospace); }
+.bm-chat-trace .agent-companion-run-chevron { order: -1; margin: 0; transition: transform 230ms var(--bm-track-spring); }
+.bm-chat-trace .agent-companion-run-trace > summary > svg:first-child { display: none; }
+.bm-chat-trace > button.bm-run-trigger,
+.agent-companion-live-run > button.bm-run-trigger { position: absolute; z-index: 1; top: 7px; right: 7px; font-size: 11.5px; background: none; border-color: transparent; padding: 4px 7px; }
+.bm-chat-trace .bm-run-trigger:hover, .agent-companion-live-run .bm-run-trigger:hover { color: var(--bm-live); background: color-mix(in srgb,var(--bm-live) 9%, transparent); }
+.bm-chat-trace .agent-companion-run-trace::details-content {
+  interpolate-size: allow-keywords;
+  block-size: 0;
+  opacity: 0;
+  overflow: clip;
+  transition: block-size 320ms var(--bm-track-spring), opacity 210ms ease, content-visibility 320ms allow-discrete;
+}
+.bm-chat-trace .agent-companion-run-trace[open]::details-content { block-size: auto; opacity: 1; }
+:is(.bm-chat-trace,.agent-companion-live-run) .agent-companion-run-timeline {
+  display: grid;
+  margin: 0 11px 6px; padding: 6px 0;
+  gap: 0; border-top: 1px solid var(--bm-track);
+}
+.agent-companion-run-timeline li:has(.bm-chat-step) { position: relative; }
+.agent-companion-run-timeline li:not(:last-child):has(.bm-chat-step)::after {
+  content: ""; position: absolute; left: 13px; top: calc(50% + 10px); width: 1px; height: calc(100% - 19px);
+  background: color-mix(in srgb,var(--bm-live) 34%, transparent);
+  transform-origin: top; animation: bm-trace-stroke 280ms var(--bm-track-spring);
+}
+.agent-companion-run-timeline li .bm-chat-step {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 470;
+  line-height: 1.55;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 8px;
+  padding: 6px;
+  gap: 9px;
+  width: 100%;
+  min-height: 34px;
+  color: var(--ui-text);
+  animation: bm-trace-step 250ms var(--bm-track-spring);
+  transition: background-color 150ms ease;
+}
+.agent-companion-run-timeline li button.bm-chat-step:hover { cursor: pointer; background: var(--bm-track); }
+.bm-chat-step > i { flex: 0 0 15px; height: 15px; background: color-mix(in srgb,var(--bm-live) 14%,transparent); display: grid; place-items: center; color: var(--bm-live); border-radius: 50%; }
+.agent-companion-run-timeline .bm-chat-step > i svg { color: currentColor; }
+.bm-chat-step > time { flex: none; color: var(--ui-text-secondary); margin-inline-start: auto; font-size: 11.5px; font-weight: 450; }
+[data-active=true] > .bm-chat-step > i { animation: bm-trace-pulse 1.65s ease infinite; }
+[data-active=true] > .bm-chat-step > i::after, .is-warning > .bm-chat-step > i::after { content: ""; border-radius: 50%; width: 7px; height: 7px; background: currentColor; }
+.is-warning > .bm-chat-step > i { color: #ce8839; background: #e48c241c; }
+.bm-chat-inspect-links { display: flex; padding: 0 10px 10px; gap: 8px; }
+.bm-chat-inspect-links .bm-run-trigger { font-size: 11.5px; padding: 3px 8px; }
+.agent-companion-live-run > .agent-companion-tool-empty, .agent-companion-live-run > .agent-companion-run-tools { margin: 0 14px 12px; }
+.bm-resume-preview {
+  margin: 0 14px 12px;
+  padding-top: 9px;
+  border-top: 1px solid var(--bm-track);
+  max-height: min(185px, 22vh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--ui-text);
+}
+.bm-resume-preview > strong { display: block; margin-bottom: 4px; color: var(--bm-live); font-weight: 600; }
+.agent-companion-composer-context.agent-companion-composer-context > summary {
+  display: flex; gap: 6px; align-items: center;
+  padding: 4px 8px; border-radius: 99px;
+  background: color-mix(in srgb,var(--context-meter-color) 7%,transparent);
+  transition: background-color 150ms;
+}
+.bm-context-ring { width: 13px; height: 13px; border-radius: 50%; mask: radial-gradient(transparent 46%,#000 51%); }
+.agent-companion-composer-context:has(.bm-context-ring) meter { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.agent-companion-composer-context[open] .agent-companion-composer-context-panel { animation: bm-trace-step 210ms cubic-bezier(.16,1,.3,1); }
+@keyframes bm-trace-stroke { from { transform: scaleY(0); } }
+@keyframes bm-trace-step { from { opacity: 0; transform: translateY(4px); } }
+@keyframes bm-trace-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb,var(--bm-live) 12%,transparent); } }
+@media (prefers-reduced-motion: reduce) {
+  .agent-companion-run-timeline *, .agent-companion-run-timeline *::after, .bm-chat-trace *::details-content, .agent-companion-composer-context[open] .agent-companion-composer-context-panel { animation: none !important; transition: none !important; }
+}
+html[data-reduce-motion=true] :is(.agent-companion-run-timeline *, .agent-companion-composer-context-panel),
+html[data-reduce-motion=true] .agent-companion-run-timeline *::after,
+html[data-reduce-motion=true] .bm-chat-trace *::details-content { animation: none !important; transition: none !important; }

@@ -161,7 +161,7 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
       const lease = captureIdentityLease();
       const dedupKey = `${currentPrincipal()?.id ?? "anon"}:${identityGenerationSnapshot()}`;
       let entry = inflightStates.get(dedupKey);
-      if (!entry) {
+      if (!entry || entry.controller.signal.aborted) {
         const controller = new AbortController();
         const created = {
           controller,
@@ -200,7 +200,7 @@ export function createChatGptClient(options: { baseUrl?: string; fetch?: typeof 
       const lease = captureIdentityLease();
       const dedupKey = `${currentPrincipal()?.id ?? "anon"}:${identityGenerationSnapshot()}:${trimmedId}`;
       let entry = inflightModels.get(dedupKey);
-      if (!entry) {
+      if (!entry || entry.controller.signal.aborted) {
         const controller = new AbortController();
         const created = {
           controller,

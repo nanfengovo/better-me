@@ -33,11 +33,16 @@ export function useAgentSpeech(scope: string, active: boolean) {
   }, [active, scope, speech]);
   const stop = useCallback(() => speech.stop(scope), [scope, speech]);
   const dismissIssue = useCallback(() => speech.dismissIssue(scope), [scope, speech]);
-  return { state, read,
-    readText: (id: string, text: string, authorize?: () => Promise<boolean>) => {
+  const readText = useCallback(
+    (id: string, text: string, authorize?: () => Promise<boolean>) => {
       if (active && document.visibilityState !== "hidden") speech.readText(scope, id, text, authorize);
     },
-    stop, dismissIssue, scope };
+    [active, scope, speech],
+  );
+  return useMemo(
+    () => ({ state, read, readText, stop, dismissIssue, scope }),
+    [state, read, readText, stop, dismissIssue, scope],
+  );
 }
 
 /** Opt-in per-session auto-read toggle; never persisted and never replays restored history. */

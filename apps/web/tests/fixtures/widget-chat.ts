@@ -7,5 +7,5 @@ export const widgetChat:typeof sendAgentChat=async params=>{
   const value=await response.json() as {reply?:ChatMessage;message?:ChatMessage};
   const reply=value.reply??value.message;
   if(!reply)throw new Error("UI fixture did not supply a reply");
-  return bindResumeProposalSources(reply,params.context?.resumeEditContext);
+  return bindResumeProposalSources(reply,params.context?.resumeEditContext,params.context?.harvestedProjects);
 };

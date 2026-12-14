@@ -1,0 +1,45 @@
+.bm-turn-sources {
+  display:flex; align-items:center; gap:6px; flex-wrap:wrap;
+  min-width:0; width:100%; max-width:100%; font-size:11px; line-height:1.4;
+  color:var(--ui-text-secondary,#64748b);
+}
+.bm-turn-sources > button, .bm-turn-folder-dialog button {
+  display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; gap:5px;
+  border:1px solid var(--ui-border,#d6e0e8); border-radius:9px; padding:4px 8px;
+  font:inherit; color:inherit; background:transparent; cursor:pointer;
+}
+.bm-turn-sources > button:focus-visible, .bm-turn-folder-dialog :focus-visible { outline:2px solid #4083ff; outline-offset:2px }
+.bm-turn-sources > button:hover, .bm-turn-folder-dialog button:hover { background:rgb(25 133 192 / 9%) }
+.bm-turn-sources > button:disabled, .bm-turn-folder-dialog button:disabled { opacity:.55; cursor:default }
+.bm-turn-sources[data-selected=true] > button:first-child { background:rgb(14 157 121 / 12%); color:var(--ui-accent,#14775f) }
+.bm-turn-sources > span { min-width:38px; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.bm-turn-sources > small { font-size:inherit }
+.bm-turn-sources > button:last-child:not(:first-child) { border-color:transparent; padding:4px }
+.bm-turn-folder-dialog {
+  width:min(480px,calc(100vw - 28px)); max-height: min(80dvh,680px); overflow:auto;
+  margin:auto; padding:20px; color:var(--ui-text-primary,#243549);
+  font-size:13px; line-height:1.55; text-align:left; border:1px solid var(--ui-border,#e0e5ed); border-radius:20px;
+  box-shadow:0 16px 60px #101d3440; background:var(--ui-surface,#fff);
+}
+.bm-turn-folder-dialog::backdrop { background:#0e183359; backdrop-filter:blur(2px) }
+.bm-turn-folder-dialog :is(header,footer,h2,li,.bm-turn-folder-head,.bm-turn-folder-path) { display:flex; align-items:center; gap:8px }
+.bm-turn-folder-dialog :is(header,.bm-turn-folder-head,li) { justify-content:space-between }
+.bm-turn-folder-dialog h2 { margin:0; font-size:16px; font-weight:650 }
+.bm-turn-folder-dialog p { margin:12px 0; color:var(--ui-text-secondary,#516477) }
+.bm-turn-folder-dialog small { display:block; font-size:11px; color:var(--ui-text-secondary,#516477); overflow-wrap:anywhere }
+.bm-turn-folder-path { margin:6px 0; flex-wrap:wrap }
+.bm-turn-folder-path input { flex:1 1 120px; min-width:0; padding:6px 8px; background:var(--ui-input,#f6f8fb); border:1px solid var(--ui-border,#d6e0e8); border-radius:8px; font-size:13px }
+.bm-turn-folder-head { margin:16px 0 6px }
+.bm-turn-folder-dialog ul { list-style:none; margin:0; padding:0 }
+.bm-turn-folder-dialog li { padding:9px 0; border-top:1px solid var(--ui-border,#e1e8ed) }
+.bm-turn-folder-dialog li label { display:flex; gap:8px; align-items:center; overflow-wrap:anywhere; cursor:pointer; min-width:0 }
+.bm-turn-folder-dialog li input { accent-color:var(--ui-accent,#286dc2); flex-shrink:0 }
+.bm-turn-folder-dialog li span { min-width:0 }
+.bm-turn-folder-dialog :is(header,.bm-turn-folder-head,li) button { border-color:transparent; padding:5px; font-size:12px }
+.bm-turn-folder-dialog :is(.is-danger,[role=alert]) { color:var(--ui-danger,#ba3932) }
+.bm-turn-folder-dialog footer { margin-top:18px; justify-content:flex-end; flex-wrap:wrap }
+.bm-turn-folder-dialog footer button { padding:7px 14px }
+.bm-turn-folder-dialog footer button:not(:first-child) { background:#1762ba; color:white; border-color:transparent }
+
+.bm-turn-folder-dialog .bm-turn-compute { display:flex; align-items:flex-start; gap:8px; padding:12px 0 0; border-top:1px solid var(--ui-border,#e1e8ed); cursor:pointer }
+.bm-turn-compute input { flex:none; margin-top:4px; accent-color:var(--ui-accent,#286dc2) }

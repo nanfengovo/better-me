@@ -6,6 +6,7 @@ export type CompanionRecoveryAction =
   | "start_new_chat"
   | "sync_task"
   | "resume_task"
+  | "handoff_task"
   | "open_budget"
   | "open_settings";
 
@@ -290,18 +291,26 @@ function buildModelProviderGuidance(
         primaryAction: "retry_send",
       };
 
-    case "invalid_free_chat_reply":
     case "decision_repair_exhausted":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        title: t("多次尝试后，回复仍未通过校验", "The reply still failed validation after retries"),
+        detail: taskId
+          ? t("原任务已保留。点击「继续原对话」可按上次提交的要求再次尝试。", "Resume the saved thread to retry the original request.")
+          : t("可以再次尝试，或调整要求后重新发送。", "Try again or revise the request before sending."),
+        actions: taskId ? ["resume_task", "sync_task", "open_sidebar_models"] : ["retry_send", "start_new_chat", "open_sidebar_models"],
+        primaryAction: taskId ? "resume_task" : "retry_send",
+      };
+    case "invalid_free_chat_reply":
       return {
         code,
         taskId,
         tone: "warning",
         codeTag: t("格式解析失败", "Format error"),
         title: t("模型回复未按结构化格式返回，未能采用", "Model output did not match the expected format"),
-        detail: t(
-          "输入草稿已保留，未自动重试。可点击「再试一次」重新生成，或开启新对话 / 切换其他模型继续。",
-          "Your draft is preserved and was not retried automatically. Click Try again, start a new chat, or switch models.",
-        ),
+        detail: t("回复未通过校验，草稿已保留。可点击「再试一次」或切换模型。", "The reply failed validation. Your draft is preserved and you can try again or switch models."),
         actions: ["retry_send", "start_new_chat", "open_sidebar_models"],
         primaryAction: "retry_send",
       };
@@ -332,6 +341,7 @@ function buildModelProviderGuidance(
 export function buildCompanionTaskGuidance(
   error: unknown,
   t: (zh: string, en: string) => string,
+  sharedResume = false,
 ): CompanionTaskGuidance | undefined {
   const taskError = extractTaskClientError(error);
   const rawMessage = error instanceof Error ? error.message : String(error ?? "");
@@ -377,18 +387,55 @@ export function buildCompanionTaskGuidance(
       };
 
     case "runtime_binding_changed":
-    case "runtime_authorization_changed_new_task_required":
+    case "conversation_handoff_requires_model_change":
       return {
         code,
         taskId,
         tone: "warning",
-        title: t("已切换模型或通道，请开启新对话继续", "Model changed — start a new chat to continue"),
+        title: t("在当前对话接续", "Continue this conversation"),
         detail: t(
-          "当前这条对话绑定了之前选择的模型。点「开启新对话」即可用现在选中的模型继续发送（输入草稿保留，旧对话自动归档）。",
-          "This thread is bound to the previous model. Start a new chat to send your draft with the newly selected model (prior messages remain archived).",
+          "可以用已选的新模型发送当前草稿并带上已完成的对话文字，也可以选回原模型继续。会沿用本对话的累计额度。",
+          "Send this draft with the completed chat text to the newly selected model, or reselect the original model. The existing budget still applies.",
         ),
-        actions: ["start_new_chat"],
-        primaryAction: "start_new_chat",
+        actions: taskId ? ["handoff_task", "open_sidebar_models"] : ["open_sidebar_models"],
+        primaryAction: taskId ? "handoff_task" : "open_sidebar_models",
+      };
+
+    case "runtime_authorization_changed_new_task_required":
+    case "root_runtime_authorization_changed":
+      return {
+        code, taskId, tone: "warning",
+        title: t("原连接的授权已变更", "The original connection grant changed"),
+        detail: t("可选择另一可用模型，在当前对话中衔接已完成的文字和草稿。", "Choose another available model to continue with the completed text and your draft."),
+        actions: taskId ? ["open_sidebar_models", "handoff_task"] : ["open_sidebar_models"],
+        primaryAction: "open_sidebar_models",
+      };
+
+    case "chat_delivery_retry_exhausted":
+      return {
+        code, taskId, tone: "warning",
+        title: t("内容校验未通过，本轮已停止", "This turn stopped after validation failed"),
+        detail: t("草稿和原对话都已保留。修改问题后可以在这里继续发送。", "Your draft and conversation are saved. Edit the request to continue here."),
+        actions: taskId ? ["sync_task", "start_new_chat"] : ["start_new_chat"],
+      };
+
+    case "host_restarted":
+    case "host_stopped":
+    case "chat_turn_paused":
+      return {
+        code, taskId, tone: "warning",
+        title: t("上一轮已停止", "The previous turn has stopped"),
+        detail: t("可以在当前对话继续发送。上一次的输入和执行记录仍可查看。", "You can send a message in this conversation. The previous input and run are still available."),
+        actions: taskId ? ["sync_task", "start_new_chat"] : ["start_new_chat"],
+      };
+
+    case "chat_turn_running":
+      return {
+        code, taskId, tone: "warning",
+        title: t("上一轮仍在执行", "The previous turn is still running"),
+        detail: t("当前草稿已保留。可以等本轮结束，或在 Agent 透视中暂停它。", "Your draft is saved. Wait for the turn to finish or pause it in Agent inspector."),
+        actions: taskId ? ["sync_task", "start_new_chat"] : ["start_new_chat"],
+        primaryAction: taskId ? "sync_task" : "start_new_chat",
       };
 
     case "task_not_runnable":
@@ -496,18 +543,31 @@ export function buildCompanionTaskGuidance(
         primaryAction: taskId ? "sync_task" : "retry_send",
       };
 
+    case "local_chat_context_limit": {
+      const resumeInPlace = taskId && sharedResume;
+      return {
+        code, taskId, tone: "warning",
+        title: t("本地模型放不下本轮材料", "This turn exceeds the local model window"),
+        detail: resumeInPlace
+          ? t("草稿已保留。可在原任务重试，或切换到窗口更大的模型。", "Your draft is saved. Retry the original task or switch to a model with a larger window.")
+          : t("草稿已保留。请缩短问题或引用后发送，或切换到窗口更大的模型。", "Your draft is saved. Shorten the question or quotes, or choose a model with a larger window."),
+        actions: resumeInPlace ? ["resume_task", "open_sidebar_models", "start_new_chat"] : ["open_sidebar_models", "start_new_chat"],
+        primaryAction: resumeInPlace ? "resume_task" : "open_sidebar_models",
+      };
+    }
+
     case "model_output_incomplete":
       return {
         code,
         taskId,
         tone: "warning",
-        title: t("模型输出达到长度上限，未能完整返回", "Model reply hit its output length limit"),
+        title: t("本轮回复未生成完整", "This turn's reply did not complete"),
         detail: t(
-          "原始片段已保留在后台任务里。建议开启新对话，把需求拆成更聚焦的一小步再发送。",
-          "The partial output is saved in the task. Start a new chat and ask for a smaller, more focused section.",
+          "模型在生成阶段提前停止，草稿已保留。可以在原任务重试简短答复，或切换模型后继续。",
+          "The model stopped during generation. Your draft is saved. Retry a shorter reply in this task or switch models to continue.",
         ),
-        actions: taskId ? ["sync_task", "start_new_chat"] : ["start_new_chat"],
-        primaryAction: "start_new_chat",
+        actions: taskId ? ["resume_task", "open_sidebar_models", "handoff_task", "sync_task"] : ["retry_send"],
+        primaryAction: taskId ? "resume_task" : "retry_send",
       };
 
     case "identity_required":

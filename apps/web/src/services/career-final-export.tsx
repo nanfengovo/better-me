@@ -1,4 +1,3 @@
-import { renderToStaticMarkup } from "react-dom/server";
 import { z } from "zod";
 import { ResumeTemplate, resolveResumeTemplate } from "../components/ResumeTemplate";
 import { JSONRESUME_COMMUNITY_TEMPLATES } from "../components/templates/jsonresume-community-catalog";
@@ -98,6 +97,7 @@ export function createCareerFinalExporter(options: {
       filename = docx.filename;
     } else {
       const resolvedId = resolveResumeTemplate(input.resume.templateId);
+      const { renderToStaticMarkup } = await import("react-dom/server");
       const markup = renderToStaticMarkup(<ResumeTemplate resume={input.resume} templateId={resolvedId} />);
       const templateCssFile = resolveTemplateStylesheetFile(resolvedId);
       const selectedTemplateCss = templateCssFile ? await readTemplateCss(templateCssFile) : "";

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import {
+  A2uiCardSchema,
+  AgentActionTypeSchema,
   AgentExecutionSummarySchema,
+  ConversationRunTraceSchema,
+  AssistantTextReferenceSchema,
+  InterviewBriefingRefSchema,
   AgentMessageReasoningEffortSchema,
   careerJobSnapshotVersion,
   CompanionInterviewNoteSchema,
@@ -15,13 +20,17 @@ import { LlmConfigSchema, type PersonalStatement, type ProjectedResume } from "@
 import type { ChatMessage, MatchProposal, ProposalDecision, StructuredJd } from "../services/agent-client";
 import { jdMatchResumeMaterial } from "../services/jd-match-task-client";
 
-export const RecoveryJobSchema = z.object({ id: z.string().optional(), sourceSnapshotId: z.string().optional(), title: z.string(), company: z.string(), description: z.string(),
+export const RecoveryJobSchema = z.object({ opportunityId: z.string().optional(), id: z.string().optional(), sourceSnapshotId: z.string().optional(), title: z.string(), company: z.string(), description: z.string(),
   salary: z.string().optional(), location: z.string().optional(), sourceUrl: z.string().optional(), sourcePlatform: z.string().optional() }).strict();
-export const RecoveryReferenceSchema = z.object({ type: z.literal("resume_text"), text: z.string(), sourceLabel: z.string() }).strict();
+export const RecoveryReferenceSchema = z.union([
+  z.object({ type: z.literal("resume_text"), text: z.string(), sourceLabel: z.string() }).strict(),
+  AssistantTextReferenceSchema,
+]);
 export const RecoveryImageSchema = z.object({ name: z.string(), mimeType: z.string(), dataUrl: z.string() }).strict();
 const RecoveryClarificationOptionSchema = z.object({ id: z.string(), label: z.string() }).strict();
 const RecoveryClarificationQuestionSchema = z.object({
   id: z.string(), prompt: z.string(), whyItMatters: z.string().optional(),
+  recommendedOptionId: z.string().optional(),
   selection: z.enum(["single", "multiple"]), options: z.array(RecoveryClarificationOptionSchema),
   allowFreeText: z.boolean(), placeholder: z.string().optional(), canSkip: z.boolean(),
 }).strict();
@@ -55,8 +64,12 @@ const RecoveryBoundRefactorModuleSchema = ResumeRefactorModuleItemSchema.extend(
 }).strict();
 export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
   id: z.string(), role: z.enum(["user", "assistant", "system"]), content: z.string(), createdAt: z.string().optional(),
+  phoneCollectionSessionId: z.string().min(1).max(160).optional(),
+  submittedA2ui: z.literal(true).optional(),
+  interviewBriefing: InterviewBriefingRefSchema.optional(),
+  requestedAction: AgentActionTypeSchema.optional(),
   attachments: z.array(RecoveryImageSchema).optional(), references: z.array(RecoveryReferenceSchema).optional(),
-  actions: z.array(z.union([VisualArtifactCardSchema, ResumeShareRequestCardSchema, z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing", "resume_refactor_plan"]),
+  actions: z.array(z.union([A2uiCardSchema, z.object({ type: z.literal("a2ui") }).strict(), VisualArtifactCardSchema, ResumeShareRequestCardSchema, z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing", "resume_refactor_plan"]),
     targetRef: ResumeProposalTargetSchema.optional(), sourceVerified: z.boolean().optional(),
     sourceIssue: z.enum(["missing_target", "not_shared", "original_mismatch"]).optional(),
     style: z.enum(["quantum_prism", "cyber_neon", "sunset_solitude"]).optional(),
@@ -76,6 +89,7 @@ export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
     questions: z.array(RecoveryClarificationQuestionSchema).optional(), submitLabel: z.string().optional(), items: z.array(RecoveryNextStepItemSchema).optional(),
   }).strict()])).optional(),
   meta: z.object({
+    localInvestigation: z.literal(true).optional(),
     provider: z.union([LlmConfigSchema.shape.provider.removeDefault(), z.literal("antigravity")]),
     providerLabel: z.string(),
     model: z.string(),
@@ -89,6 +103,7 @@ export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
     effort: AgentMessageReasoningEffortSchema.optional(),
     durationMs: z.number().nonnegative().optional(),
     executionSummary: AgentExecutionSummarySchema.optional(),
+    runTrace: ConversationRunTraceSchema.optional(),
   }).strict().optional(),
 }).strict();
 const ProposalSchema: z.ZodType<MatchProposal> = z.object({ id: z.string(), jdItem: z.string(), evidenceType: z.enum(["verified", "claimed", "gap"]),
@@ -121,6 +136,7 @@ export const ChatThreadSnapshotSchema = z.object({
   updatedAt: z.string(),
   messages: z.array(RecoveryMessageSchema),
   inputMessage: z.string().default(""),
+  pendingAction: AgentActionTypeSchema.optional(),
   pendingReferences: z.array(RecoveryReferenceSchema).default([]),
   pendingAttachments: z.array(RecoveryImageSchema).default([]),
 }).strict();
@@ -141,6 +157,7 @@ export const AdvisorRecoverySchema = z.object({
   threads: z.array(ChatThreadSnapshotSchema).default([]),
   // Keep pre-scope records recoverable in the journal. Their JD and résumé provenance cannot be proven.
   ...AdvisorMatchSchema.shape,
+  drawerMatchKey: z.string().optional(),
   matches: z.record(z.string(), AdvisorMatchSchema).default({}),
   taskView: z.enum(["job", "resume", "career", "learning", "practice", "handoff"]), showCareerCoach: z.boolean(),
   globalAdvisorMode: z.boolean().default(false),
@@ -149,7 +166,7 @@ export const AdvisorRecoverySchema = z.object({
 type RecoveryJob = z.infer<typeof RecoveryJobSchema>;
 export function advisorJobKey(job: RecoveryJob | null) {
   return job ? inventoryDigest([careerJobSnapshotVersion(job), job.salary ?? null, job.location ?? null,
-    ...(job.sourceSnapshotId ? [job.sourceSnapshotId] : [])]) : "unassigned";
+    ...(job.opportunityId ? [job.opportunityId] : []), ...(job.sourceSnapshotId ? [job.sourceSnapshotId] : [])]) : "unassigned";
 }
 
 export function advisorMatchKey(job: RecoveryJob | null, resume: ProjectedResume | null, documentKey?: string, personalStatements?: readonly PersonalStatement[]) {
@@ -211,6 +228,7 @@ export function captureAdvisorJobDraft(state: z.infer<typeof AdvisorRecoverySche
   return JobDraftFieldsSchema.strip().parse(state);
 }
 export const CompanionRecoverySchema = z.object({ messages: z.array(RecoveryMessageSchema), draft: z.string(),
+  pendingAction: AgentActionTypeSchema.optional(),
   references: z.array(RecoveryReferenceSchema), attachments: z.array(RecoveryImageSchema), prompt: z.string(), pending: z.boolean(),
   activeThreadId: z.string().optional(),
   threads: z.array(ChatThreadSnapshotSchema).default([]) }).strict();
@@ -229,12 +247,33 @@ export function deriveChatThreadTitle(messages: readonly ChatMessage[], fallback
   return compact.length > 28 ? `${compact.slice(0, 28)}…` : compact;
 }
 
+// A replay has its own local draft/thread but shares the Host workspace and
+// root budget of the original session, including after reload.
+const replayThread = /^replay:(ct_[a-f0-9]{32}):(.+)$/;
+export function isReplayThread(threadId?: string) {
+  return Boolean(threadId && replayThread.test(threadId));
+}
+function ledgerThreadId(threadId?: string) {
+  return threadId?.match(replayThread)?.[2] ?? threadId;
+}
+
 export function resolveSessionRootScopeKey(baseScopeKey: string, threadId?: string): string {
-  return threadId && threadId !== "legacy" ? `${baseScopeKey}:session:${threadId}` : baseScopeKey;
+  const session = ledgerThreadId(threadId);
+  return session && session !== "legacy" ? `${baseScopeKey}:session:${session}` : baseScopeKey;
 }
 
 export function resolveSessionWorkspaceKey(prefix: string, threadId?: string): string {
-  return threadId && threadId !== "legacy" ? `${prefix}:${threadId}` : prefix;
+  const session = ledgerThreadId(threadId);
+  return session && session !== "legacy" ? `${prefix}:${session}` : prefix;
+}
+
+export function replayThreadId(task: { id: string; workspaceKey: string; rootScopeKey?: string }, workspaceKey: string, baseScopeKey: string) {
+  const prefix = "companion:" + workspaceKey;
+  const session = task.workspaceKey === prefix ? "legacy" : task.workspaceKey.slice(prefix.length + 1);
+  const threadId = `replay:${task.id}:${session}`;
+  if (!isReplayThread(threadId) || task.workspaceKey !== resolveSessionWorkspaceKey(prefix, threadId) ||
+      task.rootScopeKey !== resolveSessionRootScopeKey(baseScopeKey, threadId)) return;
+  return threadId;
 }
 
 function upsertThreadSnapshot(
@@ -250,6 +289,7 @@ export function archiveAndStartNewThread(params: {
   scopeTag: string;
   messages: ChatMessage[];
   inputMessage: string;
+  pendingAction?: ChatMessage["requestedAction"];
   pendingReferences: ChatMessage["references"];
   pendingAttachments: ChatMessage["attachments"];
   threads: ChatThreadSnapshot[];
@@ -258,7 +298,8 @@ export function archiveAndStartNewThread(params: {
   fallbackTitle?: string;
   nextThreadId?: string;
 }) {
-  const preserveDraft = params.preserveDraft ?? true;
+  // An answer and its source question form one draft in the originating thread.
+  const preserveDraft = (params.preserveDraft ?? true) && !params.pendingAction && !params.pendingReferences?.some(ref => ref.type === "assistant_text");
   let nextDraft = preserveDraft ? params.inputMessage : "";
   if (preserveDraft && params.continueLastUserText && !nextDraft.trim() && !params.pendingReferences?.length && !params.pendingAttachments?.length) {
     const lastUser = params.messages.slice().reverse().find((message) => message.role === "user");
@@ -266,7 +307,8 @@ export function archiveAndStartNewThread(params: {
     nextDraft = lastUser?.content ?? nextDraft;
   }
   let nextThreads = params.threads;
-  if (params.messages.length > 0) {
+  if (params.messages.length > 0 || params.pendingAction || (!preserveDraft && isReplayThread(params.nextThreadId)
+    && (params.inputMessage || params.pendingReferences?.length || params.pendingAttachments?.length))) {
     nextThreads = upsertThreadSnapshot(nextThreads, {
       id: params.currentThreadId ?? "legacy",
       scopeTag: params.scopeTag,
@@ -274,6 +316,7 @@ export function archiveAndStartNewThread(params: {
       updatedAt: new Date().toISOString(),
       messages: params.messages,
       inputMessage: preserveDraft ? "" : params.inputMessage,
+      pendingAction: params.pendingAction,
       pendingReferences: preserveDraft ? [] : (params.pendingReferences ?? []),
       pendingAttachments: preserveDraft ? [] : (params.pendingAttachments ?? []),
     });
@@ -294,6 +337,7 @@ export function selectArchivedThread(params: {
   scopeTag: string;
   messages: ChatMessage[];
   inputMessage: string;
+  pendingAction?: ChatMessage["requestedAction"];
   pendingReferences: ChatMessage["references"];
   pendingAttachments: ChatMessage["attachments"];
   threads: ChatThreadSnapshot[];
@@ -308,7 +352,8 @@ export function selectArchivedThread(params: {
   let nextThreads = params.threads.filter(
     (item) => !(item.id === target.id && item.scopeTag === params.scopeTag),
   );
-  if (params.messages.length > 0) {
+  if (params.messages.length || params.pendingAction || params.inputMessage ||
+      params.pendingReferences?.length || params.pendingAttachments?.length) {
     nextThreads = upsertThreadSnapshot(nextThreads, {
       id: activeId,
       scopeTag: params.scopeTag,
@@ -316,16 +361,20 @@ export function selectArchivedThread(params: {
       updatedAt: new Date().toISOString(),
       messages: params.messages,
       inputMessage: params.inputMessage,
+      pendingAction: params.pendingAction,
       pendingReferences: params.pendingReferences ?? [],
       pendingAttachments: params.pendingAttachments ?? [],
     });
   }
+  const anchoredDraft = params.pendingAction || target.pendingAction || params.pendingReferences?.some(ref => ref.type === "assistant_text");
+  const restoreTarget = isReplayThread(activeId) || isReplayThread(target.id) || anchoredDraft || target.pendingReferences.some(ref => ref.type === "assistant_text");
   return {
     activeThreadId: target.id === "legacy" ? undefined : target.id,
     messages: target.messages,
-    inputMessage: target.inputMessage || params.inputMessage,
-    pendingReferences: target.pendingReferences.length ? target.pendingReferences : (params.pendingReferences ?? []),
-    pendingAttachments: target.pendingAttachments.length ? target.pendingAttachments : (params.pendingAttachments ?? []),
+    inputMessage: restoreTarget ? target.inputMessage : target.inputMessage || params.inputMessage,
+    ...(target.pendingAction ? { pendingAction: target.pendingAction } : {}),
+    pendingReferences: restoreTarget || target.pendingReferences.length ? target.pendingReferences : (params.pendingReferences ?? []),
+    pendingAttachments: restoreTarget || target.pendingAttachments.length ? target.pendingAttachments : (params.pendingAttachments ?? []),
     threads: nextThreads,
   };
 }

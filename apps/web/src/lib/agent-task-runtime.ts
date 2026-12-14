@@ -143,13 +143,15 @@ export function selectAgentTaskRuntime(config: LlmConfig, routing?: RoutingSelec
 
   const error = routing?.blocked || routing?.enabled && !routing.policy
     ? "底座状态尚未确认；未使用旧 API 配置补发。"
-    : runtime.kind === "chatgpt" && (!account?.ready || !runtime.profileId || !runtime.model)
-      ? "请先完成 ChatGPT 授权、选择可用模型并检查额度状态；不会改用当前 API 配置。"
-      : runtime.kind === "antigravity" && !runtime.model.trim()
-        ? "请先选择 Antigravity 模型；不会改用当前 API 配置。"
-        : runtime.kind === "native" && !runtime.runtimeId.trim()
-          ? "请先选择本机 CLI 引擎与账号；不会改用当前 API 配置。"
-          : undefined;
+    : runtime.kind === "chatgpt" && (!runtime.profileId || !runtime.model)
+      ? "请在模型菜单选择 ChatGPT 账号和模型。"
+      : runtime.kind === "chatgpt" && !account?.ready
+        ? "所选 ChatGPT 账号和模型尚未确认可用，请在模型菜单查看状态。"
+        : runtime.kind === "antigravity" && !runtime.model.trim()
+          ? "请先选择 Antigravity 模型；不会改用当前 API 配置。"
+          : runtime.kind === "native" && !runtime.runtimeId.trim()
+            ? "请先选择本机 CLI 引擎与账号；不会改用当前 API 配置。"
+            : undefined;
 
   const label = runtime.kind === "chatgpt"
     ? `ChatGPT · ${runtime.model || "未选择模型"}`

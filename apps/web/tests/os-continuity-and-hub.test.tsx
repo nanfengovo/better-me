@@ -15,8 +15,13 @@ const hooks = registerHooks({
 });
 
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
+const { activatePrincipal, privateKey } = await import("../src/lib/identity");
+const { defaultLearningClient } = await import("../src/services/learning-client");
+const { buildContinuityInbox } = await import("../src/lib/continuity-inbox");
 const { emitShellEvent, subscribeShellEvent } = await import("../src/lib/shell-bus");
-const { addOpportunity, emptyOpportunityLibrary, saveOpportunityLibrary, updateApplication } = await import("../src/lib/opportunities");
+const { OPPORTUNITY_STORAGE_KEY, addOpportunity, emptyOpportunityLibrary, saveOpportunityLibrary, updateApplication,
+  recordInterviewInvitation, recordSubmissionPending, dismissPendingSubmission } = await import("../src/lib/opportunities");
+const { ApplicationFollowups } = await import("../src/components/ApplicationFollowups");
 const { ContinuityHomeWorkspace } = await import("../src/components/ContinuityHomeWorkspace");
 const { sourcesClient } = await import("../src/services/sources-client");
 const { KnowledgeHubWorkspace } = await import("../src/components/KnowledgeHubWorkspace");
@@ -78,6 +83,140 @@ test("shell-bus delivers typed payloads and unsubscribes cleanly", () => {
   off();
   emitShellEvent("betterme:open-settings", "mcp");
   assert.deepEqual(received, ["sources"]);
+});
+
+test("home ranks all live deadlines chronologically before regular work and skips closed applications", () => {
+  const now = new Date(2026, 11, 11, 9);
+  const at = (hours: number) => new Date(now.getTime() + hours * 3_600_000).toISOString();
+  let library = emptyOpportunityLibrary();
+  for (const [stage, hours] of [
+    ["interview", 3], ["offer", 1], ["preparing", 24], ["applied", -1], ["evaluating", -3],
+    ["saved", undefined], ["rejected", -10], ["withdrawn", -8],
+  ] as const) {
+    const saved = addOpportunity(library, { company: stage, title: "Test role" }, at(-48));
+    library = updateApplication(saved.library, saved.job.id, {
+      stage, nextActionAt: hours === undefined ? undefined : at(hours),
+    }, { submittedConfirmed: true, now: at(-24) });
+  }
+  const entries = buildContinuityInbox(library.jobs, [], [
+    { id: "paused", kind: "resume_tailor", status: "paused", title: "Paused draft", updatedAt: at(0) },
+  ], now.toISOString());
+  assert.deepEqual(entries.map(row => row.kind === "job" ? [row.job.company, row.followupState] : row.kind), [
+    ["evaluating", "overdue"], ["applied", "overdue"], ["offer", "today"], ["interview", "today"],
+    "task", ["preparing", "upcoming"], ["saved", undefined],
+  ]);
+});
+
+test("home and the library open the same invitation, pending outcome and deadline, then refresh on wake and rapid updates", async t => {
+  setupDom();
+  const midnight = new Date(2026, 11, 12).getTime();
+  const at = (seconds: number) => new Date(midnight + seconds * 1000).toISOString();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: midnight - 500 });
+  const company = "合成测试";
+  const one = addOpportunity(emptyOpportunityLibrary(), { company, title: "支付", description: "支付治理", applicationDeadlineDate: "2026-12-11" }, at(-3600));
+  const two = addOpportunity(one.library, { company, title: "物流", description: "物流平台" }, at(-3500));
+  const three = addOpportunity(two.library, { company, title: "架构", description: "架构治理" }, at(-3400));
+  const withInvite = recordInterviewInvitation(three.library, two.job.id, { id: "interview-1", round: "技术面", occurredAt: at(-1800),
+    scheduledAt: at(10), timeZone: "Asia/Shanghai", channel: "视频", summary: "已收到邀请", closePrevious: false, confirmed: true }, at(-1500));
+  const library = saveOpportunityLibrary(recordSubmissionPending(withInvite, three.job.id, { id: "awaiting", channel: "原站" }, at(-600)));
+  const doc = createInitialDocument();
+  const host = dom!.document.createElement("div");
+  dom!.document.body.appendChild(host);
+  root = createRoot(host);
+  const noop = () => {};
+  const handoffs: unknown[] = [];
+  const open = (job: { id: string }, target?: unknown) => handoffs.push([job.id, target]);
+  await act(async () => {
+    root!.render(<UiPreferencesProvider>
+      <ContinuityHomeWorkspace active factBase={doc.factBase} activeResume={doc.resumeViews[0]!} resumeCount={1}
+        issues={[]} onNavigate={noop} onOpenResumeDiscovery={noop} onOpenJobSearch={noop} onOpenInventory={noop}
+        onOpenGrowthWorkshop={noop} onAnalyzeOpportunity={noop} onOpenOpportunity={open} />
+      <ApplicationFollowups jobs={library.jobs} onOpen={open} />
+    </UiPreferencesProvider>);
+  });
+  for (const [kind, jobId, target] of [
+    ["deadline", one.job.id, { section: "prepare" }],
+    ["verify", three.job.id, { section: "delivery", itemId: "awaiting" }],
+    ["interview", two.job.id, { section: "interview", itemId: "interview-1" }],
+  ] as const) {
+    const home = host.querySelector<HTMLButtonElement>(`.continuity-inbox-item[data-action="${kind}"] .continuity-inbox-title-btn`)!;
+    const queue = host.querySelector<HTMLButtonElement>(`.application-queue-item[data-action="${kind}"]`)!;
+    await act(async () => { home.click(); queue.click(); });
+    assert.deepEqual(handoffs.splice(0), [[jobId, target], [jobId, target]]);
+  }
+  assert.ok(host.querySelector('.application-queue.today [data-action="deadline"]'));
+  await act(async () => t.mock.timers.tick(500));
+  assert.ok(host.querySelector('.application-queue.overdue [data-action="deadline"]'));
+  assert.ok(host.querySelector('.application-queue.today [data-action="interview"]'));
+  assert.match(host.querySelector('.continuity-inbox-item[data-action="deadline"]')!.textContent!, /截止日已过/);
+  t.mock.timers.setTime(midnight + 12000);
+  await act(async () => { window.dispatchEvent(new Event("pageshow")); });
+  assert.match(host.querySelector('.continuity-inbox-item[data-action="interview"]')!.textContent!, /记录面试结果/);
+  assert.ok(host.querySelector('.application-queue.overdue [data-action="interview"]'));
+  await act(async () => {
+    const cleared = saveOpportunityLibrary(dismissPendingSubmission(library, three.job.id, "awaiting", at(12)));
+    emitShellEvent("betterme:opportunities-updated");
+    saveOpportunityLibrary(updateApplication(cleared, one.job.id, { stage: "withdrawn" }, { now: at(12) }));
+    emitShellEvent("betterme:opportunities-updated");
+  });
+  assert.equal(host.querySelector('.continuity-inbox-item[data-action="verify"]'), null);
+  assert.equal(host.querySelector('.continuity-inbox-item[data-action="deadline"]'), null);
+});
+
+test("home keeps submitted and Offer deadlines above five retests across midnight, wake and another window's update", async t => {
+  setupDom("http://localhost:5173/");
+  const midnight = new Date(2026, 11, 12).getTime();
+  const at = (seconds: number) => new Date(midnight + seconds * 1000).toISOString();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: midnight - 15_000 });
+  const ownerId = crypto.randomUUID();
+  activatePrincipal({ id: ownerId, username: "test", displayName: "Test" });
+  t.after(() => activatePrincipal(undefined));
+  const requests = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  t.mock.method(defaultLearningClient.training, "list", async () => Array.from({ length: 5 }, (_, i) => ({
+    id: crypto.randomUUID(), ownerId, version: "a".repeat(64), origin: "local", stage: "retest", title: `练习 ${i + 1}`,
+  })));
+  const saved = addOpportunity(emptyOpportunityLibrary(), { company: "远期收藏", title: "Engineer" }, at(-3600));
+  const sent = addOpportunity(saved.library, { company: "已投企业", title: "Engineer" }, at(-3600));
+  const applied = updateApplication(sent.library, sent.job.id, { stage: "applied", nextActionAt: at(-60) },
+    { submittedConfirmed: true, now: at(-120) });
+  const offer = addOpportunity(applied, { company: "录用企业", title: "Engineer" }, at(-3600));
+  const library = saveOpportunityLibrary(updateApplication(offer.library, offer.job.id,
+    { stage: "offer", nextAction: "回复录用通知", nextActionAt: at(30) }, { now: at(-120) }));
+  const doc = createInitialDocument();
+  const host = dom!.document.createElement("div");
+  dom!.document.body.appendChild(host);
+  root = createRoot(host);
+  let openedJobId = "";
+  const noop = () => {};
+  await act(async () => {
+    root!.render(React.createElement(UiPreferencesProvider, null, React.createElement(ContinuityHomeWorkspace, {
+      active: true, factBase: doc.factBase, activeResume: doc.resumeViews[0]!, resumeCount: doc.resumeViews.length,
+      issues: scanFactBase(doc.factBase), onNavigate: noop, onOpenResumeDiscovery: noop, onOpenJobSearch: noop,
+      onOpenInventory: noop, onOpenGrowthWorkshop: noop, onAnalyzeOpportunity: noop, onOpenOpportunity: job => { openedJobId = job.id; },
+    })));
+  });
+  const inbox = host.querySelector('section[aria-label="待续接队列"]')!;
+  const rows = () => [...inbox.querySelectorAll("article.continuity-inbox-item")];
+  assert.match(inbox.textContent!, /8 项待处理/);
+  assert.deepEqual(rows().map(row => row.getAttribute("data-kind")), ["job", "retest", "retest", "retest"]);
+  assert.match(rows()[0]!.textContent!, /已投企业/);
+  const initialReads = requests.mock.callCount();
+  await act(async () => t.mock.timers.tick(30_000));
+  assert.deepEqual(rows().map(row => row.getAttribute("data-kind")), ["job", "job", "retest", "retest"]);
+  assert.match(rows()[1]!.textContent!, /今日待办.*录用企业.*回复录用通知/);
+  await act(async () => rows()[1]!.querySelector<HTMLButtonElement>(".continuity-inbox-title-btn")!.click());
+  assert.equal(openedJobId, offer.job.id);
+  t.mock.timers.setTime(midnight + 60_000);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  assert.match(rows()[1]!.textContent!, /逾期跟进.*录用企业/);
+  saveOpportunityLibrary(updateApplication(library, sent.job.id, { stage: "withdrawn" }));
+  await act(async () => {
+    dom!.dispatchEvent(new dom!.StorageEvent("storage", { key: privateKey(OPPORTUNITY_STORAGE_KEY) }));
+  });
+  assert.match(inbox.textContent!, /7 项待处理/);
+  assert.match(rows()[0]!.textContent!, /录用企业/);
+  assert.doesNotMatch(inbox.textContent!, /已投企业/);
+  assert.equal(requests.mock.callCount(), initialReads);
 });
 
 test("ContinuityHomeWorkspace renders career readiness and Continuity Inbox with zero automatic network calls", async () => {

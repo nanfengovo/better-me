@@ -172,3 +172,23 @@ test("WorkspaceBudgetQuickExpandBar triggers new thread and AgentTaskLedger trac
   assert.equal(switchedBack!.messages[0]!.content,"诊断我的后端经历");
   assert.equal(switchedBack!.inputMessage,"未发送的新问题草稿");
 });
+
+test("a quoted draft stays with the original conversation, including when returning to it", () => {
+  const answer = "12 月 31 日，是。";
+  const question = { id: "q", role: "assistant" as const, content: "合同到期日？" };
+  const pendingReferences = [{ type: "assistant_text" as const, messageId: question.id, text: question.content, sourceLabel: "Agent 回复" }];
+  const current = {
+    scopeTag: "companion", messages: [question], inputMessage: answer, pendingReferences,
+    pendingAttachments: [], threads: [], nextThreadId: "new",
+  };
+  const next = archiveAndStartNewThread(current);
+  assert.equal(next.inputMessage, "");
+  assert.deepEqual(next.pendingReferences, []);
+  const restored = selectArchivedThread({ ...next, scopeTag: "companion", targetThreadId: "legacy", currentThreadId: "new",
+    messages: [{ id: "m2", role: "user", content: "另一个话题" }] });
+  assert.equal(restored?.inputMessage, answer);
+  assert.deepEqual(restored?.pendingReferences, pendingReferences);
+  const switched = selectArchivedThread({ ...current, threads: restored!.threads, targetThreadId: "new" });
+  assert.equal(switched?.inputMessage, "");
+  assert.deepEqual(switched?.pendingReferences, []);
+});

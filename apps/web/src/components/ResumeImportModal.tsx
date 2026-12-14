@@ -330,10 +330,30 @@ export function ResumeImportModal({
 
   function preparedImport(): FactBase | null {
     if (!parsedFactBase || !extracted) return null;
+    const preflight = extracted.pdfAtsPreflight;
     return {
       ...parsedFactBase,
       ...(extracted.fileType !== "json" ? {
-        importSource: { fileName: extracted.fileName, importedAt: new Date().toISOString(), ...(fileDate.current ? { fileModifiedAt: fileDate.current } : {}), rawText: extracted.rawText, ...(ocrText ? { ocrText } : {}), unparsedLines },
+        importSource: {
+          fileName: extracted.fileName,
+          importedAt: new Date().toISOString(),
+          ...(fileDate.current ? { fileModifiedAt: fileDate.current } : {}),
+          rawText: extracted.rawText,
+          ...(ocrText ? { ocrText } : {}),
+          unparsedLines,
+          ...(preflight ? {
+            pdfAtsPreflight: {
+              numPages: preflight.numPages,
+              extractedCharCount: preflight.extractedCharCount,
+              clickableLinkCount: preflight.clickableLinkCount,
+              vectorPathOpCount: preflight.vectorPathOpCount,
+              rasterImageOpCount: preflight.rasterImageOpCount,
+              fontTextOpCount: preflight.fontTextOpCount,
+              diagnosis: preflight.diagnosis,
+              severity: preflight.severity,
+            },
+          } : {}),
+        },
       } : {}),
       profile: { ...parsedFactBase.profile, avatarUrl: avatarChoiceRef.current.changed ? avatarChoiceRef.current.value ?? undefined : customAvatar ?? parsedFactBase.profile.avatarUrl },
     };
@@ -652,6 +672,73 @@ export function ResumeImportModal({
                 <div className="flex flex-wrap gap-2"><button type="button" disabled={isParsing || isImporting} className="rounded border border-blue-300 bg-white px-3 py-1.5" onClick={() => { setCropFileOperation(operationRef.current); setIsRegionCropperOpen(true); }}>{t("裁剪简历识别区域", "Crop recognition area")}</button>{recognitionImage && <button type="button" disabled={isParsing || isImporting} className="rounded border border-blue-300 bg-white px-3 py-1.5" onClick={() => { setRecognitionImage(null); setParsedFactBase(null); setUnparsedLines([]); setParseWarnings([]); }}>{t("恢复整张图片识别", "Use the full image")}</button>}</div>
                 {recognitionImage && <p>{t("已选择裁剪区域；本次视觉解析仅发送此区域，原图保留用于核对。", "A crop is selected. Vision parsing sends only this region; the original stays available for review.")}</p>}
               </div>}
+
+              {/* PDF ATS Text-Layer & Vector-Outline Preflight Alert */}
+              {extracted.fileType === "pdf" && extracted.pdfAtsPreflight && (extracted.pdfAtsPreflight.severity !== "ok" || extracted.pdfAtsPreflight.clickableLinkCount === 0) && (
+                <div
+                  role="alert"
+                  data-testid="pdf-ats-preflight-alert"
+                  className={`rounded-xl border p-3.5 text-xs space-y-2 ${
+                    extracted.pdfAtsPreflight.severity === "critical"
+                      ? "border-rose-300 bg-rose-50/90 text-rose-950"
+                      : "border-amber-300 bg-amber-50/85 text-amber-950"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <AlertTriangle
+                      className={`h-4 w-4 shrink-0 ${
+                        extracted.pdfAtsPreflight.severity === "critical" ? "text-rose-600" : "text-amber-600"
+                      }`}
+                    />
+                    <span>
+                      {extracted.pdfAtsPreflight.diagnosis === "vector_outlined"
+                        ? t(
+                            "严重投递风险：这份 PDF 的正文已被转为矢量轮廓（无真实文字层）",
+                            "Critical ATS risk: PDF text was converted to vector outlines (no real text layer)",
+                          )
+                        : extracted.pdfAtsPreflight.diagnosis === "scanned_image"
+                          ? t(
+                              "严重投递风险：这份 PDF 为图片扫描态（无真实文字层）",
+                              "Critical ATS risk: PDF contains rasterized page images without a text layer",
+                            )
+                          : extracted.pdfAtsPreflight.diagnosis === "sparse_text"
+                            ? t(
+                                "投递提醒：这份 PDF 可提取的文字层字符极少",
+                                "ATS notice: very few characters could be extracted from the PDF text layer",
+                              )
+                            : t(
+                                "投递提醒：未在 PDF 中检测到可点击链接注释（邮箱 / 电话 / GitHub）",
+                                "ATS notice: no clickable link annotations (email / phone / GitHub) detected in this PDF",
+                              )}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 rounded-lg bg-white/80 p-2 text-[11px] border border-black/5">
+                    <div>
+                      <span className="text-slate-500">{t("页数", "Pages")}: </span>
+                      <strong className="tabular-nums">{extracted.pdfAtsPreflight.numPages}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t("文字层提取", "Text-layer chars")}: </span>
+                      <strong className="tabular-nums">{extracted.pdfAtsPreflight.extractedCharCount}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">{t("可点击链接", "Clickable links")}: </span>
+                      <strong className="tabular-nums">{extracted.pdfAtsPreflight.clickableLinkCount}</strong>
+                    </div>
+                  </div>
+                  <p className="leading-relaxed">
+                    {extracted.pdfAtsPreflight.severity === "critical"
+                      ? t(
+                          "依赖 PDF 文字层的招聘 ATS 系统将提取到 0 个字符，可能读不到你的姓名、经历与联系方式。BetterMe 仍可通过下方视觉解析帮你导入正文；导入后请务必重新导出带真实文字层与可点击链接的新 PDF 再去投递。",
+                          "ATS parsers that read the PDF text layer will extract 0 characters and may miss your name, history, and contact info. You can still use AI vision parsing below to import your content, then export a fresh text-backed PDF before applying.",
+                        )
+                      : t(
+                          "建议导入到简历工作室后导出新版 PDF，确保联系方式与项目地址保留真实可点击链接。",
+                          "Consider re-exporting from Resume Studio so contact details and project URLs remain clickable links.",
+                        )}
+                  </p>
+                </div>
+              )}
 
               {/* Scanned PDF / OCR Detection Notice */}
               {extracted.isScannedPdf && (

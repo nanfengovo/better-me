@@ -138,6 +138,44 @@ after(() => {
   }
 });
 
+test("the inspector commits width on release and Escape restores the previous size without closing the trace", async () => {
+  const { ResizeGrip } = await import("../src/components/agent-inspector/ResizeGrip");
+  const { privateKey } = await import("../src/lib/private-storage");
+  const sheet = dom.document.createElement("aside");
+  sheet.id = "test-inspector";
+  sheet.className = "agent-inspector";
+  dom.document.body.append(sheet);
+  const property = "--ai-size-panel";
+  const preference = privateKey("betterme:inspector-size:v1") + ":panel";
+  Object.defineProperty(sheet, "offsetWidth", { get: () => parseInt(sheet.style.getPropertyValue(property), 10) || 640 });
+  root = createRoot(sheet as unknown as Element);
+  await act(async () => root!.render(<ResizeGrip kind="panel" controls={sheet.id} label="Resize inspector" t={text => text}/>));
+  const grip = sheet.querySelector('[role="separator"]')!;
+  const pointer = (type: string, clientX: number) => grip.dispatchEvent(new dom.PointerEvent(type, {
+    bubbles: true, isPrimary: true, button: 0, pointerId: 7, clientX,
+  }));
+  pointer("pointerdown", 700);
+  pointer("pointermove", 600);
+  flushAnimationFrames();
+  assert.equal(sheet.style.getPropertyValue(property), "740px");
+  assert.equal(dom.localStorage.getItem(preference), null);
+  pointer("pointerup", 600);
+  assert.equal(dom.localStorage.getItem(preference), "740");
+
+  let escapeBubbled = false;
+  sheet.addEventListener("keydown", () => { escapeBubbled = true; });
+  pointer("pointerdown", 600);
+  pointer("pointermove", 500);
+  flushAnimationFrames();
+  assert.equal(grip.getAttribute("aria-valuenow"), "840");
+  grip.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  pointer("pointerup", 500);
+  assert.equal(escapeBubbled, false);
+  assert.equal(sheet.style.getPropertyValue(property), "740px");
+  assert.equal(sheet.dataset.resizing, undefined);
+  assert.equal(dom.localStorage.getItem(preference), "740");
+});
+
 test("live viewport overlays stay outside the workspace subtree and respect a covering sidebar", async t => {
   dom.happyDOM.setViewport({ width: 640, height: 480 });
   t.after(() => dom.happyDOM.setViewport({ width: 1440, height: 900 }));

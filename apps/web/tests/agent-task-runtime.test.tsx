@@ -16,7 +16,7 @@ after(()=>{dom.happyDOM.abort();for(const [key,value]of descriptors)if(value)Obj
 test("explicit account selection never becomes a configured model, including unavailable accounts",()=>{
   assert.deepEqual(selectAgentTaskRuntime(config,undefined,account),{runtime:{kind:"chatgpt",profileId:account.profileId,model:account.model},preferredRuntimeId:undefined,label:"ChatGPT · fixture-gpt",error:undefined});
   for(const choice of [{...account,ready:false},{...account,profileId:""},{...account,model:""}]){
-    const selected=selectAgentTaskRuntime(config,undefined,choice);assert.equal(selected.runtime.kind,"chatgpt");assert.match(selected.error!,/不会改用/);
+    const selected=selectAgentTaskRuntime(config,undefined,choice);assert.equal(selected.runtime.kind,"chatgpt");assert.match(selected.error!,/模型菜单/);
   }
 });
 test("explicit unified routing has priority; unresolved routing fails closed",()=>{
@@ -35,6 +35,6 @@ test("a late frontend result cannot cross a changed explicit account/model/readi
     await render(account);const initial=current!;initial.assertSelected();
     await render({...account});assert.strictEqual(current,initial,"unrelated render does not invalidate the same task selection");
     await render({...account,model:"another-explicit-model"});assert.throws(initial.assertSelected,/选择已变化/);current!.assertSelected();
-    const beforeDisconnect=current!;await render({...account,model:"another-explicit-model",ready:false});assert.throws(beforeDisconnect.assertSelected,/选择已变化/);assert.throws(current!.assertSelected,/不会改用/);
+    const beforeDisconnect=current!;await render({...account,model:"another-explicit-model",ready:false});assert.throws(beforeDisconnect.assertSelected,/选择已变化/);assert.throws(current!.assertSelected,/尚未确认可用/);
   }finally{await act(async()=>root.unmount());}
 });

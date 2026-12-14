@@ -65,7 +65,7 @@ const diffRegion = () => dom.document.querySelector('[role="region"][aria-label=
 const row = (label: string) => button(`恢复此项：${label}`).closest("li")!;
 
 type FieldPolicy = (version: DocumentVersion, change: DocumentFieldChange) => Promise<boolean>;
-async function mount(options: { current?: BetterMeDocument; selected?: BetterMeDocument; fieldPolicy?: FieldPolicy; nextPersistenceStatus?: PersistenceStatus } = {}) {
+async function mount(options: { protectedBy?: string[]; current?: BetterMeDocument; selected?: BetterMeDocument; fieldPolicy?: FieldPolicy; nextPersistenceStatus?: PersistenceStatus } = {}) {
   const defaults = fixtures();
   let current = clone(options.current ?? defaults.current);
   let visible = true;
@@ -73,6 +73,7 @@ async function mount(options: { current?: BetterMeDocument; selected?: BetterMeD
   const version: DocumentVersion = {
     id: "fixture-history-selected", createdAt: "2026-10-17T12:00:00.000Z", label: "所选合成旧版本", kind: "checkpoint",
     document: clone(options.selected ?? defaults.selected),
+    ...(options.protectedBy ? { protectedBy: options.protectedBy } : {}),
   };
   const repository = new MemoryVersions([version, { ...clone(version), id: "fixture-history-older", label: "另一个合成版本", createdAt: "2026-10-16T12:00:00.000Z" }]);
   const history = new LocalDocumentHistory(repository);
@@ -265,3 +266,45 @@ test("恢复结果已生效但历史追加失败时同时展示保存状态和�
   assert.match(dom.document.querySelector('[aria-label="恢复保存状态"]')?.textContent ?? "", /合成当前内容已保存/);
   assert.equal(harness.repository.versions.some(item => item.kind === "restore"), false);
 });
+
+for (const phase of ["confirm", "queued", "revoking", "same-owner"] as const) {
+  test("linked history deletion stays with the confirming identity during " + phase, async () => {
+    const { activatePrincipal, currentPrincipal } = await import("../src/lib/identity");
+    const { defaultCareerTaskClient } = await import("../src/services/career-task-client");
+    const alice = { id: "11111111-1111-4111-8111-111111111111", username: "alice", displayName: "A" };
+    const bob = { id: "22222222-2222-4222-8222-222222222222", username: "bob", displayName: "B" };
+    const original = defaultCareerTaskClient.revokeHistory;
+    const release = deferred<void>();
+    const requests: Array<{ owner: string | undefined; id: string }> = [];
+    activatePrincipal(alice);
+    try {
+      const { repository, version } = await mount({ protectedBy: ["career:synthetic"] });
+      const list = repository.list.bind(repository);
+      let queued = false;
+      repository.list = async () => {
+        if (phase === "queued") { queued = true; await release.promise; }
+        return list();
+      };
+      defaultCareerTaskClient.revokeHistory = async (_workspaceKey, id) => {
+        requests.push({ owner: currentPrincipal()?.id, id });
+        if (phase === "revoking") await release.promise;
+        return { revoked: true };
+      };
+      await click("删除快照");
+      const confirm = dom.document.querySelector<HTMLButtonElement>(".confirmation-dialog .danger");
+      assert.ok(confirm);
+      if (phase === "confirm") activatePrincipal(bob);
+      await flush(() => confirm.click());
+      if (phase === "queued") assert.ok(queued);
+      if (phase === "revoking") assert.equal(requests.length, 1);
+      if (phase === "queued" || phase === "revoking") activatePrincipal(bob);
+      await flush(() => release.resolve());
+      assert.deepEqual(requests, phase === "same-owner" || phase === "revoking" ? [{ owner: alice.id, id: version.id }] : []);
+      assert.equal(repository.versions.some(item => item.id === version.id), phase !== "same-owner");
+    } finally {
+      release.resolve();
+      defaultCareerTaskClient.revokeHistory = original;
+      activatePrincipal(undefined);
+    }
+  });
+}

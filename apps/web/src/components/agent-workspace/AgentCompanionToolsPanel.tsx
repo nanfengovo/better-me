@@ -1,4 +1,5 @@
 /** @jsxRuntime automatic */
+import { memo } from "react";
 import type { LlmConfig } from "@better-me/core";
 import {
   ChevronDown,
@@ -35,7 +36,7 @@ export interface AgentCompanionProviderStatusProps {
   t: UiTranslator;
 }
 
-export function AgentCompanionProviderStatus({
+export const AgentCompanionProviderStatus = memo(function AgentCompanionProviderStatus({
   hidden,
   llmConfig,
   providerCheck,
@@ -113,7 +114,7 @@ export function AgentCompanionProviderStatus({
       </div>
     </section>
   );
-}
+});
 
 export interface AgentCompanionToolsPanelProps {
   workspaceKey: string;
@@ -139,7 +140,7 @@ export interface AgentCompanionToolsPanelProps {
   t: UiTranslator;
 }
 
-export function AgentCompanionToolsPanel({
+export const AgentCompanionToolsPanel = memo(function AgentCompanionToolsPanel({
   workspaceKey,
   rootScopeKey,
   llmConfig,
@@ -313,4 +314,4 @@ export function AgentCompanionToolsPanel({
       </div>
     </section>
   );
-}
+});

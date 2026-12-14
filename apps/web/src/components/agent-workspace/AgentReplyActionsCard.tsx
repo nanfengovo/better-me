@@ -1,5 +1,5 @@
-import { lazy, Suspense } from "react";
-import { VisualArtifactCardSchema } from "@better-me/agent-contracts";
+import { lazy, memo, Suspense } from "react";
+import { VisualArtifactCardSchema, type AgentActionCard as ContractCard } from "@better-me/agent-contracts";
 import {
   ArrowRight,
   Building2,
@@ -16,13 +16,14 @@ import {
   Sparkles,
 } from "lucide-react";
 import { triggerAgentGuide } from "../../lib/agent-guide";
+import { isEmptyInterviewDefense } from "../../lib/legacy-agent-card";
 import { safeHref, safeImageSrc } from "../../lib/safe-href";
-import type { ChatMessage } from "../../services/agent-client";
+import { getResumeRefactorReviewPlan, isReviewableRefactorModule, strategyBriefingData, type ChatMessage, type ResumeRefactorPlanViewData } from "../../services/agent-client";
 import { ClarificationBundleCard } from "./ClarificationBundleCard";
 import { ProposalReviewCard, type ProposalReviewState } from "./ProposalReviewPrimitive";
-import type { ResumeRefactorPlanViewData } from "./ResumeRefactorCanvas";
 import { formatStrategyBriefingMarkdown, type StrategyBriefingData } from "./StrategyBriefingCanvas";
 
+const AgentA2ui = lazy(() => import("./AgentA2ui"));
 const AgentVisualArtifact = lazy(() => import("./AgentVisualArtifact").then(module => ({ default: module.AgentVisualArtifact })));
 
 export type TranslateFn = (zh: string, en: string) => string;
@@ -30,6 +31,7 @@ export type TranslateFn = (zh: string, en: string) => string;
 export type ResumeProposalDecisionState = ProposalReviewState;
 
 export interface AgentReplyActionsCardProps {
+  taskId?: string;
   msgId?: string;
   messageId?: string;
   actions: NonNullable<ChatMessage["actions"]>;
@@ -44,11 +46,15 @@ export interface AgentReplyActionsCardProps {
     approve: boolean,
   ) => void;
   chatBusy?: boolean;
+  clarificationActive?: boolean;
   submittedClarifications?: Record<string, string>;
+  onRestoreA2ui?: (taskId: string, replyId: string) => void;
+  onSubmitA2ui?: (submission: NonNullable<ChatMessage["a2ui"]>) => Promise<boolean>;
   onSubmitClarification?: (key: string, formattedAnswer: string) => Promise<boolean> | boolean | void;
   onSelectNextStep?: (prompt: string) => Promise<void> | void;
   onOpenStrategyBriefing?: (briefing: StrategyBriefingData) => void;
   onOpenRefactorPlan?: (plan: ResumeRefactorPlanViewData) => void;
+  onNavigateToResume?: () => void;
   canShareResume?: boolean;
   shareResumeEnabled?: boolean;
   resumeShareRequestStates?: Record<string, "approved" | "dismissed">;
@@ -56,7 +62,27 @@ export interface AgentReplyActionsCardProps {
   onDismissResumeShareRequest?: (key: string) => void;
 }
 
-export function AgentReplyActionsCard({
+type Action = AgentReplyActionsCardProps["actions"][number];
+
+// Older saved conversations can contain partial cards. Keep the supported
+// discriminants checked against both the Host contract and the local view.
+const canRender: Record<ContractCard["type"] | Action["type"], (card: Action) => boolean> = {
+  company_card: card => Boolean(card.companyName || card.summary),
+  resume_proposal: () => true,
+  job_match: card => Boolean(card.title?.trim() && card.company?.trim() && card.highlight?.trim()),
+  interview_defense: () => true,
+  badge_3d: () => true,
+  clarification_bundle: card => Boolean(card.questions?.length),
+  next_steps: card => Boolean(card.items?.length),
+  strategy_briefing: () => true,
+  resume_refactor_plan: card => Boolean(card.title && card.modules?.length),
+  resume_share_request: () => true,
+  visual_artifact: () => true,
+  a2ui: card => Boolean(card.messages?.length),
+};
+
+export const AgentReplyActionsCard = memo(function AgentReplyActionsCard({
+  taskId,
   msgId,
   messageId,
   actions,
@@ -67,11 +93,15 @@ export function AgentReplyActionsCard({
   resumeProposalStates,
   onDecideResumeProposal,
   chatBusy = false,
+  clarificationActive = true,
   submittedClarifications,
+  onRestoreA2ui,
+  onSubmitA2ui,
   onSubmitClarification,
   onSelectNextStep,
   onOpenStrategyBriefing,
   onOpenRefactorPlan,
+  onNavigateToResume,
   canShareResume = false,
   shareResumeEnabled = false,
   resumeShareRequestStates,
@@ -84,6 +114,24 @@ export function AgentReplyActionsCard({
   return (
     <div className="w-full space-y-2.5">
       {actions.map((action, aIdx) => {
+        if (action.type === "a2ui" && !action.messages) {
+          if (!taskId || !clarificationActive || !onRestoreA2ui ||
+              aIdx !== actions.findIndex(item => item.type === "a2ui" && !item.messages)) return null;
+          return <button key={aIdx} type="button" disabled={chatBusy} className="text-sm underline"
+            onClick={() => onRestoreA2ui(taskId, scopedMessageId)}>{t("恢复交互界面", "Restore interactive form")}</button>;
+        }
+        if (isEmptyInterviewDefense(action)) return null;
+        const briefing = strategyBriefingData(action, scopedMessageId, aIdx);
+        if (!Object.hasOwn(canRender, action.type) || !canRender[action.type](action)
+          || (action.type === "strategy_briefing" && !briefing)) {
+          return <p key={aIdx} role="status">{t("这张卡片暂时无法显示，请重新生成。", "This card cannot be displayed. Generate it again.")}</p>;
+        }
+        if (action.type === "a2ui") {
+          return <Suspense key={scopedMessageId + ":a2ui:" + aIdx} fallback={<p role="status">{t("正在加载交互界面…", "Loading interactive content…")}</p>}>
+            <AgentA2ui taskId={taskId} messages={action.messages!} replyId={scopedMessageId} actionIndex={aIdx}
+              active={clarificationActive && !chatBusy} submit={onSubmitA2ui} t={t} />
+          </Suspense>;
+        }
         if (action.type === "visual_artifact") {
           if (!canShareResume || !shareResumeEnabled) return null;
           const artifact = VisualArtifactCardSchema.safeParse(action);
@@ -99,6 +147,13 @@ export function AgentReplyActionsCard({
               content: artifact.data,
             }} />
           </Suspense>;
+        }
+        if (action.type === "clarification_bundle" && action.questions?.length && !clarificationActive
+          && !submittedClarifications?.[`${scopedMessageId}:clarify:${aIdx}`]) {
+          return <details key={aIdx} className="clarify-history">
+            <summary>{action.title || t("本轮问题", "Questions from this turn")}</summary>
+            <ol>{action.questions.map((question, index) => <li key={index}>{question.prompt}</li>)}</ol>
+          </details>;
         }
         return action.type === "clarification_bundle" && action.questions && action.questions.length > 0 ? (
           <ClarificationBundleCard
@@ -121,6 +176,13 @@ export function AgentReplyActionsCard({
             isDark ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface-soft,#363842)]" : "border-slate-200 bg-white"
           }`}
         >
+          {action.type === "job_match" && (
+            <article aria-label={t("岗位匹配", "Job match")} className="space-y-1 text-sm">
+              <h4 className="font-semibold">{action.title}</h4>
+              <p>{[action.company, action.location, action.salary].filter(Boolean).join(" · ")}</p>
+              <p className="whitespace-pre-wrap">{action.highlight}</p>
+            </article>
+          )}
           {/* Company Card */}
           {action.type === "company_card" && (
             <>
@@ -369,7 +431,7 @@ export function AgentReplyActionsCard({
           )}
 
           {/* Strategy Briefing Summary Card (Dual-Surface Canvas Trigger) */}
-          {action.type === "strategy_briefing" && action.title && action.executiveSummary && action.anchors && action.anchors.length > 0 && (
+          {briefing && (
             <div className="space-y-3" data-testid="strategy-briefing-card">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 space-y-0.5">
@@ -393,7 +455,7 @@ export function AgentReplyActionsCard({
               </div>
 
               <div className="grid gap-2 sm:grid-cols-3">
-                {action.anchors.slice(0, 3).map((anchor, idx) => (
+                {briefing.anchors.slice(0, 3).map((anchor, idx) => (
                   <div
                     key={`${anchor.label}-${idx}`}
                     className={`rounded-xl border px-2.5 py-2 ${
@@ -411,17 +473,7 @@ export function AgentReplyActionsCard({
                   type="button"
                   onClick={() =>
                     onCopy(
-                      formatStrategyBriefingMarkdown({
-                        title: action.title!,
-                        subtitle: action.subtitle,
-                        executiveSummary: action.executiveSummary!,
-                        anchors: action.anchors!,
-                        riskChecklist: action.riskChecklist,
-                        bilingualScripts: action.bilingualScripts,
-                        pathMatrix: action.pathMatrix,
-                        resumeRefactor: action.resumeRefactor,
-                        phases: action.phases,
-                      }),
+                      formatStrategyBriefingMarkdown(briefing),
                       `${scopedMessageId}:briefing-md-${aIdx}`,
                     )
                   }
@@ -438,19 +490,7 @@ export function AgentReplyActionsCard({
                   <button
                     type="button"
                     data-testid="open-strategy-canvas-btn"
-                    onClick={() =>
-                      onOpenStrategyBriefing({
-                        title: action.title!,
-                        subtitle: action.subtitle,
-                        executiveSummary: action.executiveSummary!,
-                        anchors: action.anchors!,
-                        riskChecklist: action.riskChecklist,
-                        bilingualScripts: action.bilingualScripts,
-                        pathMatrix: action.pathMatrix,
-                        resumeRefactor: action.resumeRefactor,
-                        phases: action.phases,
-                      })
-                    }
+                    onClick={() => onOpenStrategyBriefing(briefing)}
                     className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-500 cursor-pointer"
                   >
                     <PanelRightOpen size={13} />
@@ -461,57 +501,77 @@ export function AgentReplyActionsCard({
             </div>
           )}
 
-          {/* Full Bilingual Resume Refactor Plan Card */}
-          {action.type === "resume_refactor_plan" && action.title && action.modules && action.modules.length > 0 && (
-            <div className="space-y-2.5" data-testid="resume-refactor-plan-card">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className={`font-bold flex min-w-0 items-center gap-1.5 ${isDark ? "text-teal-300" : "text-teal-900"}`}>
-                  <Edit3 size={14} className="text-teal-500 shrink-0" />
-                  <span className="truncate">{action.title}</span>
-                </span>
-                <span className="shrink-0 rounded-full border border-teal-500/30 bg-teal-500/10 px-2 py-0.5 text-[10px] font-semibold text-teal-700 dark:text-teal-300">
-                  {t(`≤ ${action.targetPageBudget ?? 2} 页预算`, `≤ ${action.targetPageBudget ?? 2}p budget`)}
-                </span>
-              </div>
-              {action.subtitle && (
-                <p className={`text-xs leading-relaxed ${isDark ? "text-[var(--ui-text-secondary,#c7cad4)]" : "text-slate-600"}`}>
-                  {action.subtitle}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-2 text-[11px]">
-                <span className={`rounded-lg border px-2 py-1 ${isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-50"}`}>
-                  {t(`${action.modules.length} 个改写模块`, `${action.modules.length} module(s)`)}
-                </span>
-                <span className={`rounded-lg border px-2 py-1 ${isDark ? "border-white/10 bg-white/5" : "border-slate-200 bg-slate-50"}`}>
-                  {t(
-                    `${action.modules.filter((m) => m.companionInterviewNote).length} 条伴生面试口径`,
-                    `${action.modules.filter((m) => m.companionInterviewNote).length} defense script(s)`,
-                  )}
-                </span>
-              </div>
-              {onOpenRefactorPlan && (
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="button"
-                    data-testid="open-refactor-canvas-btn"
-                    onClick={() =>
-                      onOpenRefactorPlan({
-                        title: action.title!,
-                        subtitle: action.subtitle,
-                        targetPageBudget: action.targetPageBudget ?? 2,
-                        headlineProposal: action.headlineProposal,
-                        modules: action.modules!,
-                      })
-                    }
-                    className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-teal-600 px-3 text-xs font-bold text-white shadow-xs transition hover:bg-teal-500 cursor-pointer"
-                  >
-                    <PanelRightOpen size={13} />
-                    <span>{t("打开整份双语重构 Diff 审阅台", "Open Bilingual Refactor Diff")}</span>
-                  </button>
+          {action.type === "resume_refactor_plan" && action.title && action.modules?.length ? (() => {
+            const plan = getResumeRefactorReviewPlan(action);
+            const headline = action.headlineProposal;
+            const advice = action.modules.filter((module) => !isReviewableRefactorModule(module));
+            const changes = (plan?.modules ?? []).map((module) => ({
+              id: module.id, label: module.sectionLabel, original: module.originalText, draft: module.proposedZh,
+            }));
+            if (plan?.headlineProposal) {
+              changes.unshift({
+                id: "__headline__", label: t("简历抬头", "Headline"), original: plan.headlineProposal.originalText, draft: plan.headlineProposal.zh,
+              });
+            }
+            return (
+              <div className="space-y-3 text-xs leading-relaxed" data-testid="resume-refactor-plan-card">
+                <div className="flex items-center gap-1.5 font-bold text-teal-800 dark:text-teal-300">
+                  <Edit3 size={14} className="shrink-0 text-teal-500" />
+                  <span>{plan ? plan.title : t("简历补充建议", "Résumé suggestions")}</span>
                 </div>
-              )}
-            </div>
-          )}
+                {changes.length > 0 && changes.length <= 2 && changes.map((change) => (
+                  <div key={change.id} className="space-y-1.5">
+                    <p className="font-semibold">{change.label}</p>
+                    <dl className="grid gap-1.5 sm:grid-cols-2">
+                      <div className="min-w-0 rounded-lg bg-slate-100 p-2 dark:bg-white/5">
+                        <dt className="font-medium opacity-75">{t("原文", "Original")}</dt>
+                        <dd className="whitespace-pre-wrap break-words">{change.original || t("此字段暂无原文", "This field is empty")}</dd>
+                      </div>
+                      <div className="min-w-0 rounded-lg bg-teal-50 p-2 dark:bg-teal-500/10">
+                        <dt className="font-medium text-teal-800 dark:text-teal-300">{t("建议稿", "Suggested edit")}</dt>
+                        <dd className="whitespace-pre-wrap break-words">{change.draft}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                ))}
+                {changes.length > 2 && <p>{t(`${changes.length} 处可审阅的改写`, `${changes.length} edits to review`)}</p>}
+                {(advice.length > 0 || (headline && !plan?.headlineProposal)) && (
+                  <div className="space-y-1.5">
+                    {plan && <p className="font-semibold">{t("补充建议", "Additional suggestions")}</p>}
+                    <ul className="space-y-1.5">
+                      {headline && !plan?.headlineProposal && (
+                        <li>
+                          <span className="font-semibold">{t("简历抬头", "Headline")}</span>
+                          <p className="whitespace-pre-wrap break-words">{t(headline.zh, headline.en || headline.zh)}</p>
+                        </li>
+                      )}
+                      {advice.map((module) => (
+                        <li key={module.id}>
+                          <span className="font-semibold">{module.sectionLabel}</span>
+                          <p className="whitespace-pre-wrap break-words">{t(module.proposedZh, module.proposedEn || module.proposedZh)}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {plan && onOpenRefactorPlan && (
+                  <div className="flex justify-end">
+                    <button type="button" data-testid="open-refactor-canvas-btn" onClick={() => onOpenRefactorPlan(plan)}
+                      className="agent-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-teal-600 px-3 font-bold text-white shadow-xs transition hover:bg-teal-500 cursor-pointer">
+                      <PanelRightOpen size={13} />
+                      {t("审阅改写", "Review edits")}
+                    </button>
+                  </div>
+                )}
+                {!plan && onNavigateToResume && (
+                  <button type="button" onClick={onNavigateToResume}
+                    className="inline-flex items-center gap-1.5 font-semibold text-teal-800 hover:underline dark:text-teal-300">
+                    {t("打开简历编辑器", "Open résumé editor")} <ArrowRight size={13} />
+                  </button>
+                )}
+              </div>
+            );
+          })() : null}
 
           {/* Resume Share Request Consent Card */}
           {action.type === "resume_share_request" && (() => {
@@ -669,4 +729,4 @@ export function AgentReplyActionsCard({
       })}
     </div>
   );
-}
+});

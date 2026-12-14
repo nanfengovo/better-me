@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useAgentRouting } from "../lib/agent-routing";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
@@ -10,18 +10,18 @@ import { MockInterviewModePicker } from "./MockInterviewModePicker";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { isStaticPublicPreview } from "../lib/runtime-mode";
 import { isJdLinkOnly } from "../lib/jd-import";
-import { sendAgentChat, type MatchProposal, type ResumeTextReference } from "../services/agent-client";
+import type { ReviewedMatchPacket } from "../lib/reviewed-match";
+import { sendAgentChat, type ResumeTextReference } from "../services/agent-client";
 import { getModelImageCapability } from "../lib/model-image-capability";
 import type { DrawerJobContext } from "./JdMatchDrawer";
 import { useAgentSpeech, useSessionAutoSpeech } from "./AgentSpeechControl";
 import type { ChatGptClient } from "../services/chatgpt-client";
 import type { AntigravityAcpClient } from "../services/acp-client";
 import type { NativeAccountsClient } from "../services/native-accounts-client";
-import { CareerCoachWorkspace } from "./CareerCoachWorkspace";
 import type { TrainingRequirementSelection } from "./CareerTrainingPanel";
 import { AgentTaskNavigation, type AgentTaskView } from "./AgentTaskNavigation";
 import { AgentExternalHandoff } from "./AgentExternalHandoff";
-import CareerTaskPanel, { type CareerTaskPanelProps } from "./CareerTaskPanel";
+import type { CareerTaskPanelProps } from "./CareerTaskPanel";
 import { useAgentSidebar } from "./AgentSidebar";
 import { privateKey } from "../lib/private-storage";
 import { useRecoveryField, useWorkspaceRecovery } from "../lib/use-workspace-recovery";
@@ -39,10 +39,10 @@ import {
   switchAdvisorJob,
 } from "../lib/advisor-recovery";
 import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
-import { MockInterviewPanel } from "./MockInterviewPanel";
-import { AgentApplyModal } from "./agent-workspace/AgentApplyModal";
 import { AdvisorJobSetupPane } from "./agent-workspace/AdvisorJobSetupPane";
 import { AdvisorChatPane } from "./agent-workspace/AdvisorChatPane";
+import { ChatQuoteSelection } from "./agent-workspace/ChatQuoteSelection";
+import { ChatAnnotations } from "./agent-workspace/ChatAnnotations";
 import { AdvisorRightPane } from "./agent-workspace/AdvisorRightPane";
 import { useAdvisorSplitPane } from "./agent-workspace/useAdvisorSplitPane";
 import { useAdvisorJobIntake } from "./agent-workspace/useAdvisorJobIntake";
@@ -52,6 +52,11 @@ import { useAdvisorInterviewAndNavigation } from "./agent-workspace/useAdvisorIn
 import { RequirementEvidencePanel } from "./RequirementEvidencePanel";
 import type { EvidenceWorkspace } from "../lib/requirement-evidence";
 import { KeepAliveSlot } from "../app-shell/KeepAliveSlot";
+import { GitCheckpointWorktree } from "./agent-workspace/GitCheckpointWorktree";
+
+const CareerCoachWorkspace = lazy(() => import("./CareerCoachWorkspace").then(module => ({ default: module.CareerCoachWorkspace })));
+const MockInterviewPanel = lazy(() => import("./MockInterviewPanel").then(module => ({ default: module.MockInterviewPanel })));
+const CareerTaskPanel = lazy(() => import("./CareerTaskPanel"));
 
 export interface AgentWorkspaceProps {
   onOpenJobSearch?: (message?: string) => void;
@@ -68,12 +73,7 @@ export interface AgentWorkspaceProps {
   llmConfig: LlmConfig;
   onOpenConfig: () => void;
   onNavigateToResume: () => void;
-  onApplyToResume: (payload: {
-    acceptedProposals: MatchProposal[];
-    customResumeName: string;
-    targetJobTitle: string;
-    targetCompany: string;
-  }) => void;
+  onApplyToResume: (payload: ReviewedMatchPacket) => void;
   onSaveOpportunity?: (job: DrawerJobContext) => void;
   initialReference?: ResumeTextReference | null;
   onReferenceConsumed?: () => void;
@@ -158,6 +158,7 @@ function AgentWorkspaceSession({
 
   const chatImageInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatThreadRef = useRef<HTMLDivElement>(null);
   const chatComposerRef = useRef<HTMLTextAreaElement>(null);
   const composerDeckRef = useRef<HTMLDivElement>(null);
   const leaveJobConversationRef = useRef<() => void>(() => {});
@@ -235,13 +236,11 @@ function AgentWorkspaceSession({
     personalStatements,
     llmConfig,
     matchKey,
-    liveContext,
     matchState,
     saveAdvisor,
     taskRuntime,
     chatRouting,
-    hasCareerTaskConfig: Boolean(careerTaskConfig),
-    openCareerTask: nav.openCareerTask,
+    sourceResumeId: careerTaskConfig?.sourceResumeId,
     onApplyToResume,
     t,
   });
@@ -468,19 +467,21 @@ function AgentWorkspaceSession({
 
   const careerCoachPanel = (nav.showCareerCoach || nav.careerCoachInitialized) && (
     <KeepAliveSlot active={nav.showCareerCoach && !nav.showCareerTask} className="career-coach-shell" style={{ display: nav.showCareerCoach && !nav.showCareerTask ? undefined : "none" }}>
-      <CareerCoachWorkspace
-        embedded
-        onOpenResume={onNavigateToResume}
-        key={workspaceKey}
-        modeRequest={nav.coachRequest}
-        onModeChange={(mode) => { if (nav.showCareerCoach) nav.setTaskView(mode === "resume" ? "resume" : mode === "analysis" ? "career" : mode === "plan" || mode === "review" ? "learning" : "practice"); }}
-        workspaceKey={workspaceKey}
-        job={nav.careerCoachJob}
-        resumeEditContext={resumeEditContext}
-        llmConfig={llmConfig}
-        onOpenConfig={onOpenConfig}
-        onApplyResumeProposal={onApplyResumeProposal}
-      />
+      <Suspense fallback={<div className="studio-loading" role="status">{t("正在加载职业教练…", "Loading career coach…")}</div>}>
+        <CareerCoachWorkspace
+          embedded
+          onOpenResume={onNavigateToResume}
+          key={workspaceKey}
+          modeRequest={nav.coachRequest}
+          onModeChange={(mode) => { if (nav.showCareerCoach) nav.setTaskView(mode === "resume" ? "resume" : mode === "analysis" ? "career" : mode === "plan" || mode === "review" ? "learning" : "practice"); }}
+          workspaceKey={workspaceKey}
+          job={nav.careerCoachJob}
+          resumeEditContext={resumeEditContext}
+          llmConfig={llmConfig}
+          onOpenConfig={onOpenConfig}
+          onApplyResumeProposal={onApplyResumeProposal}
+        />
+      </Suspense>
     </KeepAliveSlot>
   );
 
@@ -551,13 +552,16 @@ function AgentWorkspaceSession({
   return (
     <div className="advisor-workspace">
       {nav.interviewRecovery.value.open && nav.interviewRecovery.value.selection && (
-        <MockInterviewPanel key={privateKey(nav.interviewRecovery.value.selection.id)} workspaceKey={nav.interviewWorkspaceKey} selection={nav.interviewRecovery.value.selection} resume={resume} personalStatements={personalStatements} llmConfig={llmConfig} blockingError={nav.interviewRecovery.error} onClose={() => nav.interviewRecovery.field("open", false)} onOpenConfig={onOpenConfig} onPracticeFromAnswer={onPracticeFromInterviewAnswer} />
+        <Suspense fallback={<div className="studio-loading" role="status">{t("正在加载模拟面试…", "Loading interview practice…")}</div>}>
+          <MockInterviewPanel key={privateKey(nav.interviewRecovery.value.selection.id)} workspaceKey={nav.interviewWorkspaceKey} selection={nav.interviewRecovery.value.selection} resume={resume} personalStatements={personalStatements} llmConfig={llmConfig} blockingError={nav.interviewRecovery.error} onClose={() => nav.interviewRecovery.field("open", false)} onOpenConfig={onOpenConfig} onPracticeFromAnswer={onPracticeFromInterviewAnswer} />
+        </Suspense>
       )}
       <div hidden={nav.interviewRecovery.value.open} style={{ display: nav.interviewRecovery.value.open ? "none" : "contents" }}>
         {nav.interviewRecovery.error && <WorkspaceRecoveryNotice {...nav.interviewRecovery} />}
         {recovery.error && <WorkspaceRecoveryNotice {...recovery} />}
         <AgentTaskNavigation onOpenArea={onOpenArea} onTailor={careerTaskConfig ? () => nav.openCareerTask() : undefined} tailoring={sidebar ? sidebar.open && sidebar.conversation === "task" : nav.showCareerTask} onBack={onNavigateToResume} onEdit={currentJob?.description && !isEditingJob ? () => { setIsEditingJob(true); showLeftPage("jd"); } : undefined} needsConfig={!llmConfig.apiKey?.trim() && llmConfig.provider !== "ollama"} onConfig={onOpenConfig} active={nav.showCareerCoach ? (nav.taskView === "job" ? "career" : nav.taskView) : nav.taskView} onSelect={nav.selectTask} modeLabel={isGlobalAdvisorActive ? t("全局求职顾问 · 无需绑定单个 JD", "Global Advisor · No JD bound") : undefined} jobTitle={navJobTitle} />
 
+        <GitCheckpointWorktree />
         {nav.taskView === "job" && !nav.showCareerTask && (browserJob || beforeBrowserImport || hasUnassignedDraft) && (
           <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs" aria-live="polite">
             {browserJob && <><span>{t("浏览器推送", "From browser")} · {browserJob.company} · {browserJob.title}</span><button type="button" className="studio-button" onClick={intake.importBrowserJob}>{t("导入岗位", "Import job")}</button></>}
@@ -580,7 +584,11 @@ function AgentWorkspaceSession({
           </details>
         )}
         <div hidden={nav.showCareerTask} style={{ display: nav.showCareerTask ? "none" : "contents" }}>{careerCoachPanel}</div>
-        {careerTaskConfig && nav.showCareerTask && <CareerTaskPanel {...careerTaskConfig} job={nav.careerCoachJob ?? undefined} resumeFields={resumeEditContext} llmConfig={llmConfig} initialObjective={nav.taskObjective} />}
+        {careerTaskConfig && nav.showCareerTask && (
+          <Suspense fallback={<div className="studio-loading" role="status">{t("正在加载职业任务…", "Loading career task…")}</div>}>
+            <CareerTaskPanel {...careerTaskConfig} job={nav.careerCoachJob ?? undefined} resumeFields={resumeEditContext} llmConfig={llmConfig} initialObjective={nav.taskObjective} />
+          </Suspense>
+        )}
         {(nav.handoffInitialized || nav.taskView === "handoff") && (
           <KeepAliveSlot active={nav.taskView === "handoff" && !nav.showCareerTask} style={{ display: nav.taskView === "handoff" && !nav.showCareerTask ? "flex" : "none", flex: 1, minHeight: 0 }}>
             <AgentExternalHandoff workspaceKey={workspaceKey} job={currentJob} />
@@ -633,14 +641,20 @@ function AgentWorkspaceSession({
                   onOpenJobSetupFromGlobal={() => { setGlobalAdvisorMode(false); if (recovery.value.messages.length > 0 || recovery.value.pendingReferences.length > 0) setIsEditingJob(true); }}
                   onOpenJobEdit={() => { setIsEditingJob(true); showLeftPage("jd"); }} onSaveOpportunity={onSaveOpportunity} onShowLeftPage={showLeftPage}
                   messagesCount={messages.length} visibleMessages={chat.visibleMessages} hiddenMessageCount={chat.hiddenMessageCount}
+                  precedingMessage={messages[chat.hiddenMessageCount - 1]}
                   onShowMoreMessages={chat.showMoreMessages} lastAssistantMessageId={chat.lastAssistantMessageId} chatLoading={chat.chatLoading}
                   postRunSummaries={chat.postRunSummaries} speech={speech} resumeProposalStates={chat.resumeProposalStates}
                   submittedClarifications={chat.submittedClarifications} resumeShareRequestStates={chat.resumeShareRequestStates} chatRowCallbacksRef={chat.chatRowCallbacksRef} liveExecutionState={chat.liveExecutionState}
                   taskRuntimeLabel={taskRuntime.label} activeEffort={activeEffort} chatNotice={chat.chatNotice} pendingChatId={recovery.value.pendingChatId}
-                  chatEndRef={chatEndRef} onOpenJobSearch={onOpenJobSearch}
+                  chatEndRef={chatEndRef} chatThreadRef={chatThreadRef} onOpenJobSearch={onOpenJobSearch}
+                  quoteSelection={<ChatQuoteSelection key={recovery.value.activeThreadId ?? "legacy-quote"} threadRef={chatThreadRef}
+                    composerRef={chatComposerRef} references={pendingReferences} setReferences={setPendingReferences} t={t} />}
+                  annotationSummary={pendingReferences.some(reference => reference.type === "assistant_text") && (
+                    <ChatAnnotations key={recovery.value.activeThreadId} references={pendingReferences} setReferences={setPendingReferences} t={t} />
+                  )}
                   onInsertGuidePrompt={(text) => { setInputMessage((cur) => (cur.trim() ? `${cur.trim()}\n\n${text}` : text)); chatComposerRef.current?.focus(); }}
                   onSendMessage={handleSendMessage} composerDeckRef={composerDeckRef} chatImageInputRef={chatImageInputRef}
-                  onChatImageSelection={(ev) => { void chat.handleChatImageSelection(ev); }} composerTextarea={composerTextarea}
+                  onChatImageSelection={(ev) => { void chat.handleChatImageSelection(ev); }} composerTextarea={composerTextarea} investigation={chat.investigation}
                   inputMessage={inputMessage} pendingReferences={pendingReferences} pendingAttachments={pendingAttachments}
                   onRemoveReference={(idx) => setPendingReferences((prev) => prev.filter((_, i) => i !== idx))}
                   onRemoveAttachment={(idx) => setPendingAttachments((prev) => prev.filter((_, i) => i !== idx))}
@@ -657,13 +671,14 @@ function AgentWorkspaceSession({
             </div>
 
             <AdvisorRightPane
+              key={JSON.stringify([jobKey, recovery.value.activeThreadId])}
               isDark={isDark} t={t} isSetupMode={isSetupMode} isEditingJob={isEditingJob} isGlobalAdvisorActive={isGlobalAdvisorActive}
               showRightPane={showRightPane} showStrategyCanvasInRightPane={showStrategyCanvasInRightPane}
               activeStrategyBriefing={chat.activeStrategyBriefing} copiedId={chat.copiedId} onCopy={chat.handleCopy}
               onCloseBriefing={() => { chat.setSelectedBriefing(null); chat.setStrategyCanvasDismissed(true); }}
               onReopenRightPane={() => { if (chat.activeStrategyBriefing) chat.setStrategyCanvasDismissed(false); setRightPaneOpen(true); }}
               onHideRightPane={() => setRightPaneOpen(false)} onOpenJobSearch={onOpenJobSearch} onNavigateToResume={onNavigateToResume}
-              onSendFollowUp={(prompt) => { void handleSendMessage(prompt); }} chatLoading={chat.chatLoading} split={split}
+              onSendFollowUp={handleSendMessage} chatLoading={chat.chatLoading} split={split}
               currentJob={currentJob} currentJobView={currentJobView} inputTitle={inputTitle} inputCompany={inputCompany}
               inputSalary={inputSalary} inputLocation={inputLocation} inputDescription={inputDescription} sampleJobs={intake.sampleJobs}
               onCancelJobEdit={handleCancelJobEdit} onLoadSampleJob={intake.loadSampleJob} matching={matching} matchKey={matchKey}
@@ -672,7 +687,6 @@ function AgentWorkspaceSession({
               linkableRequirements={nav.linkableRequirements} onLinkRequirement={nav.linkRequirement}
             />
           </div>
-          {matching.isApplying && <AgentApplyModal isDark={isDark} t={t} applyStep={matching.applyStep} acceptedCount={matching.stats.acceptedCount} company={currentJob?.company} title={currentJob?.title} />}
         </section>
       </div>
     </div>

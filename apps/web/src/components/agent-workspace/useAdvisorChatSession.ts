@@ -1,12 +1,14 @@
 import { useLiveExecutionState } from "./useLiveExecutionState";
+import { useChatInvestigation } from "./useChatInvestigation";
+import { investigationForMessage } from "../../services/chat-investigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { LlmConfig } from "@better-me/core";
-import type { AgentExecutionSummary, ResumeEditContext, ResumeProposalTarget } from "@better-me/agent-contracts";
+import { type AgentExecutionSummary, type ResumeEditContext, type ResumeProposalTarget } from "@better-me/agent-contracts";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { readChatImage, chatImageErrorMessage, MAX_CHAT_IMAGES, type ChatImageAttachment } from "../../lib/chat-images";
 import { findResumeContextSource } from "../../lib/resume-agent-context";
 import { triggerAgentGuide } from "../../lib/agent-guide";
-import { isJobSearchRequest } from "../../lib/job-search-intent";
+import { executePhoneJobSearch, routeJobSearch } from "../../lib/phone-job-search";
 import { isCareerTailoringRequest } from "../../lib/career-task-intent";
 import { modelImageCapabilityDescription, type ModelImageCapability } from "../../lib/model-image-capability";
 import { resolveSessionRootScopeKey, resolveSessionWorkspaceKey } from "../../lib/advisor-recovery";
@@ -15,11 +17,16 @@ import {
   sendAgentChat,
   pauseAgentChatTask,
   chatMessagesForRequest,
+  continuedAction,
+  hasInterviewBriefing,
+  strategyBriefingData,
+  referenceOnlyPrompt,
   type ChatMessage,
-  type ResumeTextReference,
+  type ChatReference,
 } from "../../services/agent-client";
 import type { ChatGptClient } from "../../services/chatgpt-client";
 import { notifyAntigravityStateChanged, type AntigravityAcpClient } from "../../services/acp-client";
+import { currentA2uiReply, readSyncedFreeChatTask, restoreCurrentA2ui } from "../../services/free-chat-task-client";
 import { extractTaskClientError } from "../../lib/agent-guidance";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
 import type { DrawerJobContext } from "../JdMatchDrawer";
@@ -65,8 +72,8 @@ export interface UseAdvisorChatSessionArgs {
   setInputMessage: Dispatch<SetStateAction<string>>;
   pendingAttachments: ChatImageAttachment[];
   setPendingAttachments: Dispatch<SetStateAction<ChatImageAttachment[]>>;
-  pendingReferences: ResumeTextReference[];
-  setPendingReferences: Dispatch<SetStateAction<ResumeTextReference[]>>;
+  pendingReferences: ChatReference[];
+  setPendingReferences: Dispatch<SetStateAction<ChatReference[]>>;
   setPendingChatId: (id: string | undefined) => void;
   chatComposerRef: RefObject<HTMLTextAreaElement | null>;
   composerDeckRef: RefObject<HTMLDivElement | null>;
@@ -157,34 +164,18 @@ export function useAdvisorChatSession({
       const msg = messages[i];
       if (msg?.role !== "assistant" || !msg.actions?.length) continue;
       for (let j = msg.actions.length - 1; j >= 0; j--) {
-        const card = msg.actions[j];
-        if (card?.type === "strategy_briefing" && card.title && card.executiveSummary && card.anchors?.length) {
-          return {
-            title: card.title,
-            subtitle: card.subtitle,
-            executiveSummary: card.executiveSummary,
-            anchors: card.anchors,
-            riskChecklist: card.riskChecklist,
-            bilingualScripts: card.bilingualScripts,
-            pathMatrix: card.pathMatrix,
-            resumeRefactor: card.resumeRefactor,
-            phases: card.phases,
-          };
-        }
+        const briefing = strategyBriefingData(msg.actions[j], msg.id, j);
+        if (briefing) return briefing;
       }
     }
     return null;
   }, [messages]);
 
   const activeStrategyBriefing = selectedBriefing ?? latestStrategyBriefing;
-  const lastBriefingTitleRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (latestStrategyBriefing?.title && latestStrategyBriefing.title !== lastBriefingTitleRef.current) {
-      lastBriefingTitleRef.current = latestStrategyBriefing.title;
-      setSelectedBriefing(null);
-      setStrategyCanvasDismissed(false);
-    }
-  }, [latestStrategyBriefing?.title]);
+    setSelectedBriefing(null);
+    setStrategyCanvasDismissed(false);
+  }, [latestStrategyBriefing?.source?.messageId]);
 
   const lastAssistantMessageId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -297,11 +288,21 @@ export function useAdvisorChatSession({
     }
   };
 
-  const handleSendMessage = async (
-    customText?: string,
-    options?: { authorizeResumeShare?: boolean },
-  ): Promise<boolean> => {
+  const handleSendMessage: AdvisorChatRowCallbacks["handleSendMessage"] = async (customText, options) => {
     if (chatImageRead.current) { setAttachmentError(t("图片尚未读取完成，本轮未发送。", "Images are still being read. Nothing was sent.")); return false; }
+    const a2ui = options?.a2ui;
+    if (a2ui) {
+      if (!currentA2uiReply(messages.at(-1), options)) {
+        setChatNotice(t("请在当前任务的最新回复中确认交互结果。", "Confirm the result on the latest reply of the current task."));
+        return false;
+      }
+      customText = "A2UI";
+    }
+    const interviewBriefing = options?.interviewBriefing;
+    if (interviewBriefing && !hasInterviewBriefing(messages, interviewBriefing)) {
+      setChatNotice(t("当前对话中找不到所选方案，请重新打开原策略画布。", "The selected plan is unavailable. Reopen its original strategy canvas."));
+      return false;
+    }
     const selectedAttachments = customText ? [] : pendingAttachments;
     if (selectedAttachments.length && taskRuntime.runtime.kind === "chatgpt") {
       setAttachmentError("当前 ChatGPT 账号任务只支持文字；图片仍保留，本轮未发送。");
@@ -311,54 +312,81 @@ export function useAdvisorChatSession({
       setAttachmentError(modelImageCapabilityDescription(imageCapability, t));
       return false;
     }
-    const selectedReferences = pendingReferences;
+    // Historical retries can predate structured briefing references.
+    const isolatedFollowUp = Boolean(a2ui || interviewBriefing || options?.replyRetry || options?.requestedAction);
+    const selectedReferences = options?.clarificationReply || isolatedFollowUp ? [] : customText
+      ? pendingReferences.filter(ref => ref.type === "resume_text")
+      : pendingReferences;
+    if (selectedReferences.some(ref => ref.type === "assistant_text" &&
+      !messages.some(msg => msg.role === "assistant" && !msg.meta?.localInvestigation && msg.id === ref.messageId))) {
+      setChatNotice(t("当前对话无法复用此引用。请移除引用，本机项目需重新选择资料。", "Remove the unavailable quote. Select local sources again for another read."));
+      return false;
+    }
     const typedText = customText ?? inputMessage;
     const textToSend = typedText.trim()
       ? typedText
       : selectedAttachments.length
         ? t("请帮我分析这张图片。", "Please analyze the attached image.")
-        : selectedReferences.length
-          ? t("请结合引用的简历内容帮我分析。", "Please analyze the quoted resume text.")
-          : "";
+        : referenceOnlyPrompt(selectedReferences, t);
     if ((!textToSend && selectedAttachments.length === 0 && selectedReferences.length === 0) || chatLoading || chatAbortRef.current) return false;
 
     const effectiveShareResume = shareResumeForEditing || Boolean(options?.authorizeResumeShare);
     if (options?.authorizeResumeShare && !shareResumeForEditing) {
       setShareResumeForEditing(true);
     }
-    if (!effectiveShareResume && !selectedAttachments.length && !selectedReferences.length && isResumeSkillRadarRequest(textToSend)) {
+    if (!a2ui && !options?.clarificationReply && !effectiveShareResume && !selectedAttachments.length && !selectedReferences.length
+        && (options?.requestedAction === "visual_artifact" || isResumeSkillRadarRequest(textToSend))) {
       if (leftViewMode === "jd") showLeftPage("chat");
-      setChatNotice(t("授权当前简历后，可继续发送这条绘图请求。", "Share the current resume to send this chart request."));
-      if (customText) setInputMessage(current => current || textToSend);
+      setChatNotice(t("授权当前简历后，可以发送这条技能图请求。", "Share the current résumé to send this skills chart request."));
+      if (customText && !isolatedFollowUp) setInputMessage(current => current || textToSend);
       return false;
     }
-    if (onOpenJobSearch && !selectedAttachments.length && !selectedReferences.length && isJobSearchRequest(textToSend)) {
+    const includeFolders = customText === undefined && investigation.selected.length > 0;
+    if (includeFolders && selectedAttachments.length) {
+      setChatNotice(t("目录调查暂时只支持文字。请将图片和项目目录分开发送。", "Send images separately. Folder investigation currently supports text only."));
+      return false;
+    }
+    const search = !includeFolders && !isolatedFollowUp && !options?.clarificationReply && !selectedAttachments.length && !selectedReferences.length
+      ? routeJobSearch(textToSend, !customText, messages) : undefined;
+    if (search === "website" && onOpenJobSearch) {
       onOpenJobSearch(textToSend);
       if (!customText) setInputMessage("");
       return true;
     }
     if (leftViewMode === "jd") showLeftPage("chat");
 
+    const phone = search && search !== "website" ? search : undefined;
     const userMsg: ChatMessage = {
-      id: `msg-user-${Date.now()}`,
+      id: phone ? `phone-chat-${crypto.randomUUID()}` : `msg-user-${Date.now()}`,
       role: "user",
       content: textToSend,
+      ...(a2ui ? { submittedA2ui: true } : {}),
       ...(selectedAttachments.length ? { attachments: selectedAttachments } : {}),
       ...(selectedReferences.length ? { references: selectedReferences } : {}),
+      ...(interviewBriefing ? { interviewBriefing } : {}),
+      ...(options?.requestedAction ? { requestedAction: options.requestedAction } : {}),
       createdAt: new Date().toISOString(),
     };
 
-    if (hasCareerTaskConfig && isCareerTailoringRequest(textToSend)) {
+    if (!includeFolders && !isolatedFollowUp && !options?.clarificationReply && !selectedReferences.length && hasCareerTaskConfig && isCareerTailoringRequest(textToSend)) {
       openCareerTask(textToSend);
       setMessages((prev) => [...prev, userMsg, { id: `task-consent-${Date.now()}`, role: "assistant", content: t("已打开岗位定制任务。请先确认底座、材料范围和预算；尚未发送模型请求，也未保存或投递。", "The tailoring task is ready for your runtime, material and budget consent. No model request, save or submission has occurred.") }]);
       if (!customText) setInputMessage("");
       return true;
     }
 
+    if (messages.some(item => item.meta?.localInvestigation) && !investigation.binding) {
+      setChatNotice(t("本对话含本机调查回复。请新建空白对话再使用其他模型。", "Start a fresh chat before switching models. This conversation includes local-only findings."));
+      return false;
+    }
+    const turnSources = includeFolders ? investigationForMessage(userMsg.id, investigation.selected, investigation.allowComputation) : undefined;
+    investigation.clear();
     const controller = new AbortController();
     chatAbortRef.current = controller;
     kernelChatId.current = undefined;
-    pendingChatRef.current = userMsg;
+    // Only the transport sees the form. Local history and the draft keep no submitted values.
+    const outgoing = a2ui ? { ...userMsg, a2ui } : userMsg;
+    pendingChatRef.current = outgoing;
     setPendingChatId(userMsg.id);
     setMessages((prev) => [...prev, userMsg]);
     if (!customText) {
@@ -381,17 +409,24 @@ export function useAdvisorChatSession({
       ...(activeEffort ? { effort: activeEffort } : {}),
     });
 
-    setLiveExecutionState(initialExecState);
+    setLiveExecutionState(phone ? null : initialExecState);
     setChatLoading(true);
     setChatNotice("");
 
     try {
+      if (phone) {
+        const reply = await executePhoneJobSearch(phone, userMsg, messages, controller.signal, t);
+        if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
+        setMessages(previous => [...previous, reply]);
+        pendingChatRef.current = null;
+        setPendingChatId(undefined);
+        return true;
+      }
       if (chatRouting?.blocked) throw new Error("底座状态尚未确认；未使用旧 API 配置补发。");
       taskRuntime.assertSelected();
-      const baseScopeKey = agentWorkspaceKey ?? workspaceKey;
       const reply = await sendChat({
-        workspaceKey: resolveSessionWorkspaceKey(`advisor:${workspaceKey}:${jobKey}`, activeThreadId),
-        rootScopeKey: resolveSessionRootScopeKey(baseScopeKey, activeThreadId),
+        workspaceKey: sessionWorkspaceKey,
+        rootScopeKey: resolvedRootScopeKey,
         runtime: taskRuntime.runtime,
         preferredRuntimeId: taskRuntime.preferredRuntimeId,
         onTask: (task) => { if (chatAbortRef.current === controller) kernelChatId.current = task.id; },
@@ -399,11 +434,13 @@ export function useAdvisorChatSession({
           if (controller.signal.aborted || chatAbortRef.current !== controller) return;
           appendExecutionEvent(execEvent);
         },
-        messages: chatMessagesForRequest([...messages, userMsg]),
+        messages: chatMessagesForRequest([...messages, outgoing]),
+        clarificationReplyTo: options?.clarificationReplyTo,
         llmConfig,
         signal: controller.signal,
-        allowContextUpdate: true,
+        allowContextUpdate: !a2ui,
         context: {
+          ...(turnSources ? { investigation: turnSources } : {}),
           currentJob: currentJob ? { title: currentJob.title, company: currentJob.company, location: currentJob.location, description: currentJob.description } : undefined,
           resumeEditContext: effectiveShareResume ? resumeEditContext : undefined,
           workspaceSignals: { referenceDate: new Date().toISOString().slice(0, 10) },
@@ -429,10 +466,13 @@ export function useAdvisorChatSession({
         setInputMessage((current) => current || typedText);
         setPendingReferences((current) => (current.length ? current : selectedReferences));
         setPendingAttachments((current) => (current.length ? current : selectedAttachments));
-      } else if (/输入保留/.test(errMessage)) {
+      } else if (!isolatedFollowUp && /输入保留/.test(errMessage)) {
         setInputMessage((current) => current || customText);
       }
-      setMessages((prev) => [
+      if (a2ui || options?.clarificationReply || turnSources) {
+        setMessages(prev => prev.filter(item => item.id !== userMsg.id));
+        setChatNotice(errMessage);
+      } else setMessages((prev) => [
         ...prev,
         { id: `msg-err-${Date.now()}`, role: "assistant", content: err instanceof Error ? `⚠️ ${err.message}` : t("抱歉，对话服务出现异常，请检查 AI 配置。", "Sorry, chat service failed. Check AI configuration.") },
       ]);
@@ -460,11 +500,17 @@ export function useAdvisorChatSession({
     setPendingChatId(undefined);
     if (pending) {
       setMessages((current) => current.filter((message) => message.id !== pending.id));
-      setInputMessage((current) => (current.trim() ? current : pending.content));
-      setPendingReferences((current) => (current.length ? current : pending.references ?? []));
-      setPendingAttachments((current) => (current.length ? current : pending.attachments ?? []));
+      if (!pending.a2ui) {
+        if (!pending.interviewBriefing) setInputMessage((current) => (current.trim() ? current : pending.content));
+        setPendingReferences((current) => (current.length ? current : pending.references ?? []));
+        setPendingAttachments((current) => (current.length ? current : pending.attachments ?? []));
+      }
     }
-    setChatNotice(t("已停止。修改问题后可以重新发送。", "Stopped. Edit your question and send it again."));
+    setChatNotice(pending?.a2ui
+      ? t("已停止，请核对原任务的交互结果。", "Stopped. Check the result on the original task.")
+      : pending?.interviewBriefing
+      ? t("已停止。可从原策略画布修改需求后重试。", "Stopped. Reopen the original strategy canvas to edit your request and try again.")
+      : t("已停止。修改问题后可以重新发送。", "Stopped. Edit your question and send it again."));
 
     setLiveExecutionState(null);
     setChatLoading(false);
@@ -496,6 +542,8 @@ export function useAdvisorChatSession({
 
   const baseRootScopeKey = agentWorkspaceKey ?? workspaceKey;
   const resolvedRootScopeKey = resolveSessionRootScopeKey(baseRootScopeKey, activeThreadId);
+  const sessionWorkspaceKey = resolveSessionWorkspaceKey(`advisor:${workspaceKey}:${jobKey}`, activeThreadId);
+  const investigation = useChatInvestigation(sessionWorkspaceKey, resolvedRootScopeKey, messages.at(-1)?.id, taskRuntime);
 
   useEffect(() => {
     if (messages.length > 0 || activeThreadId) {
@@ -507,11 +555,36 @@ export function useAdvisorChatSession({
     if (chatLoading || chatAbortRef.current || !resumeEditContext) return;
     setShareResumeForEditing(true);
     setResumeShareRequestStates((prev) => ({ ...prev, [cardKey]: "approved" }));
-    await handleSendMessage(continuePrompt, { authorizeResumeShare: true });
+    await handleSendMessage(continuePrompt, {
+      authorizeResumeShare: true, requestedAction: continuedAction(messages, cardKey, continuePrompt),
+    });
   };
 
   const dismissResumeShareRequest = (cardKey: string) => {
     setResumeShareRequestStates((prev) => ({ ...prev, [cardKey]: "dismissed" }));
+  };
+
+  const restoreA2ui = async (taskId: string, replyId: string) => {
+    const current = messages.at(-1);
+    if (chatLoading || chatAbortRef.current || current?.id !== replyId || current.meta?.taskId !== taskId) return;
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    kernelChatId.current = undefined;
+    setChatLoading(true);
+    setChatNotice("");
+    try {
+      const scope = resolveSessionWorkspaceKey(`advisor:${workspaceKey}:${jobKey}`, activeThreadId);
+      const task = await readSyncedFreeChatTask(taskId, scope, resolvedRootScopeKey, replyId, controller.signal);
+      if (controller.signal.aborted || chatAbortRef.current !== controller) return;
+      setMessages(previous => restoreCurrentA2ui(task, previous));
+    } catch (error) {
+      if (!controller.signal.aborted) setChatNotice(error instanceof Error ? error.message : t("恢复交互界面失败。", "Could not restore the form."));
+    } finally {
+      if (chatAbortRef.current === controller) {
+        chatAbortRef.current = null;
+        setChatLoading(false);
+      }
+    }
   };
 
   const chatRowCallbacksRef = useRef<AdvisorChatRowCallbacks>({
@@ -534,6 +607,7 @@ export function useAdvisorChatSession({
   chatRowCallbacksRef.current = {
     handleCopy,
     handleSendMessage,
+    restoreA2ui,
     decideResumeProposal: proposalReview.decide,
     setSubmittedClarification,
     approveResumeShareRequest,
@@ -551,6 +625,7 @@ export function useAdvisorChatSession({
 
   return {
     setChatNotice,
+    investigation,
     resolvedRootScopeKey,
     shareResumeForEditing,
     setShareResumeForEditing,

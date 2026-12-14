@@ -25,6 +25,8 @@ import type { AdvisorRecoverySchema } from "../../lib/advisor-recovery";
 
 type AdvisorRecovery = z.infer<typeof AdvisorRecoverySchema>;
 import { jdMatchResumeMaterial } from "../../services/jd-match-task-client";
+import { prepareSavedJob } from "../../lib/job-journey";
+import { emitShellEvent } from "../../lib/shell-bus";
 import {
   createInterviewSelection,
   isInterviewSelectionCurrent,
@@ -139,7 +141,21 @@ export function useAdvisorInterviewAndNavigation({
 
   function openCareerTask(objective?: string) {
     if (sidebar) {
-      sidebar.requestTask({ job: careerCoachJob, objective });
+      if (careerCoachJob?.opportunityId) {
+        const jobId = careerCoachJob.opportunityId;
+        if (careerCoachJob.description.length > 64_000 || !careerCoachJob.description.trim()) {
+          emitShellEvent("betterme:open-opportunity", { jobId });
+          return;
+        }
+        try {
+          const target = prepareSavedJob(workspaceKey, { ...careerCoachJob, opportunityId: jobId });
+          sidebar.requestTask({ job: target, objective });
+        } catch (error) {
+          onInterviewError(error instanceof Error ? error.message : t("请核对已收藏的岗位。", "Review the saved job."));
+        }
+      } else {
+        sidebar.requestTask({ job: careerCoachJob, objective });
+      }
       return;
     }
     if (objective) setTaskObjective(objective);

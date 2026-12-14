@@ -13,6 +13,7 @@ const PROFILE_FIELDS: Record<TargetField<"profile">, string> = {
 const SOURCE_FIELDS: Record<TargetField<"source">, string> = {
   fileName: "Source filename", importedAt: "Import time", fileModifiedAt:"File modification time (metadata only)", rawText: "Original imported text",
   ocrText: "Visual transcription (unverified)", unparsedLines: "Original text awaiting review",
+  pdfAtsPreflight: "PDF text-layer & link preflight",
 };
 const EXPERIENCE_FIELDS: Record<TargetField<"experience">, string> = {
   type: "Type", org: "Organization / school", title: "Role / major", projectName: "Project name",

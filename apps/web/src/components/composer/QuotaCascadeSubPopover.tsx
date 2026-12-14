@@ -44,7 +44,7 @@ export function QuotaCascadeSubPopover({
     let totalCalls = 0;
     for (const m of models) {
       totalCalls += m.calls;
-      const key = inferProviderKey(m.label);
+      const key = inferProviderKey(m.label, m.source);
       if (key === "gemini" || key === "antigravity") {
         geminiCalls += m.calls;
         if (m.metered) geminiTokens += m.inputTokens + m.outputTokens;

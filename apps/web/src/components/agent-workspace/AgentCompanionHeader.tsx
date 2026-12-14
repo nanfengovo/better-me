@@ -1,6 +1,8 @@
 /** @jsxRuntime automatic */
+import { memo } from "react";
 import type { LlmConfig } from "@better-me/core";
 import { Activity, X } from "lucide-react";
+import { CoveLauncher, MemoryNebulaLauncher, RunLauncher } from "../agent-runs/RunLauncher";
 import { AgentContinuityButton, AgentMemoryConsent, AgentModelControls } from "../BetterMeAgentCenter";
 import { agentBaseLabel, type useAgentRouting } from "../../lib/agent-routing";
 import { AgentSurface } from "../AgentSidebar";
@@ -36,7 +38,7 @@ export interface AgentCompanionHeaderProps {
   t: TranslateFn;
 }
 
-export function AgentCompanionHeader({
+export const AgentCompanionHeader = memo(function AgentCompanionHeader({
   sidebar,
   online,
   availableCount,
@@ -70,6 +72,7 @@ export function AgentCompanionHeader({
           <h2>{t("Agent 伴侣", "Agent Companion")}</h2>
         </div>
         <div className="agent-companion-header-actions">
+          {!sidebar && <><RunLauncher placement="side"/><CoveLauncher placement="side"/><MemoryNebulaLauncher placement="side"/></>}
           <span className={`agent-companion-live-pill is-${online === false ? "offline" : availableCount ? "ready" : "idle"}`}>
             <span />
             {online === false ? t("离线", "Offline") : availableCount ? t("在线", "Online") : t("待命", "Idle")}
@@ -120,4 +123,4 @@ export function AgentCompanionHeader({
       </AgentSurface>
     </>
   );
-}
+});

@@ -56,6 +56,22 @@ test("AgentReplyMeta exposes provider, model, source, status and fallback reason
   await act(async () => root.unmount());
 });
 
+test("AgentReplyMeta distinguishes a request for user input from a completed answer", async () => {
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  const at = "2026-12-11T08:00:00.000Z";
+  const meta: AgentMessageMeta = {
+    provider: "ollama", providerLabel: "Ollama", model: "fixture", source: "agent-host", status: "ready", observedAt: at,
+    runTrace: { startedAt: at, replyAt: at, modelCalls: 1,
+      activity: [{ stage: "validating", assessment: "needs_input", sequence: 3, at }] },
+  };
+  await act(async () => {
+    root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(AgentReplyMeta, { meta })));
+  });
+  assert.equal(dom.document.querySelector(".agent-reply-status")?.textContent?.trim(), "等待你的回应");
+  await act(async () => root.unmount());
+});
+
 test("AgentReplyMeta marks a missing provenance record as unverifiable instead of implying success", async () => {
   dom.document.body.innerHTML = '<main id="fixture"></main>';
   const root = createRoot(dom.document.getElementById("fixture")!);

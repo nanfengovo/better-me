@@ -313,7 +313,7 @@ test("F03: every submit keyboard handler rejects both native composition and Saf
     for (const [, parameter, body] of handlers) {
       assert.match(body!, /nativeEvent\.isComposing/); assert.match(body!, /nativeEvent\.keyCode === 229/);
       assert.ok(body!.indexOf("isComposing") < body!.indexOf('key === "Enter"'));
-      const handler = new Function(parameter!, "isExtractingLink", "handleExtractLink", "handleSubmitJobSetup", "handleSendMessage", "handleSendChat", body!);
+      const handler = new Function(parameter!, "isExtractingLink", "handleExtractLink", "handleSubmitJobSetup", "handleSendMessage", "sendComposer", body!);
       let sends = 0; const send = () => { sends++; };
       for (const nativeEvent of [{ isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }]) handler({ key: "Enter", ctrlKey: true, shiftKey: false, nativeEvent, preventDefault() {} }, false, send, send, send, send);
       assert.equal(sends, 0);
@@ -327,7 +327,7 @@ test("F03: every submit keyboard handler rejects both native composition and Saf
   }
 });
 
-test("OpportunityCard3D supports unsaving from front button, compact mode, and stage select", async () => {
+test("OpportunityCard3D keeps bookmark actions separate from the application stage in both layouts", async () => {
   const job = createOpportunity({ company: "核验公司", title: "全栈工程师" });
   let removes = 0;
   const baseProps = {
@@ -342,12 +342,12 @@ test("OpportunityCard3D supports unsaving from front button, compact mode, and s
     frontLabel: "正面",
     backLabel: "背面",
     deadlineLabel: "截止",
-    removeLabel: "取消收藏",
+    bookmarkLabel: "取消收藏",
     disabled: false,
     stageOptions: [["saved", "已收藏"], ["evaluating", "待评估"]] as [typeof job.application.stage, string][],
     onOpen() {},
     onStageChange() {},
-    onRemove() { removes++; },
+    onToggleBookmark() { removes++; },
   };
   const host = await mount(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(OpportunityCard3D, baseProps)));
   const frontRemove = host.querySelector<HTMLButtonElement>(".opportunity-card-front .opportunity-card-remove-front");
@@ -356,18 +356,14 @@ test("OpportunityCard3D supports unsaving from front button, compact mode, and s
   assert.equal(removes, 1);
 
   const select = host.querySelector<HTMLSelectElement>(".opportunity-card-front select")!;
-  await flush(() => {
-    select.value = "__unsave__";
-    select.dispatchEvent(new dom.Event("change", { bubbles: true }));
-  });
-  assert.equal(removes, 2);
-  assert.equal(select.value, "saved", "selecting unsave keeps stage select at current stage when aborted/pending");
+  assert.deepEqual([...select.options].map(option => option.value), ["saved", "evaluating"]);
+  assert.equal(select.value, "saved");
 
   await flush(() => root!.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(OpportunityCard3D, { ...baseProps, compact: true }))));
   const compactRemove = host.querySelector<HTMLButtonElement>(".opportunity-card-remove-front");
   assert.ok(compactRemove, "compact card also exposes unsave button");
   await flush(() => compactRemove!.click());
-  assert.equal(removes, 3);
+  assert.equal(removes, 2);
 });
 
 test("DynamicIsland expands inline service inspector on row click, switches 3 telemetry views, and treats standby models as healthy", async () => {

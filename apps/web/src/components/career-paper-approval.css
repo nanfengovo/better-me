@@ -1,0 +1,90 @@
+.career-word-diff :is(ins,del) {
+  color: inherit;
+  border-radius: .2em;
+  padding-block: .04em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.career-word-diff ins {
+  text-decoration: none;
+  background: rgb(23 175 131 / 16%);
+  box-shadow: inset 0 -1px rgb(23 158 120 / 48%);
+}
+.career-word-diff del {
+  text-decoration-color: rgb(182 73 60 / 80%);
+  background: rgb(222 102 81 / 10%);
+}
+.career-task-panel .career-paper-locate {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-self: start;
+}
+@media screen {
+  .career-paper-original:has(+ .career-paper-slot:not(:empty)) { display: none; }
+  .career-paper-slot:empty { display: none; }
+}
+@media print {
+  .career-paper-slot, .career-paper-review { display: none !important; }
+}
+.career-paper-review {
+  --review-color: #087c65;
+  display: block;
+  border-inline-start: 2px solid color-mix(in srgb, var(--review-color) 60%, transparent);
+  padding: .25em .6em .35em;
+  border-radius: 0 5px 5px 0;
+  background: color-mix(in srgb, var(--review-color) 4%, transparent);
+  scroll-margin-block: 4em;
+  overflow-wrap: anywhere;
+}
+.career-paper-review:focus-visible { outline: 2px solid var(--review-color); outline-offset: 3px; }
+.career-paper-review[data-needs-check="true"] { --review-color: #965404; }
+.career-paper-review[data-checked="true"] {
+  border-inline-start-color: var(--review-color);
+  background: color-mix(in srgb, var(--review-color) 7%, transparent);
+}
+.career-paper-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  margin-top: .2em;
+  font: 550 13px/1.35 system-ui, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--review-color);
+  font-variant-numeric: tabular-nums;
+}
+.career-paper-actions :is(label, button) {
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.career-paper-actions label:has(:disabled) { cursor: default; }
+.career-paper-actions input { margin: 0; width: 15px; height: 15px; accent-color: var(--review-color); color-scheme: light; }
+.career-paper-actions .career-paper-source {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font: inherit;
+  max-width: 100%;
+  min-width: 0;
+}
+.career-paper-source > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 18em; }
+.career-paper-source > svg { flex: none; }
+.career-paper-actions button:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--review-color) 9%, transparent); }
+@keyframes career-paper-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  html:not([data-reduce-motion="true"]) .career-paper-review {
+    animation: career-paper-enter 220ms cubic-bezier(.16, 1, .3, 1);
+    transition: background-color 200ms ease-out, border-color 200ms ease-out;
+  }
+  html:not([data-reduce-motion="true"]) .career-paper-source { transition: background-color 140ms ease-out; }
+}

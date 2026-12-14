@@ -1,4 +1,5 @@
-import type { ChatMessage, ClarificationQuestion } from "../services/agent-client";
+import { isPlaceholderScript } from "@better-me/agent-contracts";
+import type { AgentActionCard, ChatMessage, ClarificationQuestion } from "../services/agent-client";
 import { normalizeClarificationQuestions } from "./clarification-normalize";
 
 export type LegacyAgentCardKind = "resume_share_request" | "visual_artifact";
@@ -21,6 +22,10 @@ const BETTERME_CARD_TYPES = new Set([
   "interview_defense",
   "badge_3d",
 ]);
+
+export function isEmptyInterviewDefense(action: AgentActionCard): boolean {
+  return action.type === "interview_defense" && isPlaceholderScript(action.sampleAnswer ?? "");
+}
 
 function parseExactAssistantJsonObject(message: ChatMessage): Record<string, unknown> | undefined {
   if (message.role !== "assistant" || message.meta?.source !== "agent-host") return undefined;
@@ -125,4 +130,16 @@ export function sanitizeDuplicateCardJsonContent(message: ChatMessage, recovered
     || (typeof obj.title === "string" && obj.title.trim())
     || "";
   return lead;
+}
+
+/** Keep original message bytes for history checks, copy and speech. */
+export function presentChatReply(message: ChatMessage, current: boolean) {
+  const legacy = recoverLegacyClarificationCard(message);
+  const actions = legacy ? [...(message.actions ?? []), legacy] : message.actions ?? [];
+  return {
+    actions,
+    displayContent: sanitizeDuplicateCardJsonContent(message, legacy),
+    clarificationReplyTo: current && !legacy && message.meta?.taskId && actions.some(card => card.type === "clarification_bundle")
+      ? message.id : undefined,
+  };
 }

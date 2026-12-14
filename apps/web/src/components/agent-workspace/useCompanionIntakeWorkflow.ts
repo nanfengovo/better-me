@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { FactBase, ProjectedResume, ResumeView } from "@better-me/core";
 import type { HarvestedProjectEvidence } from "@better-me/agent-contracts";
 import { applyFactAuditDecisionToFactBase } from "../../lib/resume-agent-context";
@@ -8,9 +8,8 @@ import {
   type ProactiveFactAuditItem,
   type ProactiveResumeIntake,
 } from "../../lib/proactive-resume-intake";
-import type { ChatMessage } from "../../services/agent-client";
+import { getResumeRefactorReviewPlan, type ChatMessage, type ResumeRefactorPlanViewData } from "../../services/agent-client";
 import type { AgentWorkflowStageId } from "./AgentWorkflowStepper";
-import type { ResumeRefactorPlanViewData } from "./ResumeRefactorCanvas";
 import type { StrategyBriefingData } from "./StrategyBriefingCanvas";
 import type { ImportedIntakeSignal } from "../AgentCompanion";
 
@@ -27,13 +26,13 @@ export interface UseCompanionIntakeWorkflowArgs {
   onImportedIntakeConsumed?: () => void;
   chatMessages: ChatMessage[];
   shareResumeContext: boolean;
-  setChatDraft: Dispatch<SetStateAction<string>>;
+  setChatDraft: (prompt: string, action: ChatMessage["requestedAction"]) => void;
   setChatNotice: (notice: string) => void;
   setOpen: (next: boolean) => void;
   setToolsExpanded: (next: boolean) => void;
   chatThreadRef: RefObject<HTMLDivElement | null>;
   chatComposerRef: RefObject<HTMLTextAreaElement | null>;
-  onSendRefactorPrompt: (prompt: string) => void;
+  onSendRefactorPrompt: (prompt: string, action: ChatMessage["requestedAction"]) => void;
   t: TranslateFn;
 }
 
@@ -96,15 +95,9 @@ export function useCompanionIntakeWorkflow({
 
   const latestRefactorPlanCard = useMemo(() => {
     for (let i = chatMessages.length - 1; i >= 0; i--) {
-      const card = chatMessages[i]?.actions?.find((a) => a.type === "resume_refactor_plan" && a.title && a.modules?.length);
-      if (card && card.type === "resume_refactor_plan") {
-        return {
-          title: card.title!,
-          subtitle: card.subtitle,
-          targetPageBudget: card.targetPageBudget ?? 2,
-          headlineProposal: card.headlineProposal,
-          modules: card.modules!,
-        } satisfies ResumeRefactorPlanViewData;
+      for (const action of chatMessages[i]?.actions ?? []) {
+        const plan = getResumeRefactorReviewPlan(action);
+        if (plan) return plan;
       }
     }
     return null;
@@ -135,8 +128,9 @@ export function useCompanionIntakeWorkflow({
           "请基于我当前的简历字段、已确认的事实与归属度约束，直接输出一份完整的 resume_refactor_plan 整份双语重构方案（控制 ≤ 2 页预算，删除未核实估算百分比，并为敏感改写附带 companionInterviewNote 中英诚实面试口径）。",
           "Based on my shared resume fields and verified fact/ownership constraints, generate a complete resume_refactor_plan card (<= 2 pages, no unverified guesses, with companionInterviewNote defense scripts).",
         );
+        const action = "resume_refactor_plan";
         if (!shareResumeContext) {
-          setChatDraft(refactorPrompt);
+          setChatDraft(refactorPrompt, action);
           setChatNotice(
             t(
               "已填入双语重构提示词。当前为「简历未共享」，请先点击顶部开启简历授权后再发送。",
@@ -146,7 +140,7 @@ export function useCompanionIntakeWorkflow({
           chatComposerRef.current?.focus();
           return;
         }
-        onSendRefactorPrompt(refactorPrompt);
+        onSendRefactorPrompt(refactorPrompt, action);
         return;
       }
       if (stage === "verify") {

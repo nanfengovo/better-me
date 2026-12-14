@@ -2,6 +2,7 @@
 import { memo, useMemo, type CSSProperties } from "react";
 import { getResumeLayout, getResumeThemeCssVariables, resolveResumeTheme, getResumeSectionOrder, type ProjectedResume, type ResumeSectionId, type TextStyleRange, hasTerminalPunctuation } from "@better-me/core";
 import { RichResumeText } from "./RichResumeText";
+import { CareerReviewField } from "./CareerReviewSurface";
 
 import { getResumeTemplate, type ResumeTemplateId } from "./template-catalog";
 import { getResumeThemeCompatibility } from "./resume-theme-compatibility";
@@ -82,10 +83,10 @@ const ContactDetails = memo(
   }) {
     const details = (
       [
-        { field: "location", text: location },
-        { field: "education", text: education },
-        { field: "phone", text: phone },
-        { field: "email", text: email },
+        { field: "location", text: location, href: "" },
+        { field: "education", text: education, href: "" },
+        { field: "phone", text: phone, href: phone ? safeHref(`tel:${phone.replace(/[^\d+]/g, "")}`) : "" },
+        { field: "email", text: email, href: email ? safeHref(`mailto:${email.trim()}`) : "" },
       ] as const
     ).filter((detail) => Boolean(detail.text));
     const links = rawLinks.flatMap((link, index) => {
@@ -94,7 +95,7 @@ const ContactDetails = memo(
       return text ? [{ key: `${link.url}-${index}`, href, text }] : [];
     });
     return <div className="resume-contact">
-      {details.length > 0 && <p className="resume-contact-details">{details.map((detail, index) => <span key={detail.field}>{index > 0 && separator}<span {...previewAnchor(`profile:${detail.field}`, decorative)}>{detail.text}</span></span>)}</p>}
+      {details.length > 0 && <p className="resume-contact-details">{details.map((detail, index) => <span key={detail.field}>{index > 0 && separator}{!decorative && detail.href ? <a href={detail.href} {...previewAnchor(`profile:${detail.field}`, decorative)}>{detail.text}</a> : <span {...previewAnchor(`profile:${detail.field}`, decorative)}>{detail.text}</span>}</span>)}</p>}
       {links.length > 0 && <ul className="resume-links" {...previewAnchor("profile:links", decorative)} aria-label={locale === "en" ? "Links" : "相关链接"}>
         {links.map((link) => <li key={link.key}>{decorative || !link.href ? <span>{link.text}</span> : <a href={link.href} target="_blank" rel="noreferrer">{link.text}</a>}</li>)}
       </ul>}
@@ -140,7 +141,9 @@ const ResumeHeaderBlock = memo(
           </h1>
           {profile.headline && (
             <p className="resume-headline" {...previewAnchor("profile:headline", decorative)}>
-              <RichResumeText text={profile.headline} ranges={headlineRanges} />
+              <CareerReviewField target={{kind:"profile_headline", locale}} original={profile.headline}>
+                <RichResumeText text={profile.headline} ranges={headlineRanges} />
+              </CareerReviewField>
             </p>
           )}
         </div>
@@ -316,12 +319,24 @@ const ExperienceItemCard = memo(
     const end = experience.end ?? (isEnglish ? "Present" : "至今");
     const dates = (experience.start || experience.end) && <p className="resume-dates">{[experience.start, end].filter(Boolean).join(" – ")}</p>;
     const classifiedClaims = classifyExperienceClaims(experience.claims);
+    const renderClaim = (claim: Experience["claims"][number]) => (
+      <CareerReviewField target={{kind:"claim_text", locale, experienceId:experience.id, claimId:claim.id}} original={claim.text}>
+        <RichResumeText text={claim.text} ranges={textStyles?.[`claim:${claim.id}:${locale}`]} />
+      </CareerReviewField>
+    );
     return <div className="resume-experience" {...previewAnchor(`experience:${experience.id}`, decorative)}>
       <div className="resume-experience-heading">{dateFirst && dates}<h3>{roleFirst && experience.title ? <><span className="resume-role resume-role-name">{experience.title}</span><span className="resume-role-separator">, </span><span className="resume-organization">{name}</span></> : <><span className="resume-organization">{name}</span>{experience.title && <span className="resume-role"><span className="resume-role-separator"> · </span><span className="resume-role-name">{experience.title}</span></span>}</>}</h3>{!dateFirst && dates}</div>
       {kind === "experience" && experience.projectName && <p className="resume-project-name">{isEnglish ? "Project: " : "项目："}{experience.projectName}</p>}
       {experience.url && <p className="resume-experience-url">{decorative ? <span>{plain ? experience.url : `${isEnglish ? "Link" : "相关链接"}: ${experience.url}`}</span> : <a href={safeHref(experience.url)} target="_blank" rel="noreferrer">{plain ? experience.url : `${isEnglish ? "Link" : "相关链接"}: ${experience.url}`}</a>}</p>}
       {experience.techStack.length > 0 && <p className="resume-tech"><strong>{isEnglish ? "Technologies: " : "技术栈："}</strong>{experience.techStack.join(" · ")}</p>}
-      {classifiedClaims.length > 0 && <ul className="resume-claims">{classifiedClaims.map(({ claim, className, emptySubheading, continuations }) => <li key={claim.id} className={className} data-empty-subheading={emptySubheading ? "true" : undefined} {...previewAnchor(`claim:${claim.id}`, decorative)}><RichResumeText text={claim.text} ranges={textStyles?.[`claim:${claim.id}:${locale}`]} />{continuations.map((cont) => <span key={cont.id} className="resume-claim-continuation-inline" {...previewAnchor(`claim:${cont.id}`, decorative)}>{/^[a-zA-Z0-9]/.test(cont.text.trim()) && /[a-zA-Z0-9]$/.test(claim.text.trim()) ? " " : ""}<RichResumeText text={cont.text} ranges={textStyles?.[`claim:${cont.id}:${locale}`]} /></span>)}</li>)}</ul>}
+      {classifiedClaims.length > 0 && <ul className="resume-claims">{classifiedClaims.map(({ claim, className, emptySubheading, continuations }) => (
+        <li key={claim.id} className={className} data-empty-subheading={emptySubheading ? "true" : undefined} {...previewAnchor(`claim:${claim.id}`, decorative)}>
+          {renderClaim(claim)}
+          {continuations.map(cont => <span key={cont.id} className="resume-claim-continuation-inline" {...previewAnchor(`claim:${cont.id}`, decorative)}>
+            {/^[a-zA-Z0-9]/.test(cont.text.trim()) && /[a-zA-Z0-9]$/.test(claim.text.trim()) ? " " : ""}{renderClaim(cont)}
+          </span>)}
+        </li>
+      ))}</ul>}
     </div>;
   },
   (prev, next) => {

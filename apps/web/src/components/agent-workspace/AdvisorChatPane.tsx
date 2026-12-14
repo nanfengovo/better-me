@@ -7,7 +7,7 @@ import type { UiTranslator } from "../../lib/ui-preferences";
 import { MAX_CHAT_IMAGES, type ChatImageAttachment } from "../../lib/chat-images";
 import { modelImageCapabilityDescription, modelImageCapabilityLabel, type ModelImageCapability } from "../../lib/model-image-capability";
 import { triggerAgentGuide } from "../../lib/agent-guide";
-import type { ChatMessage, MatchProposal, ResumeTextReference, StructuredJd } from "../../services/agent-client";
+import type { ChatMessage, MatchProposal, ChatReference, StructuredJd } from "../../services/agent-client";
 import type { ChatGptClient } from "../../services/chatgpt-client";
 import type { AntigravityAcpClient } from "../../services/acp-client";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
@@ -24,6 +24,8 @@ import { ContextLengthHintBar, ConversationThreadSwitcher } from "./Conversation
 import type { ChatThreadSnapshot } from "../../lib/advisor-recovery";
 import type { ProposalReviewStateMap } from "./ProposalReviewPrimitive";
 import { Button } from "../../design-system";
+import { ChatInvestigationControl } from "./ChatInvestigationPicker";
+import type { ChatInvestigationPicker } from "./useChatInvestigation";
 
 export interface AdvisorChatPaneProps {
   isDark: boolean;
@@ -54,6 +56,7 @@ export interface AdvisorChatPaneProps {
   onShowLeftPage: (mode: "jd" | "chat") => void;
   messagesCount: number;
   visibleMessages: ChatMessage[];
+  precedingMessage?: ChatMessage;
   hiddenMessageCount: number;
   onShowMoreMessages: () => void;
   lastAssistantMessageId?: string;
@@ -70,6 +73,9 @@ export interface AdvisorChatPaneProps {
   chatNotice: string;
   pendingChatId?: string;
   chatEndRef: RefObject<HTMLDivElement | null>;
+  chatThreadRef: RefObject<HTMLDivElement | null>;
+  quoteSelection: ReactNode;
+  annotationSummary: ReactNode;
   onOpenJobSearch?: (message?: string) => void;
   onInsertGuidePrompt: (prompt: string) => void;
   onSendMessage: (customText?: string) => Promise<boolean>;
@@ -77,8 +83,9 @@ export interface AdvisorChatPaneProps {
   chatImageInputRef: RefObject<HTMLInputElement | null>;
   onChatImageSelection: (event: ChangeEvent<HTMLInputElement>) => void;
   composerTextarea: ReactNode;
+  investigation?: ChatInvestigationPicker;
   inputMessage: string;
-  pendingReferences: ResumeTextReference[];
+  pendingReferences: ChatReference[];
   pendingAttachments: ChatImageAttachment[];
   onRemoveReference: (index: number) => void;
   onRemoveAttachment: (index: number) => void;
@@ -144,6 +151,7 @@ export function AdvisorChatPane({
   onShowLeftPage,
   messagesCount,
   visibleMessages,
+  precedingMessage,
   hiddenMessageCount,
   onShowMoreMessages,
   lastAssistantMessageId,
@@ -160,6 +168,9 @@ export function AdvisorChatPane({
   chatNotice,
   pendingChatId,
   chatEndRef,
+  chatThreadRef,
+  quoteSelection,
+  annotationSummary,
   onOpenJobSearch,
   onInsertGuidePrompt,
   onSendMessage,
@@ -167,6 +178,7 @@ export function AdvisorChatPane({
   chatImageInputRef,
   onChatImageSelection,
   composerTextarea,
+  investigation,
   inputMessage,
   pendingReferences,
   pendingAttachments,
@@ -393,7 +405,8 @@ export function AdvisorChatPane({
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 min-h-0 agent-custom-scrollbar">
+            <div ref={chatThreadRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3 min-h-0 agent-custom-scrollbar">
+              {quoteSelection}
               {messagesCount === 0 && (
                 <AgentEmptyPromptCards isDark={isDark} t={t} mode={isGlobalAdvisorActive ? "global" : "job"} company={currentJob?.company} onSendMessage={onSendMessage} onTriggerGuide={triggerAgentGuide} />
               )}
@@ -406,10 +419,11 @@ export function AdvisorChatPane({
                 </div>
               )}
 
-              {visibleMessages.map((msg) => (
+              {visibleMessages.map((msg, index) => (
                 <AdvisorChatMessageRow
                   key={msg.id}
                   msg={msg}
+                  previous={index ? visibleMessages[index - 1] : precedingMessage}
                   isDark={isDark}
                   t={t}
                   copiedId={copiedId}
@@ -489,11 +503,13 @@ export function AdvisorChatPane({
               )}
               <div ref={composerDeckRef} className={`agent-composer-deck rounded-2xl border px-3 py-2 space-y-1.5 transition-[border-color,box-shadow,background-color,transform] duration-[180ms] ease-[cubic-bezier(0.23,1,0.32,1)] shadow-[var(--bm-specular-rim),var(--bm-shadow-card)] ${isDark ? "bg-[var(--ui-input,#131922)] border-[var(--bm-bento-border,rgba(255,255,255,0.16))]" : "bg-[var(--ui-input,#ffffff)] border-[var(--bm-bento-border,rgba(148,163,184,0.3))]"}`}>
                 <input ref={chatImageInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" aria-label={t("上传图片给 Agent", "Upload images for Agent")} onChange={onChatImageSelection} />
+                {annotationSummary}
+                {investigation && <ChatInvestigationControl picker={investigation} t={t} disabled={chatLoading || readingChatImages} />}
                 {composerTextarea}
 
-                {(pendingReferences.length > 0 || pendingAttachments.length > 0) && (
+                {(pendingReferences.some(reference => reference.type === "resume_text") || pendingAttachments.length > 0) && (
                   <div className="flex flex-wrap gap-2 px-1" aria-label={t("待发送的上下文附件", "Pending context attachments")}>
-                    {pendingReferences.map((reference, index) => (
+                    {pendingReferences.map((reference, index) => reference.type === "resume_text" && (
                       <div key={`${reference.sourceLabel}-${index}`} className={`flex max-w-full items-start gap-2 rounded-xl border px-2.5 py-2 text-[11px] ${isDark ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200" : "border-emerald-200 bg-emerald-50 text-emerald-900"}`}>
                         <FileText size={13} className="mt-0.5 shrink-0" />
                         <span className="min-w-0"><strong className="block">{reference.sourceLabel}</strong><span className="block max-w-[360px] truncate opacity-80">{reference.text}</span></span>

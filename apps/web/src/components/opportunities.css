@@ -1,6 +1,4 @@
 /* Opportunity Space & Applications Pipeline — Modular Stylesheet Entrypoint */
-@import "../design-system/tokens.css";
-@import "../design-system/primitives.css";
 @import "./OpportunityWorkspace-base.css";
 @import "./OpportunityCard3D-front.css";
 @import "./OpportunityCard3D-actions.css";

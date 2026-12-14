@@ -159,7 +159,7 @@ function fixturePdf(): Uint8Array {
 }
 
 async function productionSdkPair(): Promise<{ sdk: string; worker: string }> {
-  const source = await readFile(parserPath, "utf8");
+  const source = await readFile(path.join(webRoot, "src/lib/pdf-import.ts"), "utf8");
   const sdk = source.match(/import\s+\*\s+as\s+pdfjsLib\s+from\s+["']([^"']+)["']/)?.[1];
   const worker = source.match(/import\s+pdfWorkerUrl\s+from\s+["']([^"']+)\?url["']/)?.[1];
   assert.ok(sdk, "the production PDF importer must select its installed PDF.js SDK");
@@ -170,10 +170,12 @@ async function productionSdkPair(): Promise<{ sdk: string; worker: string }> {
 test("production PDF import bundles the compatible main SDK and its exact local worker together", async () => {
   const output = await build({
     root: webRoot, configFile: false, logLevel: "silent",
-    build: { write: false, minify: false, assetsInlineLimit: 0, rollupOptions: { input: parserPath } },
+    build: { write: false, minify: false, assetsInlineLimit: 0, rollupOptions: { input: parserPath, preserveEntrySignatures: "strict" } },
   });
   assert.ok(!Array.isArray(output) && "output" in output);
   const chunks = output.output.filter(entry => entry.type === "chunk");
+  assert.ok(chunks.some(chunk => chunk.isDynamicEntry && chunk.facadeModuleId?.endsWith("/pdf-import.ts")));
+  assert.ok(!chunks.some(chunk => chunk.isEntry && Object.keys(chunk.modules).some(id => normalizePath(id).includes("/pdfjs-dist/"))));
   const bundledModules = chunks.flatMap(chunk => Object.keys(chunk.modules).map(normalizePath));
   assert.ok(bundledModules.some(id => /\/pdfjs-dist\/legacy\/build\/pdf\.mjs$/.test(id)), "the production entry must actually bundle the legacy SDK, not only mention it in a comment");
   assert.equal(bundledModules.some(id => /\/pdfjs-dist\/build\/pdf\.mjs$/.test(id)), false, "modern PDF.js must not remain the production import SDK");

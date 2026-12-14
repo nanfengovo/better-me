@@ -1,11 +1,11 @@
-import { forwardRef, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { forwardRef, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Bot, CircleHelp, PanelRightClose, Settings2 } from "lucide-react";
 import type { LlmConfig } from "@better-me/core";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import "./agent-sidebar.css";
+import "./agent-runs/agent-workspace-polish.css";
 import { AGENT_LESSONS, AgentWorkflowGuide, type AgentLesson } from "./AgentWorkflowGuide";
-import { AgentReaderTools } from "./AgentReaderTools";
 import { AgentGuideCoach } from "./AgentGuideCoach";
 import { AgentHelpHome } from "./AgentHelpHome";
 import { readTutorial, tutorialKey, tutorialStorage } from "../lib/agent-tutorial";
@@ -15,6 +15,9 @@ import type { WorkspacePage } from "../lib/workspace-navigation";
 import { openSystemSettings } from "../lib/settings-navigation";
 import { useShellEvent } from "../lib/shell-bus";
 import { usePetAgentSignal } from "../lib/pet-agent-signal";
+import { PhoneCollectionNoticeProvider, usePhoneCollectionNotice } from "../lib/phone-collection-notice";
+import { CareerReviewSurface } from "./CareerReviewSurface";
+import { AgentRunHost, CoveLauncher, MemoryNebulaLauncher, RunLauncher } from "./agent-runs/RunLauncher";
 import { canUseDesktopAgentCompanion } from "../lib/agent-companion-bridge";
 import { AgentPetLauncher, type AgentPetLauncherProps } from "./AgentPetLauncher";
 import type { UnderstandingClient } from "../services/understanding-client";
@@ -27,6 +30,7 @@ import {
   type AgentSidebarTaskRequest as TaskRequest,
   type AgentSidebarValue as Sidebar,
 } from "./agent-sidebar-context";
+const AgentReaderTools = lazy(() => import("./AgentReaderTools").then(module => ({ default: module.AgentReaderTools })));
 const AGENT_WIDTH_KEY = "betterme.agent.sidebar-width.v1";
 const AGENT_USER_RESIZED_KEY = "betterme.agent.sidebar-user-resized.v1";
 export const AGENT_WIDTH_DEFAULT = 380;
@@ -86,10 +90,12 @@ const isPhoneViewport = () => window.matchMedia?.(phoneQuery).matches ?? (window
 const FollowingPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherProps>(
   function FollowingPetLauncher(props, ref) {
     const signal = usePetAgentSignal();
+    const phoneNotice = usePhoneCollectionNotice();
     const { agentPetDisplay = "follow-agent" } = useUiPreferences();
     const phone = useSyncExternalStore(subscribePhoneViewport, isPhoneViewport, () => false);
-    if (phone && (!signal.followAgentAvailable || agentPetDisplay === "classic")) return null;
-    return <AgentPetLauncher {...props} {...signal} ref={ref} />;
+    if (!phoneNotice && (phone && (!signal.followAgentAvailable || agentPetDisplay === "classic"))) return null;
+    if (!phoneNotice && props.hideInline && !canUseDesktopAgentCompanion()) return null;
+    return <AgentPetLauncher {...props} {...signal} phoneNotice={phoneNotice} ref={ref} />;
   },
 );
 
@@ -120,7 +126,10 @@ export function AgentSettingsPanel({ understandingClient, active = true }: { und
   return <div className="agent-sidebar-settings unified-agent-settings">
     <Slot name="companion-settings" />
     <h3>{t("伴写参与方式", "Writing participation")}</h3><Slot name="writing-settings" />
-    <h3>{t("本机 Agent 与工具", "Local agents & tools")}</h3><Slot name="tools" /><AgentReaderTools client={understandingClient} active={active} />
+    <h3>{t("本机 Agent 与工具", "Local agents & tools")}</h3><Slot name="tools" />
+    <Suspense fallback={<div role="status">{t("正在加载阅读工具…", "Loading reading tools…")}</div>}>
+      <AgentReaderTools client={understandingClient} active={active} />
+    </Suspense>
   </div>;
 }
 function Slot({ name }: { name: Surface }) {
@@ -180,7 +189,17 @@ export function AgentSidebarProvider({
   const handledPointerEvents = useRef(new WeakSet<Event>());
   const [slots, setSlots] = useState<Sidebar["slots"]>({});
   const [taskRequest,setTaskRequest]=useState<TaskRequest>();
-  const [taskState,setTaskState]=useState<Sidebar["taskState"]>();
+  const [taskState,updateTaskState]=useState<Sidebar["taskState"]>();
+  const setTaskState = useCallback((state: Sidebar["taskState"]) => {
+    updateTaskState(state);
+    if (!state) return;
+    // Consume a restore request once, even if a branch or a new resume version remounts the panel.
+    setTaskRequest(request => {
+      const target = request?.inspect;
+      if (!target?.restoreSequence || target.id !== state.id) return request;
+      return { ...request, inspect: { id: target.id, key: target.key } };
+    });
+  }, []);
   const [coversApp, setCoversApp] = useState(() => window.matchMedia("(max-width: 940px), (max-height: 500px)").matches);
   const coversAppRef = useRef(coversApp);
   coversAppRef.current = coversApp;
@@ -298,7 +317,7 @@ export function AgentSidebarProvider({
   }, [open]);
   // Older producers may still request the shared memory view through the kernel.
   useEffect(() => { if (snapshot?.centerOpen) { show("memory"); agent?.setCenterOpen(false); } }, [snapshot?.centerOpen, show, agent]);
-  const value = useMemo(() => ({ open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState,setTaskState }), [open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState]);
+  const value = useMemo(() => ({ open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState,setTaskState }), [open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState,setTaskState]);
   const tabs = [["conversation", t("伴写对话", "Writing & chat")], ["memory", t("共识与进度", "Shared memory")], ["settings", t("模型与工具", "Models & tools")]] as const;
   // Layout/visibility only; no model selection, authorization or autosave mutations here.
   const applyLiveResizeDom = useCallback((width: number, snappedLabel: ResizeSnapLabel, viewportWidth: number) => {
@@ -482,12 +501,19 @@ export function AgentSidebarProvider({
     commitSidebarWidth(next);
   }, [commitSidebarWidth, maxWidth, resetSidebarWidth, sidebarWidth, userResized]);
 
-  const displayedWidth = resizeStart.current ? resizeStart.current.liveWidth : sidebarWidth;
+  const preparingJob = tab === "conversation" && conversation === "task" && desktopPage === "opportunities";
+  const preferredWidth = !userResized && preparingJob ? Math.min(maxWidth, Math.max(sidebarWidth, 570)) : sidebarWidth;
+  const displayedWidth = resizeStart.current ? resizeStart.current.liveWidth : preferredWidth;
   const displayedSnap = resizeStart.current ? resizeStart.current.snappedLabel : null;
   const layoutStyle = useMemo(() => ({ "--agent-sidebar-width": `${displayedWidth}px` }) as CSSProperties, [displayedWidth]);
 
-  return <Context.Provider value={value}><div ref={layoutRef} className={`agent-layout ${open ? "is-agent-open" : ""} ${resizing ? "is-agent-resizing" : ""}`} data-desktop-page={desktopPage} data-user-resized={userResized ? "true" : undefined} style={layoutStyle}>
-    <div className="agent-layout-app" inert={open && coversApp} aria-hidden={open && coversApp ? true : undefined}>{children}</div>
+  return <Context.Provider value={value}><PhoneCollectionNoticeProvider><div ref={layoutRef} className={`agent-layout ${open ? "is-agent-open" : ""} ${resizing ? "is-agent-resizing" : ""}`} data-desktop-page={desktopPage} data-user-resized={userResized ? "true" : undefined} style={layoutStyle}>
+    <div className="agent-layout-app" inert={open && coversApp} aria-hidden={open && coversApp ? true : undefined}>
+      <CareerReviewSurface taskId={open && !coversApp && (!desktopPage || desktopPage === "resume") &&
+        tab === "conversation" && conversation === "task" && taskState?.status === "awaiting_review" ? taskState.id : undefined}>
+        {children}
+      </CareerReviewSurface>
+    </div>
     <div ref={resizerRef} className="agent-sidebar-resizer no-print" role="separator" aria-label={t("调节 Agent 面板宽度", "Resize Agent panel")} aria-orientation="vertical" aria-valuemin={AGENT_WIDTH_MIN} aria-valuemax={maxWidth} aria-valuenow={displayedWidth} tabIndex={open && !coversApp ? 0 : -1} hidden={!open || coversApp}
       title={t("拖动调节宽度（按住 Alt 取消吸附），双击或按 Enter 恢复默认", "Drag to resize (hold Alt to disable snap); double-click or press Enter to reset")}
       onDoubleClick={resetSidebarWidth}
@@ -513,7 +539,7 @@ export function AgentSidebarProvider({
       }}>
       {mounted && (
         <header className="agent-sidebar-header"><div className="agent-sidebar-brand"><strong><Bot size={18} />BetterMe Agent</strong><span className={`agent-sidebar-live-badge${running ? " is-running" : ""}`} aria-hidden="true"><i />{running ? t(`${running} 运行中`, `${running} running`) : t("就绪", "Ready")}</span><small role="status">{running ? t(`${running} 项任务运行中 · 收起不停止`, `${running} running · Hiding keeps tasks active`) : t("同一份记忆，继续当前对话", "Shared memory across your current conversation")}</small></div>
-          <div className="agent-sidebar-header-actions"><button ref={tutorialButton} type="button" className="agent-help-launcher" aria-label={t("打开 Agent 使用指南", "Open Agent guide")} aria-haspopup="dialog" title={t("指南", "Guide")} onClick={openHelp}><CircleHelp size={16} strokeWidth={1.9} /></button><button ref={close} type="button" className="agent-sidebar-collapse-btn" aria-label={t("收起 BetterMe Agent", "Collapse BetterMe Agent")} onClick={hide}><PanelRightClose size={16} strokeWidth={1.9} /></button></div></header>
+          <div className="agent-sidebar-header-actions"><RunLauncher placement="side"/><CoveLauncher placement="side"/><MemoryNebulaLauncher placement="side"/><button ref={tutorialButton} type="button" className="agent-help-launcher" aria-label={t("打开 Agent 使用指南", "Open Agent guide")} aria-haspopup="dialog" title={t("指南", "Guide")} onClick={openHelp}><CircleHelp size={16} strokeWidth={1.9} /></button><button ref={close} type="button" className="agent-sidebar-collapse-btn" aria-label={t("收起 BetterMe Agent", "Collapse BetterMe Agent")} onClick={hide}><PanelRightClose size={16} strokeWidth={1.9} /></button></div></header>
       )}
       {helpOpen && open && <AgentHelpHome context={guideOrigin.current?.tab ?? tab} onLesson={learn} onClose={closeHelp} />}
       {guide !== null && <AgentWorkflowGuide key={guideKey} step={guide} active={open} storageKey={guideKey} onStep={prepareGuide} onDirectory={() => { setGuide(null); setHelpOpen(true); }} onClose={closeHelp} onAction={(destination, lesson) => { tutorialFocus.current = "coach"; setGuide(null); show(destination === "writing" ? "conversation" : destination, destination === "writing" ? "writing" : undefined); setCoach(lesson); }} />}
@@ -559,7 +585,6 @@ export function AgentSidebarProvider({
       )}
       </div>
     </aside>
-    {(!hideLauncher || canUseDesktopAgentCompanion()) && (
       <FollowingPetLauncher
         hideInline={hideLauncher}
         llmConfig={llmConfig}
@@ -574,9 +599,9 @@ export function AgentSidebarProvider({
         controlsId={id}
         onOpen={() => show()}
       />
-    )}
-  </div>
+  </div></PhoneCollectionNoticeProvider>
     {/* Keep telemetry outside the layout's descendant selectors and within the identity gate. */}
+    <AgentRunHost config={llmConfig}/>
     {viewportOverlay && <div className="no-print" hidden={open && coversApp} inert={open && coversApp}>{viewportOverlay}</div>}
   </Context.Provider>;
 }

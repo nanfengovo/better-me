@@ -5,10 +5,12 @@ import {once} from "node:events";
 import {mkdtemp,rm} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { AgentTaskSchema } from "@better-me/agent-contracts";
 import {MemorySaver} from "../../agent-host/tests/fixtures/checkpointer";
 import {createAgentServer} from "../../agent-host/src/server";
 import {registerTestIdentity} from "../../agent-host/tests/fixtures/identity";
-import {createFreeChatTaskClient} from "../src/services/free-chat-task-client";
+import {createFreeChatTaskClient, FreeChatTaskError} from "../src/services/free-chat-task-client";
+import {createTaskTransport} from "../src/services/agent-task-transport";
 import {activatePrincipal} from "../src/lib/identity";
 
 test("production Web client and real authenticated HTTP kernel complete two image turns on the same task",async()=>{
@@ -27,4 +29,152 @@ test("production Web client and real authenticated HTTP kernel complete two imag
     assert.ok(wire.every(row=>row.path.startsWith("/api/v1/agent/tasks")));assert.equal(wire.filter(row=>row.path==="/api/v1/agent/tasks"&&row.method==="POST").length,1);
     await client.send({workspaceKey:"advisor:isolated-http",messages:[user,first as Parameters<typeof client.send>[0]["messages"][number],{id:"web-u2",role:"user",content:"继续，不编造。"}],runtime});assert.equal(calls,2,"same message reconnect is read-only");
   }finally{activatePrincipal(undefined);if(server){const current=server;await new Promise<void>(resolve=>current.close(()=>resolve()));}await rm(directory,{recursive:true,force:true});}
+});
+
+test("pause a running chat and send the next message on the same saved task", { timeout: 15_000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-web-chat-pause-"));
+  const started = Promise.withResolvers<void>();
+  const requests: URL[] = [];
+  let calls = 0;
+  const server = createAgentServer({
+    host: "127.0.0.1", port: 0, authToken: "fixture-chat-pause-token", allowedOrigins: [], runtimeDefinitions: [],
+    identityDirectory: path.join(directory, "identity"), runsDirectory: path.join(directory, "runs"),
+    understandingDirectory: path.join(directory, "understanding"), checkpointer: new MemorySaver() as never,
+    careerTaskReasoner: async () => async (_prompt, signal) => {
+      if (++calls === 2) {
+        started.resolve();
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return JSON.stringify({ kind: "reply", content: `模拟回答 ${calls}` });
+    },
+  });
+  t.after(async () => {
+    activatePrincipal(undefined);
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const identity = await registerTestIdentity(baseUrl, "fixture-chat-pause-token", "pause-test-owner");
+  activatePrincipal(identity.principal);
+  const authenticatedFetch: typeof fetch = async (input, init) => {
+    requests.push(new URL(String(input)));
+    const headers = new Headers(init?.headers);
+    for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value);
+    headers.set("Authorization", "Bearer fixture-chat-pause-token");
+    return fetch(input, { ...init, headers });
+  };
+  const client = createFreeChatTaskClient({ baseUrl, pollMs: 5, fetch: authenticatedFetch });
+  const transport = createTaskTransport(AgentTaskSchema, { baseUrl, fetch: authenticatedFetch });
+  const runtime = { kind: "model" as const, modelSettings: {
+    provider: "ollama" as const, model: "fixture", baseUrl: "http://127.0.0.1:1/v1",
+  } };
+  const workspaceKey = "companion:isolated-pause";
+  const initial = { id: "first", role: "user" as const, content: "先讨论测试方案。" };
+  const first = await client.send({ workspaceKey, messages: [initial], runtime });
+  assert.ok(first.meta?.taskId && first.meta.providerLabel && first.meta.observedAt);
+  const taskId = first.meta.taskId;
+  const history = [initial, { ...first, meta: {
+    ...first.meta, providerLabel: first.meta.providerLabel, observedAt: first.meta.observedAt,
+  } }];
+  const stalled = { id: "stalled", role: "user" as const, content: "请展开第一项。" };
+  const waiting = client.send({ workspaceKey, messages: [...history, stalled], runtime }).then(
+    () => assert.fail("the paused message must not publish a reply"),
+    (error: unknown) => error,
+  );
+  await Promise.race([started.promise, waiting.then(error => { throw error; })]);
+
+  const later = { id: "later", role: "user" as const, content: "改为只给两条测试建议。" };
+  await assert.rejects(client.send({ workspaceKey, messages: [...history, later], runtime }),
+    (error: unknown) => error instanceof FreeChatTaskError && error.code === "chat_turn_running");
+  const running = await client.get(taskId);
+  const paused = await transport.read(taskId, undefined, { expectedRevision: running.revision }, "/pause");
+  assert.equal(paused.status, "paused");
+  const pauseResult = await waiting;
+  assert.ok(pauseResult instanceof FreeChatTaskError);
+  assert.equal(pauseResult.code, "chat_turn_paused");
+
+  const reply = await client.send({ workspaceKey, messages: [...history, later], runtime });
+  assert.equal(reply.meta?.taskId, taskId);
+  const continued = await client.get(taskId);
+  assert.deepEqual(continued.conversation.messages.filter(row => row.role === "user").map(row => row.id), ["first", "stalled", "later"]);
+  assert.equal(continued.usage.modelCalls, 3);
+  assert.equal(calls, 3);
+  assert.ok(requests.some(url => url.searchParams.get("workspaceKey") === workspaceKey && url.searchParams.get("kind") === "free_chat"));
+});
+
+test("live AG-UI observers share a turn, avoid repeated detail polling and fall back after a dropped stream", { timeout: 20_000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-web-agui-"));
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  const server = createAgentServer({
+    host: "127.0.0.1", port: 0, authToken: "synthetic-observer-token", allowedOrigins: [], runtimeDefinitions: [],
+    identityDirectory: path.join(directory, "identity"), runsDirectory: path.join(directory, "runs"),
+    understandingDirectory: path.join(directory, "understanding"), checkpointer: new MemorySaver() as never,
+    careerTaskReasoner: async () => async () => {
+      calls++;
+      await release.promise;
+      return JSON.stringify({ kind: "reply", content: "合成回复。" });
+    },
+  });
+  t.after(async () => {
+    release.resolve();
+    activatePrincipal(undefined);
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const identity = await registerTestIdentity(baseUrl, "synthetic-observer-token", "isolated-observer");
+  activatePrincipal(identity.principal);
+  const observe = (disconnect: boolean) => {
+    const started = Promise.withResolvers<void>();
+    let details = 0;
+    const client = createFreeChatTaskClient({ baseUrl, fetch: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value);
+      headers.set("Authorization", "Bearer synthetic-observer-token");
+      const route = new URL(String(url)).pathname;
+      if (/\/ct_[0-9a-f]+$/.test(route) && (init?.method ?? "GET") === "GET") details++;
+      const response = await fetch(url, { ...init, headers });
+      if (!disconnect || !route.endsWith("/ag-ui")) return response;
+      const reader = response.body!.getReader();
+      return new Response(new ReadableStream({
+        async start(controller) {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            controller.enqueue(value);
+            if (new TextDecoder().decode(value).includes("STATE_SNAPSHOT")) break;
+          }
+          controller.close();
+          await reader.cancel();
+        },
+      }), { headers: response.headers });
+    } });
+    const done = client.send({
+      workspaceKey: "advisor:isolated-observers", messages: [{ id: "observer-1", role: "user", content: "帮我分析合成岗位。" }],
+      runtime: { kind: "model", modelSettings: { provider: "ollama", model: "fixture", baseUrl: "http://127.0.0.1:1/v1" } },
+      onAgUiState: state => { if (state.status === "running") started.resolve(); },
+    });
+    return { started: started.promise, done, count: () => details };
+  };
+  const live = observe(false);
+  await live.started;
+  const dropped = observe(true);
+  await dropped.started;
+  const before = [live.count(), dropped.count()];
+  await new Promise(resolve => setTimeout(resolve, 1450));
+  const reads = [live.count() - before[0]!, dropped.count() - before[1]!];
+  release.resolve();
+  const [first, second] = await Promise.all([live.done, dropped.done]);
+  assert.equal(first.meta?.taskId, second.meta?.taskId);
+  assert.equal(calls, 1);
+  assert.ok(reads[0] === 0 && reads[1]! >= 2, JSON.stringify(reads));
 });

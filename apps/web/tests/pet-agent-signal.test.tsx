@@ -10,6 +10,8 @@ import { activatePrincipal, IdentityBoundaryError } from "../src/lib/identity";
 import { DEFAULT_LLM_CONFIG } from "../src/lib/llm-config";
 import { AGENT_PET_CHARACTERS, agentArtUrl, getAgentPetCharacter, resolveAgentPetArtwork } from "../src/lib/agent-pet-characters";
 import { getSelectedPetEffortForm, identifyBoundPetAgent, identifySelectedPetAgent } from "../src/lib/pet-agent-identity";
+import { getPetTaskActivity, recordPetChatProgress, recordPetExecutionProgress } from "../src/lib/pet-task-activity";
+import { agentPetTelemetry } from "../src/lib/use-agent-pet-telemetry";
 import { PetAgentSignalProvider, usePetAgentSignal } from "../src/lib/pet-agent-signal";
 import { createTaskTransport } from "../src/services/agent-task-transport";
 import { streamTaskExecutionEvents } from "../src/services/acp-client";
@@ -278,4 +280,64 @@ test("every registered role has four distinct effort paths and uses its original
   assert.equal(agentCharacterEffortAssetPath("../codex", "high"), undefined);
   assert.equal(agentCharacterEffortAssetPath("constructor", "high"), undefined);
   assert.equal(agentCharacterEffortAssetPath("codex", "../idle"), undefined);
+});
+
+test("companion projection follows real tool and retry events and never retains previews", async () => {
+  activatePrincipal(alice);
+  const startedAt = "2026-12-08T04:00:00.000Z";
+  const running = fixture("live-telemetry", understandingModelRuntime(gemini), startedAt);
+  await receive(running);
+  const current = () => getPetTaskActivity().find(task => task.id === running.id)?.progress;
+  const envelope = { taskId: running.id, timestamp: startedAt };
+  recordPetExecutionProgress(running.id, { ...envelope, seq: 1, type: "tool_call", toolCall: {
+    toolCallId: "lookup", name: "search_jobs", title: "Synthetic tool", kind: "search", status: "in_progress",
+    startedAt, inputPreview: "unshared input",
+  } });
+  assert.equal(current()?.tool, "search_jobs");
+  assert.equal(current()?.stage, "executing");
+  assert.doesNotMatch(JSON.stringify(current()), /unshared input/);
+  recordPetExecutionProgress(running.id, { ...envelope, seq: 2, type: "tool_call_update", toolCallId: "lookup", status: "failed" });
+  assert.equal(current()?.toolStatus, "failed");
+  recordPetChatProgress({ taskId: running.id, status: "running", revision: 2, cursor: 3, usage: running.usage,
+    action: null, chatStage: "retry", chatActivity: [{ stage: "retry", reason: "incomplete", sequence: 3, at: startedAt }] });
+  assert.equal(current()?.stage, "retry");
+  assert.equal(current()?.retries, 1);
+  assert.equal(current()?.reason, "incomplete");
+  recordPetExecutionProgress(running.id, { ...envelope, seq: 4, type: "usage_update", usedTokens: 100, contextWindow: 4000, outputTokens: 20 });
+  recordPetExecutionProgress(running.id, { ...envelope, timestamp: "2026-12-08T04:00:01.000Z", seq: 5, type: "usage_update", usedTokens: 120, contextWindow: 4000, outputTokens: 40 });
+  assert.equal(current()?.tokenRate, 20);
+  assert.equal(current()?.rateKind, "live");
+  await receive({ ...running, status: "awaiting_answer", revision: 3 }, "");
+  assert.equal(current()?.stage, "ready");
+  assert.equal(current()?.rateKind, "last");
+  activatePrincipal(bob);
+  assert.equal(current(), undefined);
+});
+
+test("a local pet cannot pick up a same-name cloud model's token rate", () => {
+  const model = "gemma4:latest";
+  const row = { at: "2026-12-08T04:00:00Z", kind: "model" as const, ok: true, durationMs: 1000 };
+  const metrics = agentPetTelemetry({ provider: "Ollama", model, label: model, family: "local", phase: "selected", location: "local" },
+    undefined, { day: "2026-12-08", since: row.at, active: [], models: [], recentCalls: [
+      { ...row, label: model, source: { provider: "gemini", location: "cloud" }, outputTokens: 999 },
+      { ...row, label: model + " · ollama/local", source: { provider: "ollama", location: "local" }, outputTokens: 70 },
+    ] }, undefined);
+  assert.equal(metrics.tokenRate, 70);
+});
+
+test("companion score uses successful measured same-model samples and local costs are zero", () => {
+  const model = "gemma4:e2b-it-qat";
+  const snapshot = {
+    day: "2026-12-08", since: "2026-12-08T00:00:00Z", active: [], models: [],
+    recentCalls: [70, 40, 50, 60].map(outputTokens => ({
+      at: "2026-12-08T04:00:00Z", kind: "model" as const, label: model, ok: true, durationMs: 1000, outputTokens,
+    })),
+  };
+  const metrics = agentPetTelemetry({ provider: "Ollama", model, label: model, family: "local", phase: "selected", location: "local" },
+    undefined, snapshot, { download: 1200, upload: 800 });
+  assert.equal(metrics.tokenRate, 70);
+  assert.equal(metrics.score, 1400);
+  assert.equal(metrics.costKind, "local");
+  assert.equal(metrics.todayUsd, 0);
+  assert.equal(metrics.download, 1200);
 });

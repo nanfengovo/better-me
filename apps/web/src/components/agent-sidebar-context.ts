@@ -7,12 +7,14 @@ import type { AgentLesson } from "./AgentWorkflowGuide";
 export type AgentSidebarTab = "conversation" | "memory" | "settings";
 export type AgentSidebarConversation = "writing" | "companion" | "task";
 export type AgentSidebarTaskRequest = {
-  job?: { id?: string; title: string; company?: string; description: string } | null;
+  inspect?: { id: string; key: string; restoreSequence?: number };
+  job?: { id?: string; title: string; company?: string; description: string; version?: string } | null;
   objective?: string;
   focus?: CareerWritingFocus;
 };
 export type AgentSidebarSurface =
   | AgentSidebarConversation
+  | "job-review"
   | "memory"
   | "writing-settings"
   | "companion-settings"

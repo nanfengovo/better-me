@@ -92,3 +92,17 @@ export function careerStudioError(error: unknown): string {
     explicit_committee_resume_consent_required: "请重新读取并确认原任务的冻结资料。" };
   return labels[code] ?? `操作未确认（${code.slice(0, 180)}）。没有自动重试、改写事实或切换模型。`;
 }
+
+/** This opt-in path never forwards a private answer to a remote workspace or follows a redirect. */
+export function localCareerStudio() {
+  const origin = new URL(agentOrigin());
+  if (!["http:", "https:"].includes(origin.protocol) || !["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)) {
+    throw Error("local_interview_host_required");
+  }
+  return createCareerStudioClient((input, init) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).origin !== origin.origin) {
+      throw Error("local_interview_host_required");
+    }
+    return fetch(input, { ...init, redirect: "error" });
+  });
+}

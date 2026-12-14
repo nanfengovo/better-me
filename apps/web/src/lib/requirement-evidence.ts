@@ -2,7 +2,7 @@ import { isBundledDemoWorkSource, type DecomposedJdItem, type Experience, type F
 import type { RequirementEvidenceLink } from "@better-me/core/document";
 import { careerJobSnapshotVersion, careerRequirementCapabilityId, careerTrainingRequirements, independentRetestEvidence, inventoryDigest, type CareerTrainingJob, type TrainingSummary, type TrainingView } from "@better-me/agent-contracts";
 import type { BetterMeDocument } from "@better-me/storage";
-import { classifyRecommendationClaim } from "./resume-job-recommendations";
+import { classifyRecommendationClaim } from "./recommendation-claim";
 
 type Assessment = RequirementEvidenceLink["assessment"];
 type Contribution = RequirementEvidenceLink["contribution"];

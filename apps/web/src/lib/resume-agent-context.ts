@@ -22,10 +22,15 @@ import {
 import type {
   CareerDiagnosticSnapshot,
   CompanionInterviewNote,
+  HarvestedProjectEvidence,
   ResumeEditContext,
   ResumeProposalTarget,
   ResumeRefactorPlanCard,
 } from "@better-me/agent-contracts";
+import {
+  auditBilingualAndCredentialConsistency,
+  crossAuditResumeAgainstRepos,
+} from "./resume-forensic-audit";
 import { DocumentSchema, type BetterMeDocument } from "@better-me/storage";
 import { loadSensitiveTermRules, scanResumeSensitiveTerms, type SensitiveTermHit, type SensitiveTermRule } from "./local-privacy-guard";
 import type { FactAuditQuickDecision, ProactiveFactAuditItem } from "./proactive-resume-intake";
@@ -121,6 +126,7 @@ export function buildCareerDiagnosticSnapshot(
   view: ResumeView,
   projected: ProjectedResume = projectResume(resolved, view),
   referenceDate = new Date().toISOString().slice(0, 10),
+  harvestedProjects?: readonly HarvestedProjectEvidence[],
 ): CareerDiagnosticSnapshot {
   const referenceYm = /^\d{4}-(0[1-9]|1[0-2])/.test(referenceDate)
     ? referenceDate.slice(0, 7)
@@ -210,6 +216,18 @@ export function buildCareerDiagnosticSnapshot(
     educationSignals.push(scrubContactTokens(projected.profile.education, resolved));
   }
 
+  const forensicAudit = auditBilingualAndCredentialConsistency(resolved);
+  for (const note of forensicAudit.educationCredentialNotes) {
+    if (!educationSignals.includes(note) && educationSignals.length < 8) {
+      educationSignals.push(note);
+    }
+  }
+
+  const repoAuditDetail =
+    harvestedProjects && harvestedProjects.length > 0
+      ? crossAuditResumeAgainstRepos(resolved, harvestedProjects)
+      : undefined;
+
   return {
     referenceDate,
     ...(resolved.profile.yearsOfExperience !== undefined ? { yearsOfExperience: resolved.profile.yearsOfExperience } : {}),
@@ -225,6 +243,19 @@ export function buildCareerDiagnosticSnapshot(
     onsiteStigmaSignals: onsiteStigmaSignals.slice(0, 12),
     educationSignals: educationSignals.slice(0, 8),
     portfolioAssets: portfolioAssets.slice(0, 12),
+    ...(forensicAudit.pdfAtsPreflight ? { pdfAtsPreflight: forensicAudit.pdfAtsPreflight } : {}),
+    bilingualConflicts: forensicAudit.bilingualConflicts,
+    credibilityRisks: forensicAudit.credibilityRisks,
+    ...(repoAuditDetail
+      ? {
+          repoCrossAudit: {
+            omittedHighValueProjects: repoAuditDetail.omittedHighValueProjects,
+            stackAndTimelineMismatches: repoAuditDetail.stackAndTimelineMismatches,
+            understatedMechanisms: repoAuditDetail.understatedMechanisms,
+            recommendedTrackOrdering: repoAuditDetail.recommendedTrackOrdering,
+          },
+        }
+      : {}),
   };
 }
 
@@ -234,6 +265,7 @@ export function createResumeAgentContext(
   view: ResumeView,
   projectedOverride?: ProjectedResume,
   referenceDate?: string,
+  harvestedProjects?: readonly HarvestedProjectEvidence[],
 ): ResumeEditContext {
   const resolved = resolveResumeFactBase(factBase, view);
   const projected = projectedOverride ?? projectResume(resolved, view);
@@ -299,7 +331,7 @@ export function createResumeAgentContext(
             : [],
         };
       }),
-    diagnostics: buildCareerDiagnosticSnapshot(resolved, view, projected, effectiveRefDate),
+    diagnostics: buildCareerDiagnosticSnapshot(resolved, view, projected, effectiveRefDate, harvestedProjects),
   };
 }
 
@@ -728,12 +760,23 @@ export function compileAndVerifyRefactorPlan(
   } = {},
 ): { candidateDoc: BetterMeDocument; report: RefactorCompileGateReport } {
   const now = options.now ?? new Date().toISOString();
+  const normalizePlanYm = (raw: string | undefined, fallbackYm: string): string => {
+    const trimmed = raw?.trim() ?? "";
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(trimmed)) return trimmed;
+    if (/^\d{4}\.(0[1-9]|1[0-2])$/.test(trimmed)) return trimmed.replace(".", "-");
+    if (/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(trimmed)) return trimmed.slice(0, 7);
+    return fallbackYm;
+  };
+
   const applyRefactorModulesToFactBase = (
     targetFacts: FactBase,
     requireCasMatch: boolean,
-  ): { nextFacts: FactBase; notesAdded: number } => {
+  ): { nextFacts: FactBase; notesAdded: number; insertedExpIds: string[]; insertedClaimIds: string[] } => {
     const draft = structuredClone(targetFacts);
     let notesAdded = 0;
+    const insertedExpIds: string[] = [];
+    const insertedClaimIds: string[] = [];
+    const fallbackYm = /^\d{4}-(0[1-9]|1[0-2])/.test(now) ? now.slice(0, 7) : "2026-01";
 
     if (plan.headlineProposal && selectedModuleIds.has("__headline__")) {
       const prevHeadline = draft.profile.headline ?? { zh: "" };
@@ -746,7 +789,115 @@ export function compileAndVerifyRefactorPlan(
     }
 
     for (const mod of plan.modules) {
-      if (!selectedModuleIds.has(mod.id) || !mod.targetRef) continue;
+      if (!selectedModuleIds.has(mod.id)) continue;
+
+      if (!mod.targetRef && mod.newAddition) {
+        const add = mod.newAddition;
+        const safeModId = mod.id.replace(/[^A-Za-z0-9_-]/g, "-");
+        const newClaimId = `new-claim-${safeModId}`;
+        const newClaim = {
+          id: newClaimId,
+          kind: "action" as const,
+          text: {
+            zh: mod.proposedZh.trim(),
+            ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : {}),
+          },
+          ...(mod.ownership ? { ownership: mod.ownership } : {}),
+          tags: [...new Set(["repo-evidence", ...(add.simulationOnly ? ["simulation-verified"] : []), ...(mod.trackFit ?? [])])],
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        const appendDefenseIfPresent = (claims: typeof draft.experiences[number]["claims"]) => {
+          if (!mod.companionInterviewNote?.zh.trim()) return claims;
+          const defenseId = `interview-defense-${newClaimId}`;
+          const noteText = {
+            zh: mod.companionInterviewNote.zh.trim(),
+            ...(mod.companionInterviewNote.en?.trim() ? { en: mod.companionInterviewNote.en.trim() } : {}),
+          };
+          if (claims.some((c) => c.id === defenseId)) {
+            return claims.map((c) => (c.id === defenseId ? { ...c, kind: "interview" as const, text: noteText, updatedAt: now } : c));
+          }
+          notesAdded += 1;
+          return [
+            ...claims,
+            {
+              id: defenseId,
+              kind: "interview" as const,
+              text: noteText,
+              tags: ["companion-defense", newClaimId],
+              createdAt: now,
+              updatedAt: now,
+            },
+          ];
+        };
+
+        if (add.kind === "new_claim" && add.experienceId) {
+          draft.experiences = draft.experiences.map((exp) => {
+            if (exp.id !== add.experienceId) return exp;
+            insertedClaimIds.push(newClaimId);
+            const mergedClaims = exp.claims.some((c) => c.id === newClaimId)
+              ? exp.claims.map((c) => (c.id === newClaimId ? newClaim : c))
+              : [...exp.claims, newClaim];
+            return {
+              ...exp,
+              claims: appendDefenseIfPresent(mergedClaims),
+            };
+          });
+          continue;
+        }
+
+        if (add.kind === "new_project") {
+          const safeProjId = add.sourceProjectId.replace(/[^A-Za-z0-9_-]/g, "-");
+          const expId = add.experienceId?.trim() || `exp-repo-${safeProjId}`;
+          const startYm = normalizePlanYm(add.periodStart, fallbackYm);
+          const rawEnd = add.periodEnd?.trim();
+          const endYm = !rawEnd || /^(?:now|present|至今)$/i.test(rawEnd) ? null : normalizePlanYm(rawEnd, startYm);
+          const validEnd = endYm !== null && endYm < startYm ? startYm : endYm;
+          const titleZh = add.projectTitleZh?.trim() || mod.sectionLabel.trim();
+          const titleEn = add.projectTitleEn?.trim() || titleZh;
+          const roleZh = add.roleTitleZh?.trim() || (add.simulationOnly ? "核心研发（仿真验证项目）" : "独立/核心开发");
+          const roleEn = add.roleTitleEn?.trim() || (add.simulationOnly ? "Developer (Simulation Platform)" : "Developer");
+
+          insertedExpIds.push(expId);
+          insertedClaimIds.push(newClaimId);
+
+          const existingIdx = draft.experiences.findIndex((e) => e.id === expId);
+          if (existingIdx >= 0) {
+            const existing = draft.experiences[existingIdx]!;
+            const mergedClaims = existing.claims.some((c) => c.id === newClaimId)
+              ? existing.claims.map((c) => (c.id === newClaimId ? newClaim : c))
+              : [...existing.claims, newClaim];
+            draft.experiences[existingIdx] = {
+              ...existing,
+              techStack: [...new Set([...existing.techStack, ...(add.techStack ?? [])])],
+              claims: appendDefenseIfPresent(mergedClaims),
+            };
+          } else {
+            const newExp = {
+              id: expId,
+              type: "opensource" as const,
+              org: { zh: titleZh, en: titleEn },
+              title: { zh: roleZh, en: roleEn },
+              projectName: { zh: titleZh, en: titleEn },
+              start: startYm,
+              end: validEnd,
+              ...(mod.ownership ? { ownership: mod.ownership } : {}),
+              techStack: add.techStack ?? [],
+              claims: appendDefenseIfPresent([newClaim]),
+            };
+            const firstEduIdx = draft.experiences.findIndex((e) => e.type === "education");
+            if (firstEduIdx >= 0) {
+              draft.experiences.splice(firstEduIdx, 0, newExp);
+            } else {
+              draft.experiences.push(newExp);
+            }
+          }
+          continue;
+        }
+      }
+
+      if (!mod.targetRef) continue;
       if (mod.targetRef.kind === "profile_headline") {
         const prevHeadline = draft.profile.headline ?? { zh: "" };
         if (!requireCasMatch || !mod.originalText || prevHeadline.zh === mod.originalText || prevHeadline.en === mod.originalText) {
@@ -812,7 +963,12 @@ export function compileAndVerifyRefactorPlan(
       });
     }
     draft.updatedAt = now;
-    return { nextFacts: draft, notesAdded };
+    return {
+      nextFacts: draft,
+      notesAdded,
+      insertedExpIds: [...new Set(insertedExpIds)],
+      insertedClaimIds: [...new Set(insertedClaimIds)],
+    };
   };
 
   const compiledBase = applyRefactorModulesToFactBase(currentDoc.factBase, false);
@@ -820,15 +976,30 @@ export function compileAndVerifyRefactorPlan(
   const companionNotesAdded = compiledBase.notesAdded;
 
   // Preserve view-level `isolatedFactBase` across all resumeViews (applying CAS-matched refactor edits without wiping custom JD tailoring).
-  let views = currentDoc.resumeViews.map((v) =>
-    v.isolatedFactBase
+  let views = currentDoc.resumeViews.map((v) => {
+    const nextExpIds =
+      (v.experienceSelection === "selected" || v.includedExperienceIds.length > 0) && compiledBase.insertedExpIds.length > 0
+        ? [...new Set([...v.includedExperienceIds, ...compiledBase.insertedExpIds])]
+        : v.includedExperienceIds;
+    const nextClaimIds =
+      (v.claimSelection === "selected" || v.includedClaimIds.length > 0) && compiledBase.insertedClaimIds.length > 0
+        ? [...new Set([...v.includedClaimIds, ...compiledBase.insertedClaimIds])]
+        : v.includedClaimIds;
+    return v.isolatedFactBase
       ? {
           ...v,
+          includedExperienceIds: nextExpIds,
+          includedClaimIds: nextClaimIds,
           isolatedFactBase: applyRefactorModulesToFactBase(v.isolatedFactBase, v.id !== currentDoc.activeResumeId).nextFacts,
           updatedAt: now,
         }
-      : { ...v, updatedAt: now },
-  );
+      : {
+          ...v,
+          includedExperienceIds: nextExpIds,
+          includedClaimIds: nextClaimIds,
+          updatedAt: now,
+        };
+  });
   let zhView = views.find((v) => v.locale === "zh");
   if (!zhView) {
     zhView = {

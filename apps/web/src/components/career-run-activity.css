@@ -1,0 +1,169 @@
+.career-task-panel .cra {
+  --run-ease: cubic-bezier(.16,1,.3,1);
+  --run-ok: color-mix(in srgb, #23ba91 82%, var(--color-ink));
+  --run-accent: var(--ui-accent, var(--color-accent));
+  --run-soft: color-mix(in srgb, var(--run-accent) 9%, transparent);
+  position: relative;
+  padding: 8px 10px 6px;
+  background: linear-gradient(135deg, var(--run-soft), transparent 58%), var(--color-panel);
+  border: 1px solid color-mix(in srgb, var(--color-line) 82%, transparent);
+  box-shadow: inset 0 1px 0 #ffffff12, 0 4px 14px #06111f08;
+  border-radius: 14px;
+  font-variant-numeric: tabular-nums;
+  animation: cra-arrive 240ms var(--run-ease);
+}
+.cra.cra-dock, .cra footer, .career-task-panel .cra button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cra.cra-dock, .cra footer { flex-wrap: wrap; }
+.career-task-panel .cra.cra-dock {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  justify-content: space-between;
+  border-radius: 14px 14px 9px 9px;
+  padding-block: 6px;
+  box-shadow: inset 0 1px 0 #ffffff12, 0 3px 6px #06111f07;
+}
+.cra-dock::before {
+  content: "";
+  position: absolute;
+  inset: -14px -1px 100%;
+  background: var(--color-canvas, var(--color-panel));
+  pointer-events: none;
+}
+.career-task-panel .cra.cra-log {
+  margin-top: -13px;
+  border-radius: 0 0 14px 14px;
+  padding-top: 7px;
+  background: var(--color-panel);
+}
+.career-task-panel :is(.ct-draft-review, [data-review-card]) { scroll-margin-block-start: 60px; }
+.career-task-panel .cra button {
+  background: transparent;
+  border: 0;
+  color: var(--color-ink);
+  padding: 4px 6px;
+  min-height: 28px;
+  transition: background-color 160ms ease, color 160ms ease, transform 180ms var(--run-ease);
+}
+.career-task-panel .cra button:active { transform: scale(.986); }
+.cra button:focus-visible { outline: 2px solid var(--run-accent); outline-offset: -2px; }
+.career-task-panel .cra .cra-heading { font-size: 13px; font-weight: 650; }
+.cra-heading svg:first-child { color: var(--run-accent); }
+.cra-heading svg:last-child { transition: transform 230ms var(--run-ease); }
+.cra-heading[aria-expanded=false] svg:last-child { transform: rotate(-90deg); }
+.cra time, .cra-heading span { font-size: 11px; color: var(--color-ink-muted); font-weight: 450; }
+.cra-meter-wrap { position: relative; margin-left: auto; }
+.career-task-panel .cra button.cra-meter {
+  background: color-mix(in srgb,var(--color-ink) 5%,transparent);
+  color: var(--color-ink-muted);
+  font-size: 11px;
+  border-radius: 999px;
+  padding-inline: 9px;
+}
+.cra-ring {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: var(--run-accent);
+  mask: radial-gradient(transparent 44%, #000 48%);
+}
+.cra-meter > strong { color: var(--run-ok); animation: cra-arrive 350ms var(--run-ease); }
+.cra-preview {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 5px);
+  right: 0;
+  width: min(244px, 72vw);
+  display: grid;
+  padding: 13px;
+  gap: 6px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--color-panel) 92%, transparent);
+  box-shadow: inset 0 1px 0 #ffffff18, 0 12px 32px #0002;
+  backdrop-filter: blur(20px);
+  font-size: 11.5px;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-4px);
+  transition: opacity 180ms, transform 220ms var(--run-ease), visibility 180ms;
+}
+.cra-meter-wrap:is(:hover, :focus-within) .cra-preview { visibility: visible; opacity: 1; transform: none; }
+.cra-preview > span { display: flex; justify-content: space-between; color: var(--color-ink-muted); }
+.cra-bar { height: 6px; border-radius: 6px; overflow: hidden; gap: 2px; }
+.cra-bar i { background: var(--run-accent); }
+.cra-bar i:nth-child(2n) { background: var(--run-ok); }
+.cra-bar i:nth-child(3n) { background: #9281ee; }
+.cra-expand { display: grid; grid-template-rows: 1fr; transition: grid-template-rows 300ms var(--run-ease), opacity 200ms; }
+.cra-expand[data-expanded=false] { grid-template-rows: 0fr; opacity: 0; }
+.cra-expand > div { min-height: 0; overflow: hidden; }
+.career-task-panel .cra .cra-row {
+  position: relative;
+  width: 100%;
+  gap: 9px;
+  min-height: 31px;
+  text-align: left;
+  animation: cra-arrive 260ms var(--run-ease);
+}
+.cra-row time { margin-left: auto; white-space: nowrap; }
+.cra-row > svg { color: var(--color-ink-muted); opacity: .6; }
+.cra-marker {
+  --point: var(--run-ok);
+  color: var(--point);
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: color-mix(in srgb,var(--point) 14%,transparent);
+}
+.cra-row:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: calc(50% + 9px);
+  height: calc(100% - 18px);
+  left: 13px;
+  width: 1px;
+  background: color-mix(in srgb, var(--run-ok) 32%, var(--color-line));
+  transform-origin: top;
+  animation: cra-grow 310ms var(--run-ease);
+}
+.cra-row[data-failed=true] .cra-marker, .cra-retry { --point: var(--ui-warning,#cc8423); color: var(--point); }
+.cra-retry { font-size: 11px; }
+.cra-row[data-running=true] .cra-marker {
+  --point: var(--run-accent);
+  animation: cra-pulse 1.6s ease infinite;
+}
+.cra-row[data-running=true] .cra-marker::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
+.cra-row[data-running=true] .cra-title {
+  color: transparent;
+  background: linear-gradient(105deg, var(--color-ink) 42%, var(--run-accent) 50%, var(--color-ink) 58%) 100% 0 / 250% auto;
+  background-clip: text;
+  animation: cra-sweep 2.4s ease infinite;
+}
+.cra footer { margin-top: 5px; padding-top: 4px; border-top: 1px solid var(--color-line); }
+.career-task-panel .cra footer button { color: var(--run-accent); font-size: 11.5px; font-weight: 560; }
+.career-task-panel .cra-branches { padding: 2px 6px; border-top: 1px solid var(--color-line); }
+.career-task-panel .cra-branches summary { color: var(--color-ink-muted); font-weight: 500; font-size: 11.5px; }
+.career-task-panel .cra-branches button { width: 100%; text-align: left; }
+.cra-branches button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cra-branches time { margin-left: auto; }
+@keyframes cra-sweep { to { background-position: -65% 0; } }
+@keyframes cra-pulse { 50% { box-shadow: 0 0 0 4px var(--run-soft); } }
+@keyframes cra-grow { from { transform: scaleY(0); } }
+@keyframes cra-arrive { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .career-task-panel .cra, .career-task-panel .cra *, .career-task-panel .cra *::after { animation: none !important; transition: none !important; }
+}
+html[data-reduce-motion="true"] .career-task-panel :is(.cra, .cra *),
+html[data-reduce-motion="true"] .career-task-panel .cra *::after {
+  animation: none !important;
+  transition: none !important;
+}
+@media (pointer: coarse) { .career-task-panel .cra button { min-height: 40px; } }

@@ -84,12 +84,12 @@ export function ResumeDesignPanel({ view, factBase, onChange }: Props) {
         {selectedTemplate.usageRestriction && <p className="template-license-restriction">{selectedTemplate.usageRestriction[locale]}</p>}
         <div className="template-selection-actions"><button type="button" onClick={() => layoutChange(selectedTemplate.recommended)}>{t("采用推荐配色与字形", "Use recommended color & type")}</button>{selectedTemplate.upstreamUrl && <a href={selectedTemplate.upstreamUrl} target="_blank" rel="noreferrer">{t("上游源码 ↗", "Upstream source ↗")}</a>}</div>
       </div>
-      <div className="template-gallery">{visibleTemplates.map((template) => {
+      <div className="template-gallery">{visibleTemplates.map((template, index) => {
         const metadata = getTemplateUiMetadata(template.id, locale);
         const definition = getResumeTemplate(template.id);
         const selected = selectedTemplateId === template.id;
         return <button type="button" key={template.id} data-template-choice={template.id} className={`template-card${selected ? " is-selected" : ""}`} onClick={() => change({ templateId: template.id })} aria-pressed={selected} aria-label={`${metadata.name} ${template.label} · ${metadata.tag}`} title={metadata.description}>
-          <span className="template-card-stage"><span className="template-card-index" aria-hidden="true">{String(RESUME_TEMPLATES.findIndex((item) => item.id === template.id) + 1).padStart(2, "0")}</span><TemplateThumbnail id={template.id} locale={locale} /><span className="template-card-status" aria-hidden="true">{selected && <Check size={12} strokeWidth={2.6} />}</span></span>
+          <span className="template-card-stage"><span className="template-card-index" aria-hidden="true">{String(RESUME_TEMPLATES.findIndex((item) => item.id === template.id) + 1).padStart(2, "0")}</span><TemplateThumbnail id={template.id} locale={locale} index={index} /><span className="template-card-status" aria-hidden="true">{selected && <Check size={12} strokeWidth={2.6} />}</span></span>
           <span className="template-card-info"><span className="template-card-name">{metadata.name}</span><span className="template-card-label">{template.label} · {metadata.tag}</span>{definition.usageRestriction && <span className="template-license-restriction">{definition.usageRestriction[locale]}</span>}<span className="template-card-origin">{template.source === "original" ? t("自研", "Original") : (definition.licenseLabel ?? "MIT") + " · " + TEMPLATE_SOURCES.find((source) => source.id === template.source)!.name}</span></span>
         </button>;
       })}</div>

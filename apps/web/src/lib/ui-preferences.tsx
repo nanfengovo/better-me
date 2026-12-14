@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DEFAULT_WORKSPACE_THEME_ID, getWorkspaceTheme, isWorkspaceThemeId, workspaceThemeVariables, type WorkspaceThemeId } from "../themes/workspace-theme";
+import { isSpeedTitleTheme, type SpeedTitleTheme } from "@better-me/agent-contracts/agent-companion-telemetry";
 import { isAgentPetCharacter, type AgentPetCharacterId } from "./agent-pet-characters";
 
 export function useReducedMotion() {
@@ -59,6 +60,8 @@ export type DesktopPreferences = {
   agentCompanionSurface?: AgentCompanionSurface;
   agentCompanionShowName?: boolean;
   agentCompanionMotion?: boolean;
+  agentCompanionSpeedTheme?: SpeedTitleTheme;
+  agentCompanionIdleHide?: boolean;
   agentPetAccessory?: AgentPetAccessory;
   stageRailOpen?: boolean;
 };
@@ -115,6 +118,8 @@ export function parseUiPreferences(raw: string | null): UiPreferences {
       ...(isAgentCompanionSurface(saved.agentCompanionSurface) ? { agentCompanionSurface: saved.agentCompanionSurface } : {}),
       ...(typeof saved.agentCompanionShowName === "boolean" ? { agentCompanionShowName: saved.agentCompanionShowName } : {}),
       ...(typeof saved.agentCompanionMotion === "boolean" ? { agentCompanionMotion: saved.agentCompanionMotion } : {}),
+      ...(isSpeedTitleTheme(saved.agentCompanionSpeedTheme) ? { agentCompanionSpeedTheme: saved.agentCompanionSpeedTheme } : {}),
+      ...(typeof saved.agentCompanionIdleHide === "boolean" ? { agentCompanionIdleHide: saved.agentCompanionIdleHide } : {}),
       ...(isAgentPetAccessory(saved.agentPetAccessory) ? { agentPetAccessory: saved.agentPetAccessory } : {}),
       ...(typeof saved.stageRailOpen === "boolean" ? { stageRailOpen: saved.stageRailOpen } : {}),
     };
@@ -265,6 +270,8 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
         && preferencesRef.current.agentCompanionSurface === next.agentCompanionSurface
         && preferencesRef.current.agentCompanionShowName === next.agentCompanionShowName
         && preferencesRef.current.agentCompanionMotion === next.agentCompanionMotion
+        && preferencesRef.current.agentCompanionSpeedTheme === next.agentCompanionSpeedTheme
+        && preferencesRef.current.agentCompanionIdleHide === next.agentCompanionIdleHide
         && preferencesRef.current.agentPetAccessory === next.agentPetAccessory
         && preferencesRef.current.stageRailOpen === next.stageRailOpen) return;
       preferencesRef.current = next;
@@ -332,6 +339,8 @@ export function UiPreferencesProvider({ children, initialPreferences }: { childr
     if (isAgentCompanionSurface(patch.agentCompanionSurface)) desktop.agentCompanionSurface = patch.agentCompanionSurface;
     if (typeof patch.agentCompanionShowName === "boolean") desktop.agentCompanionShowName = patch.agentCompanionShowName;
     if (typeof patch.agentCompanionMotion === "boolean") desktop.agentCompanionMotion = patch.agentCompanionMotion;
+    if (isSpeedTitleTheme(patch.agentCompanionSpeedTheme)) desktop.agentCompanionSpeedTheme = patch.agentCompanionSpeedTheme;
+    if (typeof patch.agentCompanionIdleHide === "boolean") desktop.agentCompanionIdleHide = patch.agentCompanionIdleHide;
     if (isAgentPetDisplay(patch.agentPetDisplay)) {
       desktop.agentPetDisplay = patch.agentPetDisplay;
     }

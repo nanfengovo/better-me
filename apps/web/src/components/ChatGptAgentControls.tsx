@@ -166,7 +166,10 @@ export function ChatGptAgentControls({
     setState(next);
     setError("");
     if (next.attempt && next.attempt.id === ownedAttempt.current && next.attempt.phase === "completed") {
-      callbacks.current.onChange({ profileId: next.attempt.profileId, model: "" });
+      if (callbacks.current.value.profileId !== next.attempt.profileId) {
+        callbacks.current.onChange({ profileId: next.attempt.profileId, model: "" });
+      }
+      setRefreshModels(count => count + 1);
       ownedAttempt.current = undefined;
       setAuthorizationUrl("");
       const key = "betterme.chatgpt-plan-welcome.v1";
@@ -227,14 +230,15 @@ export function ChatGptAgentControls({
     return () => { controller.abort(); unsubscribe(); };
   }, [effectiveActive, refresh, t]);
 
-  useEffect(() => { callbacks.current.onReady(ready); }, [ready]);
+  useEffect(() => {
+    if (effectiveActive && state !== undefined) callbacks.current.onReady(ready);
+  }, [effectiveActive, ready, state, value.profileId, value.model]);
 
   const profileId = profile?.id;
   const profileState = profile?.state;
   const profilePending = Boolean(profile?.pending);
   const profileSharingAllowed = profile?.sharing !== false;
   const profileNeedsReRegistration = Boolean(profile?.requiresNewRegistration);
-  const profileAuthBlocked = profile?.issue?.kind === "auth";
   const connectionTransitioning =
     waiting ||
     ["sign-in", "sign-out", "remove", "select-profile", "cancel"].includes(operation);
@@ -246,7 +250,6 @@ export function ChatGptAgentControls({
       !profilePending &&
       profileSharingAllowed &&
       !profileNeedsReRegistration &&
-      !profileAuthBlocked &&
       !connectionTransitioning,
   );
 
@@ -261,7 +264,9 @@ export function ChatGptAgentControls({
     setLoadingModels(true);
     void client.models(profileId, controller.signal)
       .then(next => {
-        if (!controller.signal.aborted && alive.current) setModels(next);
+        if (controller.signal.aborted || !alive.current) return;
+        setModels(next);
+        if (profile?.issue?.kind === "auth") void refresh(controller.signal).catch(() => undefined);
       })
       .catch(err => {
         if (controller.signal.aborted || !alive.current) return;
@@ -283,6 +288,8 @@ export function ChatGptAgentControls({
         if (!controller.signal.aborted && alive.current) setLoadingModels(false);
       });
     return () => controller.abort();
+    // The current issue only decides whether to reread Host status after this lookup.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canLoadModels, client, profileId, refresh, refreshModels, t]);
 
   useEffect(() => {

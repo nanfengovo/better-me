@@ -3,6 +3,7 @@ import { extractMetricFromText, resolveResumeFactBase, type FactBase, type FactO
 import type { ClarificationQuestion } from "../services/agent-client";
 import { loadSensitiveTermRules, scanResumeSensitiveTerms, type SensitiveTermRule } from "./local-privacy-guard";
 import { buildCareerDiagnosticSnapshot } from "./resume-agent-context";
+import { crossAuditResumeAgainstRepos, type DetailedRepoCrossAudit } from "./resume-forensic-audit";
 
 export type ProactiveFindingSeverity = "high" | "medium";
 
@@ -43,6 +44,8 @@ export interface ProactiveResumeIntake {
   findings: ProactiveFinding[];
   factAuditItems: ProactiveFactAuditItem[];
   questions: ClarificationQuestion[];
+  /** Pure 0-token offline cross-repo evaluator (non-serialized by JSON.stringify). */
+  crossAuditRepos?: (repos: readonly HarvestedProjectEvidence[]) => DetailedRepoCrossAudit;
 }
 
 type TranslateFn = (zh: string, en: string) => string;
@@ -194,6 +197,61 @@ export function buildProactiveResumeIntake(
 
   // 2. Realistic friction & anti-hallucination findings (PII-free)
   const findings: ProactiveFinding[] = [];
+  const preflight = diagnostics.pdfAtsPreflight;
+  if (preflight) {
+    if (preflight.diagnosis === "vector_outlined") {
+      findings.push({
+        id: "pdf-vector-outlined",
+        severity: "high",
+        category: t("P0 · PDF 文本层灾难", "P0 · PDF Text Layer Trap"),
+        title: t(
+          `严重投递隐患：原 PDF 正文被转为矢量轮廓（文字层提取 ${preflight.extractedCharCount} 字符，可点击链接 ${preflight.clickableLinkCount} 个）`,
+          `Critical ATS Trap: Original PDF text is vector-outlined (${preflight.extractedCharCount} chars extracted, ${preflight.clickableLinkCount} clickable links)`,
+        ),
+        detail: t(
+          "尽管 BetterMe 依靠 OCR 帮你恢复了内容，但绝大多数依赖文字层的招聘网申 ATS（如 pypdf/pdfplumber/PDFKit）会提取到 0 个字符！重制后务必用 BetterMe 导出带真实文字层与可点击链接的版本。",
+          "Even though OCR rescued your text here, standard ATS parsers extract 0 characters from vector-outlined PDFs. Re-export with selectable digital text & clickable links.",
+        ),
+      });
+    } else if (preflight.diagnosis === "scanned_image" || preflight.diagnosis === "sparse_text") {
+      findings.push({
+        id: "pdf-sparse-or-image",
+        severity: "high",
+        category: t("P0 · PDF 可解析性", "P0 · PDF Parseability"),
+        title: t(
+          `原 PDF 数字文本层缺失或极度稀疏（仅提取 ${preflight.extractedCharCount} 字符）`,
+          `Original PDF lacks a clean digital text layer (${preflight.extractedCharCount} chars extracted)`,
+        ),
+        detail: t(
+          "不支持 OCR 的 ATS 系统可能漏读姓名、经历与技术栈。建议在重构完成后导出标准数字文字层 PDF / HTML。",
+          "ATS parsers without OCR may miss your skills and work history. Export a standard digital text-layer resume after refactoring.",
+        ),
+      });
+    } else if (preflight.clickableLinkCount === 0 && ((factBase.profile.links?.length ?? 0) > 0 || factBase.experiences.some((e) => Boolean(e.url)))) {
+      findings.push({
+        id: "pdf-zero-links",
+        severity: "medium",
+        category: t("PDF 超链接层", "PDF Hyperlinks"),
+        title: t("原 PDF 可点击超链接数为 0", "Original PDF has 0 clickable links"),
+        detail: t(
+          "邮箱与 GitHub 开源地址未保留 PDF Link 注释层，面试官无法一键点开作品集；导出新稿时将自动修复。",
+          "Email and GitHub URLs lack clickable PDF link annotations; re-exporting restores clickable links.",
+        ),
+      });
+    }
+  }
+
+  const bilingualConflicts = diagnostics.bilingualConflicts ?? [];
+  for (let i = 0; i < Math.min(2, bilingualConflicts.length); i++) {
+    findings.push({
+      id: `bilingual-conflict-${i}`,
+      severity: "high",
+      category: t("中英一致性与学历口径", "Bilingual & Credential Alignment"),
+      title: t("检测到中英双语数据或学历口径偏差", "Bilingual metric or credential wording mismatch detected"),
+      detail: bilingualConflicts[i]!,
+    });
+  }
+
   const hasShortStint = diagnostics.timelineSignals.some((s) => /超短期经历/.test(s));
   const hasNowRole = diagnostics.timelineSignals.some((s) => /Now\/在职/.test(s));
   const hasOnsiteStigma = diagnostics.onsiteStigmaSignals.length > 0;
@@ -402,6 +460,7 @@ export function buildProactiveResumeIntake(
     findings,
     factAuditItems,
     questions,
+    crossAuditRepos: (repos) => crossAuditResumeAgainstRepos(resolved, repos),
   };
 }
 
@@ -447,20 +506,24 @@ export function buildProactiveStrategyPrompt(
     .map((item) => `- ${item}`)
     .join("\n");
 
+  // Send the selected summaries in the per-turn context only. User text lives across sharing changes.
+  const verifiedCount = extras?.harvestedProjects?.filter((p) => p.sourceVerified).length ?? 0;
   const repoSummary = extras?.harvestedProjects?.length
-    ? `${t("【本机只读扫描补充的真实项目证据（旧简历可能漏写）】", "[Supplemental local project evidence harvested read-only]")}\n` +
-      extras.harvestedProjects
-        .map(
-          (proj) =>
-            `- ${proj.name} (${proj.relativePath}) | Stack: ${proj.detectedStack.join(", ") || "N/A"}${proj.publicRepoUrl ? ` | Public Repo: ${proj.publicRepoUrl}` : ""}${proj.readmeSummary ? ` | Summary: ${proj.readmeSummary}` : ""}`,
+    ? verifiedCount > 0
+      ? t(
+          `本轮已在加密上下文附带 ${extras.harvestedProjects.length} 个经本机只读源码取证的工程档案（含真实语言占比、Git 时间线与工程机制信号；请严格区分本人贡献、仿真测试指标与未提交工作区，开展跨仓库交叉诊断、遗漏高价值项目增补与三赛道作品重排）。`,
+          `${extras.harvestedProjects.length} read-only source-inspected local engineering dossiers are attached in turn context (with language breakdown, Git timeline, and mechanism signals; perform cross-repo triangulation, surface omitted projects, and propose 3-track portfolio ordering while distinguishing personal scope, simulation benchmarks, and dirty worktrees).`,
         )
-        .join("\n")
+      : t(
+          `本轮另附 ${extras.harvestedProjects.length} 个本机项目摘要，仅作线索。源码、个人分工和实际效果有待核对。`,
+          `${extras.harvestedProjects.length} local project summaries are provided for this turn. Source, personal contribution and outcomes are unverified.`,
+        )
     : "";
 
   return [
     t(
-      "我刚刚导入了新简历，并完成了本机初步体检与逐句事实核查。请严格结合我的去敏简历字段、本机诊断信号、下方事实归属硬约束以及补充项目证据，制定求职策略并输出可直接审阅采纳的双语简历重构方案。",
-      "I just imported my resume and completed the local checkup and claim-level fact audit. Based on my sanitized resume fields, local diagnostics, hard fact/ownership constraints, and supplemental project evidence below, deliver an actionable strategy and a reviewable bilingual resume refactor plan.",
+      "我刚刚导入了新简历，并完成了本机初步体检与逐句事实核查。请严格结合我的去敏简历字段、本机诊断信号、下方事实归属硬约束以及补充项目线索，制定求职策略并输出可直接审阅采纳的双语简历重构方案。",
+      "I just imported my resume and completed the local checkup and claim-level fact audit. Based on my sanitized resume fields, local diagnostics, hard fact/ownership constraints, and supplemental project leads, deliver an actionable strategy and a reviewable bilingual resume refactor plan.",
     ),
     strengthSummary ? `${t("【本机识别亮点】", "[Local strengths]")}\n${strengthSummary}` : "",
     findingSummary ? `${t("【本机识别卡点】", "[Local friction signals]")}\n${findingSummary}` : "",

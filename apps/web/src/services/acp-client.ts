@@ -9,7 +9,7 @@ import {
   type AntigravityLoginResult,
 } from "@better-me/agent-contracts";
 import { readRuntimeConnection } from "../lib/runtime-connection";
-import { recordPetTaskEffort } from "../lib/pet-task-activity";
+import { recordPetExecutionProgress, recordPetTaskEffort } from "../lib/pet-task-activity";
 import {
   agentOrigin,
   captureIdentity,
@@ -311,7 +311,7 @@ function emitExecutionSseFrame(frame: string, onEvent: (event: AgentExecutionEve
 export async function streamTaskExecutionEvents(
   taskId: string,
   onEvent: (event: AgentExecutionEvent) => void,
-  options?: { after?: number; signal?: AbortSignal; baseUrl?: string; fetch?: typeof fetch },
+  options?: { after?: number; signal?: AbortSignal; baseUrl?: string; fetch?: typeof fetch; onHistoryReset?: () => void },
 ): Promise<void> {
   if (!taskId || options?.signal?.aborted) return;
   let assertIdentity: (() => void) | undefined;
@@ -349,6 +349,7 @@ export async function streamTaskExecutionEvents(
   const reader = response.body.getReader();
   const observe = (event: AgentExecutionEvent) => {
     if (event.type === "effort_applied") recordPetTaskEffort(taskId, event);
+    else recordPetExecutionProgress(taskId, event);
     onEvent(event);
   };
   const decoder = new TextDecoder();
@@ -363,7 +364,8 @@ export async function streamTaskExecutionEvents(
       buffer = frames.pop() ?? "";
       for (const frame of frames) {
         assertIdentity();
-        emitExecutionSseFrame(frame, observe);
+        if (/^event:\s*history_reset\s*$/m.test(frame)) options?.onHistoryReset?.();
+        else emitExecutionSseFrame(frame, observe);
         assertIdentity();
       }
     }

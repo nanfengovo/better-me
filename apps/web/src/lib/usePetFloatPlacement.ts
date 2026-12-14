@@ -10,15 +10,19 @@ export { PET_FLOAT_MIN_ZOOM, PET_FLOAT_MAX_ZOOM } from "./pet-float-layout";
 const preference = "betterme.pet.placement.v1";
 const step = 1.15;
 
-function view(win: Window): Viewport {
+function view(win: Window, telemetry: boolean, workspace?: HTMLElement | null): Viewport {
   const visual = win.visualViewport;
-  return { left: visual?.offsetLeft ?? 0, top: visual?.offsetTop ?? 0,
-    width: visual?.width || win.innerWidth, height: visual?.height || win.innerHeight };
+  const left = visual?.offsetLeft ?? 0;
+  const width = visual?.width || win.innerWidth;
+  const height = visual?.height || win.innerHeight;
+  const workspaceRight = workspace && width > 940 && height > 500 ? workspace.getBoundingClientRect().right : 0;
+  return { left, top: visual?.offsetTop ?? 0, width: workspaceRight > left ? Math.min(width, workspaceRight - left) : width, height, telemetry };
 }
 
-function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, reportZoom: (value: number) => void) {
+function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, telemetry: boolean, sidebarOpen: boolean, reportZoom: (value: number) => void) {
   const win = dock.ownerDocument.defaultView!;
-  let viewport = view(win);
+  const workspace = sidebarOpen ? dock.closest(".agent-layout")?.querySelector<HTMLElement>(".agent-layout-app") : null;
+  let viewport = view(win, telemetry, workspace);
   let pose: PetPlacement = { ...PET_FLOAT_DEFAULT };
   try { pose = readPetPlacement(win.localStorage.getItem(key)); } catch { /* Storage is optional. */ }
   let panelSize = { width: 0, height: 0 };
@@ -223,7 +227,7 @@ function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, 
 
   function resized() {
     saveInterruptedZoom();
-    viewport = view(win);
+    viewport = view(win, telemetry, workspace);
     if (pointers.size) rebase();
     queue();
   }
@@ -275,6 +279,8 @@ function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, 
   win.addEventListener("pagehide", blurred, options);
   win.visualViewport?.addEventListener("resize", resized, options);
   win.visualViewport?.addEventListener("scroll", resized, options);
+  const workspaceObserver = workspace && typeof ResizeObserver !== "undefined" ? new ResizeObserver(resized) : undefined;
+  if (workspace && workspaceObserver) workspaceObserver.observe(workspace);
   reportZoom(pose.zoom);
   paint();
 
@@ -283,6 +289,7 @@ function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, 
     dispose() {
       events.abort();
       observer?.disconnect();
+      workspaceObserver?.disconnect();
       if (frame) win.cancelAnimationFrame(frame);
       settle();
       delete dock.dataset.petFloatSide;
@@ -293,7 +300,7 @@ function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, 
   };
 }
 
-export function usePetFloatPlacement(dock: RefObject<HTMLElement | null>, enabled: boolean) {
+export function usePetFloatPlacement(dock: RefObject<HTMLElement | null>, enabled: boolean, telemetry = false, sidebarOpen = false) {
   const scope = useSyncExternalStore(subscribeIdentityChange, identityGenerationSnapshot, identityGenerationSnapshot);
   const control = useRef<ReturnType<typeof attachFloat> | undefined>(undefined);
   const panel = useRef<HTMLElement | null>(null);
@@ -302,11 +309,11 @@ export function usePetFloatPlacement(dock: RefObject<HTMLElement | null>, enable
     const element = dock.current;
     const button = element?.querySelector<HTMLButtonElement>(".agent-sidebar-launcher");
     if (!enabled || !element || !button) return;
-    const current = attachFloat(element, button, privateKey(preference), setZoom);
+    const current = attachFloat(element, button, privateKey(preference), telemetry, sidebarOpen, setZoom);
     control.current = current;
     if (panel.current) current.observePanel(panel.current);
     return () => { control.current = undefined; current.dispose(); };
-  }, [dock, enabled, scope]);
+  }, [dock, enabled, scope, telemetry, sidebarOpen]);
 
   const panelRef = useCallback((element: HTMLElement | null) => {
     panel.current = element;

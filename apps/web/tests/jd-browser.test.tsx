@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
@@ -1019,14 +1019,35 @@ test("猎聘同岗位移动端转桌面端且快照来源一致时可读取，�
   } finally { Date.now = originalNow; }
 });
 
-const edgeExecutable = process.platform === "win32" ? [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA]
-  .filter((root): root is string => !!root)
-  .map((root) => path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
-  .find((candidate) => existsSync(candidate)) : undefined;
+const edgeCandidates = process.platform === "win32"
+  ? [process.env["ProgramFiles(x86)"], process.env.ProgramFiles, process.env.LOCALAPPDATA]
+    .filter((root): root is string => !!root)
+    .map((root) => path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+  : process.platform === "darwin"
+    ? ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    : ["/opt/microsoft/msedge/msedge"];
+// An explicit CI path must fail if missing or mislabeled, never silently fall back to Chrome.
+const edgeExecutable = process.env.BETTERME_TEST_EDGE_EXECUTABLE?.trim() || edgeCandidates.find(existsSync);
 
 test("真实本地Edge只加载合成HTML验证可见DOM快照", { skip: edgeExecutable ? false : "当前平台没有探测到已安装的Edge；不下载浏览器", timeout: 90_000 }, async (t) => {
+  assert.ok(edgeExecutable);
+  await verifyVisibleSnapshot(t, edgeExecutable, true);
+});
+
+// Preserve the missing Edge result. On Chrome-only development machines run
+// the same production evaluate string and every assertion in a separate test.
+const chromeExecutable = process.platform === "darwin"
+  ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  : process.platform === "linux" ? "/opt/google/chrome/chrome" : undefined;
+if (!edgeExecutable && chromeExecutable && existsSync(chromeExecutable)) {
+  test("真实本地Chrome兼容回归只加载合成HTML验证可见DOM快照", { timeout: 90_000 }, async (t) => {
+    await verifyVisibleSnapshot(t, chromeExecutable);
+  });
+}
+
+async function verifyVisibleSnapshot(t: TestContext, executablePath: string, requireEdge = false) {
   const browser = await chromium.launch({
-    executablePath: edgeExecutable,
+    executablePath,
     headless: true,
     args: ["--no-proxy-server", "--disable-background-networking", "--disable-component-update", "--disable-default-apps", "--disable-sync", "--no-first-run"],
   });
@@ -1035,6 +1056,11 @@ test("真实本地Edge只加载合成HTML验证可见DOM快照", { skip: edgeExe
     await context.route("**/*", (route) => route.abort("blockedbyclient"));
     await context.routeWebSocket("**/*", (socket) => socket.close());
     const page = await context.newPage();
+    if (requireEdge) {
+      const userAgent = await page.evaluate(() => navigator.userAgent);
+      assert.match(userAgent, /\bEdg\/\d+\./, "Edge smoke requires the Microsoft Edge engine");
+      t.diagnostic(`Microsoft Edge ${browser.version()} · ${userAgent}`);
+    }
     type LocalSnapshot = { html: string; url: string; title: string; gate?: string; oversized?: boolean };
     const snapshot = async () => {
       const value = await page.evaluate(VISIBLE_JOB_SNAPSHOT) as LocalSnapshot;
@@ -1116,4 +1142,4 @@ test("真实本地Edge只加载合成HTML验证可见DOM快照", { skip: edgeExe
     });
     await context.close();
   } finally { await browser.close(); }
-});
+}

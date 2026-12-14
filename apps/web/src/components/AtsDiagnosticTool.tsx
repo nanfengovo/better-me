@@ -1,8 +1,9 @@
 /** @jsxRuntime automatic */
-import { useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, ArrowLeft, CheckCircle2, FileSearch, RotateCcw, Sparkles, X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { AlertCircle, AlertTriangle, ArrowLeft, CheckCircle2, FileSearch, FileUp, RotateCcw, Sparkles, X } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { DEMO_ATS_SAMPLE, diagnoseAtsResume } from "../lib/ats-diagnostics";
+import type { PdfAtsPreflightReport } from "../lib/pdf-ats-preflight";
 import { Button, EmptyState, PageHeader, StatusPill } from "../design-system";
 import "./public-showcase.css";
 
@@ -29,6 +30,29 @@ export function AtsDiagnosticTool({
   const { t, locale, setLocale, theme, setTheme } = useUiPreferences();
   const [resumeText, setResumeText] = useState(initialResumeText);
   const [jdText, setJdText] = useState(initialJdText);
+  const [pdfPreflight, setPdfPreflight] = useState<{ fileName: string; report: PdfAtsPreflightReport } | null>(null);
+  const [pdfChecking, setPdfChecking] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+
+  async function handlePdfCheck(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setPdfChecking(true);
+    setPdfError(null);
+    try {
+      const { inspectPdfFileAtsReadability } = await import("../lib/pdf-ats-preflight");
+      const { report, extractedText } = await inspectPdfFileAtsReadability(file);
+      setPdfPreflight({ fileName: file.name, report });
+      setResumeText(extractedText);
+    } catch (err) {
+      setPdfPreflight(null);
+      setPdfError(err instanceof Error ? err.message : t("PDF 文字层检测失败，请确认文件未损坏。", "Could not inspect PDF text layer."));
+    } finally {
+      setPdfChecking(false);
+    }
+  }
 
   const report = useMemo(
     () => diagnoseAtsResume({ resumeText, jdText }),
@@ -101,6 +125,23 @@ export function AtsDiagnosticTool({
           <div className="bm-ats-field-head">
             <label htmlFor="bm-ats-resume-input">{t("简历纯文本（或从 PDF 复制的文本）", "Resume plain text (or text copied from PDF)")}</label>
             <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                className="hidden"
+                data-testid="ats-pdf-file-input"
+                onChange={(ev) => { void handlePdfCheck(ev); }}
+              />
+              <Button
+                variant="tinted"
+                size="xs"
+                disabled={pdfChecking}
+                onClick={() => pdfInputRef.current?.click()}
+              >
+                <FileUp size={12} aria-hidden="true" />
+                {pdfChecking ? t("正在检测 PDF…", "Inspecting PDF…") : t("检测 PDF 文字层", "Check PDF file")}
+              </Button>
               {initialResumeText && resumeText !== initialResumeText && (
                 <Button variant="tinted" size="xs" onClick={loadActiveResume}>
                   {t("载入当前简历", "Load active resume")}
@@ -110,8 +151,8 @@ export function AtsDiagnosticTool({
                 <Sparkles size={12} aria-hidden="true" />
                 {t("载入示例", "Load demo")}
               </Button>
-              {(resumeText || jdText) && (
-                <Button variant="ghost" size="xs" onClick={() => { setResumeText(""); setJdText(""); }}>
+              {(resumeText || jdText || pdfPreflight) && (
+                <Button variant="ghost" size="xs" onClick={() => { setResumeText(""); setJdText(""); setPdfPreflight(null); setPdfError(null); }}>
                   <RotateCcw size={12} aria-hidden="true" />
                   {t("清空", "Clear")}
                 </Button>
@@ -146,6 +187,56 @@ export function AtsDiagnosticTool({
 
         {/* Right: Deterministic Score & Findings */}
         <div className="bm-ats-card" aria-live="polite">
+          {pdfError && (
+            <div className="bm-ats-finding" data-severity="critical" role="alert">
+              <AlertCircle size={15} className="shrink-0 mt-0.5 text-[var(--ui-danger)]" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <strong>{t("PDF 原件解析失败", "PDF inspection failed")}</strong>
+                <p>{pdfError}</p>
+              </div>
+            </div>
+          )}
+          {pdfPreflight && (
+            <div
+              className="bm-ats-finding"
+              data-severity={pdfPreflight.report.severity === "ok" ? "info" : pdfPreflight.report.severity}
+              data-testid="ats-pdf-preflight-card"
+              role={pdfPreflight.report.severity === "critical" ? "alert" : "status"}
+            >
+              {pdfPreflight.report.severity === "critical" ? (
+                <AlertCircle size={15} className="shrink-0 mt-0.5 text-[var(--ui-danger)]" aria-hidden="true" />
+              ) : pdfPreflight.report.severity === "warn" ? (
+                <AlertTriangle size={15} className="shrink-0 mt-0.5 text-[var(--ui-warning)]" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 size={15} className="shrink-0 mt-0.5 text-[var(--ui-accent)]" aria-hidden="true" />
+              )}
+              <div className="min-w-0 flex-1 space-y-1">
+                <strong>
+                  {pdfPreflight.report.diagnosis === "vector_outlined"
+                    ? t(`PDF 体检高危（${pdfPreflight.fileName}）：正文已转矢量轮廓，提取到 0 字符`, `Critical PDF issue (${pdfPreflight.fileName}): vector-outlined text (0 extractable chars)`)
+                    : pdfPreflight.report.diagnosis === "scanned_image"
+                      ? t(`PDF 体检高危（${pdfPreflight.fileName}）：图像扫描态，无真实文字层`, `Critical PDF issue (${pdfPreflight.fileName}): scanned image with no text layer`)
+                      : pdfPreflight.report.diagnosis === "sparse_text"
+                        ? t(`PDF 体检警告（${pdfPreflight.fileName}）：可提取文字层字符过少`, `PDF warning (${pdfPreflight.fileName}): sparse text layer`)
+                        : t(`PDF 文字层体检通过（${pdfPreflight.fileName}）`, `PDF text-layer preflight passed (${pdfPreflight.fileName})`)}
+                </strong>
+                <p className="tabular-nums">
+                  {t(
+                    `页数 ${pdfPreflight.report.numPages} 页 · PDF 文字层 ${pdfPreflight.report.extractedCharCount} 字符 · 可点击链接 ${pdfPreflight.report.clickableLinkCount} 个`,
+                    `${pdfPreflight.report.numPages} pages · ${pdfPreflight.report.extractedCharCount} text-layer chars · ${pdfPreflight.report.clickableLinkCount} clickable links`,
+                  )}
+                </p>
+                {pdfPreflight.report.severity === "critical" && (
+                  <p>
+                    {t(
+                      "依赖文字层的招聘 ATS 系统无法直接读取该 PDF 的姓名、经历与联系方式。请在简历工作室中重新导出带真实文字层与可点击链接的 PDF。",
+                      "ATS systems reading the PDF text layer cannot extract your name, experience, or contact info from this file. Re-export a real text-backed PDF from Resume Studio.",
+                    )}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
           {!resumeText.trim() ? (
             <EmptyState
               compact

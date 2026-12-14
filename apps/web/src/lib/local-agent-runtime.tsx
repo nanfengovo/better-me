@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import useSWR, { SWRConfig } from "swr";
 import { listLocalAgentRuntimes, scanLocalAgentRuntimes, type LocalRuntimeInfo } from "../services/agent-client";
 
@@ -21,14 +21,22 @@ function useRuntimeState(enabled: boolean) {
   const setSelectedRuntimeId = useCallback((id: string) => {
     if (id === "" || runtimes.some(runtime => runtime.id === id && runtime.status === "available")) setPreferredId(id);
   }, [runtimes]);
+  // A shared SWR request can outlive its observer. Only the latest refresh of
+  // this mounted scope may update its local progress or failure state.
+  const refreshGeneration = useRef(0);
+  useEffect(() => () => { refreshGeneration.current++; }, [enabled]);
   const refresh = useCallback(async (forceScan = false) => {
+    const generation = ++refreshGeneration.current;
     setRefreshing(true);
     try {
       if (forceScan) await mutate(scanLocalAgentRuntimes(), { revalidate: false });
       else await mutate();
-      setScanFailed(false);
-    } catch { setScanFailed(true); }
-    finally { setRefreshing(false); }
+      if (generation === refreshGeneration.current) setScanFailed(false);
+    } catch {
+      if (generation === refreshGeneration.current) setScanFailed(true);
+    } finally {
+      if (generation === refreshGeneration.current) setRefreshing(false);
+    }
   }, [mutate]);
   return { runtimes, selectedRuntime, selectedRuntimeId, setSelectedRuntimeId, online, ready, loading: isLoading, refreshing, refresh };
 }

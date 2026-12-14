@@ -11,6 +11,46 @@ test("only action-oriented sourcing or drafting enters a job search conversation
   for (const s of ["怎么找上海的产品经理岗位", "帮我针对这个岗位优化简历", "想找工作，简历应该怎么写", "找一份适合这个岗位的简历模板", "帮我找一个岗位练习面试", "我以前做 C#，现在想转管理", "停止岗位采集", "我负责岗位的职位管理模块"]) assert.equal(isJobSearchRequest(s), false, s);
 });
 
+test("a pasted clarification reply keeps its career-planning context", () => {
+  const reply = "以下是我的澄清回答：\n1. 请为未来 3 个月的求职确定一个主攻方向和一个备选方向。：主攻全栈，备选 AI 应用开发";
+  assert.equal(isJobSearchRequest(reply), false);
+  assert.equal(isJobSearchRequest("请按以下条件找全栈工程师岗位"), true);
+});
+
+test("answering a question about a job search does not ask the assistant to start one", () => {
+  for (const reply of [
+    "合同到期日、是否已开始寻找新机会 12月31。是",
+    "是否已经开始找工作？是，预计下月到岗。",
+    "找工作了吗？是的。",
+    "我正在寻找新机会，合同月底到期。",
+    "我已经找到工作了",
+    "我已经开始岗位搜索了",
+    "我想找工作，现在还没开始。",
+    "「帮我找工作」是我上一条消息的内容。",
+    "不要帮我寻找新的工作机会",
+    "先不用搜上海的研发岗位。",
+    "我不需要你帮我找工作",
+    "Are you starting to look for jobs? Yes.",
+    "I use this site to find jobs.",
+    "Please don't search for jobs.",
+    "How can I find design jobs?",
+  ]) assert.equal(isJobSearchRequest(reply), false, reply);
+});
+
+test("explicit sourcing requests can follow background information", () => {
+  for (const request of [
+    "我月底离职，请帮我寻找新的工作机会。",
+    "麻烦帮我搜一下上海的开发岗位",
+    "能不能帮我找远程的前端职位？",
+    "搜索北京的数据分析岗位",
+    "请开始岗位采集",
+    "我想先聊聊找哪些岗位",
+    "I am available next month. Please find me developer jobs.",
+    "Could you please search for remote developer jobs?",
+    "Please look for design openings",
+  ]) assert.equal(isJobSearchRequest(request), true, request);
+});
+
 test("draft first or transfer without sharing a resume or prior stack", async () => {
   const draft = await turn("先帮我拟一版上海后端研发的需求，排除长期驻场", undefined);
   assert.equal(draft.question, undefined);
@@ -55,6 +95,18 @@ test("thresholds and unresolved branches cannot silently disappear or enter recr
   assert.match((await turn("找杭州或上海的后端岗位", empty)).question!, /杭州或上海/);
   assert.match((await turn("先帮我找工作", empty)).question!, /哪类岗位/);
   assert.equal((await turn("查询符合条件的岗位", empty)).intent.role, "");
+});
+
+test("introductory wording does not look like a threshold, but quantified bounds still need clarification", async () => {
+  const { question } = await turn("以下是我的澄清回答：\n1. 请为未来 3 个月的求职确定一个主攻方向", empty);
+  assert.match(question!, /澄清回答/);
+  assert.doesNotMatch(question!, /数值门槛/);
+  for (const condition of ["年龄35岁以下", "经验三年以上", "本科及以上", "每月出差 2 次及以下"]) {
+    const result = await turn("找后端工程师岗位，" + condition, empty);
+    assert.match(result.question!, /涉及数值门槛/, condition);
+    assert.equal(result.intent.role, "后端工程师");
+    assert.deepEqual(result.intent.rules, []);
+  }
 });
 
 test("low travel and no travel have distinct evidence semantics", async () => {

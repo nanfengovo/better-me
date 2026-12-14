@@ -1,13 +1,15 @@
 import {
   CareerTaskCreateSchema, CareerTaskSchema, CareerTaskRunSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, CareerTaskReviewCheckSchema, CareerTaskBudgetSchema,
-  CareerToolArtifactSchema, AgentTaskSchema, isCareerTask, type AgentTask, type CareerToolArtifact, type CareerTask, type CareerTaskBudget, type CareerTaskCreate, type CareerRuntimeBinding, type TaskAgUiProjection,
+  CareerTaskForkSchema, CareerToolArtifactSchema, AgentTaskSchema, CorrectionMemoryCommand, CorrectionMemoryItem, ProjectMemoryCommand, ProjectMemoryItem, TaskMemoryScope, isCareerTask, type AgentTask, type CareerToolArtifact, type CareerTask, type CareerTaskBudget, type CareerTaskCreate, type CareerRuntimeBinding, type TaskAgUiProjection,
 } from "@better-me/agent-contracts";
 import { z } from "zod";
+import { DraftFeedback, MemoryPreferencesCommand, MemoryPreferencesView, MemoryReviewCommand, MemoryReviewView, MemorySkillCommand, MemorySkillView } from "@better-me/agent-contracts";
+import { DocumentSchema, type RecoveryDocument } from "@better-me/core/document";
 import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch } from "../lib/identity";
 import { isPetTaskRunOperation, recordPetTaskActivity } from "../lib/pet-task-activity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import type { UnderstandingRuntime } from "./understanding-client";
-import { observeTaskAgUi } from "./task-ag-ui-events";
+import { observeTaskAgUi, type ProgressListener } from "./task-ag-ui-events";
 import { selectTaskRoot, taskCreatePayload } from "./agent-task-scope";
 
 type Revision = { expectedRevision: number };
@@ -18,7 +20,16 @@ export interface CareerTaskClient {
   list(signal?: AbortSignal): Promise<CareerTask[]>;
   root?(rootScopeKey:string,signal?:AbortSignal):Promise<AgentTask|undefined>;
   get(id: string, signal?: AbortSignal): Promise<CareerTask>;
-  observe?(id: string, signal: AbortSignal, onState: (state: TaskAgUiProjection) => Promise<void>): Promise<void>;
+  observe?(id: string, signal: AbortSignal, onState: (state: TaskAgUiProjection) => Promise<void>, after?: number, onProgress?: ProgressListener): Promise<void>;
+  fork?(id: string, input: z.input<typeof CareerTaskForkSchema>): Promise<CareerTask>;
+  shareSource?(id: string, revision: number, document: RecoveryDocument): Promise<CareerTask>;
+  adoptShared?(id: string, input: z.input<typeof CareerTaskReviewCheckSchema>): Promise<CareerTask>;
+  readSharedSource?(id: string, signal?: AbortSignal): Promise<{ ownerId: string; document: z.infer<typeof DocumentSchema>; historyId?: string }>;
+  revokeHistory?(workspaceKey: string, historyId: string): Promise<{ revoked: true }>;
+  readSharedEdition?(id: string): Promise<{ document: RecoveryDocument; resumeId: string }>;
+  archive?(id: string, revision: number): Promise<CareerTask>;
+  pinCheckpoint?(id: string, revision: number, sequence: number, pinned: boolean): Promise<CareerTask>;
+  revokeMaterial?(id: string, revision: number, materialId: string): Promise<CareerTask>;
   create(input: CareerTaskCreate): Promise<CareerTask>;
   run(id: string, action: "start" | "resume" | "answer", input: CareerRunInput): Promise<CareerTask>;
   control(id: string, action: "pause" | "revoke", input: Revision): Promise<CareerTask>;
@@ -26,6 +37,13 @@ export interface CareerTaskClient {
   receipt(id: string, input: CareerReceiptInput): Promise<CareerTask>;
   proposeFact(id: string, input: Revision & { text: string; evidenceIds: string[] }): Promise<CareerTask>;
   fact(id: string, factId: string, decision: "approve" | "reject", input: Revision): Promise<CareerTask>;
+  draftFeedback?(input: DraftFeedback): Promise<CareerTask>;
+  listCorrections?(scope?: TaskMemoryScope, signal?: AbortSignal): Promise<CorrectionMemoryItem[]>;
+  changeCorrection?(command: CorrectionMemoryCommand, signal?: AbortSignal): Promise<CorrectionMemoryItem>;
+  projectMemory?(command?: ProjectMemoryCommand, signal?: AbortSignal): Promise<ProjectMemoryItem[]>;
+  memoryPreferences?(command: MemoryPreferencesCommand, signal?: AbortSignal): Promise<z.output<typeof MemoryPreferencesView>>;
+  memoryReview?(command: MemoryReviewCommand, signal?: AbortSignal): Promise<MemoryReviewView>;
+  memorySkill?(command?: MemorySkillCommand, signal?: AbortSignal): Promise<MemorySkillView[]>;
   installedTools?(signal?:AbortSignal):Promise<CareerToolArtifact[]>;
   installTool?(id:string,versionId:string,input:Revision&{sourceHash:string;consent:true}):Promise<CareerTask>;
   revokeTool?(versionId:string,input:{sourceHash:string;consent:true}):Promise<CareerToolArtifact[]>;
@@ -34,14 +52,39 @@ export interface CareerTaskClient {
 export class CareerTaskError extends Error {
   constructor(message: string, readonly status?: number, readonly code?: string) { super(message); this.name = "CareerTaskError"; }
 }
+
+// Only known, pre-commit validation failures can be retried without reading back the draft.
+const feedbackMessages: Record<string, [string, string]> = {
+  one_sentence_change_per_patch: ["当前服务一次只接受一句修改。请拆开后分别提交。", "Change one sentence at a time with this Host."],
+  no_editorial_change: ["只有标点或空格发生变化。请修改措辞，或保留原文。", "Only spacing or punctuation changed. Revise the wording or keep the original."],
+  metric_subject_mismatch: ["指标与原文中的对象不一致，请核对每个数值对应的业务。", "Check which subject each metric describes against the source."],
+  unsupported_number: ["这个数值或单位缺少依据，请对照原文修改。", "Check the number and unit against the source."],
+  team_metric_not_personal: ["这是团队指标，请说明团队与个人的分工。", "Distinguish your contribution from the team metric."],
+  unsupported_scope_upgrade: ["请保留原有的测试环境、参与程度和适用范围。", "Preserve the environment, contribution and scope in the source."],
+  unsupported_personal_contribution: ["请核对本人实际负责的部分，保留协助或参与的限定。", "Check your role and preserve any qualifications about assisting."],
+  unsupported_work_outcome: ["这项成果缺少对应依据，请核对原文。", "Check the outcome against the source."],
+  unsupported_technology_or_entity: ["请核对技术名与实体名称的原始写法。", "Check the technology or entity name against the source."],
+  sentence_evidence_required: ["请逐句核对来源后重新提交。", "Check the evidence for each sentence before submitting."],
+  invalid_review_feedback: ["请检查修改内容和引用，移除可能包含的密钥后再试。", "Check the edit and its sources, and remove any credentials before retrying."],
+};
+
+export function feedbackValidation(error: unknown) {
+  if (!(error instanceof CareerTaskError) || error.status !== 422 || !error.code) return;
+  return Object.hasOwn(feedbackMessages, error.code) ? feedbackMessages[error.code] : undefined;
+}
 const statusText: Record<number, string> = { 400:"任务内容未通过校验，请核对资料、目录和预算。", 401:"登录或本机连接授权已过期。",
   403:"当前账号、资料或模型没有这项权限。", 404:"找不到这项任务，请刷新任务列表。", 409:"任务状态或原稿已变化。请刷新后重新核对，未自动重试。",
   413:"单次资料过大，请缩小范围。", 422:"所选底座或授权目录无法执行这项任务；未换用其他服务。", 429:"当前额度已用尽。请核对预算后再决定是否继续。" };
 const codeText: Record<string,string> = { runtime_binding_changed:"底座已变化。没有换用其他模型。", runtime_authorization_changed_new_task_required:"模型端点或账号授权已变化。请新建任务，不会改用其他通道。",
+  local_runtime_changed:"本机模型或其版本已变化。请重新核对模型，再授权新任务。",
+  shared_english_translation_required:"英文稿仍有缺译项，请回到原工作区补齐后再保存。",
   identity_required:"请先登录当前 BetterMe 账号。", explicit_selected_runtime_required:"请选择一个明确的手动底座，本任务不允许自动切换。",
   career_runtime_not_supported:"当前底座不支持此任务，没有改用其他模型。", interaction_lease_invalid:"当前登录或其授权已失效。", task_budget_exhausted:"任务达到额度上限；没有自动加额。",
   source_changed_new_comparison_required:"原稿或项目来源已变化。请重新核对并发起新比较，未套用旧提案。", personal_statement_quote_required:"请选择本人陈述，并从原文摘录；未写入长期记录。",
   task_revision_conflict:"任务记录已变化。请刷新并重新审阅，没有覆盖新结果。", draft_changed:"当前草稿已变化，未接受旧版批准。",
+  checkpoint_source_unavailable:"恢复所需的原稿、授权或执行记录已失效。请回到原稿，核对授权后从可用检查点继续。",
+  checkpoint_not_found:"找不到所选检查点。请刷新执行轨迹后重新选择。",
+  task_memory_invalidated:"记忆引用已失效或与所选字段不匹配。请重新核对来源，选择有效引用后建立新任务。",
   career_review_source_budget:"工具额度不足以复核本次采用引用的来源。请核对工作区共享额度后再保存。",
   career_review_source_check_timeout:"未能及时复核本次采用的来源。请核对资料是否可读，再尝试保存。",
   semantic_acknowledgement_invalid:"语义核查确认清单与当前草稿不匹配，未记录回执。",
@@ -65,7 +108,7 @@ export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient
     if (body !== undefined) listInFlight = null;
     const lease = captureIdentityLease(); lease.assert();
     if (!lease.ownerId) throw new CareerTaskError("请先登录当前 BetterMe 账号。", 401, "identity_required");
-    const timer = AbortSignal.timeout(15_000);
+    const timer = AbortSignal.timeout(path === "/memory-review" ? 120_000 : 15_000);
     let res: Response;
     try {
       res = await ownedFetch(`${agentOrigin()}/api/v1/agent/tasks${path}`, { method: body === undefined ? "GET" : "POST",
@@ -93,6 +136,8 @@ export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient
     recordPetTaskActivity(task, body !== undefined && isPetTaskRunOperation(suffix));
     return task;
   };
+  const correctionItem = z.object({ ownerId: z.string(), item: CorrectionMemoryItem });
+  const correctionList = z.object({ ownerId: z.string(), items: z.array(CorrectionMemoryItem) });
   function listAllShared(signal?: AbortSignal): Promise<z.output<typeof many>> {
     const lease = captureIdentityLease();
     lease.assert();
@@ -142,11 +187,12 @@ export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient
       );
     });
   }
-  async function agUiFetch(id: string, signal: AbortSignal, body?: unknown) {
+  async function agUiFetch(id: string, signal: AbortSignal, body?: unknown, after?: number) {
     const lease = captureIdentityLease();
     lease.assert();
     if (!lease.ownerId) throw new IdentityBoundaryError();
-    const response = await ownedFetch(`${agentOrigin()}/api/v1/agent/tasks${pathFor(id)}/ag-ui`, {
+    const cursor = after === undefined ? "" : `?after=${encodeURIComponent(after)}`;
+    const response = await ownedFetch(`${agentOrigin()}/api/v1/agent/tasks${pathFor(id)}/ag-ui${cursor}`, {
       method: body === undefined ? "GET" : "POST",
       headers: { Accept: "text/event-stream", "Content-Type": "application/json",
         Authorization: `Bearer ${readRuntimeConnection()?.agentToken ?? "better-me-agent-token"}` },
@@ -185,14 +231,30 @@ export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient
     root:async(rootScopeKey,signal)=>selectTaskRoot((await listAllShared(signal)).tasks,rootScopeKey)?.root,
     get:(id,signal)=>one(id,"",undefined,signal),
     create:async input=>(await request("",single,taskCreatePayload(CareerTaskCreateSchema.parse(input),input.budget))).task,
-    observe: async (id, signal, onState) => {
-      const { response, assertCurrent } = await agUiFetch(id, signal);
+    observe: async (id, signal, onState, after, onProgress) => {
+      const { response, assertCurrent } = await agUiFetch(id, signal, undefined, after);
       if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
         void response.body?.cancel().catch(() => undefined);
         return;
       }
-      await observeTaskAgUi(response.body, id, assertCurrent, onState);
+      await observeTaskAgUi(response.body, id, assertCurrent, onState, onProgress && { after: after ?? 0, onProgress });
     },
+    fork: async (id, input) => {
+      const { task } = await request(pathFor(id) + "/fork", single, CareerTaskForkSchema.parse(input));
+      if (task.parentTaskId !== id || task.branch?.checkpointSequence !== input.checkpointSequence ||
+          task.branch.eventSequence !== input.eventSequence) {
+        throw new CareerTaskError("断点分支回执与当前任务不匹配。", 409, "wrong_task");
+      }
+      return task;
+    },
+    shareSource: (id, expectedRevision, document) => one(id, "/shared/source", { expectedRevision, consent: true, document }),
+    adoptShared: (id, input) => one(id, "/shared/adopt", CareerTaskReviewCheckSchema.parse(input)),
+    readSharedSource: (id, signal) => request(pathFor(id) + "/shared/source", z.object({ ownerId: z.string(), document: DocumentSchema, historyId: z.string().optional() }), undefined, signal),
+    revokeHistory: (workspaceKey, historyId) => request("/history/revoke", z.object({ revoked: z.literal(true) }), { workspaceKey, historyId, consent: true }),
+    readSharedEdition: id => request(pathFor(id) + "/shared/edition", z.object({ ownerId: z.string(), document: DocumentSchema, resumeId: z.string() })),
+    archive: (id, expectedRevision) => one(id, "/archive", { expectedRevision }),
+    pinCheckpoint: (id, expectedRevision, sequence, pinned) => one(id, "/pin-checkpoint", { expectedRevision, sequence, pinned }),
+    revokeMaterial: (id, expectedRevision, materialId) => one(id, "/revoke-material", { expectedRevision, materialId, consent: true }),
     run: (id, action, input) => {
       const { interruptId, runtime, ...command } = input;
       if (action === "answer" && interruptId) return continueFromInterrupt(id, interruptId, input);
@@ -202,6 +264,27 @@ export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient
     budget:(id,input)=>one(id,"/budget",CareerTaskMutationSchema.extend({budget:CareerTaskBudgetSchema,consent:z.literal(true)}).parse(input)),
     checkDraftSources: async (id, input, signal) => { await request(pathFor(id) + "/review-check", z.object({ checked: z.literal(true) }).strict(), CareerTaskReviewCheckSchema.parse(input), signal); },
     receipt:(id,input)=>one(id,"/receipt",CareerTaskReceiptSchema.parse(input)),
+    draftFeedback: async input => {
+      const { task } = await request("/draft-feedback", single, DraftFeedback.parse(input));
+      if (task.id !== input.taskId) throw new CareerTaskError("任务标识不匹配，未载入。", 409, "wrong_task");
+      return task;
+    },
+    listCorrections: async (scope, signal) => (await request(
+      "/correction-memory" + (scope ? "?" + new URLSearchParams(TaskMemoryScope.parse(scope)).toString() : ""), correctionList, undefined, signal,
+    )).items,
+    changeCorrection: async (command, signal) => (await request(
+      "/correction-memory", correctionItem, CorrectionMemoryCommand.parse(command), signal,
+    )).item,
+    projectMemory: async (command, signal) => (await request("/project-memory",
+      z.object({ ownerId: z.string(), items: z.array(ProjectMemoryItem) }),
+      command ? ProjectMemoryCommand.parse(command) : undefined, signal,
+    )).items,
+    memoryPreferences: async (command, signal) => (await request("/memory-preferences",
+      z.object({ ownerId: z.string(), preferences: MemoryPreferencesView }), MemoryPreferencesCommand.parse(command), signal)).preferences,
+    memoryReview: async (command, signal) => (await request("/memory-review",
+      z.object({ ownerId: z.string(), review: MemoryReviewView }), MemoryReviewCommand.parse(command), signal)).review,
+    memorySkill: async (command, signal) => (await request("/memory-skill",
+      z.object({ ownerId: z.string(), items: z.array(MemorySkillView) }), command ? MemorySkillCommand.parse(command) : undefined, signal)).items,
     proposeFact:(id,input)=>one(id,"/facts",CareerTaskMutationSchema.extend({text:z.string().trim().min(1).max(4000),evidenceIds:z.array(z.string().min(1)).min(1).max(40)}).parse(input)),
     fact:(id,factId,decision,input)=>one(id,`/facts/${encodeURIComponent(factId)}/${decision}`,CareerTaskMutationSchema.parse(input)),
     installedTools:async signal=>(await request("/tools",library,undefined,signal)).tools,

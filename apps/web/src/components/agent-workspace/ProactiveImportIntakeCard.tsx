@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -91,7 +91,7 @@ export function ProactiveImportIntakeCard({
       const redactTerms = loadSensitiveTermRules().map((r) => r.term);
       const res = await scanLocalProjectDirectory(repoDirInput.trim(), redactTerms);
       setScannedCandidates(res.projects);
-      setProjects(res.projects);
+      setProjects([]);
       if (res.projects.length === 0) {
         setRepoScanError(t("该路径下未识别到常见工程清单（.csproj / package.json / pyproject.toml）。", "No project manifests (.csproj / package.json / pyproject.toml) found under that folder."));
       }
@@ -105,6 +105,21 @@ export function ProactiveImportIntakeCard({
   const toggleProjectMount = (proj: HarvestedProjectEvidence) => {
     const exists = mountedProjects.some((p) => p.id === proj.id);
     setProjects(exists ? mountedProjects.filter((p) => p.id !== proj.id) : [...mountedProjects, proj]);
+  };
+
+  const liveRepoCrossAudit = useMemo(
+    () => (scannedCandidates.length > 0 ? intake.crossAuditRepos?.(scannedCandidates) : undefined),
+    [intake, scannedCandidates],
+  );
+
+  const handleSelectRecommendedRepos = () => {
+    if (!scannedCandidates.length) return;
+    const recSet = new Set(liveRepoCrossAudit?.recommendedRepoIds ?? []);
+    const picked = (recSet.size > 0
+      ? scannedCandidates.filter((p) => recSet.has(p.id))
+      : scannedCandidates
+    ).slice(0, 24);
+    setProjects(picked);
   };
 
   return (
@@ -172,7 +187,7 @@ export function ProactiveImportIntakeCard({
                 <span>{t("投递前需要盯紧的现实卡点", "Key friction signals to address")}</span>
               </div>
               <ul className="proactive-intake-findings">
-                {intake.findings.slice(0, 5).map((finding) => (
+                {intake.findings.slice(0, 6).map((finding) => (
                   <li key={finding.id} data-severity={finding.severity}>
                     <div className="proactive-finding-head">
                       <span className="proactive-finding-cat">{finding.category}</span>
@@ -257,8 +272,14 @@ export function ProactiveImportIntakeCard({
               <FolderGit2 size={12} />
               <span>
                 {mountedProjects.length > 0
-                  ? t(`已挂载 ${mountedProjects.length} 项本机项目证据（只读元数据 · 源码不出本机）`, `${mountedProjects.length} local project(s) mounted (metadata only)`)
-                  : t("+ 挂载本机项目目录交叉核验（挖掘漏写项目 · 源码不出本机）", "+ Mount local code folder (discover omitted projects · 0 source upload)")}
+                  ? t(
+                      `已选 ${mountedProjects.length} 个本机工程取证档案（只读脱敏）`,
+                      `${mountedProjects.length} local engineering dossiers selected (read-only redacted)`,
+                    )
+                  : t(
+                      "+ 扫描本机项目仓库交叉取证（识别遗漏项目 / 语言占比 / Git 时间线 / 核心机制）",
+                      "+ Scan local repos for forensic cross-audit (omitted projects / stack stats / Git / mechanisms)",
+                    )}
               </span>
             </button>
             {repoScannerOpen && (
@@ -285,24 +306,111 @@ export function ProactiveImportIntakeCard({
                 {repoScanError && <p className="proactive-repo-error">{repoScanError}</p>}
                 {scannedCandidates.length > 0 && (
                   <ul className="proactive-repo-list">
+                    <li className="proactive-repo-toolbar">
+                      <span>
+                        {t(
+                          `发现 ${scannedCandidates.length} 个项目。勾选后在初诊提交时共享去敏工程档案（最多 24 个，绝不上传源码原文或密钥）。`,
+                          `Found ${scannedCandidates.length} project(s). Check up to 24 redacted engineering dossiers to share on submit (never uploads raw code or secrets).`,
+                        )}
+                      </span>
+                      <div className="proactive-repo-toolbar-actions">
+                        <button
+                          type="button"
+                          disabled={busy || scanningRepos}
+                          onClick={handleSelectRecommendedRepos}
+                          className="proactive-repo-quick-btn"
+                          data-testid="select-recommended-repos-btn"
+                        >
+                          {t("一键勾选高价值推荐项目", "Select high-value projects")}
+                        </button>
+                        {mountedProjects.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={busy || scanningRepos}
+                            onClick={() => setProjects([])}
+                            className="proactive-repo-quick-btn is-muted"
+                          >
+                            {t("清空勾选", "Clear")}
+                          </button>
+                        )}
+                      </div>
+                    </li>
+
+                    {liveRepoCrossAudit &&
+                      (liveRepoCrossAudit.omittedHighValueProjects.length > 0 ||
+                        liveRepoCrossAudit.stackAndTimelineMismatches.length > 0 ||
+                        liveRepoCrossAudit.understatedMechanisms.length > 0) && (
+                        <li className="proactive-repo-cross-audit" data-testid="proactive-repo-cross-audit">
+                          <div className="proactive-repo-cross-title">
+                            {t("本机 0 额度跨仓库交叉互证发现：", "Instant 0-token cross-repo findings:")}
+                          </div>
+                          <ul>
+                            {[
+                              ...liveRepoCrossAudit.omittedHighValueProjects.slice(0, 2),
+                              ...liveRepoCrossAudit.stackAndTimelineMismatches.slice(0, 2),
+                              ...liveRepoCrossAudit.understatedMechanisms.slice(0, 2),
+                            ].map((line, idx) => (
+                              <li key={idx}>{line}</li>
+                            ))}
+                          </ul>
+                        </li>
+                      )}
+
                     {scannedCandidates.map((proj) => {
                       const active = mountedProjects.some((p) => p.id === proj.id);
+                      const langEntries = proj.languageBreakdown
+                        ? Object.entries(proj.languageBreakdown)
+                            .sort((a, b) => b[1] - a[1])
+                            .slice(0, 4)
+                            .map(([lang, count]) => `${lang} ${count}`)
+                        : [];
+                      const testCases = proj.testEvidence?.testCaseCount ?? 0;
+                      const lastCommit = proj.gitActivity?.lastCommitDate;
+                      const dirtyGit = proj.gitActivity?.hasUncommittedChanges;
+                      const signals = proj.engineeringSignals ?? [];
                       return (
                         <li key={proj.id}>
                           <label className="proactive-repo-item">
                             <input
                               type="checkbox"
                               checked={active}
+                              disabled={busy || scanningRepos || (!active && mountedProjects.length >= 24)}
                               onChange={() => toggleProjectMount(proj)}
                             />
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1 space-y-1">
                               <div className="proactive-repo-name">
                                 <strong>{proj.name}</strong>
+                                {proj.sourceVerified && (
+                                  <small>{t("源码结构已核验", "Source verified")}</small>
+                                )}
                                 {proj.publicRepoUrl && <small>{t("含公开仓库地址", "Public repo URL")}</small>}
+                                {testCases > 0 && (
+                                  <small>{t(`${testCases} 项单测`, `${testCases} tests`)}</small>
+                                )}
+                                {dirtyGit && (
+                                  <span className="proactive-repo-dirty-tag">
+                                    {t("含未提交修改", "Dirty worktree")}
+                                  </span>
+                                )}
                               </div>
                               <div className="proactive-repo-stack">
-                                {proj.detectedStack.join(" · ") || proj.relativePath}
+                                {[
+                                  proj.detectedStack.join(" · ") || proj.relativePath,
+                                  langEntries.length ? `(${langEntries.join(" / ")})` : "",
+                                  lastCommit ? `Git ~${lastCommit}` : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
                               </div>
+                              {signals.length > 0 && (
+                                <div className="proactive-repo-signals">
+                                  {signals.slice(0, 3).map((sig) => (
+                                    <span key={sig.category} className="proactive-repo-signal-chip" title={sig.summary}>
+                                      {sig.label}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </label>
                         </li>

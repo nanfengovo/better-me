@@ -15,6 +15,150 @@ import {createExperienceRefineTaskClient} from "../src/services/experience-refin
 import {createUnderstandingClient} from "../src/services/understanding-client";
 import {activatePrincipal} from "../src/lib/identity";
 import {createTaskLedgerClient,assertTaskScope} from "../src/services/agent-task-scope";
+import {mapFreeChatTaskMessages} from "../src/components/agent-workspace/companion-helpers";
+
+test("free chat consults selected guidance and resolves the exact AG-UI question once", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-interrupt-"));
+  const prompts: string[] = [];
+  const authToken = "synthetic-clarification-token";
+  const server = createAgentServer({
+    host: "127.0.0.1", port: 0, authToken, allowedOrigins: [], runtimeDefinitions: [],
+    identityDirectory: path.join(directory, "identity"), runsDirectory: path.join(directory, "runs"),
+    understandingDirectory: path.join(directory, "understanding"), checkpointer: new MemorySaver() as never,
+    careerTaskReasoner: async () => async prompt => {
+      prompts.push(prompt);
+      if (prompts.length === 1) return JSON.stringify({ kind: "load_skills", skills: ["ag-ui", "grill-me"] });
+      if (prompts.length === 2) return JSON.stringify({ kind: "reply", content: "请选择。", actions: [{
+        type: "clarification_bundle", title: "项目取舍", questions: [{
+          id: "priority", prompt: "PRIVATE_QUESTION", recommendedOptionId: "b",
+          options: [{ id: "a", label: "方案甲" }, { id: "b", label: "方案乙" }],
+        }],
+      }] });
+      return JSON.stringify({ kind: "reply", content: "完成。" });
+    },
+  });
+  t.after(async () => {
+    activatePrincipal(undefined);
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = "http://127.0.0.1:" + address.port;
+  const identity = await registerTestIdentity(baseUrl, authToken, "synthetic-skills-owner");
+  activatePrincipal(identity.principal);
+  let submission: Request | undefined;
+  const fetcher: typeof fetch = async (url, init) => {
+    const headers = new Headers(init?.headers);
+    for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value);
+    headers.set("Authorization", "Bearer " + authToken);
+    const request = new Request(url, { ...init, headers });
+    if (request.method === "POST" && request.url.endsWith("/ag-ui")) submission = request.clone();
+    return fetch(request);
+  };
+  const client = createFreeChatTaskClient({ baseUrl, fetch: fetcher, pollMs: 10 });
+  const scope = { workspaceKey: "companion:skills", rootScopeKey: "skill-scope",
+    runtime: { kind: "model" as const, modelSettings: { provider: "ollama" as const, baseUrl: "http://127.0.0.1:1/v1", model: "fixture" } } };
+  const first = { id: "first", role: "user" as const, content: "一起梳理需求" };
+  const response = await client.send({ ...scope, messages: [first] });
+  assert.match(prompts[0]!, /load_skills/);
+  assert.match(prompts[1]!, /Guidance selected for this turn/);
+  const id = response.meta!.taskId!;
+  const stream = await fetcher(baseUrl + "/api/v1/agent/tasks/" + id + "/ag-ui");
+  const frames = await stream.text();
+  assert.match(frames, /"questionCount":1/);
+  assert.match(frames, /"outcome":\{"type":"interrupt"/);
+  assert.match(frames, /"skills":\["ag-ui","grill-me"\]/);
+  assert.doesNotMatch(frames, /PRIVATE_QUESTION|方案乙/);
+  const second = { id: "answer", role: "user" as const, content: "选择方案乙" };
+  const messages = [...mapFreeChatTaskMessages(await client.get(id)), second];
+  await assert.rejects(client.send({ ...scope, messages, clarificationReplyTo: "wrong" }), { code: "task_revision_conflict" });
+  const result = await client.send({ ...scope, messages, clarificationReplyTo: response.id });
+  assert.ok(submission);
+  assert.equal(result.meta?.taskId, id);
+  assert.match(prompts[2]!, /选择方案乙/);
+  assert.doesNotMatch(prompts[2]!, /Guidance selected for this turn/);
+  assert.equal((await fetch(submission)).status, 409);
+  const saved = await client.get(id);
+  const completed = await fetcher(baseUrl + "/api/v1/agent/tasks/" + id + "/ag-ui");
+  assert.match(await completed.text(), /"outcome":\{"type":"success"/);
+  assert.equal(saved.turn, 2);
+  assert.equal(saved.usage.modelCalls, 3);
+  assert.equal(prompts.length, 3);
+});
+
+test("a confirmed model switch continues completed chat text in the same ledger and excludes previously shared material", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-model-handoff-"));
+  const calls: Array<{ model: string; prompt: string }> = [];
+  const releaseFirst = Promise.withResolvers<void>();
+  const server = createAgentServer({
+    host: "127.0.0.1", port: 0, authToken: "synthetic-handoff-token", allowedOrigins: [], runtimeDefinitions: [],
+    identityDirectory: path.join(directory, "identity"), runsDirectory: path.join(directory, "runs"),
+    understandingDirectory: path.join(directory, "understanding"), checkpointer: new MemorySaver() as never,
+    careerTaskReasoner: async runtime => async prompt => {
+      assert.equal(runtime.kind, "model");
+      calls.push({ model: runtime.modelSettings.model, prompt });
+      if (calls.length === 1) await releaseFirst.promise;
+      return { text: JSON.stringify({ kind: "reply", content: "合成回复 " + calls.length }), finishReason: "stop" };
+    },
+  });
+  t.after(async () => {
+    releaseFirst.resolve();
+    activatePrincipal(undefined);
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = "http://127.0.0.1:" + address.port;
+  const identity = await registerTestIdentity(baseUrl, "synthetic-handoff-token", "handoff-test-owner");
+  activatePrincipal(identity.principal);
+  const fetcher: typeof fetch = (url, init) => {
+    const headers = new Headers(init?.headers);
+    for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value);
+    headers.set("Authorization", "Bearer synthetic-handoff-token");
+    return fetch(url, { ...init, headers });
+  };
+  const client = createFreeChatTaskClient({ baseUrl, fetch: fetcher, pollMs: 5 });
+  const scope = { workspaceKey: "companion:synthetic-handoff", rootScopeKey: "synthetic-handoff-scope" };
+  const runtime = (model: string) => ({
+    kind: "model" as const, modelSettings: { provider: "ollama" as const, baseUrl: "http://127.0.0.1:1/v1", model },
+  });
+  const first = { id: "first-user", role: "user" as const, content: "历史用户原文", references: [
+    { type: "resume_text" as const, sourceLabel: "合成履历", text: "PRIVATE_REFERENCE_ONLY" },
+  ] };
+  const stages: string[] = [];
+  const original = await client.send({ ...scope, runtime: runtime("first-model"), messages: [first], context: { sharedMemory: "PRIVATE_CONTEXT_ONLY" },
+    signal: AbortSignal.timeout(12_000),
+    onAgUiState: state => {
+      if (state.chatStage) stages.push(state.chatStage);
+      if (state.chatStage === "generating") releaseFirst.resolve();
+    },
+  });
+  assert.ok(stages.includes("generating"));
+  assert.equal(original.meta?.runTrace?.modelCalls, 1);
+  assert.ok(original.meta?.runTrace?.modelAt);
+  const oldId = original.meta!.taskId!;
+  const draft = { id: "next-user", role: "user" as const, content: "换模型后的当前草稿" };
+  const messages = [...mapFreeChatTaskMessages(await client.get(oldId)), draft];
+  await assert.rejects(client.send({ ...scope, runtime: runtime("second-model"), messages }), { code: "runtime_binding_changed" });
+  assert.equal(calls.length, 1);
+  const continued = await client.send({ ...scope, runtime: runtime("second-model"), messages, handoffTaskId: oldId, context: { sharedMemory: "DO_NOT_COPY_CONTEXT" } });
+  const newId = continued.meta!.taskId!;
+  const nextTask = await client.get(newId);
+  assert.equal(nextTask.parentTaskId, oldId);
+  assert.equal(nextTask.rootTaskId, oldId);
+  assert.equal(nextTask.rootLedger?.usage.modelCalls, 2);
+  assert.match(calls[1]!.prompt, /历史用户原文.*合成回复 1.*换模型后的当前草稿/s);
+  assert.doesNotMatch(calls[1]!.prompt, /PRIVATE_REFERENCE_ONLY|PRIVATE_CONTEXT_ONLY|DO_NOT_COPY_CONTEXT/);
+  assert.equal((await client.get(oldId)).conversation.messages.length, 2);
+  await client.send({ ...scope, runtime: runtime("second-model"), messages: [...mapFreeChatTaskMessages(nextTask), { id: "subsequent-user", role: "user", content: "同一个对话继续追问" }] });
+  assert.deepEqual(calls.map(call => call.model), ["first-model", "second-model", "second-model"]);
+  assert.equal((await client.get(newId)).rootLedger?.usage.modelCalls, 3);
+});
 
 test("production facade clients with distinct view keys share one authenticated scope, runtime and hard model ceiling",async t=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-web-root-scope-"));let calls=0,adapters=0,holdNext=false;const wire:{path:string;body?:Record<string,unknown>}[]=[],entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<string>();

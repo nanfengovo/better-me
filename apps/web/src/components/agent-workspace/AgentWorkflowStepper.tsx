@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { useState } from "react";
+import { memo, useState } from "react";
 import { CheckCircle2, ChevronDown, ClipboardCheck, FileDiff, FolderGit2, ShieldCheck, Sparkles } from "lucide-react";
 import type { TranslateFn } from "./AgentReplyActionsCard";
 
@@ -19,7 +19,7 @@ export interface AgentWorkflowStepperProps {
   onSelectStage: (stage: AgentWorkflowStageId) => void;
 }
 
-export function AgentWorkflowStepper({
+export const AgentWorkflowStepper = memo(function AgentWorkflowStepper({
   t,
   isDark,
   hasIntake,
@@ -67,13 +67,13 @@ export function AgentWorkflowStepper({
       stepNum: "2",
       label: t("证据核查", "Fact audit"),
       sub: mountedProjectsCount > 0
-        ? t(`${mountedProjectsCount} 项代码证据`, `${mountedProjectsCount} repo(s)`)
+        ? t(`已选 ${mountedProjectsCount} 个项目`, `${mountedProjectsCount} project(s) selected`)
         : !hasIntake && !intakeSubmitted
           ? t("待初诊扫描", "After scan")
           : pendingFactAudits > 0
             ? t(`${pendingFactAudits} 项待核`, `${pendingFactAudits} to verify`)
             : t("指标已清", "Clean"),
-      done: pendingFactAudits === 0 && (intakeSubmitted || mountedProjectsCount > 0),
+      done: pendingFactAudits === 0 && intakeSubmitted,
       icon: mountedProjectsCount > 0 ? FolderGit2 : ClipboardCheck,
     },
     {
@@ -168,4 +168,4 @@ export function AgentWorkflowStepper({
       )}
     </nav>
   );
-}
+});

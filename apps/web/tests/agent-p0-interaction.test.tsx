@@ -36,7 +36,7 @@ for (const [key, value] of Object.entries({
 
 let replyQueue: Array<() => unknown> = [];
 let sentRequests: Array<{
-  messages?: Array<{ role: string; content: string }>;
+  messages?: Array<{ role: string; content: string; references?: unknown[]; interviewBriefing?: unknown; attachments?: unknown[] }>;
   context?: { currentJob?: unknown; resumeEditContext?: unknown };
 }> = [];
 
@@ -49,7 +49,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     }
     const next = replyQueue.shift();
     if (next) {
-      const payload = next();
+      const payload = await next();
       if (payload instanceof Response) return payload;
       return Response.json({ reply: payload }, { status: 200 });
     }
@@ -63,6 +63,7 @@ const { createRoot } = await import("react-dom/client");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
 const { AgentMarkdownRenderer } = await import("../src/components/AgentMarkdownRenderer.tsx");
 const { ClarificationBundleCard } = await import("../src/components/agent-workspace/ClarificationBundleCard.tsx");
+const { AgentCompanion } = await import("../src/components/AgentCompanion.tsx");
 const { recoverLegacyClarificationCard, sanitizeDuplicateCardJsonContent } = await import("../src/lib/legacy-agent-card.ts");
 const { AgentWorkspace } = await import("../src/components/AgentWorkspace.tsx");
 const { AdvisorRecoverySchema, initialAdvisorRecovery } = await import("../src/lib/advisor-recovery.ts");
@@ -171,6 +172,7 @@ test("AgentMarkdownRenderer renders GFM tables with alignment, inline code pipes
 });
 
 test("Global Advisor Mode supports no-JD strategy chat, clarification bundle submission, next-step chips, and JD switch", async () => {
+  const openedSearches: Array<string | undefined> = [];
   replyQueue.push(
     () => ({
       id: "assistant-clarify-1",
@@ -185,7 +187,7 @@ test("Global Advisor Mode supports no-JD strategy chat, clarification bundle sub
           questions: [
             {
               id: "q_work",
-              prompt: "对出差与办公方式的底线？",
+              prompt: "请为未来 3 个月的求职确定一个主攻方向，再说明对出差与办公方式的底线。",
               whyItMatters: "决定是否过滤现场实施岗位",
               selection: "multiple",
               options: [
@@ -250,6 +252,7 @@ test("Global Advisor Mode supports no-JD strategy chat, clarification bundle sub
       resume: dummyResume,
       llmConfig: dummyLlmConfig,
       onOpenConfig() {},
+      onOpenJobSearch: message => openedSearches.push(message),
       onNavigateToResume() {},
       onApplyToResume() {},
     }),
@@ -313,6 +316,7 @@ test("Global Advisor Mode supports no-JD strategy chat, clarification bundle sub
   assert.equal(submitClarifyBtn.disabled, false);
   await flush(() => submitClarifyBtn.click());
 
+  assert.deepEqual(openedSearches, []);
   assert.equal(sentRequests.length, 2, "Submitting clarification card must trigger the next turn automatically");
   const submittedContent = sentRequests[1]!.messages!.at(-1)!.content;
   assert.ok(submittedContent.includes("不出差、不 on-call"));
@@ -619,6 +623,371 @@ test("createResumeAgentContext projects PII-free career diagnostics, consent ban
   assert.ok(canvas.textContent?.includes("Due to business unit restructuring"));
 });
 
+test("the Agent companion keeps a clarification submission in its original conversation", async () => {
+  const openedSearches: Array<string | undefined> = [];
+  replyQueue.push(
+    () => ({
+      id: "companion-clarification",
+      role: "assistant",
+      content: "先确认你的主攻方向。",
+      actions: [{
+        type: "clarification_bundle",
+        title: "确认职业方向",
+        questions: [{
+          id: "direction",
+          prompt: "请为未来 3 个月的求职确定一个主攻方向和一个备选方向。",
+          selection: "single",
+          options: [{ id: "full-stack", label: "主攻全栈，备选 AI 应用开发" }],
+          allowFreeText: true,
+          canSkip: true,
+        }],
+      }],
+    }),
+    () => ({ id: "companion-strategy", role: "assistant", content: "已收到你的方向。" }),
+  );
+  await mount(h(AgentCompanion, {
+    workspaceKey: "companion-clarification-fixture",
+    sendChat: widgetChat,
+    llmConfig: dummyLlmConfig,
+    onOpenAiConfig() {},
+    onOpenWorkspace() {},
+    onOpenJobSearch: message => openedSearches.push(message),
+  }));
+  const fixture = dom.document.getElementById("fixture")!;
+  await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
+  async function send(text: string) {
+    const composer = fixture.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+  }
+  await send("请帮我分析职业规划");
+  await flush(() => fixture.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing")?.click());
+  const card = fixture.querySelector('[data-testid="clarification-bundle-card"]')!;
+  assert.ok(card);
+  await flush(() => card.querySelector<HTMLButtonElement>("button.clarify-option")!.click());
+  await flush(() => card.querySelector<HTMLButtonElement>("button.clarify-submit")!.click());
+  assert.deepEqual(openedSearches, []);
+  assert.equal(sentRequests.length, 2);
+  assert.deepEqual(sentRequests[1]!.messages?.map(message => message.role), ["user", "assistant", "user"]);
+  assert.match(sentRequests[1]!.messages!.at(-1)!.content, /主攻全栈，备选 AI 应用开发/);
+  await send("帮我找上海的全栈工程师岗位");
+  assert.deepEqual(openedSearches, ["帮我找上海的全栈工程师岗位"]);
+  assert.equal(sentRequests.length, 2);
+});
+
+test("restored interview scripts preserve original turns and offer retry only for the latest missing delivery", async () => {
+  const workspaceKey = "recovered-interview-scripts";
+  const request = "Write 4 ready-to-practice bilingual interview scripts based on this strategy.";
+  const meta = { source: "agent-host", status: "ready", model: "fixture", provider: "ollama", providerLabel: "Ollama",
+    observedAt: "2026-12-11T04:59:00.000Z" };
+  const source = { messageId: "source-plan", actionIndex: 0 };
+  const valid = ["两分钟自我介绍", "核心架构项目", "求职动机", "反问清单"]
+    .map((section, i) => "## " + (i + 1) + ". " + section + "\n\n**中文** 这是已完成的第" + (i + 1) + "段模拟回答。\n\n**English** This is my practice answer number " + (i + 1) + ".")
+    .join("\n\n");
+  const messages = [
+    { id: "missing-source", role: "assistant", meta, content: "答辩策略", actions: [
+      { type: "interview_defense", gapItem: "空话术", strategy: "略", sampleAnswer: "TBD" },
+    ] },
+    { id: "other", role: "user", content: "谈谈面试" },
+    { id: "real-card", role: "assistant", meta, content: "供你练习。", actions: [
+      { type: "interview_defense", gapItem: "边界", strategy: "说明范围", sampleAnswer: "我负责测试环境的接口核对。" },
+    ] },
+    { id: "valid-request", role: "user", content: request },
+    { id: "valid-scripts", role: "assistant", meta, content: valid },
+    { id: "plan-request", role: "user", content: "整理一版求职方案。" },
+    { id: source.messageId, role: "assistant", meta, content: "平台方向。", actions: [
+      { type: "strategy_briefing", title: "求职方案", executiveSummary: "明确方向", anchors: [{ label: "方向", value: "平台", detail: "后端" }] },
+    ] },
+    { id: "custom-request", role: "user", content: "请仅用英文写一句报名理由。", interviewBriefing: source },
+    { id: "custom-ready", role: "assistant", meta, content: "I want to learn how your team develops a platform." },
+    { id: "incomplete-request", role: "user", content: "写三段中文回答。", interviewBriefing: source },
+    { id: "incomplete", role: "assistant", meta, content: "" },
+  ];
+  dom.localStorage.setItem("betterme.recovery.v1:companion:" + workspaceKey, JSON.stringify({
+    version: 1, value: { messages, draft: "待发送的另一条消息", references: [], attachments: [], prompt: "", pending: false },
+  }));
+  await mount(h(AgentCompanion, { workspaceKey, sendChat: widgetChat, llmConfig: dummyLlmConfig, onOpenAiConfig() {}, onOpenWorkspace() {} }));
+  const fixture = dom.document.getElementById("fixture")!;
+  await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
+  const replies = fixture.querySelectorAll("article.is-assistant");
+  assert.match(replies[0]!.textContent!, /缺少示范回答/);
+  assert.doesNotMatch(replies[0]!.textContent!, /TBD|复制答辩话术|回复完成/);
+  assert.match(replies[1]!.textContent!, /回复完成.*我负责测试环境的接口核对。.*复制答辩话术/s);
+  assert.match(replies[2]!.textContent!, /回复完成.*反问清单/s);
+  assert.match(replies[4]!.textContent!, /回复完成.*I want to learn/s);
+  assert.match(replies[5]!.textContent!, /回复不完整.*缺少正文/s);
+  const retry = Array.from(fixture.querySelectorAll("button")).filter(b => b.textContent?.trim() === "重新生成");
+  assert.equal(retry.length, 1);
+  assert.equal(sentRequests.length, 0);
+  await flush(() => retry[0]!.click());
+  assert.equal(sentRequests.length, 1);
+  assert.deepEqual(sentRequests[0]!.messages!.slice(0, -1), messages);
+  assert.deepEqual(sentRequests[0]!.messages!.at(-1)?.interviewBriefing, source);
+  assert.equal(sentRequests[0]!.messages!.at(-1)?.content, "写三段中文回答。");
+  assert.equal(fixture.querySelector<HTMLTextAreaElement>('[aria-label="发送给 Agent"]')!.value, "待发送的另一条消息");
+});
+
+for (const pane of ["companion", "advisor"] as const) {
+  test(`${pane} flags placeholder interview scripts and repeats the exact request only on user action`, async () => {
+    const prompt = "请按这套方案，直接写出我的 4 段核心面试中英双语逐字稿（含 2 分钟自我介绍、核心架构项目、求职动机与反问清单）。";
+    const placeholder = {
+      id: "placeholder-script", role: "assistant", content: "好的，我将为您准备核心面试中英双语逐字稿。",
+      meta: { source: "agent-host", status: "ready", model: "fixture", provider: "ollama", providerLabel: "Ollama",
+        taskId: "ct_" + "b".repeat(32), observedAt: "2026-12-11T04:59:00.000Z" },
+      actions: [{ type: "interview_defense", gapItem: "prepare_interview_scripts", strategy: "Focus on .NET.", sampleAnswer: "（待生成）" }],
+    };
+    replyQueue.push(() => placeholder);
+    const common = { workspaceKey: "placeholder-script-" + pane, sendChat: widgetChat, llmConfig: dummyLlmConfig };
+    await mount(pane === "companion"
+      ? h(AgentCompanion, { ...common, onOpenAiConfig() {}, onOpenWorkspace() {} })
+      : h(AgentWorkspace, { ...common, job: null, resume: dummyResume, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} }));
+    const fixture = dom.document.getElementById("fixture")!;
+    const open = pane === "companion" ? '[aria-label="打开 Agent 伴侣"]' : '[data-testid="enter-global-advisor-btn"]';
+    await flush(() => fixture.querySelector<HTMLButtonElement>(open)!.click());
+    const composer = fixture.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"], .agent-chat-textarea')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, prompt);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => Array.from(fixture.querySelectorAll("button"))
+      .find(b => b.getAttribute("aria-label") === "发送消息" || b.textContent?.trim() === "发送")!.click());
+    await flush(() => fixture.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing")?.click());
+    assert.equal(sentRequests.length, 1);
+    assert.doesNotMatch(fixture.textContent!, /回复完成|复制答辩话术|待生成|prepare_interview_scripts/);
+    assert.match(fixture.textContent!, /缺少示范回答/);
+    const retry = Array.from(fixture.querySelectorAll("button")).find(b => b.textContent?.trim() === "重新生成");
+    assert.ok(retry);
+    await flush(() => retry.click());
+    assert.equal(sentRequests.length, 2);
+    assert.equal(sentRequests[1]?.messages?.at(-1)?.content, prompt);
+    assert.equal(sentRequests[1]?.messages?.at(-2)?.content, placeholder.content);
+  });
+
+  test(`${pane} starts a phone search from a direct message and controls its exact session`, async t => {
+    const sessionId = "phone-collect-" + crypto.randomUUID();
+    const calls: { path: string; body: Record<string, unknown> }[] = [];
+    const originalFetch = globalThis.fetch;
+    let status = "running";
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const path = String(input).split("/phone-use/collect/")[1];
+      if (!path) return originalFetch(input, init);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      calls.push({ path, body });
+      if (path === "pause") status = "paused_for_human";
+      if (path === "resume") status = "running";
+      if (path === "stop") status = "stopped";
+      return Response.json({ session: { sessionId, platform: "boss", status, keyword: "C# .NET", maxJobs: 30, jobs: [] } });
+    });
+    const websites: string[] = [];
+    const common = {
+      workspaceKey: "phone-search-" + pane, sendChat: widgetChat, llmConfig: dummyLlmConfig,
+      onOpenJobSearch: (text?: string) => websites.push(text ?? ""),
+    };
+    await mount(pane === "companion"
+      ? h(AgentCompanion, { ...common, onOpenAiConfig() {}, onOpenWorkspace() {} })
+      : h(AgentWorkspace, { ...common, job: null, resume: dummyResume, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} }));
+    const fixture = dom.document.getElementById("fixture")!;
+    const open = pane === "companion" ? '[aria-label="打开 Agent 伴侣"]' : '[data-testid="enter-global-advisor-btn"]';
+    await flush(() => fixture.querySelector<HTMLButtonElement>(open)!.click());
+    const composer = fixture.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"], .agent-chat-textarea')!;
+    async function send(text: string, expected: RegExp) {
+      await flush(() => {
+        Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
+        composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+      });
+      await flush(() => Array.from(fixture.querySelectorAll("button"))
+        .find(b => b.getAttribute("aria-label") === "发送消息" || b.textContent?.trim() === "发送")!.click());
+      for (let i = 0; i < 40 && !expected.test(fixture.textContent!); i++) await flush();
+      assert.match(fixture.textContent!, expected);
+    }
+    await send("帮我在 BOSS 直聘上找上海的 C#、.NET 岗位，月薪 25K 以上，找到 30 个合适的通知我。", /查看本轮查岗/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]!.path, "start");
+    const { requestId, ...payload } = calls[0]!.body;
+    assert.match(String(requestId), /^phone-chat-/u);
+    assert.deepEqual(payload, {
+      platform: "boss", keyword: "C# .NET", deviceType: "ios-continuity", autoNavigate: true, city: "上海",
+      maxJobs: 30, openDetail: false, minMonthlyCny: 25000, autoRun: true,
+    });
+    await send("暂停手机查岗", /查岗已暂停/);
+    await send("继续刚才没完成的查岗", /正在后台查看 BOSS 直聘/);
+    await send("停止本轮查岗", /已停止查岗/);
+    assert.deepEqual(calls.slice(1), ["pause", "resume", "stop"].flatMap(path => [
+      { path: "status?sessionId=" + sessionId, body: {} }, { path, body: { sessionId } },
+    ]));
+    assert.deepEqual(websites, []);
+    assert.deepEqual(sentRequests, []);
+  });
+
+  test(`${pane} quotes selected Markdown as context and keeps replies in this conversation`, async () => {
+    const openedSearches: string[] = [];
+    const common = {
+      workspaceKey: "selection-" + pane, sendChat: widgetChat, llmConfig: dummyLlmConfig,
+      onOpenJobSearch: (text?: string) => openedSearches.push(text ?? ""),
+    };
+    const question = "合同到期日、是否已开始寻找新机会";
+    replyQueue.push(() => ({ id: "source-question", role: "assistant", content: "1. **当前状态**（" + question + "）？" }));
+    for (let turn = 2; turn <= 5; turn++) {
+      replyQueue.push(() => ({ id: "answer-" + turn, role: "assistant", content: "已收到。" }));
+    }
+    await mount(pane === "companion"
+      ? h(AgentCompanion, { ...common, onOpenAiConfig() {}, onOpenWorkspace() {} })
+      : h(AgentWorkspace, { ...common, job: null, resume: dummyResume, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} }));
+    const fixture = dom.document.getElementById("fixture")!;
+    const open = pane === "companion" ? '[aria-label="打开 Agent 伴侣"]' : '[data-testid="enter-global-advisor-btn"]';
+    await flush(() => fixture.querySelector<HTMLButtonElement>(open)!.click());
+    const composer = fixture.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"], .agent-chat-textarea')!;
+    const type = (text: string) => flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    const send = () => flush(() => Array.from(fixture.querySelectorAll("button"))
+      .find(b => b.getAttribute("aria-label") === "发送消息" || b.textContent?.trim() === "发送")!.click());
+    await type("帮我排一下入职时间。");
+    await send();
+    await flush(() => fixture.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing")?.click());
+    const answer = "12 月 31 日，是。";
+    await type(answer);
+    const quote = async (comment = "", start = 0, end = question.length) => {
+      const node = fixture.querySelector(".agent-markdown-content strong")!.nextSibling! as unknown as InstanceType<typeof dom.Node>;
+      const range = dom.document.createRange();
+      range.setStart(node, 1 + start);
+      range.setEnd(node, 1 + end);
+      await flush(() => {
+        dom.getSelection()!.removeAllRanges();
+        dom.getSelection()!.addRange(range);
+        dom.document.dispatchEvent(new dom.Event("selectionchange"));
+      });
+      const button = dom.document.querySelector<HTMLButtonElement>('button[aria-label="引用回复"]');
+      assert.ok(button, "selecting the question should expose the quote action");
+      if (comment) {
+        const input = dom.document.querySelector<HTMLTextAreaElement>('[aria-label="注释内容"]')!;
+        await flush(() => {
+          input.focus();
+          Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, comment);
+          input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+        });
+      }
+      await flush(() => button.click());
+    };
+    await quote();
+    await quote();
+    assert.equal(fixture.querySelectorAll('[aria-label="移除引用"]').length, 1);
+    assert.equal(composer.value, answer);
+    assert.equal(sentRequests.length, 1);
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="移除引用"]')!.click());
+    assert.equal(fixture.querySelector('[aria-label="移除引用"]'), null);
+    await quote();
+    await send();
+    const sent = sentRequests[1]?.messages?.at(-1);
+    assert.equal(sent?.content, answer);
+    const textOffset = fixture.querySelector(".agent-markdown-content")!.textContent!.indexOf(question);
+    assert.deepEqual(sent?.references, [{ type: "assistant_text", messageId: "source-question", sourceLabel: "Agent 回复", text: question, textOffset }]);
+    assert.equal(fixture.querySelector('[aria-label="移除引用"]'), null);
+    await type(question + " 12月31。是");
+    await send();
+    assert.equal(sentRequests.length, 3);
+    await quote();
+    await type("帮我找上海后端岗位");
+    await send();
+    assert.deepEqual(openedSearches, []);
+    assert.equal(sentRequests.length, 4);
+    await quote("月底", 0, 5);
+    await quote("是", 6);
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="2 条注释"]')!.click());
+    assert.match(fixture.querySelector('[aria-label="待发送注释"]')!.textContent!, /合同到期日月底.*是否已开始寻找新机会是/);
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="编辑注释 1"]')!.click());
+    const edit = fixture.querySelector<HTMLTextAreaElement>('[aria-label="注释 1 的回复"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(edit, "12 月 31 日");
+      edit.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="完成编辑注释 1"]')!.click());
+    await send();
+    assert.equal(sentRequests.length, 5);
+    const annotated = sentRequests[4]!.messages!.at(-1)!;
+    assert.equal(annotated.content, "");
+    assert.deepEqual(annotated.references, [
+      { type: "assistant_text", messageId: "source-question", sourceLabel: "Agent 回复", text: "合同到期日", textOffset, comment: "12 月 31 日" },
+      { type: "assistant_text", messageId: "source-question", sourceLabel: "Agent 回复", text: "是否已开始寻找新机会", textOffset: textOffset + 6, comment: "是" },
+    ]);
+    assert.equal(fixture.querySelector('[aria-label="2 条注释"]'), null);
+    assert.match(Array.from(fixture.querySelectorAll('[aria-label="已发送注释"]')).at(-1)!.textContent!, /合同到期日12 月 31 日.*是否已开始寻找新机会是/);
+    await type("帮我找上海后端岗位");
+    await send();
+    assert.deepEqual(openedSearches, ["帮我找上海后端岗位"]);
+  });
+}
+
+test("companion keeps model-authored prose intact and presents only explicitly requested choices", async () => {
+  const content = [
+    "请您补充以下信息：",
+    "1. **主攻方向的细分领域**：您更倾向于哪个技术栈（例如：微服务框架、Azure/AWS、数据库技术等）？",
+    "2. **备选方向（全栈或 AI 应用）**：您对全栈开发或 AI 应用中，哪个具体方向更感兴趣？",
+    "3. **薪资底线和目标范围**：请提供最低期望年薪或月薪，以及目标范围是多少？",
+    "4. **当前在职状态**：请问您预计的离职时间范围是多久？",
+    "收到这些信息后，我会给出行动计划。",
+  ].join("\n\n");
+  const reply = {
+    id: "saved-follow-up", role: "assistant", content,
+    meta: { source: "agent-host", status: "ready", model: "fixture", provider: "ollama", providerLabel: "Ollama",
+      taskId: "ct_" + "a".repeat(32), observedAt: "2026-12-11T00:56:00.000Z" },
+  };
+  const openedSearches: string[] = [];
+  const questionsFromAgent = ["技术路线", "产品重心", "预算约束", "交付窗口"].map((prompt, index) => ({
+    id: "q" + index, prompt, selection: "single", allowFreeText: true, canSkip: true,
+    options: [{ id: "a", label: "方案甲" }, { id: "b", label: "方案乙" }],
+    ...(index === 0 ? { recommendedOptionId: "b", whyItMatters: "可复用现有组件" } : {}),
+  }));
+  replyQueue.push(() => reply, () => ({
+    ...reply, id: "model-choices", content: "这些约束会影响计划。",
+    actions: [{ type: "clarification_bundle", title: "项目取舍", questions: questionsFromAgent }],
+  }), () => ({ id: "plan", role: "assistant", content: "已整理行动计划。" }));
+  await mount(h(AgentCompanion, {
+    workspaceKey: "companion-question-list", sendChat: widgetChat, llmConfig: dummyLlmConfig,
+    onOpenAiConfig() {}, onOpenWorkspace() {}, onOpenJobSearch: value => openedSearches.push(value ?? ""),
+  }));
+  const fixture = dom.document.getElementById("fixture")!;
+  await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
+  const composer = fixture.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+  await flush(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, "以下是我的澄清回答：\n1. 主攻后端，备选全栈或 AI。");
+    composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+  await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+  await flush(() => fixture.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing")?.click());
+  assert.match(fixture.textContent!, /请您补充以下信息/);
+  assert.equal(fixture.querySelectorAll("fieldset.clarify-question").length, 0);
+  await flush(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, "换个话题，讨论项目取舍。");
+    composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+  await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+  await flush(() => fixture.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing")?.click());
+  const questions = fixture.querySelectorAll("fieldset.clarify-question");
+  assert.equal(questions.length, 4);
+  assert.equal(fixture.querySelectorAll(".clarify-option[aria-pressed=true]").length, 0);
+  assert.equal(fixture.querySelectorAll(".clarify-recommendation").length, 1);
+  const pick = questions[0]!.querySelectorAll<HTMLButtonElement>(".clarify-option")[1]!;
+  assert.match(pick.textContent!, /方案乙推荐/);
+  await flush(() => pick.click());
+  const note = questions[2]!.querySelector<HTMLInputElement>(".clarify-input")!;
+  await flush(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(note, "金额待定");
+    note.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+  assert.equal(sentRequests.length, 2);
+  await flush(() => fixture.querySelector<HTMLButtonElement>("button.clarify-submit")!.click());
+  assert.deepEqual(openedSearches, []);
+  assert.equal(sentRequests.length, 3);
+  assert.equal(sentRequests[1]!.messages?.at(-2)?.content, content);
+  assert.match(sentRequests[2]!.messages!.at(-1)!.content, /方案乙.*金额待定/s);
+  assert.equal(fixture.querySelectorAll("button.clarify-submit").length, 0);
+});
+
 test("ClarificationBundleCard isolates duplicate question IDs, extracts inline lettered options, and avoids misleading badges", async () => {
   let submittedAnswer = "";
   const duplicateQuestions = [
@@ -739,3 +1108,111 @@ test("legacy card sanitizer recovers raw local clarification JSON and strips dup
   assert.equal(recoverLegacyClarificationCard(fencedExample), undefined);
   assert.equal(sanitizeDuplicateCardJsonContent(fencedExample), fencedExample.content);
 });
+
+for (const pane of ["companion", "advisor"] as const) {
+  test(pane + " sends an editable request against the selected strategy and isolates its draft", async () => {
+    const searches: string[] = [];
+    const common = { workspaceKey: "briefing-" + pane, sendChat: widgetChat, llmConfig: dummyLlmConfig,
+      onOpenJobSearch: (prompt?: string) => searches.push(prompt ?? "") };
+    const plan = (value: string) => ({
+      type: "strategy_briefing", title: "目标方向", executiveSummary: "先核对目标。",
+      anchors: [{ label: "重点", value, detail: "按优先级准备" }],
+      bilingualScripts: [
+        { scenario: "待补口径", zh: "（待生成）", en: "TBD" },
+        ...Array.from({ length: 5 }, (_, i) => ({
+          scenario: "职位方向 " + (i + 1), zh: "我想做平台研发。", en: "I want to build platforms.",
+        })),
+      ],
+    });
+    replyQueue.push(() => ({
+      id: "source-older", role: "assistant", content: "第一套方案。",
+      actions: [
+        { type: "next_steps", items: [{ id: "review", label: "核对", prompt: "核对方案" }] },
+        plan("平台研发"),
+      ],
+    }), () => ({ id: "source-newer", role: "assistant", content: "第二套方案。", actions: [plan("应用开发")] }));
+    const draftReference = { type: "resume_text" as const, text: "仅供下一条草稿使用", sourceLabel: "简历摘录" };
+    const view = (initialReference?: typeof draftReference) => pane === "companion"
+      ? h(AgentCompanion, { ...common, initialReference, onOpenAiConfig() {}, onOpenWorkspace() {} })
+      : h(AgentWorkspace, { ...common, initialReference, job: null, resume: dummyResume, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} });
+    await mount(view());
+    const fixture = dom.document.getElementById("fixture")!;
+    const open = pane === "companion" ? '[aria-label="打开 Agent 伴侣"]' : '[data-testid="enter-global-advisor-btn"]';
+    await flush(() => fixture.querySelector<HTMLButtonElement>(open)!.click());
+    const composer = fixture.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"], .agent-chat-textarea')!;
+    const type = (text: string) => flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
+      composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await type("请为我做一套求职计划");
+    await flush(() => Array.from(fixture.querySelectorAll("button"))
+      .find(b => b.getAttribute("aria-label") === "发送消息" || b.textContent?.trim() === "发送")!.click());
+    const canvas = () => dom.document.querySelector('[data-testid="strategy-briefing-canvas"]')!;
+    const followUp = () => canvas().querySelector<HTMLTextAreaElement>('textarea[aria-label="基于此方案的需求"]')!;
+    const setFollowUp = (text: string) => flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(followUp(), text);
+      followUp().dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    const sendButton = () => Array.from(canvas().querySelectorAll("button"))
+      .find(button => button.textContent?.includes("按此方案发送"))!;
+    const generate = () => flush(() => sendButton().click());
+    const skipTyping = () => flush(() => fixture.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing")?.click());
+    await skipTyping();
+    assert.match(canvas().textContent!, /平台研发/);
+    assert.doesNotMatch(canvas().textContent!, /待补口径|待生成|TBD/);
+    assert.match(canvas().textContent!, /I want to build platforms/);
+    assert.match(canvas().textContent!, /职位方向 5/);
+    const example = followUp().value;
+    assert.ok(example.trim());
+    await setFollowUp("   ");
+    assert.equal(sendButton().disabled, true);
+    const custom = pane === "companion" ? "帮我找上海后端岗位，先写 3 段中文面试话术。" : "请按此方案写 5 段英文面试话术。";
+    await setFollowUp(custom);
+    await flush(() => root!.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, view(draftReference))));
+    assert.ok(fixture.querySelector('[aria-label="移除引用"]'));
+    await type("另一条尚未发送的草稿");
+    await generate();
+    const source = { messageId: "source-older", actionIndex: 1 };
+    const request = sentRequests[1]!.messages!.at(-1)!;
+    assert.equal(request.content, custom);
+    assert.deepEqual(searches, []);
+    assert.deepEqual(request.interviewBriefing, source);
+    assert.equal(request.references, undefined);
+    assert.equal(request.attachments, undefined);
+    assert.equal(composer.value, "另一条尚未发送的草稿");
+    assert.ok(fixture.querySelector('[aria-label="移除引用"]'));
+    await skipTyping();
+    assert.match(canvas().textContent!, /应用开发/);
+    assert.equal(followUp().value, example);
+    await flush(() => canvas().querySelector<HTMLButtonElement>('[aria-label="收起策略画布"]')!.click());
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[data-testid="open-strategy-canvas-btn"]')!.click());
+    assert.match(canvas().textContent!, /平台研发/);
+    assert.equal(followUp().value, custom);
+    await type("");
+    const pending = Promise.withResolvers<object>();
+    replyQueue.push(() => pending.promise);
+    await generate();
+    assert.deepEqual(sentRequests[2]!.messages!.at(-1)!.interviewBriefing, source);
+    assert.equal(sentRequests[2]!.messages!.at(-1)!.content, custom);
+    const restored = AdvisorRecoverySchema.parse({ ...initialAdvisorRecovery(null), messages: sentRequests[2]!.messages });
+    assert.deepEqual(restored.messages.at(-1)?.interviewBriefing, source);
+    await flush(() => fixture.querySelector<HTMLButtonElement>('[aria-label="停止生成并编辑问题"]')!.click());
+    await flush(() => pending.resolve({ id: "late", role: "assistant", content: "过期回复" }));
+    assert.equal(composer.value, "", "stopping an older plan must not leave a prompt that silently chooses the newer plan");
+    assert.ok(fixture.querySelector('[aria-label="移除引用"]'));
+    assert.doesNotMatch(fixture.textContent!, /过期回复/);
+
+    if (pane === "companion") {
+      await type("继续保留这条草稿");
+      await flush(() => fixture.querySelector<HTMLButtonElement>('[data-testid="open-strategy-canvas-btn"]')!.click());
+      replyQueue.push(() => { throw new Error("model request timed out"); });
+      await generate();
+      await flush(() => Array.from(fixture.querySelectorAll("button")).find(b => b.textContent?.trim() === "再试一次")!.click());
+      const retried = sentRequests.at(-1)!.messages!.at(-1)!;
+      assert.deepEqual(retried.interviewBriefing, source);
+      assert.equal(retried.references, undefined);
+      assert.equal(retried.content, request.content);
+      assert.equal(composer.value, "继续保留这条草稿");
+    }
+  });
+}

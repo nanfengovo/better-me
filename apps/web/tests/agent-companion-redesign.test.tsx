@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import { Window } from "happy-dom";
+import { ChatMessageSchema } from "@better-me/agent-contracts";
+import type { AgentChatRequest, BoundResumeRefactorModuleItem, ChatMessage } from "../src/services/agent-client";
 
 registerHooks({
   load(url, context, nextLoad) {
@@ -48,6 +50,7 @@ const { createInitialDocument } = await import("@better-me/storage");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { BetterMeAgentProvider } = await import("../src/lib/betterme-agent/react");
 const { createMemoryAgentRepository, emptyAgentState } = await import("../src/lib/betterme-agent/storage");
+const { bindResumeProposalSources } = await import("../src/services/agent-client");
 const { FreeChatTaskError } = await import("../src/services/free-chat-task-client");
 const { AgentSidebarProvider } = await import("../src/components/AgentSidebar");
 const { AgentCompanion } = await import("../src/components/AgentCompanion");
@@ -68,12 +71,128 @@ after(() => {
   globalThis.fetch = originalFetch;
 });
 
-test("AgentCompanion holds a resume radar request until permission, then dispatches with authorized resume context", async () => {
+test("history switch saves an unsent-only draft and clears memory and project grants before opening a branch", async () => {
+  const { useCompanionChatSession } = await import("../src/components/agent-workspace/useCompanionChatSession");
+  const { useCompanionStorageAndTasks } = await import("../src/components/agent-workspace/useCompanionStorageAndTasks");
+  const { useAgentTaskRuntime } = await import("../src/lib/agent-task-runtime");
+  const { useAgentRouting } = await import("../src/lib/agent-routing");
+  const target = "replay:ct_" + "a".repeat(32) + ":legacy";
+  const draft = "原稿尚未发送";
+  const reference = { type: "resume_text" as const, text: "原线程引用", sourceLabel: "合成简历" };
+  const attachment = { name: "test.png", mimeType: "image/png", dataUrl: "data:image/png;base64,AAAA" };
+  const llmConfig = { provider: "ollama" as const, baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "fixture", temperature: 0 };
+  let session: ReturnType<typeof useCompanionChatSession>;
+  type ApplyPatch = NonNullable<Parameters<typeof useCompanionChatSession>[0]["onApplyThreadPatch"]>;
+  let patch: Parameters<ApplyPatch>[0] | undefined;
+  const noop = () => {};
+  function Probe() {
+    const routing = useAgentRouting();
+    const taskRuntime = useAgentTaskRuntime(llmConfig);
+    const common = { workspaceKey: "test", llmConfig, routing, taskRuntime, setChatMessages: noop, setChatDraft: noop,
+      t: (zh: string) => zh };
+    const storageAndTasks = useCompanionStorageAndTasks({ ...common, open: false, setChatNotice: noop, setChatError: noop });
+    session = useCompanionChatSession({
+      ...common, storageAndTasks, setOpen: noop, setToolsExpanded: noop, initialPending: false, saveRecoveryField: noop,
+      threads: [{ id: target, scopeTag: "companion", title: "分支", updatedAt: new Date().toISOString(),
+        messages: [{ id: "m", role: "user", content: "合成" }], inputMessage: "分支已有草稿", pendingReferences: [], pendingAttachments: [] }],
+      chatMessages: [], chatDraft: draft, chatReferences: [reference], chatAttachments: [attachment],
+      setChatReferences: noop, setChatAttachments: noop, imageCapability: "unknown",
+      chatThreadRef: React.useRef(null), chatComposerRef: React.useRef(null), chatAutoScrollRef: React.useRef(true),
+      onApplyThreadPatch: next => { patch = next; },
+      sendChat: async () => { throw Error("Switching threads must never send a draft"); },
+    });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  try {
+    await flush(() => root.render(h(Probe)));
+    await flush(() => {
+      session.setShareAgentMemory(true);
+      session.setShareResumeContext(true);
+      session.setMountedProjects([{ id: "p", name: "previous", relativePath: "test", detectedStack: [] }]);
+    });
+    assert.ok(session!.shareAgentMemory && session!.shareResumeContext && session!.mountedProjects.length);
+    await flush(() => session.handleSelectThread(target));
+    assert.equal(patch?.draft, "分支已有草稿");
+    assert.deepEqual(patch?.references, []);
+    assert.deepEqual(patch?.attachments, []);
+    assert.equal(patch?.threads?.[0]?.inputMessage, draft);
+    assert.deepEqual(patch?.threads?.[0]?.pendingReferences, [reference]);
+    assert.deepEqual(patch?.threads?.[0]?.pendingAttachments, [attachment]);
+    assert.equal(session!.shareAgentMemory, false);
+    assert.equal(session!.shareResumeContext, false);
+    assert.deepEqual(session!.mountedProjects, []);
+  } finally { await flush(() => root.unmount()); }
+});
+
+test("replay opens in a separate companion thread with the original ledger and preserves the unsent draft", async () => {
+  const { openReplayConversation } = await import("../src/services/agent-task-replay");
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const { FreeChatTaskSchema, FREE_CHAT_DEFAULT_BUDGET } = await import("@better-me/agent-contracts");
+  const ownerId = "11111111-1111-4111-8111-111111111111";
+  activatePrincipal({ id: ownerId, username: "test", displayName: "Test" });
+  const taskId = "ct_" + "a".repeat(32);
+  const parentId = "ct_" + "b".repeat(32);
+  const scope = "synthetic-companion";
+  const now = new Date().toISOString();
+  const reply = { id: "original-reply", role: "assistant", content: "合成第一轮答复" };
+  const task = FreeChatTaskSchema.parse({
+    id: taskId, kind: "free_chat", ownerId, workspaceKey: "companion:" + scope + ":th_saved",
+    rootScopeKey: scope + ":session:th_saved", rootTaskId: parentId, parentTaskId: parentId,
+    objective: "合成历史会话", status: "awaiting_answer", revision: 1, createdAt: now, updatedAt: now,
+    sourceFingerprint: "synthetic", turn: 1, events: [], budget: FREE_CHAT_DEFAULT_BUDGET,
+    usage: { modelCalls: 0, toolCalls: 0, activeMs: 0 }, runtimeBinding: { id: "synthetic", label: "fixture", location: "local" },
+    conversation: { messages: [{ id: "first", role: "user", content: "合成第一轮提问" }, reply] }, reply,
+    replay: { eventSequence: 4, sourceRevision: 7, turn: 1, mode: "restore" },
+  });
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+  const calls: string[] = [];
+  globalThis.fetch = async () => Response.json({ runtimes: [] });
+  const composer = () => dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+  const type = (value: string) => {
+    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer(), value);
+    composer().dispatchEvent(new dom.Event("input", { bubbles: true }));
+  };
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } },
+      h(AgentSidebarProvider, null, h(AgentCompanion, {
+        workspaceKey: scope, llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "fixture", temperature: 0 },
+        onOpenWorkspace: () => {}, onOpenAiConfig: () => {},
+        sendChat: async params => {
+          assert.equal(params.rootScopeKey, task.rootScopeKey);
+          assert.equal(params.workspaceKey, task.workspaceKey);
+          assert.equal(params.messages.at(-2)?.meta?.taskId, task.id);
+          calls.push(params.messages.at(-1)!.content);
+          return { id: "new-answer", role: "assistant", content: "分支新回复" };
+        },
+      })))));
+    await flush(() => type("请保留这条未发送的草稿"));
+    await React.act(async () => {
+      assert.equal(await openReplayConversation(task, { fetch: async () => Response.json({ task }) }), true);
+    });
+    assert.match(dom.document.body.textContent ?? "", /合成第一轮答复/);
+    assert.equal(composer().value, "");
+    assert.deepEqual(calls, []);
+    await flush(() => type("在分支继续"));
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    assert.deepEqual(calls, ["在分支继续"]);
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-thread-history"]')!.click());
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-testid^="thread-history-item-"]')!.click());
+    assert.equal(composer().value, "请保留这条未发送的草稿");
+    assert.deepEqual(calls, ["在分支继续"]);
+  } finally {
+    await flush(() => root.unmount());
+    activatePrincipal(undefined);
+  }
+});
+
+test("AgentCompanion holds a personal skills chart request until permission", async () => {
   globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
   const doc = createInitialDocument("2026-12-06T07:00:00.000Z");
   const view = doc.resumeViews[0]!;
   const resume = projectResume(doc.factBase, view);
-  const request = "我这项目里有集成了3D的工具，你能根据我简历的情况帮我生成一个高级的3D技能雷达图吗";
+  const request = "你会画图吗，给我画一个个人技能图";
   const calls: Array<{ content: string; hasResumeSummary: boolean }> = [];
   dom.document.body.innerHTML = '<div id="fixture"></div>';
   const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
@@ -119,6 +238,128 @@ test("AgentCompanion holds a resume radar request until permission, then dispatc
   }
 });
 
+test("AgentCompanion shows unbound refactor advice inline and opens only real revisions on request", async () => {
+  globalThis.fetch = (async () => Response.json({ runtimes: [] })) as typeof fetch;
+  const doc = createInitialDocument("2026-12-06T07:00:00.000Z");
+  const view = doc.resumeViews[0]!;
+  const resume = projectResume(doc.factBase, view);
+  const advisory = {
+    id: "supplement",
+    sectionLabel: "技术栈匹配",
+    proposedZh: "请补充你实际负责的缓存迁移工作。",
+    rationale: "先确认项目职责。",
+  };
+  const docExperience = doc.factBase.experiences[0]!;
+  const firstClaim = docExperience.claims[0]!;
+  const secondClaim = docExperience.claims[1]!;
+  const edit = {
+    id: "verified-edit",
+    sectionLabel: "缓存迁移",
+    originalText: firstClaim.text.zh,
+    targetRef: { kind: "claim_text", experienceId: docExperience.id, claimId: firstClaim.id, locale: "zh" } as const,
+    proposedZh: "主导缓存迁移与监控方案。",
+    rationale: "明确交付范围。",
+  };
+  let replies = 0;
+  let saves = 0;
+  let openedEditor = 0;
+  let savedHeadline: string | undefined;
+  let savedClaim: string | undefined;
+
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } },
+      h(AgentSidebarProvider, null, h(AgentCompanion, {
+        workspaceKey: "refactor-advice-fixture",
+        llmConfig: { provider: "gemini", baseUrl: "https://example.invalid/v1", apiKey: "fixture-key", model: "fixture", temperature: 0 },
+        resume, factBase: doc.factBase, resumeView: view, document: doc,
+        onApplyRefactorDocument: (candidate) => {
+          saves += 1;
+          savedHeadline = candidate.factBase.profile.headline?.zh;
+          savedClaim = candidate.factBase.experiences[0]?.claims.find((claim) => claim.id === firstClaim.id)?.text.zh;
+          return true;
+        },
+        onNavigateToResume: () => { openedEditor += 1; },
+        onOpenWorkspace: () => {}, onOpenAiConfig: () => {},
+        sendChat: async (params) => {
+          params.messages.forEach((message) => ChatMessageSchema.parse(message));
+          replies += 1;
+          params.onExecutionEvent?.({
+            type: "text_delta", seq: 1, taskId: `refactor-task-${replies}`,
+            timestamp: "2026-12-06T07:01:00Z", text: "已整理建议。",
+          });
+          const modules: BoundResumeRefactorModuleItem[] = replies === 1 ? [advisory] : [edit, advisory];
+          if (replies === 3) modules.push({
+            ...edit, id: "bilingual-edit", sectionLabel: "发布流程", originalText: secondClaim.text.zh,
+            targetRef: { ...edit.targetRef, claimId: secondClaim.id }, proposedZh: "梳理发布流程。",
+            proposedEn: "Documented the release workflow.",
+          });
+          return bindResumeProposalSources({
+            id: `refactor-reply-${replies}`,
+            role: "assistant",
+            content: "已整理建议。",
+            createdAt: "2026-12-06T07:01:00Z",
+            actions: [{
+              type: "resume_refactor_plan", title: "简历优化计划", targetPageBudget: 1, modules,
+              headlineProposal: { zh: "未经核对的抬头建议", rationale: "供参考。" },
+            }],
+          }, params.context?.resumeEditContext);
+        },
+      })))));
+    const composer = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    const latestCard = () => Array.from(dom.document.querySelectorAll('[data-testid="resume-refactor-plan-card"]')).at(-1)!;
+    const canvas = () => dom.document.querySelector('[data-testid="resume-refactor-canvas"]');
+    const submit = async (prompt: string) => {
+      await flush(() => {
+        Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, prompt);
+        composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+      });
+      await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    };
+    await submit("补充求职方向");
+    assert.ok(!canvas(), "advice must not automatically open a diff");
+    assert.equal(replies, 1, dom.document.querySelector(".agent-companion-chat")?.textContent?.slice(-1400));
+    assert.ok(latestCard(), dom.document.querySelector('[data-testid="agent-companion-chat-thread"]')?.textContent ?? "missing chat thread");
+    assert.ok(latestCard().textContent?.includes(advisory.proposedZh), "the actual advice is visible in the reply");
+    assert.ok(!latestCard().querySelector('[data-testid="open-refactor-canvas-btn"]'));
+    await flush(() => latestCard().querySelector<HTMLButtonElement>("button")!.click());
+    assert.equal(openedEditor, 1);
+    assert.equal(replies, 1, "opening the editor does not send another message");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-stage="refactor"]')!.click());
+    assert.ok(!canvas(), "the workflow must not reopen advice as a diff");
+    assert.equal(saves, 0);
+
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="允许 Agent 读取简历字段"]')!.click());
+    await submit("改写缓存迁移经历");
+    assert.ok(!canvas(), "verified edits still wait for explicit review");
+    assert.ok(latestCard().textContent?.includes(edit.originalText));
+    assert.ok(latestCard().textContent?.includes(edit.proposedZh));
+    await flush(() => latestCard().querySelector<HTMLButtonElement>('[data-testid="open-refactor-canvas-btn"]')!.click());
+    assert.ok(canvas()?.textContent?.includes(edit.proposedZh));
+    assert.ok(!canvas()?.textContent?.includes(advisory.proposedZh));
+    assert.ok(!Array.from(canvas()!.querySelectorAll("button")).some((button) => button.textContent === "EN ATS"));
+    assert.equal(saves, 0);
+    await flush(() => canvas()?.querySelector<HTMLButtonElement>('[data-testid="apply-bilingual-refactor-btn"]')!.click());
+    assert.equal(saves, 1);
+    assert.equal(savedClaim, edit.proposedZh);
+    assert.equal(savedHeadline, doc.factBase.profile.headline?.zh, "an unbound headline is never applied with the verified edits");
+    await flush(() => canvas()?.querySelector<HTMLButtonElement>('[aria-label="关闭改写审阅"]')!.click());
+
+    await submit("生成发布流程的改写");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-stage="refactor"]')!.click());
+    const english = Array.from(canvas()!.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent === "EN ATS");
+    assert.ok(english);
+    await flush(() => english.click());
+    assert.ok(canvas()?.textContent?.includes("Documented the release workflow."));
+    assert.ok(canvas()?.textContent?.includes("此项暂无英文稿"));
+    assert.equal(saves, 1);
+
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
 test("AgentCompanion slims chrome, keeps composer 2-row, fixes Step 2 state, and enforces explicit consent on Step 3", async () => {
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
@@ -129,7 +370,7 @@ test("AgentCompanion slims chrome, keeps composer 2-row, fixes Step 2 state, and
   const doc = createInitialDocument("2026-12-06T07:00:00.000Z");
   const view = doc.resumeViews[0]!;
   const resume = projectResume(doc.factBase, view);
-  const sentCalls: Array<{ message: string; authorizeResumeShare?: boolean }> = [];
+  const sentCalls: ChatMessage[] = [];
   let openedWorkspace = 0;
 
   dom.document.body.innerHTML = '<div id="fixture"></div>';
@@ -161,7 +402,7 @@ test("AgentCompanion slims chrome, keeps composer 2-row, fixes Step 2 state, and
               onOpenWorkspace: () => { openedWorkspace += 1; },
               onOpenAiConfig: () => {},
               sendChat: async (params) => {
-                sentCalls.push({ message: params.messages.at(-1)?.content ?? "" });
+                sentCalls.push(params.messages.at(-1)!);
                 return {
                   id: `reply-${sentCalls.length}`,
                   role: "assistant",
@@ -233,7 +474,77 @@ test("AgentCompanion slims chrome, keeps composer 2-row, fixes Step 2 state, and
     );
     await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-stage="refactor"]')!.click());
     assert.equal(sentCalls.length, 1, "after explicit consent, Step 3 dispatches chat request");
+    assert.equal(sentCalls[0]?.requestedAction, "resume_refactor_plan");
+    assert.equal(textarea.value, "", "sending the unchanged workflow draft consumes that draft");
     assert.equal(dom.document.querySelector(".agent-companion-chat-empty"), null, "active conversation hides empty state and starter cards");
+  } finally {
+    await flush(() => root.unmount());
+  }
+});
+
+test("the workflow request survives restore, retry and explicit consent but never attaches to edited or pasted text", async () => {
+  globalThis.fetch = async () => Response.json({ runtimes: [] });
+  const doc = createInitialDocument("2026-12-11T00:00:00.000Z");
+  const view = doc.resumeViews[0]!;
+  const requests: AgentChatRequest[] = [];
+  dom.document.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(dom.document.getElementById("fixture")! as unknown as Element);
+  const render = (key: string) => flush(() => root.render(h(UiPreferencesProvider,
+    { initialPreferences: { locale: "zh", theme: "light" } },
+    h(AgentSidebarProvider, null, h(AgentCompanion, {
+      key, workspaceKey: "workflow-action-draft", resume: projectResume(doc.factBase, view),
+      factBase: doc.factBase, resumeView: view,
+      llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "fixture", temperature: 0 },
+      onOpenWorkspace() {}, onOpenAiConfig() {},
+      sendChat: async request => {
+        requests.push(request);
+        const latest = request.messages.at(-1)!;
+        if (requests.length === 1) throw new FreeChatTaskError("输入保留", "antigravity_acp_error");
+        if (requests.length === 2) return {
+          id: "share-latest", role: "assistant", content: "需要授权。",
+          actions: [{ type: "resume_share_request", title: "共享字段", reason: "核对原文", continuePrompt: latest.content }],
+        };
+        return { id: "done-" + requests.length, role: "assistant", content: "已收到。" };
+      },
+    })))));
+  const composer = () => dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+  const click = (selector: string) => flush(() => dom.document.querySelector<HTMLButtonElement>(selector)!.click());
+  const type = (text: string) => flush(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer(), text);
+    composer().dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+  try {
+    await render("create");
+    await click('[data-stage="refactor"]');
+    const prompt = composer().value;
+    await render("restored");
+    assert.equal(composer().value, prompt);
+    await click('[aria-label="发送消息"]');
+    assert.equal(requests[0]?.messages.at(-1)?.requestedAction, "resume_refactor_plan");
+    assert.equal(requests[0]?.context, undefined);
+    assert.equal(composer().value, prompt);
+    await click('[aria-label="发送消息"]');
+    assert.equal(requests[1]?.messages.at(-1)?.requestedAction, "resume_refactor_plan");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>(".agent-companion-chat-skip-typing")?.click());
+    await render("confirm");
+    await click('[data-testid="approve-resume-share-request"]');
+    const continuation = requests[2]!;
+    assert.ok(continuation.context?.resumeEditContext);
+    assert.equal(continuation.messages.at(-1)?.requestedAction, "resume_refactor_plan");
+    assert.equal(continuation.messages.at(-1)?.content, prompt);
+    await click('[data-testid="agent-companion-new-chat"]');
+    await click('[data-stage="refactor"]');
+    await click('[data-testid="agent-companion-thread-history"]');
+    await click('[data-testid^="thread-history-item-"]');
+    assert.equal(composer().value, "", "a pending action stays with its own conversation");
+    await click('[data-testid="agent-companion-thread-history"]');
+    await click('[data-testid^="thread-history-item-"]');
+    assert.equal(composer().value, prompt);
+    await type("改为只讨论写作方向。");
+    await type(prompt);
+    await click('[aria-label="发送消息"]');
+    assert.equal(requests[3]?.messages.at(-1)?.requestedAction, undefined);
+    assert.equal(requests[3]?.context, undefined);
   } finally {
     await flush(() => root.unmount());
   }

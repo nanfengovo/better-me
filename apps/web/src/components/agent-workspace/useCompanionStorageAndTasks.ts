@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { testLlmConnection, type LlmConfig } from "@better-me/core";
+import { conversationRunTrace, freeChatAgUiProjection, type AgentChatContext, type FreeChatTask, type TaskAgUiProjection } from "@better-me/agent-contracts";
+import { currentPrincipal } from "../../lib/identity";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import { agentStorageIssue } from "../../lib/betterme-agent/storage-issue";
@@ -7,21 +9,34 @@ import { buildCompanionTaskGuidance, type CompanionTaskGuidance } from "../../li
 import type { useAgentRouting } from "../../lib/agent-routing";
 import type { useAgentTaskRuntime } from "../../lib/agent-task-runtime";
 import type { ChatMessage } from "../../services/agent-client";
-import { defaultFreeChatTaskClient } from "../../services/free-chat-task-client";
+import { defaultFreeChatTaskClient, FreeChatTaskError, matchesSharedResume, readSyncedFreeChatTask, restoreCurrentA2ui } from "../../services/free-chat-task-client";
+import { assertTaskScope } from "../../services/agent-task-scope";
+import { resolveSessionRootScopeKey, resolveSessionWorkspaceKey, type ChatThreadSnapshot } from "../../lib/advisor-recovery";
 import { useConfirmOrFallback } from "../ConfirmationDialog";
+import { createInitialExecutionState } from "../agent-visualizer/execution-state";
+import { useLiveExecutionState } from "./useLiveExecutionState";
 import {
   hydrateSavedCompanionMessages,
   mapFreeChatTaskMessages,
+  mergeFreeChatTaskMessages,
   type ProviderCheck,
 } from "./companion-helpers";
 
+type ChatTaskGuidance = CompanionTaskGuidance & {
+  retryFollowUp?: Pick<ChatMessage, "content" | "interviewBriefing" | "requestedAction">;
+};
+
 export interface UseCompanionStorageAndTasksOptions {
   workspaceKey: string;
+  activeThreadId?: string;
+  latestMessageId?: string;
+  threads?: readonly ChatThreadSnapshot[];
   llmConfig: LlmConfig;
   open: boolean;
   routing: ReturnType<typeof useAgentRouting>;
   taskRuntime: ReturnType<typeof useAgentTaskRuntime>;
   setChatMessages: Dispatch<SetStateAction<ChatMessage[]>>;
+  setChatDraft: Dispatch<SetStateAction<string>>;
   setChatNotice: Dispatch<SetStateAction<string>>;
   setChatError: Dispatch<SetStateAction<string>>;
   t: UiTranslator;
@@ -29,16 +44,24 @@ export interface UseCompanionStorageAndTasksOptions {
 
 export function useCompanionStorageAndTasks({
   workspaceKey,
+  activeThreadId,
+  latestMessageId,
+  threads,
   llmConfig,
   open,
   routing,
   taskRuntime,
   setChatMessages,
+  setChatDraft,
   setChatNotice,
   setChatError,
   t,
 }: UseCompanionStorageAndTasksOptions) {
   const { agent, snapshot: agentSnapshot } = useBetterMeAgent();
+  const sessionScope = resolveSessionRootScopeKey(agent?.workspaceKey ?? workspaceKey, activeThreadId);
+  const sessionWorkspace = resolveSessionWorkspaceKey("companion:" + workspaceKey, activeThreadId);
+  const currentSession = useRef(sessionWorkspace);
+  currentSession.current = sessionWorkspace;
   const selection = agentSnapshot?.data.selection;
   const account = !routing?.enabled && selection?.kind === "chatgpt";
   const accountReady = agentSnapshot?.chatGptReady ?? false;
@@ -53,9 +76,56 @@ export function useCompanionStorageAndTasks({
   const [storageExported, setStorageExported] = useState(false);
   const [storageActionError, setStorageActionError] = useState("");
   const storageBannerRef = useRef<HTMLElement>(null);
+  const restoreHistory = useCallback(() => {
+    if (!agentSnapshot) return;
+    const inactive = new Set(threads?.flatMap(thread => thread.messages.map(message => message.id)));
+    const saved = hydrateSavedCompanionMessages(agentSnapshot.data).filter(message => !inactive.has(message.id));
+    if (!saved.length) return;
+    setChatMessages(current => {
+      const visible = new Set(current.map(message => message.id));
+      return [...current, ...saved.filter(message => !visible.has(message.id))];
+    });
+  }, [agentSnapshot, threads, setChatMessages]);
   const prevStorageIssueRef = useRef(false);
-  const [taskGuidance, setTaskGuidance] = useState<CompanionTaskGuidance | null>(null);
-  const [taskRecoveryBusy, setTaskRecoveryBusy] = useState(false);
+  const [taskGuidance, setTaskGuidance] = useState<ChatTaskGuidance | null>(null);
+  const [taskRecovery, setTaskRecovery] = useState<"sync" | "resume" | null>(null);
+  const taskRecoveryBusy = taskRecovery !== null;
+  const [recoveringReply, setRecoveringReply] = useState(false);
+  const { liveExecutionState: recoveryExecutionState, setLiveExecutionState: setRecoveryExecutionState, appendExecutionEvent: appendRecoveryExecutionEvent } = useLiveExecutionState();
+  const [taskProgress, setTaskProgress] = useState<{ workspace: string; state: TaskAgUiProjection } | null>(null);
+  // Owner-only task reads can include a checked suggestion. Keep it separate
+  // from chat history, the public activity stream, and persisted UI recovery.
+  const [reading, setReading] = useState<{
+    workspace: string; taskId: string; ownerId: string; content: string;
+    resume: Pick<AgentChatContext, "resumeSummary" | "resumeEditContext">;
+  }>();
+  const clearReading = useCallback(() => setReading(undefined), []);
+  const onReadingTask = useCallback((task: FreeChatTask, requestId: string) => {
+    if (currentSession.current !== sessionWorkspace) return;
+    const preview = task.readingPreview;
+    const request = task.conversation.messages.at(-1);
+    const context = task.conversation.context;
+    if (!preview || task.status !== "running" || task.workspaceKey !== sessionWorkspace || task.rootScopeKey !== sessionScope
+        || task.ownerId !== currentPrincipal()?.id || request?.role !== "user" || request.id !== requestId
+        || task.turn !== preview.turn || task.sourceFingerprint !== preview.sourceFingerprint || !context?.resumeEditContext) {
+      clearReading();
+      return;
+    }
+    setReading(previous => previous?.taskId === task.id && previous.content === preview.content ? previous : {
+      workspace: sessionWorkspace, taskId: task.id, ownerId: task.ownerId, content: preview.content,
+      resume: { resumeSummary: context.resumeSummary, resumeEditContext: context.resumeEditContext },
+    });
+  }, [clearReading, sessionScope, sessionWorkspace]);
+  const onTaskProgress = useCallback((state: TaskAgUiProjection) => {
+    if (currentSession.current !== sessionWorkspace) return;
+    if (state.status !== "running") clearReading();
+    setTaskProgress(previous => previous?.workspace === sessionWorkspace && previous.state.taskId === state.taskId
+      && (previous.state.revision > state.revision || previous.state.cursor > state.cursor) ? previous : { workspace: sessionWorkspace, state });
+  }, [sessionWorkspace, clearReading]);
+  const clearTaskProgress = useCallback(() => {
+    setTaskProgress(null);
+    clearReading();
+  }, [clearReading]);
   const taskBannerRef = useRef<HTMLElement>(null);
   const syncedTaskHistoryRef = useRef<{ taskId: string; messages: ChatMessage[] } | null>(null);
   const hydratedScope = useRef<string | undefined>(undefined);
@@ -66,11 +136,8 @@ export function useCompanionStorageAndTasks({
   useEffect(() => {
     if (!agent || !agentSnapshot?.ready || agentSnapshot.error || hydratedScope.current === agent.workspaceKey) return;
     hydratedScope.current = agent.workspaceKey;
-    const saved = hydrateSavedCompanionMessages(agentSnapshot.data);
-    if (saved.length) {
-      setChatMessages((current) => [...current, ...saved.filter((message) => !current.some((item) => item.id === message.id))]);
-    }
-  }, [agent, agentSnapshot, setChatMessages]);
+    restoreHistory();
+  }, [agent, agentSnapshot, restoreHistory]);
 
   useEffect(() => {
     const hadIssue = prevStorageIssueRef.current;
@@ -82,16 +149,10 @@ export function useCompanionStorageAndTasks({
       setChatError("");
       if (agent && agentSnapshot?.ready && !agentSnapshot.error) {
         hydratedScope.current = agent.workspaceKey;
-        const saved = hydrateSavedCompanionMessages(agentSnapshot.data);
-        if (saved.length) {
-          setChatMessages((current) => [
-            ...current,
-            ...saved.filter((message) => !current.some((item) => item.id === message.id)),
-          ]);
-        }
+        restoreHistory();
       }
     }
-  }, [agent, agentSnapshot, agentStorageAlert, setChatError, setChatMessages]);
+  }, [agent, agentSnapshot, agentStorageAlert, setChatError, restoreHistory]);
 
   const handleExportAgentRecords = useCallback(() => {
     if (!agentSnapshot) return;
@@ -199,58 +260,129 @@ export function useCompanionStorageAndTasks({
 
   useEffect(() => () => providerAbortRef.current?.abort(), []);
 
+  // A delayed read must not replace a new conversation or its send history.
+  const syncController = useRef<AbortController | null>(null);
+  useEffect(() => () => syncController.current?.abort(), [sessionScope, sessionWorkspace, latestMessageId]);
+
   const handleSyncTaskHistory = useCallback(
-    async (taskId: string) => {
-      if (!taskId || taskRecoveryBusy) return;
-      setTaskRecoveryBusy(true);
+    async (taskId: string, expectedReplyId?: string) => {
+      if (!taskId || taskRecoveryBusy || syncController.current || (expectedReplyId && expectedReplyId !== latestMessageId)) return;
+      const controller = new AbortController();
+      syncController.current = controller;
+      setTaskRecovery("sync");
       setChatError("");
       try {
-        const task = await defaultFreeChatTaskClient.get(taskId);
-        const synced = mapFreeChatTaskMessages(task, true);
+        const task = await readSyncedFreeChatTask(taskId, sessionWorkspace, sessionScope, expectedReplyId, controller.signal);
+        if (controller.signal.aborted || currentSession.current !== sessionWorkspace) return;
+        const synced = mapFreeChatTaskMessages(task, true, task.reply?.id);
         syncedTaskHistoryRef.current = { taskId: task.id, messages: synced };
-        setChatMessages(synced);
-        setTaskGuidance(null);
-        setChatNotice(
-          task.status === "running"
-            ? t("已同步后台记录：上一轮仍在运行中，请稍候查看。", "Synced task history: the previous turn is still running.")
-            : t("已同步后台原对话记录；现在可以继续发送，或点击上方「新对话」开启新会话。", "Synced the original conversation history. You can continue sending or start a new chat."),
-        );
+        setChatMessages(current => expectedReplyId !== undefined
+          ? restoreCurrentA2ui(task, current) : mergeFreeChatTaskMessages(task, current));
+        onTaskProgress(freeChatAgUiProjection(task));
+        const code = task.status === "running" ? "chat_turn_running"
+          : task.error ?? (task.status === "paused" ? "chat_turn_paused" : undefined);
+        const guidance = code ? buildCompanionTaskGuidance(
+          new FreeChatTaskError(code, code, task.id), t, Boolean(task.conversation.context?.resumeEditContext),
+        ) : null;
+        setTaskGuidance(current => guidance && current?.code === guidance.code && current.retryFollowUp
+          ? { ...guidance, retryFollowUp: current.retryFollowUp }
+          : guidance ?? null);
+        setChatNotice(t("已同步原对话的后台记录。", "Synced the saved conversation history."));
       } catch (failure) {
+        if (controller.signal.aborted) return;
         setChatError(failure instanceof Error ? failure.message : t("同步原对话失败，建议直接开启新对话。", "Failed to sync history; try starting a new chat."));
       } finally {
-        setTaskRecoveryBusy(false);
+        syncController.current = null;
+        setTaskRecovery(null);
       }
     },
-    [setChatError, setChatMessages, setChatNotice, t, taskRecoveryBusy],
+    [latestMessageId, onTaskProgress, sessionScope, sessionWorkspace, setChatError, setChatMessages, setChatNotice, t, taskRecoveryBusy],
   );
 
+  const readReplyTrace = useCallback(async (taskId: string, messageId: string, signal: AbortSignal) => {
+    const task = await defaultFreeChatTaskClient.get(taskId, signal);
+    assertTaskScope(task, sessionScope);
+    if (task.workspaceKey !== sessionWorkspace || currentSession.current !== sessionWorkspace) return;
+    const reply = task.conversation.messages.find(message => message.id === messageId && message.role === "assistant");
+    if (!reply?.createdAt) return undefined;
+    return reply.meta?.runTrace ?? conversationRunTrace(task.events, reply.createdAt);
+  }, [sessionScope, sessionWorkspace]);
+
   const handleResumeTask = useCallback(
-    async (taskId: string) => {
+    async (taskId: string, readSharing: () => {
+      resume?: Pick<AgentChatContext, "resumeSummary" | "resumeEditContext">;
+      memory: boolean;
+      projects: boolean;
+    }, expectedDraft?: Pick<ChatMessage, "content" | "requestedAction" | "references" | "attachments">) => {
       if (!taskId || taskRecoveryBusy) return;
-      setTaskRecoveryBusy(true);
+      setTaskRecovery("resume");
       setChatError("");
       try {
         const task = await defaultFreeChatTaskClient.get(taskId);
+        assertTaskScope(task, sessionScope);
+        if (task.workspaceKey !== sessionWorkspace || currentSession.current !== sessionWorkspace) return;
+        if (task.status === "running") throw new FreeChatTaskError("上一轮仍在执行。", "chat_turn_running", taskId);
+        const submitted = task.conversation.messages.at(-1);
+        if (expectedDraft !== undefined && (submitted?.role !== "user" || submitted.content.trim() !== expectedDraft.content.trim()
+            || submitted.requestedAction !== expectedDraft.requestedAction
+            || JSON.stringify(submitted.attachments ?? []) !== JSON.stringify(expectedDraft.attachments ?? [])
+            || JSON.stringify(submitted.references ?? []) !== JSON.stringify(expectedDraft.references ?? []))) {
+          setChatError(t("草稿与上次发送的内容有差异。可以先在原任务重试上次输入，当前草稿会保留。", "Your draft differs from the previous submission. Retry the saved turn first to keep your current draft."));
+          return;
+        }
+        const context = task.conversation.context;
+        if (context?.investigation) {
+          setChatError(t("上次的目录选择只对当条消息有效。请在「本轮资料」重新勾选后发送。", "The previous selection was for one message. Select folders again under Turn sources before sending."));
+          return;
+        }
+        const sharing = readSharing();
+        if (context && !matchesSharedResume(context, sharing.resume)) {
+          setChatError(t("当前简历或授权已变化。请保留草稿另开对话，重新确认可用资料。", "Resume access or content changed. Keep the draft and confirm the current material in a new chat."));
+          return;
+        }
+        if ((context?.sharedMemory && !sharing.memory) || (context?.harvestedProjects?.length && !sharing.projects)) {
+          setChatError(t("原请求含有当前未共享的资料。可切换模型后选择仅携带对话文字。", "The saved turn includes material that is currently unshared. You can switch models and carry chat text only."));
+          return;
+        }
+        taskRuntime.assertSelected();
+        clearTaskProgress();
+        setRecoveryExecutionState(createInitialExecutionState({ taskId, phase: "thinking", model: taskRuntime.label }));
+        setRecoveringReply(true);
         const resumed = await defaultFreeChatTaskClient.resume({
           task,
-          rootScopeKey: agent?.workspaceKey ?? workspaceKey,
+          rootScopeKey: sessionScope,
           runtime: taskRuntime.runtime,
           preferredRuntimeId: taskRuntime.preferredRuntimeId,
+          onTask: updated => {
+            if (updated.id === taskId && submitted?.role === "user") onReadingTask(updated, submitted.id);
+          },
+          onAgUiState: onTaskProgress,
+          onExecutionEvent: appendRecoveryExecutionEvent,
         });
-        const synced = mapFreeChatTaskMessages(resumed, false);
+        if (currentSession.current !== sessionWorkspace) return;
+        if (resumed.status !== "awaiting_answer" || !resumed.reply) {
+          setTaskGuidance(buildCompanionTaskGuidance(new FreeChatTaskError("本轮仍未完成。", resumed.error ?? "task_not_runnable", resumed.id), t, Boolean(sharing.resume)) ?? null);
+          return;
+        }
+        const synced = mapFreeChatTaskMessages(resumed, false, resumed.reply.id);
         syncedTaskHistoryRef.current = { taskId: resumed.id, messages: synced };
-        setChatMessages(synced);
+        setChatMessages(current => mergeFreeChatTaskMessages(resumed, current));
+        if (submitted?.role === "user" && !submitted.interviewBriefing) {
+          setChatDraft(current => current.trim() === submitted.content.trim() ? "" : current);
+        }
         setTaskGuidance(null);
         setChatNotice(t("原对话任务已恢复并同步最新结果。", "Resumed the previous task and synced its latest result."));
       } catch (failure) {
-        const nextGuidance = buildCompanionTaskGuidance(failure, t);
+        const nextGuidance = buildCompanionTaskGuidance(failure, t, Boolean(readSharing().resume));
         if (nextGuidance) setTaskGuidance(nextGuidance);
         else setChatError(failure instanceof Error ? failure.message : t("恢复原对话失败，建议直接开启新对话。", "Could not resume task; try starting a new chat."));
       } finally {
-        setTaskRecoveryBusy(false);
+        clearReading();
+        setRecoveringReply(false);
+        setTaskRecovery(null);
       }
     },
-    [agent?.workspaceKey, setChatError, setChatMessages, setChatNotice, t, taskRecoveryBusy, taskRuntime.preferredRuntimeId, taskRuntime.runtime, workspaceKey],
+    [appendRecoveryExecutionEvent, clearReading, clearTaskProgress, onReadingTask, onTaskProgress, sessionScope, sessionWorkspace, setChatDraft, setChatError, setChatMessages, setChatNotice, setRecoveryExecutionState, t, taskRecoveryBusy, taskRuntime],
   );
 
   return {
@@ -264,6 +396,16 @@ export function useCompanionStorageAndTasks({
     taskGuidance,
     setTaskGuidance,
     taskRecoveryBusy,
+    taskRecovery,
+    recoveringReply,
+    recoveryExecutionState,
+    taskProgress: taskProgress?.workspace === sessionWorkspace ? taskProgress.state : undefined,
+    reading: reading?.workspace === sessionWorkspace && reading.ownerId === currentPrincipal()?.id ? reading : undefined,
+    onReadingTask,
+    clearReading,
+    onTaskProgress,
+    clearTaskProgress,
+    readReplyTrace,
     taskBannerRef,
     syncedTaskHistoryRef,
     providerCheck,
