@@ -17,13 +17,23 @@ import {
 } from "./android-scrcpy.js";
 import {
   createIosStreamEngine,
-  isDarwinScreenCaptureKitSupported,
   parseIosHelperStatusOutput,
   parseSwiftStreamBinaryPackets,
   resolveAgentHostSwiftCandidates,
+  resolvePackagedMirrorHelper,
   type IosLivePngFrame,
   type IosMirrorAnchorRect,
 } from "./ios-stream.js";
+import {
+  isDarwinScreenCaptureKitSupported,
+  parseSystemProfilerUsbIosDevices,
+  type HostDeviceMirrorStatus,
+  type IosStreamEngineStatus,
+  type MirrorLaunchTarget,
+  type MirrorPermissionState,
+  type MirrorPrivacyPane,
+  type UsbIosDevice,
+} from "./darwin-usb-probe.js";
 import {
   attachDeviceMirrorWsServer,
   createMirrorWsConnection,
@@ -58,6 +68,7 @@ export {
   parseMirrorClientControlMessage,
   parseScrcpyVersionOutput,
   parseSwiftStreamBinaryPackets,
+  parseSystemProfilerUsbIosDevices,
   resolveAgentHostSwiftCandidates,
   ScrcpyVideoStreamDemuxer,
   STREAM_FLAG_CONFIG,
@@ -67,48 +78,21 @@ export {
   STRICT_ADB_WIFI_ADDRESS_RE,
   type AndroidDeviceInfo,
   type AndroidMirrorStatus,
+  type HostDeviceMirrorStatus,
   type IosLivePngFrame,
   type IosMirrorAnchorRect,
+  type IosStreamEngineStatus,
   type MirrorClientControlMessage,
+  type MirrorLaunchTarget,
+  type MirrorPermissionState,
+  type MirrorPrivacyPane,
   type MirrorServerTextMessage,
   type MirrorStreamDeviceType,
   type MirrorWsConnection,
   type StreamTicketRecord,
   type StreamTicketRequest,
+  type UsbIosDevice,
 };
-
-export type MirrorPermissionState = "granted" | "denied" | "unknown";
-export type MirrorLaunchTarget = "iphone-mirroring" | "quicktime";
-export type MirrorPrivacyPane = "screen-recording" | "accessibility";
-
-export interface UsbIosDevice {
-  name: string;
-  serialSuffix?: string;
-  productId?: string;
-}
-
-export interface IosStreamEngineStatus {
-  screenCaptureKitAvailable: boolean;
-  helperBinaryReady: boolean;
-  windowBounds?: { width: number; height: number } | null;
-}
-
-export interface HostDeviceMirrorStatus {
-  platform: string;
-  iphoneMirroringAppInstalled: boolean;
-  iphoneMirroringRunning: boolean;
-  iphoneMirroringWindowFound: boolean;
-  iphoneMirroringBundleId: "com.apple.ScreenContinuity";
-  quickTimeInstalled: boolean;
-  usbIosDevices: UsbIosDevice[];
-  permissions: {
-    screenRecording: MirrorPermissionState;
-    accessibility: MirrorPermissionState;
-  };
-  iosStreamEngine: IosStreamEngineStatus;
-  android: AndroidMirrorStatus;
-  checkedAt: number;
-}
 
 export interface ExecFileResult {
   code: number;
@@ -222,85 +206,13 @@ const defaultExecFile: ExecFileRunner = (file, args, { timeoutMs }) =>
     );
   });
 
-function maskSerialSuffix(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const cleaned = raw.replace(/[^A-Za-z0-9]/g, "");
-  if (cleaned.length < 4) return undefined;
-  return cleaned.slice(-4);
-}
-
-function normalizeProductId(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const match = raw.trim().match(/0x[0-9a-fA-F]+/);
-  return match ? match[0].toLowerCase() : undefined;
-}
-
-function isAppleIosUsbNode(node: Record<string, unknown>): boolean {
-  const rawName = typeof node._name === "string" ? node._name.trim() : "";
-  if (!rawName || !/\b(?:iPhone|iPad)\b/i.test(rawName)) {
-    return false;
-  }
-  const vendor = typeof node.vendor_id === "string" ? node.vendor_id : "";
-  const manufacturer = typeof node.manufacturer === "string" ? node.manufacturer : "";
-  const productId = normalizeProductId(node.product_id) ?? "";
-
-  if (vendor || manufacturer) {
-    return /0x05ac|apple_vendor_id|apple/i.test(vendor) || /apple/i.test(manufacturer);
-  }
-  return /^0x12[0-9a-f]{2}$/i.test(productId);
-}
-
-export function parseSystemProfilerUsbIosDevices(stdout: string): UsbIosDevice[] {
-  if (!stdout.trim()) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return [];
-  }
-  if (!parsed || typeof parsed !== "object") return [];
-  const rootItems = (parsed as { SPUSBDataType?: unknown }).SPUSBDataType;
-  if (!Array.isArray(rootItems)) return [];
-
-  const found: UsbIosDevice[] = [];
-  const seen = new Set<string>();
-
-  const walk = (items: unknown[], depth: number): void => {
-    if (depth > 16) return;
-    for (const entry of items) {
-      if (!entry || typeof entry !== "object") continue;
-      const record = entry as Record<string, unknown>;
-      if (isAppleIosUsbNode(record)) {
-        const name = String(record._name).trim();
-        const rawSerial = typeof record.serial_num === "string" ? record.serial_num.trim() : "";
-        const serialSuffix = maskSerialSuffix(rawSerial);
-        const productId = normalizeProductId(record.product_id);
-        const dedupeKey = rawSerial
-          ? `serial:${rawSerial}`
-          : `device:${name}:${productId ?? ""}`;
-        if (!seen.has(dedupeKey)) {
-          seen.add(dedupeKey);
-          const device: UsbIosDevice = { name };
-          if (serialSuffix) device.serialSuffix = serialSuffix;
-          if (productId) device.productId = productId;
-          found.push(device);
-        }
-      }
-      if (Array.isArray(record._items)) {
-        walk(record._items, depth + 1);
-      }
-    }
-  };
-
-  walk(rootItems, 0);
-  return found;
-}
-
 function normalizePermissionState(value: unknown): MirrorPermissionState {
   return value === "granted" || value === "denied" || value === "unknown" ? value : "unknown";
 }
 
 function defaultHelperCandidates(): string[] {
+  const packaged = resolvePackagedMirrorHelper();
+  if (packaged) return [packaged];
   const home = os.homedir();
   const candidates: string[] = [];
   if (process.env.BETTERME_IPHONE_MIRROR_HELPER && path.isAbsolute(process.env.BETTERME_IPHONE_MIRROR_HELPER)) {
@@ -398,6 +310,7 @@ export function createDeviceMirrorService(deps: DeviceMirrorServiceDeps = {}): D
     iphoneMirroringWindowFound?: boolean;
     permissions?: { screenRecording: MirrorPermissionState; accessibility: MirrorPermissionState };
     usbIosDevices?: UsbIosDevice[];
+    windowId?: number;
     windowBounds?: { width: number; height: number } | null;
     helperBinaryReady: boolean;
   } | null> => {
@@ -409,6 +322,7 @@ export function createDeviceMirrorService(deps: DeviceMirrorServiceDeps = {}): D
           iphoneMirroringWindowFound: compiledStatus.iphoneMirroringWindowFound,
           permissions: compiledStatus.permissions,
           usbIosDevices: compiledStatus.usbIosDevices,
+          windowId: compiledStatus.window?.windowId,
           windowBounds: compiledStatus.window
             ? { width: compiledStatus.window.width, height: compiledStatus.window.height }
             : null,
@@ -432,6 +346,7 @@ export function createDeviceMirrorService(deps: DeviceMirrorServiceDeps = {}): D
             accessibility: normalizePermissionState(parsed.permissions.accessibility),
           },
           usbIosDevices: parsed.usbIosDevices,
+          windowId: parsed.window?.windowId,
           windowBounds: parsed.window ? { width: parsed.window.width, height: parsed.window.height } : null,
           helperBinaryReady: true,
         };
@@ -520,6 +435,7 @@ export function createDeviceMirrorService(deps: DeviceMirrorServiceDeps = {}): D
       iosStreamEngine: {
         screenCaptureKitAvailable,
         helperBinaryReady,
+        ...(helperStatus?.windowId ? { windowId: helperStatus.windowId } : {}),
         windowBounds: helperStatus?.windowBounds ?? null,
       },
       android: androidStatus,

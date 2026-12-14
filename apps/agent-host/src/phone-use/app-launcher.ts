@@ -1,6 +1,6 @@
 import { PHONE_APP_CATALOG } from "./app-catalog.js";
 import { sweepIosHomeForAppLaunch } from "./ios-home-sweep-launcher.js";
-import { closeIosSpotlight, openVerifiedIosSpotlight, probePlatformInSpotlight } from "./ios-spotlight.js";
+import { closeIosSpotlight, openVerifiedIosSpotlight, parseIosSpotlightDiscovery, probePlatformInSpotlight } from "./ios-spotlight.js";
 import { exitJiggleModeIfNeeded, isSpotlightOpen, tryReconnectContinuityIfEnded } from "./ios-surface-guards.js";
 import { hasPinyinCandidateBar, hasRecruitmentDetailChrome, type PhoneNavigatorContext } from "./navigator-types.js";
 import { classifyScreenState, dismissBenignPopups } from "./screen-classifier.js";
@@ -423,8 +423,13 @@ export async function runLaunchApp(
       if (spParsed.installState === "installed") {
         const pinyinStillOpen = Boolean(probe.obs && hasPinyinCandidateBar(probe.obs.blocks));
         if (pinyinStillOpen) {
-          await ctx.driver.key({ key: "enter", deviceType, serial });
-          if (ctx.settleMs > 0) await ctx.sleep(Math.min(ctx.settleMs, 180));
+          const commit = await ctx.driver.key({ key: "enter", deviceType, serial });
+          if (ctx.settleMs > 0) await ctx.sleep(ctx.settleMs);
+          const confirmed = await ctx.driver.observe({ platform, deviceType, serial });
+          if (!commit.ok || !confirmed.ok || confirmed.humanGate || hasPinyinCandidateBar(confirmed.blocks) ||
+              parseIosSpotlightDiscovery(platform, confirmed.blocks).installState !== "installed") {
+            return verifyFg(platform, deviceType, serial, trace, status.discoveredApps, confirmed);
+          }
         }
         const enterRes = await ctx.driver.key({ key: "enter", deviceType, serial });
         trace.push(
@@ -445,10 +450,13 @@ export async function runLaunchApp(
           }
         }
 
-        if ((!enterRes.ok || (checkObs?.ok && isSpotlightOpen(checkObs.blocks))) && spParsed.tapCenter) {
+        if (!enterRes.ok) checkObs = await ctx.driver.observe({ platform, deviceType, serial });
+        const currentHit = checkObs?.ok && !checkObs.humanGate
+          ? parseIosSpotlightDiscovery(platform, checkObs.blocks) : undefined;
+        if (currentHit?.installState === "installed" && currentHit.tapCenter) {
           const tapRes = await ctx.driver.tap({
-            x: spParsed.tapCenter[0],
-            y: spParsed.tapCenter[1],
+            x: currentHit.tapCenter[0],
+            y: currentHit.tapCenter[1],
             deviceType,
             serial,
           });

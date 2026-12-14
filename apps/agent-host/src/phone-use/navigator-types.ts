@@ -69,6 +69,14 @@ export const SEARCH_INPUT_CUE_RE =
 export const WRONG_TAB_MESSAGE_CUE_RE =
   /^(?:新招呼|未读|沟通中|看过我|对我感兴趣|全部消息|全部聊天|聊天|互动|messaging|focused|other)$/iu;
 
+export function hasMessageComposer(blocks: readonly PhoneOcrBlock[]): boolean {
+  return blocks.some(({ text, center: [, y] }) => {
+    const label = cleanText(text);
+    return /^(?:聊天记录|搜索聊天记录)$/u.test(label) ||
+      (y > 0.4 && /^(?:发送|发消息|输入消息.*|常用语|说点什么.*|send|type a message.*)$/iu.test(label));
+  });
+}
+
 export const WRONG_TAB_PROFILE_CUE_RE =
   /^(?:在线简历|附件简历|沟通过|待面试|已投递|我的收藏|求职意向|我的简历|个人中心|简历刷新|求职助手|view\s+profile|my\s+items)$/iu;
 
@@ -86,6 +94,53 @@ export const IOS_JIGGLE_EDIT_RE = /^(?:编辑|edit)$/iu;
 export const IOS_JIGGLE_DONE_RE = /^(?:完成|done)$/iu;
 export const CONTINUITY_RECONNECT_BTN_RE =
   /^(?:连接|重新连接|再试一次|重试|connect|reconnect|try\s+again)$/iu;
+
+function hasBossTitle(blocks: readonly PhoneOcrBlock[]) {
+  return blocks.some(b => b.center[1] < 0.11 && Math.abs(b.center[0] - 0.5) < 0.12 &&
+    /^boss\s*直聘$/iu.test(cleanText(b.text)));
+}
+
+// The search results have a Jobs / Companies tab row instead of a bottom
+// navigation bar. Numbers on the last card can look like IME suggestions.
+export function bossResultsQuery(blocks: readonly PhoneOcrBlock[]) {
+  if (!hasBossTitle(blocks)) return;
+  const jobs = blocks.find(b => b.center[0] < 0.19 && b.center[1] > 0.14 &&
+    b.center[1] < 0.22 && cleanText(b.text) === "职位");
+  if (!jobs || !blocks.some(b => b.center[0] > jobs.center[0] && b.center[0] < 0.38 &&
+      Math.abs(b.center[1] - jobs.center[1]) < 0.012 && cleanText(b.text) === "公司")) return;
+  return blocks.find(b => b.center[0] > 0.13 && b.center[0] < 0.76 &&
+    Math.abs(b.center[1] - (jobs.center[1] - 0.052)) < 0.015 && !STATUS_BAR_NOISE_RE.test(cleanText(b.text)));
+}
+
+// BOSS uses a two-line search box on smaller iPhones. Topics below look like
+// a home-screen icon grid. Require both the app header and aligned controls.
+export function bossSearchLayout(blocks: readonly PhoneOcrBlock[]) {
+  if (!hasBossTitle(blocks)) return null;
+  const submit = blocks.find(b => b.center[0] > 0.74 && b.center[1] > 0.15 && b.center[1] < 0.22 &&
+    cleanText(b.text) === "搜索");
+  const history = blocks.some(b => b.center[1] > 0.21 && cleanText(b.text) === "历史搜索");
+  const discovery = blocks.some(b => cleanText(b.text) === "搜索发现");
+  // The hardware keyboard's inline candidate strip can cover the entire
+  // submit row. Never infer the position of an obscured Search button.
+  if (!submit) {
+    const candidate = blocks.find(b => b.center[0] > 0.2 && b.center[0] < 0.58 &&
+      b.center[1] > 0.16 && b.center[1] < 0.21 && /^1\s+\S/u.test(cleanText(b.text)));
+    if (!candidate) return null;
+    const second = blocks.some(b => b.center[0] > 0.5 && b.center[0] < 0.85 &&
+      Math.abs(b.center[1] - candidate.center[1]) < 0.012 && /^2(?:\s|$)/u.test(cleanText(b.text)));
+    const candidateText = cleanText(candidate.text).replace(/^1\s+/u, "").toLowerCase();
+    const exactField = blocks.some(b => b.center[0] > 0.13 && b.center[0] < 0.78 &&
+      Math.abs(b.center[1] - candidate.center[1] + 0.038) < 0.015 &&
+      cleanText(b.text).replace(/^[‹<〈]|[|｜]$/gu, "").toLowerCase() === candidateText);
+    if (!second && !exactField) return null;
+    if (!(history && discovery) && !blocks.some(b => b.center[1] > 0.22 && cleanText(b.text) === "职位")) return null;
+    return { fieldY: candidate.center[1] - 0.038, showingSuggestions: false, candidate };
+  }
+  const modeToggle = blocks.some(b => b.center[0] < 0.44 && Math.abs(b.center[1] - submit.center[1]) < 0.014 &&
+    /闪闪|^ai\s*问/iu.test(cleanText(b.text)));
+  if (!modeToggle && !(history && discovery)) return null;
+  return { fieldY: submit.center[1] - 0.04, showingSuggestions: history && discovery };
+}
 
 export const MAX_HOME_SWEEP_PAGES = 16;
 export const HOME_GRID_COL_CENTERS = [0.155, 0.385, 0.615, 0.845] as const;
@@ -109,6 +164,21 @@ export interface ScreenStateClassification {
   submitSearchTarget?: { text: string; center: [number, number] };
   currentQueryText?: string;
   visibleAppIcons: VisibleHomeAppIcon[];
+}
+
+// Vision can suggest a control. The current frame decides whether it is
+// still a valid navigation target when the suggestion arrives.
+export function matchesNavigationControl(
+  page: ScreenStateClassification,
+  point: { x: number; y: number },
+): boolean {
+  if (page.humanGate) return false;
+  if (page.state === "target_app_job_detail") {
+    return point.x <= 0.18 && point.y >= 0.045 && point.y <= 0.13;
+  }
+  const target = page.state === "target_app_wrong_tab" ? page.jobTabTarget
+    : page.state === "benign_popup" ? page.dismissTarget : undefined;
+  return !!target && Math.abs(point.x - target.center[0]) < 0.04 && Math.abs(point.y - target.center[1]) < 0.025;
 }
 
 export interface IosSpotlightDiscoveryParse {

@@ -1,9 +1,12 @@
 import { PHONE_APP_CATALOG } from "./app-catalog.js";
 import {
+  bossResultsQuery,
+  bossSearchLayout,
   clamp,
   cleanText,
   CONTINUITY_RECONNECT_BTN_RE,
   hasBottomRecruitmentTabBar,
+  hasMessageComposer,
   hasRecruitmentDetailChrome,
   HOME_LIBRARY_RE,
   IOS_HOME_WIDGET_OR_APP_RE,
@@ -23,7 +26,7 @@ import {
   type PhoneNavigatorContext,
   type VisibleHomeAppIcon,
 } from "./navigator-types.js";
-import { detectHumanGateFromBlocks } from "./platform-parsers.js";
+import { detectHumanGateFromBlocks, pausedMirrorButton } from "./platform-parsers.js";
 import {
   PHONE_PLATFORMS,
   type PhoneActionTraceEntry,
@@ -44,6 +47,10 @@ export function detectVisibleHomeAppIcons(blocks: readonly PhoneOcrBlock[]): Vis
     const width = block.bbox[2] - block.bbox[0];
     if (!text || text.length > 28 || width > 0.36) continue;
     if (block.center[1] < 0.07 || block.center[1] > 0.96) continue;
+    // The title of the mirrored app can sit between the clock and battery.
+    // A transient search overlay must never turn that title into a launcher.
+    if (block.center[1] < 0.11 && Math.abs(block.center[0] - 0.5) < 0.09 &&
+        /^boss\s*直聘$/iu.test(text)) continue;
 
     for (const platform of PHONE_PLATFORMS) {
       if (seen.has(platform)) continue;
@@ -141,7 +148,8 @@ export function detectVisibleHomeAppIcons(blocks: readonly PhoneOcrBlock[]): Vis
 
 export function looksLikeHomeScreen(blocks: readonly PhoneOcrBlock[]): boolean {
   if (!blocks.length) return false;
-  if (hasBottomRecruitmentTabBar(blocks) || hasRecruitmentDetailChrome(blocks)) return false;
+  if (hasBottomRecruitmentTabBar(blocks) || hasRecruitmentDetailChrome(blocks) ||
+      bossSearchLayout(blocks) || bossResultsQuery(blocks)) return false;
 
   const hasSpotlightOverlayCues = blocks.some((b) => {
     const t = cleanText(b.text);
@@ -222,8 +230,9 @@ export function isIosHomeJiggleMode(blocks: readonly PhoneOcrBlock[]): boolean {
 }
 
 export function isSpotlightOpen(blocks: readonly PhoneOcrBlock[]): boolean {
-  if (!blocks.length) return false;
-  if (hasBottomRecruitmentTabBar(blocks) || hasRecruitmentDetailChrome(blocks)) return false;
+  if (!blocks.length || hasMessageComposer(blocks)) return false;
+  if (hasBottomRecruitmentTabBar(blocks) || hasRecruitmentDetailChrome(blocks) ||
+      bossSearchLayout(blocks) || bossResultsQuery(blocks)) return false;
 
   if (blocks.some((b) => SPOTLIGHT_SECTION_RE.test(cleanText(b.text)))) {
     return true;
@@ -241,7 +250,11 @@ export function isSpotlightOpen(blocks: readonly PhoneOcrBlock[]): boolean {
     return true;
   }
 
-  const hasInAppSearchCue = blocks.some((b) => SEARCH_INPUT_CUE_RE.test(cleanText(b.text)));
+  const hasInAppSearchCue = blocks.some((b) => {
+    const text = cleanText(b.text);
+    return SEARCH_INPUT_CUE_RE.test(text) || text === "聊天" ||
+      (b.center[1] < 0.07 && PHONE_PLATFORMS.some(p => PHONE_APP_CATALOG[p].inAppBrandRegex.test(text)));
+  });
   if (hasInAppSearchCue || looksLikeHomeScreen(blocks)) {
     return false;
   }
@@ -249,7 +262,8 @@ export function isSpotlightOpen(blocks: readonly PhoneOcrBlock[]): boolean {
   const hasSpotlightCancel = blocks.some(
     (b) => /^(?:取消|cancel)$/iu.test(cleanText(b.text)) && (b.center[1] < 0.25 || b.center[1] > 0.78),
   );
-  if (hasSpotlightCancel) {
+  if (hasSpotlightCancel && blocks.some(b =>
+    b.center[1] < 0.2 && b.center[0] < 0.72 && /^(?:搜索|search)$/iu.test(cleanText(b.text)))) {
     return true;
   }
 
@@ -257,7 +271,7 @@ export function isSpotlightOpen(blocks: readonly PhoneOcrBlock[]): boolean {
     if (b.center[1] < 0.84) return false;
     const t = cleanText(b.text);
     return (
-      /^(?:搜索|search|Q)$/iu.test(t) ||
+      (b.center[0] < 0.72 && /^(?:搜索(?:\s*iPhone)?|search(?:\s*iPhone)?|Q)$/iu.test(t)) ||
       SPOTLIGHT_BOTTOM_BAR_HINT_RE.test(t) ||
       PINYIN_CANDIDATE_BAR_RE.test(t)
     );
@@ -281,22 +295,25 @@ export async function tryReconnectContinuityIfEnded(
   const gate = detectHumanGateFromBlocks(obs.blocks);
   if (!gate || gate.reason !== "device_locked") return obs;
 
-  const reconnectBtn = obs.blocks.find(
+  const resume = pausedMirrorButton(obs.blocks);
+  const reconnectBtn = resume ?? obs.blocks.find(
     (b) => b.center[1] >= 0.5 && b.center[1] <= 0.88 && CONTINUITY_RECONNECT_BTN_RE.test(cleanText(b.text)),
   );
   if (!reconnectBtn) return obs;
 
-  const tapRes = await ctx.driver.tap({
-    x: roundCoord(reconnectBtn.center[0]),
-    y: roundCoord(reconnectBtn.center[1]),
-    deviceType,
-    serial,
-  });
+  const tapRes = resume && ctx.driver.resumePausedMirror
+    ? await ctx.driver.resumePausedMirror()
+    : await ctx.driver.tap({
+        x: roundCoord(reconnectBtn.center[0]),
+        y: roundCoord(reconnectBtn.center[1]),
+        deviceType,
+        serial,
+      });
   trace.push(
     ctx.makeTrace(
       "launching_app",
       "auto_reconnect_mirror",
-      "检测到镜像已断开，自动点击「连接」恢复 iPhone 镜像",
+      resume ? "镜像连接已暂停，正在尝试继续" : "镜像连接已断开，正在尝试重新连接",
       tapRes.ok,
     ),
   );

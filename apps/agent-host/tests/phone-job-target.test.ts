@@ -106,4 +106,48 @@ describe("phone job target evidence", () => {
     assert.equal(assessPhoneJobTarget({ ...job, locationText: "浦东新区" }, "Java 开发工程师", "上海").status, "matched");
     assert.equal(assessPhoneJobTarget(job).status, "matched");
   });
+
+  it("rules out a low domestic monthly range even when the location footer was clipped", () => {
+    const example = card("C# 工程师");
+    for (const platform of ["boss", "51job", "liepin", "zhaopin"] as const) {
+      for (const salaryText of ["15-18K", "15-30K", "15-30K·14薪", "20-25K•13薪", "2-3万元/月", "月薪 20000-30000元"]) {
+        const review = assessPhoneJobTarget({ ...example, platform, salaryText }, "C#", "上海", 25_000);
+        assert.equal(review.status, "excluded", platform + salaryText);
+        assert.equal(review.criteria.at(-2)?.status, "pending");
+        assert.equal(review.criteria.at(-1)?.status, "excluded");
+        assert.equal(review.criteria.at(-1)?.quote, salaryText);
+      }
+    }
+    const enough = assessPhoneJobTarget({ ...example, salaryText: "35-45K" }, "C#", "上海", 25_000);
+    assert.equal(enough.status, "pending");
+    assert.equal(enough.criteria.at(-1)?.status, "pending");
+  });
+
+  it("keeps ambiguous pay, conflicting currencies and non-mainland cards out of inferred monthly exclusions", () => {
+    const example = { ...card("C# 开发工程师"), salaryText: "15–30K" };
+    for (const patch of [
+      { platform: "linkedin" as const }, { locationText: "香港" }, { locationText: "澳门" },
+      { locationText: "台北" }, { locationText: "Tokyo" }, { locationText: "新加坡" },
+      { title: "驻外 C# 开发工程师" }, { title: "C# 工程师 (Hong Kong)" },
+      { salaryText: "15-30K/年" }, { salaryText: "200-500元/天" }, { salaryText: "USD 15-30K" },
+      { salaryText: "薪资面议" }, { salaryText: "20-30万" }, { salaryText: "20K" },
+      { salaryText: "25-10K" }, { cardText: "15-30K 港币" }, { cardText: "年薪 15-30K" },
+    ]) {
+      assert.equal(assessPhoneJobTarget({ ...example, ...patch }, undefined, undefined, 25_000).status,
+        "pending", JSON.stringify(patch));
+    }
+  });
+
+  it("recognizes the domestic city after a recruiter label in a combined OCR footer", () => {
+    for (const [locationText, salaryText] of [
+      ["示例甲•人力资源专员 上海 闵行区 莘庄", "20-25K•13薪"],
+      ["示例乙．HRBP 上海 闵行区 虹桥", "15-30K"],
+      ["示例丙 · 招聘经理 北京 朝阳区", "16-25K"],
+    ]) {
+      const review = assessPhoneJobTarget({ ...card("C# 开发"), locationText, salaryText }, "C#", undefined, 25000);
+      assert.equal(review.criteria.at(-1)?.status, "excluded", locationText);
+    }
+    const abroad = { ...card("C# 开发"), locationText: "上海招聘部 HRBP 香港", salaryText: "15-30K" };
+    assert.equal(assessPhoneJobTarget(abroad, undefined, undefined, 25000).status, "pending");
+  });
 });

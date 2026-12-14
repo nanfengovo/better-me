@@ -17,6 +17,7 @@ import {
   parsePhoneJobCards,
 } from "./platform-parsers.js";
 import { classifyScreenState } from "./navigator.js";
+import { PhoneUseError } from "./types.js";
 import type { PhoneVisionAdvisor } from "./vision-advisor.js";
 import { createVisionBridge, type VisionBridge } from "./vision-bridge.js";
 import type {
@@ -60,7 +61,14 @@ export interface PhoneDriverDeps {
 
 type PhoneTarget = { deviceType: PhoneDeviceType | null; serial?: string };
 
+const iosSearchEditKeys = ["ArrowLeft", "ArrowRight", "Backspace", "Space"] as const;
+export type IosSearchEditKey = typeof iosSearchEditKeys[number];
+
 export interface PhoneDriver {
+  prepareIosCollection?(): Promise<void>;
+  resumePausedMirror?(): Promise<PhoneActionResult>;
+  /** Internal to a verified search editor. No public navigation key accepts these values. */
+  editIosSearchField?(key: IosSearchEditKey): Promise<PhoneActionResult>;
   getStatus(options?: { refreshCapabilities?: boolean; cacheInventory?: boolean }): Promise<PhoneUseStatus>;
   getDiscoveryStatus?(): Promise<Pick<PhoneUseStatus, "activeDeviceType" | "androidDevices" | "discoveredApps">>;
   snapshotOnly(options?: {
@@ -249,6 +257,9 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       }));
 
   let controlChild: ChildProcess | null = null;
+  let iosTarget: { owner?: string; windowId?: number } | undefined;
+  const expectedWindowId = () => iosTarget && iosTarget.owner === phoneRequestScope.getStore()?.owner
+    ? iosTarget.windowId : undefined;
   let controlStdoutBuf = "";
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
@@ -351,7 +362,16 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     }
 
     if (!controlChild || controlChild.exitCode !== null || controlChild.signalCode !== null) {
+      // A collection can start without a live preview. Park its capture source
+      // once as the control channel starts, never on individual gestures.
+      const anchor = mirror.getIosAnchorRect?.();
+      await mirror.hideNativeWindow?.(anchor ? { parkX: anchor.screenX, parkY: anchor.screenY } : undefined).catch(() => {});
+      checkPhoneOperation();
+      if (closed) return { ok: false, error: "driver_closed" };
+    }
+    if (!controlChild || controlChild.exitCode !== null || controlChild.signalCode !== null) {
       const daemon = spawnProcess(helper.binaryPath, ["control-daemon", "--single-window"]);
+      daemon.stderr?.resume();
       controlChild = daemon;
       controlStdoutBuf = "";
 
@@ -408,7 +428,8 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
       return { ok: false, error: "control_daemon_unavailable" };
     }
 
-    return writeControlPayload(daemon, { ...payload, background: true }, timeoutMs);
+    const windowId = expectedWindowId();
+    return writeControlPayload(daemon, { ...payload, background: true, ...(windowId ? { windowId } : {}) }, timeoutMs);
   };
 
   const readInventory = (allowCached = false) => {
@@ -505,7 +526,8 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     const ready =
       devices.activeDeviceType === "ios-continuity"
         ? mirrorStatus.iphoneMirroringWindowFound &&
-          mirrorStatus.permissions.screenRecording !== "denied" &&
+          mirrorStatus.permissions.screenRecording === "granted" &&
+          mirrorStatus.permissions.accessibility === "granted" &&
           health.appleVisionAvailable
         : devices.activeDeviceType === "android-scrcpy"
           ? mirrorStatus.android.devices.some((d) => d.state === "device")
@@ -531,21 +553,57 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     };
   };
 
+  // The Host calls this under the collection lease, including starts without a preview.
+  const prepareIosCollection = async (): Promise<void> => {
+    await authorizePhoneOperation();
+    iosTarget = undefined;
+    let status = await mirror.getStatus();
+    if (status.platform !== "darwin" || !status.iphoneMirroringAppInstalled) {
+      throw new PhoneUseError("iphone_mirroring_unavailable", 409);
+    }
+    if (status.permissions.screenRecording === "denied") throw new PhoneUseError("screen_recording_denied", 403);
+    if (status.permissions.accessibility === "denied") throw new PhoneUseError("accessibility_denied", 403);
+    if (status.permissions.screenRecording !== "granted" || status.permissions.accessibility !== "granted") {
+      throw new PhoneUseError("mirror_permission_probe_failed", 409);
+    }
+    if (!status.iphoneMirroringWindowFound) {
+      await authorizePhoneOperation();
+      const launched = await mirror.launch("iphone-mirroring");
+      if (!launched.ok) throw new PhoneUseError("mirror_app_not_running", 409);
+      status = launched.status;
+      for (let attempt = 0; attempt < 5 && !status.iphoneMirroringWindowFound; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 350));
+        await authorizePhoneOperation();
+        status = await mirror.getStatus();
+      }
+    }
+    if (!status.iphoneMirroringWindowFound) throw new PhoneUseError("window_not_found", 409);
+    await authorizePhoneOperation();
+    const anchor = mirror.getIosAnchorRect?.();
+    const hidden = await mirror.hideNativeWindow(anchor ? { parkX: anchor.screenX, parkY: anchor.screenY } : undefined);
+    if (!hidden.ok) throw new PhoneUseError("mirror_background_unavailable", 409);
+    await authorizePhoneOperation();
+    iosTarget = { owner: phoneRequestScope.getStore()?.owner, windowId: status.iosStreamEngine.windowId };
+  };
+
   const snapshotOnly: PhoneDriver["snapshotOnly"] = async (options) => {
     const { deviceType, serial } = await resolveActiveTarget(options?.deviceType, options?.serial);
     if (!deviceType) {
       return { ok: false, error: "no_active_phone_device" };
     }
     if (deviceType === "ios-continuity") {
-      // Reuse active SCStream lossless PNG frame first so SCScreenshotManager never disconnects stream-ios!
+      await authorizePhoneOperation();
       const liveFrame = await mirror.getLatestIosFramePng?.({ fresh: true, timeoutMs: 600 });
+      if (liveFrame && expectedWindowId() && liveFrame.windowId !== expectedWindowId()) {
+        return { ok: false, error: "mirror_window_changed" };
+      }
       if (liveFrame && liveFrame.png.length > 0) {
         const imgPath = await vision.allocateTempPngPath("ios-live-snap");
         await fs.writeFile(imgPath, liveFrame.png, { mode: 0o600 });
         const sha256 = createHash("sha256").update(liveFrame.png).digest("hex");
         return { ok: true, imagePath: imgPath, sha256 };
       }
-      const snap = await vision.snapshotIos();
+      const snap = await vision.snapshotIos(undefined, expectedWindowId());
       if (!snap.ok) return { ok: false, error: snap.error ?? "ios_snapshot_failed" };
       return { ok: true, imagePath: snap.path, sha256: snap.sha256 };
     }
@@ -590,8 +648,14 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
     let blocks: PhoneOcrBlock[] = [];
 
     if (deviceType === "ios-continuity") {
-      // Prefer active SCStream's lossless PNG frame ("SNAP\n") so we NEVER invoke a competing SCScreenshotManager on the same window!
+      // A static screen may have no new stream sample. The fallback takes a new window capture.
       const liveFrame = await mirror.getLatestIosFramePng?.({ fresh: true, timeoutMs: 600 });
+      if (liveFrame && expectedWindowId() && liveFrame.windowId !== expectedWindowId()) {
+        return {
+          ok: false, deviceType, error: "mirror_window_changed", elapsedMs: now().getTime() - startedMs,
+          width: 0, height: 0, sha256: "", ocrEngine: "none", blocks: [], cards: [], humanGate: null,
+        };
+      }
       if (liveFrame && liveFrame.png.length > 0) {
         const tmpPngPath = await vision.allocateTempPngPath("ios-live");
         await fs.writeFile(tmpPngPath, liveFrame.png, { mode: 0o600 });
@@ -625,6 +689,7 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
         const outImagePath = await vision.allocateTempPngPath("ios-ocr");
         const ocrRes = await vision.visionOcr({
           outImagePath,
+          windowId: expectedWindowId(),
           fast: options.fast === true,
         });
         if (!ocrRes.ok) {
@@ -978,8 +1043,8 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
   const type: PhoneDriver["type"] = async (options) => {
     const text = options.text;
     if (!text) return { ok: false, error: "empty_text" };
-    if (!isForbiddenWriteActionText(text).blocked) {
-      // Allowed search/filter text input
+    if (isForbiddenWriteActionText(text).blocked || /[\r\n\t]/u.test(text)) {
+      return { ok: false, blockedBySafety: true, error: "forbidden_write_action" };
     }
     const { deviceType, serial } = await resolveActiveTarget(options.deviceType, options.serial);
     if (!deviceType) return { ok: false, error: "no_active_phone_device" };
@@ -1174,6 +1239,13 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
 
   return {
     getStatus,
+    prepareIosCollection,
+    editIosSearchField: async key => {
+      if (!iosSearchEditKeys.includes(key)) return { ok: false, error: "unsupported_search_edit" };
+      if (!expectedWindowId()) return { ok: false, error: "mirror_window_changed" };
+      return sendIosControlCommand({ type: "key", key });
+    },
+    resumePausedMirror: () => sendIosControlCommand({ type: "resumePausedMirror" }),
     getDiscoveryStatus: async () => discoveryStatus(await readInventory()),
     snapshotOnly,
     observe,

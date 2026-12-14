@@ -179,3 +179,107 @@ test("archiving clears the working cursor and bounds historical runs and evidenc
     await collector.close();
   } finally { memory.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test("recovery lock stays retryable until verified and a late observation cannot undo stop", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "phone-lock-"));
+  const memory = new PhoneCollectionMemory(dir);
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let observes = 0, retained = 0, blocked = false;
+  const collector = createPhoneJobCollector({ memory, driver: {
+    getDiscoveryStatus: async () => ({ activeDeviceType: "ios-continuity", androidDevices: [], discoveredApps: [] }),
+    observe: async () => {
+      observes++;
+      if (blocked) { entered.resolve(); await release.promise; }
+      return { ok: true, blocks: listBlocks, cards: [job("a", "25–35K")], deviceType: "ios-continuity",
+        humanGate: blocked || observes < 3 ? { reason: "device_locked", matchedText: "iPhone 使用中" } : null };
+    },
+  } as never, sleep: async () => {} });
+  try {
+    await phoneRequestScope.run({ owner: "synthetic", retain: () => { retained++; return () => {}; } }, async () => {
+      const at = new Date().toISOString();
+      for (const sessionId of ["cancel", "retry"]) {
+        blocked = sessionId === "cancel";
+        observes = 0;
+        memory.save({ ownerId: "test", sessionId, platform: "boss", platformName: "BOSS直聘", deviceType: "ios-continuity",
+          autoRun: true, autoNavigate: false, status: "running", phase: "collecting", startedAt: at, updatedAt: at,
+          maxJobs: 1, maxScrolls: 10, jobs: [], reviewedJobs: [], humanGate: null, trace: [], scrollCount: 0, stepCount: 1,
+          consecutiveBottomCount: 0, openDetail: false }, "synthetic", 0,
+        { triedQueries: [], searchAdviceCalls: 0, needsDiscovery: false, consecutiveEmptyScrolls: 0 }, []);
+        const resume = () => collector.resumeCollection("test", sessionId);
+        if (blocked) {
+          const pending = resume();
+          await entered.promise;
+          const stopped = collector.stopCollection("test", sessionId);
+          release.resolve();
+          assert.equal((await pending).session.status, "stopped");
+          assert.equal((await stopped).session.status, "stopped");
+          continue;
+        }
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const retry = await resume();
+          assert.equal(retry.session.status, "paused_for_human");
+          assert.equal(retry.session.recoveryPending, true);
+          assert.equal(observes, attempt);
+          assert.equal(retained, 0);
+        }
+        await assert.rejects(phoneRequestScope.run({
+          owner: "synthetic", retain: () => { throw Error("lease expired"); },
+        }, resume), /lease expired/);
+        const paused = collector.getCollectionStatus("test", sessionId).session;
+        assert.equal(paused?.status, "paused_for_human");
+        assert.equal(paused?.recoveryPending, true);
+        await Promise.all([resume(), resume()]);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(retained, 1);
+        assert.equal(collector.getCollectionStatus("test", sessionId).session?.jobs.length, 1);
+      }
+    });
+  } finally {
+    release.resolve(); await collector.close(); memory.close(); await rm(dir, { recursive: true, force: true });
+  }
+});
+
+for (const command of ["stop", "pause"] as const) {
+  test(command + " fences a pending retry of a failed phone session before a second observation", async () => {
+    let observes = 0, retained = 0;
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const collector = createPhoneJobCollector({ driver: {
+      observe: async () => {
+        observes++;
+        return { ok: false, error: "observe_failed", blocks: [], cards: [] };
+      },
+    } as never });
+    try {
+      await phoneRequestScope.run({ owner: "synthetic" }, async () => {
+        const { session } = await collector.startCollection("test", {
+          platform: "boss", deviceType: "ios-continuity", autoRun: true, autoNavigate: false,
+        });
+        const id = session.sessionId;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(collector.getCollectionStatus("test", id).session?.status, "error");
+        assert.equal(observes, 1);
+        const retry = phoneRequestScope.run({
+          owner: "synthetic",
+          authorize: async () => { entered.resolve(); await release.promise; },
+          retain: () => { retained++; return () => {}; },
+        }, () => collector.resumeCollection("test", id));
+        await entered.promise;
+        const cancel = command === "stop"
+          ? collector.stopCollection("test", id) : collector.pauseCollection("test", id);
+        release.resolve();
+        const expected = command === "stop" ? "stopped" : "error";
+        assert.equal((await retry).session.status, expected);
+        assert.equal((await cancel).session.status, expected);
+        assert.equal(retained, 0);
+        assert.equal(observes, 1);
+        const fresh = await collector.resumeCollection("test", id);
+        assert.equal(fresh.session.status, command === "stop" ? "stopped" : "running");
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(observes, command === "stop" ? 1 : 2);
+      });
+    } finally {
+      release.resolve();
+      await collector.close();
+    }
+  });
+}

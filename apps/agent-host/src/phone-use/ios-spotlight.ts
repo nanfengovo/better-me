@@ -230,12 +230,13 @@ export async function openVerifiedIosSpotlight(
   const spKey = await ctx.driver.key({ key: "spotlight", deviceType, serial });
   if (ctx.settleMs > 0) await ctx.sleep(ctx.settleMs);
   if (spKey.ok) {
-    const obs1 = await ctx.driver.observe({ deviceType, serial });
-    if (obs1.ok) {
-      const gate1 = detectHumanGateFromBlocks(obs1.blocks);
-      if (gate1 && gate1.reason === "device_locked") {
-        return { opened: false, obs: obs1, humanGate: gate1 };
-      }
+    // The keyboard shortcut toggles Spotlight. Observe the transition before retrying.
+    for (let poll = 0; poll < 2; poll++) {
+      if (poll && ctx.settleMs > 0) await ctx.sleep(ctx.settleMs);
+      const obs1 = await ctx.driver.observe({ deviceType, serial });
+      if (!obs1.ok) continue;
+      const gate1 = obs1.humanGate ?? detectHumanGateFromBlocks(obs1.blocks);
+      if (gate1) return { opened: false, obs: obs1, humanGate: gate1 };
       if (isSpotlightOpen(obs1.blocks)) {
         trace.push(ctx.makeTrace(phase, "open_spotlight", "已通过快捷键打开并验证 iOS Spotlight", true));
         return { opened: true, obs: obs1, humanGate: null };
@@ -243,10 +244,22 @@ export async function openVerifiedIosSpotlight(
     }
   }
 
-  // Attempt 2: Press Home once more and retry zero-focus Spotlight shortcut
+  // When the shortcut has no effect, prefer the visible Home-screen Search pill.
   await ctx.driver.key({ key: "home", deviceType, serial });
   if (ctx.settleMs > 0) await ctx.sleep(Math.max(ctx.settleMs, 380));
-  await ctx.driver.key({ key: "spotlight", deviceType, serial });
+  const home = await ctx.driver.observe({ deviceType, serial });
+  const gate = home.humanGate ?? detectHumanGateFromBlocks(home.blocks);
+  if (!home.ok || gate) return { opened: false, obs: home, humanGate: gate };
+  const surface = classifyScreenState(home.blocks);
+  if (surface.state === "spotlight_search") return { opened: true, obs: home, humanGate: null };
+  if (surface.state !== "home_screen") return { opened: false, obs: home, humanGate: null };
+  const searchPill = home.blocks.find(({ text, center: [x, y] }) =>
+    /^(?:搜索|search)$/iu.test(cleanText(text)) && x >= 0.35 && x <= 0.65 && y >= 0.76 && y <= 0.88);
+  if (searchPill) {
+    await ctx.driver.tap({ x: searchPill.center[0], y: searchPill.center[1], deviceType, serial });
+  } else {
+    await ctx.driver.key({ key: "spotlight", deviceType, serial });
+  }
   if (ctx.settleMs > 0) await ctx.sleep(ctx.settleMs);
   const obs2 = await ctx.driver.observe({ deviceType, serial });
   if (!obs2.ok) {
@@ -263,7 +276,7 @@ export async function openVerifiedIosSpotlight(
       phase,
       "open_spotlight",
       opened
-        ? "已重试返回主屏幕并通过快捷键打开验证 iOS Spotlight"
+        ? "已返回主屏幕并验证 iOS Spotlight 已打开"
         : "未能验证 iOS Spotlight 已打开，将改用桌面视觉扫描",
       opened,
     ),
@@ -288,8 +301,21 @@ export async function probePlatformInSpotlight(
   humanGate: PhoneHumanGate | null;
 }> {
   const entry = PHONE_APP_CATALOG[platform];
-  await ctx.driver.key({ key: "clear", deviceType, serial });
-  await ctx.driver.type({
+  const verifySpotlight = async () => {
+    const obs = await ctx.driver.observe({ deviceType, serial });
+    const gate = obs.humanGate ?? detectHumanGateFromBlocks(obs.blocks);
+    if (gate || !obs.ok || !isSpotlightOpen(obs.blocks)) {
+      return { ok: false, obs, parsed: { installState: "unknown" as const }, humanGate: gate };
+    }
+    return null;
+  };
+  const beforeClear = await verifySpotlight();
+  if (beforeClear) return beforeClear;
+  const cleared = await ctx.driver.key({ key: "clear", deviceType, serial });
+  if (!cleared.ok) return { ok: false, parsed: { installState: "unknown" }, humanGate: null };
+  const beforeType = await verifySpotlight();
+  if (beforeType) return beforeType;
+  const typed = await ctx.driver.type({
     text: entry.asciiSpotlightQuery,
     submit: false,
     mode: "unicode",
@@ -298,6 +324,7 @@ export async function probePlatformInSpotlight(
   });
   if (ctx.settleMs > 0) await ctx.sleep(ctx.settleMs);
 
+  if (!typed.ok) return { ok: false, parsed: { installState: "unknown" }, humanGate: null };
   let spObs = await ctx.driver.observe({ deviceType, serial });
   if (!spObs.ok) {
     return { ok: false, obs: spObs, parsed: { installState: "unknown" }, humanGate: null };
@@ -311,7 +338,7 @@ export async function probePlatformInSpotlight(
   let parsed = parseIosSpotlightDiscovery(platform, spObs.blocks);
   let hadPinyinBar = false;
 
-  if (parsed.installState !== "installed" && hasPinyinCandidateBar(spObs.blocks)) {
+  if (parsed.installState !== "installed" && isSpotlightOpen(spObs.blocks) && hasPinyinCandidateBar(spObs.blocks)) {
     hadPinyinBar = true;
     await ctx.driver.key({ key: "enter", deviceType, serial });
     trace.push(
@@ -337,14 +364,18 @@ export async function probePlatformInSpotlight(
     cjkQuery &&
     isSpotlightOpen(spObs.blocks)
   ) {
-    await ctx.driver.key({ key: "clear", deviceType, serial });
-    await ctx.driver.type({
+    const clearedAgain = await ctx.driver.key({ key: "clear", deviceType, serial });
+    if (!clearedAgain.ok) return { ok: false, parsed: { installState: "unknown" }, humanGate: null };
+    const beforeRetry = await verifySpotlight();
+    if (beforeRetry) return beforeRetry;
+    const retried = await ctx.driver.type({
       text: cjkQuery,
       submit: false,
       mode: "paste",
       deviceType,
       serial,
     });
+    if (!retried.ok) return { ok: false, parsed: { installState: "unknown" }, humanGate: null };
     trace.push(
       ctx.makeTrace(phase, "spotlight_cjk_retry", `拼音英文词未命中本地 App，改用中文名称「${cjkQuery}」精确检索`, true),
     );

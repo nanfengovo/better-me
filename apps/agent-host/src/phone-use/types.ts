@@ -153,6 +153,7 @@ export interface PhoneAppSearchResult {
   ok: boolean;
   platform: PhonePlatform;
   keyword: string;
+  appliedSearchText?: string;
   city?: string;
   screenState: PhoneScreenState;
   cards: PhoneCollectedJob[];
@@ -327,6 +328,7 @@ export type PhoneCollectSessionStatus =
   | "error";
 
 export interface PhoneCollectStartOptions {
+  requestId?: string;
   minMonthlyCny?: number;
   preferredStack?: import("@better-me/agent-contracts").PhoneSearchStack;
   platform: PhonePlatform;
@@ -382,6 +384,8 @@ export interface PhoneCollectSessionState {
   maxJobs: number;
   openDetail: boolean;
   maxScrolls: number;
+  /** Present only when the Host may grant another batch of read-only scrolls. */
+  adaptiveScrollLimit?: number;
   autoRun: boolean;
   keyword?: string;
   city?: string;

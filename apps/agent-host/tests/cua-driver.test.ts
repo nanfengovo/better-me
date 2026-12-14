@@ -5,6 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { MemorySaver } from "@langchain/langgraph";
+import { HostHardwareLeaseManager } from "../src/hardware/lease-manager.js";
 import { createAgentServer } from "../src/server.js";
 import {
   createCuaDriverService,
@@ -291,6 +292,40 @@ describe("CuaDriverService and HTTP routes", () => {
       assert.equal(capturedBodies.length, 2);
     } finally {
       await svc.close();
+    }
+  });
+
+  it("aborts a governed CUA loop on manual takeover before any additional tool call", async () => {
+    const hardwareLeases = new HostHardwareLeaseManager();
+    const owner = { ownerId: "owner", sessionDigest: "active-session" };
+    const model = Promise.withResolvers<AbortSignal>();
+    const service = createCuaDriverService({
+      binaryPath: process.execPath,
+      binaryArgs: [mockMcpPath],
+      hardwareLeases,
+      fetchFn: async (_url, options) => {
+        const signal = options!.signal!;
+        model.resolve(signal);
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    });
+    try {
+      await assert.rejects(service.invokeTool({ tool: "list_windows", consent: true }), { code: "authentication_required" });
+      const task = service.runGeminiLoop({ ...owner, consent: true, goal: "Read a test window", apiKey: "mock-only" });
+      const rejection = assert.rejects(task, { code: "hardware_lease_revoked" });
+      const signal = await model.promise;
+      assert.equal(hardwareLeases.snapshot()?.lastChannel, "cua");
+      const manual = await hardwareLeases.acquireControl({ ...owner, channel: "phone-use" }, async () => {});
+      assert.ok(signal.aborted);
+      await rejection;
+      manual.release();
+      assert.equal(hardwareLeases.snapshot()?.activeHolds, 0);
+      const next = await service.invokeTool({ ...owner, tool: "list_windows", consent: true });
+      assert.equal(next.ok, true);
+    } finally {
+      await service.close();
     }
   });
 

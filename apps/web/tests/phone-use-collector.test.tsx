@@ -74,6 +74,8 @@ const {
 } = await import("../src/services/phone-use-client.ts");
 const { IPhoneMirrorWindow } = await import("../src/components/desktop/IPhoneMirrorWindow.tsx");
 const { PhoneUseCollectorDrawer } = await import("../src/components/desktop/PhoneUseCollectorDrawer.tsx");
+const { PhoneCollectionNoticeProvider, usePhoneCollectionNotice, usePhoneCollectionPanel, trackPhoneCollection } =
+  await import("../src/lib/phone-collection-notice.tsx");
 
 let root: ReturnType<typeof createRoot> | undefined;
 
@@ -221,6 +223,42 @@ after(async () => {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);
   }
+});
+
+test("a failed chat search with no jobs is actionable before the preview mounts and a stale receipt cannot open another run", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = async input => {
+    const url = new URL(String(input), "http://localhost");
+    const id = url.searchParams.get("sessionId");
+    calls.push(id ?? "latest");
+    return Response.json({ session: id ? {
+      sessionId: id, platform: "boss", status: "error", jobs: [], reviewedJobs: [], maxJobs: 30,
+      pauseMessage: "未确认目标职位搜索页面", lastError: "search_not_verified",
+    } : null });
+  };
+  function Indicator() {
+    const notice = usePhoneCollectionNotice();
+    const requested = usePhoneCollectionPanel()?.request;
+    return <>
+      {notice && <button onClick={() => notice.reveal(notice.sessionId)}>{notice.label} {notice.detail}</button>}
+      <output>{requested?.sessionId}</output>
+    </>;
+  }
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  await flush(() => root!.render(
+    <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "dark" }}>
+      <PhoneCollectionNoticeProvider><Indicator /></PhoneCollectionNoticeProvider>
+    </UiPreferencesProvider>,
+  ));
+  await flush(() => trackPhoneCollection("run-1"));
+  const old = findButton("手机查岗中断");
+  assert.match(old.textContent!, /未确认目标职位搜索页面/);
+  assert.doesNotMatch(old.textContent!, /查岗结束|待审阅|符合 0/);
+  await flush(() => old.click());
+  assert.equal(host.querySelector("output")?.textContent, "run-1");
+  assert.deepEqual(calls, ["latest", "run-1"]);
 });
 
 test("phone-use-collector CSS invariants: frosted wing positioning, left-edge flip rule, tabular-nums, reduced-motion, and zero transition: all", async () => {
@@ -684,6 +722,7 @@ test("PhoneUseCollectorDrawer full end-to-end flow: 5 platforms, 识别当前屏
     const startCall = fetchCalls.find((c) => c.url.endsWith("/api/v1/agent/phone-use/collect/start"));
     assert.deepEqual(startCall?.body, {
       platform: "boss",
+      deviceType: "ios-continuity",
       autoNavigate: true,
       maxJobs: 40,
       openDetail: true,
@@ -1404,6 +1443,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
   const startCall = fetchCalls.find((c) => c.url.endsWith("/api/v1/agent/phone-use/collect/start"));
   assert.deepEqual(startCall?.body, {
     platform: "boss",
+    deviceType: "ios-continuity",
     keyword: "AI Agent",
     city: "上海",
     autoNavigate: true,
@@ -2498,11 +2538,12 @@ test("recovered collection displays history, resumes explicitly and recomputes c
       city: "上海", minMonthlyCny: floor, criteriaVersion: version, procedureVersion: 2, recoveryPending: !resumed,
       recalledEpisodes: [episode], reviewedJobs, jobs: reviewedJobs.filter(job => job.review.status === "matched") };
   };
+  let snapshotReads = 0;
   let lateSnapshot: ReturnType<typeof snapshot> | undefined;
   globalThis.fetch = (async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://localhost");
     const path = url.pathname;
-    if (path.endsWith("/collect/status")) return Response.json({ session: lateSnapshot ?? snapshot() });
+    if (path.endsWith("/collect/status")) { snapshotReads++; return Response.json({ session: lateSnapshot ?? snapshot() }); }
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body));
       postRequests.push({ path, body });
@@ -2529,6 +2570,9 @@ test("recovered collection displays history, resumes explicitly and recomputes c
   assert.match(host.textContent!, /岗位核验规则 v2/);
   assert.doesNotMatch(host.textContent!, /验证码/);
   assert.equal(postRequests.length, 0, "opening a checkpoint may not issue a device action");
+  const initialReads = snapshotReads;
+  await act(async () => { await delay(1200); });
+  assert.equal(snapshotReads, initialReads, "a paused checkpoint must not poll full candidates at the active interval");
   await flush(() => findButton("核对画面并继续").click());
   assert.deepEqual(postRequests[0]?.body, { sessionId });
   const input = host.querySelector<HTMLInputElement>(".os-phone-monthly-salary input")!;
@@ -2571,7 +2615,7 @@ test("versioned selection imports Host evidence and retries a lost receipt using
   }));
   const receipt = { ok: true, revision: 8, jobIds: ["stored-A", "stored-B"],
     counts: { newJobs: 2, updatedJobs: 0, unchangedJobs: 0, newListings: 2, newObservations: 2, newSnapshots: 2 } };
-  let imports = 0, hostSelections = 0, previews = 0;
+  let imports = 0, hostSelections = 0, previews = 0, lookups = 0;
   const fetcher: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url, "http://localhost");
     const path = url.pathname;
@@ -2582,6 +2626,11 @@ test("versioned selection imports Host evidence and retries a lost receipt using
     }
     if (path.endsWith("/__better-me/dev/local-job-index")) return Response.json({ endpoint: "http://127.0.0.1:5178", token: "test_job_token_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF" });
     if (path.endsWith("/enrichment/status")) return Response.json({ ok: true, value: { revision: imports ? 8 : 7 } });
+    if (path.endsWith("/phone-cards/receipt")) {
+      lookups++;
+      assert.equal(new Headers(init?.headers).get("Idempotency-Key"), `phone-collection-${commandId}`);
+      return Response.json({ ok: true, value: { receipt: imports ? receipt : null } });
+    }
     if (path.endsWith("/phone-cards/preview") || path.endsWith("/phone-cards/import")) {
       const payload = JSON.parse(String(init?.body)) as { capturedAt: string; expectedRevision: number; cards: Array<Record<string, unknown>>;
         provider: string; collectionCommandId?: string; reviewed?: boolean; previewFingerprint?: string };
@@ -2611,7 +2660,17 @@ test("versioned selection imports Host evidence and retries a lost receipt using
   assert.deepEqual(result.counts, receipt.counts);
   assert.equal(result.revision, receipt.revision);
   assert.equal(result.importedCount, 2);
-  assert.deepEqual([hostSelections, previews, imports], [2, 2, 2]);
+  assert.deepEqual([hostSelections, previews, lookups, imports], [2, 2, 2, 1]);
+  const skipped = await importReviewedPhoneSession(sessionId, expectedVersion, jobIds, async (input, init) => {
+    if (String(input).endsWith("/phone-cards/receipt")) {
+      return Response.json({ ok: true, value: { receipt: { ...receipt, jobIds: [], counts: { ...receipt.counts, newJobs: 0 },
+        skippedStaleCards: [{}], conflicts: [{}] } } });
+    }
+    return fetcher(input, init);
+  });
+  assert.equal(skipped.importedCount, 0);
+  assert.equal(skipped.skippedStaleCount, 1);
+  assert.equal(skipped.conflictCount, 1);
 
   for (const { selection, authorized } of [
     { selection: [], authorized: [] },

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { normalizeJobDedupKey, reconcilePhoneJobEvidence } from "./job-evidence.js";
 import {
   PHONE_PLATFORM_NAMES,
   type PhoneCollectedJob,
@@ -89,18 +90,7 @@ function cleanWhitespace(input: string): string {
   return input.replace(/[\u200B-\u200D\uFEFF]/gu, "").replace(/\s+/gu, " ").trim();
 }
 
-export function normalizeJobDedupKey(
-  platform: PhonePlatform,
-  title: string,
-  company: string,
-): string {
-  const norm = (s: string) =>
-    cleanWhitespace(s)
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/\s+/gu, "");
-  return `${platform}|${norm(title)}|${norm(company)}`;
-}
+export { normalizeJobDedupKey };
 
 export function buildPhoneCollectedJobId(
   platform: PhonePlatform,
@@ -127,8 +117,21 @@ export function isForbiddenWriteActionText(text: string): {
   return { blocked: false };
 }
 
+/** Continuity's idle screen contains only the centred status and one resume button. */
+export function pausedMirrorButton(blocks: readonly PhoneOcrBlock[]) {
+  if (blocks.length !== 2) return undefined;
+  const [title, button] = [...blocks].sort((a, b) => a.center[1] - b.center[1]);
+  if (!title || !button || !/^(?:连接已?暂停|connection paused)$/iu.test(cleanWhitespace(title.text)) ||
+      !/^(?:继续|resume|continue)$/iu.test(cleanWhitespace(button.text))) return undefined;
+  if (Math.abs(title.center[0] - 0.5) > 0.06 || Math.abs(button.center[0] - 0.5) > 0.06 ||
+      title.center[1] < 0.45 || title.center[1] > 0.6 ||
+      button.center[1] <= title.center[1] + 0.05 || button.center[1] > 0.76) return undefined;
+  return button;
+}
+
 export function detectHumanGateFromBlocks(blocks: readonly PhoneOcrBlock[]): PhoneHumanGate | null {
   if (!blocks.length) return null;
+  if (pausedMirrorButton(blocks)) return { reason: "device_locked", matchedText: "连接暂停", confidence: 0.98 };
 
   for (const block of blocks) {
     const t = cleanWhitespace(block.text);
@@ -380,8 +383,9 @@ function extractSalaryFromText(text: string): { salary?: string; rest: string } 
   const end = start + match[0].length;
   // OCR can place a currency or an annual/daily label alongside a K range.
   // Retain the qualifier so a later monthly filter cannot see only “25–35K”.
-  const prefix = text.slice(0, start).match(/(?:年薪|年包|日薪|周薪|时薪|月薪|人民币|美元|港币|港元|日元|欧元|英镑|澳元|加元|新币|新台币|US\$|HK\$|[€£])\s*$/iu)?.[0] ?? "";
-  const suffix = text.slice(end).match(/^\s*(?:USD|HKD|SGD|EUR|GBP|JPY|AUD|CAD|TWD|美元|港币|港元|日元|欧元|英镑|澳元|加元|新币|新台币|年薪|年包|日薪|时薪|周薪|每年|每天|每周|每小时|per\s+(?:annum|year|week|day|hour)\b)/iu)?.[0] ?? "";
+  const prefix = text.slice(0, start).match(/(?:年薪|年包|日薪|周薪|时薪|月薪|人民币|美元|港币|港幣|港元|日元|欧元|英镑|澳元|加元|新币|新台币|US\$|HK\$|[€£])\s*$/iu)?.[0]
+    ?? (match[0].startsWith("$") ? text.slice(0, start).match(/(?:HK|US)$/iu)?.[0] : undefined) ?? "";
+  const suffix = text.slice(end).match(/^\s*(?:USD|HKD|HK\$|SGD|EUR|GBP|JPY|AUD|CAD|TWD|美元|港币|港幣|港元|日元|欧元|英镑|澳元|加元|新币|新台币|年薪|年包|日薪|时薪|周薪|每年|每天|每周|每小时|per\s+(?:annum|year|week|day|hour)\b)/iu)?.[0] ?? "";
   const salary = cleanWhitespace(prefix + match[0] + suffix).replace(/\s*[-–—]\s*(\d{1,2}\s*薪)/u, "·$1");
   const rest = cleanWhitespace(text.slice(0, start - prefix.length) + " " + text.slice(end + suffix.length));
   return { salary, rest };
@@ -435,10 +439,20 @@ function looksLikeLocationToken(text: string, platform: PhonePlatform): boolean 
   if (COMPANY_INDICATOR_RE.test(t) && !/\((?:Hybrid|Remote|On-site|混合办公|远程办公)\)/i.test(t)) {
     return false;
   }
-  if (platform === "linkedin") {
-    return GLOBAL_LOCATION_RE.test(t) || DOMESTIC_CITY_OR_DISTRICT_RE.test(t);
-  }
+  const overseas = /^(?:新加坡|日本|东京|東京|美国|英国|澳大利亚|加拿大|德国|澳門|台湾|臺灣|臺北|澳门|海外|境外)(?:$|[·•\s-])/u;
+  if (overseas.test(t)) return true;
+  if (platform === "linkedin") return GLOBAL_LOCATION_RE.test(t) || DOMESTIC_CITY_OR_DISTRICT_RE.test(t);
   return DOMESTIC_CITY_OR_DISTRICT_RE.test(t) || GLOBAL_LOCATION_RE.test(t);
+}
+
+// Apple Vision may merge both columns of the footer into a single token.
+// Apply the same split to older saved cards when they are explicitly reviewed.
+export function splitRecruiterFooter(raw: string, platform: PhonePlatform) {
+  const match = raw.trim().match(
+    /^([\p{L}]{1,12}\s*[·•．.]\s*(?:Recruiter|HR[A-Za-z]*|(?:招聘|猎头|人事|人力资源)[\p{Script=Han}]*|顾问|总监|经理|主管|专家|负责人)|[\p{Script=Han}]{1,3}(?:先生|女士))\s+(.+)$/iu,
+  );
+  if (!match || !looksLikeLocationToken(match[2]!, platform)) return;
+  return { recruiter: cleanWhitespace(match[1]!), location: cleanWhitespace(match[2]!) };
 }
 
 function parseSingleSegmentedCard(
@@ -603,18 +617,11 @@ function parseSingleSegmentedCard(
         }
       }
 
-      // Check single-line combined "崔女士·Recruiter 浦东新区 临港" when OCR merged left+right into 1 block
-      const recruiterPrefixMatch = row.text.match(
-        /^([\u4e00-\u9fa5A-Za-z]{1,12}\s*[·•]\s*(?:Recruiter|HR[A-Za-z]*|招聘[\u4e00-\u9fa5]*|猎头[\u4e00-\u9fa5]*|人事[\u4e00-\u9fa5]*|顾问|总监|经理|主管|专家|负责人)|[\u4e00-\u9fa5]{1,3}(?:先生|女士))\s+(.+)$/iu,
-      );
-      if (recruiterPrefixMatch) {
-        const recPart = cleanWhitespace(recruiterPrefixMatch[1]!);
-        const tailPart = cleanWhitespace(recruiterPrefixMatch[2]!);
-        if (looksLikeLocationToken(tailPart, platform)) {
-          if (!recruiterText) recruiterText = recPart;
-          if (!locationText) locationText = tailPart;
-          continue;
-        }
+      const footer = splitRecruiterFooter(row.text, platform);
+      if (footer) {
+        recruiterText ||= footer.recruiter;
+        locationText ||= footer.location;
+        continue;
       }
 
       if (RECRUITER_RE.test(row.text)) {
@@ -747,6 +754,11 @@ function parseSingleSegmentedCard(
   );
   company = cleanWhitespace(company);
   locationText = cleanLocationText(locationText);
+  const footer = locationText && splitRecruiterFooter(locationText, platform);
+  if (footer) {
+    recruiterText ||= footer.recruiter;
+    locationText = footer.location;
+  }
   if (!title || title.length < 3 || !company) return null;
   if (
     RECRUITER_RE.test(title) ||
@@ -828,18 +840,31 @@ export function parsePhoneJobCards(
       ? segmentedCards
       : segmentCardsFallback(platform, allBlocks);
 
-  const jobs: PhoneCollectedJob[] = [];
-  const seenKeys = new Set<string>();
+  const jobs = new Map<string, PhoneCollectedJob>();
+  const visibleRoles = new Map<string, Set<string>>();
 
   for (const seg of effectiveSegments) {
     const parsed = parseSingleSegmentedCard(platform, seg, screenshotHash, capturedAt);
     if (!parsed) continue;
-    if (seenKeys.has(parsed.id)) continue;
-    seenKeys.add(parsed.id);
-    jobs.push(parsed);
+    const { job } = reconcilePhoneJobEvidence(jobs, parsed);
+    jobs.set(job.id, job);
+    const role = normalizeJobDedupKey(platform, parsed.title, parsed.company);
+    const ids = visibleRoles.get(role) ?? new Set<string>();
+    ids.add(job.id);
+    visibleRoles.set(role, ids);
   }
 
-  return jobs;
+  // Detail navigation can reorder equal titles. If their locations cannot
+  // disambiguate the rows, keep the list evidence and skip automatic taps.
+  for (const ids of visibleRoles.values()) {
+    if (ids.size < 2) continue;
+    const group = [...ids].map(id => jobs.get(id)!);
+    const places = new Set(group.map(job => job.locationText?.normalize("NFKC").replace(/[·•\s]/gu, "")));
+    if (places.has(undefined) || places.size !== group.length) {
+      for (const job of group) delete job.tapCenter;
+    }
+  }
+  return [...jobs.values()];
 }
 
 const DETAIL_CHROME_EXACT_RE =

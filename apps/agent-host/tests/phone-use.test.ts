@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { projectPhoneCollectionAgUi } from "@better-me/agent-contracts";
 import { MemorySaver } from "@langchain/langgraph";
 import { createAgentServer } from "../src/server.js";
 import { HostHardwareLeaseManager } from "../src/hardware/lease-manager.js";
@@ -34,6 +35,13 @@ import { registerTestIdentity } from "./fixtures/identity.js";
 const SAMPLE_SHA256 = createHash("sha256").update("boss-real-screenshot-frame-1").digest("hex");
 const SAMPLE_SHA256_PAGE2 = createHash("sha256").update("boss-real-screenshot-frame-2").digest("hex");
 const SAMPLE_SHA256_DETAIL = createHash("sha256").update("boss-real-detail-frame-1").digest("hex");
+
+function searchResultsFor(query: string): PhoneOcrBlock[] {
+  return [
+    makeBlock(98, query, [0.15, 0.06, 0.65, 0.083]),
+    ...REAL_BOSS_SCREENSHOT_BLOCKS.filter(b => !["推荐", "附近", "最新"].includes(b.text)),
+  ];
+}
 
 function makeBlock(
   id: number,
@@ -763,6 +771,7 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
   let ownerBHeaders: Record<string, string> = {};
   let observationGate: Promise<void> | undefined;
   let queryText: string | undefined;
+  let editing = false;
   const hardwareLeases = new HostHardwareLeaseManager();
 
   before(async () => {
@@ -791,10 +800,15 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
           height: 1298,
           sha256: SAMPLE_SHA256,
           ocrEngine: "apple-vision",
-          blocks: queryText
-            ? [makeBlock(98, queryText, [0.15, 0.06, 0.65, 0.083]), ...REAL_BOSS_SCREENSHOT_BLOCKS]
+          blocks: editing ? [
+            makeBlock(1, "BOSS直聘", [0.05, 0.015, 0.25, 0.04]),
+            makeBlock(2, queryText || "搜索职位", [0.12, 0.08, 0.64, 0.11]),
+            makeBlock(3, "搜索", [0.82, 0.08, 0.94, 0.115]),
+            makeBlock(4, "历史搜索", [0.06, 0.18, 0.28, 0.21]),
+          ] : queryText
+            ? searchResultsFor(queryText)
             : REAL_BOSS_SCREENSHOT_BLOCKS,
-          cards: opts?.platform
+          cards: opts?.platform && !editing
             ? parsePhoneJobCards(
                 opts.platform,
                 undefined,
@@ -807,6 +821,8 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
         };
       },
       tap: async (opts: { targetText?: string; x?: number; y?: number }) => {
+        if (opts.x === 0.89 && opts.y === 0.105) editing = true;
+        if (editing && opts.x === 0.88 && queryText) editing = false;
         if (opts.targetText && isForbiddenWriteActionText(opts.targetText).blocked) {
           return { ok: false, blockedBySafety: true, reason: "confirm_action" as const };
         }
@@ -973,6 +989,13 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
     const { session: startedSession } = await startRes.json();
     assert.equal(startedSession.status, "running");
 
+    const observerUrl = `${baseUrl}/api/v1/agent/phone-use/collect/ag-ui?sessionId=${startedSession.sessionId}`;
+    assert.equal((await fetch(observerUrl, { headers: ownerBHeaders })).status, 404);
+    const observer = await fetch(observerUrl, { headers: ownerAHeaders, signal: AbortSignal.timeout(12_000) });
+    assert.match(observer.headers.get("content-type") ?? "", /^text\/event-stream/);
+    const readObservation = observer.text();
+    void readObservation.catch(() => {});
+
     // Owner B cannot see or step Owner A's session!
     const ownerBStatusRes = await fetch(`${baseUrl}/api/v1/agent/phone-use/collect/status`, {
       headers: ownerBHeaders,
@@ -1076,6 +1099,14 @@ describe("agent-host /api/v1/agent/phone-use/* Authenticated Owner HTTP Routes",
     });
     assert.equal(stopRes.status, 200);
     assert.equal((await stopRes.json()).session.status, "stopped");
+    const observed = await readObservation;
+    const events = observed.trim().split("\n\n").map(frame => JSON.parse(frame.slice("data: ".length)));
+    assert.equal(events[0].threadId, startedSession.sessionId);
+    assert.equal(events[1].snapshot.status, "running");
+    assert.deepEqual(events.at(-1).result.phoneCollection, { scanned: 4, matched: 4, reviewable: 4 });
+    assert.equal(events.at(-1).outcome.interrupts[0].reason, "awaiting_review");
+    assert.ok(events.some(event => event.type === "STATE_DELTA" && event.delta[0].value.action === "review"));
+    assert.ok(!observed.includes(stepped.jobs[0].title));
 
     // 6. Phase 21 expanded /key + /apps/discover, /apps/launch, /apps/search + auth & Zod validation
     const unauthDiscover = await fetch(`${baseUrl}/api/v1/agent/phone-use/apps/discover`, {
@@ -1362,11 +1393,10 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
     const searchInput = [
       makeBlock(30, "BOSS直聘", [0.06, 0.04, 0.24, 0.065]),
       makeBlock(31, "历史搜索", [0.06, 0.18, 0.28, 0.21]),
+      makeBlock(32, "搜索", [0.82, 0.08, 0.94, 0.115]),
+      makeBlock(33, "搜索职位", [0.12, 0.08, 0.64, 0.11]),
     ];
-    const searchResult = [
-      makeBlock(40, ".NET 全栈工程师", [0.15, 0.06, 0.65, 0.083]),
-      ...REAL_BOSS_SCREENSHOT_BLOCKS,
-    ];
+    const searchResult = searchResultsFor(".NET 全栈工程师");
     const baseCard = parsePhoneJobCards("boss", undefined, REAL_BOSS_SCREENSHOT_BLOCKS, SAMPLE_SHA256, "2026-12-09T07:57:00.000Z")[0]!;
     const card = { ...baseCard, title: ".NET 全栈工程师", cardText: ".NET 全栈工程师", locationText: "上海" };
     let stage: string = "home";
@@ -1406,14 +1436,18 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
         } else if (stage === "list") {
           actions.push("open-search");
           stage = "search";
+        } else if (stage === "search") {
+          assert.equal(searchInput[3]?.text, ".NET 全栈工程师");
+          actions.push("submit-target");
+          stage = "results";
         }
         return { ok: true };
       },
       key: async ({ key }) => { actions.push(key); return { ok: true }; },
       type: async ({ text }) => {
         assert.equal(text, ".NET 全栈工程师");
-        actions.push("submit-target");
-        stage = "results";
+        actions.push("type-target");
+        searchInput[3]!.text = text;
         return { ok: true };
       },
       tapByText: async () => ({ ok: false }),
@@ -1429,7 +1463,7 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
       const { session: completed } = await collector.stepCollection("detail-recovery", session.sessionId);
       assert.equal(completed.status, "completed");
       assert.deepEqual(completed.jobs.map((item) => item.title), [".NET 全栈工程师"]);
-      assert.deepEqual(actions, ["launch", "back", "back-chevron", "open-search", "clear", "submit-target"]);
+      assert.deepEqual(actions, ["launch", "back", "back-chevron", "open-search", "clear", "type-target", "submit-target"]);
       assert.ok(completed.trace.some((item) => item.action === "launch_verified" && item.detail.includes("target_app_job_detail")));
 
       stage = "detail";
@@ -1769,6 +1803,7 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
       | "search_results_page2";
 
     let stage: Stage = "home";
+    let searchValue = "";
     const events: string[] = [];
 
     const stageBlocks = (): PhoneOcrBlock[] => {
@@ -1824,12 +1859,12 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
         case "search_input":
           return [
             makeBlock(1, "BOSS直聘", [0.06, 0.04, 0.24, 0.065]),
-            makeBlock(2, "搜索职位", [0.14, 0.08, 0.64, 0.115]),
+            makeBlock(2, searchValue || "搜索职位", [0.14, 0.08, 0.64, 0.115]),
             makeBlock(3, "搜索", [0.82, 0.08, 0.94, 0.115]),
             makeBlock(4, "历史搜索", [0.06, 0.18, 0.28, 0.21]),
           ];
         case "search_results_page1":
-          return [makeBlock(98, ".NET 全栈开发工程师", [0.15, 0.06, 0.65, 0.083]), ...REAL_BOSS_SCREENSHOT_BLOCKS];
+          return searchResultsFor(".NET 全栈开发工程师");
         case "captcha":
           return [makeBlock(1, "安全验证：请拖动下方滑块完成拼图", [0.1, 0.4, 0.9, 0.5])];
         case "search_results_page2":
@@ -1901,6 +1936,8 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
           stage = "boss_recommend";
         } else if (stage === "boss_recommend") {
           stage = "search_input";
+        } else if (stage === "search_input" && searchValue) {
+          stage = "search_results_page1";
         }
         return { ok: true };
       },
@@ -1917,7 +1954,8 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
         if (stage === "spotlight_empty" && opts.text === "boss") {
           stage = "spotlight_boss";
         } else if (stage === "search_input" && opts.text.includes(".NET 全栈开发工程师")) {
-          stage = "search_results_page1";
+          assert.equal(opts.submit, false);
+          searchValue = opts.text;
         }
         return { ok: true };
       },
@@ -2863,6 +2901,7 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
     const searchTypeOpts: Array<{ text: string; mode?: string; submit?: boolean }> = [];
     let searchStage: "list" | "input" | "done" = "list";
     let keepsRecommendationFeed = true;
+    let inputValue = "";
     const asciiSearchDriver: PhoneDriver = {
       getStatus: async () => ({
         ok: true,
@@ -2881,13 +2920,14 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
           searchStage === "input"
             ? [
                 makeBlock(1, "BOSS直聘", [0.06, 0.04, 0.24, 0.065]),
-                makeBlock(2, "搜索职位", [0.14, 0.08, 0.64, 0.115]),
+                makeBlock(2, inputValue || "搜索职位", [0.14, 0.08, 0.64, 0.115]),
                 makeBlock(3, "搜索", [0.82, 0.08, 0.94, 0.115]),
                 makeBlock(4, "历史搜索", [0.06, 0.18, 0.28, 0.21]),
               ]
-            : searchStage === "done" && !keepsRecommendationFeed
-              ? [makeBlock(98, ".NET C#", [0.15, 0.06, 0.65, 0.083]), ...REAL_BOSS_SCREENSHOT_BLOCKS]
-              : REAL_BOSS_SCREENSHOT_BLOCKS;
+            : searchStage !== "done" ? REAL_BOSS_SCREENSHOT_BLOCKS
+              : keepsRecommendationFeed
+                ? [makeBlock(98, ".NET C#", [0.15, 0.06, 0.65, 0.083]), ...REAL_BOSS_SCREENSHOT_BLOCKS]
+                : searchResultsFor(".NET C#");
         return {
           ok: true,
           deviceType: "ios-continuity",
@@ -2906,6 +2946,7 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
       },
       tap: async () => {
         if (searchStage === "list") searchStage = "input";
+        else if (searchStage === "input" && inputValue) searchStage = "done";
         return { ok: true };
       },
       tapByText: async () => ({ ok: true }),
@@ -2916,7 +2957,7 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
           ...(opts.mode ? { mode: opts.mode } : {}),
           ...(opts.submit !== undefined ? { submit: opts.submit } : {}),
         });
-        if (searchStage === "input") searchStage = "done";
+        if (searchStage === "input") inputValue = opts.text;
         return { ok: true };
       },
       key: async () => ({ ok: true }),
@@ -2933,11 +2974,12 @@ describe("Phase 22 Regressions: Strict Card Gate, Verified Launch & Multi-Path H
     assert.equal(wrongPage.error, "search_not_verified");
     assert.equal(wrongPage.cards.length, 0);
     keepsRecommendationFeed = false;
+    inputValue = "";
     searchStage = "list";
     searchTypeOpts.length = 0;
     const searchRes = await navAscii.searchJobs({ platform: "boss", keyword: ".NET C#" });
     assert.equal(searchRes.ok, true);
-    assert.deepEqual(searchTypeOpts, [{ text: ".NET C#", mode: "unicode", submit: true }]);
+    assert.deepEqual(searchTypeOpts, [{ text: ".NET C#", mode: "unicode", submit: false }]);
   });
 });
 
@@ -3580,6 +3622,18 @@ describe("Phase 24 Upgrades: Anchor Sync, In-App Spotlight, Jiggle Exit, 16-Page
     assert.ok(res.trace.some((t) => t.detail.includes("桌面第 11 页发现：BOSS直聘")));
   });
 
+  it("offers partial results for review without reporting a failed collection as completed", () => {
+    const failed = { sessionId: "partial-phone", status: "error" as const, jobs: [] };
+    assert.equal(projectPhoneCollectionAgUi(failed).action, null);
+    const partial = projectPhoneCollectionAgUi({
+      ...failed, reviewedJobs: [{ review: { status: "pending" } }, { review: { status: "excluded" } }],
+    });
+    assert.equal(partial.status, "failed");
+    assert.equal(partial.action, "review");
+    assert.equal(partial.taskId, failed.sessionId);
+    assert.equal(partial.phoneCollection?.reviewable, 1);
+  });
+
   it("targets iOS tap, swipe and back independently of the visible mirror position, closes the vision bridge, and uses faster collector stride", async () => {
     const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "phone-use-p24-anchor-"));
     const daemonCommands: Array<Record<string, unknown>> = [];
@@ -3607,14 +3661,15 @@ describe("Phase 24 Upgrades: Anchor Sync, In-App Spotlight, Jiggle Exit, 16-Page
         },
       };
 
+      const parked: unknown[] = [];
       const mockMirror: DeviceMirrorService & {
         getIosAnchorRect: () => { screenX: number; screenY: number; width: number; height: number } | null;
       } = {
         getStatus: async () => createMockMirrorStatus(),
         launch: async (target) => ({ ok: true, launched: target, status: createMockMirrorStatus() }),
         openPrivacy: async (pane) => ({ ok: true, pane }),
-        hideNativeWindow: async () => ({ ok: true }),
-        showNativeWindow: async () => ({ ok: true }),
+        hideNativeWindow: async (point) => { parked.push(point); return { ok: true }; },
+        showNativeWindow: async () => assert.fail("Background collection must never raise iPhone Mirroring"),
         getLatestIosFramePng: async () => null,
         getIosAnchorRect: () => currentAnchor,
         connectAndroid: async () => ({ ok: true, output: "", status: createMockMirrorStatus() }),
@@ -3655,6 +3710,7 @@ describe("Phase 24 Upgrades: Anchor Sync, In-App Spotlight, Jiggle Exit, 16-Page
       await driver.swipe({ from: [0.5, 0.8], to: [0.5, 0.2], durationMs: 260 });
       currentAnchor = { screenX: 460, screenY: 100, width: 340, height: 736 };
       await driver.key({ key: "back" });
+      assert.deepEqual(parked, [{ parkX: 120, parkY: 88 }]);
       assert.deepEqual(daemonCommands.map(stripId), [
         { type: "tap", nx: 0.4, ny: 0.3, button: "left", background: true },
         { type: "swipe", fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2, durationMs: 260, background: true },

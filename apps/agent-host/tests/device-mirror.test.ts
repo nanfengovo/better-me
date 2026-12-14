@@ -10,6 +10,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { MemorySaver } from "@langchain/langgraph";
 import { createAgentServer } from "../src/server.js";
+import { createPhoneDriver } from "../src/phone-use/driver.js";
 import {
   createAndroidScrcpyEngine,
   createDeviceMirrorService,
@@ -516,6 +517,65 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
     assert.equal(called, false);
   });
 
+  it("preflights both permissions before a background launch and pins input to the original window", async () => {
+    const mirror = createDeviceMirrorService({ platform: "linux" });
+    const status = {
+      ...await mirror.getStatus(), platform: "darwin", iphoneMirroringAppInstalled: true,
+      iosStreamEngine: { screenCaptureKitAvailable: true, helperBinaryReady: true, windowId: 42 },
+    };
+    const calls: string[] = [];
+    const driver = createPhoneDriver({ deviceMirrorService: {
+      ...mirror, getStatus: async () => status,
+      launch: async launched => {
+        calls.push(launched);
+        return { ok: true, launched, status: { ...status, iphoneMirroringWindowFound: true } };
+      },
+      hideNativeWindow: async () => { calls.push("park"); return { ok: true }; },
+      getLatestIosFramePng: async () => ({
+        png: Buffer.from("stale"), windowId: 99, width: 394, height: 800, capturedAt: Date.now(),
+      }),
+    } });
+    try {
+      await assert.rejects(driver.prepareIosCollection!(), /mirror_permission_probe_failed/);
+      status.permissions.screenRecording = "denied";
+      await assert.rejects(driver.prepareIosCollection!(), /screen_recording_denied/);
+      status.permissions = { screenRecording: "granted", accessibility: "denied" };
+      await assert.rejects(driver.prepareIosCollection!(), /accessibility_denied/);
+      assert.deepEqual(calls, []);
+      status.permissions.accessibility = "granted";
+      await driver.prepareIosCollection!();
+      assert.deepEqual(calls, ["iphone-mirroring", "park"]);
+      assert.equal((await driver.observe({ deviceType: "ios-continuity" })).error, "mirror_window_changed");
+      assert.equal((await driver.snapshotOnly({ deviceType: "ios-continuity" })).error, "mirror_window_changed");
+    } finally { await driver.close(); }
+  });
+
+  it("uses only the packaged mirror helper for Electron's Node host, including without Xcode", async () => {
+    const execPath = "/Applications/BetterMe.app/Contents/MacOS/BetterMe";
+    const binary = "/Applications/BetterMe.app/Contents/Resources/app.asar.unpacked/dist/native/iphone-mirror-helper";
+    let installed = true;
+    const engine = createIosStreamEngine({
+      platform: "darwin", osRelease: "25.0.0", execPath,
+      existsSync: file => installed && file === binary,
+      readFile: async () => assert.fail("Packaged host must not read Swift source"),
+      execFile: async () => assert.fail("Packaged host must not invoke swiftc"),
+    });
+    assert.ok(engine.hasScreenCaptureKitSupport());
+    assert.deepEqual(await engine.ensureHelperBinary(), { binaryPath: binary });
+    for (const variant of [" QA", " Dev"]) {
+      const variantPath = execPath + variant;
+      const variantEngine = createIosStreamEngine({
+        platform: "darwin", osRelease: "25.0.0", execPath: variantPath,
+        existsSync: file => file === binary,
+        execFile: async () => assert.fail("QA host must use its own signed helper"),
+      });
+      assert.deepEqual(await variantEngine.ensureHelperBinary(), { binaryPath: binary });
+    }
+    installed = false;
+    assert.equal(engine.hasScreenCaptureKitSupport(), false);
+    assert.equal((await engine.ensureHelperBinary()).binaryPath, null);
+  });
+
   it("streams Retina 1:1 iOS meta (windowWidth/windowHeight, default maxDim 2160), passes lossless 4:4:4 PNG (0x04) through H.264 backpressure, and invokes hide-behind", async () => {
     const pngMagicPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
@@ -642,21 +702,32 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
               hdr.writeUInt32BE(payload.length, 6);
               return Buffer.concat([hdr, payload]);
             };
+            let requestCount = 0;
             stdin.on("data", (chunk: Buffer) => {
               if (chunk.toString("utf8").includes("SNAP")) {
+                requestCount++;
+                const requestId = Number(chunk.toString("utf8").trim().split(" ")[1]);
                 const freshSnapPng = Buffer.from([
                   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
                   0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
                   0x00, 0x00, 0x02, 0x4c, // width = 588
                   0x00, 0x00, 0x05, 0x12, // height = 1298
                 ]);
+                // Preview PNGs can arrive after the request with pixels from before it.
                 stdout.write(makePkt(2, STREAM_FLAG_LOSSLESS_PNG, 95, freshSnapPng));
+                if (requestCount === 1) return;
+                const meta = Buffer.alloc(16);
+                meta.writeBigUInt64BE(BigInt(Date.now() - (requestCount === 2 ? 5000 : 0)));
+                meta.writeUInt32BE(requestCount === 3 ? 43 : 42, 8);
+                meta.writeUInt32BE(123, 12);
+                stdout.write(makePkt(4, 0, requestId || 1, Buffer.concat([meta, freshSnapPng])));
               }
             });
             queueMicrotask(() => {
               const metaBuf = Buffer.from(
                 JSON.stringify({
                   deviceName: "iPhone镜像",
+                  windowId: 42,
                   width: 588,
                   height: 1298,
                   windowWidth: 294,
@@ -739,9 +810,14 @@ describe("createDeviceMirrorService & Android ScrcpySession", () => {
       assert.equal(sentFrames[1]!.flags, STREAM_FLAG_LOSSLESS_PNG);
       assert.deepEqual(sentFrames[1]!.payload, pngMagicPayload);
 
-      // Verify getLatestIosFramePng sends "SNAP\n" to active stream-ios stdin and receives fresh 0x04 PNG without restarting stream
+      for (const reason of ["preview-only", "stale timestamp", "wrong window"]) {
+        assert.equal(await iosEngine.getLatestIosFramePng({ fresh: true, timeoutMs: 60 }), null, reason);
+      }
+      assert.ok(await iosEngine.getLatestIosFramePng(), "preview still uses its own cache");
       const livePng = await iosEngine.getLatestIosFramePng({ fresh: true, timeoutMs: 500 });
       assert.ok(livePng);
+      assert.equal(livePng.windowId, 42);
+      assert.equal(livePng.frameId, 123);
       assert.equal(livePng.width, 588);
       assert.equal(livePng.height, 1298);
       assert.equal(livePng.png.length, 24);
@@ -1129,6 +1205,9 @@ describe("agent-host /api/v1/agent/device-mirror/* HTTP + RFC 6455 WebSocket rou
         conn.onClose(() => {
           sessionClosedCount += 1;
         });
+        // The client sends its first control immediately after the HTTP 101,
+        // before a slow permission/lease check has installed the listener.
+        await new Promise(resolve => setTimeout(resolve, 30));
         conn.onControlMessage((msg: unknown) => {
           receivedControls.push(msg);
           conn.sendJson({ type: "control-ack", ok: true });
@@ -1432,6 +1511,8 @@ describe("agent-host /api/v1/agent/device-mirror/* HTTP + RFC 6455 WebSocket rou
       });
       req.on("error", reject);
       req.on("upgrade", (_res, socket, head) => {
+        socket.setTimeout(5000, () => socket.destroy(new Error("Missing first mirror control acknowledgement")));
+        socket.on("error", reject);
         let carry: Buffer = Buffer.alloc(0);
         let settled = false;
         const textMessages: Array<Record<string, unknown>> = [];

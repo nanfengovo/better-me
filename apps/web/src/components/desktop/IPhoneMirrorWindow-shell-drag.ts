@@ -24,7 +24,6 @@ export function useMirrorShellDragAndHover({
   isConnected,
   isWsLiveRef,
   connectionKindRef,
-  singleWindowModeRef,
   topBarRevealed,
   setTopBarRevealed,
   clearTopBarHoverTimer,
@@ -40,7 +39,6 @@ export function useMirrorShellDragAndHover({
   isConnected: boolean;
   isWsLiveRef: MutableRefObject<boolean>;
   connectionKindRef: MutableRefObject<MirrorConnectionKind>;
-  singleWindowModeRef: MutableRefObject<boolean>;
   topBarRevealed: boolean;
   setTopBarRevealed: Dispatch<SetStateAction<boolean>>;
   clearTopBarHoverTimer: () => void;
@@ -92,7 +90,6 @@ export function useMirrorShellDragAndHover({
       if (
         isWsLiveRef.current &&
         connectionKindRef.current === "ws-ios" &&
-        singleWindowModeRef.current &&
         isMirrorDocumentVisible()
       ) {
         const now = Date.now();
@@ -120,7 +117,6 @@ export function useMirrorShellDragAndHover({
       isWsLiveRef,
       lastSyncedAnchorRef,
       remotePointerDownRef,
-      singleWindowModeRef,
       viewportScreenOffsetRef,
       windowRef,
       wsSessionRef,
@@ -182,7 +178,7 @@ export function useMirrorShellDragAndHover({
     if (!open || !isConnected) return;
     const handleVisibilityChange = () => {
       if (!isMirrorDocumentVisible()) onCancelPendingRemoteMove();
-      else if (isWsLiveRef.current && connectionKindRef.current === "ws-ios" && singleWindowModeRef.current) scheduleAnchorSync();
+      else if (isWsLiveRef.current && connectionKindRef.current === "ws-ios") scheduleAnchorSync();
     };
     window.addEventListener("blur", onCancelPendingRemoteMove);
     window.addEventListener("pointerup", onCancelPendingRemoteMove);
@@ -194,7 +190,7 @@ export function useMirrorShellDragAndHover({
       window.removeEventListener("pointercancel", onCancelPendingRemoteMove);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [connectionKindRef, isConnected, isWsLiveRef, onCancelPendingRemoteMove, open, scheduleAnchorSync, singleWindowModeRef]);
+  }, [connectionKindRef, isConnected, isWsLiveRef, onCancelPendingRemoteMove, open, scheduleAnchorSync]);
 
   const handleTopbarPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {

@@ -42,7 +42,7 @@ export function PhoneCollectionMemory({ session, changes }: {
     {(session.procedureVersion || episodes.length > 0) && <details>
       <summary>{t("核验规则与历史参考", "Review rules and history")}</summary>
       {session.procedureVersion && <p>{t(`岗位核验规则 v${session.procedureVersion}`, `Job review rules v${session.procedureVersion}`)}</p>}
-      {session.procedureVersion === 2 && min !== undefined && <p>{t("按公布的人民币月薪下限核验；金额、币种或周期不清时待核验。", "The rule compares the published CNY monthly minimum. Ambiguous amounts, currencies or pay periods need review.")}</p>}
+      {(session.procedureVersion ?? 0) >= 2 && min !== undefined && <p>{t("按公布的人民币月薪下限核验。金额、币种或周期不清时待核验。", "The rule compares the published CNY monthly minimum. Ambiguous amounts, currencies or pay periods need review.")}</p>}
       {episodes.map(episode => {
         const platform = episode.allApps ? t("全 App", "All apps")
           : PHONE_PLATFORM_OPTIONS.find(item => item.id === episode.platform)?.label ?? episode.platform;

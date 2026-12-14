@@ -4,7 +4,10 @@ import { detectVisibleHomeAppIcons, isSpotlightOpen, looksLikeHomeScreen } from 
 import {
   BENIGN_DISMISS_BTN_RE,
   BENIGN_MODAL_CUE_RE,
+  bossResultsQuery,
+  bossSearchLayout,
   cleanText,
+  hasMessageComposer,
   hasRecruitmentDetailChrome,
   JOB_DETAIL_BOTTOM_CTA_RE,
   JOB_DETAIL_HEADING_RE,
@@ -225,6 +228,14 @@ export function classifyScreenState(
         }
       : undefined;
 
+    // A chat can also contain job cards, a keyboard and a search button.
+    if (hasMessageComposer(blocks)) {
+      return {
+        state: "target_app_wrong_tab", detectedPlatform: effectivePlatform, humanGate: null,
+        ...(jobTabTarget ? { jobTabTarget } : {}), visibleAppIcons,
+      };
+    }
+
     // 4a. Job Detail Page
     const hasDetailHeading = blocks.some((b) => JOB_DETAIL_HEADING_RE.test(cleanText(b.text)));
     const hasDetailBottomCta = blocks.some(
@@ -244,7 +255,8 @@ export function classifyScreenState(
     }
 
     // 4b. Search Input Screen
-    const hasSearchInputCue = blocks.some((b) => SEARCH_INPUT_CUE_RE.test(cleanText(b.text)));
+    const bossEditor = effectivePlatform === "boss" ? bossSearchLayout(blocks) : null;
+    const hasSearchInputCue = blocks.some((b) => SEARCH_INPUT_CUE_RE.test(cleanText(b.text))) || Boolean(bossEditor);
     const topCancelBlock = blocks.find(
       (b) => b.center[1] < 0.18 && /^(?:取消|cancel)$/iu.test(cleanText(b.text)),
     );
@@ -262,7 +274,9 @@ export function classifyScreenState(
         salaryBlockCount === 0 &&
         !jobTabBlock)
     ) {
-      const searchInputBox = blocks.find(
+      const searchInputBox = bossEditor ? blocks.find(b =>
+        b.center[0] > 0.13 && b.center[0] < 0.79 && Math.abs(b.center[1] - bossEditor.fieldY) < 0.018
+      ) : blocks.find(
         (b) =>
           b.center[1] >= 0.04 &&
           b.center[1] <= 0.17 &&
@@ -303,7 +317,7 @@ export function classifyScreenState(
     const topFilterChips = blocks.filter(
       (b) =>
         b.center[1] >= 0.05 &&
-        b.center[1] <= 0.16 &&
+        b.center[1] <= (effectivePlatform === "boss" ? 0.205 : 0.16) &&
         catalog.inAppFilterChips.some((c) => cleanText(b.text).toLowerCase() === c.toLowerCase()),
     );
     const topWrongTabHeader = blocks.find(
@@ -344,7 +358,7 @@ export function classifyScreenState(
       return catalog.searchPlaceholders.some((p) => t.includes(p.toLowerCase())) || t.includes("🔍");
     });
 
-    const queryCandidate = blocks.find((b) => {
+    const queryCandidate = (effectivePlatform === "boss" ? bossResultsQuery(blocks) : undefined) ?? blocks.find((b) => {
       if (b.center[1] < 0.05 || b.center[1] > 0.145) return false;
       if (b.center[0] < 0.08 || b.center[0] > 0.82) return false;
       const t = cleanText(b.text);
@@ -359,6 +373,12 @@ export function classifyScreenState(
       return true;
     });
 
+    // The full Continuity window includes a title bar. BOSS renders its
+    // magnifier on the same row as the selected role, above the feed filters.
+    const roleRow = effectivePlatform === "boss" && queryCandidate && topFilterChips.length >= 2 &&
+      topFilterChips.some(chip => chip.center[1] > queryCandidate.center[1] + 0.02) &&
+      blocks.some(b => b.center[1] < queryCandidate.center[1] && catalog.inAppBrandRegex.test(cleanText(b.text)))
+      ? roundCoord(queryCandidate.center[1]) : catalog.fallbackSearchTap[1];
     const searchBarTarget = topSearchPlaceholderBlock
       ? {
           text: cleanText(topSearchPlaceholderBlock.text),
@@ -374,7 +394,7 @@ export function classifyScreenState(
           }
         : {
             text: "fallback-search",
-            center: [catalog.fallbackSearchTap[0], catalog.fallbackSearchTap[1]] as [number, number],
+            center: [catalog.fallbackSearchTap[0], roleRow] as [number, number],
           };
 
     return {
@@ -427,7 +447,7 @@ export async function dismissBenignPopups(
       };
 
   for (let i = 0; i < maxDismiss; i += 1) {
-    if (!obs.ok || cls.state !== "benign_popup" || !cls.dismissTarget) break;
+    if (!obs.ok || obs.humanGate || cls.state !== "benign_popup" || !cls.dismissTarget) break;
     const tapRes = await ctx.driver.tap({
       x: cls.dismissTarget.center[0],
       y: cls.dismissTarget.center[1],

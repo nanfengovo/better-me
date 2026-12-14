@@ -1542,6 +1542,7 @@ test("Phase 17: ios-continuity single-bezel data-live-source, exact 1:1 Retina s
   });
 
   try {
+    dom.localStorage.setItem("betterme.phoneMirror.singleWindow", "false");
     const host = dom.document.createElement("div");
     dom.document.body.append(host);
     root = createRoot(host);
@@ -1656,33 +1657,9 @@ test("Phase 17: ios-continuity single-bezel data-live-source, exact 1:1 Retina s
     assert.equal(mirrorEl.style.getPropertyValue("--mirror-width"), "294px");
     assert.equal(mirrorEl.style.getPropertyValue("--mirror-height"), "649px");
 
-    // 4. 单窗 toggle button defaults to ON (aria-pressed="true"), toggles OFF -> show-native, and toggles ON -> hide-native
-    const singleWinBtn = findButton("单窗");
-    assert.equal(singleWinBtn.getAttribute("aria-pressed"), "true");
-
-    await flush(() => singleWinBtn.click());
-    assert.equal(singleWinBtn.getAttribute("aria-pressed"), "false");
-    assert.equal(dom.localStorage.getItem("betterme.phoneMirror.singleWindow"), "false");
-    assert.ok(ws.parsedSent().some((m) => m.type === "setSingleWindow" && m.enabled === false));
-    assert.ok(
-      fetchCalls.some((c) => c.url.endsWith("/api/v1/agent/device-mirror/show-native")),
-      "Toggling 单窗 OFF must call POST /api/v1/agent/device-mirror/show-native",
-    );
-    assert.match(dom.document.querySelector(".os-iphone-status-pill")!.textContent!, /已恢复显示系统原生镜像窗口/);
-
-    // Toggle 单窗 back ON -> sends setSingleWindow(true) + syncAnchor + POST /hide-native with parkX/parkY
-    ws.sentText.length = 0;
-    const prevHideCount = fetchCalls.filter((c) => c.url.endsWith("/api/v1/agent/device-mirror/hide-native")).length;
-    await flush(() => singleWinBtn.click());
-    assert.equal(singleWinBtn.getAttribute("aria-pressed"), "true");
-    assert.equal(dom.localStorage.getItem("betterme.phoneMirror.singleWindow"), "true");
-    assert.ok(ws.parsedSent().some((m) => m.type === "setSingleWindow" && m.enabled === true));
-    assert.ok(ws.parsedSent().some((m) => m.type === "syncAnchor" && m.screenX === 920 && m.screenY === 16));
-    assert.equal(
-      fetchCalls.filter((c) => c.url.endsWith("/api/v1/agent/device-mirror/hide-native")).length,
-      prevHideCount + 1,
-    );
-    assert.match(dom.document.querySelector(".os-iphone-status-pill")!.textContent!, /单窗模式已开启（仅保留当前镜像）/);
+    // A legacy dual-window preference must not re-enable foreground iPhone Mirroring.
+    assert.equal(dom.document.querySelector('button[aria-label="单窗"]'), null);
+    assert.equal(ws.parsedSent().some(m => m.type === "setSingleWindow" && !m.enabled), false);
 
     // Changing scale preset schedules rAF syncAnchor so hidden native window stays aligned
     ws.sentText.length = 0;
@@ -1692,9 +1669,25 @@ test("Phase 17: ios-continuity single-bezel data-live-source, exact 1:1 Retina s
     });
     assert.ok(ws.parsedSent().some((m) => m.type === "syncAnchor"));
 
+    await flush(() => findButton("采集").click());
+    await flush(() => ws.emitJson({ type: "status", state: "ended" }));
+    assert.ok(dom.document.querySelector(".os-phone-collector-wing"), "Preview loss must leave the collection open");
+    await act(async () => { await delay(600); });
+    assert.equal(MockWebSocket.instances.length, 2, "Recover one lost preview without restarting the collection");
+    const replacement = MockWebSocket.instances[1]!;
+    await flush(() => {
+      replacement.emitOpen();
+      replacement.emitJson(portraitMeta);
+    });
+    assert.ok(replacement.parsedSent().some(m => m.type === "setSingleWindow" && m.enabled));
+    assert.ok(dom.document.querySelector(".os-phone-collector-wing"));
+    assert.equal(fetchCalls.some(c => c.url.endsWith("/show-native") || c.url.endsWith("/launch")), false);
+
     // 5. Disconnecting clears data-live-source so standby restores crisp 3px obsidian bezel
     await flush(() => findButton("断开镜像连接").click());
     assert.equal(mirrorEl.dataset.liveSource, undefined);
+
+    assert.equal(fetchCalls.some(c => c.url.endsWith("/show-native")), false);
 
     // 6. hideNativeMirrorWindow & showNativeMirrorWindow degrade silently if backend endpoint is unavailable
     const failedRes = await hideNativeMirrorWindow({ parkX: 900, parkY: 20 }, undefined, (async () => {
@@ -1834,8 +1827,7 @@ test("Phase 19 Regression #1: missed pointerUp and window blur never trap pointe
 
     ws.sentText.length = 0;
 
-    // 1. User clicks mirror -> Continuity takes OS focus so browser NEVER receives pointerUp.
-    //    Single-window ws-ios mode must NOT call setPointerCapture!
+    // BetterMe retains focus and tracks the drag even beyond the preview bounds.
     await flush(() => {
       surface.dispatchEvent(
         new dom.PointerEvent("pointerdown", {
@@ -1849,10 +1841,10 @@ test("Phase 19 Regression #1: missed pointerUp and window blur never trap pointe
         }),
       );
     });
-    assert.equal(pointerCaptureCalls, 0, "Single-window ws-ios mode must not trap browser pointer capture");
+    assert.equal(pointerCaptureCalls, 1, "BetterMe must own pointer capture during a background drag");
     assert.equal(ws.parsedSent().filter((m) => m.type === "pointerDown").length, 1);
 
-    // 2. Focus returns to BetterMe; user moves mouse back over mirror with buttons: 0 (no pointerUp ever arrived!).
+    // 2. User moves the mouse back over the mirror with buttons: 0 (no pointerUp ever arrived!).
     //    Must immediately reset remotePointerDownRef and emit ZERO pointerMove messages!
     ws.sentText.length = 0;
     await flush(() => {
@@ -1886,7 +1878,7 @@ test("Phase 19 Regression #1: missed pointerUp and window blur never trap pointe
       "Hovering with buttons === 0 after missed pointerUp must send ZERO phantom pointerMove messages",
     );
 
-    // 3. Even if pointerDown fires and window immediately blurs (OS focus handoff to iPhone Mirroring),
+    // 3. Even if the user switches apps mid-drag,
     //    remotePointerDownRef is cleared immediately so subsequent stray pointerMoves never drag!
     await flush(() => {
       surface.dispatchEvent(
@@ -1902,6 +1894,7 @@ test("Phase 19 Regression #1: missed pointerUp and window blur never trap pointe
       );
       dom.dispatchEvent(new dom.Event("blur"));
     });
+    assert.equal(ws.parsedSent().at(-1)?.type, "pointerUp", "Blur must release the background drag");
     ws.sentText.length = 0;
     await flush(() => {
       surface.dispatchEvent(
@@ -2760,7 +2753,7 @@ test("Smoothness & anti-misoperation regression: isolates pointer/drag/wheel eve
   }
 });
 
-test("P0 Regression: teardown/unmount restores hidden native iPhone Mirroring window, WS connect failure disposes VideoDecoder, and preferences isolate per ownerId", async () => {
+test("P0 Regression: teardown keeps native iPhone Mirroring in the background, WS connect failure disposes VideoDecoder, and preferences isolate per ownerId", async () => {
   const mockWc = installMockWebCodecs({ width: 588, height: 1298 });
   globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
 
@@ -2865,9 +2858,9 @@ test("P0 Regression: teardown/unmount restores hidden native iPhone Mirroring wi
       "large",
     );
 
-    // Switching to Owner B tears down active stream, calls show-native to restore hidden macOS window, and resets scale to Owner B default
+    // Switching to Owner B tears down the active stream and resets the scale without raising the native window
     await flush(() => activatePrincipal(ownerB));
-    assert.equal(fetchCalls.filter((u) => u.endsWith("/show-native")).length, 1, "Account switch / teardown must restore hidden native iPhone Mirroring window");
+    assert.equal(fetchCalls.filter((u) => u.endsWith("/show-native")).length, 0, "Account switch must not raise iPhone Mirroring");
     assert.equal(dom.document.querySelector<HTMLElement>(".os-iphone-mirror")?.dataset.scale, "standard");
 
     // Now simulate WebSocket constructor throwing during connect -> PhoneStreamDecoder must still be destroyed in catch!

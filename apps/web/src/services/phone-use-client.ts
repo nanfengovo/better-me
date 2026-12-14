@@ -1,5 +1,5 @@
 import { LlmConfigSchema } from "@better-me/core";
-import { PhoneSearchStackSchema, PhoneSearchPreferenceSnapshot, type PhoneSearchPreferences, type PhoneSearchStack } from "@better-me/agent-contracts";
+import { PhoneSearchStackSchema, PhoneSearchPreferenceSnapshot, type PhoneSearchPreferences, type PhoneSearchStack, type TaskAgUiProjection } from "@better-me/agent-contracts";
 import { DEFAULT_ATLAS_ENDPOINT, readAtlasConnectionSession } from "../components/atlas/connection-session";
 import { ATLAS_DEV_JOB_INDEX_PATH, parseDevJobIndexBootstrap } from "../components/atlas/dev-index-bootstrap";
 import { atlasAuthHeaders, atlasPreviewOrigin, currentAtlasPageOrigin, isAtlasSessionAuth } from "../components/atlas/preview-origin";
@@ -7,6 +7,7 @@ import { agentOrigin, captureIdentityLease, ownedFetch, privateStorage } from ".
 import { upgradeGeminiDefault } from "../lib/llm-config";
 import { SESSION_AUTH_TOKEN, readRuntimeConnection } from "../lib/runtime-connection";
 import { AGENT_HOST_DEV_TOKEN } from "./vork-client";
+import { observeTaskAgUi } from "./task-ag-ui-events";
 
 export type PhonePlatform = "boss" | "51job" | "liepin" | "linkedin" | "zhaopin";
 
@@ -321,6 +322,7 @@ export interface PhoneCollectSessionState {
   maxJobs: number;
   openDetail: boolean;
   maxScrolls: number;
+  adaptiveScrollLimit?: number;
   scrollCount: number;
   screenNumber: number;
   jobs: PhoneCollectedJob[];
@@ -347,6 +349,7 @@ export interface PhoneCollectSessionState {
 }
 
 export interface StartPhoneCollectionRequest {
+  requestId?: string;
   minMonthlyCny?: number;
   preferredStack?: PhoneSearchStack;
   platform: PhonePlatform;
@@ -402,6 +405,8 @@ export interface PhoneCardsPreviewResponse {
 }
 
 export interface PhoneCardsImportReceipt {
+  skippedStaleCards?: { sourceRecordId: string }[];
+  conflicts?: { sourceRecordId: string }[];
   ok: true;
   revision: number;
   jobIds: string[];
@@ -431,6 +436,8 @@ export interface PreviewAndImportPhoneJobsResult {
   revision: number;
   jobIds: string[];
   importedCount: number;
+  skippedStaleCount: number;
+  conflictCount: number;
   counts: PhoneCardsImportReceipt["counts"];
   warnings: string[];
 }
@@ -582,7 +589,7 @@ function readOptionalVisionModelSettings(visionConsent?: boolean): PhoneVisionMo
     }
     const isLocalLoopbackOllama = cfg.provider === "ollama" && (!baseUrl || isLoopbackVisionBaseUrl(baseUrl));
     const hasCloudConsent =
-      visionConsent === true || privateStorage.getItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY) === "true";
+      visionConsent ?? (privateStorage.getItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY) === "true");
     if (!isLocalLoopbackOllama && !hasCloudConsent) {
       return undefined;
     }
@@ -754,6 +761,24 @@ export function formatPhoneUseErrorMessage(
   }
 
   const lower = trimmed.toLowerCase();
+  if (lower.includes("hardware_control_busy") || lower.includes("collection_busy")) {
+    return pick("手机正在执行其他任务，请先暂停当前操作。", "Another task controls this phone. Pause it first.");
+  }
+  if (/hardware_lease_invalid|collection_lease_lost|mirror_window_changed/.test(lower)) {
+    return pick("设备连接已变化，请确认原手机再继续本轮查岗。", "Device connection changed. Confirm the original phone to resume.");
+  }
+  if (lower.includes("mirror_permission_probe_failed")) {
+    return pick("无法读取当前版本的镜像许可，请检查安装位置并重开 BetterMe。", "Could not verify this build’s permissions. Check the app location and reopen BetterMe.");
+  }
+  if (lower.includes("iphone_mirroring_unavailable")) {
+    return pick("这台设备无法使用系统 iPhone 镜像。", "iPhone Mirroring is unavailable on this host.");
+  }
+  if (lower.includes("mirror_background_unavailable")) {
+    return pick("暂时无法将系统镜像放到后台，请检查辅助功能许可后重试。", "Unable to park the mirror. Check Accessibility permission and retry.");
+  }
+  if (/search_(?:not_verified|input|focus|query)|spotlight|target_app_not_verified/.test(lower)) {
+    return pick("未能确认职位搜索页面，请回到目标应用的职位页后继续。", "Could not verify job search. Return to the app’s Jobs tab to continue.");
+  }
   if (lower.includes("criteria_version_conflict")) {
     return pick("其他窗口已经更新本轮条件，请核对最新结果后再操作。", "This run’s criteria changed in another window. Check the latest results and try again.");
   }
@@ -795,14 +820,14 @@ export function formatPhoneUseErrorMessage(
   }
   if (lower === "screen_recording_denied") {
     return pick(
-      "缺少 macOS「屏幕录制」权限，请在系统设置开启后重试（screen_recording_denied）",
-      "macOS Screen Recording permission is denied (screen_recording_denied). Grant it in System Settings and retry.",
+      "当前 BetterMe 无法录屏。请检查「录屏与系统录音」。如果更新后开关已开启仍失败，请移除旧条目，重新添加当前 BetterMe 并重开应用。",
+      "Check Screen Recording for BetterMe. If it is already on after an update, remove the old entry, add the current app and reopen it.",
     );
   }
   if (lower === "accessibility_denied") {
     return pick(
-      "缺少 macOS「辅助功能」权限，请在系统设置开启后重试（accessibility_denied）",
-      "macOS Accessibility permission is denied (accessibility_denied). Grant it in System Settings and retry.",
+      "当前 BetterMe 无法控制镜像。请检查「辅助功能」。如果更新后开关已开启仍失败，请移除旧条目，重新添加当前 BetterMe 并重开应用。",
+      "Check Accessibility for BetterMe. If it is already on after an update, remove the old entry, add the current app and reopen it.",
     );
   }
   if (
@@ -1091,9 +1116,9 @@ function normalizeSessionState(
   const explicitGate = normalizeHumanGate(obj.humanGate);
   const humanGate: PhoneHumanGate | null =
     explicitGate ??
-    (obj.recoveryPending !== true && (status === "paused_for_human" || pauseReason)
+    (obj.recoveryPending !== true && pauseReason
       ? {
-          reason: pauseReason ?? "captcha",
+          reason: pauseReason,
           ...(pauseMessage ? { matchedText: pauseMessage } : {}),
         }
       : null);
@@ -1156,6 +1181,7 @@ function normalizeSessionState(
           : 20,
     openDetail: Boolean(obj.openDetail),
     maxScrolls: typeof obj.maxScrolls === "number" && obj.maxScrolls > 0 ? Math.round(obj.maxScrolls) : 12,
+    ...(positiveInteger(obj.adaptiveScrollLimit) ? { adaptiveScrollLimit: obj.adaptiveScrollLimit } : {}),
     scrollCount,
     screenNumber,
     jobs,
@@ -1703,6 +1729,23 @@ export async function getPhoneCollectionStatus(
   return normalizeSessionState(body.session);
 }
 
+export async function observePhoneCollection(
+  sessionId: string,
+  signal: AbortSignal,
+  onState: (state: TaskAgUiProjection) => Promise<void>,
+): Promise<void> {
+  const lease = captureIdentityLease();
+  const response = await ownedFetch(
+    `${agentOrigin()}/api/v1/agent/phone-use/collect/ag-ui?sessionId=${encodeURIComponent(sessionId)}`,
+    { headers: { ...agentAuthHeader(), Accept: "text/event-stream" }, signal },
+  );
+  if (!response.ok || !response.body || !response.headers.get("Content-Type")?.startsWith("text/event-stream")) {
+    await response.body?.cancel().catch(() => {});
+    throw Error("phone_collection_observation_unavailable");
+  }
+  await observeTaskAgUi(response.body, sessionId, lease.assert, onState);
+}
+
 export async function stepPhoneCollection(
   params: { sessionId?: string } = {},
   signal?: AbortSignal,
@@ -1730,13 +1773,14 @@ export async function stepPhoneCollection(
   return session;
 }
 
-export async function resumePhoneCollection(
+async function controlPhoneCollection(
+  action: "pause" | "resume",
   params: { sessionId?: string } = {},
   signal?: AbortSignal,
   fetcher?: typeof fetch,
 ): Promise<PhoneCollectSessionState> {
   const res = await ownedFetch(
-    `${agentOrigin()}/api/v1/agent/phone-use/collect/resume`,
+    `${agentOrigin()}/api/v1/agent/phone-use/collect/${action}`,
     {
       method: "POST",
       headers: {
@@ -1750,11 +1794,26 @@ export async function resumePhoneCollection(
   );
   const body = await parseAgentJson<{ ok?: boolean; session?: unknown; error?: string }>(
     res,
-    "Resume phone collection",
+    action + " phone collection",
   );
   const session = normalizeSessionState(body.session ?? body);
-  if (!session) throw new Error(body.error || "恢复岗位采集失败。");
+  if (!session || (params.sessionId && session.sessionId !== params.sessionId)) {
+    throw new Error(body.error || "无法确认本轮手机查岗状态。");
+  }
   return session;
+}
+
+export const pausePhoneCollection = controlPhoneCollection.bind(null, "pause");
+export const resumePhoneCollection = controlPhoneCollection.bind(null, "resume");
+
+export async function takeOverPhoneControl(signal?: AbortSignal): Promise<void> {
+  const res = await ownedFetch(
+    `${agentOrigin()}/api/v1/agent/phone-use/collect/takeover`,
+    { method: "POST", headers: { "Content-Type": "application/json", ...agentAuthHeader() },
+      body: "{}", signal: combineTimeout(5_000, signal) },
+  );
+  const result = await parseAgentJson<{ ok: boolean }>(res, "Take over phone control");
+  if (!result.ok) throw new Error("hardware_control_busy");
 }
 
 export async function updatePhoneCollectionCriteria(
@@ -2081,7 +2140,7 @@ export async function previewAndImportPhoneJobs(
     newSnapshots: 0,
   };
 
-  let batchIndex = 0;
+  let batchIndex = 0, skippedStaleCount = 0, conflictCount = 0;
   for (const [provider, providerJobs] of orderedGroups) {
     for (let offset = 0; offset < providerJobs.length; offset += 50) {
       const slice = providerJobs.slice(offset, offset + 50);
@@ -2117,26 +2176,22 @@ export async function previewAndImportPhoneJobs(
 
         const resolvedRev =
           typeof preview.expectedRevision === "number" ? preview.expectedRevision : expectedRevision;
+        const request = {
+          method: "POST" as const, idempotencyKey, signal: combinedSignal, fetcher,
+          body: { provider, capturedAt, expectedRevision: resolvedRev, previewFingerprint: preview.previewFingerprint,
+            reviewed: true, ...(options.collectionCommandId ? { collectionCommandId: options.collectionCommandId } : {}), cards },
+        };
+        // A prior attempt may have committed and lost its HTTP reply. Check the
+        // exact accepted selection before deciding whether to issue a write.
+        if (options.collectionCommandId) {
+          const { data } = await callJobServiceJson<{ receipt: PhoneCardsImportReceipt | null }>(
+            endpoint, token, "/api/v1/jobs/phone-cards/receipt", { ...request, label: "核对手机采集入库回执" },
+          );
+          if (data.receipt) return { preview, receipt: data.receipt };
+          if (data.receipt !== null) throw new Error("无法核对上次入库结果，请刷新后再试。");
+        }
         const { data: receipt } = await callJobServiceJson<PhoneCardsImportReceipt>(
-          endpoint,
-          token,
-          "/api/v1/jobs/phone-cards/import",
-          {
-            method: "POST",
-            idempotencyKey,
-            body: {
-              provider,
-              capturedAt,
-              expectedRevision: resolvedRev,
-              previewFingerprint: preview.previewFingerprint,
-              reviewed: true,
-              ...(options.collectionCommandId ? { collectionCommandId: options.collectionCommandId } : {}),
-              cards,
-            },
-            signal: combinedSignal,
-            fetcher,
-            label: "导入手机采集岗位",
-          },
+          endpoint, token, "/api/v1/jobs/phone-cards/import", { ...request, label: "导入手机采集岗位" },
         );
         return { preview, receipt };
       };
@@ -2154,7 +2209,9 @@ export async function previewAndImportPhoneJobs(
         }
       }
 
-      currentRevision = batchOutcome.receipt.revision;
+      currentRevision = Math.max(currentRevision, batchOutcome.receipt.revision);
+      skippedStaleCount += batchOutcome.receipt.skippedStaleCards?.length ?? 0;
+      conflictCount += batchOutcome.receipt.conflicts?.length ?? 0;
       for (const id of batchOutcome.receipt.jobIds ?? []) {
         if (!allJobIds.includes(id)) allJobIds.push(id);
       }
@@ -2174,7 +2231,8 @@ export async function previewAndImportPhoneJobs(
     ok: true,
     revision: currentRevision,
     jobIds: allJobIds,
-    importedCount: allJobIds.length || selectedJobs.length,
+    importedCount: allJobIds.length,
+    skippedStaleCount, conflictCount,
     counts: totals,
     warnings: [...allWarnings],
   };

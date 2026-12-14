@@ -121,8 +121,9 @@ export interface VisionBridge {
   allocateTempPngPath(prefix?: string): Promise<string>;
   pruneTempFrames(): Promise<void>;
   ensureHelperBinary(): Promise<{ binaryPath: string | null; error?: string }>;
-  snapshotIos(outPath?: string): Promise<VisionSnapshotResult>;
+  snapshotIos(outPath?: string, windowId?: number): Promise<VisionSnapshotResult>;
   visionOcr(options: {
+    windowId?: number;
     imagePath?: string;
     outImagePath?: string;
     fast?: boolean;
@@ -751,7 +752,7 @@ export function createVisionBridge(deps: VisionBridgeDeps = {}): VisionBridge {
     };
   };
 
-  const snapshotIos = async (outPath?: string): Promise<VisionSnapshotResult> => {
+  const snapshotIos = async (outPath?: string, windowId?: number): Promise<VisionSnapshotResult> => {
     if (platform !== "darwin") {
       return { ok: false, width: 0, height: 0, sha256: "", path: "", error: "macOS only" };
     }
@@ -767,7 +768,7 @@ export function createVisionBridge(deps: VisionBridgeDeps = {}): VisionBridge {
       };
     }
     const targetPath = outPath ?? (await allocateTempPngPath("ios-snap"));
-    const res = await execFile(helper.binaryPath, ["snapshot", "--out", targetPath], {
+    const res = await execFile(helper.binaryPath, ["snapshot", "--out", targetPath, ...(windowId ? ["--window-id", String(windowId)] : [])], {
       timeoutMs: 6000,
     });
     if (res.code !== 0 || !res.stdout.trim()) {
@@ -887,6 +888,7 @@ export function createVisionBridge(deps: VisionBridgeDeps = {}): VisionBridge {
           {
             ...(options.imagePath ? { input: options.imagePath } : {}),
             ...(options.outImagePath ? { out: options.outImagePath } : {}),
+            ...(options.windowId ? { windowId: options.windowId } : {}),
           },
           OCR_DAEMON_REQUEST_TIMEOUT_MS,
         );
@@ -900,6 +902,7 @@ export function createVisionBridge(deps: VisionBridgeDeps = {}): VisionBridge {
     }
 
     const args: string[] = ["vision-ocr"];
+    if (options.windowId) args.push("--window-id", String(options.windowId));
     if (options.imagePath) {
       args.push("--image", options.imagePath);
     }

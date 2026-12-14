@@ -15,9 +15,9 @@ import {
   getDesktopIphoneMirrorApi,
   hideNativeMirrorWindow,
   launchHostDeviceMirrorApp,
+  probeMirrorEnvironment,
   requestDeviceMirrorStreamTicket,
   resolveMirrorWebSocketUrl,
-  showNativeMirrorWindow,
   type MirrorConnectionKind,
   type MirrorCropMode,
   type MirrorDeviceType,
@@ -25,6 +25,7 @@ import {
   type UnifiedMirrorEnvironmentStatus,
 } from "../../services/iphone-mirror-client";
 import { PhoneStreamDecoder, isWebCodecsSupported } from "../../services/phone-stream-decoder";
+import { formatPhoneUseErrorMessage } from "../../services/phone-use-client";
 import { dispatchGlassToast } from "./DesktopToastStack";
 import { useMirrorDeviceConnectors } from "./IPhoneMirrorWindow-device-connectors";
 import {
@@ -32,7 +33,6 @@ import {
   isMirrorDocumentVisible,
   readStoredPreferredDevice,
   readStoredScalePreset,
-  readStoredSingleWindowMode,
   stopMediaStream,
   writeStoredPreferredDevice,
   type LiveTransport,
@@ -72,7 +72,6 @@ export function useMirrorStreamController({
   t: (zh: string, en: string) => string;
 }) {
   const [scalePreset, setScalePreset] = useState<MirrorScalePreset>(() => readStoredScalePreset());
-  const [singleWindowMode, setSingleWindowMode] = useState<boolean>(() => readStoredSingleWindowMode());
   const [internalRemote, setInternalRemote] = useState(false);
   const [statusPill, setStatusPill] = useState<string | null>(null);
 
@@ -99,18 +98,16 @@ export function useMirrorStreamController({
   const activeStreamRef = useRef<MediaStream | null>(null);
   const wsSessionRef = useRef<PhoneMirrorWsSession | null>(null);
   const decoderRef = useRef<PhoneStreamDecoder | null>(null);
-  const nativeMirrorHiddenRef = useRef(false);
   const connectAttemptIdRef = useRef(0);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   openRef.current = open;
   const userDisconnectedRef = useRef(false);
   const autoConnectAttemptedRef = useRef(false);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pillTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const anchorSyncRafRef = useRef<number>(0);
   const forceAnchorSyncRef = useRef(false);
-  const singleWindowModeRef = useRef(singleWindowMode);
-  singleWindowModeRef.current = singleWindowMode;
   const lastSyncedAnchorRef = useRef<MirrorScreenAnchor | null>(null);
 
   const isWsLive = liveTransport === "ws";
@@ -123,16 +120,6 @@ export function useMirrorStreamController({
     if (canvasRef.current) {
       canvasRef.current.width = 0;
       canvasRef.current.height = 0;
-    }
-  }, []);
-
-  const restoreHiddenNativeMirrorWindow = useCallback(() => {
-    if (!nativeMirrorHiddenRef.current) return;
-    nativeMirrorHiddenRef.current = false;
-    // The native restore action raises iPhone Mirroring. Keep an ended
-    // background preview from switching the user's active application.
-    if (openRef.current && isMirrorDocumentVisible()) {
-      void showNativeMirrorWindow().catch(() => {});
     }
   }, []);
 
@@ -164,7 +151,7 @@ export function useMirrorStreamController({
       anchorSyncRafRef.current = 0;
       const force = forceAnchorSyncRef.current;
       forceAnchorSyncRef.current = false;
-      if (!mountedRef.current || !openRef.current || !singleWindowModeRef.current) return;
+      if (!mountedRef.current || !openRef.current) return;
       if (!isWsLiveRef.current || connectionKindRef.current !== "ws-ios") return;
       if (!isMirrorDocumentVisible()) return;
       const session = wsSessionRef.current;
@@ -183,6 +170,7 @@ export function useMirrorStreamController({
     (options: { notifyEndedToast?: boolean; userInitiated?: boolean; keepNotice?: boolean } = {}) => {
       const { notifyEndedToast = false, userInitiated = false, keepNotice = false } = options;
       connectAttemptIdRef.current += 1;
+      clearTimeout(retryTimerRef.current);
       if (userInitiated) userDisconnectedRef.current = true;
 
       wsSessionRef.current?.close();
@@ -190,7 +178,6 @@ export function useMirrorStreamController({
       decoderRef.current?.destroy();
       decoderRef.current = null;
       releaseCanvasMemory();
-      restoreHiddenNativeMirrorWindow();
 
       const currentMedia = activeStreamRef.current;
       activeStreamRef.current = null;
@@ -206,7 +193,7 @@ export function useMirrorStreamController({
       setConnectingTarget(null);
       clearTopBarHoverTimer();
       setTopBarRevealed(false);
-      setCollectorOpen(false);
+      if (userInitiated) setCollectorOpen(false);
       if (!keepNotice) setInlineNotice(null);
       setAccessibilityPromptNeeded(false);
       setScreenRecPromptNeeded(false);
@@ -244,7 +231,6 @@ export function useMirrorStreamController({
       releaseCanvasMemory,
       remoteControlActive,
       resetRemotePointerState,
-      restoreHiddenNativeMirrorWindow,
       setCollectorOpen,
       setTopBarRevealed,
       t,
@@ -259,20 +245,19 @@ export function useMirrorStreamController({
       autoConnectAttemptedRef.current = false;
       userDisconnectedRef.current = false;
       teardownAllRef.current({ notifyEndedToast: false });
+      setCollectorOpen(false);
       const nextScale = readStoredScalePreset();
-      const nextSingle = readStoredSingleWindowMode();
-      singleWindowModeRef.current = nextSingle;
       setScalePreset(nextScale);
-      setSingleWindowMode(nextSingle);
       setStandbyTab(readStoredPreferredDevice() === "android-scrcpy" ? "android" : "ios");
     });
-  }, []);
+  }, [setCollectorOpen]);
 
   const connectWebSocketStream = useCallback(
     async (
       deviceType: MirrorDeviceType,
-      options?: { serial?: string; autoLaunchIos?: boolean; silentAuto?: boolean },
-    ) => {
+      options?: { serial?: string; autoLaunchIos?: boolean; silentAuto?: boolean; reattaching?: boolean },
+    ): Promise<boolean> => {
+      clearTimeout(retryTimerRef.current);
       const attemptId = ++connectAttemptIdRef.current;
       userDisconnectedRef.current = false;
       setInlineNotice(null);
@@ -297,7 +282,6 @@ export function useMirrorStreamController({
       wsSessionRef.current = null;
       decoderRef.current?.destroy();
       decoderRef.current = null;
-      restoreHiddenNativeMirrorWindow();
       stopMediaStream(activeStreamRef.current);
       activeStreamRef.current = null;
       setActiveStream(null);
@@ -367,26 +351,48 @@ export function useMirrorStreamController({
           if (!activeWs) return;
           if (!singleWindowSyncedOnConnect) {
             singleWindowSyncedOnConnect = true;
-            if (singleWindowModeRef.current) {
-              activeWs.send({ type: "setSingleWindow", enabled: true });
-              if (isMirrorDocumentVisible()) {
-                const anchor = computeMirrorScreenAnchor(windowRef.current, viewportScreenOffsetRef.current);
-                nativeMirrorHiddenRef.current = true;
-                if (anchor) {
-                  lastSyncedAnchorRef.current = anchor;
-                  activeWs.send({ type: "syncAnchor", ...anchor });
-                  void hideNativeMirrorWindow({ parkX: anchor.screenX, parkY: anchor.screenY });
-                } else {
-                  void hideNativeMirrorWindow();
-                  scheduleAnchorSync();
-                }
-              }
+            activeWs.send({ type: "setSingleWindow", enabled: true });
+            const anchor = openRef.current && isMirrorDocumentVisible()
+              ? computeMirrorScreenAnchor(windowRef.current, viewportScreenOffsetRef.current)
+              : null;
+            if (anchor) {
+              lastSyncedAnchorRef.current = anchor;
+              activeWs.send({ type: "syncAnchor", ...anchor });
             } else {
-              activeWs.send({ type: "setSingleWindow", enabled: false });
+              scheduleAnchorSync();
             }
-          } else if (singleWindowModeRef.current && isMirrorDocumentVisible()) {
+            void hideNativeMirrorWindow(anchor ? { parkX: anchor.screenX, parkY: anchor.screenY } : undefined);
+          } else if (isMirrorDocumentVisible()) {
             scheduleAnchorSync(onlyIfChanged);
           }
+        };
+
+        let streamFailed = false;
+        const handleStreamEnd = () => {
+          const retry = deviceType === "ios-continuity" && receivedAnyFrameOrMeta && !streamFailed &&
+            !options?.reattaching && openRef.current && isMirrorDocumentVisible();
+          teardownAllRef.current({ notifyEndedToast: receivedAnyFrameOrMeta && !retry, keepNotice: streamFailed });
+          autoConnectAttemptedRef.current = false;
+          if (!retry) return;
+
+          // Reattach once to an existing source. Never restart the collection or
+          // reopen a phone the user disconnected while the probe was in flight.
+          const generation = connectAttemptIdRef.current;
+          const stillNeeded = () => mountedRef.current && openRef.current && isMirrorDocumentVisible() &&
+            generation === connectAttemptIdRef.current && !userDisconnectedRef.current;
+          setConnectingTarget("ios-continuity");
+          retryTimerRef.current = setTimeout(async () => {
+            if (!stillNeeded()) {
+              if (generation === connectAttemptIdRef.current) setConnectingTarget(null);
+              return;
+            }
+            const status = await probeMirrorEnvironment().catch(() => null);
+            if (generation !== connectAttemptIdRef.current) return;
+            setConnectingTarget(null);
+            if (!stillNeeded() || !status?.iphoneMirroringWindowFound || status.permissions.screenRecording === "denied") return;
+            autoConnectAttemptedRef.current = true;
+            void connectWebSocketStreamRef.current("ios-continuity", { reattaching: true });
+          }, 500);
         };
 
         const session = new PhoneMirrorWsSession(wsUrl, {
@@ -405,8 +411,12 @@ export function useMirrorStreamController({
             }
             setWsPhase("streaming");
             commitRemoteState(Boolean(meta.remoteControlSupported));
-            if (meta.permissions?.accessibility === "denied") setAccessibilityPromptNeeded(true);
-            if (meta.permissions?.screenRecording === "denied") setScreenRecPromptNeeded(true);
+            if (meta.permissions?.accessibility && meta.permissions.accessibility !== "unknown") {
+              setAccessibilityPromptNeeded(meta.permissions.accessibility === "denied");
+            }
+            if (meta.permissions?.screenRecording && meta.permissions.screenRecording !== "unknown") {
+              setScreenRecPromptNeeded(meta.permissions.screenRecording === "denied");
+            }
             applyIosSingleWindowOnConnect(true);
           },
           onStatus: (statusMsg) => {
@@ -426,10 +436,13 @@ export function useMirrorStreamController({
                 return;
               }
               if (statusMsg.errorCode === "screen_recording_denied") setScreenRecPromptNeeded(true);
-              setInlineNotice(statusMsg.message || t("实时镜像引擎返回错误，请重试。", "Mirror stream reported an error."));
+              streamFailed = true;
+              setInlineNotice(statusMsg.errorCode === "screen_recording_denied"
+                ? formatPhoneUseErrorMessage(statusMsg.errorCode, t)
+                : statusMsg.message || t("实时镜像引擎返回错误，请重试。", "Mirror stream reported an error."));
               if (!receivedAnyFrameOrMeta) teardownAllRef.current({ notifyEndedToast: false, keepNotice: true });
             } else if (statusMsg.state === "ended") {
-              teardownAllRef.current({ notifyEndedToast: receivedAnyFrameOrMeta });
+              handleStreamEnd();
             }
           },
           onControlAck: (ack) => {
@@ -451,10 +464,10 @@ export function useMirrorStreamController({
           onClose: (closeEvt) => {
             if (attemptId !== connectAttemptIdRef.current) return;
             if (closeEvt.reason && !receivedAnyFrameOrMeta) {
-              setInlineNotice(closeEvt.reason);
+              setInlineNotice(formatPhoneUseErrorMessage(closeEvt.reason, t));
               teardownAllRef.current({ notifyEndedToast: false, keepNotice: true });
             } else {
-              teardownAllRef.current({ notifyEndedToast: receivedAnyFrameOrMeta });
+              handleStreamEnd();
             }
           },
         });
@@ -471,7 +484,6 @@ export function useMirrorStreamController({
         }
         decoderRef.current = null;
         releaseCanvasMemory();
-        restoreHiddenNativeMirrorWindow();
         isWsLiveRef.current = false;
         setConnectingTarget(null);
         setLiveTransport("none");
@@ -487,7 +499,6 @@ export function useMirrorStreamController({
       commitRemoteState,
       pulseStatus,
       releaseCanvasMemory,
-      restoreHiddenNativeMirrorWindow,
       scheduleAnchorSync,
       t,
       viewportScreenOffsetRef,
@@ -504,13 +515,13 @@ export function useMirrorStreamController({
       mountedRef.current = false;
       connectAttemptIdRef.current += 1;
       clearTimeout(pillTimerRef.current);
+      clearTimeout(retryTimerRef.current);
       if (anchorSyncRafRef.current) cancelAnimationFrame(anchorSyncRafRef.current);
       wsSessionRef.current?.close();
       wsSessionRef.current = null;
       decoderRef.current?.destroy();
       decoderRef.current = null;
       releaseCanvasMemory();
-      restoreHiddenNativeMirrorWindow();
       const current = activeStreamRef.current;
       activeStreamRef.current = null;
       stopMediaStream(current);
@@ -518,11 +529,10 @@ export function useMirrorStreamController({
       bridge?.disarmCapture();
       void bridge?.setRemoteControl(false).catch(() => {});
     };
-  }, [releaseCanvasMemory, restoreHiddenNativeMirrorWindow]);
+  }, [releaseCanvasMemory]);
 
   const connectors = useMirrorDeviceConnectors({
     open,
-    windowRef,
     videoRef,
     envStatus,
     setEnvStatus,
@@ -539,24 +549,17 @@ export function useMirrorStreamController({
     activeStreamRef,
     wsSessionRef,
     decoderRef,
-    nativeMirrorHiddenRef,
     connectAttemptIdRef,
     mountedRef,
     openRef,
     userDisconnectedRef,
     autoConnectAttemptedRef,
-    singleWindowMode,
-    setSingleWindowMode,
-    singleWindowModeRef,
     setScalePreset,
     isWsLive,
     connectionKind,
-    viewportScreenOffsetRef,
-    lastSyncedAnchorRef,
     connectWebSocketStreamRef,
     teardownAllRef,
     releaseCanvasMemory,
-    restoreHiddenNativeMirrorWindow,
     pulseStatus,
     scheduleAnchorSync,
     t,
@@ -565,8 +568,6 @@ export function useMirrorStreamController({
   return {
     ...connectors,
     scalePreset,
-    singleWindowMode,
-    singleWindowModeRef,
     internalRemote,
     statusPill,
     standbyTab,

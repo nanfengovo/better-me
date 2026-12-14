@@ -34,6 +34,7 @@ import {
   IPhoneMirrorFloatingTopbar,
   IPhoneMirrorLiveStage,
 } from "./IPhoneMirrorWindow-live-topbar";
+import { usePhoneCollectionPanel } from "../../lib/phone-collection-notice";
 import { useMirrorRemoteInputAndDrag } from "./IPhoneMirrorWindow-remote-input";
 import { IPhoneMirrorStandbyView } from "./IPhoneMirrorWindow-standby-view";
 import { useMirrorStreamController } from "./IPhoneMirrorWindow-stream-controller";
@@ -66,6 +67,12 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
 
   const [collectorOpen, setCollectorOpen] = useState(false);
   const [collectorMounted, setCollectorMounted] = useState(false);
+  const phoneRequest = usePhoneCollectionPanel()?.request;
+  useEffect(() => {
+    if (!phoneRequest || !open) return;
+    setCollectorMounted(true);
+    setCollectorOpen(true);
+  }, [phoneRequest, open]);
   const [backgroundTarget, setBackgroundTarget] = useState<HTMLDivElement | null>(null);
   const toggleCollector = useCallback((next: SetStateAction<boolean>) => {
     setCollectorMounted(true);
@@ -181,8 +188,6 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
     isWsLiveRef: stream.isWsLiveRef,
     connectionKind: stream.connectionKind,
     connectionKindRef: stream.connectionKindRef,
-    singleWindowMode: stream.singleWindowMode,
-    singleWindowModeRef: stream.singleWindowModeRef,
     canControlLive,
     effectiveRemote,
     streamMeta: stream.streamMeta,
@@ -340,7 +345,6 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
           windowRef={windowRef}
           headerTitle={headerTitle}
           isConnected={isConnected}
-          isWsLive={stream.isWsLive}
           isMediaLive={isMediaLive}
           connectionKind={stream.connectionKind}
           dragging={remote.dragging}
@@ -352,7 +356,6 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
           setCollectorOpen={toggleCollector}
           cropMode={stream.cropMode}
           setCropMode={stream.setCropMode}
-          singleWindowMode={stream.singleWindowMode}
           scaleTag={scaleTag}
           onCloseWindow={onClose}
           onMinimize={onMinimize}
@@ -363,7 +366,6 @@ export function IPhoneMirrorWindow(props: IPhoneMirrorWindowProps): JSX.Element 
           onToggleRemote={remote.handleToggleRemote}
           onTriggerScreenshot={remote.triggerScreenshot}
           onPulseStatus={stream.pulseStatus}
-          onToggleSingleWindow={stream.handleToggleSingleWindow}
           onCycleScalePreset={stream.cycleScalePreset}
           onTopbarPointerDown={remote.handleTopbarPointerDown}
           onTopbarPointerMove={remote.handleTopbarPointerMove}

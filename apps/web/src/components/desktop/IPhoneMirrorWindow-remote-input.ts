@@ -28,6 +28,8 @@ import {
   type MirrorWsClientMessage,
 } from "../../services/iphone-mirror-client";
 import { computeCanvasNormalizedPoint } from "../../services/phone-stream-decoder";
+import { takeOverPhoneControl } from "../../services/phone-use-client";
+import { captureIdentityLease } from "../../lib/identity";
 import { dispatchGlassToast } from "./DesktopToastStack";
 import {
   IPHONE_SCREENSHOT_EVENT,
@@ -50,8 +52,6 @@ export function useMirrorRemoteInputAndDrag({
   isWsLiveRef,
   connectionKind,
   connectionKindRef,
-  singleWindowMode,
-  singleWindowModeRef,
   canControlLive,
   effectiveRemote,
   streamMeta,
@@ -85,8 +85,6 @@ export function useMirrorRemoteInputAndDrag({
   isWsLiveRef: MutableRefObject<boolean>;
   connectionKind: MirrorConnectionKind;
   connectionKindRef: MutableRefObject<MirrorConnectionKind>;
-  singleWindowMode: boolean;
-  singleWindowModeRef: MutableRefObject<boolean>;
   canControlLive: boolean;
   effectiveRemote: boolean;
   streamMeta: MirrorStreamMetaMessage | null;
@@ -112,9 +110,11 @@ export function useMirrorRemoteInputAndDrag({
   const [shutterFlash, setShutterFlash] = useState(false);
 
   const remoteSurfaceRef = useRef<HTMLDivElement>(null);
+  const takeover = useRef<Promise<void> | null>(null);
   const imeInputRef = useRef<HTMLInputElement>(null);
   const shutterTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const moveRafRef = useRef<number>(0);
+  const releasePointerRef = useRef<(() => void) | null>(null);
   const pendingMoveRef = useRef<{ nx: number; ny: number; buttons: number; crop?: MirrorCropInsets } | null>(null);
   const lastCommittedTextRef = useRef<{ text: string; at: number } | null>(null);
 
@@ -124,8 +124,14 @@ export function useMirrorRemoteInputAndDrag({
       moveRafRef.current = 0;
     }
     pendingMoveRef.current = null;
+    if (remotePointerDownRef.current) releasePointerRef.current?.();
+    releasePointerRef.current = null;
     resetRemotePointerState();
-  }, [resetRemotePointerState]);
+  }, [remotePointerDownRef, resetRemotePointerState]);
+
+  useEffect(() => {
+    if (!open || !effectiveRemote) cancelPendingRemoteMove();
+  }, [cancelPendingRemoteMove, effectiveRemote, open]);
 
   useEffect(() => {
     return () => { clearTimeout(shutterTimerRef.current); if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current); };
@@ -138,7 +144,6 @@ export function useMirrorRemoteInputAndDrag({
     isConnected,
     isWsLiveRef,
     connectionKindRef,
-    singleWindowModeRef,
     topBarRevealed,
     setTopBarRevealed,
     clearTopBarHoverTimer,
@@ -292,6 +297,14 @@ export function useMirrorRemoteInputAndDrag({
       const bridge = getDesktopIphoneMirrorApi();
       if (!bridge) return false;
       try {
+        // WebSocket gestures are fenced by the Host. Native IPC needs an
+        // explicit handoff before the first event of each manual gesture.
+        const identity = captureIdentityLease();
+        if (!takeover.current && event.type !== "pointerMove" && event.type !== "pointerUp") {
+          takeover.current = takeOverPhoneControl(identity.signal).finally(() => { takeover.current = null; });
+        }
+        if (takeover.current) await takeover.current;
+        identity.assert();
         const res = await bridge.sendControlEvent(event);
         if (!res.ok) {
           if (res.error === "accessibility_denied") {
@@ -306,6 +319,7 @@ export function useMirrorRemoteInputAndDrag({
         }
         return true;
       } catch {
+        pulseStatus(t("暂时无法接管手机，请重试", "Could not take control. Try again."));
         return false;
       }
     },
@@ -367,10 +381,12 @@ export function useMirrorRemoteInputAndDrag({
       imeInputRef.current?.focus({ preventScroll: true });
       remotePointerDownRef.current = true;
       windowRef.current?.setAttribute("data-touching", "true");
-      if (!(isWsLive && connectionKind === "ws-ios" && singleWindowMode)) {
-        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic */ }
-      }
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* synthetic */ }
       const { nx, ny } = resolveStagePoint(event.clientX, event.clientY);
+      const button = event.button === 2 ? "right" : "left";
+      releasePointerRef.current = () => {
+        void dispatchControl({ type: "pointerUp", nx, ny, button, ...(isWsLive ? {} : { crop: activeCropInsets }) });
+      };
       void dispatchControl({
         type: "pointerDown",
         nx,
@@ -383,7 +399,6 @@ export function useMirrorRemoteInputAndDrag({
       activeCropInsets,
       canControlLive,
       clearTopBarHoverTimer,
-      connectionKind,
       dispatchControl,
       effectiveRemote,
       isWsLive,
@@ -391,7 +406,6 @@ export function useMirrorRemoteInputAndDrag({
       resolveStagePoint,
       setTopBarRevealed,
       shellDrag,
-      singleWindowMode,
       topBarRevealed,
       windowRef,
     ],
@@ -407,6 +421,10 @@ export function useMirrorRemoteInputAndDrag({
       }
       if (!canControlLive || !effectiveRemote || !remotePointerDownRef.current || event.buttons <= 0) return;
       const { nx, ny } = resolveStagePoint(event.clientX, event.clientY);
+      const button = event.buttons & 2 ? "right" : "left";
+      releasePointerRef.current = () => {
+        void dispatchControl({ type: "pointerUp", nx, ny, button, ...(isWsLive ? {} : { crop: activeCropInsets }) });
+      };
       const nextMove = { nx, ny, buttons: event.buttons, ...(isWsLive ? {} : { crop: activeCropInsets }) };
       if (!moveRafRef.current) {
         void dispatchControl({
@@ -455,6 +473,7 @@ export function useMirrorRemoteInputAndDrag({
         shellDrag.calibrateViewportOffsetFromEvent(event);
         return;
       }
+      releasePointerRef.current = null;
       resetRemotePointerState();
       shellDrag.calibrateViewportOffsetFromEvent(event);
       try {

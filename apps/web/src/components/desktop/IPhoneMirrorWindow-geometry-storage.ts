@@ -13,7 +13,6 @@ export const IPHONE_TOGGLE_REMOTE_EVENT = "betterme:iphone-toggle-remote";
 
 const PREFERRED_MODE_STORAGE_KEY = "betterme.phoneMirror.preferredDevice";
 const SCALE_PRESET_STORAGE_KEY = "betterme.phoneMirror.scalePreset";
-const SINGLE_WINDOW_STORAGE_KEY = "betterme.phoneMirror.singleWindow";
 
 export interface MirrorScreenAnchor {
   screenX: number;
@@ -149,26 +148,6 @@ export function writeStoredScalePreset(preset: MirrorScalePreset): void {
   if (typeof window === "undefined") return;
   try {
     privateStorage.setItem(SCALE_PRESET_STORAGE_KEY, preset);
-  } catch {
-    /* Ignore storage errors */
-  }
-}
-
-export function readStoredSingleWindowMode(): boolean {
-  if (typeof window === "undefined") return true;
-  try {
-    const raw = privateStorage.getItem(SINGLE_WINDOW_STORAGE_KEY);
-    if (raw === "false" || raw === "0") return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-export function writeStoredSingleWindowMode(enabled: boolean): void {
-  if (typeof window === "undefined") return;
-  try {
-    privateStorage.setItem(SINGLE_WINDOW_STORAGE_KEY, enabled ? "true" : "false");
   } catch {
     /* Ignore storage errors */
   }

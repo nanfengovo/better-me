@@ -1,8 +1,9 @@
 import { parseDisclosedCardFields } from "@better-me/source-adapters";
+import { splitRecruiterFooter } from "./platform-parsers.js";
 import type { PhoneCollectedJob, PhoneJobReview, PhoneJobReviewStatus } from "./types.js";
 
 // Bump when a change to the checks can alter previously recorded verdicts.
-export const PHONE_REVIEW_PROCEDURE_VERSION = 2;
+export const PHONE_REVIEW_PROCEDURE_VERSION = 3;
 
 const dotNet = /(?:(?:asp\s*)?\.\s*net(?:\s*core)?\b|\bdot[ -]?net\b|\bc\s*#|\bcsharp\b)/iu;
 const java = /\bjava\b/iu;
@@ -42,7 +43,7 @@ export function phoneSearchQueries(keyword: string): string[] {
   const short = roleText(keyword);
   const aliases = dotNet.test(normalized) && fullStack.test(normalized)
     ? ["C# 全栈", "ASP.NET Core 全栈", ".NET"]
-    : [short];
+    : dotNet.test(normalized) ? [short, "C#", ".NET", "ASP.NET Core"] : [short];
   return [keyword, ...aliases].filter((query, index, list) =>
     Boolean(query) && list.findIndex((item) => compact(item) === compact(query)) === index,
   );
@@ -72,7 +73,7 @@ function normalized(text: string): string {
 function cityCriterion(card: PhoneCollectedJob, city: string): PhoneTargetCriterion {
   const quote = card.locationText?.trim();
   if (!quote) return criterion("工作地点", "pending", `岗位尚未提供可确认的${city}地点`);
-  const location = normalized(quote);
+  const location = normalized(splitRecruiterFooter(quote, card.platform)?.location ?? quote);
   const matches = cityAliases[city]?.test(location) ?? compact(location).includes(compact(city));
   if (matches) return criterion("工作地点", "matched", `地点符合${city}`, quote);
   const differentCity = cities.some((name) => name !== city && location.includes(name));
@@ -160,6 +161,11 @@ function fullStackCriteria(card: PhoneCollectedJob, duties: string[], stack?: Ba
   return [back, front];
 }
 
+// A cropped card may lack the location row. Only apply the domestic range
+// convention to rule out low offers, never to qualify an unconfirmed salary.
+const nonMainland = /境外|海外|国外|驻外|外派|出海|香港|澳门|澳門|台湾|臺灣|台北|臺北|新加坡|日本|东京|東京|美国|英国|欧洲|澳洲|加拿大|韩国|越南|泰国|马来西亚|迪拜|\b(?:hong\s*kong|macau|macao|taiwan|taipei|singapore|japan|tokyo|london|new york|overseas|abroad|HK|TW|SG|USA)\b/iu;
+const otherPayBasis = /年薪|年包|日薪|时薪|周薪|\/(?:年|周|天|时|日|小时|yr|year|wk|week|day|hr|hour)|美元|美金|港币|港幣|港元|日元|欧元|英镑|澳元|加元|新币|新台币|[€£$]|\b(?:USD|HKD|SGD|EUR|GBP|JPY|AUD|CAD|TWD)\b/iu;
+
 /** A published monthly floor is checked before bonuses, annualization or currency conversion. */
 function monthlyPayCriterion(card: PhoneCollectedJob, floor: number): PhoneTargetCriterion {
   const quote = card.salaryText?.trim();
@@ -168,13 +174,21 @@ function monthlyPayCriterion(card: PhoneCollectedJob, floor: number): PhoneTarge
   const raw = quote.normalize("NFKC").trim();
   const monthlyPrefix = /^月薪/u.test(raw);
   const displayed = raw.replace(/^月薪\s*/u, "").replace(/[•*]/gu, "·").replace(/\/mo(?:nth)?\b/iu, "/月");
-  const fields = parseDisclosedCardFields({ title: card.title, locationText: card.locationText, salaryText: displayed });
+  const locationText = splitRecruiterFooter(card.locationText ?? "", card.platform)?.location ?? card.locationText;
+  const fields = parseDisclosedCardFields({ title: card.title, locationText, salaryText: displayed });
   const pay = fields.compensations?.[0];
   // Domestic Apps can display K/month without a currency when the posting location is in mainland China.
   const domesticListing = card.platform !== "linkedin" && (fields.locations?.length ?? 0) > 0 &&
     fields.locations?.every(place => place.countryCode === "CN" || (!place.countryCode && shanghaiDistrictLocation.test(place.raw)));
-  const clearCurrency = pay?.currency === "CNY" || domesticListing;
-  const conventionalMonthly = domesticListing && /\d\s*k\s*$/iu.test(displayed);
+  const missingPlace = !card.locationText?.trim() && !fields.locations?.length;
+  const conventionalK = /\d\s*k\s*$/iu.test(displayed);
+  const lowDomesticRange = card.platform !== "linkedin" && missingPlace &&
+    pay?.min !== undefined && pay.min > 0 && pay.min < floor && pay.max !== undefined &&
+    (conventionalK || monthlyPrefix || pay.period === "month") &&
+    ![card.title, card.cardText, ...card.tags, card.jdText ?? ""].some(value =>
+      nonMainland.test(value) || otherPayBasis.test(normalized(value)));
+  const clearCurrency = pay?.currency === "CNY" || domesticListing || lowDomesticRange;
+  const conventionalMonthly = conventionalK && (domesticListing || lowDomesticRange);
   const clearPeriod = pay?.period === "month" || (pay?.period === "unknown" && (monthlyPrefix || conventionalMonthly));
   if (pay?.min === undefined || !clearCurrency || !clearPeriod) {
     return criterion(label, "pending", "缺少可确认的人民币月薪下限", quote);

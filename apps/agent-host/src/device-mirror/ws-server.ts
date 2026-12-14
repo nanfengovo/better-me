@@ -7,6 +7,7 @@ export type MirrorStreamDeviceType = "ios-continuity" | "android-scrcpy";
 
 export interface StreamTicketRequest {
   ownerId: string;
+  leaseId?: string;
   deviceType: MirrorStreamDeviceType;
   serial?: string;
   maxDim?: number;
@@ -74,6 +75,7 @@ const WS_MAGIC_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const TICKET_HEX_RE = /^[a-f0-9]{64}$/;
 const MAX_CLIENT_MESSAGE_BYTES = 64 * 1024;
 const MAX_BACKPRESSURE_BUFFER_BYTES = 2 * 1024 * 1024;
+const MAX_HARD_BACKPRESSURE_BUFFER_BYTES = 8 * 1024 * 1024;
 
 export class StreamTicketStore {
   private readonly tickets = new Map<string, StreamTicketRecord>();
@@ -554,15 +556,20 @@ export function createMirrorWsConnection(socket: Duplex, initialHead?: Buffer): 
     sendVideoFrame(flags: number, ptsMs: number, annexBNalBytes: Buffer) {
       if (isClosed || annexBNalBytes.length === 0) return;
       const isLosslessPng = (flags & STREAM_FLAG_LOSSLESS_PNG) !== 0;
+      const bufferedBytes = socket.writableLength;
+      if (bufferedBytes > MAX_HARD_BACKPRESSURE_BUFFER_BYTES) {
+        if (!isLosslessPng) waitingForKeyframeAfterDrop = true;
+        return;
+      }
       if (!isLosslessPng) {
         const isKeyOrConfig = (flags & (STREAM_FLAG_KEYFRAME | STREAM_FLAG_CONFIG)) !== 0;
-        if (socket.writableLength > MAX_BACKPRESSURE_BUFFER_BYTES && !isKeyOrConfig) {
+        if (bufferedBytes > MAX_BACKPRESSURE_BUFFER_BYTES && !isKeyOrConfig) {
           waitingForKeyframeAfterDrop = true;
           return;
         }
         if (waitingForKeyframeAfterDrop) {
-          if ((flags & STREAM_FLAG_KEYFRAME) === 0) return;
-          waitingForKeyframeAfterDrop = false;
+          if ((flags & STREAM_FLAG_KEYFRAME) === 0 && (flags & STREAM_FLAG_CONFIG) === 0) return;
+          if ((flags & STREAM_FLAG_KEYFRAME) !== 0) waitingForKeyframeAfterDrop = false;
         }
       }
       const binaryPayload = Buffer.allocUnsafe(5 + annexBNalBytes.length);
@@ -668,13 +675,19 @@ export function attachDeviceMirrorWsServer(options: DeviceMirrorWsServerOptions)
       return;
     }
 
-    const conn = createMirrorWsConnection(socket, head);
+    // Lease verification is asynchronous. Keep the first gesture (including
+    // bytes sent with the upgrade) in the socket until its handler is ready.
+    socket.pause();
+    if (head.length) socket.unshift(head);
+    const conn = createMirrorWsConnection(socket);
     activeConnections.add(conn);
     conn.onClose(() => {
       activeConnections.delete(conn);
     });
 
-    void Promise.resolve(options.onSession(conn, ticket)).catch(() => {
+    void Promise.resolve(options.onSession(conn, ticket)).then(() => {
+      if (!conn.closed) socket.resume();
+    }).catch(() => {
       conn.sendJson({
         type: "status",
         state: "error",

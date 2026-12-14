@@ -85,13 +85,18 @@ export interface CuaDriverStatus {
   error?: string;
 }
 
-export interface CuaDriverInvokeInput {
-  tool: string;
-  args?: Record<string, unknown>;
-  consent: boolean;
+interface CuaControlContext {
   ownerId?: string;
   sessionDigest?: string;
   signal?: AbortSignal;
+  hardwareLeases?: HostHardwareLeaseManager;
+  verifyCurrentOwner?: () => Promise<boolean>;
+}
+
+export interface CuaDriverInvokeInput extends CuaControlContext {
+  tool: string;
+  args?: Record<string, unknown>;
+  consent: boolean;
 }
 
 export interface CuaDriverInvokeResult {
@@ -101,7 +106,7 @@ export interface CuaDriverInvokeResult {
   durationMs: number;
 }
 
-export interface CuaDriverRunInput {
+export interface CuaDriverRunInput extends CuaControlContext {
   goal: string;
   apiKey?: string;
   model?: string;
@@ -109,9 +114,6 @@ export interface CuaDriverRunInput {
   targetApp?: string;
   maxSteps?: number;
   consent: boolean;
-  ownerId?: string;
-  sessionDigest?: string;
-  signal?: AbortSignal;
   allowAmbientEnvApiKey?: boolean;
 }
 
@@ -507,7 +509,7 @@ class StdioMcpConnection {
     await this.initPromise;
   }
 
-  async request(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<unknown> {
+  async request(method: string, params: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     this.inFlight++;
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -515,6 +517,7 @@ class StdioMcpConnection {
     }
     try {
       await this.ensureInitialized();
+      if (signal?.aborted) throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
       return await this.sendRequest(method, params, timeoutMs);
     } finally {
       this.inFlight--;
@@ -683,39 +686,46 @@ export class CuaDriverService {
   }
 
   private async withGovernedLease<T>(
-    input: { ownerId?: string; sessionDigest?: string; signal?: AbortSignal },
-    fn: (assertActive: () => void) => Promise<T>,
+    input: CuaControlContext,
+    fn: (assertActive: () => Promise<void>, signal?: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    if (input.signal?.aborted) {
-      throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
-    }
-    const manager = this.options.hardwareLeases;
-    if (!manager) {
-      return fn(() => {
-        if (input.signal?.aborted) {
-          throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
-        }
-      });
-    }
-    const ownerId = input.ownerId?.trim() || "local-cua-owner";
+    const checkAbort = () => {
+      if (input.signal?.aborted) throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
+    };
+    checkAbort();
+    const manager = input.hardwareLeases ?? this.options.hardwareLeases;
+    if (!manager) return fn(async () => checkAbort(), input.signal);
+    const ownerId = input.ownerId?.trim();
+    if (!ownerId) throw new CuaDriverError(401, "authentication_required", "CUA requires a current owner.");
     return manager.withExclusiveControl(
       {
         ownerId,
         ...(input.sessionDigest ? { sessionDigest: input.sessionDigest } : {}),
-        channel: "device-mirror",
+        verifyCurrentOwner: input.verifyCurrentOwner,
+        channel: "cua",
       },
-      async (lease) => {
-        const assertActive = () => {
-          if (input.signal?.aborted) {
-            throw new CuaDriverError(499, "cua_aborted", "CUA operation was aborted.");
-          }
-          const snap = manager.snapshot();
-          if (!snap || snap.ownerId !== ownerId || snap.leaseId !== lease.leaseId) {
+      async (lease, revoked) => {
+        const signal = input.signal ? AbortSignal.any([input.signal, revoked]) : revoked;
+        const assertActive = async () => {
+          const valid = await manager.verify(lease);
+          checkAbort();
+          if (!valid || revoked.aborted) {
             throw new CuaDriverError(409, "hardware_lease_revoked", "Hardware lease was revoked during CUA execution.");
           }
         };
-        assertActive();
-        return fn(assertActive);
+        await assertActive();
+        // A single tools/call can itself be a sequence. Stop the MCP child
+        // on cancellation so a manual takeover also drains nested actions.
+        const cancel = () => { void this.close(); };
+        signal.addEventListener("abort", cancel, { once: true });
+        try {
+          return await fn(assertActive, signal);
+        } catch (error) {
+          if (signal.aborted) await assertActive();
+          throw error;
+        } finally {
+          signal.removeEventListener("abort", cancel);
+        }
       },
     );
   }
@@ -724,14 +734,14 @@ export class CuaDriverService {
     if (input.consent !== true) {
       throw new CuaDriverError(403, "consent_required", "Explicit consent=true is required to invoke cua-driver tools.");
     }
-    return this.withGovernedLease(input, async (assertActive) => {
+    return this.withGovernedLease(input, async (assertActive, signal) => {
       const binaryPath = this.resolveBinaryPath();
       if (!binaryPath) {
         throw new CuaDriverError(503, "cua_driver_not_installed", "cua-driver binary was not found on this machine.");
       }
 
       const { tools } = await this.ensureTools(binaryPath);
-      assertActive();
+      await assertActive();
       if (!tools.some((t) => t.name === input.tool)) {
         throw new CuaDriverError(400, "unknown_tool", `Tool "${input.tool}" is not exposed by cua-driver MCP.`);
       }
@@ -742,8 +752,9 @@ export class CuaDriverService {
         "tools/call",
         { name: input.tool, arguments: input.args ?? {} },
         this.toolCallTimeoutMs,
+        signal,
       );
-      assertActive();
+      await assertActive();
       const durationMs = Math.max(0, Date.now() - startMs);
       const isError = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).isError === true);
       return {
@@ -794,14 +805,14 @@ export class CuaDriverService {
       ? validateGeminiEndpoint(input.endpoint)
       : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
-    return this.withGovernedLease(input, async (assertActive) => {
+    return this.withGovernedLease(input, async (assertActive, signal) => {
       const binaryPath = this.resolveBinaryPath();
       if (!binaryPath) {
         throw new CuaDriverError(503, "cua_driver_not_installed", "cua-driver binary was not found on this machine.");
       }
 
       const { tools } = await this.ensureTools(binaryPath);
-      assertActive();
+      await assertActive();
       const toolNames = new Set(tools.map((t) => t.name));
       const functionDeclarations = toGeminiFunctionDeclarations(tools);
       const conn = this.getConnection(binaryPath);
@@ -809,7 +820,7 @@ export class CuaDriverService {
       const systemInstructionText = [
         "You are a macOS background desktop automation agent powered by cua-driver MCP.",
         "Operate ONLY in the background on target windows using Accessibility tree reads (list_windows, get_window_state, get_accessibility_tree) and background actions (click, type_text, set_value, run_steps, get_browser_state, browser_click, browser_type).",
-        "NEVER hijack the user's active mouse or keyboard focus (avoid bring_to_front or foreground delivery unless explicitly unavoidable).",
+        "Never hijack the user's active mouse or keyboard focus. If background delivery is unavailable, stop and report the blocked action.",
         "Verify state at key checkpoints with verify_state. When the goal is complete or blocked by permissions/user action, stop calling tools and explain clearly.",
       ].join(" ");
 
@@ -824,10 +835,10 @@ export class CuaDriverService {
       let finalAnswer = "";
 
       while (steps.length < maxSteps) {
-        assertActive();
+        await assertActive();
         const finishUsage = this.options.usageMeter?.begin(`gemini:${model}`, "model");
         const timeoutSignal = AbortSignal.timeout(30_000);
-        const callSignal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+        const callSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
         let payload: {
           candidates?: Array<{ content?: { parts?: GeminiCandidatePart[] } }>;
           usageMetadata?: unknown;
@@ -866,7 +877,7 @@ export class CuaDriverService {
           finishUsage?.({ ok: false });
           throw err;
         }
-        assertActive();
+        await assertActive();
         const parts = payload.candidates?.[0]?.content?.parts ?? [];
         const functionCalls = parts.filter(
           (part): part is { functionCall: { name: string; args?: Record<string, unknown> } } =>
@@ -892,7 +903,7 @@ export class CuaDriverService {
 
         for (const call of functionCalls) {
           if (steps.length >= maxSteps) break;
-          assertActive();
+          await assertActive();
           const toolName = call.functionCall.name;
           const toolArgs = call.functionCall.args ?? {};
           const stepNumber = steps.length + 1;
@@ -923,8 +934,9 @@ export class CuaDriverService {
               "tools/call",
               { name: toolName, arguments: toolArgs },
               this.toolCallTimeoutMs,
+              signal,
             );
-            assertActive();
+            await assertActive();
             const durationMs = Math.max(0, Date.now() - startMs);
             const isError = Boolean(result && typeof result === "object" && (result as Record<string, unknown>).isError === true);
             steps.push({
@@ -942,7 +954,7 @@ export class CuaDriverService {
               },
             });
           } catch (err) {
-            if (err instanceof CuaDriverError && err.code === "hardware_lease_revoked") throw err;
+            await assertActive();
             const durationMs = Math.max(0, Date.now() - startMs);
             const msg = err instanceof Error ? err.message : "Tool execution failed.";
             steps.push({

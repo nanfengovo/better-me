@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { PhoneAppDiscoveryResult } from "./types.js";
+import { PhoneUseError, type PhoneAppDiscoveryResult } from "./types.js";
 
 type DiscoveryState = "running" | "completed" | "cancelled" | "failed";
 type DiscoveryView = { operationId: string; state: DiscoveryState; result?: PhoneAppDiscoveryResult; error?: string };
@@ -41,7 +41,15 @@ export function guardDiscoveryAdapter<T extends object>(adapter: T): T {
       if (typeof member !== "function") return member;
       return (...args: unknown[]) => {
         checkPhoneOperation();
-        return Reflect.apply(member, target, args);
+        const result = Reflect.apply(member, target, args);
+        if (!(result instanceof Promise)) return result;
+        return result.then(value => {
+          checkPhoneOperation();
+          // A window switch invalidates every outstanding OCR target, including
+          // fallback actions in helpers that can normally ignore a missed tap.
+          if (value?.error === "mirror_window_changed") throw new PhoneUseError("mirror_window_changed", 409);
+          return value;
+        });
       };
     },
   });

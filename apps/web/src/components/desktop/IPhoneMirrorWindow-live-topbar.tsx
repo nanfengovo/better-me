@@ -32,7 +32,6 @@ export function IPhoneMirrorFloatingTopbar({
   windowRef,
   headerTitle,
   isConnected,
-  isWsLive,
   isMediaLive,
   connectionKind,
   dragging,
@@ -44,7 +43,6 @@ export function IPhoneMirrorFloatingTopbar({
   setCollectorOpen,
   cropMode,
   setCropMode,
-  singleWindowMode,
   scaleTag,
   onCloseWindow,
   onMinimize,
@@ -55,7 +53,6 @@ export function IPhoneMirrorFloatingTopbar({
   onToggleRemote,
   onTriggerScreenshot,
   onPulseStatus,
-  onToggleSingleWindow,
   onCycleScalePreset,
   onTopbarPointerDown,
   onTopbarPointerMove,
@@ -65,7 +62,6 @@ export function IPhoneMirrorFloatingTopbar({
   windowRef: RefObject<HTMLDivElement | null>;
   headerTitle: string;
   isConnected: boolean;
-  isWsLive: boolean;
   isMediaLive: boolean;
   connectionKind: MirrorConnectionKind;
   dragging: boolean;
@@ -77,7 +73,6 @@ export function IPhoneMirrorFloatingTopbar({
   setCollectorOpen: Dispatch<SetStateAction<boolean>>;
   cropMode: MirrorCropMode;
   setCropMode: Dispatch<SetStateAction<MirrorCropMode>>;
-  singleWindowMode: boolean;
   scaleTag: string;
   onCloseWindow: () => void;
   onMinimize?: (rect: DOMRect, options?: { element?: HTMLElement | null; shiftKey?: boolean }) => void;
@@ -88,7 +83,6 @@ export function IPhoneMirrorFloatingTopbar({
   onToggleRemote: () => Promise<void>;
   onTriggerScreenshot: () => Promise<void>;
   onPulseStatus: (label: string) => void;
-  onToggleSingleWindow: () => Promise<void>;
   onCycleScalePreset: () => void;
   onTopbarPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
   onTopbarPointerMove: (event: ReactPointerEvent<HTMLElement>) => void;
@@ -250,22 +244,6 @@ export function IPhoneMirrorFloatingTopbar({
                 }}
               >
                 {cropMode === "fit" ? <Crop size={11.5} /> : <Maximize2 size={11.5} />}
-              </button>
-            )}
-            {isWsLive && connectionKind === "ws-ios" && (
-              <button
-                type="button"
-                className="os-iphone-tool-btn is-pill"
-                aria-pressed={singleWindowMode}
-                aria-label={t("单窗", "Single window")}
-                title={
-                  singleWindowMode
-                    ? t("单窗模式已开启：系统原生窗口已藏于后方（点击恢复显示原生窗口）", "Single-window mode on: native window hidden behind (click to restore)")
-                    : t("将系统原生 iPhone 镜像退到后方，屏幕只保留这一台", "Move native iPhone Mirroring behind so only this mirror stays visible")
-                }
-                onClick={() => void onToggleSingleWindow()}
-              >
-                <span>{t("单窗", "1W")}</span>
               </button>
             )}
             <button

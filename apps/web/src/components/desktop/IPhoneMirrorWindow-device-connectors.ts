@@ -19,7 +19,6 @@ import {
   openHostPrivacySettings,
   probeMirrorEnvironment,
   requestWebDisplayMirrorStream,
-  showNativeMirrorWindow,
   type MirrorConnectionKind,
   type MirrorCropMode,
   type MirrorDeviceType,
@@ -29,22 +28,17 @@ import {
 import { PhoneStreamDecoder, isWebCodecsSupported } from "../../services/phone-stream-decoder";
 import {
   SCALE_ORDER,
-  computeMirrorScreenAnchor,
   describeMediaError,
   readStoredPreferredDevice,
   stopMediaStream,
   writeStoredScalePreset,
-  writeStoredSingleWindowMode,
   type LiveTransport,
   type MirrorScalePreset,
-  type MirrorScreenAnchor,
   type StandbyTab,
-  type ViewportScreenOffset,
 } from "./IPhoneMirrorWindow-geometry-storage";
 
 export function useMirrorDeviceConnectors({
   open,
-  windowRef,
   videoRef,
   envStatus,
   setEnvStatus,
@@ -61,30 +55,22 @@ export function useMirrorDeviceConnectors({
   activeStreamRef,
   wsSessionRef,
   decoderRef,
-  nativeMirrorHiddenRef,
   connectAttemptIdRef,
   mountedRef,
   openRef,
   userDisconnectedRef,
   autoConnectAttemptedRef,
-  singleWindowMode,
-  setSingleWindowMode,
-  singleWindowModeRef,
   setScalePreset,
   isWsLive,
   connectionKind,
-  viewportScreenOffsetRef,
-  lastSyncedAnchorRef,
   connectWebSocketStreamRef,
   teardownAllRef,
   releaseCanvasMemory,
-  restoreHiddenNativeMirrorWindow,
   pulseStatus,
   scheduleAnchorSync,
   t,
 }: {
   open: boolean;
-  windowRef: RefObject<HTMLDivElement | null>;
   videoRef: RefObject<HTMLVideoElement | null>;
   envStatus: UnifiedMirrorEnvironmentStatus;
   setEnvStatus: Dispatch<SetStateAction<UnifiedMirrorEnvironmentStatus>>;
@@ -101,20 +87,14 @@ export function useMirrorDeviceConnectors({
   activeStreamRef: MutableRefObject<MediaStream | null>;
   wsSessionRef: MutableRefObject<PhoneMirrorWsSession | null>;
   decoderRef: MutableRefObject<PhoneStreamDecoder | null>;
-  nativeMirrorHiddenRef: MutableRefObject<boolean>;
   connectAttemptIdRef: MutableRefObject<number>;
   mountedRef: MutableRefObject<boolean>;
   openRef: MutableRefObject<boolean>;
   userDisconnectedRef: MutableRefObject<boolean>;
   autoConnectAttemptedRef: MutableRefObject<boolean>;
-  singleWindowMode: boolean;
-  setSingleWindowMode: Dispatch<SetStateAction<boolean>>;
-  singleWindowModeRef: MutableRefObject<boolean>;
   setScalePreset: Dispatch<SetStateAction<MirrorScalePreset>>;
   isWsLive: boolean;
   connectionKind: MirrorConnectionKind;
-  viewportScreenOffsetRef: MutableRefObject<ViewportScreenOffset | null>;
-  lastSyncedAnchorRef: MutableRefObject<MirrorScreenAnchor | null>;
   connectWebSocketStreamRef: MutableRefObject<
     (
       deviceType: MirrorDeviceType,
@@ -125,7 +105,6 @@ export function useMirrorDeviceConnectors({
     (options?: { notifyEndedToast?: boolean; userInitiated?: boolean; keepNotice?: boolean }) => void
   >;
   releaseCanvasMemory: () => void;
-  restoreHiddenNativeMirrorWindow: () => void;
   pulseStatus: (label: string) => void;
   scheduleAnchorSync: () => void;
   t: (zh: string, en: string) => string;
@@ -250,7 +229,6 @@ export function useMirrorDeviceConnectors({
       decoderRef.current?.destroy();
       decoderRef.current = null;
       releaseCanvasMemory();
-      restoreHiddenNativeMirrorWindow();
       stopMediaStream(activeStreamRef.current);
       activeStreamRef.current = stream;
       userDisconnectedRef.current = false;
@@ -266,7 +244,6 @@ export function useMirrorDeviceConnectors({
       decoderRef,
       pulseStatus,
       releaseCanvasMemory,
-      restoreHiddenNativeMirrorWindow,
       setActiveStream,
       setConnectionKind,
       setCropMode,
@@ -317,6 +294,7 @@ export function useMirrorDeviceConnectors({
             bridge.disarmCapture();
             return;
           }
+          void hideNativeMirrorWindow();
           attachMediaFallbackStream(stream, "wireless-mirror");
           void refreshEnvironment();
         })
@@ -436,43 +414,6 @@ export function useMirrorDeviceConnectors({
     [pulseStatus, setInlineNotice, t],
   );
 
-  const handleToggleSingleWindow = useCallback(async () => {
-    if (!isWsLive || connectionKind !== "ws-ios") return;
-    const next = !singleWindowModeRef.current;
-    singleWindowModeRef.current = next;
-    setSingleWindowMode(next);
-    writeStoredSingleWindowMode(next);
-    const session = wsSessionRef.current;
-    if (next) {
-      session?.send({ type: "setSingleWindow", enabled: true });
-      const anchor = computeMirrorScreenAnchor(windowRef.current, viewportScreenOffsetRef.current);
-      if (anchor) {
-        lastSyncedAnchorRef.current = anchor;
-        session?.send({ type: "syncAnchor", ...anchor });
-      }
-      pulseStatus(t("单窗模式已开启（仅保留当前镜像）", "Single-window mode on (only this mirror visible)"));
-      nativeMirrorHiddenRef.current = true;
-      await hideNativeMirrorWindow(anchor ? { parkX: anchor.screenX, parkY: anchor.screenY } : undefined);
-    } else {
-      session?.send({ type: "setSingleWindow", enabled: false });
-      pulseStatus(t("已恢复显示系统原生镜像窗口", "Restored native iPhone Mirroring window"));
-      nativeMirrorHiddenRef.current = false;
-      await showNativeMirrorWindow();
-    }
-  }, [
-    connectionKind,
-    isWsLive,
-    lastSyncedAnchorRef,
-    nativeMirrorHiddenRef,
-    pulseStatus,
-    setSingleWindowMode,
-    singleWindowModeRef,
-    t,
-    viewportScreenOffsetRef,
-    windowRef,
-    wsSessionRef,
-  ]);
-
   const cycleScalePreset = useCallback(() => {
     setScalePreset((prev) => {
       const next = SCALE_ORDER[(SCALE_ORDER.indexOf(prev) + 1) % SCALE_ORDER.length]!;
@@ -490,11 +431,11 @@ export function useMirrorDeviceConnectors({
   }, [pulseStatus, scheduleAnchorSync, setScalePreset, t]);
 
   useEffect(() => {
-    if (!open || !isWsLive || connectionKind !== "ws-ios" || !singleWindowMode) return;
+    if (!open || !isWsLive || connectionKind !== "ws-ios") return;
     const onResize = () => scheduleAnchorSync();
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [connectionKind, isWsLive, open, scheduleAnchorSync, singleWindowMode]);
+  }, [connectionKind, isWsLive, open, scheduleAnchorSync]);
 
   return {
     probing,
@@ -514,7 +455,6 @@ export function useMirrorDeviceConnectors({
     handleAndroidWifiSubmit,
     handleConnectUsb,
     handleOpenPrivacy,
-    handleToggleSingleWindow,
     cycleScalePreset,
   };
 }

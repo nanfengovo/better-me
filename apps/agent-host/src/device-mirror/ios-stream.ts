@@ -5,11 +5,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDarwinScreenCaptureKitSupported } from "./darwin-usb-probe.js";
 import {
   STREAM_FLAG_LOSSLESS_PNG,
   type MirrorClientControlMessage,
   type MirrorWsConnection,
 } from "./ws-server.js";
+
+export { isDarwinScreenCaptureKitSupported };
 
 export interface IosHelperExecResult {
   code: number;
@@ -18,6 +21,7 @@ export interface IosHelperExecResult {
 }
 
 export interface IosStreamEngineDeps {
+  execPath?: string;
   platform?: NodeJS.Platform;
   osRelease?: string;
   existsSync?: (target: string) => boolean;
@@ -96,20 +100,11 @@ function defaultExecFile(
   });
 }
 
-/**
- * macOS 13.0 Ventura corresponds to Darwin kernel >= 22.0.0
- * (and ScreenCaptureKit originally shipped in macOS 12.3 = Darwin 21.4).
- */
-export function isDarwinScreenCaptureKitSupported(
-  platform: NodeJS.Platform = process.platform,
-  release: string = os.release(),
-): boolean {
-  if (platform !== "darwin") return false;
-  const parts = release.split(".").map((part) => Number.parseInt(part, 10));
-  const major = parts[0] ?? 0;
-  const minor = parts[1] ?? 0;
-  if (!Number.isFinite(major)) return false;
-  return major > 21 || (major === 21 && minor >= 4);
+// The packaged Agent Host uses ELECTRON_RUN_AS_NODE, where resourcesPath
+// can be absent. Both capture and OCR must use the same shipped executable.
+export function resolvePackagedMirrorHelper(execPath = process.execPath): string | null {
+  if (!path.isAbsolute(execPath) || !/\/Contents\/MacOS\/BetterMe(?: QA| Dev)?$/u.test(execPath)) return null;
+  return path.resolve(path.dirname(execPath), "../Resources/app.asar.unpacked/dist/native/iphone-mirror-helper");
 }
 
 export function resolveAgentHostSwiftCandidates(): string[] {
@@ -238,6 +233,9 @@ export interface IosLivePngFrame {
   width: number;
   height: number;
   capturedAt: number;
+  windowId?: number;
+  frameId?: number;
+  streamGeneration?: number;
 }
 
 export interface IosMirrorAnchorRect {
@@ -282,67 +280,84 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
     deps.cacheDir ??
     path.join(os.homedir(), "Library", "Application Support", "BetterMe", "native-helper");
 
+  const packagedHelper = resolvePackagedMirrorHelper(deps.execPath);
   let compiledBinaryPath: string | null = null;
   let compilePromise: Promise<{ binaryPath: string | null; error?: string }> | null = null;
   let activeStreamChild: ChildProcess | null = null;
   let activeStreamDims: { width: number; height: number } = { width: 588, height: 1298 };
-  let latestPngFrame: (IosLivePngFrame & { seq: number }) | null = null;
+  let latestPngFrame: IosLivePngFrame | null = null;
   let latestAnchorRect: IosMirrorAnchorRect | null = null;
-  let pngFrameSeq = 0;
-  const pngFrameWaiters: Array<{
-    minSeq: number;
-    resolve: (frame: IosLivePngFrame | null) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }> = [];
+  let streamGeneration = 0;
+  let activeWindowId: number | undefined;
+  let nextSnapshotId = 0;
+  const snapshots = new Map<number, {
+    requestedAt: number;
+    finish: (frame: IosLivePngFrame | null) => void;
+  }>();
 
-  const getRecentPngFallback = (): IosLivePngFrame | null => {
-    if (!latestPngFrame || Date.now() - latestPngFrame.capturedAt > 15_000) return null;
-    return {
-      png: latestPngFrame.png,
-      width: latestPngFrame.width,
-      height: latestPngFrame.height,
-      capturedAt: latestPngFrame.capturedAt,
-    };
-  };
+  function setActiveStream(child: ChildProcess | null) {
+    const previous = activeStreamChild;
+    if (previous && previous !== child) {
+      try { previous.stdin?.end(); } catch { /* ignore */ }
+      try {
+        if (previous.exitCode === null && previous.signalCode === null) {
+          previous.kill("SIGTERM");
+        }
+      } catch { /* ignore */ }
+    }
+    for (const pending of snapshots.values()) pending.finish(null);
+    latestPngFrame = null;
+    activeWindowId = undefined;
+    activeStreamChild = child;
+    streamGeneration++;
+  }
 
   const getLatestIosFramePng = async (options?: {
     fresh?: boolean;
     timeoutMs?: number;
   }): Promise<IosLivePngFrame | null> => {
     const proc = activeStreamChild;
-    if (!proc || proc.exitCode !== null || proc.signalCode !== null) {
-      return null;
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return null;
+    if (!options?.fresh && latestPngFrame && Date.now() - latestPngFrame.capturedAt <= 15_000) {
+      return latestPngFrame;
     }
-    const fresh = options?.fresh === true;
+    const input = proc.stdin;
+    if (!input?.writable || input.destroyed || !activeWindowId) return null;
     const timeoutMs = Math.min(Math.max(50, options?.timeoutMs ?? 600), 5000);
-
-    if (!fresh) {
-      const cached = getRecentPngFallback();
-      if (cached) return cached;
-    }
-
-    if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) {
-      return getRecentPngFallback();
-    }
-
-    const targetSeq = pngFrameSeq + 1;
+    const requestId = nextSnapshotId = (nextSnapshotId % 0xffffffff) + 1;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        const idx = pngFrameWaiters.findIndex((w) => w.timer === timer);
-        if (idx >= 0) pngFrameWaiters.splice(idx, 1);
-        resolve(getRecentPngFallback());
-      }, timeoutMs);
-      pngFrameWaiters.push({ minSeq: targetSeq, resolve, timer });
-      try {
-        proc.stdin!.write("SNAP\n");
-      } catch {
-        const idx = pngFrameWaiters.findIndex((w) => w.timer === timer);
-        if (idx >= 0) pngFrameWaiters.splice(idx, 1);
+      const finish = (frame: IosLivePngFrame | null) => {
+        if (!snapshots.delete(requestId)) return;
         clearTimeout(timer);
-        resolve(getRecentPngFallback());
+        resolve(frame);
+      };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      snapshots.set(requestId, { requestedAt: Date.now(), finish });
+      try {
+        input.write("SNAP " + requestId + "\n", error => { if (error) finish(null); });
+      } catch {
+        finish(null);
       }
     });
   };
+
+  // Only a correlated helper reply can satisfy an observation. Preview PNGs,
+  // including delayed sharpening packets, have no proof of capture time.
+  function acceptSnapshot(requestId: number, payload: Buffer) {
+    const pending = snapshots.get(requestId);
+    if (!pending || payload.length < 16) return;
+    const capturedAt = Number(payload.readBigUInt64BE(0));
+    const windowId = payload.readUInt32BE(8);
+    const frameId = payload.readUInt32BE(12);
+    const png = payload.subarray(16);
+    const dims = extractPngDimensions(png);
+    if (!dims || !frameId || windowId !== activeWindowId ||
+        capturedAt < pending.requestedAt || capturedAt > Date.now() + 5) {
+      pending.finish(null);
+      return;
+    }
+    pending.finish({ png: Buffer.from(png), ...dims, capturedAt, frameId, windowId, streamGeneration });
+  }
 
   const findSwiftSourcePath = (): string | null => {
     const candidates = deps.swiftSourceCandidates ?? resolveAgentHostSwiftCandidates();
@@ -356,17 +371,24 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
 
   const hasScreenCaptureKitSupport = (): boolean => {
     if (!isDarwinScreenCaptureKitSupported(platform, osRelease)) return false;
+    if (packagedHelper) return existsSync(packagedHelper);
     if (compiledBinaryPath && existsSync(compiledBinaryPath)) return true;
     return findSwiftSourcePath() !== null && existsSync("/usr/bin/swiftc");
   };
 
   const isHelperBinaryReady = (): boolean => {
-    return Boolean(compiledBinaryPath && existsSync(compiledBinaryPath));
+    const binary = packagedHelper ?? compiledBinaryPath;
+    return Boolean(binary && existsSync(binary));
   };
 
   const ensureHelperBinary = async (): Promise<{ binaryPath: string | null; error?: string }> => {
     if (platform !== "darwin") {
       return { binaryPath: null, error: "macOS only" };
+    }
+    if (packagedHelper) {
+      return existsSync(packagedHelper)
+        ? { binaryPath: packagedHelper }
+        : { binaryPath: null, error: "应用内缺少 iPhone 镜像组件，请重新安装 BetterMe。" };
     }
     if (compiledBinaryPath && existsSync(compiledBinaryPath)) {
       return { binaryPath: compiledBinaryPath };
@@ -587,24 +609,20 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
         const proc = streamChild;
         streamChild = null;
         if (activeStreamChild === proc) {
-          activeStreamChild = null;
-          while (pngFrameWaiters.length > 0) {
-            const waiter = pngFrameWaiters.shift()!;
-            clearTimeout(waiter.timer);
-            waiter.resolve(getRecentPngFallback());
+          setActiveStream(null);
+        } else {
+          try {
+            proc.stdin?.end();
+          } catch {
+            // Ignore pipe error.
           }
-        }
-        try {
-          proc.stdin?.end();
-        } catch {
-          // Ignore pipe error.
-        }
-        try {
-          if (proc.exitCode === null && proc.signalCode === null) {
-            proc.kill("SIGTERM");
+          try {
+            if (proc.exitCode === null && proc.signalCode === null) {
+              proc.kill("SIGTERM");
+            }
+          } catch {
+            // Ignore kill error.
           }
-        } catch {
-          // Ignore kill error.
         }
       }
 
@@ -690,8 +708,12 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
       }
     }
 
-    let singleWindowEnabled = true;
-    let autoHiddenOnce = false;
+    // Park before capture starts, including when the first frame never arrives.
+    await hideNativeWindow().catch(() => {});
+    if (closed || conn.closed) {
+      cleanup();
+      return { close: cleanup };
+    }
 
     const ensureControlDaemon = (): ChildProcess | null => {
       if (closed) return null;
@@ -699,6 +721,7 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
         return controlChild;
       }
       const daemon = spawnProcess(binaryPath, ["control-daemon", "--single-window"]);
+      daemon.stderr?.resume();
       controlChild = daemon;
       controlStdoutBuf = "";
 
@@ -774,7 +797,7 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
       };
       inFlightControl = entry;
       try {
-        daemon.stdin.write(JSON.stringify({ ...next.msg, id }) + "\n");
+        daemon.stdin.write(JSON.stringify({ ...next.msg, background: true, id }) + "\n");
       } catch {
         if (inFlightControl === entry) {
           inFlightControl = null;
@@ -866,9 +889,8 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
 
     conn.onControlMessage((msg) => {
       if (msg.type === "ping") return;
-      if (msg.type === "setSingleWindow") {
-        singleWindowEnabled = msg.enabled;
-      }
+      // Older renderers can still request dual-window mode.
+      if (msg.type === "setSingleWindow" && !msg.enabled) return;
       if (msg.type === "syncAnchor") {
         if (
           Number.isFinite(msg.screenX) &&
@@ -888,7 +910,7 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
           latestAnchorRect = null;
         }
       }
-      void sendToControlDaemon(msg).then((res) => {
+      return sendToControlDaemon(msg).then((res) => {
         if (conn.closed) return;
         if (msg.type === "syncAnchor" || msg.type === "setSingleWindow") {
           if (res.ok) {
@@ -919,8 +941,9 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
       "--max-dim",
       String(maxDim),
     ]);
+    child.stderr?.resume();
     streamChild = child;
-    activeStreamChild = child;
+    setActiveStream(child);
 
     let packetCarry: Buffer = Buffer.alloc(0);
     let lastErrorSent = false;
@@ -941,7 +964,10 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
             }
             const metaWidth = typeof meta.width === "number" ? meta.width : 588;
             const metaHeight = typeof meta.height === "number" ? meta.height : 1298;
-            activeStreamDims = { width: metaWidth, height: metaHeight };
+            if (activeStreamChild === child) {
+              activeStreamDims = { width: metaWidth, height: metaHeight };
+              activeWindowId = typeof meta.windowId === "number" ? meta.windowId : undefined;
+            }
             conn.sendJson({
               type: "meta",
               deviceType: "ios-continuity",
@@ -965,31 +991,12 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
           } catch {
             // Ignore malformed meta packet.
           }
+        } else if (pkt.type === 4) {
+          if (activeStreamChild === child) acceptSnapshot(pkt.ptsMs, pkt.payload);
         } else if (pkt.type === 2) {
-          if ((pkt.flags & STREAM_FLAG_LOSSLESS_PNG) !== 0 && pkt.payload.length > 0) {
+          if (activeStreamChild === child && (pkt.flags & STREAM_FLAG_LOSSLESS_PNG) !== 0 && pkt.payload.length > 0) {
             const dims = extractPngDimensions(pkt.payload) ?? activeStreamDims;
-            pngFrameSeq += 1;
-            const frameCopy = {
-              png: Buffer.from(pkt.payload),
-              width: dims.width,
-              height: dims.height,
-              capturedAt: Date.now(),
-              seq: pngFrameSeq,
-            };
-            latestPngFrame = frameCopy;
-            for (let i = pngFrameWaiters.length - 1; i >= 0; i -= 1) {
-              const waiter = pngFrameWaiters[i]!;
-              if (frameCopy.seq >= waiter.minSeq) {
-                pngFrameWaiters.splice(i, 1);
-                clearTimeout(waiter.timer);
-                waiter.resolve({
-                  png: frameCopy.png,
-                  width: frameCopy.width,
-                  height: frameCopy.height,
-                  capturedAt: frameCopy.capturedAt,
-                });
-              }
-            }
+            latestPngFrame = { png: Buffer.from(pkt.payload), ...dims, capturedAt: Date.now() };
           }
           conn.sendVideoFrame(pkt.flags, pkt.ptsMs, pkt.payload);
         } else if (pkt.type === 3) {
@@ -1004,10 +1011,6 @@ export function createIosStreamEngine(deps: IosStreamEngineDeps = {}) {
               state === "error"
             ) {
               if (state === "error") lastErrorSent = true;
-              if (state === "streaming" && !autoHiddenOnce && singleWindowEnabled) {
-                autoHiddenOnce = true;
-                void hideNativeWindow().catch(() => {});
-              }
               conn.sendJson({
                 type: "status",
                 state,

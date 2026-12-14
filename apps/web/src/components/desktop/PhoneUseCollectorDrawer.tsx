@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { SelectMenu } from "../../design-system/components/SelectMenu";
 import { identityGenerationSnapshot, privateStorage, subscribeIdentityChange } from "../../lib/identity";
+import { PAUSED_COLLECTION_REFRESH_MS, usePhoneCollectionPanel, trackPhoneCollection } from "../../lib/phone-collection-notice";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import {
   PHONE_PLATFORM_OPTIONS,
@@ -50,6 +51,7 @@ import {
   getPhoneUseStatus,
   launchPhoneApp,
   observePhoneScreen,
+  pausePhoneCollection,
   previewAndImportPhoneJobs,
   importReviewedPhoneSession,
   resumePhoneCollection,
@@ -81,7 +83,7 @@ import { PhoneJobReviewBadge, PhoneJobReviewEvidence, PhoneJobReviewFilter } fro
 import { compatiblePhoneStack, PhoneResumeStackControl, rankPhoneJobsForResume, type PhoneResumeStack } from "./PhoneResumeStackControl";
 import "./phone-use-collector.css";
 
-const TARGET_COUNTS = [15, 25, 40] as const;
+const TARGET_COUNTS = [15, 25, 30, 40] as const;
 const reviewOrder: Record<PhoneJobReviewStatus, number> = { matched: 0, pending: 1, excluded: 2 };
 const POLL_INTERVAL_MS = 1100;
 
@@ -580,6 +582,10 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   const validSalary = parsedSalary === undefined || (/^\d+$/.test(salaryDraft.trim()) && Number.isSafeInteger(parsedSalary) && parsedSalary > 0);
   const hasSalaryEdit = Boolean(editingRun && salaryEdit && (!validSalary || parsedSalary !== session?.minMonthlyCny));
   const activeSessionId = session?.sessionId;
+  const [reviewTarget, setReviewTarget] = useState<string | null>(null);
+  const reviewRegion = useRef<HTMLDivElement>(null);
+  const panel = usePhoneCollectionPanel();
+  const requested = panel?.request;
   const abortDiscovery = useCallback(() => {
     if (!discoveryRef.current) return;
     discoveryRef.current.abort();
@@ -618,6 +624,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       setReviewFilter("all");
       setSelectedEvidence(null);
       setSession(null);
+      setReviewTarget(null);
       setTargetedReview(null);
       setShowTargetedReview(false);
       setStartingOrStopping(false);
@@ -631,7 +638,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   }, [abortDiscovery]);
 
   useEffect(() => {
-    if (!open || hydratedIdentityRef.current === statusIdentity || session || startingOrStopping) return;
+    if (!open || requested || hydratedIdentityRef.current === statusIdentity || session || startingOrStopping) return;
     const controller = new AbortController();
     void getPhoneCollectionStatus(undefined, controller.signal).then((latest) => {
       if (controller.signal.aborted || statusIdentity !== identityGenerationSnapshot()) return;
@@ -639,21 +646,66 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       syncSessionSnapshot(latest);
     }).catch(() => {});
     return () => controller.abort();
-  }, [open, session, startingOrStopping, statusIdentity, syncSessionSnapshot]);
+  }, [open, requested, session, startingOrStopping, statusIdentity, syncSessionSnapshot]);
+
+  useEffect(() => {
+    if (!open || !panel || !requested || requested.identity !== statusIdentity) return;
+    const controller = new AbortController();
+    const valid = () => !controller.signal.aborted && statusIdentity === identityGenerationSnapshot();
+    const id = requested.sessionId;
+    snapshotGeneration.current++;
+    // Hide unrelated results immediately, even if this particular run has expired.
+    if (currentSessionId.current !== id) {
+      currentSessionId.current = null;
+      acceptedSession.current = null;
+      setSession(null);
+      setTargetedReview(null);
+      setSelectedEvidence(null);
+      setImportedReceipt(null);
+      setJobListState({ jobs: [], selectedIds: new Set() });
+    }
+    hydratedIdentityRef.current = statusIdentity;
+    setErrorBanner(null);
+    void getPhoneCollectionStatus(id, controller.signal).then(latest => {
+      if (!valid()) return;
+      if (!latest || latest.sessionId !== id) throw Error("collect_session_not_found");
+      setPlatform(latest.platform);
+      setKeyword(latest.keyword ?? "");
+      setCity(latest.city ?? "");
+      setMaxJobs(latest.maxJobs);
+      setNewSalary(String(latest.minMonthlyCny ?? ""));
+      syncSessionSnapshot(latest);
+      setReviewFilter("all");
+      setReviewTarget(id);
+    }).catch(() => {
+      if (valid()) setErrorBanner(t("无法载入这轮查岗，请从原任务重试。", "Cannot load this search. Retry from its original task."));
+    }).finally(() => { if (valid()) panel.consumed(requested); });
+    return () => controller.abort();
+  }, [open, panel, requested, statusIdentity, syncSessionSnapshot, t]);
+
+  useEffect(() => {
+    if (open && panel && session && !requested && statusIdentity === identityGenerationSnapshot()) {
+      panel.display(session);
+      return () => panel.display(null);
+    }
+  }, [open, panel, requested, session, statusIdentity]);
 
   // The Agent Host keeps running while the preview and collector are hidden.
   useEffect(() => {
-    if (!canStop) return;
-    let cancelled = false;
+    if (!canStop || !activeSessionId || requested || (!open && panel)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     let inFlight = false;
+    const isCurrent = () => !signal.aborted && currentSessionId.current === activeSessionId
+      && statusIdentity === identityGenerationSnapshot();
 
     const tick = async () => {
-      if (cancelled || inFlight || activeReviewRequest.current) return;
+      if (!isCurrent() || inFlight || activeReviewRequest.current) return;
       const generation = snapshotGeneration.current;
       inFlight = true;
       try {
-        const latest = await getPhoneCollectionStatus(activeSessionId);
-        if (!cancelled && generation === snapshotGeneration.current && statusIdentity === identityGenerationSnapshot() && latest) {
+        const latest = await getPhoneCollectionStatus(activeSessionId, signal);
+        if (isCurrent() && generation === snapshotGeneration.current && latest) {
           syncSessionSnapshot(latest);
         }
       } catch {
@@ -663,14 +715,20 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       }
     };
 
-    const timer = setInterval(() => {
-      void tick();
-    }, POLL_INTERVAL_MS);
+    if (open && panel) void tick();
+    const timer = setInterval(() => void tick(), isRunning ? POLL_INTERVAL_MS : PAUSED_COLLECTION_REFRESH_MS);
     return () => {
-      cancelled = true;
+      controller.abort();
       clearInterval(timer);
     };
-  }, [activeSessionId, canStop, statusIdentity, syncSessionSnapshot]);
+  }, [activeSessionId, canStop, isRunning, open, panel, requested, statusIdentity, syncSessionSnapshot]);
+
+  useEffect(() => {
+    if (!reviewTarget || !open || reviewTarget !== activeSessionId || !reviewRegion.current) return;
+    reviewRegion.current.focus({ preventScroll: true });
+    reviewRegion.current.scrollIntoView?.({ block: "nearest" });
+    setReviewTarget(null);
+  }, [activeSessionId, open, reviewTarget]);
 
   const handleSelectPlatform = useCallback((nextPlatform: PhonePlatform) => {
     userSelectedPlatformRef.current = true;
@@ -887,6 +945,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         const trimmedCity = city.trim();
         const started = await startPhoneCollect({
           platform,
+          ...(engineStatus?.activeDeviceType ? { deviceType: engineStatus.activeDeviceType } : {}),
           keyword: trimmedKeyword || undefined,
           ...(preferredStack ? { preferredStack } : {}),
           city: trimmedCity || undefined,
@@ -899,6 +958,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         });
         if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
         setImportedReceipt(null);
+        trackPhoneCollection(started.sessionId);
         syncSessionSnapshot(started);
       }
     } catch (err: unknown) {
@@ -913,7 +973,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     } finally {
       if (mountedRef.current && identity === identityGenerationSnapshot()) setStartingOrStopping(false);
     }
-  }, [canStop, city, isRunning, keyword, maxJobs, openDetail, parsedSalary, validSalary, platform, preferredStack, session?.sessionId, session?.status, syncSessionSnapshot, t, visionCloudConsent]);
+  }, [canStop, city, engineStatus?.activeDeviceType, isRunning, keyword, maxJobs, openDetail, parsedSalary, validSalary, platform, preferredStack, session?.sessionId, session?.status, syncSessionSnapshot, t, visionCloudConsent]);
 
   const handleStartAllAppsCollect = useCallback(async () => {
     if (activeReviewRequest.current || !validSalary || canStop || startingOrStopping || observing || discovering || launching) return;
@@ -949,6 +1009,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       });
       if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
       setImportedReceipt(null);
+      trackPhoneCollection(started.sessionId);
       syncSessionSnapshot(started);
     } catch (err: unknown) {
       if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
@@ -981,16 +1042,27 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   ]);
 
   const activeHumanGate: PhoneHumanGate | null = useMemo(() => {
-    if (session?.recoveryPending) return null;
+    if (session?.recoveryPending || (session?.status === "running" && session.pauseReason === "device_locked")) return null;
     if (session?.humanGate) return session.humanGate;
-    if (session?.status === "paused_for_human") {
-      return {
-        reason: session.pauseReason ?? "captcha",
-        ...(session.pauseMessage ? { matchedText: session.pauseMessage } : {}),
-      };
-    }
+    if (session?.status === "paused_for_human") return null;
     return actionGate ?? observeGate;
   }, [actionGate, observeGate, session]);
+
+  const handlePause = async () => {
+    if (!activeSessionId || !isRunning || startingOrStopping) return;
+    setStartingOrStopping(true);
+    snapshotGeneration.current++;
+    const current = () => mountedRef.current && statusIdentity === identityGenerationSnapshot()
+      && currentSessionId.current === activeSessionId;
+    try {
+      const paused = await pausePhoneCollection({ sessionId: activeSessionId });
+      if (current()) syncSessionSnapshot(paused);
+    } catch (error) {
+      if (current()) setErrorBanner(formatPhoneUseErrorMessage(error instanceof Error ? error.message : undefined, t));
+    } finally {
+      if (current()) setStartingOrStopping(false);
+    }
+  };
 
   const handleResumeAfterHumanGate = useCallback(async () => {
     if (activeReviewRequest.current) return;
@@ -998,11 +1070,12 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     setResuming(true);
     const identity = identityGenerationSnapshot();
     try {
-      if (session && session.status === "paused_for_human") {
+      if (session && (session.status === "paused_for_human" || session.status === "failed")) {
         const resumed = await resumePhoneCollection({ sessionId: session.sessionId });
         if (!mountedRef.current || identity !== identityGenerationSnapshot()) return;
         setObserveGate(null);
         setActionGate(null);
+        trackPhoneCollection(resumed.sessionId);
         syncSessionSnapshot(resumed);
       } else {
         const res = await observePhoneScreen({ platform });
@@ -1215,16 +1288,20 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         ? await importReviewedPhoneSession(run.sessionId, run.criteriaVersion, selectedJobs.map(job => job.id))
         : await previewAndImportPhoneJobs(platform, selectedJobs);
       if (!isCurrent()) return;
-      setImportedReceipt({ count: result.importedCount, revision: result.revision });
+      const { importedCount: count, skippedStaleCount: stale, conflictCount: conflicts, revision } = result;
+      const skipped = stale + conflicts;
+      setImportedReceipt(count ? { count, revision } : null);
       dispatchGlassToast({
         id: "phone-use-import-success",
-        title: t(`已入库 ${result.importedCount} 条真实岗位`, `Imported ${result.importedCount} verified jobs`),
-        body: t(
-          `已附带真机截屏哈希写入岗位索引（版本 r${result.revision}）。`,
-          `Saved to job index with screenshot evidence hashes (r${result.revision}).`,
-        ),
-        badge: "✓ phone-use",
-        tone: "emerald",
+        title: count ? t(`已入库 ${count} 条真实岗位`, `Imported ${count} verified jobs`)
+          : t("本次没有新写入的岗位", "No jobs were written"),
+        body: skipped ? t(`跳过 ${stale} 条旧记录，${conflicts} 条公司归属冲突。请核对岗位库。`,
+          `Skipped ${stale} older records and ${conflicts} company conflicts. Review the job index.`)
+          : count ? t(`已附带真机截屏哈希写入岗位索引（版本 r${revision}）。`,
+            `Saved to job index with screenshot evidence hashes (r${revision}).`)
+          : t("请核对已有岗位和采集时间。", "Check existing jobs and capture times."),
+        badge: count && !skipped ? "✓ phone-use" : "phone-use",
+        tone: count && !skipped ? "emerald" : "amber",
       });
     } catch (err: unknown) {
       if (!isCurrent()) return;
@@ -1328,16 +1405,18 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   if (!open) {
     const paused = session?.status === "paused_for_human";
     const pending = discovering || launching || observing || startingOrStopping || resuming;
-    if (!backgroundTarget || !onReveal || (!session && !pending && jobs.length === 0 && !errorBanner)) return null;
+    // The always-mounted Agent owns the task shortcut when present.
+    if ((panel && session) || !backgroundTarget || !onReveal || (!session && !pending && jobs.length === 0 && !errorBanner)) return null;
     return createPortal(
       <div className="os-phone-background-task">
         <button type="button" onClick={onReveal}>
-          {paused
+          {session?.status === "failed" ? t("手机查岗中断 · 查看原因", "Search interrupted · View reason")
+            : paused
             ? t("手机采集 · 等待接管", "Phone collection · Needs attention")
             : isRunning || pending
               ? t("手机采集 · 后台运行中", "Phone collection · Running")
               : t("查看手机采集结果", "View phone collection results")}
-          {matchProgress && <span className="os-phone-background-progress">{matchProgress}</span>}
+          {session?.status !== "failed" && matchProgress && <span className="os-phone-background-progress">{matchProgress}</span>}
         </button>
         {(isRunning || paused) && (
           <button type="button" disabled={changingCriteria || reviewing || startingOrStopping || resuming} onClick={() => void handleToggleAutoCollect()}>
@@ -1748,6 +1827,11 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                 <span>{canStop ? t("停止采集", "Stop Collect") : t("全自动采集", "Auto Collect")}</span>
               </button>
 
+              {isRunning && (
+                <button type="button" className="os-phone-collector-btn"
+                  disabled={changingCriteria || reviewing || resuming || startingOrStopping}
+                  onClick={() => void handlePause()}>{t("暂停查岗", "Pause")}</button>
+              )}
               {!canStop && (
                 <button
                   type="button"
@@ -1825,7 +1909,10 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                     t(`全 App (${(session.currentPlatformIndex ?? 0) + 1}/${session.targetPlatforms.length} · ${getPlatformLabel(session.platform)}) · `,
                       `All Apps (${(session.currentPlatformIndex ?? 0) + 1}/${session.targetPlatforms.length} · ${getPlatformLabel(session.platform)}) · `)}
                   {matchProgress ?? t(`已采集 ${session.jobs.length} / ${session.maxJobs} 岗`, `Collected ${session.jobs.length} / ${session.maxJobs}`)}
-                  {t(` · 第 ${session.screenNumber} 屏`, ` · Screen ${session.screenNumber}`)}
+                  {session.adaptiveScrollLimit
+                    ? t(` · 已翻 ${session.scrollCount} 次，最多 ${session.adaptiveScrollLimit} 次`,
+                      ` · ${session.scrollCount} of up to ${session.adaptiveScrollLimit} scrolls`)
+                    : t(` · 第 ${session.screenNumber} 屏`, ` · Screen ${session.screenNumber}`)}
                   {session.preferredStack && <span className="os-phone-collector-run-goal">
                     {t("简历偏好", "Résumé preference")} · {session.preferredStack.backend} + {session.preferredStack.frontend}
                   </span>}
@@ -1923,8 +2010,13 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         </div>
       )}
 
-      {session?.recoveryPending && <div className="os-phone-collector-gate" role="status">
-        <strong>{t("已恢复采集记录", "Collection checkpoint restored")}</strong>
+      {session?.status === "running" && session.pauseReason === "device_locked" && (
+        <div className="os-phone-collector-gate" role="status">
+          {t("等待 iPhone 锁屏，连接恢复后将自动继续", "Waiting for iPhone lock. Search will resume when reconnected.")}
+        </div>
+      )}
+      {session && (session.recoveryPending || (session.status === "paused_for_human" && !activeHumanGate)) && <div className="os-phone-collector-gate" role="status">
+        <strong>{session.recoveryPending ? t("已恢复采集记录", "Collection checkpoint restored") : t("查岗已暂停", "Search paused")}</strong>
         <p>{session.pauseMessage || t("继续前将重新核对当前设备和手机画面。", "The phone and current screen will be checked before continuing.")}</p>
         <button type="button" className="os-phone-collector-gate-resume" disabled={resuming || changingCriteria || reviewing || startingOrStopping}
           onClick={() => void handleResumeAfterHumanGate()}>{t("核对画面并继续", "Verify screen and resume")}</button>
@@ -1967,11 +2059,15 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       )}
 
       {/* 5. Reviewable Job Cards List / Master-Detail Job Inspector */}
-      <div className="os-phone-collector-body" data-expanded={isInspectorExpanded ? "true" : "false"}>
+      <div ref={reviewRegion} tabIndex={-1} role="region" aria-label={t("本轮查岗结果", "Current phone search results")}
+        className="os-phone-collector-body" data-expanded={isInspectorExpanded ? "true" : "false"}>
         {session && showTargetResults && <PhoneCollectionMemory session={session} changes={reviewChanges} />}
         {errorBanner && (
           <div className="os-phone-collector-error" role="alert">
             {errorBanner}
+            {session?.status === "failed" && <button type="button" className="os-phone-collector-gate-resume"
+              disabled={resuming || changingCriteria || reviewing || startingOrStopping}
+              onClick={() => void handleResumeAfterHumanGate()}>{t("重试本轮", "Retry this search")}</button>}
           </div>
         )}
 

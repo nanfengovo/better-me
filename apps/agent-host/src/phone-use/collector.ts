@@ -1,9 +1,14 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { initialPhoneSearchQuery, supportsPhoneSearchStack } from "@better-me/agent-contracts";
-import { authorizePhoneOperation, phoneRequestScope } from "./discovery-operations.js";
+import { initialPhoneSearchQuery, projectPhoneCollectionAgUi, supportsPhoneSearchStack, type TaskAgUiProjection } from "@better-me/agent-contracts";
+import { phoneCollectionSessionId } from "../hardware/collection-request.js";
+import { authorizePhoneOperation, guardDiscoveryAdapter, phoneRequestScope } from "./discovery-operations.js";
 import type { PhoneDriver } from "./driver.js";
+import { tryReconnectContinuityIfEnded } from "./ios-surface-guards.js";
+import { createNavigatorContext, matchesNavigationControl } from "./navigator-types.js";
 import { PhoneCollectionMemory } from "./collection-memory.js";
+import { reconcilePhoneJobEvidence } from "./job-evidence.js";
 import { assessPhoneJobTarget, phoneSearchQueries, PHONE_REVIEW_PROCEDURE_VERSION } from "./job-target.js";
+import { DEFAULT_SCROLLS, MAX_SCROLLS, SEARCH_WINDOW, nextSearchBudget, type SearchYield } from "./search-budget.js";
 import {
   classifyScreenState,
   createPhoneNavigator,
@@ -30,6 +35,14 @@ import type { PhoneVisionAdvisor } from "./vision-advisor.js";
 import type { VisionBridge } from "./vision-bridge.js";
 
 const MAX_TRACE_ENTRIES = 30;
+const MAX_NAVIGATION_RETRIES = 2;
+const MAX_RECONNECT_POLLS = 8;
+const RETRYABLE_NAVIGATION_ERRORS = new Set([
+  "search_editor_unverified", "search_clear_unverified", "search_text_unverified",
+  "search_ime_unverified", "search_not_verified", "launch_verification_failed",
+  "target_app_not_foreground", "observe_failed", "vision_ocr_failed",
+  "ios_snapshot_failed", "ios_frame_unavailable", "screenshot_timeout",
+]);
 const MAX_REVIEWED_JOBS = 500;
 
 export interface PhoneCollectorDeps {
@@ -54,10 +67,12 @@ export interface PhoneJobCollector {
     ownerId: string,
     sessionId?: string,
   ): { ok: boolean; session: PhoneCollectSessionState | null };
+  getCollectionProgress(ownerId: string, sessionId: string): TaskAgUiProjection | null;
   stepCollection(
     ownerId: string,
     sessionId?: string,
   ): Promise<{ ok: boolean; session: PhoneCollectSessionState }>;
+  pauseCollection(ownerId: string, sessionId?: string): Promise<{ ok: boolean; session: PhoneCollectSessionState }>;
   resumeCollection(
     ownerId: string,
     sessionId?: string,
@@ -83,12 +98,18 @@ interface InternalSession {
   reviewedById: Map<string, PhoneCollectedJob>;
   lastFramePath: string | undefined;
   consecutiveEmptyScrolls: number;
+  reconnectPolls: number;
+  navigationRetries: number;
   navigationReady: boolean;
   searchApplied: boolean;
   searchQuery?: string;
+  lastVerifiedQuery?: string;
+  recentPages: SearchYield[];
+  budgetAdviceCalls: number;
   triedQueries: Set<string>;
   searchAdviceCalls: number;
   stopRequested: boolean;
+  resumeGeneration: number;
   stepChain: Promise<void>;
   autoLoopPromise: Promise<void> | null;
   allApps: boolean;
@@ -149,7 +170,9 @@ function formatHumanGateMessage(gate: PhoneHumanGate): string {
     case "risk_control":
       return `检测到平台访问频率或风控提示（${gate.matchedText}），已立即暂停自动化。请人工核查后再决定是否继续。`;
     case "device_locked":
-      return `检测到手机锁屏或镜像连接中断（${gate.matchedText}），请解锁手机并恢复镜像后继续。`;
+      return /iphone|镜像/iu.test(gate.matchedText)
+        ? "iPhone 镜像连接已暂停，请保持 iPhone 锁定，恢复连接后继续本轮任务。"
+        : "请解锁原设备并恢复连接后继续本轮任务。";
     case "confirm_action":
       return `已拦截敏感写入动作（${gate.matchedText}），职位采集保持严格只读。`;
   }
@@ -195,17 +218,19 @@ function detailBelongsToCard(card: PhoneCollectedJob, observation: PhoneObserveR
 }
 
 export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobCollector {
-  const { driver, visionBridge } = deps;
+  const { visionBridge } = deps;
+  const driver = guardDiscoveryAdapter(deps.driver);
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const readingDelayMs = deps.readingDelayMs ?? (() => randomInt(320, 581));
   const stabilityPollDelayMs = deps.stabilityPollDelayMs ?? 180;
   const detailSettleDelayMs = deps.detailSettleDelayMs ?? 360;
   const now = deps.now ?? (() => new Date());
+  const reconnectContext = createNavigatorContext({ driver, sleep, now });
   const navigator =
     deps.navigator ??
     createPhoneNavigator({
-      driver,
+      driver: deps.driver,
       ...(deps.visionAdvisor ? { visionAdvisor: deps.visionAdvisor } : {}),
       sleep,
       now,
@@ -238,6 +263,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     try {
       session.revision = deps.memory.save(session.state, session.requester, session.revision, {
         searchQuery: session.searchQuery, triedQueries: [...session.triedQueries], searchAdviceCalls: session.searchAdviceCalls,
+        lastVerifiedQuery: session.lastVerifiedQuery, recentPages: session.recentPages, budgetAdviceCalls: session.budgetAdviceCalls,
         needsDiscovery: session.needsDiscovery, consecutiveEmptyScrolls: session.consecutiveEmptyScrolls,
       }, changed);
     } catch (error) {
@@ -273,6 +299,13 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       const candidate = cached(sessionId);
       if (candidate) return candidate;
     }
+    if (!sessionId) {
+      const active = [...map.values()].find(entry => visible(entry) && entry.state.status === "running");
+      if (active) {
+        const current = cached(active.state.sessionId);
+        if (current) return current;
+      }
+    }
     if (!sessionId && map.size && !deps.memory) return [...map.values()].reverse().find(visible) ?? null;
     // The latest durable run is ordered by creation, even if an old receipt was just looked up.
     if (!sessionId && !requester && map.size) return [...map.values()].reverse().find(visible) ?? null;
@@ -293,9 +326,11 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       revision, state, requester,
       reviewedById: new Map(state.reviewedJobs.map(job => [job.id, job])),
       lastFramePath: undefined, consecutiveEmptyScrolls: cursor?.consecutiveEmptyScrolls ?? 0,
-      navigationReady: false, searchApplied: !state.keyword,
+      reconnectPolls: 0, navigationRetries: 0, navigationReady: false, searchApplied: !state.keyword,
       searchQuery: cursor?.searchQuery ?? state.keyword, triedQueries: new Set(cursor?.triedQueries),
-      searchAdviceCalls: cursor?.searchAdviceCalls ?? 0, stopRequested: false, stepChain: Promise.resolve(),
+      lastVerifiedQuery: cursor?.lastVerifiedQuery, recentPages: cursor?.recentPages?.slice(-SEARCH_WINDOW) ?? [],
+      budgetAdviceCalls: cursor?.budgetAdviceCalls ?? 0,
+      searchAdviceCalls: cursor?.searchAdviceCalls ?? 0, stopRequested: false, resumeGeneration: 0, stepChain: Promise.resolve(),
       autoLoopPromise: null, allApps: !!state.allApps, needsDiscovery: !!cursor?.needsDiscovery,
       platformQueue: state.targetPlatforms ?? [state.platform], currentPlatformIndex: state.currentPlatformIndex ?? 0,
       currentPlatformJobsCount: state.jobs.filter(job => job.platform === state.platform).length,
@@ -373,12 +408,16 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
 
   const pauseSessionForHuman = (session: InternalSession, gate: PhoneHumanGate): void => {
     const ts = now().toISOString();
-    session.state.status = "paused_for_human";
+    const waiting = gate.reason === "device_locked" && session.state.deviceType === "ios-continuity" &&
+      session.state.autoRun && session.autoLoopPromise !== null && !session.state.recoveryPending &&
+      session.reconnectPolls < MAX_RECONNECT_POLLS;
+    session.state.status = waiting ? "running" : "paused_for_human";
     session.state.phase = "paused_for_human";
     session.state.screenState = gate.reason === "device_locked" ? "device_locked" : "human_gate";
     session.state.humanGate = { ...gate };
     session.state.pauseReason = gate.reason;
-    session.state.pauseMessage = formatHumanGateMessage(gate);
+    session.state.pauseMessage = waiting
+      ? "正在等待 iPhone 锁定并恢复镜像，已保留本轮结果。" : formatHumanGateMessage(gate);
     session.state.updatedAt = ts;
     appendTrace(
       session,
@@ -387,6 +426,49 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       `已暂停等待人工处理（${gate.matchedText}）`,
       false,
     );
+  };
+
+  const waitForMirror = async (session: InternalSession) => {
+    const { state } = session;
+    // Poll the pinned mirror only while this original task still owns the device.
+    // An explicit pause, cancellation or restart must require a deliberate resume.
+    for (let interval = 0; interval < 6; interval++) {
+      await sleep(250);
+      if (closed || session.stopRequested) return;
+    }
+    await authorizePhoneOperation();
+    session.reconnectPolls++;
+    const observation = await driver.observe({ platform: state.platform, deviceType: state.deviceType });
+    const trace: PhoneActionTraceEntry[] = [];
+    // Probe passively on most polls. Only the explicit Apple reconnect
+    // button is eligible for the two automatic connection attempts.
+    const view = session.reconnectPolls === 1 || session.reconnectPolls === 5
+      ? await tryReconnectContinuityIfEnded(reconnectContext, observation, state.platform, "ios-continuity", state.serial, trace)
+      : observation;
+    appendExternalTrace(session, trace);
+    if (session.stopRequested || closed) return;
+    const page = classifyScreenState(view.blocks, state.platform, view.cards.length);
+    const gate = view.humanGate ?? page.humanGate;
+    if (gate && gate.reason !== "device_locked") {
+      pauseSessionForHuman(session, gate);
+      return;
+    }
+    if (view.ok && !gate && page.state !== "unknown" && (!view.deviceType || view.deviceType === state.deviceType)) {
+      state.humanGate = null;
+      delete state.pauseReason;
+      delete state.pauseMessage;
+      state.screenState = page.state;
+      state.phase = state.autoNavigate ? "launching_app" : "collecting";
+      session.searchApplied = !state.keyword;
+      session.navigationReady = !state.autoNavigate;
+      session.lastFramePath = undefined;
+      appendTrace(session, state.phase, "mirror_reconnected", "镜像已恢复，正在重新核对原任务页面", true);
+    } else if (session.reconnectPolls >= MAX_RECONNECT_POLLS) {
+      state.status = "paused_for_human";
+      state.pauseMessage = "未能自动恢复镜像，请锁定 iPhone，确认连接后继续本轮任务。";
+      appendTrace(session, "paused_for_human", "mirror_reconnect_timeout", state.pauseMessage, false);
+    }
+    state.updatedAt = now().toISOString();
   };
 
   const failSession = (
@@ -474,9 +556,13 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     session.currentPlatformJobsCount = 0;
     session.perPlatformMaxJobs = nextQuota;
     session.state.perPlatformMaxJobs = nextQuota;
+    session.navigationRetries = 0;
     session.navigationReady = false;
     session.searchApplied = !session.state.keyword;
     session.searchQuery = initialPhoneSearchQuery(session.state.keyword, session.state.preferredStack);
+    session.lastVerifiedQuery = undefined;
+    session.recentPages = [];
+    session.budgetAdviceCalls = 0;
     session.triedQueries.clear();
     session.searchAdviceCalls = 0;
     session.state.scrollCount = 0;
@@ -500,6 +586,30 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     errorCode: string,
     humanMessage?: string,
   ): void => {
+    if (session.stopRequested || closed) return;
+    // Controls that move or lose focus invalidate navigation, not the user's search.
+    if (session.state.autoNavigate && RETRYABLE_NAVIGATION_ERRORS.has(errorCode)) {
+      session.navigationReady = false;
+      session.searchApplied = !session.searchQuery;
+      session.lastFramePath = undefined;
+      if (session.navigationRetries < MAX_NAVIGATION_RETRIES) {
+        session.navigationRetries++;
+        session.state.phase = "launching_app";
+        appendTrace(session, "launching_app", "retry_navigation",
+          `正在重新确认 ${session.state.platformName} 页面（${session.navigationRetries}/${MAX_NAVIGATION_RETRIES}）`, false);
+        return;
+      }
+      if (!session.allApps) {
+        session.state.status = "paused_for_human";
+        session.state.phase = "paused_for_human";
+        session.state.lastError = errorCode;
+        session.state.updatedAt = now().toISOString();
+        const reason = humanMessage ?? "未能确认最新职位页面。";
+        session.state.pauseMessage = `${reason} 已重试 ${MAX_NAVIGATION_RETRIES} 次，请确认手机页面后继续本轮任务。`;
+        appendTrace(session, "paused_for_human", errorCode, session.state.pauseMessage, false);
+        return;
+      }
+    }
     if (session.allApps && !isFatalDeviceError(errorCode)) {
       advanceToNextPlatform(session, { status: "skipped", reason: humanMessage ?? errorCode });
       return;
@@ -520,9 +630,12 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     session.searchQuery = next;
     session.searchApplied = false;
     session.navigationReady = false;
+    session.navigationRetries = 0;
+    session.recentPages = [];
     session.consecutiveEmptyScrolls = 0;
     session.state.consecutiveBottomCount = 0;
     session.state.phase = "searching";
+    session.state.updatedAt = now().toISOString();
     appendTrace(session, "searching", "refine_job_search", `改用「${next}」找候选，结果仍按原目标核对`, true);
   };
 
@@ -532,6 +645,27 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         session.searchQuery === keyword || session.triedQueries.has(keyword)) return false;
     scheduleSearch(session, keyword);
     return true;
+  };
+
+  // Only a verified target editor with an unrepresentable query permits a
+  // substitution. Never reinterpret a missing app, permission or human gate.
+  const recoverSearchInput = (session: InternalSession): void => {
+    const { state, lastVerifiedQuery } = session;
+    const alternatives = phoneSearchQueries(state.keyword ?? "").filter(query => !session.triedQueries.has(query));
+    const fallback = lastVerifiedQuery !== session.searchQuery ? lastVerifiedQuery : undefined;
+    const next = alternatives.find(query => /^[a-z0-9+#]+$/iu.test(query)) ?? fallback ?? alternatives[0];
+    if (next && state.scrollCount < state.maxScrolls) {
+      appendTrace(session, "searching", "search_input_recovery",
+        "输入法改写了检索词，已跳过未核对的输入，改用同一目标下的备选词。", true);
+      scheduleSearch(session, next);
+      return;
+    }
+    state.status = "paused_for_human";
+    state.phase = "paused_for_human";
+    state.lastError = "search_input_unrepresentable";
+    state.updatedAt = now().toISOString();
+    state.pauseMessage = `无法准确输入「${session.searchQuery}」。请打开该词的职位结果页，再继续本轮查岗。`;
+    appendTrace(session, state.phase, state.lastError, state.pauseMessage, false);
   };
 
   const refineSearch = async (
@@ -549,6 +683,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       checkpoint(session);
       const advice = await deps.visionAdvisor.chooseJobSearchAction({
         platform, keyword, city, query, alternatives,
+        minMonthlyCny: session.state.minMonthlyCny, remainingJobs: session.state.maxJobs - session.state.jobs.length,
         matchedCount: session.currentPlatformJobsCount,
         cards: cards.map((card) => ({ title: card.title, location: card.locationText })),
       });
@@ -564,9 +699,45 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         );
       }
     }
-    const next = suggested ?? (force ? alternatives[0] : undefined);
+    const lowYield = session.recentPages.length === SEARCH_WINDOW &&
+      session.recentPages.every(page => !page.matched && !page.pending);
+    const next = suggested ?? (force || lowYield ? alternatives[0] : undefined);
     if (!next) return false;
     scheduleSearch(session, next);
+    return true;
+  };
+
+  const extendSearch = async (session: InternalSession): Promise<boolean> => {
+    const { state, searchQuery } = session;
+    if (!state.adaptiveScrollLimit || !state.keyword || !searchQuery || !state.autoRun || !state.autoNavigate || session.allApps) return false;
+    const budget = nextSearchBudget(session.recentPages, state.maxJobs - state.jobs.length, state.scrollCount, state.adaptiveScrollLimit);
+    if (!budget || session.consecutiveEmptyScrolls >= 2) return false;
+    let grant = budget.recommended;
+    let source = "按近期核验结果";
+    if (deps.visionAdvisor?.chooseJobSearchAction && session.budgetAdviceCalls < 3) {
+      session.budgetAdviceCalls++;
+      checkpoint(session);
+      const advice = await deps.visionAdvisor.chooseJobSearchAction({
+        platform: state.platform, keyword: state.keyword, city: state.city, minMonthlyCny: state.minMonthlyCny,
+        query: searchQuery, alternatives: [], matchedCount: state.jobs.length, cards: [], budget,
+      });
+      if (closed || session.stopRequested) return false;
+      const suggested = advice?.additionalScrolls;
+      if (advice && suggested !== undefined && Number.isInteger(suggested) &&
+          suggested >= (budget.canFinish ? 0 : 1) && suggested <= budget.maximum) {
+        grant = suggested;
+        source = advice.modelName;
+      }
+    }
+    const summary = `近 ${budget.pages} 屏新增 ${budget.recent.fresh} 条，符合 ${budget.recent.matched} 条，目标还差 ${budget.remainingJobs} 条`;
+    if (!grant) {
+      appendTrace(session, "collecting", "agent_search_finish", `${summary}。${source} 建议结束本轮。`, true);
+      return false;
+    }
+    state.maxScrolls = state.scrollCount + grant;
+    session.recentPages = [];
+    appendTrace(session, "collecting", "agent_search_extend",
+      `${summary}。${source} 继续翻 ${grant} 次，本阶段最多翻页 ${state.maxScrolls} 次。`, true);
     return true;
   };
 
@@ -593,6 +764,10 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       }
       if (obs.imagePath) session.lastFramePath = obs.imagePath;
       if (obs.sha256) session.state.lastScreenshotHash = obs.sha256;
+      if (obs.humanGate) {
+        pauseSessionForHuman(session, obs.humanGate);
+        return null;
+      }
       const cls = classifyScreenState(obs.blocks, platform, obs.cards.length);
       session.state.screenState = cls.state;
       session.state.updatedAt = now().toISOString();
@@ -645,7 +820,6 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
 
       mutatedScreen = true;
       if (session.stopRequested || closed) {
-        stopSessionState(session);
         return { ready: false };
       }
       current = await observeAndClassify();
@@ -677,7 +851,6 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       mutatedScreen = true;
       if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
       if (session.stopRequested || closed) {
-        stopSessionState(session);
         return { ready: false };
       }
       current = await observeAndClassify();
@@ -715,11 +888,11 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
 
     // 4. Switch to Jobs tab if on a wrong tab (消息 / 我的 / Home)
-    if (current.cls.state === "target_app_wrong_tab") {
+    if (current.cls.state === "target_app_wrong_tab" && current.cls.jobTabTarget) {
       session.state.phase = "navigating_tab";
       session.state.updatedAt = now().toISOString();
-      const tabCenter = current.cls.jobTabTarget?.center ?? [0.12, 0.94];
-      const tabLabel = current.cls.jobTabTarget?.text ?? "职位";
+      const tabCenter = current.cls.jobTabTarget.center;
+      const tabLabel = current.cls.jobTabTarget.text;
       const tapRes = await driver.tap({
         x: tabCenter[0],
         y: tabCenter[1],
@@ -736,7 +909,6 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       mutatedScreen = true;
       if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
       if (session.stopRequested || closed) {
-        stopSessionState(session);
         return { ready: false };
       }
       current = await observeAndClassify();
@@ -770,13 +942,18 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       }
       if (!searchRes.ok || searchRes.screenState !== "target_app_job_list") {
         const error = searchRes.error ?? "search_not_verified";
-        if (!isFatalDeviceError(error) && await refineSearch(session, searchRes.cards, true)) return { ready: false };
-        if (!session.stopRequested && !closed) handlePlatformFailure(session, error, searchRes.message);
+        if (session.stopRequested || closed) return { ready: false };
+        if (error === "search_input_unrepresentable" && searchRes.screenState === "target_app_search_input") {
+          recoverSearchInput(session);
+        } else {
+          handlePlatformFailure(session, error, searchRes.message);
+        }
         return { ready: false };
       }
       session.searchApplied = true;
+      session.lastVerifiedQuery = query;
+      if (searchRes.appliedSearchText) session.triedQueries.add(searchRes.appliedSearchText);
       if (session.stopRequested || closed) {
-        stopSessionState(session);
         return { ready: false };
       }
       current = await observeAndClassify();
@@ -796,7 +973,8 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
 
     // 6. Multimodal Vision Model (VLM) self-healing pass if still stuck on an intermediate modal/drawer/page
     if (
-      (current.cls.detectedPlatform !== platform || current.cls.state !== "target_app_job_list") &&
+      current.cls.detectedPlatform === platform &&
+      (current.cls.state === "target_app_job_detail" || current.cls.state === "target_app_wrong_tab") &&
       deps.visionAdvisor &&
       current.obs.imagePath
     ) {
@@ -804,7 +982,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         imagePath: current.obs.imagePath,
         blocks: current.obs.blocks,
         platform,
-        goal: current.cls.state === "target_app_search_input" ? "submit_search" : "reach_job_list",
+        goal: "reach_job_list",
         ...(keyword ? { keyword } : {}),
         ...(city ? { city } : {}),
         settings: session.visionModel,
@@ -817,37 +995,29 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         });
         return { ready: false };
       }
-      if (diag.action.kind === "tap") {
-        await driver.tap({ x: diag.action.x, y: diag.action.y, deviceType, serial });
-        appendTrace(
-          session,
-          "navigating_tab",
-          "vlm_self_heal",
-          `视觉模型（${diag.modelName ?? "VLM"}）执行页面自愈：${diag.action.reason}`,
-          true,
-        );
-        if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
-        current = await observeAndClassify();
-        if (!current) return { ready: false };
-        if (current.cls.humanGate) {
-          pauseSessionForHuman(session, current.cls.humanGate);
-          return { ready: false };
+      const previousPage = current.cls.state;
+      current = await observeAndClassify();
+      if (!current) return { ready: false };
+      if (current.cls.humanGate) {
+        pauseSessionForHuman(session, current.cls.humanGate);
+        return { ready: false };
+      }
+      if (current.cls.state === previousPage && current.cls.detectedPlatform === platform) {
+        let action;
+        if (diag.action.kind === "tap" && matchesNavigationControl(current.cls, diag.action)) {
+          action = await driver.tap({ x: diag.action.x, y: diag.action.y, deviceType, serial });
+        } else if (diag.action.kind === "back" && previousPage === "target_app_job_detail") {
+          action = await driver.key({ key: "back", deviceType, serial });
         }
-      } else if (diag.action.kind === "back" || diag.action.kind === "enter") {
-        await driver.key({ key: diag.action.kind, deviceType, serial });
-        appendTrace(
-          session,
-          "navigating_tab",
-          "vlm_self_heal",
-          `视觉模型（${diag.modelName ?? "VLM"}）触发 ${diag.action.kind} 恢复：${diag.action.reason}`,
-          true,
-        );
-        if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
-        current = await observeAndClassify();
-        if (!current) return { ready: false };
-        if (current.cls.humanGate) {
-          pauseSessionForHuman(session, current.cls.humanGate);
-          return { ready: false };
+        if (action) {
+          appendTrace(session, "navigating_tab", "vlm_self_heal", diag.action.reason, action.ok);
+          if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+          current = await observeAndClassify();
+          if (!current) return { ready: false };
+          if (current.cls.humanGate) {
+            pauseSessionForHuman(session, current.cls.humanGate);
+            return { ready: false };
+          }
         }
       }
     }
@@ -857,7 +1027,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       handlePlatformFailure(
         session,
         "target_app_not_foreground",
-        `未能进入 ${session.state.platformName} 职位列表页（当前画面：${current.cls.state}），已终止采集以防误采非岗位数据。`,
+        `未能进入 ${session.state.platformName} 职位列表页（当前画面：${current.cls.state}）。`,
       );
       return { ready: false };
     }
@@ -935,10 +1105,22 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
 
   const recordReviewedJob = (session: InternalSession, card: PhoneCollectedJob): boolean => {
     const review = assessPhoneJobTarget(card, session.state.keyword, session.state.city, session.state.minMonthlyCny);
+    const previous = session.reviewedById.get(card.id);
+    if (previous?.review?.userExcluded) {
+      review.status = "excluded";
+      review.userExcluded = true;
+    }
     const job = { ...card, review };
     session.reviewedById.set(card.id, job);
-    session.state.reviewedJobs.push(job);
     session.state.updatedAt = now().toISOString();
+    if (previous) {
+      const { state } = session;
+      state.reviewedJobs[state.reviewedJobs.indexOf(previous)] = job;
+      state.jobs = state.reviewedJobs.filter(item => item.review?.status === "matched");
+      session.currentPlatformJobsCount = state.jobs.filter(item => item.platform === state.platform).length;
+      return review.status === "matched" && previous.review?.status !== "matched";
+    }
+    session.state.reviewedJobs.push(job);
     if (review.status !== "matched") return false;
     session.state.jobs.push(job);
     session.currentPlatformJobsCount++;
@@ -959,25 +1141,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       `已采集 ${session.state.jobs.length}/${session.state.maxJobs} 条职位，采集完成`, true);
   };
 
-  const executeSingleStep = async (session: InternalSession): Promise<void> => {
-    if (closed || session.stopRequested) {
-      if (session.state.status === "running") {
-        stopSessionState(session);
-      }
-      return;
-    }
-    if (session.state.status !== "running") {
-      return;
-    }
-
-    if (session.state.jobs.length >= session.state.maxJobs) {
-      completeTarget(session);
-      return;
-    }
-    session.state.stepCount += 1;
-    session.state.updatedAt = now().toISOString();
-
-    // -1. All-Apps auto-collect: discover installed phone apps if queue is not yet resolved
+  const discoverCollectionTargets = async (session: InternalSession): Promise<boolean> => {
     if (session.allApps && session.needsDiscovery) {
       session.state.phase = "discovering";
       session.state.updatedAt = now().toISOString();
@@ -987,11 +1151,12 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         serial: session.state.serial,
         visionModel: session.visionModel,
       });
+      if (closed || session.stopRequested) return false;
       appendExternalTrace(session, disc.trace);
       session.state.screenState = disc.screenState;
       if (disc.humanGate) {
         pauseSessionForHuman(session, disc.humanGate);
-        return;
+        return false;
       }
       const installed = disc.apps.filter((a) => a.installState === "installed").map((a) => a.platform);
       if (installed.length === 0) {
@@ -1004,7 +1169,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
             "未在手机上检测到已安装的招聘 App，请先点「扫描手机 App」或解锁手机桌面后重试。",
           );
         }
-        return;
+        return false;
       }
       const preferred = session.state.platform;
       const ordered = installed.includes(preferred)
@@ -1032,11 +1197,17 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         true,
       );
     }
+    return true;
+  };
 
+  const observeCollectionFrame = async (session: InternalSession): Promise<PhoneObserveResult | undefined> => {
     let obs: PhoneObserveResult | undefined;
 
-    // 0. Autonomous pre-collection navigation (launch -> dismiss popup -> switch tab -> search)
+    // Autonomous pre-collection navigation (launch -> dismiss popup -> switch tab -> search)
     if (session.state.autoNavigate && !session.navigationReady) {
+      if (session.navigationRetries > 0 && detailSettleDelayMs > 0) {
+        await sleep(detailSettleDelayMs * session.navigationRetries);
+      }
       const navResult = await ensureAutonomousNavigation(session);
       if (!navResult.ready) {
         return;
@@ -1045,25 +1216,23 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
 
     if (session.stopRequested || closed) {
-      stopSessionState(session);
       return;
     }
 
     session.state.phase = "collecting";
     session.state.updatedAt = now().toISOString();
 
-    // 1. Wait for frame stability on initial observation; skip redundant stability polls on subsequent list scrolls
+    // Wait for frame stability on initial observation; skip redundant stability polls on subsequent list scrolls
     //    because readingDelayMs + checkScrollDelta already settled the post-scroll frame.
     if (!obs) {
       if (session.state.scrollCount === 0) {
         await waitForFrameStability(session, 3);
         if (session.stopRequested || closed) {
-          stopSessionState(session);
           return;
         }
       }
 
-      // 2. Observe current screen (Apple Vision OCR + OpenCV / TS card segmentation)
+      // Observe current screen (Apple Vision OCR + OpenCV / TS card segmentation)
       obs = await driver.observe({
         platform: session.state.platform,
         deviceType: session.state.deviceType,
@@ -1072,27 +1241,33 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
 
     if (session.stopRequested || closed) return;
+    return obs;
+  };
+
+  // Every observation, including fallback navigation, must pass the same
+  // device and classifier gates before another action or a card write.
+  const checkCollectionFrame = (session: InternalSession, obs: PhoneObserveResult) => {
+    if (closed || session.stopRequested) return;
+    const cls = classifyScreenState(obs.blocks, session.state.platform, obs.cards.length);
+    const gate = obs.humanGate ?? cls.humanGate;
+    if (gate) {
+      pauseSessionForHuman(session, gate);
+      return;
+    }
     if (!obs.ok) {
       handlePlatformFailure(session, obs.error ?? "observe_failed");
       return;
     }
-
-    if (obs.imagePath) {
-      session.lastFramePath = obs.imagePath;
-    }
-    if (obs.sha256) {
-      session.state.lastScreenshotHash = obs.sha256;
-    }
-
-    // 3. Hard HITL Gate: immediately pause on login / CAPTCHA / risk-control / locked screen
-    if (obs.humanGate) {
-      pauseSessionForHuman(session, obs.humanGate);
-      return;
-    }
-
-    // Auto-dismiss unexpected benign popup mid-collection if autoNavigate is enabled
-    let cls = classifyScreenState(obs.blocks, session.state.platform, obs.cards.length);
     session.state.screenState = cls.state;
+    if (obs.imagePath) session.lastFramePath = obs.imagePath;
+    if (obs.sha256) session.state.lastScreenshotHash = obs.sha256;
+    return cls;
+  };
+
+  const verifyCollectionList = async (session: InternalSession, obs: PhoneObserveResult): Promise<PhoneObserveResult | undefined> => {
+    // Auto-dismiss unexpected benign popup mid-collection if autoNavigate is enabled
+    let cls = checkCollectionFrame(session, obs);
+    if (!cls) return;
     if (session.state.autoNavigate && cls.state === "benign_popup" && cls.dismissTarget) {
       session.state.phase = "dismissing_popup";
       const dismissTap = await driver.tap({
@@ -1114,23 +1289,15 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         deviceType: session.state.deviceType,
         serial: session.state.serial,
       });
-      if (!obs.ok) {
-        handlePlatformFailure(session, obs.error ?? "observe_failed");
-        return;
-      }
-      if (obs.humanGate) {
-        pauseSessionForHuman(session, obs.humanGate);
-        return;
-      }
-      cls = classifyScreenState(obs.blocks, session.state.platform, obs.cards.length);
-      session.state.screenState = cls.state;
+      cls = checkCollectionFrame(session, obs);
+      if (!cls) return;
       session.state.phase = "collecting";
     }
 
     // Mid-collection recovery if an accidental tap / splash drifted onto job detail or wrong tab when autoNavigate is enabled
     if (
       session.state.autoNavigate &&
-      (cls.state === "target_app_job_detail" || cls.state === "target_app_wrong_tab")
+      (cls.state === "target_app_job_detail" || (cls.state === "target_app_wrong_tab" && cls.jobTabTarget))
     ) {
       if (cls.state === "target_app_job_detail") {
         await driver.key({
@@ -1140,7 +1307,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         });
         appendTrace(session, "navigating_tab", "recover_from_detail", "采集途中误入详情页，自动返回列表", true);
       } else {
-        const tabCenter = cls.jobTabTarget?.center ?? [0.12, 0.94];
+        const tabCenter = cls.jobTabTarget!.center;
         await driver.tap({
           x: tabCenter[0],
           y: tabCenter[1],
@@ -1150,20 +1317,9 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         appendTrace(session, "navigating_tab", "recover_wrong_tab", "采集途中偏离职位页，自动切回职位标签", true);
       }
       if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
-      const recObs = await driver.observe({
-        platform: session.state.platform,
-        deviceType: session.state.deviceType,
-        serial: session.state.serial,
-      });
-      if (recObs.ok) {
-        obs = recObs;
-        if (obs.humanGate) {
-          pauseSessionForHuman(session, obs.humanGate);
-          return;
-        }
-        cls = classifyScreenState(obs.blocks, session.state.platform, obs.cards.length);
-        session.state.screenState = cls.state;
-      }
+      obs = await driver.observe({ platform: session.state.platform, deviceType: session.state.deviceType, serial: session.state.serial });
+      cls = checkCollectionFrame(session, obs);
+      if (!cls) return;
       if (cls.state === "target_app_job_detail") {
         await driver.tap({
           x: 0.065,
@@ -1172,16 +1328,9 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
           serial: session.state.serial,
         });
         if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
-        const recObs2 = await driver.observe({
-          platform: session.state.platform,
-          deviceType: session.state.deviceType,
-          serial: session.state.serial,
-        });
-        if (recObs2.ok) {
-          obs = recObs2;
-          cls = classifyScreenState(obs.blocks, session.state.platform, obs.cards.length);
-          session.state.screenState = cls.state;
-        }
+        obs = await driver.observe({ platform: session.state.platform, deviceType: session.state.deviceType, serial: session.state.serial });
+        cls = checkCollectionFrame(session, obs);
+        if (!cls) return;
       }
     }
 
@@ -1193,27 +1342,35 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       cls.state === "target_app_search_input" ||
       cls.state === "target_app_job_detail" ||
       (cls.detectedPlatform !== null && cls.detectedPlatform !== session.state.platform) ||
-      (session.state.autoNavigate && cls.detectedPlatform !== session.state.platform)
+      (session.state.autoNavigate && (cls.state !== "target_app_job_list" || cls.detectedPlatform !== session.state.platform))
     ) {
       handlePlatformFailure(
         session,
         "target_app_not_foreground",
-        `当前画面不在 ${session.state.platformName} 职位列表，已终止采集以确保数据真实。`,
+        `当前画面不在 ${session.state.platformName} 职位列表。`,
       );
       return;
     }
 
-    // 4. Collect & deduplicate visible job cards (+ optional read-only detail JD enrichment)
+    session.navigationRetries = 0;
+    session.reconnectPolls = 0;
+    return obs;
+  };
+
+  const collectVisibleJobs = async (session: InternalSession, obs: PhoneObserveResult) => {
     let newlyAddedThisStep = 0;
+    const reviewedBefore = session.reviewedById.size;
     const { keyword, city } = session.state;
     let currentList = obs;
     for (const listedCard of obs.cards) {
       if (session.stopRequested || closed) return;
       // Returning from a detail view can reorder or move every visible card.
-      const card = currentList === obs ? listedCard : currentList.cards.find(item => item.id === listedCard.id);
-      if (!card || session.reviewedById.has(card.id)) continue;
+      const visible = currentList === obs ? listedCard : currentList.cards.find(item => item.id === listedCard.id);
+      if (!visible) continue;
+      const { kind, job: card } = reconcilePhoneJobEvidence(session.reviewedById, visible);
+      if (kind === "unchanged") continue;
 
-      if (session.reviewedById.size >= MAX_REVIEWED_JOBS) {
+      if (kind === "new" && session.reviewedById.size >= MAX_REVIEWED_JOBS) {
         const ts = now().toISOString();
         session.state.status = "completed";
         session.state.phase = "completed";
@@ -1224,7 +1381,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         return;
       }
       const initial = assessPhoneJobTarget(card, keyword, city, session.state.minMonthlyCny);
-      const inspection: Awaited<ReturnType<typeof inspectCard>> = session.state.openDetail && initial.status !== "excluded"
+      const inspection: Awaited<ReturnType<typeof inspectCard>> = kind === "new" && session.state.openDetail && initial.status !== "excluded"
         ? await inspectCard(session, card, currentList.cards) : { job: card };
       if (session.stopRequested || closed) return;
       const added = recordReviewedJob(session, inspection.job);
@@ -1247,7 +1404,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       if (!added) continue;
       newlyAddedThisStep++;
 
-      // 5. Target job count reached -> complete immediately (or advance to next app in allApps mode)
+      // Target job count reached -> complete immediately (or advance to next app in allApps mode)
       if (session.state.jobs.length >= session.state.maxJobs) {
         completeTarget(session);
         return;
@@ -1264,8 +1421,21 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         return;
       }
     }
+    return { currentList, reviewedBefore, newlyAddedThisStep };
+  };
 
-    obs = currentList;
+  type CollectedPage = NonNullable<Awaited<ReturnType<typeof collectVisibleJobs>>>;
+  const reviewPageYield = async (session: InternalSession, page: CollectedPage): Promise<boolean> => {
+    const { currentList: obs, reviewedBefore, newlyAddedThisStep } = page;
+    if (session.state.adaptiveScrollLimit) {
+      const fresh = session.state.reviewedJobs.slice(reviewedBefore);
+      session.recentPages.push({
+        fresh: fresh.length,
+        matched: newlyAddedThisStep,
+        pending: fresh.filter(job => job.review?.status === "pending").length,
+      });
+      if (session.recentPages.length > SEARCH_WINDOW) session.recentPages.shift();
+    }
     if (newlyAddedThisStep > 0) {
       session.consecutiveEmptyScrolls = 0;
       appendTrace(
@@ -1276,12 +1446,15 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         true,
       );
     } else {
-      session.consecutiveEmptyScrolls += 1;
-      if (keyword && session.state.autoNavigate && session.state.scrollCount < session.state.maxScrolls &&
-          await refineSearch(session, obs.cards, session.consecutiveEmptyScrolls >= 2)) return;
+      // An entire new page below the salary threshold still proves that the
+      // list moved. Don't abandon a working search after its first scroll.
+      session.consecutiveEmptyScrolls = session.reviewedById.size > reviewedBefore
+        ? 0 : session.consecutiveEmptyScrolls + 1;
+      if (session.state.keyword && session.state.autoNavigate && session.state.scrollCount < session.state.maxScrolls &&
+          await refineSearch(session, obs.cards, session.consecutiveEmptyScrolls >= 2)) return false;
       // If 2 consecutive steps yielded 0 new jobs, ask Multimodal Vision Model if an unlisted modal/drawer is blocking the list
       if (
-        session.consecutiveEmptyScrolls >= 2 &&
+        session.consecutiveEmptyScrolls === 2 && session.state.autoNavigate &&
         deps.visionAdvisor &&
         obs.imagePath &&
         !session.stopRequested &&
@@ -1300,51 +1473,61 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
             matchedText: diag.action.reason,
             confidence: 0.9,
           });
-          return;
+          return false;
         }
         if (diag.action.kind === "tap") {
-          await driver.tap({
-            x: diag.action.x,
-            y: diag.action.y,
-            deviceType: session.state.deviceType,
-            serial: session.state.serial,
-          });
-          appendTrace(
-            session,
-            "dismissing_popup",
-            "vlm_unstuck_collect",
-            `视觉模型（${diag.modelName ?? "VLM"}）关闭遮挡层恢复采集：${diag.action.reason}`,
-            true,
-          );
-          session.consecutiveEmptyScrolls = 0;
-          if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
-          return;
+          const { deviceType, serial, platform } = session.state;
+          const latest = await driver.observe({ platform, deviceType, serial });
+          const page = classifyScreenState(latest.blocks, platform, latest.cards.length);
+          if (latest.humanGate || page.humanGate) {
+            pauseSessionForHuman(session, (latest.humanGate ?? page.humanGate)!);
+          } else if (latest.ok && page.state === "benign_popup" && matchesNavigationControl(page, diag.action)) {
+            const tap = await driver.tap({ x: diag.action.x, y: diag.action.y, deviceType, serial });
+            appendTrace(session, "dismissing_popup", "vlm_unstuck_collect", diag.action.reason, tap.ok);
+            if (detailSettleDelayMs > 0) await sleep(detailSettleDelayMs);
+          }
+          // Even a rejected suggestion can outlive the last screen. Observe
+          // again before any swipe and preserve the no-progress budget.
+          return false;
         }
       }
     }
+    return true;
+  };
 
-    if (session.state.scrollCount >= session.state.maxScrolls) {
-      if (tryOriginalQuery(session)) return;
+  const canContinueScrolling = async (session: InternalSession): Promise<boolean> => {
+    const { state } = session;
+    const stalled = state.adaptiveScrollLimit && session.consecutiveEmptyScrolls >= SEARCH_WINDOW;
+    const atLimit = state.scrollCount >= state.maxScrolls;
+    if (atLimit && tryOriginalQuery(session)) return false;
+    const extended = atLimit && !stalled && await extendSearch(session);
+    if (closed || session.stopRequested) return false;
+    if (stalled || (atLimit && !extended)) {
       if (session.allApps) {
         advanceToNextPlatform(session, { status: "completed" });
-        return;
+        return false;
       }
       const ts = now().toISOString();
       session.state.status = "completed";
       session.state.phase = "completed";
       session.state.updatedAt = ts;
       session.state.finishedAt = ts;
-      appendTrace(
-        session,
-        "completed",
-        "max_scrolls_reached",
-        `已达翻页上限（${session.state.maxScrolls}），找到 ${session.state.jobs.length}/${session.state.maxJobs} 条符合目标的职位`,
-        true,
-      );
-      return;
+      let action = "max_scrolls_reached";
+      let reason = `已达翻页上限（${state.maxScrolls}）`;
+      if (stalled) {
+        action = "search_stalled";
+        reason = `连续 ${session.consecutiveEmptyScrolls} 屏没有新岗位`;
+      } else if (state.adaptiveScrollLimit && state.scrollCount < state.adaptiveScrollLimit) {
+        action = "search_low_yield";
+        reason = `近期结果没有带来足够的新候选，已在翻页 ${state.scrollCount} 次后结束`;
+      }
+      appendTrace(session, "completed", action, `${reason}，找到 ${state.jobs.length}/${state.maxJobs} 条符合目标的职位`, true);
+      return false;
     }
+    return true;
+  };
 
-    // 6. Swipe upward with brisk multi-page stride (~3 fresh cards + 1-card overlap) & OpenCV scroll-delta bottom check
+  const scrollCollectionList = async (session: InternalSession, obs: PhoneObserveResult): Promise<void> => {
     const preSwipeImage = obs.imagePath;
     // Reserve the bounded attempt before sending input; a lost acknowledgement still spends one attempt.
     session.state.scrollCount += 1;
@@ -1367,7 +1550,6 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       await sleep(waitMs);
     }
     if (session.stopRequested || closed) {
-      stopSessionState(session);
       return;
     }
 
@@ -1385,6 +1567,9 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
           session.state.consecutiveBottomCount = 0;
         }
         if (session.state.consecutiveBottomCount >= 2) {
+          if (session.state.adaptiveScrollLimit && session.state.scrollCount < session.state.maxScrolls &&
+              await refineSearch(session, obs.cards, true)) return;
+          if (closed || session.stopRequested) return;
           if (tryOriginalQuery(session)) return;
           if (session.allApps) {
             advanceToNextPlatform(session, { status: "completed" });
@@ -1407,29 +1592,77 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
   };
 
+  const executeSingleStep = async (session: InternalSession): Promise<void> => {
+    if (closed || session.stopRequested) {
+      return;
+    }
+    if (session.state.status !== "running") {
+      return;
+    }
+
+    if (session.state.pauseReason === "device_locked") {
+      await waitForMirror(session);
+      return;
+    }
+    if (session.state.jobs.length >= session.state.maxJobs) {
+      completeTarget(session);
+      return;
+    }
+    session.state.stepCount += 1;
+    session.state.updatedAt = now().toISOString();
+
+    if (!await discoverCollectionTargets(session) || closed || session.stopRequested) return;
+    const frame = await observeCollectionFrame(session);
+    if (!frame || closed || session.stopRequested) return;
+    const list = await verifyCollectionList(session, frame);
+    if (!list || closed || session.stopRequested) return;
+    const page = await collectVisibleJobs(session, list);
+    if (!page || closed || session.stopRequested) return;
+    if (!await reviewPageYield(session, page) || closed || session.stopRequested) return;
+    if (!await canContinueScrolling(session) || closed || session.stopRequested) return;
+    await scrollCollectionList(session, page.currentList);
+  };
+
   const enqueueStep = (session: InternalSession): Promise<void> => {
     return serialize(session, async () => {
       if (closed) return;
       checkpoint(session);
       const scope = phoneRequestScope.getStore();
-      if (scope && deps.memory) {
-        await phoneRequestScope.run({ ...scope, check: () => {
-          scope.check?.();
+      try {
+        await phoneRequestScope.run({ owner: session.state.ownerId, ...scope, check: () => {
+          scope?.check?.();
           if (closed || session.stopRequested) throw new PhoneUseError("collection_stopped", 409);
           assertCurrent(session);
         } }, () => executeSingleStep(session));
-      } else {
-        await executeSingleStep(session);
+      } catch (error) {
+        if (session.stopRequested || closed) return;
+        if (!(error instanceof PhoneUseError) || error.code !== "mirror_window_changed") throw error;
+        session.state.status = "paused_for_human";
+        session.state.phase = "paused_for_human";
+        session.state.recoveryPending = true;
+        session.state.lastError = error.code;
+        session.state.pauseMessage = "iPhone 镜像窗口已变更。请确认原手机并打开目标职位列表后继续。";
+        session.state.updatedAt = now().toISOString();
+        delete session.state.pauseReason;
+        session.state.humanGate = null;
+        appendTrace(session, session.state.phase, error.code, session.state.pauseMessage, false);
       }
       // Shutdown leaves the last acknowledged checkpoint resumable.
       if (!closed) checkpoint(session);
     });
   };
 
-  const launchAutoLoop = (session: InternalSession): void => {
-    if (session.autoLoopPromise) return;
+  const activateSession = (session: InternalSession, commit: () => void): void => {
+    // Acquire the background lease before publishing a running checkpoint.
     const scope = phoneRequestScope.getStore();
-    const release = scope?.retain?.();
+    const release = session.state.autoRun ? scope?.retain?.() : undefined;
+    try {
+      commit();
+    } catch (error) {
+      release?.();
+      throw error;
+    }
+    if (!session.state.autoRun) return;
     const run = async () => {
       try {
         while (!closed && !session.stopRequested && session.state.status === "running") {
@@ -1467,9 +1700,12 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
 
     const ts = now().toISOString();
-    const sessionId = `phone-collect-${randomUUID()}`;
+    const requester = phoneRequestScope.getStore()?.owner;
+    const sessionId = options.requestId
+      ? phoneCollectionSessionId(requester ?? ownerId, options.requestId)
+      : `phone-collect-${randomUUID()}`;
     const maxJobs = Math.min(100, Math.max(1, Math.trunc(options.maxJobs ?? 20)));
-    const maxScrolls = Math.min(30, Math.max(1, Math.trunc(options.maxScrolls ?? 12)));
+    const maxScrolls = Math.min(MAX_SCROLLS, Math.max(1, Math.trunc(options.maxScrolls ?? DEFAULT_SCROLLS)));
     const autoRun = options.autoRun === true;
     const autoNavigate = options.autoNavigate !== false;
     const keyword = options.keyword?.trim() || undefined;
@@ -1500,10 +1736,6 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       }
     }
 
-    if ([...map.values()].some((entry) => entry.state.status === "running" || entry.autoLoopPromise)) {
-      throw new PhoneUseError("collection_busy", 409);
-    }
-
     const firstPlatform = platformQueue[0] ?? options.platform;
     const platformName = PHONE_PLATFORM_NAMES[firstPlatform];
     const perPlatformMaxJobs = isAllApps
@@ -1514,7 +1746,6 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       ? `启动全 App 自动采集（${needsDiscovery ? "先扫描已装 App" : platformQueue.map((p) => PHONE_PLATFORM_NAMES[p]).join(" → ")}）${keyword ? ` · 关键词：${keyword}${city ? ` · ${city}` : ""}` : ""}`
       : `启动 ${platformName} 职位采集${keyword ? `（关键词：${keyword}${city ? ` · ${city}` : ""}）` : ""}`;
 
-    const requester = phoneRequestScope.getStore()?.owner;
     const recalledEpisodes = deps.memory?.recall(ownerId, isAllApps ? "all" : firstPlatform, keyword, city);
     // Pin the selected Android target before any unattended input. A checkpoint must not silently switch phones.
     const inventory = deps.memory ? await (driver.getDiscoveryStatus?.() ?? driver.getStatus()).catch(() => undefined) : undefined;
@@ -1547,6 +1778,8 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         maxJobs,
         openDetail: options.openDetail === true,
         maxScrolls,
+        ...(options.maxScrolls === undefined && autoRun && autoNavigate && keyword && !isAllApps
+          ? { adaptiveScrollLimit: MAX_SCROLLS } : {}),
         autoRun,
         ...(keyword ? { keyword } : {}),
         ...(preferredStack ? { preferredStack } : {}),
@@ -1575,12 +1808,16 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       reviewedById: new Map(),
       lastFramePath: undefined,
       consecutiveEmptyScrolls: 0,
+      reconnectPolls: 0,
+      navigationRetries: 0,
       navigationReady: !autoNavigate,
       searchApplied: !keyword,
       searchQuery: initialPhoneSearchQuery(keyword, preferredStack),
+      recentPages: [],
+      budgetAdviceCalls: 0,
       triedQueries: new Set(),
       searchAdviceCalls: 0,
-      stopRequested: false,
+      stopRequested: false, resumeGeneration: 0,
       stepChain: Promise.resolve(),
       autoLoopPromise: null,
       allApps: isAllApps,
@@ -1591,13 +1828,16 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       perPlatformMaxJobs,
     };
 
-    if (closed || recovering.has(ownerId) || [...map.values()].some(entry => entry.state.status === "running" || entry.autoLoopPromise)) throw new PhoneUseError("collection_busy", 409);
-    checkpoint(internal);
-    remember(map, internal);
-
-    if (autoRun) {
-      launchAutoLoop(internal);
+    await authorizePhoneOperation();
+    if (options.requestId) {
+      const existing = lookupSession(ownerId, sessionId);
+      if (existing) return { ok: true, session: cloneSessionState(existing.state) };
     }
+    if (closed || recovering.has(ownerId) || [...map.values()].some(entry => entry.state.status === "running" || entry.autoLoopPromise)) throw new PhoneUseError("collection_busy", 409);
+    activateSession(internal, () => {
+      checkpoint(internal);
+      remember(map, internal);
+    });
 
     return { ok: true, session: cloneSessionState(internal.state) };
   };
@@ -1667,6 +1907,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         if (minimum === null) delete state.minMonthlyCny;
         else state.minMonthlyCny = minimum;
         state.criteriaVersion = expectedVersion + 1;
+        session.recentPages = [];
         state.procedureVersion = PHONE_REVIEW_PROCEDURE_VERSION;
         for (const job of state.reviewedJobs) {
           const result = assessPhoneJobTarget(job, state.keyword, state.city, state.minMonthlyCny);
@@ -1702,15 +1943,20 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     });
   };
 
-  const verifyRecoveryScreen = async (session: InternalSession) => {
+  const mayResume = (session: InternalSession, generation: number) => !closed && session.resumeGeneration === generation &&
+    (session.state.status === "paused_for_human" || session.state.status === "error");
+
+  const verifyRecoveryScreen = async (session: InternalSession, generation: number) => {
     const { state } = session;
     await authorizePhoneOperation();
+    if (!mayResume(session, generation)) return false;
     if (!state.deviceType || (state.deviceType === "android-scrcpy" && !state.serial)) {
       state.pauseMessage = "上次任务未确认设备，已保留候选。请在选定设备后开始新任务。";
       return false;
     }
     if (state.deviceType === "android-scrcpy") {
       const inventory = await (driver.getDiscoveryStatus?.() ?? driver.getStatus()).catch(() => undefined);
+      if (!mayResume(session, generation)) return false;
       if (!inventory?.androidDevices.some(device => device.state === "device" && device.serial === state.serial)) {
         state.pauseMessage = "原 Android 设备尚未连接，重新连接后可继续。";
         return false;
@@ -1718,6 +1964,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
     const view = await driver.observe({ deviceType: state.deviceType, serial: state.serial, platform: state.platform });
     await authorizePhoneOperation();
+    if (!mayResume(session, generation)) return false;
     const page = classifyScreenState(view.blocks, state.platform, view.cards.length);
     state.screenState = page.state;
     if (view.humanGate || page.humanGate) {
@@ -1729,11 +1976,6 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
       state.pauseMessage = `请在原设备上返回${state.platformName}职位列表后继续，已保留上次核验结果。`;
       return false;
     }
-    // A prior tap might already have opened a different job. Never reuse the old bounding box or detail frame.
-    delete state.pendingDetailJobId;
-    delete state.recoveryPending;
-    session.navigationReady = !state.autoNavigate || !state.keyword;
-    session.searchApplied = !state.keyword;
     return true;
   };
 
@@ -1742,42 +1984,79 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     if (!found) {
       throw new PhoneUseError("collect_session_not_found", 404);
     }
+    // A pause or stop invalidates even retries waiting for the previous
+    // loop, an owner lease, or a device observation.
+    const generation = found.resumeGeneration;
     if (found.state.status !== "running") await found.autoLoopPromise;
     return serialize(found, async () => {
-      if (found.state.status === "paused_for_human" || found.state.status === "error") {
+      if (mayResume(found, generation)) {
         if ([...(ownerSessions.get(ownerId)?.values() ?? [])].some(
           (entry) => entry !== found && (entry.state.status === "running" || entry.autoLoopPromise),
         )) {
           throw new PhoneUseError("collection_busy", 409);
         }
         if (recovering.has(ownerId)) throw new PhoneUseError("collection_busy", 409);
-        if (found.state.recoveryPending) {
-          recovering.add(ownerId);
-          try {
-            if (!(await verifyRecoveryScreen(found))) {
-              checkpoint(found);
-              return { ok: true, session: cloneSessionState(found.state) };
-            }
-          } finally { recovering.delete(ownerId); }
-        }
-        if (closed || (found.state.status !== "paused_for_human" && found.state.status !== "error")) return { ok: true, session: cloneSessionState(found.state) };
-        found.stopRequested = false;
-        found.state.status = "running";
-        found.state.phase = found.navigationReady ? "collecting" : "launching_app";
-        found.state.humanGate = null;
-        delete found.state.pauseReason;
-        delete found.state.pauseMessage;
-        delete found.state.lastError;
-        delete found.state.finishedAt;
-        found.state.updatedAt = now().toISOString();
-        appendTrace(found, found.state.phase, "session_resumed", "人工处理完成，继续采集", true);
-        checkpoint(found);
-        if (found.state.autoRun) {
-          launchAutoLoop(found);
-        }
+        recovering.add(ownerId);
+        try {
+          if (found.state.recoveryPending && !(await verifyRecoveryScreen(found, generation))) {
+            if (mayResume(found, generation)) checkpoint(found);
+            return { ok: true, session: cloneSessionState(found.state) };
+          }
+          await authorizePhoneOperation();
+        } finally { recovering.delete(ownerId); }
+        if (!mayResume(found, generation)) return { ok: true, session: cloneSessionState(found.state) };
+        activateSession(found, () => {
+          const { state } = found;
+          if (state.recoveryPending) {
+            // A prior tap might already have opened a different job. Never reuse the old bounding box or detail frame.
+            delete state.pendingDetailJobId;
+            delete state.recoveryPending;
+            found.navigationReady = !state.autoNavigate || !state.keyword;
+            found.searchApplied = !state.keyword;
+          }
+          found.stopRequested = false;
+          found.navigationRetries = 0;
+          found.reconnectPolls = 0;
+          found.state.status = "running";
+          found.state.phase = found.navigationReady ? "collecting" : "launching_app";
+          found.state.humanGate = null;
+          delete found.state.pauseReason;
+          delete found.state.pauseMessage;
+          delete found.state.lastError;
+          delete found.state.finishedAt;
+          found.state.updatedAt = now().toISOString();
+          appendTrace(found, found.state.phase, "session_resumed", "人工处理完成，继续采集", true);
+          checkpoint(found);
+        });
       }
       return { ok: true, session: cloneSessionState(found.state) };
     });
+  };
+
+  const pauseCollection: PhoneJobCollector["pauseCollection"] = async (ownerId, sessionId) => {
+    const session = lookupSession(ownerId, sessionId);
+    if (!session) throw new PhoneUseError("collect_session_not_found", 404);
+    session.resumeGeneration++;
+    if (session.state.status === "running") {
+      // Block all subsequent device commands before waiting for the current one to drain.
+      session.stopRequested = true;
+      await session.stepChain;
+      await session.autoLoopPromise;
+      if (session.state.status === "running") {
+        session.navigationReady = !session.state.autoNavigate;
+        session.searchApplied = !session.state.keyword;
+        session.lastFramePath = undefined;
+        session.state.phase = "paused_for_human";
+        session.state.status = "paused_for_human";
+        session.state.humanGate = null;
+        delete session.state.pauseReason;
+        session.state.pauseMessage = "已暂停手机操作。继续时将重新确认当前页面，保留本轮结果。";
+        session.state.updatedAt = now().toISOString();
+        appendTrace(session, "paused_for_human", "session_paused", session.state.pauseMessage, true);
+        checkpoint(session);
+      }
+    }
+    return { ok: true, session: cloneSessionState(session.state) };
   };
 
   const stopCollection: PhoneJobCollector["stopCollection"] = async (ownerId, sessionId) => {
@@ -1785,8 +2064,9 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     if (!found) {
       throw new PhoneUseError("collect_session_not_found", 404);
     }
+    found.resumeGeneration++;
     found.stopRequested = true;
-    if (found.state.status === "running" || found.state.status === "paused_for_human") {
+    if (found.state.status === "running" || found.state.status === "paused_for_human" || found.state.status === "error") {
       stopSessionState(found);
     }
     await found.stepChain;
@@ -1812,10 +2092,15 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
   return {
     startCollection,
     getCollectionStatus,
+    getCollectionProgress(ownerId, sessionId) {
+      const found = lookupSession(ownerId, sessionId);
+      return found ? projectPhoneCollectionAgUi(found.state) : null;
+    },
     stepCollection,
     reviewJob,
     updateCriteria,
     withReviewedJobs,
+    pauseCollection,
     resumeCollection,
     stopCollection,
     close,

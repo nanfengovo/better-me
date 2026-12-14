@@ -2,10 +2,14 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { SearchYield } from "./search-budget.js";
 import { PhoneUseError, type PhoneCollectedJob, type PhoneCollectSessionState, type PhonePlatform } from "./types.js";
 
 export interface PhoneCursor {
   searchQuery?: string;
+  lastVerifiedQuery?: string;
+  recentPages?: SearchYield[];
+  budgetAdviceCalls?: number;
   triedQueries: string[];
   searchAdviceCalls: number;
   needsDiscovery: boolean;
@@ -34,7 +38,7 @@ function checkpointState(s: State) {
     skippedPlatforms: s.skippedPlatforms?.map(({ platform }) => ({ platform, reason: "来源未完成" })),
     currentPlatformIndex: s.currentPlatformIndex, perPlatformMaxJobs: s.perPlatformMaxJobs,
     deviceType: s.deviceType, serial: s.serial, status: s.status, maxJobs: s.maxJobs, openDetail: s.openDetail,
-    maxScrolls: s.maxScrolls, autoRun: s.autoRun, keyword: s.keyword, city: s.city,
+    maxScrolls: s.maxScrolls, adaptiveScrollLimit: s.adaptiveScrollLimit, autoRun: s.autoRun, keyword: s.keyword, city: s.city,
     preferredStack: s.preferredStack, minMonthlyCny: s.minMonthlyCny, criteriaVersion: s.criteriaVersion,
     procedureVersion: s.procedureVersion, autoNavigate: s.autoNavigate, phase: s.phase, screenState: s.screenState,
     scrollCount: s.scrollCount, stepCount: s.stepCount, consecutiveBottomCount: s.consecutiveBottomCount,
