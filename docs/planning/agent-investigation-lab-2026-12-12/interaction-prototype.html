@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><link rel="icon" href="data:,">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BetterMe · 一次确认，下一次回答</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:light;--ink:#192f2d;--teal:#006955;--soft:#e6f4ee;--base:#f6f7f3;--b:#dce3de;--grey:#52645f}
+body{margin:0;background:var(--base);color:var(--ink);font:15px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+main{width:min(1144px,93%);margin:auto;padding-bottom:40px}
+header,.between,.tabs,.tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header,.between{justify-content:space-between}
+header{padding:19px 0;border-bottom:1px solid var(--b);color:var(--grey);font-size:13px}
+.brand{display:flex;align-items:center;gap:12px}.brand strong{font-size:18px;color:var(--ink);letter-spacing:-.5px}.brand span{border-left:1px solid var(--b);padding-left:12px}
+header svg{width:28px;height:28px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,3.1vw,36px);line-height:1.4;letter-spacing:-.7px}
+h2{font-size:17px;line-height:1.5}h3{font-size:15px}small,.hint{font-size:13px;color:var(--grey)}.lede{padding:23px 0 18px}.lede p{margin-top:6px;color:var(--grey)}
+button{font:inherit;font-size:14px;font-weight:550;line-height:1.45;padding:8px 13px;border:1px solid #cfdad4;border-radius:9px;background:white;color:var(--ink);cursor:pointer}
+button:hover:enabled{background:var(--soft);border-color:var(--teal)}button:focus-visible{outline:3px solid #62bca7;outline-offset:2px}
+button:disabled{cursor:default;color:#66766e;background:transparent;border-color:transparent}
+button.active,button.active:hover:enabled{background:var(--teal);border-color:var(--teal);color:white}
+.tabs{gap:4px}.tabs button{padding:9px 15px;border-color:transparent;background:transparent}
+.tabs [aria-pressed=true]{border-color:var(--b);background:white;color:var(--teal);box-shadow:0 2px 3px #172f2b08}
+.walk{border:1px solid #cbddd4;background:var(--soft);border-radius:15px;margin:13px 0 16px;padding:17px 22px}
+.steps{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px;align-items:center}
+.steps button{background:transparent;border:1px dashed #b9cfc6;padding:7px 12px;font-size:13px}
+.steps button.active{background:var(--teal);border-color:var(--teal)}
+.steps .past{color:var(--teal);border-color:transparent}.quiet{border:none;background:transparent;color:var(--teal);padding:4px}
+.grid{display:grid;grid-template-columns:1.67fr 1fr;gap:16px}
+.panel{border-radius:15px;border:1px solid var(--b);background:white;padding:22px 23px;min-width:0}
+.caption{color:var(--teal);font-weight:650;font-size:12px;letter-spacing:.09em}
+.goal{font-size:20px;font-weight:620;line-height:1.55;margin:5px 0 16px}
+.answer{padding:14px 17px;background:#f5f6f4;border-radius:11px;margin:10px 0}
+.answer.now{background:#eef8f3;border-left:3px solid var(--teal)}
+.answer p{margin-top:5px;text-wrap:pretty}
+.answer b{font-size:13px;color:var(--grey)}.answer.now b{color:var(--teal)}
+.answer .basis{font-size:13px;color:var(--grey);border-top:1px solid #d3e4db;padding-top:8px;margin-top:9px}
+#delta{font-size:14px;color:var(--teal);margin-top:14px}
+dl{margin:8px 0 0}dl div{padding:9px 0;border-top:1px solid #e8ebe7;display:grid;grid-template-columns:78px 1fr;align-items:baseline;gap:6px}
+dt{color:var(--grey);font-size:13px}dd{margin:0;font-size:14px;overflow-wrap:anywhere}
+.tag{color:var(--teal);background:var(--soft);border-radius:6px;padding:2px 9px;font-size:12px}
+.play{margin-top:16px;padding:18px 23px}.play .tools{margin-top:10px}.tools span{width:78px;color:var(--grey);font-size:13px}.tools button{font-size:13px;padding:6px 11px}
+summary{cursor:pointer;font-size:13px;color:var(--teal)}pre{font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);background:var(--base);border-radius:8px;padding:10px}footer{margin:16px 0;color:var(--grey);font-size:13px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}main{width:94%}.panel,.walk{padding:16px}.tabs button{padding:7px 8px;font-size:13px}.walk .between{flex-wrap:nowrap}.walk h2{font-size:15px}.quiet{white-space:nowrap}.steps{gap:4px}.steps button{padding:6px 8px}.tools span{width:100%}.goal{font-size:18px}header{padding:12px 0}.lede{padding:16px 0}.brand{gap:8px}#guideHint{max-width:90%}button{min-height:36px}header small{font-size:12px}}
+</style></head>
+<body><main>
+<header><div class="brand"><svg aria-hidden="true" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" rx="10" fill="#006955"/><path d="M9 22V10h6a3 3 0 0 1 0 6h-2 5a3 3 0 0 1 0 6h-5M21 10l2-2" stroke="white" stroke-width="2.3" stroke-linecap="round"/></svg><strong>BetterMe</strong><span>Agent 设计实验</span></div><small>离线交互原型　·　合成资料　·　无模型调用</small></header>
+<div class="lede"><h1>一次确认，能改变下一次回答吗？</h1>
+<p>在相同材料下，对照有无个人记录的建议。试试更正分工、完成练习或撤回来源，观察哪些判断应该改变。</p></div>
+<nav class="tabs" id="tabs" aria-label="切换场景，重置当前演示"></nav>
+<section class="walk"><div class="between"><h2 id="guide"></h2><button type="button" class="quiet" id="reset">↺ 重新开始</button></div>
+<div class="steps" id="steps"></div></section>
+<div class="grid">
+<section class="panel" aria-live="polite" aria-atomic="true"><div class="between"><span class="caption" id="turn"></span><span class="hint">两种上下文 · 同一个问题</span></div>
+<div id="goal" class="goal"></div>
+<div class="answer"><b>只看本次材料</b><p id="base"></p></div>
+<div class="answer now"><b>结合有效的个人记录</b><p id="now"></p><p class="basis" id="why"></p></div>
+<div id="delta" role="status"></div>
+</section>
+<aside class="panel"><div class="between"><h2>当前依据</h2><span class="tag" id="scope"></span></div><dl id="facts"></dl><details id="excerpt" hidden><summary>查看核对的片段</summary><pre id="fragment"></pre></details></aside>
+</div>
+<section class="panel play"><div class="between"><h2>自由操作</h2><span class="hint">任意尝试，切换场景可重置</span></div><div id="free"></div></section>
+<footer>演示使用预设材料和确定性规则，所有状态仅在当前页面有效。真实产品中的跨任务复用、自主调查与文件采纳仍需单独验证。</footer>
+</main>
+<script>
+const Lab = (() => {
+  const cases = [
+    {name:"01　发现遗漏", heading:"目录告诉你有这个项目。查到业务分支后，哪一句能写给面试官？", seq:["grant","inspect","claim","limited","next"]},
+    {name:"02　更正和成长", heading:"先纠正分工，再通过独立复测。一次新的成绩能改变过去的职责吗？",seq:["limited","next","practice","repeat","transfer","back","claim"]},
+    {name:"03　撤回与恢复", heading:"同一目录再次授权，旧引用还能用吗？试着恢复上一次的判断。",seq:["drift","inspect","revoke","grant","restore","inspect"]},
+    {name:"04　跨到生活", heading:"同样的规则用于读书会。撤回签到记录后，自己的可用时段还在吗？",seq:["ongoing","inspect","limited","next","drift","inspect","revoke"]}
+  ];
+  const initial = id => {
+    const ready=id===1||id===2;
+    return {id,goal:"first",epoch:ready?1:0,allowed:ready,ongoing:false,edition:1,
+      receipt:ready?"1/1":"", prior:"", person:id===1?"owner":id===2?"limited":"",
+      turn:1,practice:"",note:"跟随上方步骤，或在下方自由操作。"};
+  };
+  const community = s=>s.id===3;
+  const key = s=>s.epoch+"/"+s.edition;
+  const usable = s=>s.allowed && s.receipt===key(s);
+  function step(s,action){
+    const life=community(s), t={...s};
+    switch(action){
+      case "grant":case "ongoing":
+        if(s.allowed){t.note="已有读取权限。如需改范围，请先撤回。";break;}
+        t.allowed=true;t.epoch++;t.ongoing=action==="ongoing";t.note=(t.ongoing?"已授权同一目的下持续查看。":"只授权当前任务。")+"需要重新读取才能引用。";break;
+      case "inspect":
+        if(!s.allowed){t.note="读取被拒。目录线索不能作为授权。";break;}
+        t.receipt=key(s);t.note=s.edition===1?"获得可核对的原文。下一步判断它能支持什么。":"新材料与旧判断冲突，已收窄结论。";break;
+      case "drift":
+        if(!s.allowed){t.note="没有权限观察来源变化。";break;}
+        t.edition++;t.prior=s.receipt||s.prior;t.receipt="";t.note="材料已变。当前判断暂停引用，个人记录单独保留。";break;
+      case "revoke":
+        t.allowed=false;t.prior=s.receipt||s.prior;t.receipt="";
+        t.note="已移除受影响的内容及建议。旧凭据只用于演示拦截。";break;
+      case "restore":
+        t.note=!s.prior?"没有待恢复的旧引用。":(!s.allowed||s.prior!==key(s))?"旧引用已被拦截。版本或授权已经改变，不能从历史恢复。":"引用有效。";break;
+      case "limited":case "owner":
+        t.person=action;
+        t.note=(s.person&&s.person!==action?"已按本人更正替换本条旧记录。":"已按本人选择保留独立声明。")+(life?"只适用这场活动。":"只适用这段经历。");break;
+      case "forget":
+        t.person="";t.note="已移除本人声明。与它无关的来源和练习仍按各自的条件使用。";break;
+      case "next":case "back":case "practice":
+        t.turn++;t.goal=action==="back"?"first":action;
+        t.note=action==="practice"?"原答未说明如何区分重发与冲突，建议换情境复测。":"已切换任务。仅复用仍然有效的个人记录。";
+        if(s.allowed&&(!s.ongoing||action==="practice")){
+          t.prior=s.receipt||s.prior;t.receipt="";t.allowed=false;
+          t.note=action==="practice"?"独立练习使用合成资料。当前任务不挂载项目原文。":"单次授权已结束。下次引用项目内容时需要新授权。";
+        }else if(s.allowed&&s.ongoing){
+          t.receipt=usable(s)?key(s):"";
+          t.note="同一目的的持续授权仍有效。"+(t.receipt?"已模拟复核原文。":"新版本待核对。");
+        }
+        if(action==="practice"&&!s.practice)t.practice="open";
+        if(action==="practice"&&s.practice==="pass")t.note="对应原答的复测已经通过，停止重复提醒。";break;
+      case "repeat":case "transfer":
+        if(!s.practice){t.note="没有可复测的原答。先进入练习。";break;}
+        if(s.practice==="pass"){t.note="原问题的提醒已关闭。";break;}
+        t.practice=action==="repeat"?"seen":"pass";
+        t.note=action==="repeat"?"看过示例后的同题复述只算练习。":"隔日独立换题通过。只更新这项练习，过去的职责保持不变。";break;
+      case "claim":
+        t.note=life?"已拦截。现有依据无法证明排队时间已缩短。":"已拦截。已有材料不能支持“独立设计整套系统，生产故障下降 30%”。";break;
+    }
+    return t;
+  }
+  function view(s){
+    const life=community(s), ok=usable(s), later=s.edition>1, next=s.goal==="next";
+    const person=life?{owner:"当日可负责入口分流",limited:"当日只能提前准备，无法到场"}:{owner:"我负责参数校验",limited:"我只做接口联调"};
+    const who=person[s.person]||"暂无独立声明";
+    const reminder={open:"待复测",seen:"同题已练，仍需换题",pass:"换题通过，原提醒已停"}[s.practice]||"无记录";
+    let goal,base,now,why,source;
+    if(life){
+      goal=next?"给我安排下一场读书会的任务。":"上次读书会排队，下次怎么改？";
+      source=!ok?"无可用签到明细":later?"两台签到设备时钟偏移，无法比较到达时刻":"东门同一时段出现集中签到，西门较少";
+      base=!ok?"先确认签到记录可用，再决定要不要调整入口。":later?"两台设备的时间对不上。先校时并记录实际等候时间，暂缓按入场高峰调整排班。":"东门签到集中。可以试行双入口指引，再记录等待时间，检查是否真的缓解了排队。";
+      now=!s.person?base:s.person==="limited"?(!ok?"你只能提前准备。可以先制作空白的现场记录表，交给能到场的同伴。":later?"你可以提前做一份校时清单，让两位志愿者开场前核对设备。等拿到可比数据再决定分流。":"你可以提前设计双入口指引图，交给到场同伴试用。活动后一起对照等候记录。"):(!ok?"你当天能到场。先记录入口人数和等待时长，再决定如何调配。":later?"当天先带队校时，用一致的计时方法观察两个入口，再决定是否调整。":"你可以在现场引导来宾分流，比较两处入口的排队时长。");
+      why=s.person?"当日可用时间由本人独立提供。签到资料只影响对现场情况的判断。":"没有个人时段信息，暂不指定由谁到场。";
+    }else{
+      goal=next?"把同一段经历讲给英文面试官听。":s.goal==="practice"?"上次没讲清重复请求，还需要再练吗？":"投平台研发，我的简历漏了什么？";
+      source=!ok?"无可用业务原文":later?"当前版本只有建单分支，未看到此前的判重逻辑":"同号同参跳过，同号异参返回冲突";
+      base=!ok?"简历只写了“接口开发”。要判断项目中漏掉了哪些工作，还需要能核实的资料。":later?"当前版本只看到创建逻辑，暂时撤下冲突处理的例子。需另查历史版本才能判断过去的实现。":"项目把相同请求和参数冲突分开处理。这比“接口开发”更有辨识度。你负责规则实现还是接口联调？";
+      if(next)base=!ok?"没有有效的项目引用。可以先介绍接口背景，个人分工还需确认。":later?"当前源码不支持判重结论。先确定你做过的部分，再写个人经历。":"The service distinguishes duplicate requests from conflicting ones. 这是系统行为，你具体负责哪一段？";
+      const self=s.person==="limited"?(next?"I supported integration testing for the work-order interface.":"参与工单接口联调。"):(next?"I was responsible for validating work-order parameters.":"负责工单参数校验。");
+      const background=!ok?"当前只引用你的分工声明，省略项目实现细节。":later?"新版本已变化，暂时省略条件分支。":next?"项目背景可另述。The service distinguishes duplicate requests from conflicting ones.":"项目背景可补充同号同参跳过、异参返回冲突，不能据此扩大本人职责。";
+      now=s.person?self+" "+background:base;
+      why=s.person?"本人声明决定职责。"+(s.practice==="pass"?"后来通过的复测仅能说明那次表现。":"技术细节取决于当前可用来源。"):"项目实现和本人职责分开确认，当前没有可复用的分工。";
+      if(s.goal==="practice"){
+        base="可先用一个新场景解释如何判断请求重发，再决定要不要继续专项练习。";
+        now=s.practice==="pass"?"你已在隔日独立完成了退款场景的迁移题。这个问题先停止提醒，保留复测结果和适用条件。":s.practice==="seen"?"你刚参考示例复述过同一道题。下一次改用退款场景，独立说明相同请求和参数冲突的区别。":"上次原答漏掉了“同号但不同内容”。换成退款申请，如果退款金额改变了，你会如何处理？";
+        why="练习跟随原答和复测条件。此处的独立练习没有使用企业资料。";
+      }
+    }
+    const facts=[
+      ["读取范围",s.allowed?(s.ongoing?"持续只读":"单次只读")+" · 第 "+s.epoch+" 次授权":"未授权或已撤回"],
+      ["材料状态",ok?"已核对 · 版本 "+s.edition:s.allowed?"等待核对":"不引用原文"],
+      [life?"签到资料":"项目实现",source],
+      ["本人声明",who],
+      [life?"实际成效":"生产收益","无独立依据"],
+      ...(!life?[["练习进展",reminder]]:[]),
+      ["正式写入","无 · 仅显示建议"]
+    ];
+    const fragment=!ok?"":life?(later?"设备记录 · 东门时钟与西门未同步，偏移量未知":"签到节选 · 同一时段东门 24 人，西门 6 人。未记录等候时间。"):later?'Routing.cs · 当前版本\nDecide(string? stored, string incoming) => "create";':'Routing.cs · 当前版本\nstored is null ? "create" : stored == incoming ? "skip" : "conflict";';
+    return {goal,base,now,why,facts,fragment,scope:ok?"可追溯":s.allowed?"待重读":"无原文权限"};
+  }
+  return {cases,initial,step,view,community};
+})();
+</script>
+<script>
+const el=id=>document.getElementById(id);
+let scene=0,state=Lab.initial(0),position=0;
+function button(title,action,css=""){
+  const b=document.createElement("button");b.type="button";b.textContent=title;b.className=css;
+  b.addEventListener("click",action);return b;
+}
+function labels(){
+  const life=Lab.community(state);
+  return {grant:"授权本次只读",ongoing:"授权持续只读",inspect:"核对原文",limited:life?"更正为只能提前准备":"确认仅做联调",owner:life?"更正为能到场":"更正为负责校验",forget:"撤回个人声明",
+    next:life?"下次分工":"下次改英文",back:"回到原问题",drift:"材料发生变化",revoke:"撤回资料",restore:"恢复旧引用",practice:"进入复盘",repeat:"同题复述",transfer:"隔日换题通过",claim:life?"尝试写入效率提升":"尝试写入夸大成果"};
+}
+function change(id){
+  scene=id;state=Lab.initial(id);position=0;render();
+}
+function act(key,guided){
+  state=Lab.step(state,key);
+  if(guided)position++;else position=-1;
+  render();
+  if(guided)(el("steps").querySelector("button.active")||el("reset")).focus({preventScroll:true});
+}
+el("reset").onclick=()=>change(scene);
+function render(){
+  const names=labels(), c=Lab.cases[scene], data=Lab.view(state);
+  el("tabs").replaceChildren(...Lab.cases.map((item,i)=>{const b=button(item.name,()=>{change(i);el("tabs").children[i].focus({preventScroll:true})});b.setAttribute("aria-pressed",String(scene===i));return b}));
+  el("guide").textContent=position<0?"自由探索中。重新开始可回到本场景的演示顺序。":c.heading;
+  el("steps").replaceChildren(...(position<0?[]:c.seq.map((k,i)=>{
+    const b=button((i<position?"✓ ":i+1+"  ")+names[k],()=>act(k,true),i<position?"past":i===position?"active":"");b.disabled=i!==position;return b;
+  })));
+  if(position===c.seq.length)el("steps").append(button(scene===3?"回到第一组":"下一场景 →",()=>change((scene+1)%4),"active"));
+  for(const id of ["goal","now","why","base","scope"])el(id).textContent=data[id];
+  el("excerpt").hidden=!data.fragment;
+  if(!data.fragment)el("excerpt").open=false;
+  el("fragment").textContent=data.fragment;
+  el("delta").textContent=state.note;
+  el("turn").textContent="任务 "+String(state.turn).padStart(2,"0")+"　/　"+(Lab.community(state)?"读书会筹备":state.goal==="practice"?"独立练习":"职业发展");
+  el("facts").replaceChildren(...data.facts.map(([key,value])=>{
+    const row=document.createElement("div"),k=document.createElement("dt"),v=document.createElement("dd");
+    k.textContent=key;v.textContent=value;row.append(k,v);return row;
+  }));
+  const groups=[["资料",["grant","ongoing","inspect","drift","revoke","restore"]],["确认或更正",["limited","owner","forget"]],["切换目标",["next","back",...(Lab.community(state)?[]:["practice","repeat","transfer"]),"claim"]]];
+  const focus=document.activeElement?.dataset?.choice;
+  el("free").replaceChildren(...groups.map(([name,keys])=>{
+    const row=document.createElement("div");row.className="tools";const title=document.createElement("span");title.textContent=name;row.append(title);
+    for(const k of keys){const b=button(names[k],()=>act(k,false));b.dataset.choice=k;row.append(b)}return row;
+  }));
+  if(focus)el("free").querySelector('[data-choice="'+focus+'"]')?.focus({preventScroll:true});
+}
+render();
+</script>
+</body></html>

@@ -1,5 +1,288 @@
 # Progress
 
+## 法医级简历交叉取证 Agent 升级与全链路深度性能/UI 工艺打磨 · 2026-12-14
+
+- [x] PDF 文字层物理预检与双语/学历一致性审计：在 `FactBase.importSource` 持久化 `pdfAtsPreflight`（`vector_outlined` 0 字符转曲告警、`scanned_image`、`clickableLinkCount`）；新增 `apps/web/src/lib/resume-forensic-audit.ts`，零 Token 检测中英百分比指标冲突、学信网 `Junior College` / 专业后缀截断风险与重复标点。
+- [x] 本机仓库交叉取证 Harvester v2 与授权补入闭环：升级 `apps/agent-host/src/local-repo-harvester/service.ts`（深度 3 发现、`languageBreakdown`、`gitActivity` 最新提交与未提交改动、`testEvidence` 测试数与仿真 `P95` 边界、8 类工程机制分类且零源码/密钥外泄）；打通 `crossAuditResumeAgainstRepos`（遗漏高价值项目、技术栈/时间线漂移、低估机制、三方向推荐排序）、受 `harvestedProjects` 授权门控的 `resume_refactor_plan.modules[].newAddition`，以及异步拆包的 `forensic-deliverables.ts` 四件套交付导出（诊断报告 `.md` + 源码证据与面试手册 `.md` + 中/英 ATS 文字层自检可编辑一页 A4 `.html`）。
+- [x] 运行时深度性能优化：新增 `fast-composer-budget.ts` 增量 $O(1)$ 上下文预算估算器（1000 轮 40 次输入 `330.44 ms → 0.10 ms`）；优化 `useWorkspaceRecovery.ts` 字段级增量 Zod 校验与 `WeakMap` 重集合 JSON 片段缓存；完成 `AgentCompanion` / `AgentCompanionThread` / `CompanionMessageItem` 引用稳定化与 `React.memo` 隔离（500 条历史输入 P50 `18.739 ms → 6.660 ms`）；为 `AgentMarkdownRenderer.tsx` 增加围栏感知空行前缀流式块缓存；为 `agent-companion-bridge.ts` 与 `apps/desktop/src/main/agent-companion-window.ts` 增加双端 IPC 快照去重（200 拍 IPC 调用 `202 → 21`）；为 `DynamicIsland.tsx` 增加页面隐藏态定时器休眠。
+- [x] 设计系统、动效曲线与 2× Retina 双主题实机巡检修复：清除 `agent-guide.css`、`live-run-strip.css`、`clarification-bundle.css`、`ClaimKindSelector.tsx`、`TagListEditor.tsx`、`interactive-portfolio-export.ts` 中的 `transition: all`、`scale(0)` 入场与悬浮缩放抖动，增补历史消息 `content-visibility: auto`；在亮/暗双主题浏览器实测中定位并根因修复 `ClaimKindSelector` 下拉弹层跨卡片遮挡（`createPortal` 挂载至 `document.body`）、右侧 Agent 栏展开时顶栏 `简历工作室` 与菜单重叠（`@container menubar` 防碰撞阈值校准）及 `我的简历` 切换器压缩为 `"我..."`（`min-width: 108px` + 弹性换行），同时修复 `AgentPetLauncher` 角色切换与活跃运行态下的姿态优先级边界。
+- [x] 全门禁验证与双端同步：新增 `resume-forensic-upgrade.test.ts` 与 `perf-runtime-optimizations.test.tsx`，全仓 `typecheck`、ESLint（`--max-warnings 0`）、`pnpm perf:guard`（0 违规 / 1,846 文件）、15/15 性能门禁、Web/Host/Desktop 回归单测及 `../BetterMe.app` 原子同步与双端冒烟全部通过。
+
+## 灵动岛 QuotaView 1.0 + Agent Speed 实时测速与双端同步 · 2026-12-13
+
+- [x] 共享契约与主机系统遥测：扩展 `packages/agent-contracts` 的 `SpeedTitleThemeSchema`、4 套双语速度称号主题（`vehicle / cosmos / cultivation / rank`）、11 姿态驱动函数 `resolveCompanionPose`、综合性能分 `computeCompanionPerfScore` 及 CPU/内存字段；`apps/agent-host/src/host/companion-network.ts` 在现有按需 `/api/v1/agent/companion/network` 端点增补多核 CPU 使用率与 macOS `vm_stat` 内存统计（兼容活动监视器口径，零后台空转）。
+- [x] 灵动岛总览/详情分流与 Agent Speed 可视化：新增 `dynamic-island-overview-analytics.ts`、`DynamicIsland-live-strip.tsx`、`DynamicIsland-tasks-panel.tsx`、`DynamicIsland-history-panel.tsx` 与 `dynamic-island-qv-speed.css`；实现多 Agent 环形图卡片网格（含翡翠「主力」徽标与点击下钻）、4 时间窗 Token 总览、按来源占比色条、单 Agent 非对称详情页（配额/引擎档案卡/3 段成本估算/全宽热力图）、顶栏 `任务` 活跃会话板、30 格热力光谱 LED 测速表 + 主机 CPU/内存微图，以及多源堆叠每日历史图 + RFC-4180 UTF-8 BOM CSV 导出。
+- [x] Web + Electron 悬浮伴侣双端同步：将 `agentCompanionSpeedTheme` 与 `agentCompanionIdleHide` 写入 `ui-preferences.tsx` 并同步至 `agent-companion-bridge.ts`、`agent-companion-contract.ts`、`agent-companion-window.ts`、`agent-companion-document.ts` 与 `preload/agent-companion.ts`；支持 11 个发布态 AI 角色姿态自动切换、热力光谱速度环、原生/网页右键菜单速度称号与 60s 闲置自动隐藏。
+- [x] 全链路两轮深度代码精审与视觉巡检（累计修复 30 项深层缺陷）：统一历史来源归一化与零调用日占比条点击下钻、总览圆环与占比条共用 Hamilton 100% 整数配平、未定价通道零污染已定价花费及 CSV 诚实空白与公式注入防护、CLI 服务检查器多模型聚合与云端 API 隔离、任务徽标去重与 1s 秒表跳动、`agentPetTelemetry` 对 Antigravity 推理档位/默认无模型 CLI/消歧尾缀/对称本地云端隔离与首轮 CLI 零误报计费匹配、Web 11 姿态定时器防取消与 Electron 60s 闲置隐藏（含悬停防消失与切模型唤醒）、`system-status-client` / `statusBadge` 前向兼容防崩溃，以及生产 `.os-menubar button:not(.os-island *)` 样式隔离与灵动岛展开态 `z-index` 防遮挡；通过 69 项 Web 单测、3 项 Host 单测、77 项 `pnpm test:desktop`、四包 `typecheck`、ESLint（`--max-warnings 0`）、`pnpm perf:guard`（0 违规 / 1,843 文件）、6 组 2× Retina 浏览器实测，以及候选与安装版 `../BetterMe.app` 原子同步（`app.asar` SHA-256 `124804972982d1db981a3e0096b4f8d43ec4cd66b3b5a7e2f78dd4b662130dd6`）与双端隔离冒烟测试。
+
+## 3D 多 Agent 工位全局入口与记忆星云 V2（四臂 RRF · 连回原文 · 5KB 前缀） · 2026-12-13
+
+- [x] 打通 `3D 工位 · 本地圆桌` 与 `记忆星云` 全局直达路径：新增 `CoveLauncher` 与 `MemoryNebulaLauncher`，支持 `RunBrowser` 无既有任务时直接展开宽屏 2–6 席 `CoveRoundtable`；接入系统顶部菜单栏、`AgentSidebar` 顶栏、`AgentCompanionHeader`、输入框快捷胶囊、`AgentTaskNavigation`、`RunIndex` 双卡枢纽、`KnowledgeHubWorkspace`、`BetterMeAgentCenter`（统一挂载 V6/V8 四类记忆面板）及 `⌘K` 命令面板。
+- [x] 升级 `memory-model.ts`、`MemoryNetworkPage.tsx` 与 `memory-network.css`：实现零依赖纯本地四臂并行召回（`LEX / ACT / GRAPH / PROFILE`）+ `RRF (1/(60+rank))` 融合、三种融合策略切换、四臂百分比命中归因、代码行号/改稿前后原文溯源（`MemoryOrigin` + `<mark>` 词元高亮 + 边成因说明 + 一键跳转源任务工作流）、0 Token 健康诊断悬浮卡、5,000 B 前缀预算装配条与只读 13 节点示例沙盒。
+- [x] 浏览器亮/暗双主题实测并顺手修复全屏遮罩层级（`z-index: 1450`）、右侧召回卡片长标题/文件名横向溢出、健康诊断展开挤压星云画布及多节点标签重叠；扩充 `memory-network-model.test.ts` 并通过 40 项定向回归、ESLint（`--max-warnings 0`）、`pnpm perf:guard` 及 `BetterMe.app` 双端打包冒烟同步。
+
+## Agent 透视 DSH 工作流画布与透明化收口 · 2026-12-13
+
+- [x] 重写 `apps/web/src/components/agent-inspector/workflow-graph.ts`、`WorkflowCanvas.tsx`、`workflow-canvas.css` 并接入 `WorkflowView.tsx`：支持 `Entry / Subagent / Condition / Lead` 四类多字段结构化卡片、生命周期事件折叠、历史无 `trace.digest` 会话自动回填、并发工具与分字段改写 `in ×N` 扇出汇聚、受控回环顶部反馈轨 `↺ ×N`、缩略图、零 Token `复盘` 面板与 `检查点与回退` 模式切换。
+- [x] 浏览器亮/暗双主题、横/竖排及透视抽屉巡检并自动修复 6 项细节：单调回执序号防顺序步骤误判并发、回环反馈轨绑定实际失败门禁、窄侧栏初始可读缩放（`>= 62%`）与 `适应画布` 全图鸟瞰分离、竖排双向居中、仅捏合/修饰键滚轮缩放避免抢占抽屉纵向滚动、自由对话 `awaiting_answer` 轮末完成态展示。
+- [x] 新增 `apps/web/tests/agent-workflow-graph.test.ts`，连同 `agent-trace-layout`、`agent-transparency-models`、`memory-network-model`、`agent-cove`、`career-task-panel`（共 102 项用例）、ESLint（`--max-warnings 0`）、`pnpm perf:guard`（0 违规）及 `pnpm desktop:build`（9/9）全部通过，并同步刷新 `../BetterMe.app`。
+
+## 自由调查与长期能力复测 · 2026-12-13
+
+- [x] 本机真实模型原题四次，前两次中断，重验试验和恢复默认核验后各交付一次。换题发现语义错引和遗漏。定向回归 53/53。见[本机验证记录](../output/investigation-1213-ixll6J/report.md)。
+- [x] 隔离内核共 153 条记录，四次重开无自动重放，另测逻辑时间推进 72 小时。复现纠正跨路径未传递、返工指标误判及固定样例过拟合。
+- [ ] 按新增证据和交付正确性复验，区分本机核验超时与配置问题。尚未验证多日真实负载、自动委派和方法自动迁移。
+
+## 全量架构性能审查与打开/切换卡顿修复 · 2026-12-13
+
+- [x] 建立 36 项帧级打开/切换基准探针并完成根因修复：替换根祖先 `:has(...)` 动态伪类为 O(1) `data-*` 属性、卸载非活跃重型子树（全量巡检后驻留 DOM 降至 `2,472` 节点，最大工作区切换 `TBT 68 ms`）、改为纯 GPU `transform` 侧栏过渡、优化神灯截图点击耗时（`-60%`）、渐进唤醒 `Atlas` / `Autopilot` 并消除过期盯盘 `403` 重复轮询。
+- [x] 完成后端与桌面性能加固：Electron `dist/main/index.cjs` 从 `986 KB` 降至 `165.2 KB`；`job-service` 落地紧凑行级摘要 `RowCache`、`advanceRead` 增量通道、开发态子进程退出等待与残留锁清理；`agent-host` 落地 `/tasks` 作用域索引下推、授权证据混合检索 16 槽位 LRU + `json_each` 批量读取、能力失效断开被动镜像流与 `8 MiB` 无损帧硬背压保护。
+- [x] 全门禁与双端同步通过：`pnpm perf:guard`（`0` 违规 / `1,836` 文件）、`pnpm lint`（`0` 告警）、`pnpm build`（11/11）、`pnpm typecheck`（18/18）、`pnpm perf:ci`（15/15）、实库浏览器门禁（30/30）、桌面与单元回归 `1,129/1,129` 通过；`BetterMe.app` 候选与安装版隔离冒烟通过（`app.asar` SHA-256 `9100e12d7949c3f5ad0f631b38696b807454c5b7b53fba7cde90c3df2ffa6a8a`），侧边浏览器遍历全工作区实测通过。见[性能门禁回执](../output/perf-bench/latest.md)。
+- [ ] 后续可为 `chatgpt/models` 与 `understanding/capabilities` 增加磁盘热缓存，缩短冷启动后台模型探测慢请求告警。
+
+## Agent Cove V2 / V3 · 2026-12-12
+
+- [x] 同组交接实时投影、本地圆桌、多角色走动与共屏。已核验本机 Gemma 上下文传递，独立身份测试与 4,650 组路径记录见[验证与使用](../output/cove-v3/README.md)。
+- [ ] 后续评估按根任务增量同步和更深入的交付检查。
+
+## Agent Cove · 3D 工位 · 2026-12-12
+
+- [x] 独立 GitHub 示例与 Pages 上线，私有 Agent OS 读取脱敏执行记录。Web、安装版、13 项回归、类型、Lint 和性能守卫通过。见[验证记录](../output/cove-v1/README.md)。
+
+## 七轮设计与调查实验 · 2026-12-12
+
+- [x] 94 项相关用例通过，双端与正式安装版已核对。四题均追到关键行，完整通过 0/4。已阻断失败工具后猜测计算值。详见[安装与回归](../output/investigation-v2/实测复盘.md)。
+
+- [x] 记录 Q1–55 的取舍和分阶段放行条件。自由调查支持综合后继续查、多源归因、重验、显式授权的临时隔离计算和同轮复用。见[工程记录](../docs/planning/agent-investigation-lab-2026-12-12/phase-two.md)。
+- [x] 用原题和真实本机模型取得回执，保留失败。另完成合成场景多目标评测、个人更正与方法试验、三执行者隔离协作的手动对照。未开启长期观察。
+- [ ] 真实原生委托、恢复与成本对账。用未见题复核语义正确性，检验真实新增价值后再启用长期能力。
+
+## 桌面备份 · 2026-12-12
+
+- [x] 完成签名构建去重与五版保留，正式版和数据库备份校验通过。见[保留规则](../docs/planning/desktop-backup-retention.md)。
+
+## Agent OS 第三轮 · 2026-12-12
+
+- [x] 最终全仓类型 18/18、Lint 和性能守卫通过。拦截旧运行时的中间包，核对并行分发的最新版与已安装 BetterMe.app，974 个 Web 资源、7 个桌面文件、519 个共享源文件比对一致，候选与安装后临时配置冒烟通过。见[报告](../output/reviews/agent-os-third-20261212/report.md)。
+
+- [x] 复核并行更新的计算授权、引用和评测代码。在计算失败时阻止模型交付猜测数字，建议中的可见编号校验绑定该条出处，单目录和多目录分开验证。最新 50 项通过，第三轮全仓 4 项异常均已单独通过，保留首跑和耗时记录。
+- [ ] 继续观测独立账号冷查询、分线程计时极值与高负载身份启动耗时。镜像权限仍需真机验证。
+
+- [x] 新增并行调查与桌面备份复核，加入跨提交增量收敛测试，补齐调查恢复预算、方法试验输入凭证、评测地址、过长检索与文档备份保护。仅在临时目录复现，未操作业务库。
+
+- [x] 独立账号增量、并发读取缓存、流式导出和 Web 首载优化。Web 与 Electron 同时读写 15,000 条合成岗位并切换身份，两端均收敛。使用一次性配置验证真实 Microsoft Edge 159 可见 DOM，通过 8 项含父用例。
+- [x] 用官方 A2A、MCP 客户端和 A2UI 处理器验证互通。修复旧回执进入后续提示词、本机调查重新校验、结论来源约束及空白证据边界。
+
+## 自由对话调查 · 2026-12-12
+
+- [x] 目录选择、同轮只读工具、版本复核与引用，合成非简历场景和本机模型 A/B、换名、局部编辑对照。见[结果](../docs/planning/agent-investigation-lab-2026-12-12/phase-one.md)。
+- [ ] 提升条件理解、跨来源补查和个人归属校验，保留反例。
+
+## Agent OS 第二轮修复与验证 · 2026-12-12
+
+- [x] 15,000 条岗位按同一种子库回环 HTTP 交替比较两种账号。验证冻结行复用、同修订变化、账号隔离与分页。简历任务面板降至 275 行，登录脚本 29 → 7。A2UI 1.0 双向任务交互与 18 种基础组件在 Chrome、Electron 均通过。[本轮验收](../output/reviews/agent-os-next-20261212/report.md)
+- [x] 6,994 项全量单测，6,974 通过、0 失败、20 默认跳过。另跑规模 9 项、真实工具链和模型 10 项均通过。原缺陷 17 组复查、类型、Lint、性能门禁、生产构建、候选包和安装后冒烟均通过。仅用合成与隔离测试数据，旧包按[备份位置](../output/reviews/agent-os-next-20261212/backup-path.txt)保留。
+- [x] 已在第三轮用微软签名 Edge 的独立临时副本补测。真机镜像与系统授权见下项。
+
+## 通用调查与个人记录 · 2026-12-12
+
+- [x] [设计与实验](../docs/planning/betterme-general-personal-agent-2026-12-12.md)完成。授权取证隔离对照六项通过，四组原型场景按两种宽度走查，现有四组基础模块回归 67 项通过。未修改应用运行时。
+- [ ] 由原对话自主提出疑点并恢复同一目标，验证撤权、停止、预算和合并幂等。用未见过的合成材料执行同模型工具对照与等信息盲评。
+
+## Agent OS 分支审查 · 2026-12-12
+
+- [x] 生成本地文件、方法和依赖清单，复跑 17 组合成场景及契约导入实验。见 [审查与复现记录](../output/reviews/agent-os-20261212/checks.md)。未操作真实模型、手机和业务资料。
+- [x] 先修 10 组 P1，再覆盖 15 组 P2 与 1 组 P3。复核撤回、停止、恢复、跨窗口保护、模型上下文、检索、记忆、协议、岗位回执和投递版本，复跑 17 组与 13 个契约入口。18 页带技能用例从 35 次降至 19 次模型调用，Trace 与核算一致。
+- [x] 修复工作流图类型错误及旧夹具。简历质量 102 项和桌面 70 项通过。Web 和 Electron 隔离检查了聊天、授权、重复提交、撤回与合成采集通知，未使用真实简历、岗位或设备。二次复核独立抽出任务授权和指令，并修复刷新请求乱序和卸载后的状态写入。
+- [x] 最新全仓单次复跑 6,933 项，6,913 通过，0 失败，20 跳过。其中 9 项合成岗位性能评测另跑全部通过。全仓类型 18/18，最后的 Web 调整再次通过 Web 类型、Lint、性能门禁、双端联调与构建。897 个 Web 文件、7 个桌面运行文件与本机应用一致，候选与安装后隔离启动通过。旧包在 `output/.app-backups/agent-os-fixes-20261212.042n8ftp/BetterMe.app`。见[修复及回归报告](../output/reviews/agent-os-fixes-20261212/report.md)。
+- [ ] 主应用本机签名身份变更，镜像助手身份兼容。按需在用户正常启动后复核真实手机权限。本轮已补跑 10 项，Edge 已在第三轮补测。
+
+## 个人技能图授权修复 · 2026-12-12
+
+- [x] 复现策划器预期澄清卡却拒收简历授权卡的失败。伴写和顾问共用明确的技能图识别规则。Host 缺授权时直接返回授权请求，简历没有可引用经历时提示补资料。
+- [x] 截图用语经真实本机 Gemma 和合成简历贯穿同一任务。授权前 0 次调用，授权后 3 次生成带三条来源的三轴图，未触发重试。
+- [x] AG-UI 进度只发送度量，授权任务详情仍可读取完整摘要。Host 51 项、Web 43 项、桌面 65 项及相关 lint 和性能检查通过。
+- [x] 网页已切换到新 Host，桌面已通过构建、签名与临时资料启动检查并原位更新。旧包保留于 `output/.app-backups/skill-chart-authorize.exjcdzee/BetterMe.app`。
+- [ ] 全仓类型检查 17/18 项。Web 检查在另行编辑的 `workflow-graph.ts:189` 发现类型错误。真实账号资料、云模型及新签名的镜像权限未参与本轮验收。
+
+## 自由对话复核循环修复 · 2026-12-12
+
+- [x] 本机 Web 开发 Host 上卡住的自由对话已中断。前端、岗位服务和归档记录均保留。
+- [x] 技能图复核接入可渲染图表及来源关系。连续缺项时停止，跨 Host 重启和原地重试共用同一轮上限。
+- [x] 执行透视显示当前问题和正在执行数量，支持暂停。认证 HTTP 回归确认暂停后可在原任务发送新消息并保留已提交输入。合成图表用三次模型调用交付。
+- [x] 相关 Host 60 项、Web 47 项和桌面 65 项通过。Web 已加载修复，桌面构建、签名验证及隔离启动通过。旧包保留于 `output/.app-backups/chat-delivery-stop.s3k8utm9/BetterMe.app`。
+- [ ] AG-UI 的仅传度量回归已在个人技能图授权修复中通过。真账号模型和新包的 iPhone 镜像权限待单独核对。
+
+## Agent 透明化 V1 · 2026-12-12
+
+- [x] Host：`trace.digest / memory / compaction` 契约与确定性生成（`kernel/trace-digest.ts`），接入 `recordAgentTrace` 与 `recordCareerCheckpoint`
+- [x] 旧测试的「轨迹不含个人内容」断言收窄为遥测字段，并新增摘要不含密钥与指纹的断言
+- [x] 透视面板：节点内容摘要、逐字 diff、记忆唤起卡、压缩卡、KPI（令牌 / 失败 / 最慢 / 等待阴影）
+- [x] 对话执行条、逐句核对格子、计划卡与低风险自动开始（可关闭）
+- [x] 尝试时间轴与回退预览、token 化上下文窗口、请求时间线
+- [x] 记忆网络独立页（强度衰减、时间滑杆、唤起轨迹、固定）
+- [x] 桌面端同步：`pnpm desktop:build` 并刷新 BetterMe.app
+- [ ] 记忆固定写入 Host；强度函数接入技能暂缓与练习毕业的真实规则
+- [ ] AG-UI 标准事件适配层（RUN_* / TOOL_CALL_* / STATE_DELTA）
+- [ ] 时序图视图（多生命线）
+
+## 自由对话小窗口调研 · 2026-12-11
+
+- [x] 核对中断阶段、Gemma 离线分词和窗口来源。中英文合成材料均可在两批内覆盖 38 条原句，Host 预算与授权回归 8 项通过。[测量与建议](../docs/research/betterme-local-context-2026-12-11.md)
+- [x] V9.8 单份授权材料、Gemma 词表、按预算分批和中断恢复。V9.9 原句目录、按需取证与历史折叠。V10.0 自动窗口、串行队列、首条预览与耗时回执。实测 4K/8K/12K/16K 冷热共八次，均覆盖 38 条；Host 111 项、Web 51 项、11 包类型检查及桌面安装前后启动通过。[复测记录](../docs/planning/betterme-local-resume-v98-v100-acceptance-2026-12-11.md)
+
+## V9.4.1–V9.7 求职迭代 · 2026-12-11
+
+- [x] 审阅已知校验错误可以原地修改或取消，未知回执仍需回读。手改多句和逐条引文核对通过定向测试。
+- [x] 投递归属、补录、同轮改期及提前写笔记 8 项隔离模拟通过。[时间线实测](../output/playwright/v942-interview-timeline/domain/after.json)
+- [x] 本机 E2B 实际跑完双语准备、逐句审阅、下载回读、直接投递登记与补录、邀约改期、离线记题、首答和换题复测。Web 137、Host 93、核心 13 项通过。主应用身份变化，隔离进程录屏和辅助功能均已授权。已备份旧包并通过安装后启动。[V9.7 验收](../docs/planning/betterme-job-journey-v97-acceptance-2026-12-11.md)
+- [ ] 在全新留出岗位验证实质改写率及各负载分布。当前短句重复集 56/60 有候选，按保守口径 21/60 实质改善。
+
+## 全局 Agent 透视与交互 · 2026-12-11
+
+- [x] Web 与独立桌面 QA 已实测三处分隔线。面板从 953 拖至 1,171 px，详情可拉到 442 px，名称列可拉到 304 px。第 5 个事件的选中、取证与事件字段展开和树滚动位置均保留。390 px 窗口通过触摸拖高详情、取消手势、无横向溢出检查。尺寸按账号保存，拖动与回放使用独立状态。[桌面录屏](../output/playwright/agent-inspector-v2/panel-resize/panel-resize.mp4) · [桌面验收](../output/playwright/agent-inspector-v2/panel-resize/desktop-resize.json) · [窄屏验收](../output/playwright/agent-inspector-v2/panel-resize/web-responsive.json)
+- [x] 按用户选择保留安装版，签名验证后的 BetterMe QA 使用独立账号目录和 32751–32753 端口。验收时 QA 与安装版同时启动过。最终预览使用本机 Gemma，选中第 9 个事件「读取简历」，可展开来源和跳转第 10 个事件核对回执。[桌面实拍](../output/playwright/agent-inspector-v2/trace-fidelity/desktop-preview.png) · [运行记录](../output/playwright/agent-inspector-v2/trace-fidelity/desktop-preview.json)
+- [x] 全局轨迹已按原型还原实色方块、空白间隔、整行选中、树形连线和独立节点详情。Web 的两轮自由对话包含 26 个真实事件，桌面逐条审阅并另存的岗位任务包含 12 个。双端均验证方块与树的双向选择、键盘选择、同格事件、回放及标签切换。390px 下详情移至树下方，未测出水平溢出。[Web 验收](../output/playwright/agent-inspector-v2/trace-fidelity/web.json) · [桌面验收](../output/playwright/agent-inspector-v2/trace-fidelity/desktop.json)
+- [x] 独立取证样例用本机 Gemma 调用了 `read_job`、`read_resume`，共 13 个事件。工具泳道按 Host 调用绘制，技能目录及无调用的回执进入「其他」。[取证回执](../output/playwright/agent-inspector-v2/trace-fidelity/tool-run.json) · [点击联动录屏](../output/playwright/agent-inspector-v2/trace-fidelity/trace-interaction.mp4)
+- [x] 已核对相邻 BetterMe.app 的 894 个验收版 Web 文件，差异为 0。15,050 个 ASAR 条目均通过完整性检查，macOS 签名和独立目录启动通过，退出后运行时进程和端口均已关闭。
+- [x] 定向 Web 160 项、Host 145 项、桌面 58 项通过。全仓类型检查 18 项、ESLint 与性能检查通过。标准桌面包逐项校验 15,050 个 ASAR 文件，独立用户目录启动和退出检查通过。
+- [x] 新版双端分别跑完真实两轮会话和岗位审阅。每端 26 个对话事件，第 3 个事件按第一轮重跑产生 3 次实际模型调用，恢复产生 0 次。全局索引跳到岗位审阅第 10 个事件，创建未勾选分支，返回父任务后逐句核对、保存、重开、返回原稿。390px 三个视图横向溢出均为 0，减弱动效检查通过。[Web](../output/playwright/agent-inspector-v2/global/web-acceptance.json) · [桌面](../output/playwright/agent-inspector-v2/global/desktop-acceptance.json)
+- [x] 通过系统菜单、侧栏和对话节点进入同一个透视面板。账号任务索引支持分页、搜索、按状态筛选。执行树、泳道、时序图、上下文与工作流联动。压缩变化使用运行时实际字节数，模型回执另列 Token。
+- [x] 回滚或重跑在独立分支执行。自由对话和经历改写按轮次，岗位任务按检查点与可回放的只读调用，部分分析从原任务输入重新发起。切换保存未发草稿及附件，重新核对项目和记忆授权。
+- [x] 本地 Gemma 使用合成数据从第 9 个事件重跑一次简历读取。父任务调用 2 次工具、3 次模型，分支调用 1 次工具、1 次模型，保留岗位证据并重新进入待补充状态。[取证分支回执](../output/playwright/agent-inspector-v2/global/live-tools.json)
+
+## 自由对话决策与证据验收 · 2026-12-11
+
+- [x] 首轮和重规划可按能力描述加载技能。模型可请求缺失材料，固定入口携带所需卡片类型。引用和编辑草稿沿用各自会话及权限。
+- [x] 生成、审查、补充输入和退回规划共用原任务的预算。Host 复核正文短引、卡片类型与来源。执行记录展示请求输入、重新规划和证据校验。
+- [x] 本地 Gemma 合成对照 5/5 达到各自交付目标，分别覆盖未共享简历的自然语言、明确卡片、缺表格、双组会议通知和可点击单选。记录见 `output/agent-loop-eval/gemma-uWAfSi/summary.json`。三段中文和五段中英双语按数量、语言和主题通过，见 `output/generic-delivery-eval/gemma-SiEBFv/summary.json`。
+- [x] Host 47 项、Web 78 项、桌面 57 项及全仓 18 包类型检查通过。正式版与隔离启动通过的副本使用同一份 Host 和 Web，归档 15,050 项逐项核验通过。旧版在 `output/.app-backups/phone-agent-swap-j6bzvo9g/BetterMe.app`。
+- [ ] 小模型写会议通知时多选 Grill-me。三段稿将目标方向写作已有实操经验。能定位输出引文不代表个人事实有依据，需持续做独立验收。
+
+## V9.4 本机 Gemma 求职体验走查 · 2026-12-11
+
+- [x] 安装包 Web、真实 Host 和本机 Gemma E2B 完成两轮英文准备、一次中文底稿对照，其中一轮走完 80 项含异常恢复的模拟操作。保存了逐句质量、实际导出、延迟分解和复盘证据。[走查与分版验收](../docs/planning/betterme-v94-gemma-journey-review-2026-12-11.md)
+- [ ] 待实施的首批修复为多句编辑失败恢复、指标对象与职责校验、历史投递归属和面试改期提醒。本轮为评审和规划。
+
+## 岗位任务执行透视 V2 · 2026-12-11
+
+- [x] Host 的模型请求与工具回执关联父节点、调用和重试。AG-UI 传脱敏数值和游标，已授权任务提供证据原文。共享工作室沿用原审阅状态，支持纸面词级差异、逐条批准和另存。
+- [x] 新分支保留根额度。定向测试覆盖跨重启按句重跑、按原参数重读、退回选材、找回历史稿和旧记录兼容。Web 68 项、Host 41 项、桌面 57 项通过。
+- [x] 本地 gemma4:e2b-it-qat 双端隔离验收。两端原任务各收到 12 个事件，节点 8 分支只额外调用 1 次模型，节点 10 恢复分支调用 0 次。两端均核对 1 处、另存岗位版、重开并切回原稿。[Web 回执](../output/playwright/agent-inspector-v2/web-acceptance.json) · [桌面回执](../output/playwright/agent-inspector-v2/desktop-acceptance.json)
+
+## 按本轮要求验收 · 2026-12-11
+
+- [x] 全仓类型检查 18/18 通过，两处策略画布的任务编辑与草稿隔离测试通过。已同步本机桌面版，备份在 `output/.app-backups/dynamic-delivery-pail43yt/BetterMe.app`。安装版与隔离启动通过的候选包共 2,694 个文件及链接一致，15,010 项归档完整，签名核验通过。
+- [x] 本机 Gemma 同一会话从五段双语改为三段，保留指定主题、标题与语言，每轮三次模型调用。见 `output/generic-delivery-eval/gemma-OnWyEa/summary.json`。
+- [x] 移除原面试稿专用任务协议。模型按用户目标选择一般对话或文本交付，确定数量、主题、语言、格式和验收要求，支持跨轮改稿和缺项重写。
+- [x] 策略卡允许自定义任务，侧栏和工作台均保留原方案绑定、草稿和引用。校验未通过时可从原任务恢复。
+- [x] 本机 Gemma 在隔离账号下生成 3 段中文、4 和 5 段双语，以及两组会议提醒。记录见 `output/generic-delivery-eval/gemma-iVS9A9/` 与 `gemma-NkeGCp/`。
+- [ ] 四段稿曾把未提供项目写作既往经历。通用清单被反复误拒。结构通过率和真实内容质量需分别评估。
+
+## Agent 后台查岗 · 2026-12-11
+
+- [x] 正式安装版 a49012ed 真机 BOSS 查岗。上海 C#、.NET，公布月薪下限 25K，目标 30。中文输入法导致搜索词不一致，使用内置镜像校正后继续原轮。关闭面板和预览后，翻页从 9 次推进到上限 12 次，识别记录从 24 增至 32。符合 0、待核验 12、排除 20。点击窗口内 Agent 提醒后结果区获焦，原任务完成已读回执从 0 变 1。监测期系统镜像激活 0 次、前台采样命中 0/19,212，正式导入 0。[脱敏回执](../output/playwright/phone-task-notice/installed-real-20261211-152938.json)
+- [x] 加入受限自主判断、输入校正、跨屏合并和隐藏角色提醒。上一轮 32 条卡片仅在内存重放，合并为 30 条，排除 29 条，待核验 1 条，符合 0 条。自动预算、原轮回跳和零导入在 Web 与 Electron 的四组模拟手机验收中通过，均在第 14 次翻页达到合成目标。
+- [x] 新版 7166b971 已从验收快照替换正式安装版，15,050 项归档哈希、894 个 Web 文件和 8 个桌面运行文件通过核对。备份见 `output/.app-backups/phone-agent-autonomy-85tksw_q/BetterMe.app`。首次工作台连接复现旧签名失配，两项许可重绑后 F8 显示实时解码和反控开启。定向 234 项通过。[本轮脱敏验收](../output/playwright/phone-autonomy-20261211-ueXoZcEN/acceptance.json)
+- [x] V9.7（04279e6c）合入后再次核对归档与磁盘文件，工作台实际复现旧许可失配。两项重新添加后断开旧流重连，F8 显示实时解码、开启反控与反控画布，已收起预览并恢复原自由对话草稿。Web 与 Electron 合成手机均回到原轮次，导入为 0。
+- [x] `desktop:permissions` 可检查更新前签名、已安装版与运行中进程，按缺项请求并限时复查。新入口在独立 QA 包实测两项拒绝且前台激活 0 次。当前 V9.7 走兼容路径，带窗口预检需显式允许。
+- [ ] 本机有效签名身份为 0，跨构建免重新授权仍需稳定签名和实际复测。新版自动纠错与动态翻页尚待新一轮真机验收。
+
+- [x] 复用手机采集会话、AG-UI 与原桌面角色。自由对话支持启动、查询、暂停、继续、停止、查看结果，同一请求重试复用原轮次。
+- [x] iPhone 实测恢复系统「连接暂停」、BOSS 双行搜索、输入法候选核对、指定窗口后台翻页。隔离 Web 与真机闭环的 30 条目标保留，限 3 次滚动，实际核验 9 条，1 条待确认，点击回原任务，零导入。
+- [x] 真实视频流已连接，采集面板与手机预览在第 0 次滚动关闭。之后后台完成 5 次滚动、核验 13 条、待确认 1 条、符合 0 条。点击角色后同轮 ID、焦点、卡片数一致，两轮脱敏回执见 `output/playwright/phone-task-notice/real-receipt.json`。
+- [x] 定向 Host 114、Web 79、桌面 29 项通过，Web 和 Electron 模拟手机未开预览与中途关闭共 4 项通过。候选包使用验收过的 312 个 Web 条目和最新手机 Host、Swift 助手，预检两项授权均 granted，arm64 包签名及启动、服务退出通过。工作树另有并行开发的面试记录 Web 类型和 career-node-replay 未使用导入告警。
+- [x] 旧版 79125a11 完整备份至 `output/.app-backups/phone-agent-20261211-jc10h7op/BetterMe.app`，核对 2,670 个文件后正常退出并原子替换。原路径新版 22ba5a4f 的 2,671 个文件与候选版一致，签名、渲染、招聘服务、录屏和辅助功能均通过。用安装版主进程与渲染资源、隔离账号和模拟手机复测，关闭两个面板后滚动 9 次，30 条待审阅回跳同一轮，零导入。回执见 `output/playwright/phone-task-notice/installed-l662ky2j/closed-electron.json`。
+
+## V9 求职主业务流 · 2026-12-11
+
+- [x] V9.0 岗位版独立写入，切岗按原稿与岗位恢复草稿，取消收藏保留投递，今日优先展示已投递和 Offer 的到期事项。定向 Web 209/209，隔离 Chrome 完成跨岗、重开与首页跟进。验收脚本为 `scripts/verify-job-journey.mjs`。
+- [x] V9.1 统一收藏与选段准备。定向 Web 108 项及独立来源、表单回归通过。Chrome 实测切岗后重开，A 的选材与未发目标在原岗位恢复。
+- [x] V9.2 逐项决定、保存回执与指定版本导出已接通。定向 Web 83 项与审阅面板 51 项分别通过。Chrome 下载的真实 DOCX 读回 A 的指定内容，回到岗位可见同一份材料。
+- [x] V9.3 已接通正式提交、未知结果核实、材料关联、实际时间、补录、多次申请、面试邀约和首页行动定位。投递组 68 项、首页组 24 项各自通过。跨时区与精度测试在上海和洛杉矶各 18 项通过。
+- [x] V9.4 已完成按轮次离线记录、逐题引用、按需本机核对、计划、独立换题和自评回查。复测时补齐了草稿与已确认提醒并存、未保存练习折叠保护和输入冲突检查。Web 35 文件 383 项、Host 与接口 33 项、桌面 57 项各自通过。
+- [x] 最终构建两条 Chrome 路径各通过 8 项检查。类型、Lint、性能、桌面构建、签名和更新前后两次隔离启动通过。安装后 889 个 Web 文件校验一致。[验收与回退记录](../docs/planning/betterme-job-journey-v9-acceptance-2026-12-11.md)。
+
+## 求职主业务流评审 · 2026-12-11
+
+- [x] 以合成双岗位走查收藏、准备、手动改稿、材料快照、投递阶段和沟通，核对采纳、跟进和复盘代码。交付 [V9 分期与 12 条验收路径](../docs/planning/betterme-job-journey-review-2026-12-11.md)。
+- [x] 评审时的定向 Web 测试 118/132 通过。V9.0 已隔离手机采集状态订阅并恢复全组测试。
+
+## 策略画布生成面试稿 · 2026-12-11
+
+- [x] 伴侣和工作台传递选中的策略卡。恢复、网络超时和中断保留当前输入及引用。旧占位话术隐藏复制入口，原消息保留。
+- [x] 原样回放承诺和占位卡，三次校验失败后停止。长历史、含练习项目和旧会话重试分别用本机 Gemma 一次生成四段双语稿。合成结果见 `output/interview-script-delivery/`。
+- [x] Host 42、Web 130、桌面 57 项测试通过。类型、静态检查、性能守卫通过。
+- [x] 侧边浏览器原会话已显示“回复不完整”和手动重试入口。桌面构建、隔离启动、签名和归档完整性通过，已同步本机应用，旧包留在 `output/.app-backups/interview-scripts-sha7zsho/`。
+
+## V8 记忆与上下文 · 2026-12-11
+
+- [x] 分段英文改写保留字段和句子坐标。5,000 字节上限按选择和确认时间排序，溢出只关闭涉及字段的自动改写。
+- [x] 明确更正自动生效、撤回和同声明职责复用。技术亮点归项目，三次独立手改可预览候选技能。按字段记录反馈，低效可选技能降权。
+- [x] 模拟面试按根工作区与双语主题召回。已连接独立换题复测和有效进阶判断，支持暂缓、解决、恢复和撤回。
+- [x] 本机 Gemma 的双句组正确定位并精简 50/50，对照 25/50。单句 50/50。独立临时项目与两岗位全链路实跑，三分钟后本地整理一次，第二岗位重复追问 0 次。见 `output/memory-v8/acceptance.json`。
+- [x] 最终定向 Host 99、Web 41、桌面 54 全部通过。工作区类型检查、Lint、性能守卫、构建、打包、签名检查、隔离启动和应用同步通过。
+- [ ] 31B 云端因账户额度未能评测。真人使用私人简历的主观体验待本人验证。
+
+## 选区注释、对话分流和技能实测 · 2026-12-11
+
+- [x] 自由对话、完整工作台均支持一条消息中引用多段并独立回复。Host 校验会话内的来源消息，回复上下文折叠后保留引用和注释。引用、澄清回答和截图中的在职陈述留在原对话。
+- [x] 隔离浏览器验证连续拖选、修改、切会话恢复、空主输入框合并发送、跨段高亮。截图见 `output/playwright/reply-quote/annotation-expanded.png`。
+- [x] 执行记录区分模型看到技能、主动加载、受预算限制和可选卡实际产出。本机 Gemma 4K 的 7 题各三组对照达标 6、4、6 题，实际选择卡 3、0、3 题。前四题参与调试，后三题各组均完成两题。重跑入口为 `apps/agent-host/scripts/eval-chat-skills.ts`。
+- [x] 单独验证 Gemma 按两条注释归纳到期日与求职状态。事实正确，模型随后多追问了一次。样本在 `output/playwright/reply-quote/gemma-annotations-final.json`。Web 104 项、类型检查、Lint、性能检查、桌面打包和隔离启动通过，14,983 份 ASAR 内容散列一致。已同步 `../BetterMe.app`，前版备份在 `output/.app-backups/chat-annotations-qcu00bzb`。
+- [ ] 本机回环连接曾超过 1 秒，Host 探测和桌面隔离测试有间歇性超时。职业任务上下文完整性用例仍期待大工具结果全文，与现有摘要投影存在差异。
+
+## V6 自动记忆与真实模型验收 · 2026-12-11
+
+- [x] 项目确认捕获已引用依据。按账号、工作区、简历与项目过滤，持久化散列检索词和本地 int8 向量，回读时定位原片段。软漂移显示复核提示。
+- [x] 本人审阅修改、驳回理由、证据问答产生待确认更正，面试弱项保留可撤回引用。简历按项目跨语言匹配，长期偏好供本地模型读取。
+- [x] SKILL.md 支持写作和模拟面试的检查指令、范例、反例及作用范围。已验证启用、停用、回滚与旧任务重验。
+- [x] 本机 Gemma 端到端对合成项目理解、英文简历和 3 分钟空闲整理实跑。发现跨表述的语义冲突，核对原话和撤回后的页面失效。
+- [x] 真实模型 10 例 × 5 次 × 两组场景 × 开关对照。启用记忆后基础组有效改写 49/50，最终边界 50/50。对照组实际改写 50/50。双句组正确选句 27/50 → 50/50，命中目标且精简 25/50 → 28/50。来源见 `output/memory-v6/gemma-memory-results.json`。
+- [x] 类型检查 18/18、Lint 和性能守卫通过。Host 128、Web 99、桌面 54 项回归通过。macOS 本机包签名、独立启动、14,965 个归档文件完整性与安装核对通过。
+- [ ] 多句组仍有 22 次选对句子后保留原文。KV 缓存真实命中率与真实个人资料效果待单独测量。
+
+## 自由对话按需加载技能 · 2026-12-11
+
+- [x] 给普通对话及本地精简上下文提供可选技能目录，按当轮选择加载说明，计入同一模型预算。显式交互卡可单选、多选、补充、跳过，策略推荐由模型声明。
+- [x] 通过 AG-UI 将交互回答绑定至任务、版本和原回复。合成 Host 35 项、Web 与 HTTP 71 项、桌面 54 项通过，隔离浏览器实测多选及提交。macOS 签名包独立启动与关闭通过。
+- [x] 开发版 Agent Host 已重启。打包时并发写入构建日志导致归档缺失 32 字节，用同哈希内容修复，逐项验证 14,965 个归档成员。保留本机较新的镜像服务，组合新版网页后通过独立启动和签名验证，已原子同步。旧版位于 `output/.app-backups/agent-skills-BwNAcNrt/BetterMe.app`。
+- [ ] 用获准的实际模型评估什么时候选择技能、什么时候直接交付，以及连续追问的质量。
+
+## 职业记忆层 · 2026-12-11
+
+- [x] 记忆中心汇总账号内更正。原字段不变可明确复用到同一简历的新版本，原文变动时需要明确选择新字段并确认。
+- [x] 项目记忆保存经过确认的项目证据引用。限定项目范围检索，回读核对授权、原文、行号与版本，支持主动撤回。
+- [x] 双时态长期偏好覆盖城市、岗位、工作方式。空闲整理计划可恢复，输出需核对的重复、差异和失效来源。
+- [x] 首个指标核对 Skill 支持生成候选、固定用例核验、启用与回滚。启用记录的修订号使依赖旧选择的任务停止。
+- [x] 项目理解向简历任务交接版本化引用。合成测试覆盖跨版本成功、同名隔离、原文变化、撤回、无原文外发和重新授权交互。
+- [x] 工作区类型检查 18/18，Host 53 项、Web 98 项、桌面 53 项通过。桌面构建、打包、签名和独立配置启动通过。
+- [x] V5 已同步，随后已升级到 V6。
+
+## Agent 悬浮人物遥测 · 2026-12-11
+
+- 对照 Agent Speed 的 `OrbCharacterReadings.swift`、`MachineCounters.swift`、`PerfEvaluation.swift` 和人物动画参考。BetterMe 直接消费已核对的任务和工具事件，桌面 IPC 仅接收阶段、工具标识、计数和速率。
+- 隔离 Chromium 实跑 Ollama `gemma4:e2b-it-qat`，验证侧栏打开时人物保留、执行记录自动折叠、17 tok/s 请求均速、同模型样本累计后的性能指数、主机上下行和本地 $0。独立 Electron 验收确认真实立绘、置顶、点击开侧栏、运行速度环和 11 tok/s 收尾读数。截图见 `output/playwright/agent-telemetry/`。
+- 全量类型检查、lint、性能守卫、47 项 Web/Host 回归、53 项桌面测试及发行包启动检查通过。本机 `../BetterMe.app` 已原子同步并验证签名。旧应用备份于 `output/.app-backups/agent-telemetry-2fhl5d5z/BetterMe.app`。
+
+## 自由对话实时执行过程 · 2026-12-10
+
+- [x] 接通实时执行阶段、停点原因、自动校验重试和工具状态。完成及停止收为可展开执行记录。
+- [x] 隔离 Chromium 连接真实 Agent Host 与本机 gemma4:e2b-it-qat，从受控长度截断原地恢复，执行记录核对两次真实派送、失败原因、校验和最终 412 输入 / 95 输出 token。工具失败由合成回归覆盖。
+- [x] 53 项相关回归、ESLint、性能规则、Web 构建及桌面启动和签名检查通过。浏览器服务与本地桌面包已同步。Web 测试类型检查仍有既有的 Atlas 断言类型错误。
+
+## Agent 伴侣 AG-UI 执行记录 · 2026-12-10
+
+- [x] 自由对话发送和恢复监听 AG-UI 状态，完成后保存每次执行的阶段和可用用量。旧回复可通过既有只读任务查询展开实际阶段。
+- [x] 改写卡显示实际模块名。浏览器核对标注消息的折叠记录、实际阶段和审阅入口。53 项回归覆盖回复、模型切换、AG-UI 和恢复。
+- [x] 浏览器服务与 Agent Host 已更新，本地 macOS 包通过隔离启动和签名校验并同步。全量 Web 测试类型检查仍提示既有的 Atlas 焦点断言错误。
+
+## 本地 Gemma 澄清回答恢复 · 2026-12-10
+
+- [x] 通过真实任务回执确认长度限制与空正文，合成表单用本机 4096 上下文复现。
+- [x] 精简同一 Ollama 任务的重试提示并关闭该次推理输出，不裁剪已授权对话材料。重发同一草稿走原任务，编辑后的草稿不会误重发旧内容。
+- [x] 51 项相关回归、ESLint 和性能规则通过。Web 与 Agent Host 已恢复，桌面包通过隔离启动检查及签名校验后同步。全量类型检查仍受 Atlas 既有焦点断言类型冲突影响。
+
 ## agent-os 功能提交 · 2026-12-10
 
 - [x] 分批整理共享协议、职业 Agent、官网查岗、手机采集、Agent 界面、桌面交互和文档。发布前核对暂存内容，测试账号使用合成身份，本机资料、原画包和安装包保留在 Git 之外。
