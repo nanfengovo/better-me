@@ -13,6 +13,7 @@ const groups = JSON.parse(execFileSync(command, ["licenses", "list", "--prod", "
 const installed = Object.values(groups).flat();
 const manifest = [];
 const pinnedOverrides = {
+  "@lit-labs/ssr-dom-shim@1.6.0": ["lit-labs-ssr-dom-shim-1.6.0", "45d31799d0db956cc3eb5469346abbd9b7025babc5ff29fab10d7095da992ef1"],
   "@cesium/wasm-splats@0.1.0-alpha.2": ["cesium-wasm-splats-0.1.0-alpha.2", "28a2c9a11e7da1844f91eec9dafb9de21b3f70f21b994691062f00dcbdc0e900"],
   "draco3d@1.5.9": ["draco3d-1.5.9", "d3709b0fb4b8a94bbb1d02b8a2e484f258b0d9c5c5a01f940391f3fe662cd1a4"],
   "lerc@2.0.0": ["lerc-2.0.0", "c5be5d7c9035d132f68f8f245dee082102fd48465cd8ff11c8db55c8a03e2200"],

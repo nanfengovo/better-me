@@ -243,3 +243,24 @@ export const UnderstandingDecisionSchema = z.discriminatedUnion("kind", [
 ]);
 export type UnderstandingDecision = z.infer<typeof UnderstandingDecisionSchema>;
 export type UnderstandingReasoner = (prompt: string, signal: AbortSignal) => Promise<string>;
+
+// Minimal view for the per-turn picker. Never serialize a project transcript,
+// remote source scopes, evidence, or a directory outside the selected scope.
+export const InvestigationFolderSchema = z.object({
+  sessionId: z.string().min(1), revision: z.number().int().positive(),
+  grantId: z.string().min(1), path: z.string(), label: z.string(),
+  project: z.string(), selectable: z.boolean(),
+}).strict();
+export type InvestigationFolder = z.infer<typeof InvestigationFolderSchema>;
+
+export function investigationFolders(session: Pick<UnderstandingSession, "grants" | "projectKey" | "id" | "revision" | "label">): InvestigationFolder[] {
+  return session.grants.flatMap(grant => {
+    if (grant.revokedAt || grant.purgedAt || grant.scope || (grant.provider && grant.provider !== "local") ||
+        (grant.readMode && grant.readMode !== "local")) return [];
+    const selectable = grant.id.startsWith("grant_") && (!grant.sourceKind || grant.sourceKind === "local_directory");
+    // A mistakenly granted file must remain visible for revocation.
+    if (!selectable && !(grant.id.startsWith("file_grant_") && session.projectKey.startsWith("chat-folders:"))) return [];
+    return [{ sessionId: session.id, revision: session.revision, grantId: grant.id, path: grant.path,
+      label: grant.label, project: session.label, selectable }];
+  });
+}

@@ -24,6 +24,20 @@ async function command(doc, extra = {}) {
       originalText: "Original second", proposedText: "Reviewed second", evidenceIds: ["evidence-1"] }], ...extra };
 }
 
+test("delivery exclusions survive reload, cannot hide approved patches, and are part of the idempotency key", async () => {
+  const doc = scenario();
+  const request = await command(doc, { omittedClaimIds: ["c-first"] });
+  const { document } = await core.createCareerTaskResume(doc, request, later);
+  const saved = DocumentSchema.parse(JSON.parse(JSON.stringify(document)));
+  const edition = saved.resumeViews.at(-1);
+  assert.deepEqual(core.projectResume(saved.factBase, edition).experiences.map(exp => exp.id), ["second"]);
+  assert.deepEqual(edition.careerTaskReceipt.omittedClaimIds, ["c-first"]);
+  assert.equal((await core.createCareerTaskResume(saved, request)).reused, true);
+  await assert.rejects(core.createCareerTaskResume(saved, await command(doc)), /task_conflict/);
+  await assert.rejects(core.createCareerTaskResume(doc, { ...request, omittedClaimIds: ["c-second"] }), /target_outside_view/);
+  assert.equal(core.projectResume(doc.factBase, doc.resumeViews[0]).experiences.length, 2);
+});
+
 test("approving a job edition changes only the selected experience and language in a new independent resume", async () => {
   const doc = scenario(), before = structuredClone(doc);
   const { document: saved, receipt, reused } = await core.createCareerTaskResume(doc, await command(doc), later);

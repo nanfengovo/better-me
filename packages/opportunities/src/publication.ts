@@ -134,10 +134,40 @@ export function publicationAgeDays(
   return Number.isFinite(at) && at <= now ? Math.floor((now - at) / dayMs) : undefined;
 }
 
+const publicationThresholds: Record<string, number> = { "3d": 3, "7d": 7, "30d": 30, "90d": 90, ">90d": 90 };
+
+/** @internal A plan can be shared until a source instant becomes visible,
+ * a disclosed age crosses the filter threshold, or the Shanghai date rolls over.
+ * Index all disclosures once per snapshot. Older, superseded disclosures may
+ * cause an extra miss but cannot hide a change to the latest disclosure. */
+export function createPublicationPlanKey(observations: readonly SourceObservation[]) {
+  const instants: number[] = [];
+  for (const row of observations) {
+    if (!row.sourcePublishedAt && !row.sourcePublishedRaw) continue;
+    const { publishedAt, estimatedAt } = publicationDisclosure(row);
+    const instant = publishedAt ?? estimatedAt;
+    if (!instant) continue;
+    const time = Date.parse(instant);
+    if (Number.isFinite(time)) instants.push(time);
+  }
+  instants.sort((a, b) => a - b);
+  function countThrough(time: number) {
+    let low = 0, high = instants.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (instants[mid]! <= time) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  return (filter: z.infer<typeof PublicationFilterSchema>, time: number) => [
+    shanghaiCalendar.format(time), countThrough(time), countThrough(time - (publicationThresholds[filter]! + 1) * dayMs),
+  ];
+}
+
 export function matchPublicationAgeDays(days: number | undefined, filter: string): boolean {
   if (!filter || filter === "ALL") return true;
   if (days === undefined) return false;
-  const thresholds: Record<string, number> = { "3d": 3, "7d": 7, "30d": 30, "90d": 90 };
-  const max = thresholds[filter];
-  return filter === ">90d" ? days > 90 : max === undefined || days <= max;
+  const max = publicationThresholds[filter];
+  return max === undefined || (filter === ">90d" ? days > max : days <= max);
 }

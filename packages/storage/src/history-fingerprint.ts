@@ -16,12 +16,13 @@ export type DocumentVersion = {
   kind: VersionKind;
   document: BetterMeDocument;
   coalesceStartedAt?: string;
+  protectedBy?: string[];
 };
 
 export interface VersionRepository {
   list(): Promise<DocumentVersion[]>;
   putAndPrune(version: DocumentVersion, limit: number): Promise<void>;
-  delete(id: string): Promise<void>;
+  delete(id: string, expected?: DocumentVersion): Promise<void>;
   reset?(): void;
   /** Optional single-scan atomic read+decide+put+prune hook to avoid double getAll(). */
   appendWithPrune?(
@@ -110,6 +111,7 @@ export const VersionSchema = z.object({
   kind: z.enum(["automatic", "checkpoint", "restore", "import"]),
   coalesceStartedAt: z.string().datetime().optional(),
   document: DocumentSchema,
+  protectedBy: z.array(z.string().min(1).max(300)).max(2000).optional(),
 });
 
 function containsNaNNumber(value: unknown): boolean {

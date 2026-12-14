@@ -1,3 +1,5 @@
+import { LocalInferenceTimingSchema, LocalChatBudgetReceiptSchema, ResumeReadingProgressSchema } from "./local-chat-context.js";
+import { ChatSkillIdsSchema } from "./chat-skills.js";
 import { z } from "zod";
 
 /**
@@ -94,6 +96,90 @@ export const AgentExecutionSummarySchema = z.object({
 }).strict();
 export type AgentExecutionSummary = z.infer<typeof AgentExecutionSummarySchema>;
 
+export const ConversationActivityDataSchema = z.object({
+  reading: ResumeReadingProgressSchema.optional(),
+  stage: z.enum(["accepted", "resumed", "generating", "validating", "skills", "retry", "stopped"]),
+  // Per dispatch: a retry may have less budget or reuse guidance selected before a pause.
+  skillCatalog: z.enum(["offered", "model_budget", "context_budget", "using_loaded"]).optional(),
+  skills: ChatSkillIdsSchema.optional(),
+  delivery: z.enum(["plan", "draft", "review"]).optional(),
+  assessment: z.enum(["needs_input", "replan", "verified", "invalid_evidence"]).optional(),
+  expectedItems: z.number().int().positive().optional(),
+  criteriaCount: z.number().int().positive().optional(),
+  reason: z.enum(["incomplete", "invalid_reply", "budget", "cancelled", "interrupted", "provider"]).optional(),
+}).strict();
+export type ConversationActivityData = z.infer<typeof ConversationActivityDataSchema>;
+const ConversationActivitySchema = ConversationActivityDataSchema.extend({
+  sequence: z.number().int().positive(),
+  at: z.string().datetime(),
+});
+export const ConversationActivitiesSchema = z.array(ConversationActivitySchema).max(48);
+export type ConversationActivity = z.infer<typeof ConversationActivitySchema>;
+
+export function conversationStopReason(code?: string): ConversationActivityData["reason"] {
+  if (!code) return undefined;
+  if (code === "model_output_incomplete") return "incomplete";
+  if (/invalid_.*reply|decision_repair|chat_delivery_retry_exhausted/.test(code)) return "invalid_reply";
+  if (code.includes("budget") || code === "local_chat_context_limit") return "budget";
+  if (/pause|cancel/.test(code)) return "cancelled";
+  if (/interrupt|host_restart|host_stopped|lease|authorization/.test(code)) return "interrupted";
+  if (/provider|timeout|network/.test(code)) return "provider";
+  return undefined;
+}
+
+type RunEvent = { sequence: number; at: string; kind: string; chatActivity?: ConversationActivityData };
+
+/** Full turn state, including activity before a pause and subsequent resume.
+ * Limit only the serialized UI projection, never execution or accounting. */
+export function conversationTurnActivities(events: readonly RunEvent[], through?: string): ConversationActivity[] {
+  const cutoff = through === undefined ? Infinity : Date.parse(through);
+  const steps: ConversationActivity[] = [];
+  for (const event of events) {
+    if (through !== undefined && Date.parse(event.at) > cutoff) continue;
+    if (event.kind === "started" && event.chatActivity?.stage !== "resumed") steps.length = 0;
+    const data = event.chatActivity ?? (event.kind === "started" ? { stage: "accepted" as const }
+      : event.kind === "model" ? { stage: "generating" as const }
+      : event.kind === "stopped" ? { stage: "stopped" as const } : undefined);
+    if (data) steps.push({ ...data, sequence: event.sequence, at: event.at });
+  }
+  return steps;
+}
+
+export function conversationActivities(events: readonly RunEvent[], through?: string): ConversationActivity[] {
+  return conversationTurnActivities(events, through).slice(-48);
+}
+
+export const ConversationRunTraceSchema = z.object({
+  localTiming: LocalInferenceTimingSchema.optional(),
+  startedAt: z.string().datetime(),
+  modelAt: z.string().datetime().optional(),
+  replyAt: z.string().datetime(),
+  modelCalls: z.number().int().nonnegative(),
+  modelDurationMs: z.number().nonnegative().optional(),
+  inputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+  activity: ConversationActivitiesSchema.optional(),
+  contextBudget: LocalChatBudgetReceiptSchema.optional(),
+}).strict();
+export type ConversationRunTrace = z.infer<typeof ConversationRunTraceSchema>;
+
+export function conversationRunTrace(
+  events: readonly RunEvent[],
+  replyAt: string,
+): ConversationRunTrace | undefined {
+  const replyTime = Date.parse(replyAt);
+  const eligible = events.filter(event => Date.parse(event.at) <= replyTime);
+  const start = eligible.reduce((last, event, index) => event.kind === "started" && event.chatActivity?.stage !== "resumed" ? index : last, -1);
+  const started = eligible[start];
+  if (!started) return undefined;
+  const calls = eligible.slice(start + 1).filter(event => event.kind === "model");
+  const activity = conversationTurnActivities(eligible).slice(-48);
+  return { startedAt: started.at, modelAt: calls[0]?.at, replyAt,
+    modelCalls: calls.length,
+    ...(activity.length ? { activity } : {}),
+  };
+}
+
 const eventEnvelope = {
   seq: z.number().int().positive(),
   timestamp: z.string(),
@@ -154,6 +240,11 @@ export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
     ...eventEnvelope,
     type: z.literal("text_delta"),
     text: z.string().max(64_000),
+  }).strict(),
+  z.object({
+    ...eventEnvelope,
+    type: z.literal("model_finished"),
+    ok: z.boolean(),
   }).strict(),
   z.object({
     ...eventEnvelope,

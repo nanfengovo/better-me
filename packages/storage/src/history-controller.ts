@@ -28,6 +28,27 @@ import {
 } from "./history-retention.js";
 import { executeControllerLoad, executeProtectEdit, executeReplaceDocument, executeRestoreField } from "./history-restore.js";
 
+const documentFingerprintCache = new WeakMap<BetterMeDocument, string>();
+const documentValidityCache = new WeakMap<BetterMeDocument, boolean>();
+
+function cachedDocumentFingerprint(document: BetterMeDocument): string {
+  let cached = documentFingerprintCache.get(document);
+  if (cached === undefined) {
+    cached = documentFingerprint(document);
+    documentFingerprintCache.set(document, cached);
+  }
+  return cached;
+}
+
+function isDocumentSchemaValid(document: BetterMeDocument): boolean {
+  let cached = documentValidityCache.get(document);
+  if (cached === undefined) {
+    cached = DocumentSchema.safeParse(document).success;
+    documentValidityCache.set(document, cached);
+  }
+  return cached;
+}
+
 /** Controller is independent of React so recovery and save ordering can be verified. */
 export class DocumentPersistenceController {
   readonly history: LocalDocumentHistory;
@@ -97,14 +118,14 @@ export class DocumentPersistenceController {
     for (const listener of this.listeners) listener(this.state);
   }
   private hasPendingChanges(document = this.state.doc): boolean {
-    return document !== null && documentFingerprint(document) !== this.persistedFingerprint;
+    return document !== null && cachedDocumentFingerprint(document) !== this.persistedFingerprint;
   }
   private rememberPersisted(document: BetterMeDocument | null): void {
     this.persistedDocument = document;
-    this.persistedFingerprint = document && documentFingerprint(document);
+    this.persistedFingerprint = document && cachedDocumentFingerprint(document);
   }
   private waitingMessage(document: BetterMeDocument): string {
-    const incomplete = !DocumentSchema.safeParse(document).success;
+    const incomplete = !isDocumentSchemaValid(document);
     const draft = incomplete ? "未完成草稿已在本地保护；补齐必填字段后" : "草稿已在本地保护；";
     if (!this.autoSave.enabled) return `${draft}自动保存已关闭，可手动保存完整版本`;
     if (this.autoSave.trigger === "enter") return `${draft}按回车后保存完整版本，也可手动保存`;
@@ -213,10 +234,10 @@ export class DocumentPersistenceController {
 
   private persistDraftBackup(raw: string, next: BetterMeDocument, savedAt: string): void {
     const task = this.draftBackupQueue.then(async () => {
-      if (!this.state.doc || documentFingerprint(this.state.doc) !== documentFingerprint(next)) return;
+      if (!this.state.doc || cachedDocumentFingerprint(this.state.doc) !== cachedDocumentFingerprint(next)) return;
       try {
         await this.draftRepository.save(raw);
-        if (!this.state.doc || documentFingerprint(this.state.doc) !== documentFingerprint(next)) return;
+        if (!this.state.doc || cachedDocumentFingerprint(this.state.doc) !== cachedDocumentFingerprint(next)) return;
         const current = this.state.status;
         const draftWasPrimaryError = current.kind === "error" && current.message.includes("正在尝试使用 IndexedDB");
         const duplicateDraftNotice = current.historyError === "完整版本已保存；草稿保护失败，请检查存储空间。";
@@ -231,7 +252,7 @@ export class DocumentPersistenceController {
           },
         });
       } catch (error) {
-        if (!this.state.doc || documentFingerprint(this.state.doc) !== documentFingerprint(next)) return;
+        if (!this.state.doc || cachedDocumentFingerprint(this.state.doc) !== cachedDocumentFingerprint(next)) return;
         const message = error instanceof Error ? error.message : "IndexedDB 草稿保存失败。";
         this.emit({
           status: {
@@ -352,7 +373,7 @@ export class DocumentPersistenceController {
         ? (DraftEnvelopeSchema.parse(decodeDraft(raw ?? "null")).document as BetterMeDocument)
         : (DocumentSchema.parse(JSON.parse(raw ?? "null")) as BetterMeDocument);
       if (key === this.storageKey) this.persistedDocument = incoming;
-      if (documentFingerprint(incoming) === documentFingerprint(current)) return;
+      if (cachedDocumentFingerprint(incoming) === cachedDocumentFingerprint(current)) return;
       const validIncoming = DocumentSchema.safeParse(incoming);
       this.externalVersion = validIncoming.success ? (validIncoming.data as BetterMeDocument) : null;
     } catch {
@@ -414,6 +435,7 @@ export class DocumentPersistenceController {
     const operation = ++this.operation;
     const autoSaveRevision = force ? undefined : this.autoSaveRevision;
     const parsed = DocumentSchema.safeParse(next);
+    documentValidityCache.set(next, parsed.success);
     if (!parsed.success) {
       const status = this.writeDraft(next);
       this.emit({
@@ -515,6 +537,7 @@ export class DocumentPersistenceController {
       if (operation !== this.operation || this.state.status.externalConflict) return false;
       const stored = await this.store.load();
       const parsed = DocumentSchema.safeParse(next);
+    documentValidityCache.set(next, parsed.success);
       return operation === this.operation && !this.state.status.externalConflict && parsed.success &&
         sameOfficial(stored, parsed.data as BetterMeDocument) && this.state.doc !== null &&
         (this.state.doc === next || sameOfficial(this.state.doc, parsed.data as BetterMeDocument));

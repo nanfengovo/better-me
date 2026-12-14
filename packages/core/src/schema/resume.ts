@@ -66,6 +66,7 @@ export const CareerTaskResumeReceiptSchema = z.object({
   contentHash: z.string().regex(/^[0-9a-f]{64}$/), snapshotHash: z.string().regex(/^[0-9a-f]{64}$/),
   /** New receipts can recover the exact selection even if the browser delivery pointer is lost. */
   approvedPatchIds: z.array(z.string().min(1).max(300)).min(1).max(100).optional(),
+  omittedClaimIds: z.array(z.string().min(1).max(300)).min(1).optional(),
   job: CareerTaskJobSchema, savedAt: z.string().datetime(),
 }).strict();
 export type CareerTaskResumeReceipt = z.infer<typeof CareerTaskResumeReceiptSchema>;

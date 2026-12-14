@@ -12,6 +12,7 @@
     "test": "tsx --tsconfig tsconfig.json --test tests/*.test.ts tests/*.test.tsx tests/ui-lab/*.test.ts"
   },
   "dependencies": {
+    "@a2ui/web_core": "0.18.0",
     "@better-me/agent-contracts": "workspace:*",
     "@better-me/core": "workspace:*",
     "@better-me/opportunities": "workspace:*",
@@ -24,6 +25,7 @@
     "clsx": "^2.1.1",
     "cobe": "^2.0.1",
     "docx": "^9.11.0",
+    "lit": "3.3.3",
     "lucide-react": "^0.511.0",
     "mammoth": "^1.13.0",
     "maplibre-gl": "6.15.0",

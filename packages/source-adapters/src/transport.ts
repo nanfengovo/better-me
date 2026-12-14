@@ -126,7 +126,7 @@ function checkedUrl(value: string, source: SourceDefinition): URL {
   return url;
 }
 
-const MAX_POOLED_AGENTS = 32;
+const MAX_POOLED_AGENTS = 128;
 const pooledAgents = new Map<string, HttpsAgent>();
 
 function pinnedAgent(url: URL, address: DnsAddress): HttpsAgent {
@@ -235,8 +235,20 @@ async function nodeProxySender(request: PinnedSendRequest & { proxyUrl: URL }): 
   const socket = await openConnectTunnel(request.proxyUrl, request.address, request.signal);
   if (request.signal.aborted) { socket.destroy(); throw new SourceTransportError('cancelled'); }
   const agent = new HttpsAgent({ keepAlive: false });
+  let tlsSocket: ReturnType<typeof tlsConnect> | undefined;
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    tlsSocket?.destroy();
+    socket.destroy();
+    agent.destroy();
+  };
   // The agent owns the connection factory. Preserve the origin for SNI and certificate validation.
-  agent.createConnection = () => tlsConnect({ socket, servername: request.url.hostname, rejectUnauthorized: true });
+  agent.createConnection = () => {
+    tlsSocket = tlsConnect({ socket, servername: request.url.hostname, rejectUnauthorized: true });
+    return tlsSocket;
+  };
   return await new Promise((resolve, reject) => {
     const req = httpsRequest(request.url, {
       method: request.workdaySearchBody ? 'POST' : 'GET',
@@ -248,11 +260,14 @@ async function nodeProxySender(request: PinnedSendRequest & { proxyUrl: URL }): 
         status: response.statusCode ?? 0,
         headers: responseHeadersFrom(response.headers),
         body: response,
-        close: () => { response.destroy(); socket.destroy(); },
+        close: () => {
+          response.destroy();
+          cleanup();
+        },
       });
     });
     req.once('error', (error) => {
-      socket.destroy();
+      cleanup();
       reject(error);
     });
     req.end(request.workdaySearchBody);

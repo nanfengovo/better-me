@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./src/index.ts",
   "exports": {
     "./agent-character-art": { "types": "./src/agent-character-art.ts", "import": "./src/agent-character-art.ts", "default": "./dist/agent-character-art.js" },
+    "./agent-companion-telemetry-schema": { "types": "./src/agent-companion-telemetry-schema.ts", "import": "./src/agent-companion-telemetry-schema.ts", "default": "./dist/agent-companion-telemetry-schema.js" },
+    "./agent-companion-telemetry": { "types": "./src/agent-companion-telemetry.ts", "import": "./src/agent-companion-telemetry.ts", "default": "./dist/agent-companion-telemetry.js" },
     "./career-coach": { "types": "./src/career-coach.ts", "import": "./src/career-coach.ts", "default": "./dist/career-coach.js" },
     "./career-coach-output": { "types": "./src/career-coach-output.ts", "import": "./src/career-coach-output.ts", "default": "./dist/career-coach-output.js" },
     "./career-coach-protocol": { "types": "./src/career-coach-protocol.ts", "import": "./src/career-coach-protocol.ts", "default": "./dist/career-coach-protocol.js" },

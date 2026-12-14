@@ -68,6 +68,12 @@ class MockIDBObjectStore {
   data = new Map<string, unknown>();
   getAllCalls = 0;
 
+  get(id: string) {
+    const req = new MockIDBRequest();
+    req.resolve(this.data.get(id));
+    return req;
+  }
+
   getAll() {
     this.getAllCalls++;
     const req = new MockIDBRequest();
@@ -244,6 +250,38 @@ test("LocalDocumentHistory.append performs only one getAll() scan per append aga
     await history.append(doc, "重复自动保存", "automatic");
     assert.equal(store.getAllCalls, 1);
     assert.equal(store.data.size, 1);
+
+    const otherTab = new LocalDocumentHistory(new IndexedDbVersionRepository());
+    const stale = (await otherTab.list())[0]!;
+    const saved = await history.retainCheckpoint(doc, "career:task", "原稿");
+    assert.equal(saved.id, stale.id);
+    await assert.rejects(otherTab.delete(stale.id, stale), /已变化/);
+    await assert.rejects(otherTab.delete(stale.id), /已变化/);
+    assert.deepEqual((await history.list())[0]?.protectedBy, ["career:task"]);
+    const pinned = await history.retainCheckpoint(doc, "pin:task:1", "原稿");
+    assert.equal(saved.id, pinned.id);
+    assert.deepEqual(pinned.protectedBy, ["career:task", "pin:task:1"]);
+    for (let i = 0; i < 51; i++) {
+      const changed = structuredClone(doc);
+      changed.factBase.profile.headline = { zh: `普通历史版本 ${i}` };
+      await history.append(changed, "普通历史", "checkpoint");
+    }
+    assert.equal((await history.list()).length, 51);
+    await history.setCheckpointProtection(saved.id, "career:task", false);
+    assert.ok((await history.list()).some(version => version.id === saved.id));
+    await history.setCheckpointProtection(saved.id, "pin:task:1", false);
+    assert.equal((await history.list()).length, 50);
+    assert.equal((await history.list()).some(version => version.id === saved.id), false);
+    const linked = await history.retainCheckpoint(doc, "career:task2", "原稿");
+    let revoked = 0;
+    await assert.rejects(otherTab.delete(linked.id, linked, async () => { throw Error("offline"); }), /offline/);
+    await history.setCheckpointProtection(linked.id, "pin:task2:1", true);
+    await assert.rejects(otherTab.delete(linked.id, linked, async () => { revoked++; }), /已变化/);
+    assert.equal(revoked, 0);
+    const fresh = (await otherTab.list()).find(row => row.id === linked.id)!;
+    await otherTab.delete(fresh.id, fresh, async () => { revoked++; });
+    assert.equal(revoked, 1);
+    assert.equal((await history.list()).some(version => version.id === linked.id), false);
   } finally {
     (globalThis as unknown as { indexedDB: unknown }).indexedDB = originalIndexedDB;
   }

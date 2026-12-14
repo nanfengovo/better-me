@@ -31,6 +31,21 @@ export type StudioContext = Omit<StudioContextInput, "consent"> & { id: string; 
 export type StudioAccess = { session: string; valid(): Promise<boolean> };
 export const StudioLocalRuntimeSchema = z.object({ model: z.string().min(1).max(200), modelDigest: StudioHashSchema }).strict();
 export type StudioLocalRuntime = z.infer<typeof StudioLocalRuntimeSchema>;
+export const InterviewAnswerRequestSchema = z.object({
+  runtime: StudioLocalRuntimeSchema, consent: z.literal(true), basis: StudioHashSchema,
+  question: z.string().trim().min(1).max(12_000), answer: z.string().trim().min(1).max(12_000),
+  claim: z.string().trim().min(1).max(8000).optional(), locale: z.enum(["zh", "en"]),
+}).strict();
+export const InterviewAnswerReviewSchema = z.object({
+  basis: StudioHashSchema, runtime: StudioLocalRuntimeSchema,
+  fallback: z.literal("scope_check").optional(),
+  quote: z.string().trim().min(1).max(12_000),
+  addressed: z.string().trim().min(1).max(800),
+  gap: z.string().trim().min(1).max(800),
+  followUp: z.string().trim().min(1).max(1000),
+  criterion: z.string().trim().min(1).max(1000),
+}).strict();
+export type InterviewAnswerReview = z.infer<typeof InterviewAnswerReviewSchema>;
 export const StudioAnalysisRequestSchema = z.object({ contextId: StudioIdSchema, idempotencyKey: StudioIdSchema, consent: z.literal(true), runtime: StudioLocalRuntimeSchema }).strict();
 const StudioCommitteeCallBudgetSchema = z.object({ modelCalls: z.number().int().nonnegative(), toolCalls: z.number().int().nonnegative() });
 export const StudioCommitteeBudgetRequirementSchema = z.object({

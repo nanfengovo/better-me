@@ -12,6 +12,16 @@ import {
   type VersionRepository,
 } from "./history-fingerprint.js";
 
+function assertDeletionTarget(current: DocumentVersion | undefined, expected?: DocumentVersion) {
+  if (expected ? !current || current.id !== expected.id || current.createdAt !== expected.createdAt ||
+      current.kind !== expected.kind || current.label !== expected.label ||
+      JSON.stringify(current.protectedBy) !== JSON.stringify(expected.protectedBy) ||
+      documentFingerprint(current.document) !== documentFingerprint(expected.document)
+    : current?.protectedBy !== undefined) {
+    throw Error("历史版本或关联任务已变化，请刷新后重新确认。");
+  }
+}
+
 function isConnectionClosingError(error: unknown): boolean {
   if (!error) return false;
   if (error instanceof Error || (typeof error === "object" && error !== null && "name" in error)) {
@@ -150,12 +160,12 @@ class IndexedDbStoreClient {
           operation(store, transaction)
             .then(resolve)
             .catch((err) => {
+              reject(err);
               try {
                 transaction.abort();
               } catch {
                 /* A settled transaction cannot be aborted again. */
               }
-              reject(err);
             });
         });
       } catch (err) {
@@ -245,7 +255,7 @@ export class IndexedDbVersionRepository implements VersionRepository {
               const updated = existing.filter((item) => item.id !== cloned.id);
               updated.push(cloned);
               updated.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-              for (const old of updated.slice(limit)) {
+              for (const old of updated.filter(item => !item.protectedBy?.length).slice(limit)) {
                 store.delete(old.id);
               }
             }
@@ -270,12 +280,23 @@ export class IndexedDbVersionRepository implements VersionRepository {
     return this.appendWithPrune(() => version, limit);
   }
 
-  async delete(id: string): Promise<void> {
+  async delete(id: string, expected?: DocumentVersion): Promise<void> {
     return this.client.withStore("readwrite", (store, transaction) => {
       return new Promise<void>((resolve, reject) => {
-        const request = store.delete(id);
-        request.onerror = () => reject(request.error ?? new Error("删除版本失败。"));
-        const onComplete = () => resolve();
+        // Compare and delete in the same transaction. Another tab may have
+        // retained this exact ID while the confirmation dialog was open.
+        let checked = false, committed = false;
+        const request = store.get(id);
+        request.onerror = () => reject(request.error ?? new Error("读取版本失败。"));
+        request.onsuccess = () => {
+          try {
+            assertDeletionTarget(request.result && VersionSchema.parse(request.result), expected);
+            store.delete(id);
+            checked = true;
+            if (committed) resolve();
+          } catch (error) { reject(error); }
+        };
+        const onComplete = () => { committed = true; if (checked) resolve(); };
         transaction.addEventListener?.("complete", onComplete, { once: true });
         transaction.oncomplete = onComplete;
       });
@@ -359,6 +380,51 @@ export class LocalDocumentHistory {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
+  async retainCheckpoint(document: BetterMeDocument, reference: string, label: string): Promise<DocumentVersion> {
+    const validated = DocumentSchema.parse(document) as BetterMeDocument;
+    const fingerprint = documentFingerprint(validated);
+    const task = this.queue.then(async () => {
+      const update = this.repository.appendWithPrune?.bind(this.repository);
+      if (!update) throw Error("版本库不支持原子快照保护。");
+      let protectedVersion: DocumentVersion | undefined;
+      await update(existing => {
+        const assigned = existing.find(version => version.protectedBy?.includes(reference));
+        if (assigned && documentFingerprint(assigned.document) !== fingerprint) throw Error("已有断点指向不同的历史版本。");
+        const same = assigned ?? existing.find(version => version.kind !== "automatic" && documentFingerprint(version.document) === fingerprint);
+        const now = new Date(Math.max(Date.now(), existing[0] ? Date.parse(existing[0].createdAt) + 1 : 0)).toISOString();
+        protectedVersion = VersionSchema.parse(same
+          ? { ...same, protectedBy: [...new Set([...(same.protectedBy ?? []), reference])] }
+          : { id: `version-${globalThis.crypto.randomUUID()}`, createdAt: now, label, kind: "checkpoint", document: validated, protectedBy: [reference] }) as DocumentVersion;
+        return protectedVersion;
+      }, HISTORY_LIMIT);
+      if (!protectedVersion) throw Error("未能读取已保护的历史版本。");
+      return protectedVersion;
+    });
+    this.queue = task.catch(() => undefined);
+    return task;
+  }
+
+  setCheckpointProtection(id: string, reference: string, retain: boolean): Promise<void> {
+    const task = this.queue.then(async () => {
+      const update = this.repository.appendWithPrune?.bind(this.repository);
+      if (!update) throw Error("版本库不支持原子快照保护。");
+      await update(existing => {
+        const version = existing.find(item => item.id === id);
+        if (!version) {
+          if (retain) throw Error("断点的历史版本已经不可用。");
+          return null;
+        }
+        if (retain && version.kind === "automatic") throw Error("请先生成可重复读取的历史检查点。");
+        const references = new Set(version.protectedBy);
+        if (retain) references.add(reference);
+        else if (!references.delete(reference)) return null;
+        return VersionSchema.parse({ ...version, protectedBy: [...references] }) as DocumentVersion;
+      }, HISTORY_LIMIT);
+    });
+    this.queue = task.catch(() => undefined);
+    return task;
+  }
+
   append(
     document: BetterMeDocument,
     label = "自动保存",
@@ -409,8 +475,16 @@ export class LocalDocumentHistory {
     return task;
   }
 
-  delete(id: string): Promise<void> {
-    const task = this.queue.then(() => this.repository.delete(id));
+  delete(id: string, expected?: DocumentVersion, revoke?: () => Promise<void>): Promise<void> {
+    const task = this.queue.then(async () => {
+      if (expected?.protectedBy !== undefined) {
+        const current = (await this.repository.list()).find(row => row.id === id);
+        assertDeletionTarget(current, expected);
+        if (!revoke) throw Error("请先撤回关联任务的原稿读取权限。");
+        await revoke();
+      }
+      await this.repository.delete(id, expected);
+    });
     this.queue = task.catch(() => undefined);
     return task;
   }

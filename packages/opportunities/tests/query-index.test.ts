@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJobQueryIndex } from "../src/query-index.js";
-import { queryJobs, JobQueryError, DEFAULT_TECHNICAL_ALIASES, type JobQueryInput, type QueryOptions } from "../src/query.js";
+import { queryJobs, createJobQueryService, getSearchTermMatchQuality, normalizeSearchText, JobQueryError, DEFAULT_TECHNICAL_ALIASES, type JobQueryInput, type QueryOptions } from "../src/query.js";
 import { getDefaultCompanyColorConfig } from "../src/colors.js";
 import { syntheticAtlas } from "./synthetic-atlas.ts";
 import type { AtlasDataset } from "../src/schema.js";
@@ -224,4 +224,79 @@ test("indexed and reference queries maintain exact parity on foreign decision si
   assert.deepEqual(apac.items.map(item => item.job.id), [data.jobs[2]!.id]);
   assert.equal(apac.items[0]!.foreignSignals?.employment?.value, "fte");
   assert.equal(apac.items[0]!.foreignSignals?.english?.value, "working-env");
+});
+
+test("a query service never reuses mutable rows based only on lengths and revision", async () => {
+  const snapshot = syntheticAtlas(2);
+  const service = createJobQueryService({ readSnapshot: async () => snapshot });
+  const first = await service.search({}, options);
+  snapshot.jobs[0]!.title.value = "Changed title at the same revision";
+  const next = await service.search({}, options);
+  assert.notEqual(next.queryId, first.queryId);
+  assert.deepEqual(next, await queryJobs(snapshot, {}, options));
+  snapshot.jobs[0]!.companyId = "missing";
+  await assert.rejects(service.search({}, options));
+});
+
+test("indexed mixed aliases preserve literal, fuzzy, Han and exact technical term scores", async () => {
+  const values = ["engnieer", "程序开发工程", "engineer", "cshar", "C#", "开发工程师 engnieer", "开发工程 engnieer", "unrelated"];
+  const data = syntheticAtlas(values.length);
+  const aliases = ["engineer", "开发工程师", "C#"];
+  for (const [i, job] of data.jobs.entries()) {
+    job.title.value = "Neutral role";
+    job.description = values[i]!;
+  }
+  const index = createJobQueryIndex(data);
+  for (const mode of ["fuzzy", "exact"] as const) {
+    const result = await index.search({ search: { text: "matchword", mode } }, { ...options, aliases: { matchword: aliases } });
+    const actual = new Map(result.items.map(item => [item.job.id, item.relevance]));
+    for (const [i, value] of values.entries()) {
+      const expected = Math.max(...aliases.map(alias =>
+        getSearchTermMatchQuality(normalizeSearchText(value), normalizeSearchText(alias), mode === "fuzzy")));
+      assert.equal(actual.get(data.jobs[i]!.id) ?? 0, expected, mode + " " + value);
+    }
+  }
+});
+
+test("publication cursors keep the first instant on another reader and reject future, changed and cross-day queries", async () => {
+  const data = syntheticAtlas(4);
+  for (const row of data.observations) row.sourcePublishedAt = "2026-10-28T02:30:00.000Z";
+  data.observations[3]!.sourcePublishedAt = "2026-10-24T03:00:00.001Z";
+  const query = { publication: "3d", page: { limit: 1 } } as const;
+  const initial = { now: "2026-10-28T11:00:00.000+08:00" };
+  const later = { now: "2026-10-28T03:00:00.001Z" };
+  const first = await createJobQueryIndex(data).search(query, initial);
+  assert.equal(first.totalJobs, 4);
+  assert.ok(first.nextCursor);
+  assert.match(first.nextCursor, /^query_[a-f0-9]{64}:1$/);
+  const next = { ...query, page: { ...query.page, cursor: first.nextCursor } };
+  const other = createJobQueryIndex(data);
+  assert.equal((await other.search(query, initial)).totalJobs, 4);
+  const second = await other.search(next, later);
+  assert.equal(second.queryId, first.queryId);
+  assert.equal(second.totalJobs, 4);
+  assert.notEqual(second.items[0]!.job.id, first.items[0]!.job.id);
+  assert.deepEqual(second, await queryJobs(data, next, later));
+  assert.equal((await other.search(query, later)).totalJobs, 3, "fresh searches must honor elapsed time");
+  await assert.rejects(other.search(next, { now: "2026-10-28T02:59:59.999Z" }), stale);
+  await assert.rejects(other.search(next, { now: "2026-10-29T03:00:00.001Z" }), stale);
+  await assert.rejects(other.search({ ...next, publication: "7d" }, later), stale);
+  await assert.rejects(other.search({ ...next, page: { ...next.page, limit: 2 } }, later), stale);
+  await assert.rejects(queryJobs({ ...data, revision: data.revision + 1 }, next, later), stale);
+});
+
+test("publication cursors preserve Shanghai calendar disclosures and repeated searches reuse matching plans", async () => {
+  const data = syntheticAtlas(3);
+  for (const row of data.observations) row.sourcePublishedRaw = "2026-10-25";
+  const query = { publication: "3d", page: { limit: 1 } } as const;
+  const index = createJobQueryIndex(data);
+  const first = await index.search(query, { now: "2026-10-28T15:59:59.998Z" });
+  assert.equal(first.totalJobs, 3);
+  assert.ok(first.nextCursor);
+  const again = await index.search(query, { now: "2026-10-28T15:59:59.999Z" });
+  assert.equal(again.mapBuckets, first.mapBuckets);
+  const midnight = { now: "2026-10-28T16:00:00.000Z" };
+  assert.equal((await index.search(query, midnight)).totalJobs, 0);
+  const next = await queryJobs(data, { ...query, page: { limit: 1, cursor: first.nextCursor } }, midnight);
+  assert.equal(next.totalJobs, 3);
 });

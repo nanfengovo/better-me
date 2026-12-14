@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { AtlasDatasetSchema, CountryCodeSchema, EntityIdSchema, type AtlasDataset, type CanonicalJob, type Company, type JobLocation, type SourceListing } from "./schema.js";
+import { DATASET_TABLES } from "./dataset-tables.js";
+import { getFrozenTableDigest, isFrozenValidatedAtlasSnapshot, isFrozenValidatedTableArray, setFrozenTableDigest } from "./validated-snapshot.js";
 import { deriveEntityId } from "./identity.js";
 import { normalizeCompensation, salaryMetric, FxSnapshotSchema, type FxSnapshot } from "./compensation.js";
 import { distanceToLocations, evaluateLocationDistance, Wgs84CoordinateSchema } from "./geo.js";
@@ -10,7 +12,7 @@ import { MapReferencesResultSchema, type MapReferencesResult } from "./map-refer
 import { buildCityReferenceBuckets, prepareCityMapReferences, type ResolvedCityMapReference } from "./query-map-references.js";
 import { createJobQueryIndex, type JobQueryIndex, type QueryIndexContext } from "./query-index.js";
 import { analyzeAiJobRelevance } from "./ai-job-relevance.js";
-import { latestListingPublication, matchPublicationAgeDays, publicationAgeDays, PublicationFilterSchema } from "./publication.js";
+import { createPublicationPlanKey, latestListingPublication, matchPublicationAgeDays, publicationAgeDays, PublicationFilterSchema } from "./publication.js";
 import { matchCardSalary, SalaryBandSchema } from "./salary-bands.js";
 import {
   EmploymentSignalFilterSchema, EnglishSignalSchema, RemoteEligibleRegionGroupSchema, TeamRoleSignalSchema, WorkArrangementSignalSchema,
@@ -270,11 +272,14 @@ export const DEFAULT_TECHNICAL_ALIASES: Record<string, string[]> = {
 };
 const TECHNICAL_ALIAS_WORD_RE = /(?<![\p{L}\p{N}_])(?:js|ts)(?![\p{L}\p{N}_])/gu;
 export function normalizeSearchText(value: string): string {
-  return value.normalize("NFKC").toLowerCase()
-    .replace(/(?<![a-z0-9_])\.net(?=$|[^a-z_])|(?<=\basp)\.net(?=$|[^a-z_])|(?<=\bvb)\.net(?=$|[^a-z_])/g, " dotnet ")
-    .replace(/(?<![a-z0-9_])c\+\+/g, " cpp ").replace(/(?<![a-z0-9_])c#/g, " csharp ")
-    .replace(TECHNICAL_ALIAS_WORD_RE, (word) => technicalAliases[word]!)
-    .replace(/[^\p{L}\p{N}_]+/gu, " ").trim().replace(/\s+/g, " ");
+  let text = value.normalize("NFKC").toLowerCase();
+  // Most fields have no technical aliases. Avoid repeated full-string scans
+  // and Unicode lookarounds unless the normalized spelling could match.
+  if (text.includes(".net")) text = text.replace(/(?<![a-z0-9_])\.net(?=$|[^a-z_])|(?<=\basp)\.net(?=$|[^a-z_])|(?<=\bvb)\.net(?=$|[^a-z_])/g, " dotnet ");
+  if (text.includes("c++")) text = text.replace(/(?<![a-z0-9_])c\+\+/g, " cpp ");
+  if (text.includes("c#")) text = text.replace(/(?<![a-z0-9_])c#/g, " csharp ");
+  if (text.includes("js") || text.includes("ts")) text = text.replace(TECHNICAL_ALIAS_WORD_RE, word => technicalAliases[word]!);
+  return text.replace(/[^\p{L}\p{N}_]+/gu, " ").trim();
 }
 
 type CompiledCandidate = {
@@ -286,10 +291,9 @@ type CompiledCandidate = {
   hanThreshold: number;
   canFuzzyWord: boolean;
   maxEdit: number;
-  wordCache?: Map<string, boolean>;
 };
 
-function compileCandidate(term: string, withWordCache: boolean): CompiledCandidate {
+function compileCandidate(term: string): CompiledCandidate {
   const asciiStart = term.length > 0 && isAsciiWordCode(term.charCodeAt(0));
   const asciiEnd = term.length > 0 && isAsciiWordCode(term.charCodeAt(term.length - 1));
   const isExactTech = exactTechnicalTerms.has(term);
@@ -309,7 +313,6 @@ function compileCandidate(term: string, withWordCache: boolean): CompiledCandida
     hanThreshold: 0,
     canFuzzyWord,
     maxEdit: term.length >= 8 ? 2 : 1,
-    ...(canFuzzyWord && withWordCache ? { wordCache: new Map<string, boolean>() } : {}),
   };
 }
 
@@ -324,6 +327,7 @@ function containsCompiledPhrase(haystack: string, term: string, asciiStart: bool
     const prevOk = !asciiStart || offset === 0 || !isAsciiWordCode(haystack.charCodeAt(offset - 1));
     const nextOk = !asciiEnd || end === hayLen || !isAsciiWordCode(haystack.charCodeAt(end));
     if (prevOk && nextOk) {
+      if (asciiStart && asciiEnd) return true;
       let firstStart = offset, firstEnd = offset, lastStart = end, lastEnd = end;
       while (firstStart > 0 && isAsciiWordCode(haystack.charCodeAt(firstStart - 1))) firstStart--;
       while (firstEnd < hayLen && isAsciiWordCode(haystack.charCodeAt(firstEnd))) firstEnd++;
@@ -419,39 +423,55 @@ function groupFuzzyWords(text: string): Map<number, string[]> {
   return groups;
 }
 
+type SearchTerm = {
+  candidates: CompiledCandidate[];
+  scores: Map<string, number>;
+  fuzzyByLength: Map<number, string[]>;
+  nearWords?: Map<string, boolean>;
+  han: CompiledCandidate[];
+};
+
+function compileSearchTerm(terms: string[], indexed: boolean): SearchTerm {
+  const candidates = terms.map(compileCandidate);
+  const fuzzyByLength = new Map<number, string[]>();
+  for (const candidate of candidates) {
+    if (!candidate.canFuzzyWord) continue;
+    const { term, maxEdit } = candidate;
+    for (let len = term.length - maxEdit; len <= term.length + maxEdit; len++) {
+      const bucket = fuzzyByLength.get(len);
+      if (bucket) bucket.push(term);
+      else fuzzyByLength.set(len, [term]);
+    }
+  }
+  return { candidates, scores: new Map(), fuzzyByLength, nearWords: indexed ? new Map() : undefined,
+    han: candidates.filter(candidate => candidate.hanGrams) };
+}
+
 function fuzzyQualityForCompiled(
   haystack: string,
-  candidate: CompiledCandidate,
+  term: SearchTerm,
   getGroupedWords: () => Map<number, string[]>,
 ): number {
-  if (candidate.hanGrams) {
-    let hits = 0;
-    const grams = candidate.hanGrams;
-    const threshold = candidate.hanThreshold;
-    for (let i = 0; i < grams.length; i++) {
-      if (haystack.includes(grams[i]!)) {
-        hits++;
-        if (hits >= threshold) return 0.55;
+  // All aliases of one query term have the same fuzzy weight. Test each
+  // eligible word once against the relevant aliases, even in long JDs.
+  if (term.fuzzyByLength.size) {
+    for (const [len, bucket] of getGroupedWords()) {
+      const candidates = term.fuzzyByLength.get(len);
+      if (!candidates) continue;
+      for (const word of bucket) {
+        let matched = term.nearWords?.get(word);
+        if (matched === undefined) {
+          matched = candidates.some(candidate => closeWord(candidate, word, true));
+          if (term.nearWords && term.nearWords.size < 4096) term.nearWords.set(word, matched);
+        }
+        if (matched) return 0.6;
       }
     }
-    return 0;
   }
-  if (!candidate.canFuzzyWord) return 0;
-  const groups = getGroupedWords();
-  const max = candidate.maxEdit;
-  const term = candidate.term;
-  const words = candidate.wordCache;
-  for (let length = term.length - max; length <= term.length + max; length++) {
-    const bucket = groups.get(length);
-    if (!bucket) continue;
-    for (let i = 0; i < bucket.length; i++) {
-      const word = bucket[i]!;
-      let matched = words?.get(word);
-      if (matched === undefined) {
-        matched = closeWord(term, word, true);
-        if (words && words.size < 4096) words.set(word, matched);
-      }
-      if (matched) return 0.6;
+  for (const candidate of term.han) {
+    let hits = 0;
+    for (const gram of candidate.hanGrams!) {
+      if (haystack.includes(gram) && ++hits >= candidate.hanThreshold) return 0.55;
     }
   }
   return 0;
@@ -503,7 +523,7 @@ function lookupAliases(term: string, aliases?: Record<string, string[]>): string
   return [];
 }
 
-function searchScore(job: CanonicalJob, company: Company, locations: JobLocation[], query: JobQuery, alternatives: CompiledCandidate[][], index?: QueryIndexContext): { score: number; fields: string[] } | undefined {
+function searchScore(job: CanonicalJob, company: Company, locations: JobLocation[], query: JobQuery, alternatives: SearchTerm[], index?: QueryIndexContext): { score: number; fields: string[] } | undefined {
   if (!query.search?.text) return { score: 0, fields: [] };
   const normalized = index?.fields(job, company, locations) ?? ([
     ["title", 5, job.title.value], ["company", 4, company.names.join(" ")],
@@ -535,31 +555,28 @@ function searchScore(job: CanonicalJob, company: Company, locations: JobLocation
   let score = 0;
   const matched = new Set<string>();
   for (let a = 0; a < alternatives.length; a++) {
-    const candidates = alternatives[a]!;
+    const { candidates, scores } = alternatives[a]!;
     let best = 0;
     for (let f = 0; f < normalized.length; f++) {
       const field = normalized[f]!;
       const value = field.value;
       if (!value) continue;
-      let quality = 0;
-      // Pass 1: check all exact phrase candidates before any fuzzy tokenization or edit distance.
-      for (let c = 0; c < candidates.length; c++) {
-        const candidate = candidates[c]!;
-        if (containsCompiledPhrase(value, candidate.term, candidate.asciiStart, candidate.asciiEnd)) {
-          quality = 1;
-          break;
-        }
-      }
-      // Pass 2: fuzzy matching only when no exact alias matched this field.
-      if (fuzzy && quality === 0) {
-        const getWords = () => getFieldWords(f);
+      // Quality depends only on this normalized value and the query term.
+      // Bound reuse to short recurring strings (e.g. role titles and cities).
+      let quality = value.length <= 96 ? scores.get(value) : undefined;
+      if (quality === undefined) {
+        quality = 0;
+        // Pass 1: check all exact phrase candidates before any fuzzy tokenization or edit distance.
         for (let c = 0; c < candidates.length; c++) {
-          const candidateQuality = fuzzyQualityForCompiled(value, candidates[c]!, getWords);
-          if (candidateQuality > quality) {
-            quality = candidateQuality;
-            if (quality >= 0.6) break;
+          const candidate = candidates[c]!;
+          if (containsCompiledPhrase(value, candidate.term, candidate.asciiStart, candidate.asciiEnd)) {
+            quality = 1;
+            break;
           }
         }
+        // Pass 2: fuzzy matching only when no exact alias matched this field.
+        if (fuzzy && quality === 0) quality = fuzzyQualityForCompiled(value, alternatives[a]!, () => getFieldWords(f));
+        if (value.length <= 96 && scores.size < 256) scores.set(value, quality);
       }
       if (quality) { matched.add(field.field); const weighted = quality * field.weight; if (weighted > best) best = weighted; }
     }
@@ -574,9 +591,51 @@ function companyFacts(company: Company): { countries: string[]; ownership: strin
   return { countries: [...facts.jurisdictions, ...(!facts.jurisdictionComplete ? ["unknown"] : [])], ownership: [facts.ownership] };
 }
 
+const textEncoder = new TextEncoder();
+const TABLE_HASH_CHUNK_SIZE = 256;
+
 async function fingerprint(value: unknown): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
+  const digest = await crypto.subtle.digest("SHA-256", textEncoder.encode(JSON.stringify(value)));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashTableArray(rows: readonly unknown[], frozen: boolean): Promise<Uint8Array> {
+  if (frozen) {
+    const cached = getFrozenTableDigest(rows);
+    if (cached) return cached;
+  }
+  let digest: Uint8Array;
+  if (rows.length <= TABLE_HASH_CHUNK_SIZE) {
+    digest = new Uint8Array(await crypto.subtle.digest("SHA-256", textEncoder.encode(JSON.stringify(rows))));
+  } else {
+    const chunkCount = Math.ceil(rows.length / TABLE_HASH_CHUNK_SIZE);
+    const combined = new Uint8Array(4 + chunkCount * 32);
+    new DataView(combined.buffer).setUint32(0, rows.length, false);
+    for (let offset = 0, chunkIndex = 0; offset < rows.length; offset += TABLE_HASH_CHUNK_SIZE, chunkIndex++) {
+      const chunk = rows.slice(offset, offset + TABLE_HASH_CHUNK_SIZE);
+      const chunkDigest = await crypto.subtle.digest("SHA-256", textEncoder.encode(JSON.stringify(chunk)));
+      combined.set(new Uint8Array(chunkDigest), 4 + chunkIndex * 32);
+    }
+    digest = new Uint8Array(await crypto.subtle.digest("SHA-256", combined));
+  }
+  if (frozen) setFrozenTableDigest(rows, digest);
+  return digest;
+}
+
+async function fingerprintDataset(dataset: AtlasDataset): Promise<string> {
+  const header = textEncoder.encode(JSON.stringify({ schemaVersion: dataset.schemaVersion, revision: dataset.revision }));
+  const tableDigests = await Promise.all(
+    DATASET_TABLES.map((table) => hashTableArray(dataset[table], isFrozenValidatedTableArray(dataset[table]))),
+  );
+  const combined = new Uint8Array(header.byteLength + DATASET_TABLES.length * 32);
+  combined.set(header, 0);
+  let offset = header.byteLength;
+  for (const digest of tableDigests) {
+    combined.set(digest, offset);
+    offset += 32;
+  }
+  const finalDigest = await crypto.subtle.digest("SHA-256", combined);
+  return [...new Uint8Array(finalDigest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function inBounds(location: Pick<JobLocation, "coordinates">, bounds: [number, number, number, number]): boolean {
@@ -686,6 +745,18 @@ export async function queryJobs(inputDataset: AtlasDataset, input: JobQueryInput
 
 const validatedMapReferencesCache = new WeakMap<object, { parsed: MapReferencesResult; digest: Promise<string> }>();
 
+// Publication cursors cross reader processes. Keep the existing query_<64 hex>
+// wire shape: seven digits encode milliseconds since UTC midnight, and the
+// other 57 bind the query and dataset fingerprint to that instant.
+const publicationClockDigits = 7;
+function publicationClock(cursor: string | undefined, now: number, day: number) {
+  const elapsed = cursor ? Number.parseInt(cursor.slice("query_".length, "query_".length + publicationClockDigits), 16) : now - day;
+  if (!Number.isSafeInteger(elapsed) || elapsed < 0 || day + elapsed > now) {
+    throw new JobQueryError("stale-cursor", "查询或数据版本已变化，请从第一页重新查询。");
+  }
+  return { instant: new Date(day + elapsed).toISOString(), prefix: elapsed.toString(16).padStart(publicationClockDigits, "0") };
+}
+
 /** @internal Shared reference/index executor; indexed state is never accepted from a wire request. */
 export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQueryInput, inputOptions: QueryOptions = {}, index?: QueryIndexContext): Promise<JobQueryResult> {
   const parsed = JobQuerySchema.safeParse(input);
@@ -708,15 +779,18 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
   if (!parsedOptions.success) throw new JobQueryError("invalid-query", "查询上下文不受支持。");
   const options = cachedMapRef ? { ...parsedOptions.data, mapReferences: cachedMapRef.parsed } : parsedOptions.data;
   // Freeze derived values for the UTC calendar day so cursors survive separate requests.
-  const asOf = `${new Date(options.now ?? Date.now()).toISOString().slice(0, 10)}T00:00:00.000Z`;
-  const publicationAsOf = query.publication ? options.now ?? asOf : undefined;
+  const now = options.now === undefined ? Date.now() : Date.parse(options.now);
+  const asOf = `${new Date(now).toISOString().slice(0, 10)}T00:00:00.000Z`;
+  const clock = query.publication ? publicationClock(query.page.cursor, now, Date.parse(asOf)) : undefined;
+  const publicationAsOf = clock?.instant;
   const dataset = index?.dataset ?? AtlasDatasetSchema.parse(inputDataset);
   if (query.mapCityReferences && !options.mapReferences) throw new JobQueryError("invalid-query", "城市分布参考尚未读取，请先取得当前索引的参考结果。");
   if ((query.distance || query.sort.field === "distance") && (!options.anchor || options.anchor.ref !== query.distance?.anchorRef)) throw new JobQueryError("anchor-required", "请先设置本次查询的本地距离参照点。");
   const { cursor, ...page } = query.page;
-  const datasetFingerprint = index ? (index.fingerprint ??= fingerprint(dataset)) : fingerprint(dataset);
+  const datasetFingerprint = index ? (index.fingerprint ??= fingerprintDataset(dataset)) : fingerprintDataset(dataset);
   const mapRefDigest = cachedMapRef ? await cachedMapRef.digest : undefined;
-  const queryId = await deriveEntityId("query", [await fingerprint({ ...query, page }), await datasetFingerprint, await fingerprint({ domestic: options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"], fx: options.fx, asOf, publicationAsOf, aliases: options.aliases, colors: options.colorConfig, ...(mapRefDigest ? { mapRefDigest } : {}) })]);
+  const digest = await deriveEntityId("query", [await fingerprint({ ...query, page }), await datasetFingerprint, await fingerprint({ domestic: options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"], fx: options.fx, asOf, publicationAsOf, aliases: options.aliases, colors: options.colorConfig, ...(mapRefDigest ? { mapRefDigest } : {}) })]);
+  const queryId = clock ? "query_" + clock.prefix + digest.slice("query_".length + publicationClockDigits) : digest;
   let offset = 0;
   if (cursor) {
     const match = /^(query_[a-f0-9]{64}):(\d+)$/.exec(cursor);
@@ -728,12 +802,15 @@ export async function executeJobQuery(inputDataset: AtlasDataset, input: JobQuer
   const { now: ignoredNow, mapReferences: ignoredMapRefs, ...lightComparisonOptions } = options;
   void ignoredNow; void ignoredMapRefs;
   const comparisonKey = mapRefDigest ? { ...lightComparisonOptions, mapRefDigest } : lightComparisonOptions;
-  const key = JSON.stringify([filters, comparisonKey, asOf, publicationAsOf]);
+  const publicationWindow = index && query.publication && publicationAsOf
+    ? (index.publicationPlanKey ??= createPublicationPlanKey(dataset.observations))(query.publication, Date.parse(publicationAsOf))
+    : undefined;
+  const key = JSON.stringify([filters, comparisonKey, asOf, publicationWindow]);
   let plan = index?.plans.get(key);
   if (!plan) {
     const { sort: ignoredSort, mapLevel: ignoredLevel, ...matchingFilters } = filters;
     void ignoredSort; void ignoredLevel;
-    const matchKey = JSON.stringify([matchingFilters, comparisonKey, asOf, publicationAsOf]);
+    const matchKey = JSON.stringify([matchingFilters, comparisonKey, asOf, publicationWindow]);
     let matches = index?.matches.get(matchKey);
     if (!matches) {
       matches = computeMatches(dataset, query, options, asOf, publicationAsOf, index);
@@ -781,9 +858,11 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   const publicationObservations = publicationAsOf ? new Map(dataset.observations.map(row => [row.id, row])) : undefined;
   const publicationTime = publicationAsOf ? Date.parse(publicationAsOf) : NaN;
   const withWordCache = Boolean(index);
-  const alternatives: CompiledCandidate[][] = normalizeSearchText(query.search?.text ?? "").split(" ").filter(Boolean)
-    .map(term => [...new Set([term, ...lookupAliases(term, options.aliases).map(normalizeSearchText).filter(Boolean)])]
-      .map(candidate => compileCandidate(candidate, withWordCache)));
+  const alternatives: SearchTerm[] = normalizeSearchText(query.search?.text ?? "").split(" ").filter(Boolean)
+    .map(term => compileSearchTerm(
+      [...new Set([term, ...lookupAliases(term, options.aliases).map(normalizeSearchText).filter(Boolean)])],
+      withWordCache,
+    ));
   const domestic = new Set(options.domesticCountryCodes ?? ["CN", "HK", "MO", "TW"]);
   const workRegionText = query.workRegionText === undefined ? undefined : normalizeGeographicName(query.workRegionText);
   const workRegionGroups = (query.workRegionGroups ?? []).map((group) => group.map(normalizeGeographicName));
@@ -1052,46 +1131,18 @@ function sortQueryItems(input: JobSearchItem[], query: JobQuery, index?: QueryIn
 }
 
 export function createJobQueryService(repository: { readSnapshot(): Promise<AtlasDataset> }) {
-  // Reuse the indexed view across repeated searches against the same snapshot reference
-  // while guarding against revision or entity-array mutations.
-  const indexes = new WeakMap<AtlasDataset, {
-    revision: number;
-    jobCount: number;
-    companyCount: number;
-    locationCount: number;
-    listingCount: number;
-    observationCount: number;
-    sourceCount: number;
-    index: JobQueryIndex;
-  }>();
+  // Revision and row counts cannot detect in-place edits, nor distinguish
+  // independent owners. Only a validated immutable snapshot is a cache key.
+  const indexes = new WeakMap<AtlasDataset, JobQueryIndex>();
   return {
     search: async (input: JobQueryInput, options?: QueryOptions | ((snapshot: AtlasDataset) => QueryOptions | Promise<QueryOptions>)) => {
       const snapshot = await repository.readSnapshot();
       const resolvedOptions = typeof options === "function" ? await options(snapshot) : options;
-      const cached = indexes.get(snapshot);
-      if (
-        cached
-        && cached.revision === snapshot.revision
-        && cached.jobCount === snapshot.jobs.length
-        && cached.companyCount === snapshot.companies.length
-        && cached.locationCount === snapshot.locations.length
-        && cached.listingCount === snapshot.listings.length
-        && cached.observationCount === snapshot.observations.length
-        && cached.sourceCount === snapshot.sources.length
-      ) {
-        return cached.index.search(input, resolvedOptions);
+      let index = indexes.get(snapshot);
+      if (!index) {
+        index = createJobQueryIndex(snapshot);
+        if (isFrozenValidatedAtlasSnapshot(snapshot)) indexes.set(snapshot, index);
       }
-      const index = createJobQueryIndex(snapshot);
-      indexes.set(snapshot, {
-        revision: snapshot.revision,
-        jobCount: snapshot.jobs.length,
-        companyCount: snapshot.companies.length,
-        locationCount: snapshot.locations.length,
-        listingCount: snapshot.listings.length,
-        observationCount: snapshot.observations.length,
-        sourceCount: snapshot.sources.length,
-        index,
-      });
       return index.search(input, resolvedOptions);
     },
   };

@@ -2,7 +2,7 @@ import { deriveEntityId, includesSearchText, type SourceDefinition } from "@bett
 import { z } from "zod";
 import { plainText, publicUrl } from "./adapters/common.js";
 import { enumerateJobPostingUrls } from "./jobposting-enumeration.js";
-import { discoveryRegion, discoveryRoleScore, matchedOfficialSkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, discoveryRoleScore, mapDiscoveryItems, matchedOfficialSkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
 import { resolveSourceCountryCode, sourcePlace, sourcePlaces } from "./source-country.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
 import { workdayBoardDirectory } from "./employer-group-evidence.js";
@@ -288,7 +288,15 @@ function workdayDeferral(board: Board, cause: WebDiscoveryRequestError, time: nu
 
 export async function discoverWorkdayJobs(input: DiscoverOfficialJobsInput, execution: OfficialJobDiscoveryExecution): Promise<OfficialJobDiscoveryResult> {
   const boards = workdaySearchBoards(execution.registeredSources);
-  const responses = await Promise.allSettled(boards.map(board => searchBoard(board, input, execution)));
+  const responses = await mapDiscoveryItems(
+    boards,
+    4,
+    (board): Promise<PromiseSettledResult<Awaited<ReturnType<typeof searchBoard>>>> =>
+      searchBoard(board, input, execution).then(
+        (value) => ({ status: "fulfilled", value }),
+        (reason) => ({ status: "rejected", reason }),
+      ),
+  );
   execution.context.throwIfCancelled();
   const completed = responses.flatMap(item => item.status === "fulfilled" ? [item.value] : []);
   const missing = boards.length - completed.length, failed = completed.reduce((n, board) => n + board.failures, 0);

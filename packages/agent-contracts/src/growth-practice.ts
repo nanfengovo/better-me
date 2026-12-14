@@ -1,6 +1,6 @@
 import hash from "hash.js";
 import { z } from "zod";
-import { CareerTaskBudgetSchema, CareerTaskStatusSchema, TaskRootLedgerSchema, type TaskLineage } from "./career-task.js";
+import { CareerTaskBudgetSchema, CareerTaskEventTraceSchema, CareerTaskStatusSchema, TaskRootLedgerSchema, type TaskLineage } from "./career-task.js";
 
 const sha256 = (value: string) => hash.sha256().update(value).digest("hex");
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -127,6 +127,7 @@ export type GrowthPracticeTaskCreate = z.input<typeof GrowthPracticeTaskCreateSc
 const EventSchema = z.object({ sequence: z.number().int().positive(), at: z.string(),
   kind: z.enum(["created", "started", "model", "tool_call", "tool_result", "decision", "question", "answer", "draft", "stopped", "budget", "receipt", "fact"]),
   detail: z.string(),
+  trace: CareerTaskEventTraceSchema.optional(),
 }).strict();
 export const GrowthPracticeTaskSchema = z.object({
   kind: z.literal("growth_practice"), id, ownerId: id, workspaceKey: id, objective: z.string().min(1).max(12_000),

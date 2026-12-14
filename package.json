@@ -11,6 +11,7 @@
     "desktop": "pnpm --filter @better-me/desktop dev",
     "desktop:build": "turbo run build --filter=@better-me/desktop --filter=@better-me/web",
     "desktop:dist": "node apps/desktop/scripts/distribute.mjs",
+    "desktop:permissions": "node apps/desktop/scripts/mirror-permissions.mjs",
     "desktop:smoke": "node apps/desktop/scripts/smoke.mjs",
     "test:desktop": "node --import tsx --test apps/desktop/tests/*.test.ts apps/desktop/tests/*.test.cjs",
     "dev:isolated": "pnpm exec turbo run build --filter=@better-me/web^... && pnpm --filter @better-me/web exec node dev-server.mjs --config tests/ui-lab/career-coach-live.config.ts",

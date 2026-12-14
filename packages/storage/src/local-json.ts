@@ -16,6 +16,11 @@ export class StoredDocumentError extends Error {
 
 /** V1 web adapter: structured JSON in localStorage (SQLite/OPFS later behind same port). */
 export class LocalJsonStore implements DocumentStore {
+  private lastOfficialRaw: string | null = null;
+  private lastOfficialSavedAt = Number.NaN;
+  private lastDraftRaw: string | null = null;
+  private lastDraftSavedAt = Number.NaN;
+
   constructor(private readonly key = STORAGE_KEY, private readonly storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = globalThis.localStorage) {}
 
   async load(): Promise<BetterMeDocument | null> {
@@ -29,26 +34,55 @@ export class LocalJsonStore implements DocumentStore {
     }
   }
 
+  private readSavedTimestamp(storageKey: string, isDraft: boolean): number {
+    const raw = this.storage.getItem(storageKey);
+    if (!raw) {
+      if (isDraft) {
+        this.lastDraftRaw = null;
+        this.lastDraftSavedAt = Number.NaN;
+      } else {
+        this.lastOfficialRaw = null;
+        this.lastOfficialSavedAt = Number.NaN;
+      }
+      return Number.NaN;
+    }
+    if (isDraft ? raw === this.lastDraftRaw : raw === this.lastOfficialRaw) {
+      return isDraft ? this.lastDraftSavedAt : this.lastOfficialSavedAt;
+    }
+    let timestamp = Number.NaN;
+    try {
+      const previous = JSON.parse(raw);
+      timestamp = Date.parse(isDraft ? previous.savedAt : previous._betterMeSavedAt);
+    } catch { /* Keep corrupt bytes until a deliberate, validated save. */ }
+    if (isDraft) {
+      this.lastDraftRaw = raw;
+      this.lastDraftSavedAt = timestamp;
+    } else {
+      this.lastOfficialRaw = raw;
+      this.lastOfficialSavedAt = timestamp;
+    }
+    return timestamp;
+  }
+
   async save(doc: BetterMeDocument): Promise<void> {
     const validated = DocumentSchema.parse(doc);
     // Internal commit time keeps a failed/older draft from superseding a newer import.
     // It is stripped by DocumentSchema and never appears in exported JSON backups.
     let newest = Date.now();
-    for (const key of [this.key, `${this.key}:draft:v1`]) {
-      const raw = this.storage.getItem(key);
-      if (raw) {
-        try {
-          const previous = JSON.parse(raw);
-          const timestamp = Date.parse(key === this.key ? previous._betterMeSavedAt : previous.savedAt);
-          if (Number.isFinite(timestamp)) newest = Math.max(newest, timestamp + 1);
-        } catch { /* Keep corrupt bytes until a deliberate, validated save. */ }
-      }
+    for (const [storageKey, isDraft] of [[this.key, false], [`${this.key}:draft:v1`, true]] as const) {
+      const timestamp = this.readSavedTimestamp(storageKey, isDraft);
+      if (Number.isFinite(timestamp)) newest = Math.max(newest, timestamp + 1);
     }
-    this.storage.setItem(this.key, JSON.stringify({ ...validated, _betterMeSavedAt: new Date(newest).toISOString() }));
+    const serialized = JSON.stringify({ ...validated, _betterMeSavedAt: new Date(newest).toISOString() });
+    this.storage.setItem(this.key, serialized);
+    this.lastOfficialRaw = serialized;
+    this.lastOfficialSavedAt = newest;
   }
 
   async clear(): Promise<void> {
     this.storage.removeItem(this.key);
+    this.lastOfficialRaw = null;
+    this.lastOfficialSavedAt = Number.NaN;
   }
 }
 

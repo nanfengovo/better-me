@@ -1,6 +1,8 @@
+import { A2uiCardSchema, A2uiSubmissionSchema, validA2uiSubmission } from "./a2ui.js";
 import { z } from "zod";
-import { AgentExecutionEffortSchema, AgentExecutionSummarySchema } from "./agent-execution-stream.js";
-import { FactOwnershipLevelSchema, ResumeEditContextSchema, ResumeProposalTargetSchema, type ResumeEditContext, type ResumeProposalTarget } from "./index.js";
+import { InterviewBriefingRefSchema } from "./interview-scripts.js";
+import { AgentExecutionEffortSchema, AgentExecutionSummarySchema, ConversationRunTraceSchema } from "./agent-execution-stream.js";
+import { FactOwnershipLevelSchema, ResumeEditContextSchema, ResumeProposalTargetSchema, type ResumeEditContext, type ResumeProposalTarget } from "./resume-edit-context.js";
 const target:z.ZodType<ResumeProposalTarget>=z.lazy(()=>ResumeProposalTargetSchema);
 const editContext:z.ZodType<ResumeEditContext>=z.lazy(()=>ResumeEditContextSchema);
 
@@ -33,6 +35,7 @@ export const ClarificationQuestionSchema = z.object({
   id: z.string().trim().min(1).max(64),
   prompt: z.string().trim().min(1).max(500),
   whyItMatters: z.string().trim().max(360).optional(),
+  recommendedOptionId: z.string().trim().min(1).max(64).optional(),
   selection: z.enum(["single", "multiple"]).default("single"),
   options: z.array(ClarificationOptionSchema).max(8).default([]),
   allowFreeText: z.boolean().default(true),
@@ -95,7 +98,7 @@ export const StrategyBriefingCardSchema = z.object({
   executiveSummary: z.string().trim().min(1).max(900),
   anchors: z.array(StrategyBriefingAnchorSchema).min(1).max(4),
   riskChecklist: z.array(z.string().trim().min(1).max(360)).max(6).default([]),
-  bilingualScripts: z.array(StrategyBilingualScriptSchema).max(4).default([]),
+  bilingualScripts: z.array(StrategyBilingualScriptSchema).max(64).default([]),
   pathMatrix: z.array(StrategyPathTierSchema).max(5).default([]),
   resumeRefactor: z.array(StrategyResumeRefactorItemSchema).max(8).default([]),
   phases: z.array(StrategyPhaseItemSchema).max(6).default([]),
@@ -108,6 +111,42 @@ export const CompanionInterviewNoteSchema = z.object({
 }).strict();
 export type CompanionInterviewNote = z.infer<typeof CompanionInterviewNoteSchema>;
 
+export const HarvestedEngineeringSignalCategorySchema = z.enum([
+  "idempotency_conflict",
+  "retry_recovery",
+  "scheduling_pathfinding",
+  "industrial_protocol",
+  "ai_diagnostic_fallback",
+  "field_tooling_simulation",
+  "local_first_persistence",
+  "observability_audit",
+]);
+export type HarvestedEngineeringSignalCategory = z.infer<typeof HarvestedEngineeringSignalCategorySchema>;
+
+export const HarvestedEngineeringSignalSchema = z.object({
+  category: HarvestedEngineeringSignalCategorySchema,
+  label: z.string().trim().min(1).max(120),
+  summary: z.string().trim().min(1).max(280),
+  evidenceFiles: z.array(z.string().trim().min(1).max(180)).max(6).default([]),
+}).strict();
+export type HarvestedEngineeringSignal = z.infer<typeof HarvestedEngineeringSignalSchema>;
+
+export const HarvestedGitActivitySchema = z.object({
+  firstCommitDate: z.string().trim().max(32).optional(),
+  lastCommitDate: z.string().trim().max(32).optional(),
+  commitCount: z.number().int().nonnegative().optional(),
+  hasUncommittedChanges: z.boolean().optional(),
+}).strict();
+export type HarvestedGitActivity = z.infer<typeof HarvestedGitActivitySchema>;
+
+export const HarvestedTestEvidenceSchema = z.object({
+  testFileCount: z.number().int().nonnegative(),
+  testCaseCount: z.number().int().nonnegative(),
+  frameworks: z.array(z.string().trim().min(1).max(60)).max(8).default([]),
+  benchmarkSignals: z.array(z.string().trim().min(1).max(200)).max(6).default([]),
+}).strict();
+export type HarvestedTestEvidence = z.infer<typeof HarvestedTestEvidenceSchema>;
+
 export const HarvestedProjectEvidenceSchema = z.object({
   id: z.string().trim().min(1).max(120),
   name: z.string().trim().min(1).max(160),
@@ -116,19 +155,48 @@ export const HarvestedProjectEvidenceSchema = z.object({
   readmeSummary: z.string().trim().max(600).optional(),
   publicRepoUrl: HttpUrlSchema.optional(),
   ownershipHint: FactOwnershipLevelSchema.optional(),
+  sourceVerified: z.boolean().optional(),
+  sourceFileCount: z.number().int().nonnegative().optional(),
+  languageBreakdown: z.record(z.string().trim().min(1).max(40), z.number().int().nonnegative()).optional(),
+  gitActivity: HarvestedGitActivitySchema.optional(),
+  testEvidence: HarvestedTestEvidenceSchema.optional(),
+  engineeringSignals: z.array(HarvestedEngineeringSignalSchema).max(10).optional(),
+  domainTags: z.array(z.string().trim().min(1).max(60)).max(8).optional(),
+  depthScore: z.number().int().nonnegative().max(100).optional(),
 }).strict();
 export type HarvestedProjectEvidence = z.infer<typeof HarvestedProjectEvidenceSchema>;
+
+export const ResumeRefactorTrackTagSchema = z.enum(["industrial", "general-fullstack", "ai-application"]);
+export type ResumeRefactorTrackTag = z.infer<typeof ResumeRefactorTrackTagSchema>;
+
+export const ResumeRefactorNewAdditionSchema = z.object({
+  kind: z.enum(["new_project", "new_claim"]),
+  sourceProjectId: z.string().trim().min(1).max(120),
+  experienceId: z.string().trim().min(1).max(160).optional(),
+  projectTitleZh: z.string().trim().min(1).max(200).optional(),
+  projectTitleEn: z.string().trim().max(200).optional(),
+  roleTitleZh: z.string().trim().max(160).optional(),
+  roleTitleEn: z.string().trim().max(160).optional(),
+  periodStart: z.string().trim().max(32).optional(),
+  periodEnd: z.string().trim().max(32).optional(),
+  techStack: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+  simulationOnly: z.boolean().optional(),
+}).strict();
+export type ResumeRefactorNewAddition = z.infer<typeof ResumeRefactorNewAdditionSchema>;
 
 export const ResumeRefactorModuleItemSchema = z.object({
   id: z.string().trim().min(1).max(80),
   sectionLabel: z.string().trim().min(1).max(160),
   targetRef: target.optional(),
+  newAddition: ResumeRefactorNewAdditionSchema.optional(),
   originalText: z.string().max(12_000).optional(),
   proposedZh: z.string().trim().min(1).max(12_000),
   proposedEn: z.string().trim().max(12_000).optional(),
   ownership: FactOwnershipLevelSchema.optional(),
   rationale: z.string().trim().min(1).max(600),
   companionInterviewNote: CompanionInterviewNoteSchema.optional(),
+  evidenceFiles: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+  trackFit: z.array(ResumeRefactorTrackTagSchema).max(3).optional(),
 }).strict();
 export type ResumeRefactorModuleItem = z.infer<typeof ResumeRefactorModuleItemSchema>;
 
@@ -193,11 +261,15 @@ export const AgentActionCardSchema = z.discriminatedUnion("type", [
   ResumeRefactorPlanCardSchema,
   ResumeShareRequestCardSchema,
   VisualArtifactCardSchema,
+  A2uiCardSchema,
 ]);
 export type AgentActionCard = z.infer<typeof AgentActionCardSchema>;
+export const AgentActionTypeSchema = z.enum(AgentActionCardSchema.options.map(card => card.shape.type.value));
 export const AgentMessageReasoningEffortSchema = AgentExecutionEffortSchema;
 export type AgentMessageReasoningEffort = z.infer<typeof AgentMessageReasoningEffortSchema>;
 export const AgentMessageMetaSchema = z.object({
+  // Local source-derived replies are display history, never implicit future model input.
+  localInvestigation: z.literal(true).optional(),
   provider:z.enum(["openai-compatible","gemini","ollama","antigravity","custom"]), providerLabel:z.string().optional(), model:z.string().min(1),
   source:z.enum(["agent-host","browser-direct"]), status:z.enum(["ready","fallback","error","truncated"]),
   completeness:z.enum(["complete","truncated","empty"]).optional(), observedAt:z.string().datetime().optional(), finishReason:z.string().optional(), warning:z.string().optional(),
@@ -205,21 +277,54 @@ export const AgentMessageMetaSchema = z.object({
   effort:AgentMessageReasoningEffortSchema.optional(),
   durationMs:z.number().nonnegative().optional(),
   executionSummary:AgentExecutionSummarySchema.optional(),
+  runTrace:ConversationRunTraceSchema.optional(),
 });
 export type AgentMessageMeta = z.infer<typeof AgentMessageMetaSchema>;
+export const AssistantTextReferenceSchema = z.object({
+  type: z.literal("assistant_text"),
+  messageId: z.string().regex(/\S/),
+  text: z.string().regex(/\S/),
+  sourceLabel: z.string().regex(/\S/).max(200),
+  textOffset: z.number().int().nonnegative().optional(),
+  comment: z.string().optional(),
+}).strict();
+export const ChatReferenceSchema = z.discriminatedUnion("type", [
+  z.object({ type:z.literal("resume_text"), text:z.string().min(1), sourceLabel:z.string().min(1).max(200) }),
+  AssistantTextReferenceSchema,
+]);
+export type ChatReference = z.infer<typeof ChatReferenceSchema>;
+export type AssistantTextReference = Extract<ChatReference, { type: "assistant_text" }>;
+
 export const ChatMessageSchema = z.object({
   id:z.string(), role:z.enum(["user","assistant","system"]), content:z.string(),
   attachments:z.array(z.object({ name:z.string().min(1).max(160), mimeType:z.string().regex(/^image\/(png|jpeg|webp)$/i).max(120), dataUrl:z.string().regex(/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i).max(8_000_000) })).max(3).optional(),
-  references:z.array(z.object({ type:z.literal("resume_text"), text:z.string().min(1), sourceLabel:z.string().min(1).max(200) })).max(5).optional(),
+  references:z.array(ChatReferenceSchema).max(5).optional(),
+  interviewBriefing: InterviewBriefingRefSchema.optional(),
+  // An output requested by a trusted UI affordance is a constraint, never a grant.
+  requestedAction: AgentActionTypeSchema.optional(),
+  a2ui: A2uiSubmissionSchema.optional(),
   actions:z.array(AgentActionCardSchema).optional(), meta:AgentMessageMetaSchema.optional(), createdAt:z.string().optional(),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+export const ChatInvestigationSchema = z.object({
+  // A turn-bound permission for pure computation on selected excerpts only.
+  allowComputation: z.literal(true).optional(),
+  // Explicit single-turn user opt-in allowing a non-local runtimeBinding to read sanitized excerpts of selected folders.
+  allowExternalModel: z.literal(true).optional(),
+  messageId: z.string().min(1).max(300),
+  projects: z.array(z.object({
+    sessionId: z.string().regex(/^ct_[a-f0-9]{32}$/),
+    revision: z.number().int().positive(),
+    grantIds: z.array(z.string().min(1).max(300)).min(1).max(12),
+  }).strict()).min(1).max(12),
+}).strict();
 export const AgentChatContextSchema = z.object({
+  investigation: ChatInvestigationSchema.optional(),
   currentJob:z.object({ title:z.string().optional(), company:z.string().optional(), location:z.string().optional(), description:z.string().optional() }).optional(),
   resumeSummary:z.object({ displayName:z.string().optional(), headline:z.string().optional(), skills:z.array(z.string()).optional(), recentExperience:z.string().optional() }).optional(),
   selectedText:z.string().optional(), resumeEditContext:editContext.optional(),
   sharedMemory:z.string().optional(),
-  harvestedProjects:z.array(HarvestedProjectEvidenceSchema).max(12).optional(),
+  harvestedProjects:z.array(HarvestedProjectEvidenceSchema).max(24).optional(),
   workspaceSignals:z.object({
     referenceDate:z.string().max(32).optional(),
     localMarketNote:z.string().max(600).optional(),
@@ -232,6 +337,21 @@ export function chatTextMaterial(value:{messages:ChatMessage[];context?:AgentCha
   return {...value,messages:value.messages.map(message=>({...message,attachments:message.attachments?.map(({name,mimeType})=>({name,mimeType}))}))};
 }
 export function validChatMaterial(value:{messages:ChatMessage[];context?:AgentChatContext}){
+  // A selection comes from rendered Markdown. Bind its source by ID, but never
+  // treat client-provided text or its label as verified evidence.
+  const priorReplies = new Map<string, ChatMessage>();
+  for (const [index, message] of value.messages.entries()) {
+    if (message.a2ui && (message.role !== "user" || message.content !== "A2UI" || !validA2uiSubmission(value.messages[index - 1], message.a2ui))) return false;
+    if (message.requestedAction && message.role !== "user") return false;
+    if (message.references?.some(reference => reference.type === "assistant_text"
+      && (message.role !== "user" || !priorReplies.has(reference.messageId)))) return false;
+    if (message.interviewBriefing) {
+      const { messageId, actionIndex } = message.interviewBriefing;
+      if (message.role !== "user" || !message.content.trim()
+        || priorReplies.get(messageId)?.actions?.[actionIndex]?.type !== "strategy_briefing") return false;
+    }
+    if (message.role === "assistant") priorReplies.set(message.id, message);
+  }
   const images=value.messages.flatMap(message=>message.attachments??[]);
   return JSON.stringify(chatTextMaterial(value)).length<=1_000_000
     && images.reduce((sum,image)=>sum+image.dataUrl.length,0)<=6_000_000

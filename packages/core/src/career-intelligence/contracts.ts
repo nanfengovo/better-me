@@ -163,6 +163,8 @@ export type CommitteeRunOptions = {
   /** Host must reserve its authoritative root ledger BEFORE every frozen read,
    * including denied/invalid requests. Throwing stops the entire committee. */
   beforeEvidenceRead?: (request: Extract<CommitteeDecision, { kind: "request_evidence" }>["requests"][number]) => Promise<void>;
+  /** Reports the outcome of that same frozen read, without its private excerpt. */
+  afterEvidenceRead?: (returned: boolean) => Promise<void>;
   now?: () => number;
 };
 

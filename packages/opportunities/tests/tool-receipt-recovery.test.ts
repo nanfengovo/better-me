@@ -103,3 +103,21 @@ test("ordinary tools retain interrupted result caching and read effects cannot d
   assert.equal(errorCode(await first), "cancelled"); assert.equal(errorCode(await registry.execute("jobs.synthetic-write", { value: 7 }, context())), "cancelled"); assert.equal(writes, 1);
   assert.throws(() => defineTool({ ...definition, effect: "read-index", recoverInterrupted: () => ({ committed: 7 }) })); release.resolve({ committed: 7 });
 });
+
+test("cancellation while deriving an accepted selection must not reserve or execute its write", async () => {
+  let calls = 0;
+  const registry = createToolRegistry([defineTool({
+    name: "jobs.synthetic-write", version: 1, description: "Synthetic confirmed selection",
+    effect: "local-write", inputSchema, outputSchema,
+    receiptFingerprint: input => String(input.value),
+    execute(input, ctx) { ctx.throwIfCancelled(); calls++; return { committed: input.value }; },
+    recoverInterrupted: () => undefined,
+  })]);
+  const controller = new AbortController();
+  const pending = registry.execute("jobs.synthetic-write", { value: 8 }, context("selected", { signal: controller.signal }));
+  controller.abort();
+  assert.equal(errorCode(await pending), "cancelled");
+  assert.equal(calls, 0);
+  assert.equal((await registry.execute("jobs.synthetic-write", { value: 8 }, context("selected"))).ok, true);
+  assert.equal(calls, 1);
+});

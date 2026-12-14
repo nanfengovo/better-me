@@ -20,6 +20,28 @@ const ResumeEditFieldSchema = z.object({
   text: z.string().min(1).max(12_000),
 });
 
+/** Non-PII physical PDF text-layer & clickable link preflight summary. */
+export const PdfAtsPreflightDiagnosticSchema = z.object({
+  numPages: z.number().int().nonnegative().max(100),
+  extractedCharCount: z.number().int().nonnegative(),
+  clickableLinkCount: z.number().int().nonnegative(),
+  vectorPathOpCount: z.number().int().nonnegative(),
+  rasterImageOpCount: z.number().int().nonnegative(),
+  fontTextOpCount: z.number().int().nonnegative(),
+  diagnosis: z.enum(["ok", "vector_outlined", "scanned_image", "sparse_text"]),
+  severity: z.enum(["ok", "warn", "critical"]),
+}).strict();
+export type PdfAtsPreflightDiagnostic = z.infer<typeof PdfAtsPreflightDiagnosticSchema>;
+
+/** Deterministic cross-audit findings comparing authorized resume facts against user-scanned local repositories. */
+export const RepoCrossAuditSummarySchema = z.object({
+  omittedHighValueProjects: z.array(z.string().max(360)).max(8).default([]),
+  stackAndTimelineMismatches: z.array(z.string().max(360)).max(8).default([]),
+  understatedMechanisms: z.array(z.string().max(400)).max(10).default([]),
+  recommendedTrackOrdering: z.array(z.string().max(360)).max(4).default([]),
+}).strict();
+export type RepoCrossAuditSummary = z.infer<typeof RepoCrossAuditSummarySchema>;
+
 /** Deterministic, PII-free career & ATS diagnostic signals derived locally from authorized resume facts. */
 export const CareerDiagnosticSnapshotSchema = z.object({
   referenceDate: z.string().max(32).optional(),
@@ -36,6 +58,10 @@ export const CareerDiagnosticSnapshotSchema = z.object({
   onsiteStigmaSignals: z.array(z.string().max(360)).max(12).default([]),
   educationSignals: z.array(z.string().max(360)).max(8).default([]),
   portfolioAssets: z.array(z.string().max(360)).max(12).default([]),
+  pdfAtsPreflight: PdfAtsPreflightDiagnosticSchema.optional(),
+  bilingualConflicts: z.array(z.string().max(360)).max(12).optional(),
+  credibilityRisks: z.array(z.string().max(360)).max(12).optional(),
+  repoCrossAudit: RepoCrossAuditSummarySchema.optional(),
 });
 export type CareerDiagnosticSnapshot = z.infer<typeof CareerDiagnosticSnapshotSchema>;
 

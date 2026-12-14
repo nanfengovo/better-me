@@ -21,6 +21,7 @@ const replacementSchema = z.object({
 export type CareerTaskResumeReplacement = z.infer<typeof replacementSchema>;
 
 const commandSchema = z.object({ taskId: id, sourceResumeId: id, sourceFingerprint: hash, approvalHash: hash.optional(),
+  omittedClaimIds: z.array(id).min(1).optional(),
   name: z.string().trim().min(1).max(500), job: CareerTaskJobSchema, patches: z.array(patch).max(100), replacement: replacementSchema.optional(),
   approvedPatchIds: z.array(id).min(1).max(100).optional() }).strict();
 export type CareerTaskResumePatch = z.infer<typeof patch>;
@@ -59,7 +60,7 @@ function commandParts(input: CareerTaskResumeCommand) {
   const parsed = commandSchema.safeParse(input);
   if (!parsed.success) fail("invalid_command");
   const { approvalHash: supplied, approvedPatchIds, ...command } = parsed.data;
-  if (command.replacement ? (command.patches.length > 0 || approvedPatchIds) : !command.patches.length) fail("invalid_command");
+  if (command.replacement ? (command.patches.length > 0 || approvedPatchIds || command.omittedClaimIds) : !command.patches.length) fail("invalid_command");
   if (approvedPatchIds && (approvedPatchIds.length !== command.patches.length || new Set(approvedPatchIds).size !== approvedPatchIds.length)) fail("invalid_command");
   // Preserve compatibility with pre-selection-metadata receipts. The host draft hash binds
   // the patch IDs; this hash independently binds each selected target, text and evidence.
@@ -126,6 +127,18 @@ function applyReplacement(frozen: FactBase, source: ResumeView, replacement: Car
   ordered.splice(sameOwner ? ordered.indexOf(previous.claim) : 0, 0, chosen.claim);
 }
 
+/** Filter only the visible claims. A removed last bullet must also remove the empty heading. */
+export function careerDeliveryView(source: ResumeView, displayed: ReturnType<typeof projectResume>, ids: string[]): ResumeView {
+  if (!ids.length) return source;
+  const omitted = new Set(ids);
+  const visible = displayed.experiences.flatMap(exp => exp.claims.map(claim => claim.id));
+  if (omitted.size !== ids.length || visible.filter(id => omitted.has(id)).length !== omitted.size ||
+    ids.some(id => !visible.includes(id))) fail("target_outside_view");
+  return { ...source, claimSelection: "selected", includedClaimIds: visible.filter(id => !omitted.has(id)),
+    experienceSelection: "selected", includedExperienceIds: displayed.experiences.filter(exp =>
+      !exp.claims.length || exp.claims.some(claim => !omitted.has(claim.id))).map(exp => exp.id) };
+}
+
 /** Returns an atomic local document change; a persisted business receipt is not acknowledged until read-back. */
 export async function createCareerTaskResume(document: RecoveryDocument, input: CareerTaskResumeCommand, now = new Date().toISOString()): Promise<{
   document: RecoveryDocument; receipt: CareerTaskResumeReceipt; reused: boolean; editionState: "as_saved" | "edited_since_save";
@@ -151,6 +164,11 @@ export async function createCareerTaskResume(document: RecoveryDocument, input: 
   const source: ResumeView = { ...styleAndSelection, isolatedFactBase: frozen };
   if (await viewFingerprint(document.documentId, frozen, source) !== command.sourceFingerprint) fail("source_changed");
   const displayed = projectResume(frozen, source);
+  if (command.omittedClaimIds) {
+    const ids = command.omittedClaimIds;
+    if (command.patches.some(p => p.targetRef.kind === "claim_text" && ids.includes(p.targetRef.claimId))) fail("target_outside_view");
+    Object.assign(source, careerDeliveryView(source, displayed, ids));
+  }
   if (command.replacement) applyReplacement(frozen, source, command.replacement, displayed);
   const textStyles = source.textStyles;
   const seen = new Set<string>();
@@ -177,13 +195,33 @@ export async function createCareerTaskResume(document: RecoveryDocument, input: 
       else delete textStyles[field];
     }
   }
+  const formatted = projectResume(frozen, source);
+  if (duplicatesHeadline(formatted)) source.profileVisibility = { ...source.profileVisibility, targetRoles: false };
   const resumeId = `career-${command.taskId.length <= 160 ? command.taskId : await digest(command.taskId)}`;
   if (document.resumeViews.some(v => v.id === resumeId)) fail("task_conflict");
   const view: ResumeView = { ...source, id: resumeId, name: command.name, targetJdId: command.job.id,
     ...(textStyles && { textStyles }), isolatedFactBase: frozen, updatedAt: now };
   const snapshotHash = await viewFingerprint(document.documentId, document.factBase, view);
   const receipt: CareerTaskResumeReceipt = { id: `resume-receipt:${command.taskId}`, taskId: command.taskId, resumeId, sourceResumeId: source.id,
-    sourceFingerprint: command.sourceFingerprint, approvalHash, contentHash, snapshotHash, ...(approvedPatchIds && { approvedPatchIds }), job: command.job, savedAt: now };
+    sourceFingerprint: command.sourceFingerprint, approvalHash, contentHash, snapshotHash, ...(approvedPatchIds && { approvedPatchIds }),
+    ...(command.omittedClaimIds && { omittedClaimIds: command.omittedClaimIds }), job: command.job, savedAt: now };
   view.careerTaskReceipt = receipt;
   return { document: { ...document, activeResumeId: resumeId, resumeViews: [...document.resumeViews, view] }, receipt: structuredClone(receipt), reused: false, editionState: "as_saved" };
+}
+
+export function duplicatesHeadline(resume: ReturnType<typeof projectResume>) {
+  const { headline, targetRoles } = resume.profile;
+  return !!headline && targetRoles.length === 1 && headline.trim().toLowerCase() === targetRoles[0]!.trim().toLowerCase();
+}
+
+export function missingEnglishParts(resume: ReturnType<typeof projectResume>) {
+  const visible = [resume.profile.headline, resume.educationSummary, resume.profile.education, resume.profile.location,
+    ...resume.profile.targetRoles, ...resume.profile.traits, ...(resume.skills ?? []),
+    ...resume.profile.links.map(link => link.label),
+    ...resume.experiences.flatMap(exp => [exp.org, exp.title, exp.projectName, ...exp.techStack, ...exp.claims.map(claim => claim.text)])];
+  return [...new Set(visible.filter((text): text is string => !!text && /\p{Script=Han}/u.test(text)))];
+}
+
+export function isEnglishAtsObjective(objective: string) {
+  return /英文(?:简历|版|.{0,30}ATS)|(?:用|输出|生成|改成|写成)英文|English\s+(?:ATS|resume|CV|version)|(?:in|into) English\b|外企 ATS 规范/iu.test(objective);
 }

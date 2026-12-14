@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /** These are wire contracts. Parsing never supplies invented domain values. */
-export const EntityIdSchema = z.string().min(1).max(240).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
+export const EntityIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,239}$/);
 export const TimestampSchema = z.string().datetime({ offset: true }).max(64);
 export const RevisionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const CountryCodeSchema = z.string().regex(/^[A-Z]{2}$/);
@@ -433,22 +433,24 @@ export type DatasetReferenceIssue = {
 /** Public for repositories that validate transactions without reparsing large unchanged text. */
 export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetReferenceIssue[] {
   const issues: DatasetReferenceIssue[] = [];
-  const tables = ["sources", "companies", "jobs", "locations", "compensations", "listings", "observations", "snapshots"] as const;
-  const ids: Record<typeof tables[number], Set<string>> = {
-    sources: new Set(), companies: new Set(), jobs: new Set(), locations: new Set(),
-    compensations: new Set(), listings: new Set(), observations: new Set(), snapshots: new Set(),
-  };
-  for (let t = 0; t < tables.length; t++) {
-    const table = tables[t]!;
-    const rows = dataset[table];
-    const tableIds = ids[table];
+  // The same lookup detects duplicate IDs, validates references and
+  // resolves linked entities. Preserve table order for diagnostics.
+  function byId<T extends { id: string } | SourceDefinition>(table: string, rows: readonly T[]) {
+    const result = new Map<string, T>();
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index]!;
-      const id = table === "sources" ? (row as SourceDefinition).sourceId : (row as { id: string }).id;
-      if (tableIds.has(id)) issues.push({ code: "duplicate-id", path: [table, index], message: `Duplicate ${table} ID: ${id}` });
-      tableIds.add(id);
+      const id = "id" in row ? row.id : row.sourceId;
+      if (result.has(id)) issues.push({ code: "duplicate-id", path: [table, index], message: 'Duplicate ' + table + ' ID: ' + id });
+      result.set(id, row);
     }
+    return result;
   }
+  const ids = {
+    sources: byId("sources", dataset.sources), companies: byId("companies", dataset.companies),
+    jobs: byId("jobs", dataset.jobs), locations: byId("locations", dataset.locations),
+    compensations: byId("compensations", dataset.compensations), listings: byId("listings", dataset.listings),
+    observations: byId("observations", dataset.observations), snapshots: byId("snapshots", dataset.snapshots),
+  };
   const observationIds = ids.observations;
   const checkEvidenceRefs = (refs: readonly EvidenceRef[], buildBasePath: () => Array<string | number>) => {
     for (let i = 0; i < refs.length; i++) {
@@ -478,16 +480,6 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
       }
     }
   }
-  const listingById = new Map<string, SourceListing>();
-  for (let i = 0; i < dataset.listings.length; i++) { const r = dataset.listings[i]!; listingById.set(r.id, r); }
-  const jobById = new Map<string, CanonicalJob>();
-  for (let i = 0; i < dataset.jobs.length; i++) { const r = dataset.jobs[i]!; jobById.set(r.id, r); }
-  const observationById = new Map<string, SourceObservation>();
-  for (let i = 0; i < dataset.observations.length; i++) { const r = dataset.observations[i]!; observationById.set(r.id, r); }
-  const snapshotById = new Map<string, JdSnapshot>();
-  for (let i = 0; i < dataset.snapshots.length; i++) { const r = dataset.snapshots[i]!; snapshotById.set(r.id, r); }
-  const compensationById = new Map<string, Compensation>();
-  for (let i = 0; i < dataset.compensations.length; i++) { const r = dataset.compensations[i]!; compensationById.set(r.id, r); }
   const listingObservationSetCache = new Map<string, Set<string>>();
   const listingHasObservation = (listing: SourceListing, obsId: string): boolean => {
     const list = listing.observationIds;
@@ -511,7 +503,7 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
     for (let i = 0; i < job.compensationIds.length; i++) {
       const id = job.compensationIds[i]!;
       if (!ids.compensations.has(id)) issues.push({ code: "missing-reference", path: ["jobs", index, "compensationIds", i], message: `Missing compensations reference: ${id}` });
-      const compLocs = compensationById.get(id)?.locationIds;
+      const compLocs = ids.compensations.get(id)?.locationIds;
       if (compLocs?.length) {
         const hasMissing = job.locationIds.length > 16
           ? (() => { jobLocationSet ??= new Set(job.locationIds); return compLocs.some(locId => !jobLocationSet!.has(locId)); })()
@@ -529,14 +521,14 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
         issues.push({ code: "inconsistent-reference", path: ["jobs", index, "listingIds", i], message: "A source listing cannot belong to multiple canonical jobs." });
       }
       listingOwners.set(id, job.id);
-      const listing = listingById.get(id);
+      const listing = ids.listings.get(id);
       if (listing?.canonicalJobId && listing.canonicalJobId !== job.id) {
         issues.push({ code: "inconsistent-reference", path: ["jobs", index, "listingIds", i], message: "Listing belongs to a different canonical job." });
       }
     }
     if (job.selectedSnapshotId) {
       if (!ids.snapshots.has(job.selectedSnapshotId)) issues.push({ code: "missing-reference", path: ["jobs", index, "selectedSnapshotId"], message: `Missing snapshots reference: ${job.selectedSnapshotId}` });
-      const snapshot = snapshotById.get(job.selectedSnapshotId);
+      const snapshot = ids.snapshots.get(job.selectedSnapshotId);
       if (snapshot && !job.listingIds.includes(snapshot.listingId)) {
         issues.push({ code: "inconsistent-reference", path: ["jobs", index, "selectedSnapshotId"], message: "Selected snapshot is not from this job's listings." });
       }
@@ -581,7 +573,7 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
     }
     if (listing.canonicalJobId) {
       if (!ids.jobs.has(listing.canonicalJobId)) issues.push({ code: "missing-reference", path: ["listings", index, "canonicalJobId"], message: `Missing jobs reference: ${listing.canonicalJobId}` });
-      const owner = jobById.get(listing.canonicalJobId);
+      const owner = ids.jobs.get(listing.canonicalJobId);
       if (owner && !owner.listingIds.includes(listing.id)) {
         issues.push({ code: "inconsistent-reference", path: ["listings", index, "canonicalJobId"], message: "Canonical job does not include this listing." });
       }
@@ -589,7 +581,7 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
     for (let i = 0; i < listing.observationIds.length; i++) {
       const id = listing.observationIds[i]!;
       if (!observationIds.has(id)) issues.push({ code: "missing-reference", path: ["listings", index, "observationIds", i], message: `Missing observations reference: ${id}` });
-      const obsListingId = observationById.get(id)?.listingId;
+      const obsListingId = ids.observations.get(id)?.listingId;
       if (obsListingId !== undefined && obsListingId !== listing.id) {
         issues.push({ code: "inconsistent-reference", path: ["listings", index, "observationIds", i], message: "Observation belongs to a different listing." });
       }
@@ -598,13 +590,13 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
   for (let index = 0; index < dataset.observations.length; index++) {
     const observation = dataset.observations[index]!;
     if (!ids.listings.has(observation.listingId)) issues.push({ code: "missing-reference", path: ["observations", index, "listingId"], message: `Missing listings reference: ${observation.listingId}` });
-    const listing = listingById.get(observation.listingId);
+    const listing = ids.listings.get(observation.listingId);
     if (listing && !listingHasObservation(listing, observation.id)) {
       issues.push({ code: "inconsistent-reference", path: ["observations", index, "listingId"], message: "Listing does not include this observation." });
     }
     if (observation.snapshotId) {
       if (!ids.snapshots.has(observation.snapshotId)) issues.push({ code: "missing-reference", path: ["observations", index, "snapshotId"], message: `Missing snapshots reference: ${observation.snapshotId}` });
-      const snapshot = snapshotById.get(observation.snapshotId);
+      const snapshot = ids.snapshots.get(observation.snapshotId);
       if (snapshot && snapshot.listingId !== observation.listingId) {
         issues.push({ code: "inconsistent-reference", path: ["observations", index, "snapshotId"], message: "Snapshot and observation belong to different listings." });
       }
@@ -614,7 +606,7 @@ export function validateAtlasDatasetReferences(dataset: AtlasDataset): DatasetRe
     const snapshot = dataset.snapshots[index]!;
     if (!ids.listings.has(snapshot.listingId)) issues.push({ code: "missing-reference", path: ["snapshots", index, "listingId"], message: `Missing listings reference: ${snapshot.listingId}` });
     if (!observationIds.has(snapshot.observationId)) issues.push({ code: "missing-reference", path: ["snapshots", index, "observationId"], message: `Missing observations reference: ${snapshot.observationId}` });
-    const observation = observationById.get(snapshot.observationId);
+    const observation = ids.observations.get(snapshot.observationId);
     if (observation && observation.listingId !== snapshot.listingId) {
       issues.push({ code: "inconsistent-reference", path: ["snapshots", index, "observationId"], message: "Snapshot and observation belong to different listings." });
     }

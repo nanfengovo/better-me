@@ -64,6 +64,9 @@ export type ToolDefinition<I = unknown, O = unknown> = {
   readonly outputSchema: z.ZodType<O, unknown>;
   readonly effect: ToolEffect;
   readonly execute: (input: I, context: ToolHandlerContext) => O | Promise<O>;
+  /** Opt-in for re-previewable writes. Verify the preview before returning the
+   * durable operation identity. Undefined retains exact-body idempotency. */
+  readonly receiptFingerprint?: (input: I) => string | undefined;
   /** Trusted, read-only durable-receipt lookup after a failed write result. Never resubmit the mutation here. */
   readonly recoverInterrupted?: (input: I, context: ToolHandlerContext) => O | undefined | Promise<O | undefined>;
 };
@@ -90,6 +93,7 @@ export function defineTool<I, O>(definition: ToolDefinition<I, O>): ToolDefiniti
     || typeof definition.description !== "string" || !definition.description.trim() || definition.description.length > 2_000
     || !TOOL_EFFECTS.includes(definition.effect) || typeof definition.execute !== "function"
     || !(definition.inputSchema instanceof z.ZodType) || !(definition.outputSchema instanceof z.ZodType)
+    || definition.receiptFingerprint !== undefined && (typeof definition.receiptFingerprint !== "function" || definition.effect !== "local-write" || !definition.recoverInterrupted)
     || definition.recoverInterrupted !== undefined && (typeof definition.recoverInterrupted !== "function" || !["local-write", "external-action"].includes(definition.effect))) {
     throw new ToolError("invalid-input");
   }
@@ -221,7 +225,7 @@ function detachedResult<O>(result: ToolResult, requestId: string): ToolResult<O>
   return { ...JSON.parse(JSON.stringify(result)), requestId } as ToolResult<O>;
 }
 
-async function awaitReceipt(pending: Promise<ToolResult>, context: TrustedToolContext, deadline: number): Promise<ToolResult> {
+async function withinDeadline<T>(pending: Promise<T>, context: TrustedToolContext, deadline: number): Promise<T> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const interrupted = new Promise<never>((_resolve, reject) => {
@@ -238,6 +242,7 @@ async function awaitReceipt(pending: Promise<ToolResult>, context: TrustedToolCo
 }
 
 const immutableToolOutputs = new WeakSet<object>();
+const uncachedOutputSchemas = new WeakMap<object, z.ZodTypeAny>();
 const immutableValidatedJson = new WeakMap<object, { text: string; bytes: number; utf8?: Uint8Array; schema?: z.ZodTypeAny }>();
 const utf8ByteEncoder = new TextEncoder();
 
@@ -262,12 +267,16 @@ function deepFreezeValue(value: object, seen = new Set<object>()): void {
 
 /** Deep-freeze a read-only tool output so repeated executions returning the same
  * immutable object can reuse its validated JSON serialization safely. */
-export function markImmutableToolOutput<T extends object>(value: T, options?: { prevalidatedSchema?: z.ZodTypeAny }): T {
+export function markImmutableToolOutput<T extends object>(value: T, options?: { prevalidatedSchema?: z.ZodTypeAny; cacheSerialization?: boolean }): T {
   if (!immutableToolOutputs.has(value)) {
     deepFreezeValue(value);
     immutableToolOutputs.add(value);
   }
-  if (options?.prevalidatedSchema && !immutableValidatedJson.has(value)) {
+  if (options?.prevalidatedSchema && options.cacheSerialization === false) {
+    // Full exports can approach the entire response budget. Keep the trusted
+    // schema identity, never a second resident copy in text and UTF-8.
+    uncachedOutputSchemas.set(value, options.prevalidatedSchema);
+  } else if (options?.prevalidatedSchema && !immutableValidatedJson.has(value)) {
     const text = JSON.stringify(value);
     const bytes = utf8ByteEncoder.encode(text).byteLength;
     immutableValidatedJson.set(value, { text, bytes, schema: options.prevalidatedSchema });
@@ -350,7 +359,13 @@ export function createToolRegistry(
       const mutating = tool.effect === "local-write" || tool.effect === "external-action";
       if (mutating && !trusted.data.idempotencyKey) throw new ToolError("invalid-context");
       const receiptKey = mutating ? JSON.stringify([trusted.data.actorScope, tool.name, trusted.data.idempotencyKey]) : undefined;
-      const signature = JSON.stringify([tool.version, inputText]);
+      const validated = tool.receiptFingerprint
+        ? await withinDeadline(tool.inputSchema.safeParseAsync(JSON.parse(inputText)), context, deadline)
+        : undefined;
+      if (context.signal.aborted) throw new ToolError("cancelled");
+      if (validated && !validated.success) throw new ToolError("invalid-input");
+      const fingerprint = validated ? tool.receiptFingerprint!(validated.data) : undefined;
+      const signature = JSON.stringify([tool.version, fingerprint === undefined ? "body" : "intent", fingerprint ?? inputText]);
       if (Date.now() >= deadline) throw new ToolError("timeout");
       let recoveryOf: Extract<ToolResult, { ok: false }> | undefined;
       if (receiptKey) {
@@ -363,13 +378,16 @@ export function createToolRegistry(
           // Refresh LRU position for active receipts before awaiting.
           receipts.delete(receiptKey);
           receipts.set(receiptKey, existing);
-          const result = await awaitReceipt(existing.pending, context, deadline);
+          const result = await withinDeadline(existing.pending, context, deadline);
           if (context.signal.aborted) throw new ToolError("cancelled");
           if (Date.now() >= deadline) throw new ToolError("timeout");
           if (receipts.get(receiptKey) !== existing) continue;
           // The write may have committed before cancellation, serialization, schema or budget
           // validation failed. Lookup is read-only for any cached failure; absent a receipt the
           // original failure remains and the mutation is never submitted a second time.
+          // A verified preview can retry a rejected CAS. The write handler checks the
+          // durable receipt first and the current revision again inside the transaction.
+          if (!result.ok && result.error.code === "stale-version" && fingerprint !== undefined) break;
           if (!result.ok && tool.recoverInterrupted) { recoveryOf = result; break; }
           if (result.ok) validateJsonValue(result.value, "invalid-output", trusted.data.budget.bytes);
           const detached = detachedResult(result, requestId);
@@ -386,6 +404,7 @@ export function createToolRegistry(
         let abortCode: "cancelled" | "timeout" = "cancelled";
         const forwardAbort = () => controller.abort();
         context.signal.addEventListener("abort", forwardAbort, { once: true });
+        if (context.signal.aborted) forwardAbort();
         const timeout = setTimeout(() => { abortCode = "timeout"; controller.abort(); }, Math.max(0, deadline - Date.now()));
         let requests = 0;
         let bytes = 0;
@@ -413,7 +432,7 @@ export function createToolRegistry(
         try {
           const work = async () => {
             check();
-            const parsed = await tool.inputSchema.safeParseAsync(JSON.parse(inputText));
+            const parsed = validated ?? await tool.inputSchema.safeParseAsync(JSON.parse(inputText));
             if (!parsed.success) throw new ToolError("invalid-input");
             check();
             const output: unknown = recoveryOf ? await tool.recoverInterrupted!(parsed.data, handlerContext) : await tool.execute(parsed.data, handlerContext);
@@ -435,6 +454,12 @@ export function createToolRegistry(
               if (cacheEntry.bytes > trusted.data.budget.bytes - bytes) throw new ToolError("budget-exceeded");
               serialized = cacheEntry.text;
               serializedBytes = cacheEntry.bytes;
+            } else if (toolCache && isImmutableToolOutput(output) && uncachedOutputSchemas.get(output) === tool.outputSchema) {
+              // Check the JSON shape and stop at the current byte ceiling before
+              // materializing the response. The repository validated the schema.
+              const encoded = jsonText(output, "invalid-output", trusted.data.budget.bytes - bytes, false);
+              serialized = encoded.text;
+              serializedBytes = encoded.bytes;
             } else {
               // Validate before and after parsing: coercions must not conceal an unserializable service result.
               validateJsonValue(output, "invalid-output", trusted.data.budget.bytes - bytes);

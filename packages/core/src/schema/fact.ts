@@ -101,6 +101,20 @@ export const ProfileSchema = z.object({
 
 export type Profile = z.infer<typeof ProfileSchema>;
 
+/** Non-PII physical PDF text-layer & link preflight telemetry captured on import. */
+export const PdfAtsPreflightSummarySchema = z.object({
+  numPages: z.number().int().nonnegative(),
+  extractedCharCount: z.number().int().nonnegative(),
+  clickableLinkCount: z.number().int().nonnegative(),
+  vectorPathOpCount: z.number().int().nonnegative(),
+  rasterImageOpCount: z.number().int().nonnegative(),
+  fontTextOpCount: z.number().int().nonnegative(),
+  diagnosis: z.enum(["ok", "vector_outlined", "scanned_image", "sparse_text"]),
+  severity: z.enum(["ok", "warn", "critical"]),
+});
+
+export type PdfAtsPreflightSummary = z.infer<typeof PdfAtsPreflightSummarySchema>;
+
 /** Import evidence for review; excluded from the projected resume. */
 export const ResumeImportSourceSchema = z.object({
   fileName: z.string().min(1),
@@ -111,6 +125,8 @@ export const ResumeImportSourceSchema = z.object({
   /** Model transcription is a review aid, not ground truth from the original image. */
   ocrText: z.string().optional(),
   unparsedLines: z.array(z.string()),
+  /** Physical PDF text-layer & clickable link diagnosis (retained even when OCR rescued text). */
+  pdfAtsPreflight: PdfAtsPreflightSummarySchema.optional(),
 });
 
 export type ResumeImportSource = z.infer<typeof ResumeImportSourceSchema>;
