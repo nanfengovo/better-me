@@ -24,6 +24,7 @@ test("app sync prunes only verified complete backups and honors an in-progress s
   await Promise.all([
     copyFile(new URL("../../../scripts/sync-local-desktop-dist.mjs", import.meta.url), script),
     writeFile(join(target, "index.html"), "original"),
+    writeFile(join(target, "synthetic-resume.docx"), "preserve this synthetic document"),
     writeFile(join(desktop, "main", "index.cjs"), "fixture main"),
     writeFile(join(desktop, "preload", "index.cjs"), "fixture preload"),
     writeFile(join(partial, "keep.txt"), "partial copy"),
@@ -38,15 +39,18 @@ test("app sync prunes only verified complete backups and honors an in-progress s
     assert.equal(await readFile(join(target, "index.html"), "utf8"), "original");
   } finally { lock.close(); }
   const receipts = [];
-  for (let generation = 0; generation < 4; generation++) {
+  for (let generation = 0; generation < 8; generation++) {
     await writeFile(join(web, "index.html"), `build ${generation}`);
     receipts.push(JSON.parse((await launch()).stdout));
   }
   assert.equal(receipts.at(-1).prunedBackups, 1);
-  assert.equal(await readFile(join(target, "index.html"), "utf8"), "build 3");
-  assert.equal(await readFile(join(receipts[3].backup, "index.html"), "utf8"), "build 2");
-  assert.equal(await readFile(join(receipts[2].backup, "index.html"), "utf8"), "build 1");
-  for (const receipt of receipts.slice(0, 2)) await assert.rejects(readFile(join(receipt.backup, "index.html")), { code: "ENOENT" });
+  assert.equal(await readFile(join(target, "index.html"), "utf8"), "build 7");
+  for (const [index, receipt] of receipts.slice(-5).entries()) {
+    assert.equal(await readFile(join(receipt.backup, "index.html"), "utf8"), `build ${index + 2}`);
+  }
+  // Even a correctly marked, unchanged backup is ineligible if it contains a document.
+  assert.equal(await readFile(join(receipts[0].backup, "synthetic-resume.docx"), "utf8"), "preserve this synthetic document");
+  for (const receipt of receipts.slice(1, 3)) await assert.rejects(readFile(join(receipt.backup, "index.html")), { code: "ENOENT" });
   assert.equal(await readFile(join(partial, "keep.txt"), "utf8"), "partial copy");
   assert.equal(await readFile(join(legacy, "keep.txt"), "utf8"), "unmarked rollback");
 });

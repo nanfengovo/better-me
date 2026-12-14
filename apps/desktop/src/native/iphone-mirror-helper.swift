@@ -665,8 +665,8 @@ private func resolveHostApplication(
 
 private func runHideBehindCommand(args: [String]) {
   // NEVER minimize or hide com.apple.ScreenContinuity (minimizing/hiding pauses ScreenCaptureKit!).
-  // Instead, tuck iPhone Mirroring behind the user's host window and activate the host app
-  // while continuing full 60fps Retina ScreenCaptureKit capture.
+  // Keep the capture source on screen, covered by the host. Never switch apps
+  // when another application already has focus.
   var parkX: Double?
   var parkY: Double?
   var idx = 0
@@ -736,6 +736,11 @@ private func runHideBehindCommand(args: [String]) {
     }
   }
 
+  guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == iphoneMirroringBundleId,
+        preferredHostAppNames.contains(where: { matchesHostAppCandidate(resolved.app, candidate: $0) }) else {
+    emitRawJson(["ok": true])
+    return
+  }
   activateRunningApp(resolved.app)
 
   let rawName = resolved.app.localizedName
@@ -746,24 +751,6 @@ private func runHideBehindCommand(args: [String]) {
     "ok": true,
     "activatedApp": cleanName.isEmpty ? "BetterMe" : cleanName
   ])
-}
-
-private func runShowNativeCommand() {
-  let (_, mirrorWin) = inspectMirroringState()
-  let runningContinuity = NSRunningApplication.runningApplications(withBundleIdentifier: iphoneMirroringBundleId)
-    .first(where: { !$0.isTerminated })
-    ?? mirrorWin.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
-
-  guard let continuityApp = runningContinuity, !continuityApp.isTerminated else {
-    emitRawJson(["ok": false, "error": "mirror_app_not_running"])
-    return
-  }
-
-  activateRunningApp(continuityApp)
-  if AXIsProcessTrusted(), let mainWin = findMainMirrorAxWindow(pid: continuityApp.processIdentifier) {
-    _ = AXUIElementPerformAction(mainWin.element, kAXRaiseAction as CFString)
-  }
-  emitRawJson(["ok": true])
 }
 
 private func runRequestPermissionCommand(pane: String) {
@@ -877,535 +864,35 @@ private func mapNormalizedPoint(
   )
 }
 
-private func activateContinuityIfNeeded(
-  pid: pid_t,
-  lastActivatedAt: inout TimeInterval,
-  minInterval: TimeInterval = 0.2,
-  waitUntilActive: Bool = true,
-  postActiveSettleSec: TimeInterval = 0.010
-) {
-  guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-  let now = ProcessInfo.processInfo.systemUptime
-  let wasAlreadyActive = app.isActive
-  if wasAlreadyActive && (now - lastActivatedAt) < max(minInterval, 0.25) {
-    return
-  }
-  if !wasAlreadyActive && (now - lastActivatedAt) < minInterval {
-    return
-  }
-  lastActivatedAt = now
-  if !wasAlreadyActive {
-    activateRunningApp(app)
-    if AXIsProcessTrusted(), let mainWin = findMainMirrorAxWindow(pid: pid) {
-      _ = AXUIElementPerformAction(mainWin.element, kAXRaiseAction as CFString)
-    }
-  }
-  if waitUntilActive {
-    if !wasAlreadyActive {
-      for _ in 0..<12 {
-        if NSRunningApplication(processIdentifier: pid)?.isActive == true || app.isActive {
-          break
-        }
-        Thread.sleep(forTimeInterval: 0.004)
-      }
-      if postActiveSettleSec > 0 {
-        Thread.sleep(forTimeInterval: postActiveSettleSec)
-      }
-    }
-  } else if !wasAlreadyActive {
-    Thread.sleep(forTimeInterval: 0.010)
-  }
-}
-
-private func postKeyStroke(
-  source: CGEventSource?,
-  pid: pid_t,
-  keyCode: CGKeyCode,
-  flags: CGEventFlags,
-  lastActivatedAt: inout TimeInterval
-) -> Bool {
-  activateContinuityIfNeeded(pid: pid, lastActivatedAt: &lastActivatedAt)
-  guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
-    return false
-  }
-  keyDown.flags = flags
-  keyUp.flags = flags
-  if NSRunningApplication(processIdentifier: pid)?.isActive == true {
-    keyDown.post(tap: .cghidEventTap)
-    keyUp.post(tap: .cghidEventTap)
-  } else {
-    keyDown.postToPid(pid)
-    keyUp.postToPid(pid)
-  }
-  return true
-}
-
-private func postKeyStrokeToPidOnly(
-  source: CGEventSource?,
-  pid: pid_t,
-  keyCode: CGKeyCode,
-  flags: CGEventFlags
-) -> Bool {
-  guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
-    return false
-  }
-  keyDown.flags = flags
-  keyUp.flags = flags
-  keyDown.postToPid(pid)
-  keyUp.postToPid(pid)
-  return true
-}
-
-private struct MirrorAnchorRect {
-  let screenX: Double
-  let screenY: Double
-  let width: Double
-  let height: Double
-}
-
-private final class HostReturnCoordinator: @unchecked Sendable {
-  enum InteractionMode {
-    case pointer
-    case wheel
-  }
-
-  private var timer: DispatchSourceTimer?
-  private var returnHostPid: pid_t?
-  private var activeMirrorRect: CGRect = .zero
-  private var mode: InteractionMode = .pointer
-  private var deadlineUptime: TimeInterval = 0
-  private var armedAtUptime: TimeInterval = 0
-  private var releaseGraceDeadline: TimeInterval?
-  private var warpBackCursor: CGPoint?
-  var onPhysicalPointerDragged: ((CGPoint) -> Void)?
-  var onPhysicalButtonsReleased: (() -> Void)?
-  var onBeforeReturnToHost: (() -> Void)?
-  var onReturnedToHost: (() -> Void)?
-
-  func disarm() {
-    timer?.cancel()
-    timer = nil
-    returnHostPid = nil
-    releaseGraceDeadline = nil
-    warpBackCursor = nil
-  }
-
-  func armPointer(
-    hostPid: pid_t?,
-    mirrorRect: CGRect,
-    warpBackCursor: CGPoint?
-  ) {
-    guard let hostPid = hostPid else { return }
-    let now = ProcessInfo.processInfo.systemUptime
-    self.returnHostPid = hostPid
-    self.activeMirrorRect = mirrorRect
-    self.mode = .pointer
-    self.armedAtUptime = now
-    self.releaseGraceDeadline = nil
-    self.warpBackCursor = warpBackCursor
-    ensureTimerStarted()
-  }
-
-  func notifyPointerDragActivity() {
-    guard timer != nil, mode == .pointer else { return }
-    releaseGraceDeadline = nil
-  }
-
-  func notifyPointerUp(alreadyWarpedCursor: Bool) {
-    guard timer != nil, mode == .pointer else { return }
-    let now = ProcessInfo.processInfo.systemUptime
-    if alreadyWarpedCursor {
-      warpBackCursor = nil
-    }
-    if !isPhysicalMouseButtonDown() {
-      releaseGraceDeadline = now + 1.6
-    }
-  }
-
-  func armWheel(
-    hostPid: pid_t?,
-    mirrorRect: CGRect,
-    warpBackCursor: CGPoint?
-  ) {
-    guard let hostPid = hostPid else { return }
-    let now = ProcessInfo.processInfo.systemUptime
-    if timer != nil && mode == .pointer && isPhysicalMouseButtonDown() {
-      return
-    }
-    self.returnHostPid = hostPid
-    self.activeMirrorRect = mirrorRect
-    self.mode = .wheel
-    self.armedAtUptime = now
-    self.deadlineUptime = now + 1.6
-    self.releaseGraceDeadline = nil
-    if warpBackCursor != nil {
-      self.warpBackCursor = warpBackCursor
-    }
-    ensureTimerStarted()
-  }
-
-  private func isPhysicalMouseButtonDown() -> Bool {
-    return CGEventSource.buttonState(.hidSystemState, button: .left)
-      || CGEventSource.buttonState(.hidSystemState, button: .right)
-  }
-
-  private func isCursorInHoverZoneOrOutside(_ cursor: CGPoint, allowTopBarHandoff: Bool) -> Bool {
-    if allowTopBarHandoff && activeMirrorRect.contains(cursor) && cursor.y <= activeMirrorRect.minY + 26.0 {
-      return true
-    }
-    if !activeMirrorRect.insetBy(dx: -4.0, dy: -4.0).contains(cursor) {
-      return true
-    }
-    return false
-  }
-
-  private func secondsSinceAnyMirrorActivity() -> Double {
-    let s1 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown)
-    let s2 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseUp)
-    let s3 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDragged)
-    let s4 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .rightMouseDown)
-    let s5 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .rightMouseUp)
-    let s6 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .scrollWheel)
-    let s7 = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)
-    return min(s1, min(s2, min(s3, min(s4, min(s5, min(s6, s7))))))
-  }
-
-  private func ensureTimerStarted() {
-    if timer != nil { return }
-    let source = DispatchSource.makeTimerSource(queue: .main)
-    source.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(10))
-    source.setEventHandler { [weak self] in
-      self?.tick()
-    }
-    timer = source
-    source.resume()
-  }
-
-  private func tick() {
-    guard let hostPid = returnHostPid else {
-      disarm()
-      return
-    }
-    let now = ProcessInfo.processInfo.systemUptime
-
-    switch mode {
-    case .pointer:
-      if isPhysicalMouseButtonDown() {
-        releaseGraceDeadline = nil
-        if let cursor = CGEvent(source: nil)?.location {
-          onPhysicalPointerDragged?(cursor)
-        }
-        return
-      }
-      if (now - armedAtUptime) < 0.030 {
-        return
-      }
-      // Physical mouse button is now UP: immediately ensure any synthetic down sent to Continuity is released
-      // so iOS never sees a lingering >350ms touch hold (Home Screen jiggle / app icon rearrange).
-      onPhysicalButtonsReleased?()
-      let allowTopHandoff = (now - armedAtUptime) >= 0.16
-      if let cursor = CGEvent(source: nil)?.location,
-         isCursorInHoverZoneOrOutside(cursor, allowTopBarHandoff: allowTopHandoff) {
-        performReturnToHost(hostPid: hostPid)
-        return
-      }
-      let minSecSinceActivity = secondsSinceAnyMirrorActivity()
-      if releaseGraceDeadline == nil {
-        releaseGraceDeadline = now + 1.6
-      }
-      if let graceDeadline = releaseGraceDeadline,
-         now >= graceDeadline,
-         minSecSinceActivity >= 1.5 {
-        performReturnToHost(hostPid: hostPid)
-      }
-
-    case .wheel:
-      if isPhysicalMouseButtonDown() {
-        deadlineUptime = max(deadlineUptime, now + 1.6)
-        return
-      }
-      let allowTopHandoff = (now - armedAtUptime) >= 0.14
-      if let cursor = CGEvent(source: nil)?.location,
-         isCursorInHoverZoneOrOutside(cursor, allowTopBarHandoff: allowTopHandoff) {
-        performReturnToHost(hostPid: hostPid)
-        return
-      }
-      let minSecSinceActivity = secondsSinceAnyMirrorActivity()
-      if now >= deadlineUptime && minSecSinceActivity >= 1.5 {
-        performReturnToHost(hostPid: hostPid)
-      }
-    }
-  }
-
-  private func performReturnToHost(hostPid: pid_t) {
-    let warpTarget = warpBackCursor
-    disarm()
-    onBeforeReturnToHost?()
-    if let warpTarget = warpTarget {
-      CGWarpMouseCursorPosition(warpTarget)
-    }
-    let resolvedApp: NSRunningApplication?
-    if let direct = NSRunningApplication(processIdentifier: hostPid), !direct.isTerminated {
-      resolvedApp = direct
-    } else {
-      let (_, win) = inspectMirroringState()
-      resolvedApp = resolveHostApplication(mirrorWindow: win, preferredPid: nil)?.app
-    }
-    if let app = resolvedApp {
-      activateRunningApp(app)
-    }
-    onReturnedToHost?()
-  }
-}
-
+// All pointer and key events are addressed to the mirror process. Foreground
+// handoffs would briefly expose a second phone and redirect the user's input.
 private final class ControlDaemonContext: @unchecked Sendable {
-  private struct VirtualWheelPanState {
-    var scrollPt: CGPoint
-    var mirrorRect: CGRect
-    var targetPid: pid_t
-    var hostPid: pid_t?
-    var savedWheelCursor: CGPoint?
-    var releaseWorkItem: DispatchWorkItem?
+  private struct Press {
+    let window: MirrorWindowInfo
+    let button: CGMouseButton
+    var point: CGPoint
   }
 
-  private let eventSource = CGEventSource(stateID: .hidSystemState)
+  private struct Scroll {
+    let window: MirrorWindowInfo
+    let point: CGPoint
+    let end: DispatchWorkItem
+  }
+
   private let privateEventSource: CGEventSource? = {
     let s = CGEventSource(stateID: .privateState)
     s?.localEventsSuppressionInterval = 0.0
     return s
   }()
-  private let hostReturnCoordinator = HostReturnCoordinator()
 
-  private var singleWindowMode: Bool
-  private var anchorRect: MirrorAnchorRect?
-  private var lastHostPid: pid_t?
-  private var savedScaledCursor: CGPoint?
   private var cachedWindow: MirrorWindowInfo?
   private var cachedWindowAt: TimeInterval = 0
-  private var lastActivatedAt: TimeInterval = 0
-  private var leftButtonDown = false
-  private var rightButtonDown = false
-  private var lastPointerPoint: CGPoint?
-  private var activePointerTargetPid: pid_t?
-  private var pointerDownSeq: UInt64 = 0
-  private var wheelPanState: VirtualWheelPanState?
-  private var pasteRestoreGeneration: UInt64 = 0
-  private var originalClipboardBeforeBurst: String? = nil
-
-  init(singleWindowMode: Bool) {
-    self.singleWindowMode = singleWindowMode
-    self.hostReturnCoordinator.onPhysicalPointerDragged = { [weak self] cursor in
-      self?.forwardPhysicalPointerDragIfNeeded(cursor: cursor)
-    }
-    self.hostReturnCoordinator.onPhysicalButtonsReleased = { [weak self] in
-      self?.releaseSyntheticPointerButtonsIfNeeded()
-    }
-    self.hostReturnCoordinator.onBeforeReturnToHost = { [weak self] in
-      self?.releaseStuckSyntheticButtonsBeforeHostReturn()
-    }
-    self.hostReturnCoordinator.onReturnedToHost = { [weak self] in
-      guard let self = self else { return }
-      self.leftButtonDown = false
-      self.rightButtonDown = false
-      self.lastPointerPoint = nil
-      self.activePointerTargetPid = nil
-      self.savedScaledCursor = nil
-      self.lastActivatedAt = 0
-    }
-  }
-
-  private func forwardPhysicalPointerDragIfNeeded(cursor: CGPoint) {
-    guard singleWindowMode, leftButtonDown || rightButtonDown else { return }
-    guard let pid = activePointerTargetPid ?? cachedWindow?.pid,
-          NSRunningApplication(processIdentifier: pid)?.isActive == true else {
-      return
-    }
-    var clampedPt = cursor
-    if let win = cachedWindow {
-      let minX = CGFloat(win.x + 4.0)
-      let maxX = CGFloat(max(win.x + 4.0, win.x + win.width - 4.0))
-      let minY = CGFloat(win.y + 29.0)
-      let maxY = CGFloat(max(win.y + 29.0, win.y + win.height - 4.0))
-      clampedPt = CGPoint(
-        x: min(max(cursor.x, minX), maxX),
-        y: min(max(cursor.y, minY), maxY)
-      )
-    }
-    if let lastPt = lastPointerPoint, hypot(clampedPt.x - lastPt.x, clampedPt.y - lastPt.y) < 1.5 {
-      return
-    }
-    lastPointerPoint = clampedPt
-    let isRight = rightButtonDown && !leftButtonDown
-    let dragType: CGEventType = isRight ? .rightMouseDragged : .leftMouseDragged
-    let dragButton: CGMouseButton = isRight ? .right : .left
-    if let dragEv = CGEvent(
-      mouseEventSource: eventSource,
-      mouseType: dragType,
-      mouseCursorPosition: clampedPt,
-      mouseButton: dragButton
-    ) {
-      dragEv.post(tap: .cghidEventTap)
-    }
-  }
-
-  @discardableResult
-  private func postContinuousTrackpadWheel(
-    wheelY: Int32,
-    wheelX: Int32,
-    phase: Int64,
-    location: CGPoint,
-    targetPid: pid_t
-  ) -> Bool {
-    guard let ev = CGEvent(
-      scrollWheelEvent2Source: privateEventSource,
-      units: .pixel,
-      wheelCount: 2,
-      wheel1: wheelY,
-      wheel2: wheelX,
-      wheel3: 0
-    ) else {
-      return false
-    }
-    ev.location = location
-    ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
-    ev.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
-    if NSRunningApplication(processIdentifier: targetPid)?.isActive == true {
-      ev.post(tap: .cghidEventTap)
-    } else {
-      ev.postToPid(targetPid)
-    }
-    return true
-  }
-
-  // Automated input targets this window's process. It leaves the macOS
-  // pointer, foreground application and system pasteboard alone.
-  private func sendBackgroundGesture(
-    type: String, command: [String: Any], window: MirrorWindowInfo
-  ) -> Bool {
-    let isTap = type == "tap"
-    let isBack = type == "action"
-    let start = mapNormalizedPoint(
-      window: window,
-      nxRaw: isTap ? command["nx"] : isBack ? 0.03 : (command["fromX"] ?? 0.5),
-      nyRaw: isTap ? command["ny"] : isBack ? 0.5 : (command["fromY"] ?? 0.74),
-      cropRaw: command["crop"]
-    )
-    let end = isTap ? start : mapNormalizedPoint(
-      window: window,
-      nxRaw: isBack ? 0.65 : (command["toX"] ?? 0.5),
-      nyRaw: isBack ? 0.5 : (command["toY"] ?? 0.26),
-      cropRaw: command["crop"]
-    )
-    let isRight = isTap && (command["button"] as? String) == "right"
-    let button: CGMouseButton = isRight ? .right : .left
-    func makeEvent(_ eventType: CGEventType, at point: CGPoint) -> CGEvent? {
-      let event = CGEvent(
-        mouseEventSource: privateEventSource, mouseType: eventType,
-        mouseCursorPosition: point, mouseButton: button
-      )
-      event?.setIntegerValueField(.mouseEventClickState, value: 1)
-      // Set the destination window explicitly for an occluded mirror.
-      event?.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowId))
-      event?.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowId))
-      return event
-    }
-    guard let down = makeEvent(isRight ? .rightMouseDown : .leftMouseDown, at: start),
-          let up = makeEvent(isRight ? .rightMouseUp : .leftMouseUp, at: end) else { return false }
-    down.postToPid(window.pid)
-    if isTap {
-      Thread.sleep(forTimeInterval: 0.035)
-    } else {
-      let requestedDuration = (command["durationMs"] as? NSNumber)?.doubleValue ?? (isBack ? 100 : 320)
-      let durationMs = min(max(requestedDuration.isFinite ? requestedDuration : 320, 80), 1200)
-      let steps = max(6, Int(durationMs / 16))
-      for step in 1...steps {
-        Thread.sleep(forTimeInterval: durationMs / Double(steps) / 1000)
-        let progress = Double(step) / Double(steps)
-        let point = CGPoint(x: start.x + (end.x - start.x) * progress, y: start.y + (end.y - start.y) * progress)
-        makeEvent(.leftMouseDragged, at: point)?.postToPid(window.pid)
-      }
-    }
-    up.postToPid(window.pid)
-    return true
-  }
-
-  private func postSyntheticMouseUp(isRight: Bool, point: CGPoint, targetPid: pid_t?) {
-    let upType: CGEventType = isRight ? .rightMouseUp : .leftMouseUp
-    let mouseButton: CGMouseButton = isRight ? .right : .left
-    guard let upEv = CGEvent(
-      mouseEventSource: eventSource,
-      mouseType: upType,
-      mouseCursorPosition: point,
-      mouseButton: mouseButton
-    ) else {
-      return
-    }
-    upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-    if let pid = targetPid {
-      if NSRunningApplication(processIdentifier: pid)?.isActive == true {
-        upEv.post(tap: .cghidEventTap)
-      } else {
-        upEv.postToPid(pid)
-      }
-    } else {
-      upEv.post(tap: .cghidEventTap)
-    }
-  }
-
-  private func releaseSyntheticPointerButtonsIfNeeded() {
-    let fallbackLoc = lastPointerPoint ?? CGEvent(source: nil)?.location ?? .zero
-    let targetPid = activePointerTargetPid ?? cachedWindow?.pid
-    if leftButtonDown {
-      leftButtonDown = false
-      postSyntheticMouseUp(isRight: false, point: fallbackLoc, targetPid: targetPid)
-    }
-    if rightButtonDown {
-      rightButtonDown = false
-      postSyntheticMouseUp(isRight: true, point: fallbackLoc, targetPid: targetPid)
-    }
-    lastPointerPoint = nil
-  }
-
-  private func releaseVirtualWheelPanImmediately(warpCursor: Bool, armHostReturn: Bool) {
-    guard let pan = wheelPanState else { return }
-    wheelPanState = nil
-    pan.releaseWorkItem?.cancel()
-
-    _ = postContinuousTrackpadWheel(
-      wheelY: 0,
-      wheelX: 0,
-      phase: 4,
-      location: pan.scrollPt,
-      targetPid: pan.targetPid
-    )
-
-    if warpCursor, let savedCursor = pan.savedWheelCursor {
-      CGWarpMouseCursorPosition(savedCursor)
-    }
-
-    if armHostReturn && singleWindowMode {
-      let resolvedHostPid = pan.hostPid ?? lastHostPid
-      hostReturnCoordinator.armWheel(
-        hostPid: resolvedHostPid,
-        mirrorRect: pan.mirrorRect,
-        warpBackCursor: nil
-      )
-    }
-  }
-
-  private func releaseStuckSyntheticButtonsBeforeHostReturn() {
-    if wheelPanState != nil {
-      releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-    }
-    releaseSyntheticPointerButtonsIfNeeded()
-  }
+  private var press: Press?
+  private var scroll: Scroll?
 
   func shutdown() {
-    releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-    hostReturnCoordinator.disarm()
-    releaseStuckSyntheticButtonsBeforeHostReturn()
+    finishScroll()
+    releasePress()
   }
 
   private func resolveWindow(forceRefresh: Bool) -> MirrorWindowInfo? {
@@ -1435,23 +922,221 @@ private final class ControlDaemonContext: @unchecked Sendable {
     return updated
   }
 
+  // Some WindowServer versions preserve only the global point when a CGEvent
+  // crosses processes. Resolve the optional local-coordinate setter at runtime.
+  private typealias SetWindowPoint = @convention(c) (CGEvent, CGPoint) -> Void
+  private static let setWindowPoint: SetWindowPoint? = {
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation") else {
+      return nil
+    }
+    return unsafeBitCast(symbol, to: SetWindowPoint.self)
+  }()
+
+  private func mouseEvent(
+    _ type: CGEventType, at point: CGPoint, button: CGMouseButton, window: MirrorWindowInfo
+  ) -> CGEvent? {
+    // AppKit routes a background mouse event by its window number. The
+    // WindowServer hit-test hints alone do not set NSEvent.windowNumber.
+    let localPoint = NSPoint(x: point.x - window.x, y: window.height - (point.y - window.y))
+    guard let kind = NSEvent.EventType(rawValue: UInt(type.rawValue)),
+          let event = NSEvent.mouseEvent(
+            with: kind, location: localPoint, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowId, context: nil, eventNumber: 0, clickCount: 1,
+            pressure: type == .leftMouseUp || type == .rightMouseUp ? 0 : 1
+          )?.cgEvent else { return nil }
+    event.location = point
+    Self.setWindowPoint?(event, CGPoint(x: point.x - window.x, y: point.y - window.y))
+    event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(window.pid))
+    event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button.rawValue))
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != window.pid {
+      event.flags = .maskCommand
+    }
+    event.setIntegerValueField(.mouseEventClickState, value: 1)
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowId))
+    event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowId))
+    return event
+  }
+
   @discardableResult
-  private func refreshLastHostPid(mirrorWindow: MirrorWindowInfo?) -> pid_t? {
-    if let front = NSWorkspace.shared.frontmostApplication,
-       isEligibleHostApplication(front, continuityPid: mirrorWindow?.pid) {
-      lastHostPid = front.processIdentifier
-      return lastHostPid
+  private func releasePress(at point: CGPoint? = nil) -> Bool {
+    guard let current = press else { return true }
+    press = nil
+    let type: CGEventType = current.button == .right ? .rightMouseUp : .leftMouseUp
+    guard let up = mouseEvent(type, at: point ?? current.point, button: current.button, window: current.window) else {
+      return false
     }
-    if let existing = lastHostPid,
-       let app = NSRunningApplication(processIdentifier: existing),
-       isEligibleHostApplication(app, continuityPid: mirrorWindow?.pid) {
-      return existing
+    up.postToPid(current.window.pid)
+    return true
+  }
+
+  private func sendPointer(type: String, command: [String: Any], window: MirrorWindowInfo) -> Bool {
+    finishScroll()
+    let point = safeMirrorInteractionPoint(
+      window: window, nxRaw: command["nx"], nyRaw: command["ny"], cropRaw: command["crop"],
+      avoidWindowTitlebarDrag: true
+    )
+    if type == "pointerDown" {
+      releasePress()
+      let right = (command["button"] as? String) == "right"
+      let button: CGMouseButton = right ? .right : .left
+      guard let down = mouseEvent(right ? .rightMouseDown : .leftMouseDown, at: point, button: button, window: window) else {
+        return false
+      }
+      press = Press(window: window, button: button, point: point)
+      down.postToPid(window.pid)
+      return true
     }
-    if let resolved = resolveHostApplication(mirrorWindow: mirrorWindow, preferredPid: nil)?.app {
-      lastHostPid = resolved.processIdentifier
-      return lastHostPid
+    guard let current = press else { return true }
+    guard current.window.pid == window.pid, current.window.windowId == window.windowId else {
+      return releasePress()
     }
-    return nil
+    if type == "pointerUp" || (command["buttons"] as? Int) == 0 {
+      return releasePress(at: point)
+    }
+    let dragType: CGEventType = current.button == .right ? .rightMouseDragged : .leftMouseDragged
+    guard let drag = mouseEvent(dragType, at: point, button: current.button, window: window) else { return false }
+    press?.point = point
+    drag.postToPid(window.pid)
+    return true
+  }
+
+  @discardableResult
+  private func postContinuousTrackpadWheel(
+    wheelY: Int32,
+    wheelX: Int32,
+    phase: Int64,
+    location: CGPoint,
+    window: MirrorWindowInfo
+  ) -> Bool {
+    guard let ev = CGEvent(
+      scrollWheelEvent2Source: privateEventSource,
+      units: .pixel,
+      wheelCount: 2,
+      wheel1: wheelY,
+      wheel2: wheelX,
+      wheel3: 0
+    ) else {
+      return false
+    }
+    ev.flags = []
+    ev.location = location
+    Self.setWindowPoint?(ev, CGPoint(x: location.x - window.x, y: location.y - window.y))
+    ev.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(window.pid))
+    // AppKit window number, independent of global pointer hit-testing.
+    if let number = CGEventField(rawValue: 51) {
+      ev.setIntegerValueField(number, value: Int64(window.windowId))
+    }
+    if phase != 0 {
+      ev.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+      ev.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+    }
+    ev.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowId))
+    ev.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowId))
+    ev.postToPid(window.pid)
+    return true
+  }
+
+  private func finishScroll() {
+    guard let current = scroll else { return }
+    scroll = nil
+    current.end.cancel()
+    postContinuousTrackpadWheel(wheelY: 0, wheelX: 0, phase: 4, location: current.point, window: current.window)
+  }
+
+  private func sendWheel(_ cmd: [String: Any], window: MirrorWindowInfo) -> Bool {
+    func pixels(_ raw: Any?) -> Int32 {
+      guard let delta = (raw as? NSNumber)?.doubleValue, delta.isFinite else { return 0 }
+      return Int32(min(max((-delta).rounded(), -240), 240))
+    }
+    let x = pixels(cmd["deltaX"])
+    let y = pixels(cmd["deltaY"])
+    if x == 0 && y == 0 { return true }
+    if let current = scroll, current.window.windowId != window.windowId || current.window.pid != window.pid {
+      finishScroll()
+    }
+    let point = safeMirrorInteractionPoint(
+      window: window, nxRaw: cmd["nx"], nyRaw: cmd["ny"], cropRaw: cmd["crop"],
+      avoidWindowTitlebarDrag: true
+    )
+    guard postContinuousTrackpadWheel(
+      wheelY: y, wheelX: x, phase: scroll == nil ? 1 : 2, location: point, window: window
+    ) else { return false }
+    scroll?.end.cancel()
+    let end = DispatchWorkItem { [weak self] in self?.finishScroll() }
+    scroll = Scroll(window: window, point: point, end: end)
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100), execute: end)
+    return true
+  }
+
+  // Automated input targets this window's process. It leaves the macOS
+  // pointer, foreground application and system pasteboard alone.
+  private func sendBackgroundGesture(
+    type: String, command: [String: Any], window: MirrorWindowInfo
+  ) -> Bool {
+    let isTap = type == "tap"
+    let isBack = type == "action"
+    let start = mapNormalizedPoint(
+      window: window,
+      nxRaw: isTap ? command["nx"] : isBack ? 0.03 : (command["fromX"] ?? 0.5),
+      nyRaw: isTap ? command["ny"] : isBack ? 0.5 : (command["fromY"] ?? 0.74),
+      cropRaw: command["crop"]
+    )
+    let end = isTap ? start : mapNormalizedPoint(
+      window: window,
+      nxRaw: isBack ? 0.65 : (command["toX"] ?? 0.5),
+      nyRaw: isBack ? 0.5 : (command["toY"] ?? 0.26),
+      cropRaw: command["crop"]
+    )
+    let requestedDuration = (command["durationMs"] as? NSNumber)?.doubleValue ?? (isBack ? 100 : 320)
+    let durationMs = min(max(requestedDuration.isFinite ? requestedDuration : 320, 80), 1200)
+    let steps = max(6, Int(durationMs / 16))
+    let interval = durationMs / Double(steps) / 1000
+    if type == "swipe" && abs(end.y - start.y) > 2 * abs(end.x - start.x) {
+      // Mirroring scrolls at the phone's last pointer position. A release
+      // without a press aims inside the list without opening a job card.
+      let center = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+      guard let release = mouseEvent(.leftMouseUp, at: center, button: .left, window: window),
+            let hover = mouseEvent(.mouseMoved, at: center, button: .left, window: window) else { return false }
+      release.postToPid(window.pid)
+      hover.flags = []
+      hover.postToPid(window.pid)
+      Thread.sleep(forTimeInterval: 0.016)
+      var sent: Int32 = 0
+      for step in 1...steps {
+        guard let current = resolveWindow(forceRefresh: false), current.windowId == window.windowId,
+              current.pid == window.pid else { return false }
+        let next = Int32(((end.y - start.y) * CGFloat(step) / CGFloat(steps)).rounded())
+        guard postContinuousTrackpadWheel(wheelY: next - sent, wheelX: 0, phase: 0,
+                                          location: center, window: window) else { return false }
+        sent = next
+        Thread.sleep(forTimeInterval: interval)
+      }
+      return true
+    }
+    let isRight = isTap && (command["button"] as? String) == "right"
+    let button: CGMouseButton = isRight ? .right : .left
+    func makeEvent(_ eventType: CGEventType, at point: CGPoint) -> CGEvent? {
+      mouseEvent(eventType, at: point, button: button, window: window)
+    }
+    guard let down = makeEvent(isRight ? .rightMouseDown : .leftMouseDown, at: start) else { return false }
+    down.postToPid(window.pid)
+    if isTap {
+      Thread.sleep(forTimeInterval: 0.035)
+    } else {
+      for step in 1...steps {
+        Thread.sleep(forTimeInterval: interval)
+        let progress = Double(step) / Double(steps)
+        let point = CGPoint(x: start.x + (end.x - start.x) * progress, y: start.y + (end.y - start.y) * progress)
+        guard let drag = makeEvent(.leftMouseDragged, at: point) else {
+          makeEvent(.leftMouseUp, at: point)?.postToPid(window.pid)
+          return false
+        }
+        drag.postToPid(window.pid)
+      }
+    }
+    guard let up = makeEvent(isRight ? .rightMouseUp : .leftMouseUp, at: end) else { return false }
+    up.postToPid(window.pid)
+    return true
   }
 
   private func safeMirrorLocalOffset(
@@ -1491,148 +1176,6 @@ private final class ControlDaemonContext: @unchecked Sendable {
       avoidWindowTitlebarDrag: avoidWindowTitlebarDrag
     )
     return CGPoint(x: window.x + offset.dx, y: window.y + offset.dy)
-  }
-
-  private func alignMirrorForSingleWindowInteraction(
-    window: MirrorWindowInfo,
-    nxRaw: Any?,
-    nyRaw: Any?,
-    cropRaw: Any?,
-    prevCursor: CGPoint?,
-    avoidWindowTitlebarDrag: Bool = true
-  ) -> MirrorWindowInfo {
-    // Fast 1:1 bypass: in standard 1x mode, when iPhone Mirroring is already parked at anchorRect,
-    // every point is already 1:1 aligned under the cursor — skip AX window-move IPC completely (0ms)!
-    if let anchor = anchorRect,
-       abs(window.width - anchor.width) <= 6.0,
-       abs(window.height - anchor.height) <= 6.0,
-       abs(window.x - anchor.screenX) <= 3.0,
-       abs(window.y - anchor.screenY) <= 3.0 {
-      return window
-    }
-
-    let offset = safeMirrorLocalOffset(
-      window: window,
-      nxRaw: nxRaw,
-      nyRaw: nyRaw,
-      cropRaw: cropRaw,
-      avoidWindowTitlebarDrag: avoidWindowTitlebarDrag
-    )
-
-    let alignedTarget: CGPoint
-    let displayProbe: CGPoint?
-
-    if let cursor = prevCursor {
-      let alignedX = (Double(cursor.x) - offset.dx).rounded()
-      let alignedY = (Double(cursor.y) - offset.dy).rounded()
-      alignedTarget = CGPoint(x: alignedX, y: alignedY)
-      displayProbe = cursor
-    } else if let anchor = anchorRect {
-      let cx = (anchor.screenX + (anchor.width - window.width) * 0.5).rounded()
-      let cy = (anchor.screenY + (anchor.height - window.height) * 0.5).rounded()
-      alignedTarget = CGPoint(x: cx, y: cy)
-      displayProbe = CGPoint(x: anchor.screenX + anchor.width * 0.5, y: anchor.screenY + anchor.height * 0.5)
-    } else {
-      return window
-    }
-
-    if abs(Double(alignedTarget.x) - window.x) <= 2.5 && abs(Double(alignedTarget.y) - window.y) <= 2.5 {
-      return window
-    }
-
-    if let movedPos = moveMirrorWindow(pid: window.pid, to: alignedTarget, preferredDisplayPoint: displayProbe) {
-      return updateCachedWindow(window, movedOrigin: movedPos)
-    }
-    return window
-  }
-
-  private func positionMirrorWindowForSingleWindowAction(
-    window: MirrorWindowInfo,
-    hostPid: pid_t?,
-    prevCursor: CGPoint?
-  ) -> MirrorWindowInfo {
-    if let anchor = anchorRect {
-      let targetX = (anchor.screenX + (anchor.width - window.width) * 0.5).rounded()
-      let targetY = (anchor.screenY + (anchor.height - window.height) * 0.5).rounded()
-      let centerPt = CGPoint(x: anchor.screenX + anchor.width * 0.5, y: anchor.screenY + anchor.height * 0.5)
-      if let movedPos = moveMirrorWindow(
-        pid: window.pid,
-        to: CGPoint(x: targetX, y: targetY),
-        preferredDisplayPoint: prevCursor ?? centerPt
-      ) {
-        return updateCachedWindow(window, movedOrigin: movedPos)
-      }
-      return window
-    }
-
-    if let hostBounds = resolveHostApplication(mirrorWindow: window, preferredPid: hostPid)?.windowBounds,
-       hostBounds.width >= 100.0,
-       hostBounds.height >= 100.0 {
-      let targetX = (Double(hostBounds.minX) + (Double(hostBounds.width) - window.width) * 0.5).rounded()
-      let targetY = (Double(hostBounds.minY) + (Double(hostBounds.height) - window.height) * 0.5).rounded()
-      let hostCenter = CGPoint(x: hostBounds.midX, y: hostBounds.midY)
-      if let movedPos = moveMirrorWindow(
-        pid: window.pid,
-        to: CGPoint(x: targetX, y: targetY),
-        preferredDisplayPoint: hostCenter
-      ) {
-        return updateCachedWindow(window, movedOrigin: movedPos)
-      }
-    } else if let movedPos = moveMirrorWindow(
-      pid: window.pid,
-      to: CGPoint(x: window.x, y: window.y),
-      preferredDisplayPoint: prevCursor
-    ) {
-      return updateCachedWindow(window, movedOrigin: movedPos)
-    }
-    return window
-  }
-
-  private func withTemporaryContinuityActivation(
-    targetWindow: inout MirrorWindowInfo,
-    holdAfterSec: TimeInterval,
-    body: () -> Bool
-  ) -> Bool {
-    if wheelPanState != nil {
-      releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-    }
-    let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
-    if singleWindowMode {
-      hostReturnCoordinator.disarm()
-    }
-
-    activateContinuityIfNeeded(
-      pid: targetWindow.pid,
-      lastActivatedAt: &lastActivatedAt,
-      minInterval: 0.01,
-      waitUntilActive: false,
-      postActiveSettleSec: 0
-    )
-    if NSRunningApplication(processIdentifier: targetWindow.pid)?.isActive != true {
-      for _ in 0..<10 {
-        Thread.sleep(forTimeInterval: 0.010)
-        if NSRunningApplication(processIdentifier: targetWindow.pid)?.isActive == true {
-          break
-        }
-      }
-    }
-    Thread.sleep(forTimeInterval: 0.085)
-
-    let ok = body()
-
-    if holdAfterSec > 0 {
-      Thread.sleep(forTimeInterval: holdAfterSec)
-    }
-
-    if singleWindowMode {
-      if let hostPid = hostPid,
-         let hostApp = NSRunningApplication(processIdentifier: hostPid),
-         !hostApp.isTerminated {
-        activateRunningApp(hostApp)
-        lastActivatedAt = 0
-      }
-    }
-    return ok
   }
 
   private func pressContinuityMenuItem(
@@ -1735,6 +1278,48 @@ private final class ControlDaemonContext: @unchecked Sendable {
     return nil
   }
 
+  // Only Apple's native paused screen may consume this command. A "Continue"
+  // button inside a mirrored app must never be treated as a connection control.
+  private func resumePausedMirror(pid: pid_t) -> String? {
+    func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+      var value: CFTypeRef?
+      guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+      return value
+    }
+    func labelled(_ element: AXUIElement, _ labels: Set<String>) -> Bool {
+      for key in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+        if let text = attribute(element, key) as? String,
+           labels.contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) { return true }
+      }
+      return false
+    }
+    guard let win = findMainMirrorAxWindow(pid: pid)?.element,
+          attribute(win, "AXIdentifier") as? String == "iphone-mirroring-main" else {
+      return "mirror_resume_window_unverified"
+    }
+    var visited = 0
+    var paused = false
+    var buttons: [AXUIElement] = []
+    func inspect(_ element: AXUIElement, depth: Int) {
+      guard visited < 32, depth <= 5 else { return }
+      visited += 1
+      let role = attribute(element, kAXRoleAttribute) as? String
+      if role == kAXStaticTextRole && labelled(element, ["连接暂停", "连接已暂停", "connection paused"]) {
+        paused = true
+      } else if role == kAXButtonRole && labelled(element, ["继续", "resume", "continue"]) {
+        buttons.append(element)
+      }
+      if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
+        for child in children.prefix(32) { inspect(child, depth: depth + 1) }
+      }
+    }
+    inspect(win, depth: 0)
+    guard paused else { return "mirror_resume_status_unverified" }
+    guard buttons.count == 1 else { return "mirror_resume_button_unverified" }
+    return AXUIElementPerformAction(buttons[0], kAXPressAction as CFString) == .success
+      ? nil : "mirror_resume_press_failed"
+  }
+
   private func pressContinuityToolbarButton(pid: pid_t, axIdentifier: String) -> Bool {
     guard AXIsProcessTrusted() else { return false }
     let appElem = AXUIElementCreateApplication(pid)
@@ -1820,81 +1405,6 @@ private final class ControlDaemonContext: @unchecked Sendable {
     return true
   }
 
-  private func waitForPhysicalUserIdle(
-    maxWaitSec: TimeInterval = 1.2,
-    quietWindowSec: TimeInterval = 0.14
-  ) {
-    let monitoredTypes: [CGEventType] = [
-      .keyDown,
-      .flagsChanged,
-      .leftMouseDown,
-      .leftMouseDragged,
-      .rightMouseDown,
-      .scrollWheel,
-    ]
-    let deadline = ProcessInfo.processInfo.systemUptime + maxWaitSec
-    while true {
-      var minElapsed = Double.greatestFiniteMagnitude
-      for evType in monitoredTypes {
-        let elapsed = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: evType)
-        if elapsed < minElapsed {
-          minElapsed = elapsed
-        }
-      }
-      if minElapsed >= quietWindowSec {
-        break
-      }
-      if ProcessInfo.processInfo.systemUptime >= deadline {
-        break
-      }
-      Thread.sleep(forTimeInterval: 0.015)
-    }
-  }
-
-  private func postActiveHidKeyStroke(keyCode: CGKeyCode, flags: CGEventFlags) -> Bool {
-    guard let keyDown = CGEvent(keyboardEventSource: eventSource, virtualKey: keyCode, keyDown: true),
-          let keyUp = CGEvent(keyboardEventSource: eventSource, virtualKey: keyCode, keyDown: false) else {
-      return false
-    }
-
-    var modifiers: [(flag: CGEventFlags, keyCode: CGKeyCode)] = []
-    if flags.contains(.maskCommand) { modifiers.append((.maskCommand, 55)) }
-    if flags.contains(.maskShift) { modifiers.append((.maskShift, 56)) }
-    if flags.contains(.maskAlternate) { modifiers.append((.maskAlternate, 58)) }
-    if flags.contains(.maskControl) { modifiers.append((.maskControl, 59)) }
-
-    if !modifiers.isEmpty {
-      var activeFlags: CGEventFlags = []
-      for mod in modifiers {
-        activeFlags.insert(mod.flag)
-        if let modDown = CGEvent(keyboardEventSource: eventSource, virtualKey: mod.keyCode, keyDown: true) {
-          modDown.flags = activeFlags
-          modDown.post(tap: .cghidEventTap)
-        }
-      }
-      Thread.sleep(forTimeInterval: 0.020)
-    }
-
-    keyDown.flags = flags
-    keyUp.flags = flags
-    keyDown.post(tap: .cghidEventTap)
-    Thread.sleep(forTimeInterval: 0.022)
-    keyUp.post(tap: .cghidEventTap)
-
-    if !modifiers.isEmpty {
-      Thread.sleep(forTimeInterval: 0.015)
-      var remainingFlags = flags
-      for mod in modifiers.reversed() {
-        remainingFlags.remove(mod.flag)
-        if let modUp = CGEvent(keyboardEventSource: eventSource, virtualKey: mod.keyCode, keyDown: false) {
-          modUp.flags = remainingFlags
-          modUp.post(tap: .cghidEventTap)
-        }
-      }
-    }
-    return true
-  }
-
   private func ansiHidKeyForAsciiScalar(_ scalar: Unicode.Scalar) -> (keyCode: CGKeyCode, flags: CGEventFlags)? {
     guard scalar.value <= 127 else { return nil }
     switch scalar.value {
@@ -1921,6 +1431,21 @@ private final class ControlDaemonContext: @unchecked Sendable {
       return (code, .maskShift)
     }
     return nil
+  }
+
+  private func sendText(_ text: String, pid: pid_t, shift: Bool = false) -> Bool {
+    for (index, scalar) in text.unicodeScalars.enumerated() {
+      if index > 0 { Thread.sleep(forTimeInterval: 0.024) }
+      let flags: CGEventFlags = shift ? .maskShift : []
+      if let mapped = ansiHidKeyForAsciiScalar(scalar) {
+        guard postZeroFocusKeyStrokeToPid(pid: pid, keyCode: mapped.keyCode, flags: mapped.flags.union(flags)) else {
+          return false
+        }
+      } else if !postZeroFocusUnicodeToPid(pid: pid, utf16: Array(scalar.utf16), flags: flags) {
+        return false
+      }
+    }
+    return true
   }
 
   func handleLine(_ rawLine: String) {
@@ -1953,19 +1478,11 @@ private final class ControlDaemonContext: @unchecked Sendable {
       return
     }
 
-    // Opportunistically track frontmost host app whenever it is not ScreenContinuity
-    _ = refreshLastHostPid(mirrorWindow: cachedWindow)
-
+    // Accept the old command for compatibility. Input is always background-only.
     if type == "setSingleWindow" {
-      guard let enabled = cmd["enabled"] as? Bool else {
+      guard cmd["enabled"] is Bool else {
         emitReply(["ok": false, "error": "invalid_enabled"])
         return
-      }
-      singleWindowMode = enabled
-      if !enabled {
-        releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-        hostReturnCoordinator.disarm()
-        savedScaledCursor = nil
       }
       emitReply(["ok": true])
       return
@@ -1985,25 +1502,11 @@ private final class ControlDaemonContext: @unchecked Sendable {
         emitReply(["ok": false, "error": "invalid_anchor"])
         return
       }
-      let nextAnchor = MirrorAnchorRect(screenX: screenX, screenY: screenY, width: width, height: height)
-      anchorRect = nextAnchor
-
-      if singleWindowMode && AXIsProcessTrusted(), let win = resolveWindow(forceRefresh: true) {
-        let isContinuityActive = NSRunningApplication(processIdentifier: win.pid)?.isActive ?? false
-        if !isContinuityActive {
-          let targetX = (nextAnchor.screenX + (nextAnchor.width - win.width) * 0.5).rounded()
-          let targetY = (nextAnchor.screenY + (nextAnchor.height - win.height) * 0.5).rounded()
-          let centerPt = CGPoint(
-            x: nextAnchor.screenX + nextAnchor.width * 0.5,
-            y: nextAnchor.screenY + nextAnchor.height * 0.5
-          )
-          if let movedPos = moveMirrorWindow(
-            pid: win.pid,
-            to: CGPoint(x: targetX, y: targetY),
-            preferredDisplayPoint: centerPt
-          ) {
-            _ = updateCachedWindow(win, movedOrigin: movedPos)
-          }
+      if AXIsProcessTrusted(), let win = resolveWindow(forceRefresh: true) {
+        let center = CGPoint(x: screenX + width / 2, y: screenY + height / 2)
+        let origin = CGPoint(x: (center.x - win.width / 2).rounded(), y: (center.y - win.height / 2).rounded())
+        if let moved = moveMirrorWindow(pid: win.pid, to: origin, preferredDisplayPoint: center) {
+          _ = updateCachedWindow(win, movedOrigin: moved)
         }
       }
       emitReply(["ok": true])
@@ -2014,798 +1517,62 @@ private final class ControlDaemonContext: @unchecked Sendable {
       emitReply(["ok": false, "error": "accessibility_denied"])
       return
     }
-
-    let forceRefresh = (type != "pointerMove")
-    guard let initialWindow = resolveWindow(forceRefresh: forceRefresh) ?? resolveWindow(forceRefresh: true) else {
+    guard let targetWindow = resolveWindow(forceRefresh: type != "pointerMove") else {
+      shutdown()
       emitReply(["ok": false, "error": "window_not_found"])
       return
     }
-    let background = (cmd["background"] as? Bool) == true
-    if background && (type == "tap" || type == "swipe" || (type == "action" && (cmd["action"] as? String) == "back")) {
-      let ok = sendBackgroundGesture(type: type, command: cmd, window: initialWindow)
-      emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+    if let expected = cmd["windowId"] as? Int, expected != targetWindow.windowId {
+      shutdown()
+      emitReply(["ok": false, "error": "mirror_window_changed"])
       return
     }
-    var targetWindow = initialWindow
+    let targetPid = targetWindow.pid
+    func replyToEvent(_ ok: Bool) {
+      emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+    }
 
     switch type {
-    case "pointerDown":
-      if wheelPanState != nil {
-        releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-      }
-      // Ensure any prior stuck pointer down is cleanly released before beginning a new press
-      if leftButtonDown || rightButtonDown {
-        releaseSyntheticPointerButtonsIfNeeded()
-      }
-      let prevCursor = singleWindowMode ? CGEvent(source: nil)?.location : nil
-      let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
-
-      if singleWindowMode {
-        targetWindow = alignMirrorForSingleWindowInteraction(
-          window: targetWindow,
-          nxRaw: cmd["nx"],
-          nyRaw: cmd["ny"],
-          cropRaw: cmd["crop"],
-          prevCursor: prevCursor,
-          avoidWindowTitlebarDrag: true
-        )
-        activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.035)
+    case "resumePausedMirror":
+      if let error = resumePausedMirror(pid: targetPid) {
+        emitReply(["ok": false, "error": error])
       } else {
-        activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt)
-      }
-
-      let point = safeMirrorInteractionPoint(
-        window: targetWindow,
-        nxRaw: cmd["nx"],
-        nyRaw: cmd["ny"],
-        cropRaw: cmd["crop"],
-        avoidWindowTitlebarDrag: true
-      )
-      let cursorClamped = prevCursor.map { hypot(point.x - $0.x, point.y - $0.y) > 4.0 } ?? false
-      savedScaledCursor = (singleWindowMode && cursorClamped) ? prevCursor : nil
-
-      let isRight = (cmd["button"] as? String) == "right"
-      let mouseButton: CGMouseButton = isRight ? .right : .left
-      // Sample physical button state AFTER window alignment & Continuity activation so clicks released
-      // during activation are detected as completed taps and NEVER left pressed on iOS!
-      let physicalStillDownAtPost = CGEventSource.buttonState(.hidSystemState, button: mouseButton)
-
-      pointerDownSeq &+= 1
-      let currentDownSeq = pointerDownSeq
-      activePointerTargetPid = targetWindow.pid
-      lastPointerPoint = point
-      if isRight {
-        rightButtonDown = true
-      } else {
-        leftButtonDown = true
-      }
-
-      if !singleWindowMode || cursorClamped {
-        if let moveEv = CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) {
-          moveEv.post(tap: .cghidEventTap)
-        }
-      }
-
-      let eventType: CGEventType = isRight ? .rightMouseDown : .leftMouseDown
-      guard let ev = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: mouseButton) else {
-        emitReply(["ok": false, "error": "event_creation_failed"])
-        return
-      }
-      ev.setIntegerValueField(.mouseEventClickState, value: 1)
-      ev.post(tap: .cghidEventTap)
-
-      if singleWindowMode {
-        let mirrorRect = CGRect(x: targetWindow.x, y: targetWindow.y, width: targetWindow.width, height: targetWindow.height)
-        hostReturnCoordinator.armPointer(
-          hostPid: hostPid,
-          mirrorRect: mirrorRect,
-          warpBackCursor: cursorClamped ? prevCursor : nil
-        )
-        if !physicalStillDownAtPost {
-          let targetPid = targetWindow.pid
-          DispatchQueue.main.asyncAfter(deadline: .now() + 0.024) { [weak self] in
-            guard let self = self, self.pointerDownSeq == currentDownSeq else { return }
-            let stillMarkedDown = isRight ? self.rightButtonDown : self.leftButtonDown
-            guard stillMarkedDown else { return }
-            if isRight {
-              self.rightButtonDown = false
-            } else {
-              self.leftButtonDown = false
-            }
-            self.lastPointerPoint = nil
-            // Unconditionally release synthetic touch (via HID tap if active, else postToPid)
-            // so iOS NEVER sees a stuck >350ms long-press that enters Home Screen jiggle mode!
-            self.postSyntheticMouseUp(isRight: isRight, point: point, targetPid: targetPid)
-            var warped = false
-            if let restoreCursor = self.savedScaledCursor {
-              self.savedScaledCursor = nil
-              CGWarpMouseCursorPosition(restoreCursor)
-              warped = true
-            }
-            self.hostReturnCoordinator.notifyPointerUp(alreadyWarpedCursor: warped)
-          }
-        }
-      }
-      emitReply(["ok": true])
-
-    case "pointerMove":
-      let buttonsMask = (cmd["buttons"] as? NSNumber)?.intValue
-      if singleWindowMode {
-        let isContinuityActive = NSRunningApplication(processIdentifier: targetWindow.pid)?.isActive ?? false
-        if !isContinuityActive {
-          releaseSyntheticPointerButtonsIfNeeded()
-          emitReply(["ok": true])
-          return
-        }
-        let physicalDown = CGEventSource.buttonState(.hidSystemState, button: .left)
-          || CGEventSource.buttonState(.hidSystemState, button: .right)
-        if buttonsMask == 0 || !physicalDown {
-          releaseSyntheticPointerButtonsIfNeeded()
-          emitReply(["ok": true])
-          return
-        }
-      }
-
-      let draggingLeft = buttonsMask != nil ? ((buttonsMask! & 1) != 0) : leftButtonDown
-      let draggingRight = buttonsMask != nil ? ((buttonsMask! & 2) != 0) : rightButtonDown
-
-      if singleWindowMode && !draggingLeft && !draggingRight {
-        releaseSyntheticPointerButtonsIfNeeded()
         emitReply(["ok": true])
-        return
       }
 
-      let point = safeMirrorInteractionPoint(
-        window: targetWindow,
-        nxRaw: cmd["nx"],
-        nyRaw: cmd["ny"],
-        cropRaw: cmd["crop"],
-        avoidWindowTitlebarDrag: draggingLeft || draggingRight
-      )
-      if draggingLeft || draggingRight {
-        lastPointerPoint = point
-        activePointerTargetPid = targetWindow.pid
-      }
-      let eventType: CGEventType
-      let mouseButton: CGMouseButton
-      if draggingLeft {
-        eventType = .leftMouseDragged
-        mouseButton = .left
-      } else if draggingRight {
-        eventType = .rightMouseDragged
-        mouseButton = .right
-      } else {
-        eventType = .mouseMoved
-        mouseButton = .left
-      }
-      guard let ev = CGEvent(mouseEventSource: eventSource, mouseType: eventType, mouseCursorPosition: point, mouseButton: mouseButton) else {
-        emitReply(["ok": false, "error": "event_creation_failed"])
-        return
-      }
-      ev.post(tap: .cghidEventTap)
-      if singleWindowMode && (draggingLeft || draggingRight) {
-        hostReturnCoordinator.notifyPointerDragActivity()
-      }
-      emitReply(["ok": true])
-
-    case "pointerUp":
-      let isRight = (cmd["button"] as? String) == "right"
-      let wasMarkedDown = isRight ? rightButtonDown : leftButtonDown
-      let point = safeMirrorInteractionPoint(
-        window: targetWindow,
-        nxRaw: cmd["nx"],
-        nyRaw: cmd["ny"],
-        cropRaw: cmd["crop"],
-        avoidWindowTitlebarDrag: true
-      )
-      if isRight {
-        rightButtonDown = false
-      } else {
-        leftButtonDown = false
-      }
-      lastPointerPoint = nil
-
-      if singleWindowMode {
-        let isContinuityActive = NSRunningApplication(processIdentifier: targetWindow.pid)?.isActive ?? false
-        if !isContinuityActive {
-          if wasMarkedDown {
-            postSyntheticMouseUp(isRight: isRight, point: point, targetPid: targetWindow.pid)
-          }
-          savedScaledCursor = nil
-          emitReply(["ok": true])
-          return
-        }
-      }
-
-      postSyntheticMouseUp(isRight: isRight, point: point, targetPid: targetWindow.pid)
-
-      if singleWindowMode {
-        var warped = false
-        if let restoreCursor = savedScaledCursor {
-          savedScaledCursor = nil
-          CGWarpMouseCursorPosition(restoreCursor)
-          warped = true
-        }
-        hostReturnCoordinator.notifyPointerUp(alreadyWarpedCursor: warped)
-      }
-      emitReply(["ok": true])
+    case "pointerDown", "pointerMove", "pointerUp":
+      replyToEvent(sendPointer(type: type, command: cmd, window: targetWindow))
 
     case "wheel":
-      let rawDxVal = (cmd["deltaX"] as? NSNumber)?.doubleValue ?? 0.0
-      let rawDyVal = (cmd["deltaY"] as? NSNumber)?.doubleValue ?? 0.0
-      let cleanDx = rawDxVal.isFinite ? rawDxVal : 0.0
-      let cleanDy = rawDyVal.isFinite ? rawDyVal : 0.0
-      let wheelX = Int32(min(max((-cleanDx * 1.0).rounded(), -240.0), 240.0))
-      let wheelY = Int32(min(max((-cleanDy * 1.0).rounded(), -240.0), 240.0))
+      replyToEvent(sendWheel(cmd, window: targetWindow))
 
-      if wheelX == 0 && wheelY == 0 {
-        emitReply(["ok": true])
-        return
-      }
-
-      // Native continuous pixel trackpad scroll (phase 1 began -> phase 2 changed -> phase 4 ended):
-      // ZERO .leftMouseDown events are ever posted during scrolling, making it 100% impossible for
-      // scrolling to trigger iOS 350ms long-press / Home Screen app-icon jiggle mode or drag windows!
-      var scrollState: VirtualWheelPanState
-
-      if var existingScroll = wheelPanState {
-        existingScroll.releaseWorkItem?.cancel()
-        existingScroll.releaseWorkItem = nil
-        activateContinuityIfNeeded(
-          pid: existingScroll.targetPid,
-          lastActivatedAt: &lastActivatedAt,
-          minInterval: 0.12,
-          waitUntilActive: false,
-          postActiveSettleSec: 0
-        )
-        _ = postContinuousTrackpadWheel(
-          wheelY: wheelY,
-          wheelX: wheelX,
-          phase: 2,
-          location: existingScroll.scrollPt,
-          targetPid: existingScroll.targetPid
-        )
-        scrollState = existingScroll
-      } else {
-        let prevCursor = CGEvent(source: nil)?.location
-        let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
-
-        if singleWindowMode {
-          hostReturnCoordinator.disarm()
-          targetWindow = alignMirrorForSingleWindowInteraction(
-            window: targetWindow,
-            nxRaw: cmd["nx"],
-            nyRaw: cmd["ny"],
-            cropRaw: cmd["crop"],
-            prevCursor: prevCursor,
-            avoidWindowTitlebarDrag: true
-          )
-          activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.035)
-        } else {
-          activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt)
-        }
-
-        let (top, bottom, left, right) = parseCropInsets(cmd["crop"])
-        let contentRect = CGRect(
-          x: targetWindow.x + targetWindow.width * left,
-          y: targetWindow.y + targetWindow.height * top,
-          width: max(1.0, targetWindow.width * max(0.1, 1.0 - left - right)),
-          height: max(1.0, targetWindow.height * max(0.1, 1.0 - top - bottom))
-        )
-        let mirrorRect = CGRect(
-          x: targetWindow.x,
-          y: targetWindow.y,
-          width: targetWindow.width,
-          height: targetWindow.height
-        )
-
-        let rawPt = mapNormalizedPoint(
-          window: targetWindow,
-          nxRaw: cmd["nx"],
-          nyRaw: cmd["ny"],
-          cropRaw: cmd["crop"]
-        )
-        let safeMinX = Double(contentRect.minX + contentRect.width * 0.14)
-        let safeMaxX = Double(contentRect.minX + contentRect.width * 0.86)
-        let safeMinY = max(Double(targetWindow.y + 34.0), Double(contentRect.minY + contentRect.height * 0.16))
-        let safeMaxY = Double(contentRect.minY + contentRect.height * 0.84)
-        let scrollPt = CGPoint(
-          x: min(max(Double(rawPt.x), safeMinX), safeMaxX),
-          y: min(max(Double(rawPt.y), safeMinY), max(safeMinY, safeMaxY))
-        )
-        let cursorClamped = prevCursor.map { !mirrorRect.insetBy(dx: 8.0, dy: 8.0).contains($0) } ?? false
-
-        // Always update Continuity's hover responder at scrollPt before starting a trackpad scroll phase!
-        if let moveEv = CGEvent(
-          mouseEventSource: privateEventSource,
-          mouseType: .mouseMoved,
-          mouseCursorPosition: scrollPt,
-          mouseButton: .left
-        ) {
-          moveEv.post(tap: .cghidEventTap)
-        }
-
-        let beganY: Int32 = wheelY != 0 ? (abs(wheelY) > 4 ? Int32((Double(wheelY) * 0.4).rounded()) : wheelY) : 0
-        let beganX: Int32 = wheelX != 0 ? (abs(wheelX) > 4 ? Int32((Double(wheelX) * 0.4).rounded()) : wheelX) : 0
-        let remY: Int32 = wheelY - beganY
-        let remX: Int32 = wheelX - beganX
-
-        guard postContinuousTrackpadWheel(
-          wheelY: beganY,
-          wheelX: beganX,
-          phase: 1,
-          location: scrollPt,
-          targetPid: targetWindow.pid
-        ) else {
-          emitReply(["ok": false, "error": "event_creation_failed"])
-          return
-        }
-        if remY != 0 || remX != 0 {
-          let targetPid = targetWindow.pid
-          DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(4)) { [weak self] in
-            guard let self = self, self.wheelPanState != nil else { return }
-            _ = self.postContinuousTrackpadWheel(
-              wheelY: remY,
-              wheelX: remX,
-              phase: 2,
-              location: scrollPt,
-              targetPid: targetPid
-            )
-          }
-        }
-
-        scrollState = VirtualWheelPanState(
-          scrollPt: scrollPt,
-          mirrorRect: mirrorRect,
-          targetPid: targetWindow.pid,
-          hostPid: hostPid,
-          savedWheelCursor: (singleWindowMode && cursorClamped) ? prevCursor : nil,
-          releaseWorkItem: nil
-        )
-      }
-
-      let releaseWork = DispatchWorkItem { [weak self] in
-        self?.releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: true)
-      }
-      scrollState.releaseWorkItem = releaseWork
-      wheelPanState = scrollState
-      DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(140), execute: releaseWork)
-
-      emitReply(["ok": true])
-
-    case "tap":
-      if singleWindowMode {
-        waitForPhysicalUserIdle()
-      }
-      if wheelPanState != nil {
-        releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-      }
-      let prevCursor = CGEvent(source: nil)?.location
-      let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
-
-      if singleWindowMode {
-        hostReturnCoordinator.disarm()
-        targetWindow = positionMirrorWindowForSingleWindowAction(
-          window: targetWindow,
-          hostPid: hostPid,
-          prevCursor: prevCursor
-        )
-        activateContinuityIfNeeded(
-          pid: targetWindow.pid,
-          lastActivatedAt: &lastActivatedAt,
-          minInterval: 0.02,
-          waitUntilActive: true,
-          postActiveSettleSec: 0.042
-        )
-      } else {
-        activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.05)
-      }
-
-      let tapPoint = mapNormalizedPoint(
-        window: targetWindow,
-        nxRaw: cmd["nx"],
-        nyRaw: cmd["ny"],
-        cropRaw: cmd["crop"]
-      )
-      let isRightTap = (cmd["button"] as? String) == "right"
-      let tapButton: CGMouseButton = isRightTap ? .right : .left
-      let downType: CGEventType = isRightTap ? .rightMouseDown : .leftMouseDown
-      let upType: CGEventType = isRightTap ? .rightMouseUp : .leftMouseUp
-
-      guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: tapPoint, mouseButton: .left),
-            let downEv = CGEvent(mouseEventSource: privateEventSource, mouseType: downType, mouseCursorPosition: tapPoint, mouseButton: tapButton),
-            let upEv = CGEvent(mouseEventSource: privateEventSource, mouseType: upType, mouseCursorPosition: tapPoint, mouseButton: tapButton) else {
-        emitReply(["ok": false, "error": "event_creation_failed"])
-        return
-      }
-      downEv.setIntegerValueField(.mouseEventClickState, value: 1)
-      upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-      moveEv.post(tap: .cghidEventTap)
-      downEv.post(tap: .cghidEventTap)
-      Thread.sleep(forTimeInterval: 0.035)
-      upEv.post(tap: .cghidEventTap)
-
-      if let prevCursor = prevCursor {
-        CGWarpMouseCursorPosition(prevCursor)
-      }
-      if singleWindowMode {
-        Thread.sleep(forTimeInterval: 0.030)
-        if let hostPid = hostPid,
-           let hostApp = NSRunningApplication(processIdentifier: hostPid),
-           !hostApp.isTerminated {
-          activateRunningApp(hostApp)
-          lastActivatedAt = 0
-        }
-      }
-      emitReply(["ok": true])
-
-    case "swipe":
-      if singleWindowMode {
-        waitForPhysicalUserIdle()
-      }
-      if wheelPanState != nil {
-        releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-      }
-      let prevCursor = CGEvent(source: nil)?.location
-      let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
-
-      if singleWindowMode {
-        hostReturnCoordinator.disarm()
-        targetWindow = positionMirrorWindowForSingleWindowAction(
-          window: targetWindow,
-          hostPid: hostPid,
-          prevCursor: prevCursor
-        )
-        activateContinuityIfNeeded(
-          pid: targetWindow.pid,
-          lastActivatedAt: &lastActivatedAt,
-          minInterval: 0.02,
-          waitUntilActive: true,
-          postActiveSettleSec: 0.042
-        )
-      } else {
-        activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.05)
-      }
-
-      let fromXRaw = cmd["fromX"] ?? NSNumber(value: 0.5)
-      let fromYRaw = cmd["fromY"] ?? NSNumber(value: 0.74)
-      let toXRaw = cmd["toX"] ?? NSNumber(value: 0.5)
-      let toYRaw = cmd["toY"] ?? NSNumber(value: 0.26)
-      let fromX = clampUnit((fromXRaw as? NSNumber)?.doubleValue ?? 0.5)
-      let fromY = clampUnit((fromYRaw as? NSNumber)?.doubleValue ?? 0.74)
-      let toY = clampUnit((toYRaw as? NSNumber)?.doubleValue ?? 0.26)
-      let rawDurationMs = (cmd["durationMs"] as? NSNumber)?.doubleValue ?? 320.0
-      let durationMs = min(max(rawDurationMs.isFinite ? rawDurationMs : 320.0, 80.0), 1200.0)
-
-      var pStart = mapNormalizedPoint(window: targetWindow, nxRaw: fromXRaw, nyRaw: fromYRaw, cropRaw: cmd["crop"])
-      var pEnd = mapNormalizedPoint(window: targetWindow, nxRaw: toXRaw, nyRaw: toYRaw, cropRaw: cmd["crop"])
-      let rawDx = pEnd.x - pStart.x
-      let rawDy = pEnd.y - pStart.y
-      let isHorizontalSwipe = abs(rawDx) >= abs(rawDy)
-      let isHomeSpotlightPullDown = (fromY < 0.45 && rawDy > 0 && !isHorizontalSwipe)
-
-      // Vertical list scrolling uses zero-mouseDown continuous trackpad wheel1.
-      // Note: Continuity does NOT map horizontal scrollWheel wheel2 to SpringBoard Home Screen page turns,
-      // so horizontal page turns use an ultra-fast (<90ms) mouse flick strictly inside the icon-free
-      // page-dots band (y ≈ 0.852, between Row 6 labels <=0.78 and Dock >=0.88) so NO icon is ever touched!
-      let isVerticalTrackpadScroll = !isHorizontalSwipe && !isHomeSpotlightPullDown
-      if isVerticalTrackpadScroll {
-        let totalWheelY = rawDy * 1.25
-        let centerPt = mapNormalizedPoint(
-          window: targetWindow,
-          nxRaw: NSNumber(value: 0.5),
-          nyRaw: NSNumber(value: 0.52),
-          cropRaw: cmd["crop"]
-        )
-        guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: centerPt, mouseButton: .left) else {
-          emitReply(["ok": false, "error": "event_creation_failed"])
-          return
-        }
-        moveEv.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.014)
-
-        let beganY = Int32((totalWheelY * 0.12).rounded())
-        guard postContinuousTrackpadWheel(
-          wheelY: beganY,
-          wheelX: 0,
-          phase: 1,
-          location: centerPt,
-          targetPid: targetWindow.pid
-        ) else {
-          emitReply(["ok": false, "error": "event_creation_failed"])
-          return
-        }
-        Thread.sleep(forTimeInterval: 0.012)
-
-        let stepY = Int32((totalWheelY * 0.88 / 6.0).rounded())
-        for _ in 0..<6 {
-          guard postContinuousTrackpadWheel(
-            wheelY: stepY,
-            wheelX: 0,
-            phase: 2,
-            location: centerPt,
-            targetPid: targetWindow.pid
-          ) else {
-            emitReply(["ok": false, "error": "event_creation_failed"])
-            return
-          }
-          Thread.sleep(forTimeInterval: 0.012)
-        }
-
-        guard postContinuousTrackpadWheel(
-          wheelY: 0,
-          wheelX: 0,
-          phase: 4,
-          location: centerPt,
-          targetPid: targetWindow.pid
-        ) else {
-          emitReply(["ok": false, "error": "event_creation_failed"])
-          return
-        }
-      } else {
-        // Safety clamp: for non-edge horizontal page swipes, steer Y into the icon-free gap (0.812)
-        // between Row 6 labels (<= 0.775) and the UIPageControl dots (0.855)!
-        let isEdgeBackSwipe = (fromX < 0.08 && rawDx > 0 && isHorizontalSwipe)
-        if isHorizontalSwipe && !isEdgeBackSwipe && abs(fromY - toY) < 0.06 {
-          let safeBandY = (fromY >= 0.79 && fromY <= 0.835) ? fromY : 0.812
-          pStart = mapNormalizedPoint(window: targetWindow, nxRaw: fromXRaw, nyRaw: NSNumber(value: safeBandY), cropRaw: cmd["crop"])
-          pEnd = mapNormalizedPoint(window: targetWindow, nxRaw: toXRaw, nyRaw: NSNumber(value: safeBandY), cropRaw: cmd["crop"])
-        }
-
-        guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: pStart, mouseButton: .left),
-              let downEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDown, mouseCursorPosition: pStart, mouseButton: .left) else {
-          emitReply(["ok": false, "error": "event_creation_failed"])
-          return
-        }
-        downEv.setIntegerValueField(.mouseEventClickState, value: 1)
-        moveEv.post(tap: .cghidEventTap)
-        Thread.sleep(forTimeInterval: 0.008)
-        downEv.post(tap: .cghidEventTap)
-        // Give ScreenContinuity 1 full 60Hz frame (18ms) to register touchesBegan at pStart before dragging!
-        Thread.sleep(forTimeInterval: isHorizontalSwipe ? 0.018 : 0.022)
-
-        let effectiveSteps = isHorizontalSwipe ? 9 : min(20, max(8, Int((durationMs / 18.0).rounded())))
-        let stepSleepSec = isHorizontalSwipe ? 0.016 : ((durationMs / 1000.0) / Double(effectiveSteps))
-        for step in 1...effectiveSteps {
-          let t = Double(step) / Double(effectiveSteps)
-          let eased = 1.0 - pow(1.0 - t, 2.2)
-          let cur = CGPoint(
-            x: pStart.x + (pEnd.x - pStart.x) * eased,
-            y: pStart.y + (pEnd.y - pStart.y) * eased
-          )
-          if let dragEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDragged, mouseCursorPosition: cur, mouseButton: .left) {
-            dragEv.post(tap: .cghidEventTap)
-          }
-          Thread.sleep(forTimeInterval: stepSleepSec)
-        }
-        if let upEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseUp, mouseCursorPosition: pEnd, mouseButton: .left) {
-          upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-          upEv.post(tap: .cghidEventTap)
-        }
-      }
-
-      if let prevCursor = prevCursor {
-        CGWarpMouseCursorPosition(prevCursor)
-      }
-      if singleWindowMode {
-        Thread.sleep(forTimeInterval: isVerticalTrackpadScroll ? 0.035 : 0.045)
-        if let hostPid = hostPid,
-           let hostApp = NSRunningApplication(processIdentifier: hostPid),
-           !hostApp.isTerminated {
-          activateRunningApp(hostApp)
-          lastActivatedAt = 0
-        }
-      }
-      emitReply(["ok": true])
+    case "tap", "swipe":
+      shutdown()
+      replyToEvent(sendBackgroundGesture(type: type, command: cmd, window: targetWindow))
 
     case "text":
-      guard let textValue = cmd["text"] as? String, !textValue.isEmpty else {
+      guard let text = cmd["text"] as? String, !text.isEmpty else {
         emitReply(["ok": false, "error": "empty_text"])
         return
       }
-      let mode = (cmd["mode"] as? String) ?? "paste"
-      if background || mode == "unicode" {
-        if background || singleWindowMode {
-          let targetPid = targetWindow.pid
-          let scalars = Array(textValue.unicodeScalars)
-          var ok = true
-          for (idx, scalar) in scalars.enumerated() {
-            if let mapped = ansiHidKeyForAsciiScalar(scalar) {
-              guard postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: mapped.keyCode, flags: mapped.flags) else {
-                ok = false
-                break
-              }
-            } else if scalar.value > 127 {
-              guard postZeroFocusUnicodeToPid(pid: targetPid, utf16: Array(scalar.utf16)) else {
-                ok = false
-                break
-              }
-            }
-            if idx + 1 < scalars.count {
-              Thread.sleep(forTimeInterval: 0.024)
-            }
-          }
-          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
-          return
-        }
-
-        let ok = withTemporaryContinuityActivation(targetWindow: &targetWindow, holdAfterSec: 0.06) {
-          let scalars = Array(textValue.unicodeScalars)
-          for (idx, scalar) in scalars.enumerated() {
-            if let mapped = ansiHidKeyForAsciiScalar(scalar) {
-              guard postActiveHidKeyStroke(keyCode: mapped.keyCode, flags: mapped.flags) else {
-                return false
-              }
-            } else if scalar.value > 127 {
-              var utf16 = Array(scalar.utf16)
-              guard let keyDown = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: true),
-                    let keyUp = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: false) else {
-                return false
-              }
-              keyDown.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-              keyUp.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-              keyDown.post(tap: .cghidEventTap)
-              keyUp.post(tap: .cghidEventTap)
-            }
-            if idx + 1 < scalars.count {
-              Thread.sleep(forTimeInterval: 0.028)
-            }
-          }
-          return true
-        }
-        emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
-        return
-      }
-
-      if singleWindowMode {
-        waitForPhysicalUserIdle()
-      }
-
-      let pasteboard = NSPasteboard.general
-      if pasteRestoreGeneration == 0 {
-        originalClipboardBeforeBurst = pasteboard.string(forType: .string)
-      }
-      pasteRestoreGeneration &+= 1
-      if pasteRestoreGeneration == 0 {
-        pasteRestoreGeneration = 1
-      }
-      let gen = pasteRestoreGeneration
-
-      pasteboard.clearContents()
-      guard pasteboard.setString(textValue, forType: .string) else {
-        emitReply(["ok": false, "error": "pasteboard_write_failed"])
-        return
-      }
-      let injectedChangeCount = pasteboard.changeCount
-      let targetPid = targetWindow.pid
-      let ok = withTemporaryContinuityActivation(targetWindow: &targetWindow, holdAfterSec: 0.18) {
-        if pressContinuityMenuItem(pid: targetPid, cmdChar: "V", fallbackTitles: ["粘贴", "Paste"]) {
-          return true
-        }
-        return postActiveHidKeyStroke(keyCode: 9, flags: .maskCommand)
-      }
-      DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-        guard let self = self else { return }
-        guard self.pasteRestoreGeneration == gen else { return }
-        let pb = NSPasteboard.general
-        let saved = self.originalClipboardBeforeBurst
-        self.originalClipboardBeforeBurst = nil
-        self.pasteRestoreGeneration = 0
-        guard pb.changeCount == injectedChangeCount else { return }
-        pb.clearContents()
-        if let restore = saved {
-          _ = pb.setString(restore, forType: .string)
-        }
-      }
-      emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+      replyToEvent(sendText(text, pid: targetPid))
 
     case "action":
       let actionName = (cmd["action"] as? String) ?? ""
-      if actionName == "clear" {
-        if background || singleWindowMode {
-          let targetPid = targetWindow.pid
-          var ok = true
-          for idx in 0..<18 {
-            guard postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: 51, flags: []) else {
-              ok = false
-              break
-            }
-            if idx + 1 < 18 {
-              Thread.sleep(forTimeInterval: 0.012)
-            }
-          }
-          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
-          return
-        }
-
-        let ok = withTemporaryContinuityActivation(targetWindow: &targetWindow, holdAfterSec: 0.05) {
-          for idx in 0..<18 {
-            guard postActiveHidKeyStroke(keyCode: 51, flags: []) else {
-              return false
-            }
-            if idx + 1 < 18 {
-              Thread.sleep(forTimeInterval: 0.014)
-            }
-          }
-          return true
-        }
-        emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+      if actionName == "back" {
+        shutdown()
+        replyToEvent(sendBackgroundGesture(type: type, command: cmd, window: targetWindow))
         return
       }
-
-      if actionName == "back" {
-        if singleWindowMode {
-          waitForPhysicalUserIdle()
-        }
-        if wheelPanState != nil {
-          releaseVirtualWheelPanImmediately(warpCursor: true, armHostReturn: false)
-        }
-        let prevCursor = singleWindowMode ? CGEvent(source: nil)?.location : nil
-        let hostPid = singleWindowMode ? refreshLastHostPid(mirrorWindow: targetWindow) : nil
-
-        if singleWindowMode {
-          hostReturnCoordinator.disarm()
-          targetWindow = positionMirrorWindowForSingleWindowAction(
-            window: targetWindow,
-            hostPid: hostPid,
-            prevCursor: prevCursor
-          )
-          activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt, minInterval: 0.035)
-        } else {
-          activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt)
-        }
-
-        let pStart = mapNormalizedPoint(
-          window: targetWindow,
-          nxRaw: NSNumber(value: 0.03),
-          nyRaw: NSNumber(value: 0.5),
-          cropRaw: cmd["crop"]
-        )
-        let pEnd = mapNormalizedPoint(
-          window: targetWindow,
-          nxRaw: NSNumber(value: 0.65),
-          nyRaw: NSNumber(value: 0.5),
-          cropRaw: cmd["crop"]
-        )
-        guard let moveEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .mouseMoved, mouseCursorPosition: pStart, mouseButton: .left),
-              let downEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDown, mouseCursorPosition: pStart, mouseButton: .left) else {
-          emitReply(["ok": false, "error": "event_creation_failed"])
-          return
-        }
-        downEv.setIntegerValueField(.mouseEventClickState, value: 1)
-        moveEv.post(tap: .cghidEventTap)
-        downEv.post(tap: .cghidEventTap)
-        let steps = 8
-        for step in 1...steps {
-          Thread.sleep(forTimeInterval: 0.011)
-          let ratio = Double(step) / Double(steps)
-          let cur = CGPoint(
-            x: pStart.x + (pEnd.x - pStart.x) * ratio,
-            y: pStart.y + (pEnd.y - pStart.y) * ratio
-          )
-          if let dragEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseDragged, mouseCursorPosition: cur, mouseButton: .left) {
-            dragEv.post(tap: .cghidEventTap)
+      if actionName == "clear" {
+        for idx in 0..<18 {
+          if idx > 0 { Thread.sleep(forTimeInterval: 0.012) }
+          guard postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: 51, flags: []) else {
+            replyToEvent(false)
+            return
           }
         }
-        Thread.sleep(forTimeInterval: 0.012)
-        if let upEv = CGEvent(mouseEventSource: privateEventSource, mouseType: .leftMouseUp, mouseCursorPosition: pEnd, mouseButton: .left) {
-          upEv.setIntegerValueField(.mouseEventClickState, value: 1)
-          upEv.post(tap: .cghidEventTap)
-        }
-
-        if singleWindowMode {
-          if let prevCursor = prevCursor {
-            CGWarpMouseCursorPosition(prevCursor)
-          }
-          Thread.sleep(forTimeInterval: 0.04)
-          if let hostPid = hostPid,
-             let hostApp = NSRunningApplication(processIdentifier: hostPid),
-             !hostApp.isTerminated {
-            activateRunningApp(hostApp)
-            lastActivatedAt = 0
-          }
-        }
-        emitReply(["ok": true])
+        replyToEvent(true)
         return
       }
 
@@ -2820,28 +1587,16 @@ private final class ControlDaemonContext: @unchecked Sendable {
         emitReply(["ok": false, "error": "unknown_action"])
         return
       }
-      let targetPid = targetWindow.pid
-      if background || singleWindowMode {
-        let ok: Bool
-        if let axId = spec.toolbarAxId,
-           pressContinuityToolbarButton(pid: targetPid, axIdentifier: axId) {
-          ok = true
-        } else if pressContinuityMenuItem(pid: targetPid, cmdChar: spec.cmdChar, fallbackTitles: spec.fallbackTitles) {
-          ok = true
-        } else {
-          ok = postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: spec.keyCode, flags: .maskCommand)
-        }
-        emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
-        return
+      let ok: Bool
+      if let axId = spec.toolbarAxId,
+         pressContinuityToolbarButton(pid: targetPid, axIdentifier: axId) {
+        ok = true
+      } else if pressContinuityMenuItem(pid: targetPid, cmdChar: spec.cmdChar, fallbackTitles: spec.fallbackTitles) {
+        ok = true
+      } else {
+        ok = postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: spec.keyCode, flags: .maskCommand)
       }
-
-      let ok = withTemporaryContinuityActivation(targetWindow: &targetWindow, holdAfterSec: 0.065) {
-        if pressContinuityMenuItem(pid: targetPid, cmdChar: spec.cmdChar, fallbackTitles: spec.fallbackTitles) {
-          return true
-        }
-        return postActiveHidKeyStroke(keyCode: spec.keyCode, flags: .maskCommand)
-      }
-      emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+      replyToEvent(ok)
 
     case "key":
       let key = (cmd["key"] as? String) ?? ""
@@ -2868,76 +1623,12 @@ private final class ControlDaemonContext: @unchecked Sendable {
       if specialKeys.contains(key) || hasCommandModifier {
         let lowerKey = key.count == 1 ? key.lowercased() : key
         if let mapped = ansiKeyCodeByName[lowerKey] ?? domCodeToKeyCode[code] {
-          let targetPid = targetWindow.pid
-          let forceActivate = (cmd["activate"] as? Bool) == true
-          let ok: Bool
-          if background || (singleWindowMode && !forceActivate) {
-            ok = postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: mapped, flags: flags)
-          } else if singleWindowMode && forceActivate {
-            ok = withTemporaryContinuityActivation(targetWindow: &targetWindow, holdAfterSec: 0.045) {
-              postActiveHidKeyStroke(keyCode: mapped, flags: flags)
-            }
-          } else {
-            activateContinuityIfNeeded(pid: targetPid, lastActivatedAt: &lastActivatedAt)
-            if lowerKey == "a" && flags.contains(.maskCommand),
-               pressContinuityMenuItem(pid: targetPid, cmdChar: "A", fallbackTitles: ["全选", "Select All"]) {
-              ok = true
-            } else {
-              ok = postActiveHidKeyStroke(keyCode: mapped, flags: flags)
-            }
-          }
-          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
+          replyToEvent(postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: mapped, flags: flags))
           return
         }
       }
-
-      let printable = text ?? (key.count == 1 ? key : nil)
-      if let content = printable, !content.isEmpty {
-        if background || singleWindowMode {
-          let targetPid = targetWindow.pid
-          let scalars = Array(content.unicodeScalars)
-          var ok = true
-          for (idx, scalar) in scalars.enumerated() {
-            if let mapped = ansiHidKeyForAsciiScalar(scalar) {
-              var strokeFlags = mapped.flags
-              if flags.contains(.maskShift) {
-                strokeFlags.insert(.maskShift)
-              }
-              if !postZeroFocusKeyStrokeToPid(pid: targetPid, keyCode: mapped.keyCode, flags: strokeFlags) {
-                ok = false
-                break
-              }
-            } else {
-              let unicodeFlags: CGEventFlags = flags.contains(.maskShift) ? .maskShift : []
-              if !postZeroFocusUnicodeToPid(pid: targetPid, utf16: Array(scalar.utf16), flags: unicodeFlags) {
-                ok = false
-                break
-              }
-            }
-            if idx + 1 < scalars.count {
-              Thread.sleep(forTimeInterval: 0.024)
-            }
-          }
-          emitReply(ok ? ["ok": true] : ["ok": false, "error": "event_creation_failed"])
-        } else {
-          activateContinuityIfNeeded(pid: targetWindow.pid, lastActivatedAt: &lastActivatedAt)
-          var utf16 = Array(content.utf16)
-          guard let keyDown = CGEvent(keyboardEventSource: self.eventSource, virtualKey: 0, keyDown: true),
-                let keyUp = CGEvent(keyboardEventSource: self.eventSource, virtualKey: 0, keyDown: false) else {
-            emitReply(["ok": false, "error": "event_creation_failed"])
-            return
-          }
-          if flags.contains(.maskShift) {
-            keyDown.flags = .maskShift
-            keyUp.flags = .maskShift
-          }
-          keyDown.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-          keyUp.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-          keyDown.post(tap: .cghidEventTap)
-          Thread.sleep(forTimeInterval: 0.012)
-          keyUp.post(tap: .cghidEventTap)
-          emitReply(["ok": true])
-        }
+      if let content = text ?? (key.count == 1 ? key : nil), !content.isEmpty {
+        replyToEvent(sendText(content, pid: targetPid, shift: flags.contains(.maskShift)))
       } else {
         emitReply(["ok": true, "ignored": true])
       }
@@ -2948,10 +1639,9 @@ private final class ControlDaemonContext: @unchecked Sendable {
   }
 }
 
-private func runControlDaemon(args: [String]) {
+private func runControlDaemon() {
   setbuf(stdout, nil)
-  let singleWindow = args.contains("--single-window")
-  let context = ControlDaemonContext(singleWindowMode: singleWindow)
+  let context = ControlDaemonContext()
 
   DispatchQueue.global(qos: .userInteractive).async {
     while let rawLine = readLine(strippingNewline: true) {
@@ -2973,7 +1663,7 @@ private func runControlDaemon(args: [String]) {
 
 // ── Binary Packet Framing for `stream-ios` ───────────────────────────────────
 // 12-byte big-endian header:
-//   [0]      type: UInt8   (1 = JSON meta, 2 = video/image frame, 3 = JSON status/error)
+//   [0]      type: UInt8   (1 = JSON meta, 2 = video/image frame, 3 = JSON status/error, 4 = requested snapshot)
 //   [1]      flags: UInt8  (bit 0 = 1 keyframe, bit 1 = 2 codec-config SPS/PPS, bit 2 = 4 lossless 4:4:4 PNG)
 //   [2..5]   ptsMs: UInt32 (big-endian)
 //   [6..9]   length: UInt32 (big-endian)
@@ -3257,6 +1947,10 @@ private final class IosMirrorStreamer: NSObject, SCStreamOutput, SCStreamDelegat
   private var scratchMotionGrid: [UInt32] = []
   private var lastFrameUptime: TimeInterval = 0
   private var lastImageBuffer: CVImageBuffer?
+  // Owned by encodeQueue. Preview keepalives never advance the source frame.
+  private var captureWindowId: UInt32 = 0
+  private var sourceFrameId: UInt32 = 0
+  private var requestedSnapshots: [(id: UInt32, requestedAt: Double)] = []
   private var stopped = false
 
   init(writer: BinaryStdoutWriter, fps: Int, maxDim: Int) {
@@ -3418,6 +2112,7 @@ private final class IosMirrorStreamer: NSObject, SCStreamOutput, SCStreamDelegat
     stateLock.lock()
     self.compressionSession = vtSession
     self.stream = scStream
+    self.captureWindowId = scWindow.windowID
     self.startUptime = ProcessInfo.processInfo.systemUptime
     stateLock.unlock()
 
@@ -3541,43 +2236,42 @@ private final class IosMirrorStreamer: NSObject, SCStreamOutput, SCStreamDelegat
     )
   }
 
-  func emitImmediateLosslessPng() {
-    pngQueue.async { [weak self] in
+  func requestSnapshot(_ id: UInt32) {
+    let requestedAt = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+    encodeQueue.async { [weak self] in
       guard let self = self else { return }
-      self.stateLock.lock()
-      if self.stopped {
-        self.stateLock.unlock()
-        return
+      self.requestedSnapshots.removeAll { requestedAt - $0.requestedAt > 5 }
+      if self.requestedSnapshots.count < 16 {
+        self.requestedSnapshots.append((id, requestedAt))
       }
-      guard let pixelBuffer = self.lastImageBuffer else {
-        self.stateLock.unlock()
-        return
-      }
-      self.stateLock.unlock()
+    }
+  }
 
-      guard let pngData = encodePixelBufferToLosslessPng(pixelBuffer), !pngData.isEmpty else {
-        return
+  // Type 4 uses the PTS field for the request ID. Its binary prefix contains
+  // capture time (Unix ms), source window and frame number, all big-endian.
+  private func answerSnapshots(_ image: CVImageBuffer, sampleTime: Double) {
+    sourceFrameId &+= 1
+    guard !requestedSnapshots.isEmpty, sampleTime.isFinite else { return }
+    let now = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+    let age = now - sampleTime
+    guard age >= -0.005, age < 1 else { return }
+    let ids = requestedSnapshots.filter { $0.requestedAt <= sampleTime }.map(\.id)
+    guard !ids.isEmpty else { return }
+    requestedSnapshots.removeAll { $0.requestedAt <= sampleTime }
+    let capturedAt = UInt64((Date().timeIntervalSince1970 - age) * 1000)
+    let windowId = captureWindowId
+    let frameId = sourceFrameId
+    let source = SendableBox(image)
+    pngQueue.async { [weak self] in
+      guard let self = self, let png = encodePixelBufferToLosslessPng(source.value) else { return }
+      var payload = Data(capacity: 16 + png.count)
+      withUnsafeBytes(of: capturedAt.bigEndian) { payload.append(contentsOf: $0) }
+      withUnsafeBytes(of: windowId.bigEndian) { payload.append(contentsOf: $0) }
+      withUnsafeBytes(of: frameId.bigEndian) { payload.append(contentsOf: $0) }
+      payload.append(png)
+      for id in ids {
+        self.writer.writePacket(type: 4, flags: streamFlagLosslessPng, ptsMs: id, payload: payload)
       }
-
-      self.stateLock.lock()
-      if self.stopped {
-        self.stateLock.unlock()
-        return
-      }
-      let nowUptime = ProcessInfo.processInfo.systemUptime
-      let rawMs = Int64(max(0.0, (nowUptime - self.startUptime) * 1000.0).rounded())
-      let ptsMs = max(rawMs, self.lastPtsMs + 1)
-      self.lastPtsMs = ptsMs
-      self.lastSharpenedCount = self.encodedCount
-      self.stateLock.unlock()
-
-      let clampedPts = UInt32(truncatingIfNeeded: max(0, ptsMs))
-      self.writer.writePacket(
-        type: 2,
-        flags: streamFlagLosslessPng,
-        ptsMs: clampedPts,
-        payload: pngData
-      )
     }
   }
 
@@ -3643,6 +2337,7 @@ private final class IosMirrorStreamer: NSObject, SCStreamOutput, SCStreamDelegat
       return
     }
     guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+    answerSnapshots(imageBuffer, sampleTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds)
     if sampleMotionGrid(imageBuffer, into: &scratchMotionGrid) {
       stateLock.lock()
       let alreadyHasFrame = encodedCount > 0 && !lastMotionGrid.isEmpty
@@ -3749,19 +2444,15 @@ private func runStreamIosCommand(args: [String]) {
   intSource.setEventHandler { streamer.stopAndExit(code: 0) }
   intSource.resume()
 
-  // Watch stdin for on-demand "SNAP" PNG requests and EOF (so closing parent terminates helper immediately).
+  // Read complete lines so concurrent and split pipe writes remain correlated.
   DispatchQueue.global(qos: .utility).async {
-    while true {
-      let data = FileHandle.standardInput.availableData
-      if data.isEmpty {
-        streamer.stopAndExit(code: 0)
-        break
-      }
-      if let text = String(data: data, encoding: .utf8),
-         text.uppercased().contains("SNAP") {
-        streamer.emitImmediateLosslessPng()
+    while let line = readLine() {
+      let fields = line.split(separator: " ")
+      if fields.count == 2, fields[0] == "SNAP", let id = UInt32(fields[1]) {
+        streamer.requestSnapshot(id)
       }
     }
+    streamer.stopAndExit(code: 0)
   }
 
   streamer.start()
@@ -3809,7 +2500,7 @@ private final class SendableBox<T>: @unchecked Sendable {
   }
 }
 
-private func captureLiveMirrorCgImage(maxDim: Int) -> Result<CGImage, HelperCaptureError> {
+private func captureLiveMirrorCgImage(maxDim: Int, windowId: Int?) -> Result<CGImage, HelperCaptureError> {
   guard CGPreflightScreenCaptureAccess() else {
     return .failure(HelperCaptureError(code: "screen_recording_denied"))
   }
@@ -3879,6 +2570,10 @@ private func captureLiveMirrorCgImage(maxDim: Int) -> Result<CGImage, HelperCapt
 
   guard let scWindow = matchingWindows.first else {
     return .failure(HelperCaptureError(code: "window_not_found"))
+  }
+
+  if let expected = windowId, expected != Int(scWindow.windowID) {
+    return .failure(HelperCaptureError(code: "mirror_window_changed"))
   }
 
   let filter = SCContentFilter(desktopIndependentWindow: scWindow)
@@ -4030,6 +2725,11 @@ private func readSandboxedPngData(fromPath rawPath: String) -> (path: String, da
   return (safePath, fileData)
 }
 
+private func requestedWindowId(_ args: [String]) -> Int? {
+  guard let flag = args.firstIndex(of: "--window-id"), flag + 1 < args.count else { return nil }
+  return Int(args[flag + 1])
+}
+
 private func runSnapshotCommand(args: [String]) {
   var outPath: String?
   var maxDim = 2160
@@ -4053,7 +2753,7 @@ private func runSnapshotCommand(args: [String]) {
   }
 
   let cgImage: CGImage
-  switch captureLiveMirrorCgImage(maxDim: maxDim) {
+  switch captureLiveMirrorCgImage(maxDim: maxDim, windowId: requestedWindowId(args)) {
   case .success(let captured):
     cgImage = captured
   case .failure(let err):
@@ -4105,6 +2805,7 @@ private struct RawVisionBlock {
 }
 
 private func performVisionOcr(
+  windowId: Int?,
   inputPath: String?,
   outPath: String?,
   langs: String,
@@ -4147,7 +2848,7 @@ private func performVisionOcr(
     if let outPath = outPath, !outPath.isEmpty, resolveSandboxedTempPngPath(outPath) == nil {
       return ["ok": false, "error": "path_outside_sandbox"]
     }
-    switch captureLiveMirrorCgImage(maxDim: maxDim) {
+    switch captureLiveMirrorCgImage(maxDim: maxDim, windowId: windowId) {
     case .success(let captured):
       cgImage = captured
     case .failure(let err):
@@ -4322,6 +3023,7 @@ private func runVisionOcrCommand(args: [String]) {
   }
 
   let result = performVisionOcr(
+    windowId: requestedWindowId(args),
     inputPath: inputImagePath,
     outPath: outImagePath,
     langs: langs,
@@ -4368,6 +3070,7 @@ private func runOcrDaemonCommand() {
       let maxDim = min(max(rawMaxDim, 360), 4096)
 
       var result = performVisionOcr(
+        windowId: req["windowId"] as? Int,
         inputPath: inputPath,
         outPath: outPath,
         langs: langs,
@@ -4394,12 +3097,13 @@ case "launch":
 case "hide-behind":
   runHideBehindCommand(args: Array(arguments.dropFirst()))
 case "show-native":
-  runShowNativeCommand()
+  // Old clients used this during teardown. Never raise the capture source.
+  emitRawJson(["ok": false, "error": "single_window_only"])
 case "request-permission":
   let pane = arguments.count > 1 ? arguments[1] : ""
   runRequestPermissionCommand(pane: pane)
 case "control-daemon":
-  runControlDaemon(args: Array(arguments.dropFirst()))
+  runControlDaemon()
 case "stream-ios":
   runStreamIosCommand(args: Array(arguments.dropFirst()))
 case "snapshot":

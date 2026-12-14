@@ -26,6 +26,13 @@ async function manifest(directory){
 }
 const parentDir = path.dirname(app);
 const markerName = "backup.complete.json";
+const keepCompleted = 5;
+// An intact manifest proves the copy completed, not that it contains only app resources.
+function protectedResource(file) {
+  return file.split(path.sep).some(part =>
+    /\.(?:db|sqlite\d*|bak|backup|docx?|pdf|rtf|odt)(?:$|[.-])/i.test(part) ||
+    /^(?:\.git|userData|\.env(?:\..*)?)$/i.test(part));
+}
 async function completedBackup(dir) {
   try {
     const entries = (await fs.readdir(dir)).sort();
@@ -36,8 +43,10 @@ async function completedBackup(dir) {
     const receipt = JSON.parse(await fs.readFile(marker, "utf8"));
     if (receipt.version !== 1 || receipt.target !== target || !Number.isSafeInteger(receipt.completedAt)) return;
     const backup = path.join(dir, "previous-dist");
-    if (!(await fs.lstat(backup)).isDirectory() || (await manifest(backup)).hash !== receipt.previousHash) return;
-    return { dir, completedAt: receipt.completedAt };
+    if (!(await fs.lstat(backup)).isDirectory()) return;
+    const saved = await manifest(backup);
+    if (saved.hash !== receipt.previousHash || saved.files.some(([file]) => protectedResource(file))) return;
+    return { dir, completedAt: receipt.completedAt, hash: saved.hash };
   } catch {
     // Legacy, incomplete, edited or unreadable backups remain available.
     return undefined;
@@ -91,10 +100,22 @@ try {
     }
   }
   backups.sort((a, b) => Number(b.dir === staging) - Number(a.dir === staging) || b.completedAt - a.completedAt);
-  const staleBackups = backups.slice(2);
-  for (const stale of staleBackups) await fs.rm(stale.dir, { recursive: true, force: true });
+  const retained = new Set();
+  const staleBackups = backups.filter(item => {
+    if (retained.has(item.hash) || retained.size >= keepCompleted) return true;
+    retained.add(item.hash);
+    return false;
+  });
+  let prunedBackups = 0;
+  for (const stale of staleBackups) {
+    // A user may have edited or added files while other manifests were read.
+    const current = await completedBackup(stale.dir);
+    if (current?.hash !== stale.hash || current.completedAt !== stale.completedAt) continue;
+    await fs.rm(stale.dir, { recursive: true });
+    prunedBackups++;
+  }
   console.log(JSON.stringify({
-    target, backup, prunedBackups: staleBackups.length, files: built.files.length,
+    target, backup, prunedBackups, files: built.files.length,
     installedHash: built.hash, previousHash: before.hash, webHash: webBefore.hash, processesOrUserDataChanged: false,
   }));
 } finally {

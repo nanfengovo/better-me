@@ -84,7 +84,14 @@ export interface DesktopApi {
   notifyJobWatch: () => Promise<void>;
   onJobWatchNotice: (callback: () => void) => () => void;
   openExternal: (url: string) => Promise<void>;
-  exportPdf: (suggestedFilename?: string) => Promise<{ ok: boolean; cancelled?: boolean; filePath?: string; error?: string }>;
+  createGitWorktree: (commit: string, note: string, origin?: unknown) => Promise<unknown>;
+  exportPdf: (suggestedFilename?: string) => Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    filePath?: string;
+    error?: string;
+    preflight?: { hasFontResources: boolean; linkCount: number; warning?: string };
+  }>;
   armInventoryMicrophone:()=>Promise<boolean>;
   disarmInventoryMicrophone:()=>void;
   onThemeChange: (callback: (theme: "dark" | "light") => void) => () => void;
@@ -111,6 +118,7 @@ const desktopApi: DesktopApi = {
   notifyJobWatch: () => ipcRenderer.invoke("desktop:notify-job-watch"),
   onJobWatchNotice: callback => { const listener = () => callback(); ipcRenderer.on("desktop:open-job-watch", listener); return () => ipcRenderer.removeListener("desktop:open-job-watch", listener); },
   openExternal: (url: string) => ipcRenderer.invoke("desktop:open-external", url),
+  createGitWorktree: (commit, note, origin) => ipcRenderer.invoke("desktop:create-git-worktree", commit, note, origin),
   exportPdf: (suggestedFilename?: string) => ipcRenderer.invoke("desktop:export-pdf", suggestedFilename),
   armInventoryMicrophone:()=>ipcRenderer.invoke("inventory:arm-microphone"),
   disarmInventoryMicrophone:()=>ipcRenderer.send("inventory:disarm-microphone"),

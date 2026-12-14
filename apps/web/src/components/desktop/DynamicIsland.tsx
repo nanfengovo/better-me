@@ -1,5 +1,11 @@
+import { SPEED_TITLE_THEMES } from "@better-me/agent-contracts/agent-companion-telemetry";
+import { AgentCompanionTelemetrySchema } from "@better-me/agent-contracts/agent-companion-telemetry-schema";
 import { useEffect, useId, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronUp, ListFilter, Pin } from "lucide-react";
+import useSWR from "swr";
+import { ChevronDown, ChevronLeft, ChevronUp, ListChecks, ListFilter, Pin } from "lucide-react";
+import { agentOrigin, ownedFetch } from "../../lib/identity";
+import { readRuntimeConnection } from "../../lib/runtime-connection";
+import { emitShellEvent } from "../../lib/shell-bus";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
@@ -15,29 +21,67 @@ import {
   type UsageViewTab,
 } from "./DynamicIsland-breakdown-services";
 import { Dot, healthLabel, statusBadge, statusLabel } from "./DynamicIsland-helpers";
+import type { HostSystemSample } from "./DynamicIsland-live-strip";
+import { DynamicIslandTasksPanel } from "./DynamicIsland-tasks-panel";
 import { useDynamicIslandTelemetryViewModel } from "./DynamicIsland-telemetry-vm";
 import type {
   HeatmapCell,
   HeatmapMode,
+  HistoryMetricId,
+  HistoryRangeId,
   OverviewRangeId,
   ProviderScopeId,
+  ShareRangeId,
   SparklineBar,
 } from "./dynamic-island-analytics";
 import "./dynamic-island.css";
 
+const SystemTelemetrySampleSchema = AgentCompanionTelemetrySchema.pick({
+  download: true,
+  upload: true,
+  cpuPct: true,
+  cpuCores: true,
+  memPct: true,
+  memUsedBytes: true,
+  memTotalBytes: true,
+});
+
+async function fetchHostSystemMetrics(): Promise<HostSystemSample | null> {
+  const runtime = readRuntimeConnection();
+  const response = await ownedFetch(`${agentOrigin()}/api/v1/agent/companion/network`, {
+    ...(runtime?.sessionAuth ? {} : { headers: { Authorization: `Bearer ${runtime?.agentToken ?? "better-me-agent-token"}` } }),
+    signal: AbortSignal.timeout(4_000),
+  });
+  if (!response.ok) return null;
+  const parsed = SystemTelemetrySampleSchema.safeParse(await response.json());
+  if (!parsed.success) return null;
+  return { at: Date.now(), ...parsed.data };
+}
+
 export const OPEN_STATUS_EVENT = "betterme:open-system-status";
 
 export function DynamicIsland() {
-  const { t, locale } = useUiPreferences();
+  const { t, locale, agentCompanionSpeedTheme = "vehicle", setDesktopPreferences } = useUiPreferences();
   const reduceMotion = useReducedMotion();
   const { snapshot: agentSnapshot } = useBetterMeAgent();
   const status = useSystemStatus();
   const [open, setOpen] = useState(false);
   const panelPresence = useAnimatedPresence(open, 230);
+  useEffect(() => {
+    if (typeof document === "undefined" || !document.body) return;
+    if (panelPresence.mounted) document.body.dataset.islandExpanded = "true";
+    else delete document.body.dataset.islandExpanded;
+    return () => {
+      if (document.body) delete document.body.dataset.islandExpanded;
+    };
+  }, [panelPresence.mounted]);
   const [pinned, setPinned] = useState(false);
-  const [panelFocus, setPanelFocus] = useState<"usage" | "services">("usage");
+  const [panelFocus, setPanelFocus] = useState<"usage" | "tasks" | "services">("usage");
   const [selectedProvider, setSelectedProvider] = useState<ProviderScopeId>("all");
   const [overviewRange, setOverviewRange] = useState<OverviewRangeId>("all");
+  const [shareRange, setShareRange] = useState<ShareRangeId>("30d");
+  const [historyRange, setHistoryRange] = useState<HistoryRangeId>("30d");
+  const [historyMetric, setHistoryMetric] = useState<HistoryMetricId>("tokens");
   const [overviewNav, setOverviewNav] = useState<"overview" | "models" | "recent">("overview");
   const [heatmapMode, setHeatmapMode] = useState<HeatmapMode>("daily");
   const [hoveredBar, setHoveredBar] = useState<SparklineBar | null>(null);
@@ -48,6 +92,10 @@ export function DynamicIsland() {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [usageTab, setUsageTab] = useState<UsageViewTab>("models");
   const [clockTick, setClockTick] = useState(() => Date.now());
+  const [taskNowMs, setTaskNowMs] = useState(() => Date.now());
+  const [cpuHistory, setCpuHistory] = useState<number[]>([]);
+  const [memHistory, setMemHistory] = useState<number[]>([]);
+  const lastSystemSampleRef = useRef<{ sample: HostSystemSample | null; at?: number }>({ sample: null });
   const islandRef = useRef<HTMLDivElement>(null);
   const servicesSectionRef = useRef<HTMLElement>(null);
   const pinnedRef = useRef(false);
@@ -59,16 +107,50 @@ export function DynamicIsland() {
   const openedByHoverAt = useRef(0);
   const panelId = useId();
 
+  // Sample host CPU/RAM/network strictly while the Dynamic Island is open (zero idle overhead).
+  // Shares the "agent-companion:network" SWR cache key with useAgentPetTelemetry.
+  const { data: systemSample } = useSWR<HostSystemSample | null>(
+    open ? "agent-companion:network" : null,
+    () => fetchHostSystemMetrics().catch(() => null),
+    {
+      revalidateOnFocus: false,
+      shouldRetryOnError: false,
+      dedupingInterval: 2_000,
+      refreshInterval: open ? 2_500 : 0,
+    },
+  );
+
+  useEffect(() => {
+    if (!open || !systemSample) return;
+    const prev = lastSystemSampleRef.current;
+    if (prev.sample === systemSample || (systemSample.at !== undefined && prev.at === systemSample.at)) return;
+    lastSystemSampleRef.current = { sample: systemSample, at: systemSample.at };
+    if (systemSample.cpuPct !== undefined) {
+      setCpuHistory((history) => [...history.slice(-23), systemSample.cpuPct!]);
+    }
+    if (systemSample.memPct !== undefined) {
+      setMemHistory((history) => [...history.slice(-23), systemSample.memPct!]);
+    }
+  }, [open, systemSample]);
+
   const vm = useDynamicIslandTelemetryViewModel({
     status,
     selectedProvider,
     overviewRange,
+    shareRange,
+    historyRange,
     heatmapMode,
     clockTick,
     panelMounted: panelPresence.mounted,
     locale,
     t,
   });
+
+  const cycleSpeedTheme = () => {
+    const idx = SPEED_TITLE_THEMES.findIndex((item) => item.id === agentCompanionSpeedTheme);
+    const next = SPEED_TITLE_THEMES[(idx + 1) % SPEED_TITLE_THEMES.length]!;
+    setDesktopPreferences({ agentCompanionSpeedTheme: next.id });
+  };
 
   const { refreshingPricing, refreshPricing } = status;
 
@@ -94,6 +176,29 @@ export function DynamicIsland() {
     const timer = setInterval(() => setClockTick(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, [open]);
+
+  const agentTasks = agentSnapshot?.ready ? agentSnapshot.data.tasks : [];
+  const runningTasksCount = agentTasks.filter((task) => task.status === "running").length;
+  const waitingTasksCount = agentTasks.filter((task) => task.status === "waiting").length;
+  const liveDispatchesCount = status.usage?.active.length ?? 0;
+  const activeTaskCount = Math.max(liveDispatchesCount, runningTasksCount) + waitingTasksCount;
+  const hasLiveDispatches = liveDispatchesCount > 0 || activeTaskCount > 0;
+  useEffect(() => {
+    if (!open || panelFocus !== "tasks") return;
+    setTaskNowMs(Date.now());
+    if (!hasLiveDispatches) return;
+    const tick = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        setTaskNowMs(Date.now());
+      }
+    };
+    const timer = setInterval(tick, 1_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [open, panelFocus, hasLiveDispatches]);
 
   useEffect(() => {
     setHoveredBar(null);
@@ -250,7 +355,8 @@ export function DynamicIsland() {
   };
 
   const tokenChip = (
-    <span className="os-island-chip">
+    <span className="os-island-chip" title={t("今日累计输入和输出", "Total input and output today")}>
+      <small>{t("今日", "Today")}</small>
       {vm.tokenSummary}
       <small>tok</small>
       {vm.showsPillCost && (
@@ -350,13 +456,25 @@ export function DynamicIsland() {
                   >
                     <ChevronLeft size={12} aria-hidden="true" />
                     <span>{panelFocus === "services" ? t("用量统计", "Usage") : t("服务与引擎", "Services")}</span>
-                    {panelFocus === "usage" && (
+                    {panelFocus !== "services" && (
                       <em className="os-island-back-count">{vm.healthyServicesCount}/{vm.totalServicesCount}</em>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className={`os-island-tasks-btn ${panelFocus === "tasks" ? "is-active" : ""}`}
+                    aria-pressed={panelFocus === "tasks"}
+                    onClick={() => setPanelFocus((prev) => (prev === "tasks" ? "usage" : "tasks"))}
+                  >
+                    <ListChecks size={11} aria-hidden="true" />
+                    <span>{t("任务", "Tasks")}</span>
+                    {activeTaskCount > 0 && (
+                      <em className="os-island-tasks-badge">{activeTaskCount}</em>
                     )}
                   </button>
                   {panelFocus === "services" && (
                     <span className="os-island-topbar-subtitle">
-                      {t(`服务与引擎 · ${vm.healthyServicesCount}/${vm.totalServicesCount} 就绪`, `Services · ${vm.healthyServicesCount}/${vm.totalServicesCount} ready`)}
+                      {t(`${vm.healthyServicesCount}/${vm.totalServicesCount} 就绪`, `${vm.healthyServicesCount}/${vm.totalServicesCount} ready`)}
                     </span>
                   )}
                 </div>
@@ -417,12 +535,40 @@ export function DynamicIsland() {
               </div>
 
               <div className="os-island-panel-scroll">
+                {panelFocus === "tasks" && (
+                  <DynamicIslandTasksPanel
+                    activeCalls={status.usage?.active ?? []}
+                    tasks={agentTasks}
+                    liveRate={vm.speedMetrics.latestRate ?? vm.speedMetrics.avgRate}
+                    speedTheme={agentCompanionSpeedTheme}
+                    nowMs={taskNowMs}
+                    locale={locale}
+                    t={t}
+                    onOpenConversation={(task) => {
+                      setPinned(false);
+                      setOpen(false);
+                      if (task?.origin === "growth") emitShellEvent("betterme:open-growth");
+                      else emitShellEvent("betterme:open-companion");
+                    }}
+                  />
+                )}
+
                 <div className="os-island-view-usage">
                   <DynamicIslandBentoOverview
                     overviewNav={overviewNav}
                     overviewRange={overviewRange}
+                    shareRange={shareRange}
                     effectiveProvider={vm.effectiveProvider}
                     providerScopes={vm.providerScopes}
+                    providerOverviewCards={vm.providerOverviewCards}
+                    tokenHorizons={vm.tokenHorizons}
+                    sourceShares={vm.sourceShares}
+                    speedTheme={agentCompanionSpeedTheme}
+                    speedMetrics={vm.speedMetrics}
+                    activeDispatchesCount={status.usage?.active.length ?? 0}
+                    systemSample={systemSample ?? null}
+                    cpuHistory={cpuHistory}
+                    memHistory={memHistory}
                     savedSessionsCount={savedSessionsCount}
                     savedMessagesCount={savedMessagesCount}
                     scopedModels={vm.scopedModels}
@@ -440,6 +586,7 @@ export function DynamicIsland() {
                     scopedTotalsCalls={vm.scopedTotals.calls}
                     scopedHasReportedTokens={vm.scopedHasReportedTokens}
                     scopedRollups={vm.scopedRollups}
+                    scopedLocalSavings={vm.scopedLocalSavings}
                     heroIconId={vm.heroIconId}
                     scopedRuntimeStatus={vm.scopedRuntimeStatus}
                     budgetRevision={status.usage?.budget?.revision}
@@ -461,7 +608,9 @@ export function DynamicIsland() {
                     }}
                     onSelectProvider={setSelectedProvider}
                     onSelectRange={setOverviewRange}
+                    onSelectShareRange={setShareRange}
                     onSelectHeatmapMode={setHeatmapMode}
+                    onCycleSpeedTheme={cycleSpeedTheme}
                     onHoverCell={setHoveredCell}
                     onHoverBar={setHoveredBar}
                   />
@@ -490,6 +639,11 @@ export function DynamicIsland() {
                     scopedRecentCalls={vm.scopedRecentCalls}
                     recentCallsCount={vm.recentCalls.length}
                     scopedHistoryDays={vm.scopedHistoryDays}
+                    historySeries={vm.historySeries}
+                    historyRange={historyRange}
+                    historyMetric={historyMetric}
+                    onSelectHistoryRange={setHistoryRange}
+                    onSelectHistoryMetric={setHistoryMetric}
                     effectiveProvider={vm.effectiveProvider}
                     isProviderScoped={vm.isProviderScoped}
                     selectedScopeLabel={vm.selectedScopeLabel}
@@ -547,7 +701,7 @@ export function DynamicIsland() {
 export function StatusDots() {
   const { t } = useUiPreferences();
   const status = useSystemStatus();
-  const [zhState, enState] = healthLabel[status.overall];
+  const [zhState, enState] = healthLabel[status.overall] ?? healthLabel.unknown;
   return (
     <button
       type="button"

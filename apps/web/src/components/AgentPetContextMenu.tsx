@@ -1,18 +1,20 @@
+import { SPEED_TITLE_THEMES, type SpeedTitleTheme } from "@better-me/agent-contracts/agent-companion-telemetry";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowLeft, ArrowUpRight, Check, ChevronRight, Eye, EyeOff, Maximize2, Minus, Pin,
+  ArrowLeft, ArrowUpRight, Check, ChevronRight, Eye, EyeOff, Gauge, Maximize2, Minus, MoonStar, Pin,
   Plus, RotateCcw, Settings2, Sparkles, VenetianMask, type LucideIcon,
 } from "lucide-react";
 import { PET_FLOAT_MAX_ZOOM, PET_FLOAT_MIN_ZOOM, type Point } from "../lib/pet-float-layout";
 import "./agent-pet-context-menu.css";
 
 export type AgentPetContextAction =
-  | { type: "open-agent" | "open-settings" | "reset" | "toggle-name" | "toggle-motion" | "toggle-desktop" | "hide" }
+  | { type: "open-agent" | "open-settings" | "reset" | "toggle-name" | "toggle-motion" | "toggle-desktop" | "toggle-idle-hide" | "hide" }
   | { type: "set-role"; role: string }
+  | { type: "set-speed-theme"; theme: SpeedTitleTheme }
   | { type: "zoom"; factor: number };
 
-type MenuPage = "main" | "roles" | "size";
+type MenuPage = "main" | "roles" | "size" | "speed-theme";
 
 interface AgentPetContextMenuProps {
   anchor: Point;
@@ -22,6 +24,8 @@ interface AgentPetContextMenuProps {
   zoom?: number;
   showName: boolean;
   motion: boolean;
+  speedTheme?: SpeedTitleTheme;
+  idleHide?: boolean;
   detached?: boolean;
   onAction: (action: AgentPetContextAction) => void;
   onClose: (restoreFocus: boolean) => void;
@@ -67,16 +71,17 @@ function menuPosition(anchor: number, size: number, start: number, available: nu
 }
 
 export function AgentPetContextMenu({
-  anchor, locale, role, roles, zoom = 1, showName, motion, detached, onAction, onClose,
+  anchor, locale, role, roles, zoom = 1, showName, motion, speedTheme = "vehicle", idleHide = false, detached, onAction, onClose,
 }: AgentPetContextMenuProps) {
   const [page, setPage] = useState<MenuPage>("main");
   const panel = useRef<HTMLDivElement>(null);
-  const returnPage = useRef<"roles" | "size">(null);
+  const returnPage = useRef<"roles" | "size" | "speed-theme">(null);
   const t = (zh: string, en: string) => locale === "zh" ? zh : en;
   const labels = {
     main: t("Agent 右键菜单", "Agent context menu"),
     roles: t("角色", "Character"),
     size: t("大小", "Size"),
+    "speed-theme": t("速度称号", "Speed titles"),
   };
 
   useLayoutEffect(() => {
@@ -130,7 +135,7 @@ export function AgentPetContextMenu({
     };
   }, [onClose]);
 
-  function openSubmenu(next: "roles" | "size") {
+  function openSubmenu(next: "roles" | "size" | "speed-theme") {
     returnPage.current = next;
     setPage(next);
   }
@@ -156,7 +161,7 @@ export function AgentPetContextMenu({
     }
     if (event.key === "ArrowRight") {
       const destination = (event.target as HTMLElement).dataset.menuPage;
-      if (destination === "roles" || destination === "size") {
+      if (destination === "roles" || destination === "size" || destination === "speed-theme") {
         event.preventDefault();
         event.stopPropagation();
         openSubmenu(destination);
@@ -177,6 +182,8 @@ export function AgentPetContextMenu({
   }
 
   const roleLabel = roles.find(item => item.id === role)?.label;
+  const speedThemeMeta = SPEED_TITLE_THEMES.find(item => item.id === speedTheme) ?? SPEED_TITLE_THEMES[0]!;
+  const speedThemeLabel = locale === "en" ? speedThemeMeta.en : speedThemeMeta.zh;
   return createPortal(
     <div ref={panel} className="agent-pet-context-menu no-print" role="menu" aria-label={labels[page]}
       onKeyDown={handleKeys} onContextMenu={event => event.preventDefault()}>
@@ -186,6 +193,10 @@ export function AgentPetContextMenu({
       </>}
       {page === "roles" && roles.map(item => <MenuItem key={item.id} label={item.label} radio checked={role === item.id}
         onClick={() => choose({ type: "set-role", role: item.id })} />)}
+      {page === "speed-theme" && SPEED_TITLE_THEMES.map(item => (
+        <MenuItem key={item.id} label={locale === "en" ? item.en : item.zh} radio checked={speedTheme === item.id}
+          onClick={() => choose({ type: "set-speed-theme", theme: item.id })} />
+      ))}
       {page === "size" && <>
         <MenuItem icon={Minus} label={t("缩小", "Shrink")} disabled={zoom <= PET_FLOAT_MIN_ZOOM}
           onClick={() => choose({ type: "zoom", factor: 1 / 1.2 })} />
@@ -208,10 +219,14 @@ export function AgentPetContextMenu({
           onClick={() => openSubmenu("roles")} />
         <MenuItem icon={Maximize2} label={labels.size} value={`${Math.round(zoom * 100)}%`} page="size"
           onClick={() => openSubmenu("size")} />
+        <MenuItem icon={Gauge} label={labels["speed-theme"]} value={speedThemeLabel} page="speed-theme"
+          onClick={() => openSubmenu("speed-theme")} />
         <MenuItem icon={Eye} label={t("显示 Agent 名称", "Show Agent name")} checked={showName}
           onClick={() => choose({ type: "toggle-name" })} />
         <MenuItem icon={Sparkles} label={t("角色动效", "Character motion")} checked={motion}
           onClick={() => choose({ type: "toggle-motion" })} />
+        <MenuItem icon={MoonStar} label={t("闲置时隐藏", "Hide when idle")} checked={idleHide}
+          onClick={() => choose({ type: "toggle-idle-hide" })} />
         <hr role="separator" />
         {detached !== undefined && <MenuItem icon={Pin} label={t("系统置顶", "Always on top")} checked={detached}
           onClick={() => choose({ type: "toggle-desktop" })} />}

@@ -2,6 +2,13 @@ import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+/** Each installed edition keeps a stable browser origin across launches. */
+export function desktopRuntimePorts(productName?: string) {
+  if (productName === "BetterMe QA") return [32751, 32752, 32753] as const;
+  if (productName === "BetterMe Dev") return [32761, 32762, 32763] as const;
+  return [32741, 32742, 32743] as const;
+}
+
 /** A smoke run may only claim a new, empty, private directory directly in temp. */
 export function validateSmokeProfile(input: string): string {
   const profile = path.resolve(input), info = lstatSync(profile);

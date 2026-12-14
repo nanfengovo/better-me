@@ -15,6 +15,7 @@ import type { SnapMode } from "./DesktopWindow";
 import { canRunGenieCanvas, type GenieJob } from "./GenieMinimizeOverlay";
 import {
   captureWindowTexture,
+  evictWindowTexture,
   getCachedWindowTexture,
   type WindowCaptureKey,
 } from "./captureWindowTexture";
@@ -510,9 +511,13 @@ export function useDesktopGenieChoreography({
     (completedId: number, finalMode: "minimize" | "restore") => {
       const currentJob = genieJobRef.current;
       if (currentJob && currentJob.id !== completedId) return;
+      const cacheKey = (currentJob?.page ?? currentJob?.targetAppId) as WindowCaptureKey | undefined;
       genieJobRef.current = null;
       pendingRecaptureRef.current = null;
       setGenieJob(null);
+      if (finalMode === "restore" && cacheKey) {
+        evictWindowTexture(cacheKey);
+      }
       const wasCloaked = cloakedTargetRef.current;
       commitCloakedTarget(null);
       if (finalMode === "restore" && wasCloaked) {

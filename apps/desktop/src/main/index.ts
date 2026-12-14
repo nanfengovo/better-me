@@ -9,6 +9,7 @@ import { exportWindowToPdf } from "./pdf-export.js";
 import { prepareDesktopQaProfile, resolveDesktopQaConfig } from "./isolated-qa-config.js";
 import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
 import { startPackagedApp } from "./packaged.js";
+import { registerGitWorktree } from "./git-worktree-ipc.js";
 
 // The adjacent, source-linked legacy app remains a deliberate development shell.
 // Distributable builds always use the bundled, persistent runtime; a missing
@@ -46,6 +47,7 @@ function parseExternalHttpUrl(input: unknown): string | undefined {
 
 const trusted = (event?: Electron.IpcMainInvokeEvent): boolean =>
   Boolean(mainWindow && event && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame);
+registerGitWorktree(() => mainWindow, trusted);
 
 const openOrToggleHud = (): void => {
   toggleStarHud(hudPreloadPath);

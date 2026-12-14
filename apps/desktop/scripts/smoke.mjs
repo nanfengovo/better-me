@@ -4,16 +4,25 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
+import { macBuildID, maintainBackups } from "./app-backups.mjs";
+import { withDistributionLock } from "./distribute.mjs";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const output = path.join(root, process.argv.includes("--local-agent-art") ? "output/agent-speed/desktop" : "release", `${process.platform}-${process.arch}`);
-const executable = process.platform === "darwin" ? path.join(output, process.arch === "arm64" ? "mac-arm64" : "mac", "BetterMe.app/Contents/MacOS/BetterMe")
+const macApp = process.argv.includes("--installed") ? path.resolve(root, "../BetterMe.app")
+  : path.join(output, process.arch === "arm64" ? "mac-arm64" : "mac", "BetterMe.app");
+const executable = process.platform === "darwin" ? path.join(macApp, "Contents/MacOS/BetterMe")
   : process.platform === "win32" ? path.join(output, "win-unpacked/BetterMe.exe") : path.join(output, "linux-unpacked/betterme");
 await stat(executable);
+const archive = process.platform === "darwin" && !process.env.CI &&
+  !["--mirror-preflight", "--qa", "--dev"].some(flag => process.argv.includes(flag));
+const buildID = archive ? macBuildID(macApp) : undefined;
 const profile = await realpath(await mkdtemp(path.join(tmpdir(), "betterme-desktop-smoke-")));
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH"].includes(key.toUpperCase())) delete env[key];
-const child = spawn(executable, ["--betterme-smoke-test", `--betterme-smoke-profile=${profile}`], { cwd: profile, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+const smokeArgs = ["--betterme-smoke-test", `--betterme-smoke-profile=${profile}`];
+if (process.argv.includes("--mirror-preflight")) smokeArgs.push("--mirror-preflight");
+const child = spawn(executable, smokeArgs, { cwd: profile, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 let outputText = "";
 async function diagnostics() {
   const phases = await readFile(path.join(profile, "smoke-phases.txt"), "utf8").catch(() => "No startup phases recorded.");
@@ -37,4 +46,16 @@ assert.equal(report.rendererMounted, true); assert.equal(report.recruitmentReady
 assert.ok(Number(report.node.split(".")[0]) >= 24, "The bundled runtime must support node:sqlite.");
 assert.throws(() => process.kill(report.runtimePid, 0), "Owned runtime must exit with its application.");
 await assert.rejects(fetch(report.origin + "/healthz", { signal: AbortSignal.timeout(1000) }), "No owned HTTP listener may survive exit.");
+if (report.mirror) {
+  // The signing identity and responsible process for a normal Finder launch
+  // can differ from a command-line smoke run. This probe does not read a frame.
+  report.mirror.permissionScope = "isolated-smoke-process";
+  report.mirror.liveCaptureVerified = false;
+  console.warn("镜像权限仅为隔离进程预检结果。请以正式工作台实际连接和画面回读为准。");
+}
+if (archive) {
+  const backups = await withDistributionLock(path.join(root, "output/.desktop-distribution"), () =>
+    maintainBackups(root, { app: macApp, id: buildID }, { apply: true }));
+  console.error("Verified BetterMe backup retention", { kept: backups.kept.length, removed: backups.removed.length, skipped: backups.skipped.length });
+}
 console.log(JSON.stringify({ ...report, runtimePid: "exited", origin: "closed", profile, result }, null, 2));

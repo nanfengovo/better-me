@@ -54,6 +54,8 @@ const { UiPreferencesProvider } = await import("../src/lib/ui-preferences");
 const { BetterMeAgentProvider, useBetterMeAgent } = await import("../src/lib/betterme-agent/react");
 const { ChatGptComposerMenu, composerPopoverPlacement } = await import("../src/components/ChatGptComposerMenu");
 const { ChatGptAgentControls } = await import("../src/components/ChatGptAgentControls");
+const { AgentCompanion } = await import("../src/components/AgentCompanion");
+const { createMemoryAgentRepository, emptyAgentState } = await import("../src/lib/betterme-agent/storage");
 const { AgentTopBarStatus } = await import("../src/components/AgentTopBarStatus");
 const { AgentPetLauncher } = await import("../src/components/AgentPetLauncher");
 const { getPetStateSpeech, getPetVideoPrompt } = await import("../src/lib/pet-media-store");
@@ -204,9 +206,11 @@ test("ChatGptComposerMenu lists real models, toggles ChatGPT plan switch, render
   );
 
   let latestSelection: unknown;
+  let ready: boolean | undefined;
   function SelectionObserver() {
     const { snapshot } = useBetterMeAgent();
     latestSelection = snapshot?.data.selection;
+    ready = snapshot?.chatGptReady;
     return null;
   }
 
@@ -246,10 +250,79 @@ test("ChatGptComposerMenu lists real models, toggles ChatGPT plan switch, render
 
   // Reopen and toggle ChatGPT plan switch off -> returns to configured model
   await flush(() => trigger.click());
+  const activeSlot = dom.document.querySelector<HTMLButtonElement>('[data-chatgpt-account-slot="prof-1"]')!;
+  assert.equal(ready, true);
+  const effort = dom.document.querySelector<HTMLButtonElement>('[data-effort-stop="xhigh"]')!;
+  assert.ok(effort && !effort.disabled);
+  await flush(() => effort.click());
+  assert.deepEqual(latestSelection, { kind: "chatgpt", profileId: "prof-1", model: "gpt-5", effort: "xhigh" });
+  assert.equal(ready, true, "changing the reasoning level does not invalidate the account or model");
+  await flush(() => activeSlot.click());
+  assert.equal(ready, true, "clicking the already chosen account must retain the validated catalog");
+  assert.equal(dom.document.querySelectorAll("[role='option']").length, 2);
+  assert.equal(fake.calls.signIn.length, 0);
+  const anotherModel = [...dom.document.querySelectorAll<HTMLButtonElement>("[role='option']")].find(row => row.textContent?.includes("GPT-5 Mini"))!;
+  await flush(() => anotherModel.click());
+  assert.equal(ready, true, "selecting another verified model on the same account restores readiness");
+  await flush(() => trigger.click());
   const planSwitch = dom.document.querySelector("[role='switch']") as HTMLButtonElement;
   assert.equal(planSwitch.getAttribute("aria-checked"), "true");
   await flush(() => planSwitch.click());
   assert.deepEqual(latestSelection, { kind: "current", profileId: "", model: "" });
+});
+
+test("the companion restores a saved ChatGPT choice and clears its pending readiness notice", async () => {
+  const profileId = "saved-chatgpt", model = "gpt-5", workspaceKey = "siwc-restored-companion";
+  const fake = makeFakeClient({
+    activeProfileId: profileId,
+    profiles: [{ id: profileId, label: "Synthetic account", state: "connected", sharing: true }],
+    usageUrl: "https://chatgpt.com/settings/usage",
+    automaticBillingFallback: false,
+  });
+  const catalog = Promise.withResolvers<ChatGptModel[]>();
+  const client: ChatGptClient = { ...fake.client, models: async () => catalog.promise };
+  const repository = createMemoryAgentRepository();
+  const saved = emptyAgentState(workspaceKey);
+  saved.selection = { kind: "chatgpt", profileId, model, effort: "xhigh" };
+  saved.revision = 1;
+  await repository.save(saved, 0);
+  const runs: unknown[] = [];
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  await flush(() => root!.render(
+    <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light" }}>
+      <BetterMeAgentProvider workspaceKey={workspaceKey} repository={repository} deferInitialRouting>
+        <AgentCompanion
+          workspaceKey={workspaceKey}
+          llmConfig={baseConfig}
+          chatGptClient={client}
+          onOpenAiConfig={() => {}}
+          onOpenWorkspace={() => {}}
+          sendChat={async params => {
+            runs.push(params.runtime);
+            return { id: "siwc-fixture-reply", role: "assistant", content: "已收到。" };
+          }}
+        />
+      </BetterMeAgentProvider>
+    </UiPreferencesProvider>,
+  ));
+  await flush(() => host.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
+  const composer = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+  await flush(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, "合成测试问题");
+    composer.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+  const send = () => host.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click();
+  await flush(send);
+  assert.equal(runs.length, 0);
+  assert.match(host.querySelector(".agent-companion-chat-error")?.textContent ?? "", /尚未确认可用/);
+  assert.equal(composer.value, "合成测试问题");
+  await flush(() => catalog.resolve([{ slug: model, displayName: "GPT-5" }]));
+  assert.equal(host.querySelector(".agent-companion-chat-error"), null);
+  await flush(send);
+  assert.deepEqual(runs, [{ kind: "chatgpt", profileId, model, effort: "xhigh" }]);
+  assert.equal(fake.calls.signIn.length, 0);
 });
 
 test("ChatGptAgentControls renders official connection card, usage callout, and usage-limit recovery with explicit manual retry", async () => {
@@ -550,7 +623,9 @@ test("AgentPetLauncher follows the current Agent and keeps a fixed character acr
   assert.equal(portrait()?.getAttribute("data-character"), "claude");
   assert.equal(portrait()?.getAttribute("data-state"), "working");
   assert.match(portrait()?.querySelector("img")?.getAttribute("src") ?? "", /claude\/focus\.webp$/);
-  assert.match(host.querySelector(".agent-pet-role-indicator")?.textContent ?? "", /Claude Code.*执行中/);
+  assert.equal(host.querySelector(".agent-pet-telemetry-model")?.getAttribute("title"), "Claude Code · sonnet");
+  assert.equal(host.querySelector(".agent-pet-telemetry-status[role=status]")?.textContent, "执行中");
+  assert.ok(host.querySelector(".agent-pet-speed-ring[data-flowing]"));
   await flush(() => host.querySelector<HTMLButtonElement>(".agent-pet-wardrobe-trigger")!.click());
   assert.match(host.querySelector(".agent-pet-role-copy")?.textContent ?? "", /Claude Code.*sonnet/);
 
@@ -625,11 +700,15 @@ test("the detached Agent stays tracked when its panel opens and can return to th
   assert.equal(snapshots.at(-1)?.surface, "desktop");
   await flush(() => receive?.({ type: "set-surface", surface: "window" }));
   assert.equal(snapshots.at(-1)?.surface, "window");
-  assert.equal(dock()?.hidden, true);
+  // The in-window companion moves beside the sidebar while the panel stays open.
+  assert.equal(dock()?.hidden, false);
+  assert.equal(dock()?.dataset.petSidebarOpen, "true");
+  assert.equal(dock()?.querySelector(".agent-sidebar-launcher")?.getAttribute("aria-expanded"), "true");
   await flush(() => render(false));
   assert.equal(dock()?.hidden, false);
   await flush(() => receive?.({ type: "toggle-name" }));
-  assert.equal(dock()?.querySelector(".agent-pet-stage-label"), null);
+  assert.equal(dock()?.dataset.petNameHidden, "true");
+  assert.equal(dock()?.querySelector(".agent-pet-telemetry-model")?.getAttribute("title"), "gemini-4-hydrogen");
   await flush(() => receive?.({ type: "set-surface", surface: "hidden" }));
   assert.equal(dock()?.hidden, true);
   await flush(() => receive?.({ type: "set-surface", surface: "desktop" }));
@@ -874,4 +953,37 @@ test("non-Electron ChatGPT sign-in requests openInSystemBrowser without popup an
   } finally {
     (dom as unknown as { open: typeof dom.open }).open = originalOpen;
   }
+});
+
+test("an older runtime scan cannot clear a newer refresh or report its failure", async t => {
+  const { SWRConfig } = await import("swr");
+  const { useLocalAgentRuntime } = await import("../src/lib/local-agent-runtime");
+  const older = Promise.withResolvers<Response>(), newer = Promise.withResolvers<Response>();
+  const requests = [older, newer];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.ok(url.endsWith("/api/v1/agent/runtimes/scan"));
+    return requests.shift()!.promise;
+  });
+  let state!: ReturnType<typeof useLocalAgentRuntime>;
+  function Probe() {
+    state = useLocalAgentRuntime();
+    return null;
+  }
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  await flush(() => root!.render(
+    <SWRConfig value={{ provider: () => new Map(), revalidateOnMount: false }}>
+      <Probe />
+    </SWRConfig>,
+  ));
+  let first!: Promise<void>, second!: Promise<void>;
+  await flush(() => { first = state.refresh(true); second = state.refresh(true); });
+  assert.equal(requests.length, 0);
+  await React.act(async () => { older.resolve(new Response("", { status: 503 })); await first; });
+  assert.equal(state.refreshing, true);
+  assert.notEqual(state.online, false);
+  await React.act(async () => { newer.resolve(Response.json({ runtimes: [] })); await second; });
+  assert.equal(state.refreshing, false);
+  assert.equal(state.online, true);
 });

@@ -70,6 +70,9 @@ function mockPointerCapture(element: HTMLElement) {
   return captured;
 }
 async function mount() {
+  // Navigation assertions require an idle shell, independent of a previous
+  // mount's cached issues or timing of a real background status probe.
+  const { SWRConfig } = await import("swr");
   function Harness() {
     const [page, setPage] = React.useState<import("../src/components/desktop/desktop-app-registry").DesktopPage>("resume");
     const [draft, setDraft] = React.useState("合成草稿");
@@ -82,9 +85,94 @@ async function mount() {
       h("textarea", { "aria-label": "合成编辑器", value: draft, onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => setDraft(event.target.value) }), h("output", null, page));
   }
   const host = dom.document.createElement("div"); dom.document.body.append(host); root = createRoot(host);
-  await flush(() => root!.render(h(UiPreferencesProvider, null, h(Harness))));
+  await flush(() => root!.render(
+    <SWRConfig value={{ provider: () => new Map(), revalidateOnMount: false }}>
+      <UiPreferencesProvider><Harness /></UiPreferencesProvider>
+    </SWRConfig>,
+  ));
 }
 afterEach(async () => { if (root) await flush(() => root!.unmount()); root = undefined; await dom.happyDOM.cancelAsync(); dom.document.body.replaceChildren(); dom.localStorage.clear(); dom.happyDOM.setWindowSize({ width: 1280, height: 900 }); aiOpens = 0; networkOpens = 0; });
+
+test("the system task menu exposes a hidden companion's phone notice and reopens only that account's run", async () => {
+  const { SWRConfig } = await import("swr");
+  const { PhoneCollectionNoticeProvider } = await import("../src/lib/phone-collection-notice");
+  const { activatePrincipal, currentPrincipal } = await import("../src/lib/identity");
+  await import("../src/components/desktop/IPhoneMirrorWindow");
+  const owner = { id: "00000000-0000-4000-8000-000000000001", username: "test-a", displayName: "A" };
+  const other = { ...owner, id: "00000000-0000-4000-8000-000000000002", username: "test-b" };
+  const job = { title: "测试工程师", company: "合成企业" };
+  const session = { sessionId: "review-a", platform: "boss", status: "completed", maxJobs: 30, jobs: [job], reviewedJobs: [job] };
+  const originalFetch = globalThis.fetch;
+  const requests: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input), dom.location.href);
+    requests.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
+    if (url.pathname.endsWith("/phone-use/collect/status")) {
+      return Response.json({ session: currentPrincipal()?.id === owner.id ? session : {
+        ...session, sessionId: "paused-b", status: "paused_for_human", jobs: [], reviewedJobs: [],
+      } });
+    }
+    return Response.json({});
+  };
+  function Controls() {
+    const { setDesktopPreferences, setLocale } = useUiPreferences();
+    return <>
+      <button onClick={() => setDesktopPreferences({ agentCompanionSurface: "window" })}>Show character</button>
+      <button onClick={() => setDesktopPreferences({ agentCompanionSurface: "desktop" })}>Detach character</button>
+      <button onClick={() => setDesktopPreferences({ agentCompanionSurface: "hidden" })}>Hide character</button>
+      <button onClick={() => setLocale("en")}>English</button>
+    </>;
+  }
+  const shortcut = () => dom.document.querySelector<HTMLButtonElement>(".os-menubar-apps .os-phone-run");
+  try {
+    activatePrincipal(owner);
+    const host = dom.document.createElement("div");
+    dom.document.body.append(host);
+    root = createRoot(host);
+    await flush(() => root!.render(
+      <SWRConfig value={{ provider: () => new Map(), revalidateOnMount: false }}>
+        <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light", agentCompanionSurface: "hidden" }}>
+          <PhoneCollectionNoticeProvider>
+            <DesktopShell page="resume" mainHidden={false} setMainHidden={() => {}} onNavigate={() => {}}
+              onDesign={() => {}} onHistory={() => {}} onAiConfig={() => {}} onNetwork={() => {}}>
+              <Controls />
+            </DesktopShell>
+          </PhoneCollectionNoticeProvider>
+        </UiPreferencesProvider>
+      </SWRConfig>,
+    ));
+    assert.equal(shortcut()?.textContent, "1 条岗位待审阅");
+    assert.equal(shortcut()?.getAttribute("aria-label"), "1 条岗位待审阅 · 查看本轮查岗");
+    assert.equal(dom.document.querySelector(".os-iphone-mirror"), null);
+    await click("Show character");
+    assert.equal(shortcut(), null);
+    await click("Detach character");
+    assert.equal(shortcut(), null);
+    await click("Hide character");
+    assert.equal(shortcut()?.textContent, "1 条岗位待审阅");
+    assert.deepEqual(requests.filter(r => r.includes("/phone-use/")), ["GET /api/v1/agent/phone-use/collect/status"]);
+    await flush(() => activatePrincipal(other));
+    assert.equal(shortcut()?.textContent, "手机查岗待接管");
+    await click("English");
+    assert.equal(shortcut()?.textContent, "Phone search needs attention");
+    await flush(() => activatePrincipal(owner));
+    assert.equal(shortcut()?.textContent, "Review 1 job");
+    await flush(() => shortcut()!.click());
+    await flush();
+    assert.ok(requests.includes("GET /api/v1/agent/phone-use/collect/status?sessionId=review-a"));
+    assert.ok(!requests.some(r => r.includes("sessionId=paused-b")));
+    assert.match(dom.document.querySelector(".os-phone-collector-drawer")?.textContent ?? "", /测试工程师/);
+    assert.equal(shortcut(), null);
+    await click("Close job collector");
+    assert.equal(shortcut(), null, "acknowledged results stay read");
+    assert.ok(!requests.some(r => r.startsWith("POST ") || r.includes("show-native")));
+  } finally {
+    if (root) await flush(() => root!.unmount());
+    root = undefined;
+    activatePrincipal(undefined);
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("old Vork presets resolve to JPEG, and switching away from a missing wallpaper restores the image", async () => {
   const props = { page: "resume" as const, mainHidden: false, setMainHidden() {}, onNavigate() {}, onDesign() {}, onHistory() {}, onAiConfig() {}, onNetwork() {} };

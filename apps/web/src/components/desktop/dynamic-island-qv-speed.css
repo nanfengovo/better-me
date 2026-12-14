@@ -1,0 +1,927 @@
+/* QuotaView 1.0 (Liquid Glass Design Spec) + Agent Speed Dynamic Island surfaces */
+
+.os-island-tasks-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s var(--island-ease), color 0.14s var(--island-ease), transform 0.1s var(--island-ease);
+}
+.os-island-tasks-btn:active { transform: scale(0.97); }
+.os-island-tasks-btn.is-active {
+  background: rgba(255, 255, 255, 0.22);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #fff;
+}
+.os-island-tasks-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(76, 219, 144, 0.28);
+  color: #86efac;
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+@media (hover: hover) and (pointer: fine) {
+  .os-island-tasks-btn:hover:not(.is-active) {
+    background: rgba(255, 255, 255, 0.16);
+    color: #fff;
+  }
+}
+
+/* Multi-Agent Overview Ring Grid (QuotaView 1.0) */
+.os-island-qv-ring-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.os-island-qv-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 10px 9px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(0, 0, 0, 0.24);
+  color: rgba(255, 255, 255, 0.96);
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.14s var(--island-ease), border-color 0.14s var(--island-ease), transform 0.12s var(--island-ease);
+}
+.os-island-qv-card[data-active="true"] {
+  border-color: rgba(76, 219, 144, 0.34);
+  background: linear-gradient(180deg, rgba(76, 219, 144, 0.08), rgba(0, 0, 0, 0.24));
+}
+.os-island-qv-card:active { transform: scale(0.985); }
+@media (hover: hover) and (pointer: fine) {
+  .os-island-qv-card:hover {
+    background: rgba(255, 255, 255, 0.065);
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+}
+.os-island-qv-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.os-island-qv-card-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.94);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.os-island-primary-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(46, 219, 122, 0.36);
+  border: 1px solid rgba(76, 219, 144, 0.44);
+  color: rgba(255, 255, 255, 0.96);
+  font-size: 9.5px;
+  font-weight: 620;
+  line-height: 1;
+  flex: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .os-island-primary-badge {
+    background: #29b86b;
+    border-color: #4cdb90;
+  }
+}
+.os-island-qv-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+}
+.os-island-qv-ring svg {
+  transform: rotate(-90deg);
+}
+.os-island-qv-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-width: 4.4;
+}
+.os-island-qv-ring-fill {
+  fill: none;
+  stroke-width: 4.4;
+  stroke-linecap: round;
+  stroke: #4cdb90;
+  transition: stroke-dashoffset 0.28s var(--island-ease);
+}
+.os-island-qv-ring[data-tone="blue"] .os-island-qv-ring-fill { stroke: #5c94fa; }
+.os-island-qv-ring[data-tone="amber"] .os-island-qv-ring-fill { stroke: #fabe52; }
+.os-island-qv-ring[data-tone="coral"] .os-island-qv-ring-fill { stroke: #ff7a75; }
+.os-island-qv-ring[data-tone="muted"] .os-island-qv-ring-fill { stroke: rgba(255, 255, 255, 0.28); }
+.os-island-qv-ring-text {
+  position: absolute;
+  font-size: 12px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  color: rgba(255, 255, 255, 0.96);
+  font-variant-numeric: tabular-nums;
+}
+.os-island-qv-card-sub {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* Live Speedometer + Host System Usage Strip (Agent Speed) */
+.os-island-live-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.os-island-speed-card,
+.os-island-sys-card {
+  display: flex;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(0, 0, 0, 0.24);
+}
+.os-island-speed-card {
+  align-items: center;
+  gap: 10px;
+}
+.os-island-speed-card[data-active="true"] {
+  border-color: rgba(92, 148, 250, 0.34);
+}
+.os-island-speed-dial {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  flex: none;
+}
+.os-island-speed-dial-num {
+  position: absolute;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: rgba(255, 255, 255, 0.92);
+  font-variant-numeric: tabular-nums;
+}
+.os-island-speed-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.os-island-speed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.os-island-speed-value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font-size: 15px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+.os-island-speed-value small {
+  font-size: 10px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.56);
+}
+.os-island-tier-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--tier-accent, #5c94fa) 42%, transparent);
+  background: color-mix(in srgb, var(--tier-accent, #5c94fa) 16%, rgba(0, 0, 0, 0.28));
+  color: var(--tier-accent, #93c5fd);
+  font-size: 10px;
+  font-weight: 620;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 0.1s var(--island-ease), background-color 0.14s var(--island-ease);
+}
+.os-island-tier-pill:active { transform: scale(0.96); }
+.os-island-speed-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+}
+.os-island-speed-peak {
+  color: #fabe52;
+  white-space: nowrap;
+}
+.os-island-mini-curve {
+  width: 100%;
+  height: 18px;
+  display: block;
+}
+
+.os-island-sys-card {
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+.os-island-sys-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.os-island-sys-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  color: #52d1eb;
+}
+.os-island-sys-cell:nth-child(2) {
+  color: #ad8fff;
+}
+.os-island-sys-cell[data-hot="true"] {
+  color: #ff7a75;
+}
+.os-island-sys-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.os-island-sys-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.62);
+}
+.os-island-sys-val {
+  font-size: 11.5px;
+  font-weight: 660;
+  color: rgba(255, 255, 255, 0.95);
+  font-variant-numeric: tabular-nums;
+}
+.os-island-sys-cell[data-hot="true"] .os-island-sys-val {
+  color: #ff7a75;
+}
+.os-island-sys-bar {
+  height: 3.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.os-island-sys-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+  transition: width 0.25s var(--island-ease);
+}
+.os-island-sys-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.os-island-sys-foot small {
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.5);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.os-island-sys-spark {
+  width: 34px;
+  height: 11px;
+  flex: none;
+  opacity: 0.85;
+}
+.os-island-sys-net {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.62);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 4-Horizon Token Overview & Proportional Source Share (QuotaView 1.0) */
+.os-island-qv-horizons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 2px 0;
+}
+.os-island-qv-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+}
+.os-island-qv-horizon-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.os-island-qv-horizon-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.os-island-qv-horizon-col small {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.54);
+}
+.os-island-qv-horizon-col strong {
+  font-size: 16px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+  color: rgba(255, 255, 255, 0.96);
+  font-variant-numeric: tabular-nums;
+}
+
+.os-island-qv-share {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 2px 2px 0;
+}
+.os-island-share-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  height: 28px;
+  width: 100%;
+}
+.os-island-share-seg {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-basis: 0;
+  flex-shrink: 1;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--seg-color, #5c94fa) 60%, rgba(255, 255, 255, 0.25));
+  background: color-mix(in srgb, var(--seg-color, #5c94fa) 46%, rgba(14, 18, 28, 0.72));
+  color: rgba(255, 255, 255, 0.96);
+  font-size: 10.5px;
+  font-weight: 620;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: filter 0.14s var(--island-ease), transform 0.1s var(--island-ease);
+}
+.os-island-share-seg:active { transform: scale(0.98); }
+@media (hover: hover) and (pointer: fine) {
+  .os-island-share-seg:hover { filter: brightness(1.14); }
+}
+.os-island-share-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.os-island-share-dots {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.os-island-share-dot-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 10.5px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.os-island-share-dot-btn i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.os-island-share-dot-btn em {
+  font-style: normal;
+  color: rgba(255, 255, 255, 0.52);
+}
+.os-island-share-total {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Single Agent Detail Page (QuotaView 1.0 usage-codex layout) */
+.os-island-agent-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.os-island-detail-brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.os-island-detail-brand-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.os-island-detail-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+}
+.os-island-detail-hero-left {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 2px 0;
+}
+.os-island-detail-engine-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.os-island-cost-strip {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+}
+.os-island-detail-heatmap-box {
+  padding: 10px 12px;
+}
+.os-island-activity-full {
+  display: block;
+}
+
+/* Tasks & Active Sessions View (QuotaView 1.0 form-notch / flow-jump) */
+.os-island-tasks-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.os-island-tasks-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.os-island-task-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.os-island-task-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.24);
+}
+.os-island-task-card.is-running {
+  border-color: rgba(92, 148, 250, 0.36);
+  background: linear-gradient(135deg, rgba(92, 148, 250, 0.12), rgba(0, 0, 0, 0.26) 55%);
+}
+.os-island-task-card.is-waiting {
+  border-color: rgba(250, 190, 82, 0.36);
+  background: linear-gradient(135deg, rgba(250, 190, 82, 0.1), rgba(0, 0, 0, 0.26) 55%);
+}
+.os-island-task-card-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.os-island-task-orb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  flex: none;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.72);
+}
+.os-island-task-orb.is-running { background: rgba(92, 148, 250, 0.22); color: #7dd3fc; }
+.os-island-task-orb.is-waiting { background: rgba(250, 190, 82, 0.22); color: #fabe52; }
+.os-island-task-orb.is-completed { background: rgba(76, 219, 144, 0.2); color: #4cdb90; }
+.os-island-task-orb.is-failed,
+.os-island-task-orb.is-interrupted { background: rgba(255, 122, 117, 0.2); color: #ff7a75; }
+.os-island-task-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.os-island-task-copy strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.96);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.os-island-task-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.56);
+  font-variant-numeric: tabular-nums;
+}
+.os-island-task-status.is-running { color: #7dd3fc; font-weight: 560; }
+.os-island-task-status.is-waiting { color: #fabe52; font-weight: 560; }
+.os-island-task-status.is-completed { color: #4cdb90; font-weight: 560; }
+.os-island-task-status.is-failed,
+.os-island-task-status.is-interrupted { color: #ff7a75; font-weight: 560; }
+.os-island-task-rate { font-weight: 600; }
+.os-island-task-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.os-island-task-elapsed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.54);
+  font-variant-numeric: tabular-nums;
+}
+.os-island-task-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 10.5px;
+  font-weight: 550;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 0.14s var(--island-ease), transform 0.1s var(--island-ease);
+}
+.os-island-task-jump:active { transform: scale(0.96); }
+@media (hover: hover) and (pointer: fine) {
+  .os-island-task-jump:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+}
+.os-island-task-detail {
+  margin: 0;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.72);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.os-island-tasks-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(0, 0, 0, 0.22);
+}
+
+/* Stacked Usage History Panel + CSV Export (Agent Speed history.png) */
+.os-island-history-pro {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.os-island-history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.os-island-usage-card .os-island-history-pro .os-island-ag-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.os-island-usage-card .os-island-history-pro .os-island-ag-seg-btn {
+  min-height: 20px;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.62);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 530;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.13s var(--island-ease), color 0.13s var(--island-ease), transform 0.1s var(--island-ease);
+}
+.os-island-usage-card .os-island-history-pro .os-island-ag-seg-btn.is-active {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-weight: 620;
+  box-shadow: inset 0 0.5px rgba(255, 255, 255, 0.2);
+}
+@media (hover: hover) and (pointer: fine) {
+  .os-island-usage-card .os-island-history-pro .os-island-ag-seg-btn:hover:not(.is-active) {
+    color: rgba(255, 255, 255, 0.92);
+  }
+}
+.os-island-usage-card .os-island-history-pro .os-island-csv-btn,
+.os-island-csv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 10.5px;
+  font-weight: 560;
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .os-island-usage-card .os-island-history-pro .os-island-csv-btn:hover:not(:disabled),
+  .os-island-csv-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.24);
+    color: #fff;
+  }
+}
+.os-island-csv-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.os-island-history-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.os-island-history-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 7px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  background: rgba(0, 0, 0, 0.22);
+  min-width: 0;
+}
+.os-island-history-kpi small {
+  font-size: 9.5px;
+  color: rgba(255, 255, 255, 0.54);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.os-island-history-kpi strong {
+  font-size: 12px;
+  font-weight: 660;
+  color: rgba(255, 255, 255, 0.96);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.os-island-history-chart-wrap {
+  position: relative;
+  padding: 6px 6px 2px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  background: rgba(0, 0, 0, 0.22);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.os-island-history-chart-wrap::-webkit-scrollbar { display: none; }
+.os-island-history-hover-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.92);
+  font-variant-numeric: tabular-nums;
+}
+.os-island-history-svg {
+  display: block;
+  width: 100%;
+  height: 100px;
+}
+.os-island-history-tick {
+  fill: rgba(255, 255, 255, 0.52);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.os-island-history-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.68);
+}
+.os-island-history-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.os-island-history-legend i {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  flex: none;
+}
+
+/* Container-query responsive rules (preserve zero horizontal overflow in narrow sidebars) */
+@container island-panel (max-width: 499px) {
+  .os-island-qv-ring-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .os-island-live-strip {
+    grid-template-columns: 1fr;
+  }
+  .os-island-detail-hero {
+    grid-template-columns: 1fr;
+  }
+  .os-island-cost-strip {
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .os-island-cost-strip .os-island-sparkline-wrap {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+  .os-island-history-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container island-panel (max-width: 410px) {
+  .os-island-qv-horizon-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .os-island-history-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.os-island :is(
+  .os-island-tasks-btn,
+  .os-island-qv-card,
+  .os-island-tier-pill,
+  .os-island-share-seg,
+  .os-island-share-dot-btn,
+  .os-island-task-jump,
+  .os-island-csv-btn,
+  .os-island-history-pro .os-island-ag-seg-btn
+):focus-visible {
+  outline: 2px solid rgba(147, 197, 253, 0.88);
+  outline-offset: 2px;
+}
+
+.os-island[data-reduce-motion="true"] :is(
+  .os-island-tasks-btn,
+  .os-island-qv-card,
+  .os-island-qv-ring-fill,
+  .os-island-tier-pill,
+  .os-island-sys-bar span,
+  .os-island-share-seg,
+  .os-island-task-jump,
+  .os-island-history-pro .os-island-ag-seg-btn
+),
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-island :is(
+  .os-island-tasks-btn,
+  .os-island-qv-card,
+  .os-island-qv-ring-fill,
+  .os-island-tier-pill,
+  .os-island-sys-bar span,
+  .os-island-share-seg,
+  .os-island-task-jump,
+  .os-island-history-pro .os-island-ag-seg-btn
+) {
+  transition-duration: 0.01s;
+}
+
+.os-island[data-reduce-motion="true"] :is(
+  .os-island-tasks-btn:active,
+  .os-island-qv-card:active,
+  .os-island-tier-pill:active,
+  .os-island-share-seg:active,
+  .os-island-task-jump:active
+),
+html:is([data-reduce-motion="true"], [data-reduced-motion="true"]) .os-island :is(
+  .os-island-tasks-btn:active,
+  .os-island-qv-card:active,
+  .os-island-tier-pill:active,
+  .os-island-share-seg:active,
+  .os-island-task-jump:active
+) {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .os-island :is(
+    .os-island-tasks-btn,
+    .os-island-qv-card,
+    .os-island-qv-ring-fill,
+    .os-island-tier-pill,
+    .os-island-sys-bar span,
+    .os-island-share-seg,
+    .os-island-task-jump,
+    .os-island-history-pro .os-island-ag-seg-btn
+  ) {
+    transition-duration: 0.01s;
+  }
+  .os-island :is(
+    .os-island-tasks-btn:active,
+    .os-island-qv-card:active,
+    .os-island-tier-pill:active,
+    .os-island-share-seg:active,
+    .os-island-task-jump:active
+  ) {
+    transform: none;
+  }
+}

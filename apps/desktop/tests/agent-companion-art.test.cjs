@@ -98,3 +98,191 @@ test("native companion matches the browser idle artwork for the default effort",
   assert.equal(original.effortArtwork, undefined);
   assert.equal(original.artwork, `${origin}/agent-characters/local/agent-speed/gpt/idle.webp`);
 });
+
+test("native HUD forwards measured values and uses the actual running pose", () => {
+  const frame = { ...snapshot, pack: "gpt", phase: "running", pose: "think", effort: "default" };
+  const value = { stage: "thinking", tokenRate: 38, rateKind: "live", download: 100, upload: 50 };
+  const scene = sceneOf(sanitizeAgentCompanion({ ...frame, telemetry: value }), origin);
+  assert.deepEqual(structuredClone(scene.telemetry), value);
+  assert.equal(scene.artwork, `${origin}/agent-characters/local/agent-speed/gpt/think.webp`);
+  assert.equal(sanitizeAgentCompanion({ ...frame, telemetry: { stage: "thinking", tool: "../private-input" } }).telemetry, undefined);
+});
+
+test("native HUD validates extended speedTheme, idleHide, and host CPU/RAM telemetry strictly", () => {
+  const frame = {
+    ...snapshot,
+    pack: "gemini",
+    phase: "running",
+    pose: "overdrive",
+    speedTheme: "cultivation",
+    idleHide: true,
+    telemetry: {
+      stage: "generating",
+      tokenRate: 132,
+      rateKind: "live",
+      speedTheme: "cultivation",
+      score: 1120,
+      perfDeltaPct: 12,
+      cacheHitPct: 48.5,
+      cpuPct: 35.2,
+      cpuCores: 12,
+      memPct: 61.5,
+      memUsedBytes: 10_000_000_000,
+      memTotalBytes: 16_000_000_000,
+    },
+  };
+  const sanitized = sanitizeAgentCompanion(frame);
+  assert.equal(sanitized.speedTheme, "cultivation");
+  assert.equal(sanitized.idleHide, true);
+  assert.equal(sanitized.telemetry.cpuPct, 35.2);
+  assert.equal(sanitized.telemetry.memPct, 61.5);
+  assert.equal(sceneOf(sanitized, origin).artwork, `${origin}/agent-characters/local/agent-speed/gemini/overdrive.webp`);
+
+  // Reject out-of-range percentages, unknown themes, or unknown keys
+  assert.equal(sanitizeAgentCompanion({ ...frame, telemetry: { cpuPct: 140 } }).telemetry, undefined);
+  assert.equal(sanitizeAgentCompanion({ ...frame, telemetry: { speedTheme: "hacked" } }).telemetry, undefined);
+  assert.equal(sanitizeAgentCompanion({ ...frame, telemetry: { secretPrompt: "leak" } }).telemetry, undefined);
+});
+
+test("native HUD preserves lifecycle poses (cheer, sleepy, greet) even under default effort", () => {
+  for (const pose of ["cheer", "sleepy", "greet"]) {
+    const phase = pose === "greet" ? "running" : "idle";
+    const scene = sceneOf(sanitizeAgentCompanion({
+      ...snapshot,
+      pack: "gpt",
+      phase,
+      pose,
+      effort: "default",
+      telemetry: { tokenRate: 42, rateKind: "average" },
+    }), origin);
+    assert.equal(scene.artwork, `${origin}/agent-characters/local/agent-speed/gpt/${pose}.webp`);
+  }
+});
+
+test("native overlay idle-hide timer survives periodic telemetry polls and wakes on running or phone notice", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ipcHandlers = new Map();
+  const ipcListeners = new Map();
+  let visible = false;
+  let hideCount = 0;
+  let showInactiveCount = 0;
+  let webContentsListeners = {};
+  const fakeWin = {
+    isDestroyed: () => false,
+    isVisible: () => visible,
+    hide: () => { visible = false; hideCount += 1; },
+    showInactive: () => { visible = true; showInactiveCount += 1; },
+    destroy: () => {},
+    setAlwaysOnTop: () => {},
+    setVisibleOnAllWorkspaces: () => {},
+    setIgnoreMouseEvents: () => {},
+    setBounds: () => {},
+    getBounds: () => ({ x: 100, y: 100, width: 180, height: 312 }),
+    on: () => {},
+    once: () => {},
+    loadURL: () => Promise.resolve(),
+    webContents: {
+      mainFrame: { url: `${origin}/` },
+      getURL: () => `${origin}/`,
+      send: () => {},
+      setWindowOpenHandler: () => {},
+      on: (evt, fn) => { webContentsListeners[evt] = fn; },
+      session: {
+        protocol: { handle: () => {} },
+        setPermissionRequestHandler: () => {},
+        setPermissionCheckHandler: () => {},
+      },
+    },
+  };
+  const fakeElectron = {
+    app: { getPath: () => "/tmp" },
+    BrowserWindow: function BrowserWindow() { return fakeWin; },
+    ipcMain: {
+      handle: (channel, fn) => ipcHandlers.set(channel, fn),
+      on: (channel, fn) => ipcListeners.set(channel, fn),
+    },
+    Menu: { buildFromTemplate: () => ({ popup: () => {} }) },
+    screen: {
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+      getCursorScreenPoint: () => ({ x: 200, y: 200 }),
+      on: () => {},
+      removeListener: () => {},
+    },
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(source, {
+    module: mod,
+    require: (id) => (id === "electron" ? fakeElectron : require(id)),
+    process,
+    URL,
+    setTimeout,
+    clearTimeout,
+  });
+  const controller = mod.exports.registerAgentCompanion("/fake/preload.cjs");
+  const fakeMain = {
+    isDestroyed: () => false,
+    isMinimized: () => false,
+    restore: () => {},
+    show: () => {},
+    focus: () => {},
+    getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+    once: () => {},
+    webContents: {
+      mainFrame: { url: `${origin}/` },
+      getURL: () => `${origin}/`,
+      send: () => {},
+      on: () => {},
+    },
+  };
+  controller.attach(fakeMain, `${origin}/`);
+  const syncHandler = ipcHandlers.get("desktop:sync-agent-companion");
+  const readyHandler = ipcListeners.get("companion:ready");
+  const mainEvent = { sender: fakeMain.webContents, senderFrame: fakeMain.webContents.mainFrame };
+  const overlayEvent = { sender: fakeWin.webContents, senderFrame: fakeWin.webContents.mainFrame };
+
+  // Initial sync creates overlay; ready pushes first scene and starts 60s idle timer
+  assert.equal(syncHandler(mainEvent, { ...snapshot, pack: "gpt", phase: "idle", idleHide: true, telemetry: { download: 100 } }), true);
+  readyHandler(overlayEvent);
+  assert.equal(visible, true);
+
+  // Periodic 15s network telemetry updates must NOT reset the 60s idle-hide countdown
+  t.mock.timers.tick(15_000);
+  syncHandler(mainEvent, { ...snapshot, pack: "gpt", phase: "idle", idleHide: true, telemetry: { download: 200 } });
+  t.mock.timers.tick(15_000);
+  syncHandler(mainEvent, { ...snapshot, pack: "gpt", phase: "idle", idleHide: true, telemetry: { download: 300 } });
+  t.mock.timers.tick(15_000);
+  syncHandler(mainEvent, { ...snapshot, pack: "gpt", phase: "idle", idleHide: true, telemetry: { download: 400 } });
+  assert.equal(hideCount, 0, "still visible at 45s");
+
+  t.mock.timers.tick(15_000);
+  assert.equal(hideCount, 1, "hides cleanly at 60s despite periodic telemetry polls");
+  assert.equal(visible, false);
+
+  // New running task wakes the hidden overlay immediately via showInactive()
+  const beforeShow = showInactiveCount;
+  syncHandler(mainEvent, { ...snapshot, pack: "gpt", phase: "running", idleHide: true, telemetry: { stage: "generating", tokenRate: 80, rateKind: "live" } });
+  assert.equal(visible, true);
+  assert.equal(showInactiveCount, beforeShow + 1);
+
+  // Return to idle, then hover (`companion:hit` = true) at 55s: overlay must NOT vanish under the cursor at 60s
+  const hitHandler = ipcListeners.get("companion:hit");
+  syncHandler(mainEvent, { ...snapshot, pack: "gpt", phase: "idle", idleHide: true, telemetry: { download: 500 } });
+  t.mock.timers.tick(55_000);
+  hitHandler(overlayEvent, true);
+  t.mock.timers.tick(20_000);
+  assert.equal(visible, true, "hovering pauses/cancels the 60s idle auto-hide so window never vanishes under cursor");
+
+  // Leaving hover (`companion:hit` = false) schedules a fresh full 60s countdown
+  hitHandler(overlayEvent, false);
+  t.mock.timers.tick(59_000);
+  assert.equal(visible, true);
+  t.mock.timers.tick(1_000);
+  assert.equal(visible, false, "hides 60s after pointer leaves");
+
+  // Switching character/model while idle-hidden immediately reveals the updated companion
+  syncHandler(mainEvent, { ...snapshot, pack: "claude", model: "claude-opus-5-5", phase: "idle", idleHide: true, telemetry: { download: 500 } });
+  assert.equal(visible, true, "switching character/model wakes idle-hidden companion immediately");
+  controller.close();
+});

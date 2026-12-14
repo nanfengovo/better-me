@@ -4,7 +4,14 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { externalUrl, validateSmokeProfile } from "../src/main/launch-policy.js";
+import { desktopRuntimePorts, externalUrl, validateSmokeProfile } from "../src/main/launch-policy.js";
+
+test("the packaged QA workspace runs alongside an existing BetterMe installation", () => {
+  const production = desktopRuntimePorts("BetterMe");
+  assert.deepEqual(production, [32741, 32742, 32743]);
+  assert.deepEqual(desktopRuntimePorts(), production);
+  assert.deepEqual(desktopRuntimePorts("BetterMe QA"), [32751, 32752, 32753]);
+});
 
 test("desktop smoke can claim only an empty private temp profile", async () => {
   // Match the async launcher, including native Windows long-path expansion.

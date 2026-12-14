@@ -44,7 +44,12 @@ export function formatFaustCopies(tokens: number): string {
 export function formatModelHumanName(rawLabel: string): string {
   const trimmed = rawLabel.trim();
   if (!trimmed) return "";
-  const lower = trimmed.toLowerCase();
+  // Strip usage-meter disambiguation suffix (` · provider/location` or ` · provider/location 2`)
+  const withoutDisambig = trimmed.replace(/\s·\s[a-z0-9_-]+\/(?:local|cloud|unknown)(?:\s\d+)?$/i, "");
+  // Extract inner model slug when prefixed by a runtime channel (`Antigravity · slug`, `ChatGPT · model`, `codex · model`, `Ollama · model`)
+  const channelMatch = /^(?:antigravity(?:\s*\([^)]+\))?|chatgpt|codex(?:@[^\s·]+)?|claude-code(?:@[^\s·]+)?|gemini-cli(?:@[^\s·]+)?|opencode(?:@[^\s·]+)?|ollama)\s·\s(.+)$/i.exec(withoutDisambig);
+  const candidate = channelMatch ? channelMatch[1]!.trim() : withoutDisambig;
+  const lower = candidate.toLowerCase();
   const effortMatch = /^(.*)-(low|medium|high|xhigh)$/.exec(lower);
   const base = effortMatch ? effortMatch[1]! : lower;
   const eff = effortMatch ? effortMatch[2]! : undefined;
@@ -69,18 +74,24 @@ export function formatModelHumanName(rawLabel: string): string {
     "gemini-pro-orchestrator": "Orchestrator (Carbon)",
     codex: "Codex",
     "claude-code": "Claude Code",
+    "gemini-cli": "Gemini CLI",
     opencode: "OpenCode",
     antigravity: "Antigravity",
     deepseek: "DeepSeek",
     gemini: "Gemini",
     ollama: "Ollama",
     chatgpt: "ChatGPT",
+    openai: "ChatGPT",
+    anthropic: "Claude Code",
+    claude: "Claude Code",
+    "openai-compatible": "OpenAI-compatible",
+    other: "Other",
   };
   const prettyBase = knownNames[base];
   if (prettyBase) {
     return effDisplay ? `${prettyBase} (${effDisplay})` : prettyBase;
   }
-  return trimmed;
+  return candidate;
 }
 
 export type OverviewBentoMetrics = {
@@ -168,12 +179,21 @@ export function computeOverviewBentoMetrics(
     pastOutput += entry.outputTokens;
 
     if (entry.providers) {
-      for (const [providerId, stats] of Object.entries(entry.providers)) {
+      for (const [rawProviderId, stats] of Object.entries(entry.providers)) {
         if (!stats) continue;
         const pTok = stats.inputTokens + stats.outputTokens;
         const w = pTok > 0 ? pTok : stats.calls;
         if (w > 0) {
-          historicalProviderWeights.set(providerId, (historicalProviderWeights.get(providerId) ?? 0) + w);
+          const normalizedKey = rawProviderId.trim().toLowerCase();
+          const bucketKey =
+            normalizedKey === "gemini-cli" || normalizedKey === "google"
+              ? "gemini"
+              : normalizedKey === "claude" || normalizedKey === "anthropic"
+                ? "claude-code"
+                : normalizedKey === "openai"
+                  ? "chatgpt"
+                  : normalizedKey || "other";
+          historicalProviderWeights.set(bucketKey, (historicalProviderWeights.get(bucketKey) ?? 0) + w);
         }
       }
     }

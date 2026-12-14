@@ -64,7 +64,19 @@ export type StatusItem = {
   inspector?: StatusInspectorData;
 };
 
+const usageSource = z.object({
+  provider: z.string().min(1).max(40), location: z.enum(["local", "cloud", "unknown"]),
+}).strict();
+type UsageSource = z.infer<typeof usageSource>;
+
+function sourceFields(source: unknown): { source?: UsageSource } {
+  if (source === undefined) return {};
+  const parsed = usageSource.safeParse(source);
+  return parsed.success ? { source: parsed.data } : {};
+}
+
 export type ModelUsage = {
+  source?: UsageSource;
   label: string;
   kind?: "model" | "chatgpt" | "native";
   calls: number;
@@ -82,6 +94,7 @@ export type ModelTelemetry = {
 };
 
 export type RecentModelCall = {
+  source?: UsageSource;
   at: string;
   label: string;
   kind: "model" | "chatgpt" | "native";
@@ -127,7 +140,7 @@ export type UsageSnapshot = {
   day: string;
   since: string;
   models: ModelUsage[];
-  active: Array<{ label: string; startedAt: string }>;
+  active: Array<{ label: string; startedAt: string; source?: UsageSource }>;
   telemetry?: Record<string, ModelTelemetry>;
   recentCalls?: RecentModelCall[];
   history?: DailyUsageHistory[];
@@ -440,23 +453,29 @@ export function fetchEngineStatus(): Promise<StatusItem[]> {
 async function fetchEngineStatusUncached(): Promise<StatusItem[]> {
   const [runtimes, vork] = await Promise.allSettled([listLocalAgentRuntimes(), fetchVorkStatus()]);
   const items: StatusItem[] = runtimes.status === "fulfilled"
-    ? runtimes.value.filter(runtime => runtime.status !== "not-installed").map(runtime => ({
-        id: `runtime:${runtime.id}`,
-        label: runtime.name,
-        health: runtimeHealth[runtime.status],
-        detail: [runtimeDetail[runtime.status], runtime.version].filter(Boolean).join(" · "),
-        meta: runtime.version,
-        badge: runtimeDetail[runtime.status],
-        inspector: {
-          kind: "runtime",
-          runtimeId: runtime.id,
-          version: runtime.version,
-          resolvedCommand: runtime.resolvedCommand,
-          capabilities: Array.isArray(runtime.capabilities) ? runtime.capabilities : [],
-          statusText: runtime.detail,
-          settingsSection: "tools",
-        },
-      }))
+    ? runtimes.value.filter(runtime => runtime && typeof runtime === "object" && runtime.status !== "not-installed").map(runtime => {
+        const mappedHealth = runtimeHealth[runtime.status] ?? "unknown";
+        const mappedBadge = runtimeDetail[runtime.status] ?? "未知";
+        const safeId = typeof runtime.id === "string" && runtime.id.trim() ? runtime.id.trim() : "cli";
+        const safeLabel = typeof runtime.name === "string" && runtime.name.trim() ? runtime.name.trim() : safeId;
+        return {
+          id: `runtime:${safeId}`,
+          label: safeLabel,
+          health: mappedHealth,
+          detail: [mappedBadge, runtime.version].filter(Boolean).join(" · "),
+          meta: runtime.version,
+          badge: mappedBadge,
+          inspector: {
+            kind: "runtime" as const,
+            runtimeId: safeId,
+            version: runtime.version,
+            resolvedCommand: runtime.resolvedCommand,
+            capabilities: Array.isArray(runtime.capabilities) ? runtime.capabilities : [],
+            statusText: runtime.detail,
+            settingsSection: "tools" as const,
+          },
+        };
+      })
     : [{
         id: "runtimes",
         label: "本机 CLI",
@@ -652,6 +671,7 @@ async function fetchUsageUncached(): Promise<UsageSnapshot | null> {
 
   const recentCalls: RecentModelCall[] = Array.isArray(data.recentCalls)
     ? data.recentCalls.map((c) => ({
+        ...sourceFields(c.source),
         at: String(c.at ?? ""),
         label: String(c.label ?? ""),
         kind: c.kind === "chatgpt" || c.kind === "native" ? c.kind : "model",
@@ -717,6 +737,7 @@ async function fetchUsageUncached(): Promise<UsageSnapshot | null> {
     day: String(data.day ?? ""),
     since: String(data.since ?? ""),
     models: Array.isArray(data.models) ? data.models.map(item => ({
+      ...sourceFields(item.source),
       label: String(item.label),
       kind: item.kind,
       calls: nonNegative(item.calls),
@@ -726,7 +747,9 @@ async function fetchUsageUncached(): Promise<UsageSnapshot | null> {
       outputTokens: nonNegative(item.outputTokens),
       lastAt: String(item.lastAt ?? ""),
     })) : [],
-    active: Array.isArray(data.active) ? data.active.map(item => ({ label: String(item.label), startedAt: String(item.startedAt) })) : [],
+    active: Array.isArray(data.active) ? data.active.map(item => ({
+      ...sourceFields(item.source), label: String(item.label), startedAt: String(item.startedAt),
+    })) : [],
     telemetry,
     recentCalls,
     history,

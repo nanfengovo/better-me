@@ -1,3 +1,6 @@
+import { Smartphone } from "lucide-react";
+import { usePhoneCollectionNotice, usePhoneCollectionPanel } from "../../lib/phone-collection-notice";
+import { CoveLauncher, MemoryNebulaLauncher, RunLauncher } from "../agent-runs/RunLauncher";
 import type { PhoneResumeStack } from "../../lib/phone-resume-stack";
 import {
   memo,
@@ -47,6 +50,27 @@ import {
 
 const MemoMenuDropdowns = memo(DesktopMenuDropdowns);
 const MemoControlCenter = memo(DesktopControlCenter);
+
+function PhoneTaskMenuAction() {
+  const { agentCompanionSurface, t } = useUiPreferences();
+  const notice = usePhoneCollectionNotice();
+  if (agentCompanionSurface !== "hidden" || !notice) return null;
+  const action = t("查看本轮查岗", "View this phone search");
+  return (
+    <button
+      type="button"
+      className="bm-run-trigger is-menu os-phone-run"
+      data-tone={notice.tone}
+      aria-label={`${notice.label} · ${action}`}
+      aria-live="polite"
+      title={[notice.label, notice.detail, action].filter(Boolean).join(" · ")}
+      onClick={() => notice.reveal(notice.sessionId)}
+    >
+      <Smartphone size={15} aria-hidden="true" />
+      <span>{notice.label}</span>
+    </button>
+  );
+}
 
 const WIDGETS_OPEN_STORAGE_KEY = "betterme.desktop.widgets.open";
 const WIDGETS_PIN_STORAGE_KEY = "betterme.desktop.widgets.pinTop";
@@ -111,6 +135,7 @@ function DesktopShellImpl({
     locale,
     theme,
     setTheme,
+    dockAutoHide = true,
     dockPosition = "bottom",
     dockSize = 48,
     wallpaper = "aurora",
@@ -132,7 +157,13 @@ function DesktopShellImpl({
   const [shellLaunchpadOpen, setShellLaunchpadOpen] = useState(false);
   const [windowedLaunchpadOpen, setWindowedLaunchpadOpen] = useState(false);
   const [iphoneMirrorOpen, setIphoneMirrorOpen] = useState(false);
+  const phoneRequest = usePhoneCollectionPanel()?.request;
   const [iphoneRemoteControl, setIphoneRemoteControl] = useState(false);
+  useEffect(() => {
+    if (!phoneRequest) return;
+    if (sidebar?.open) sidebar.hide();
+    setIphoneMirrorOpen(true);
+  }, [phoneRequest, sidebar]);
   const [desktopWidgetsOpen, setDesktopWidgetsOpen] = useState(() => readBooleanStorage(WIDGETS_OPEN_STORAGE_KEY, true));
   const [desktopWidgetsPinTop, setDesktopWidgetsPinTop] = useState(() => readBooleanStorage(WIDGETS_PIN_STORAGE_KEY, false));
   const [widgetResetToken, setWidgetResetToken] = useState(0);
@@ -240,13 +271,29 @@ function DesktopShellImpl({
 
   useEffect(() => { if (desktopWidgetsVisible) setDesktopWidgetsMounted(true); }, [desktopWidgetsVisible]);
   useEffect(() => { if (iphoneMirrorOpen) setIphoneMirrorMounted(true); }, [iphoneMirrorOpen]);
-  useEffect(() => { if (windowedLaunchpadOpen) setWindowedLaunchpadMounted(true); }, [windowedLaunchpadOpen]);
+  useEffect(() => {
+    if (windowedLaunchpadOpen) {
+      setWindowedLaunchpadMounted(true);
+      return;
+    }
+    if (!windowedLaunchpadMounted) return;
+    const timer = setTimeout(() => setWindowedLaunchpadMounted(false), 220);
+    return () => clearTimeout(timer);
+  }, [windowedLaunchpadOpen, windowedLaunchpadMounted]);
   useLayoutEffect(() => {
     if (typeof document === "undefined") return;
     const reduced = reduceMotion ? "true" : "false";
     document.documentElement.dataset.reduceMotion = reduced;
     document.documentElement.dataset.reducedMotion = reduced;
   }, [reduceMotion]);
+  useLayoutEffect(() => {
+    if (typeof document === "undefined" || !document.body) return;
+    if (settingsOpen) document.body.dataset.settingsOpen = "true";
+    else delete document.body.dataset.settingsOpen;
+    return () => {
+      if (document.body) delete document.body.dataset.settingsOpen;
+    };
+  }, [settingsOpen]);
   useEffect(() => {
     if (settingsOpen) {
       setSettingsMounted(true);
@@ -254,8 +301,13 @@ function DesktopShellImpl({
         sidebar.hide();
       }
       shell.current?.querySelector<HTMLButtonElement>(".os-settings-window .os-traffic button")?.focus({ preventScroll: true });
+      return;
     }
-  }, [settingsOpen, settingsRequest?.id, sidebar]);
+    if (!settingsMounted) return;
+    if (genieJob?.page === "settings" || cloakedTarget === "settings") return;
+    const timer = setTimeout(() => setSettingsMounted(false), 260);
+    return () => clearTimeout(timer);
+  }, [settingsOpen, settingsMounted, settingsRequest?.id, sidebar, genieJob?.page, cloakedTarget]);
 
   const selectWindowSnap = useCallback((mode: SnapMode) => {
     cancelGenieFlight();
@@ -374,6 +426,8 @@ function DesktopShellImpl({
       data-studio={page === "resume"}
       data-main-snap={mainHidden ? undefined : windowSnapMode}
       data-settings-open={settingsOpen || undefined}
+      data-cc-open={ccOpen ? "true" : undefined}
+      data-dock-pinned={!dockAutoHide ? "true" : undefined}
       data-focused={page === "resume" && focused}
       data-stage-rail={Boolean(stageRailOpen)}
       data-widgets={Boolean(desktopWidgetsOpen)}
@@ -474,6 +528,10 @@ function DesktopShellImpl({
             onToggleWindowedLaunchpad={() => setWindowedLaunchpadOpen((v) => !v)}
             onOpenSettings={() => openSettings()}
           />
+          <RunLauncher placement="menu"/>
+          <CoveLauncher placement="menu"/>
+          <MemoryNebulaLauncher placement="menu"/>
+          <PhoneTaskMenuAction />
         </div>
         <DynamicIsland />
         <DesktopMenuBarStatusCluster

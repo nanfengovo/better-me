@@ -8,7 +8,7 @@ import {
   type MirrorLaunchTarget,
   type MirrorPrivacyPane,
   type UsbIosDevice,
-} from "@better-me/agent-host/src/device-mirror/index.js";
+} from "@better-me/agent-host/src/device-mirror/darwin-usb-probe.js";
 import {
   buildSanitizedMacEnv,
   createHelperBinaryManager,
@@ -255,7 +255,10 @@ export function createIphoneMirrorController(deps: IphoneMirrorControllerDeps) {
   let usbProbeInflight: Promise<UsbIosDevice[]> | null = null;
 
   let daemonProcess: ChildProcess | null = null;
-  let daemonStartInflight: Promise<{ ok: boolean; error?: string }> | null = null;
+  type ControlResult = { ok: boolean; active: boolean; error?: string };
+  let controlGeneration = 0;
+  let enableInflight: Promise<ControlResult> | null = null;
+  const stopped = { ok: false, active: false, error: "remote_control_stopped" };
   let daemonStdoutBuffer = "";
   let remoteControlActive = false;
   let nextRequestId = 1;
@@ -273,7 +276,7 @@ export function createIphoneMirrorController(deps: IphoneMirrorControllerDeps) {
     }
   };
 
-  const stopRemoteControl = () => {
+  const disposeDaemon = () => {
     remoteControlActive = false;
     const proc = daemonProcess;
     daemonProcess = null;
@@ -293,6 +296,13 @@ export function createIphoneMirrorController(deps: IphoneMirrorControllerDeps) {
         }
       } catch { /* ignore */ }
     }
+  };
+
+  const stopRemoteControl = () => {
+    // Invalidate outstanding helper checks and handshakes before touching the child.
+    controlGeneration++;
+    enableInflight = null;
+    disposeDaemon();
   };
 
   const probeUsbProfilerCached = async (): Promise<UsbIosDevice[]> => {
@@ -461,85 +471,103 @@ export function createIphoneMirrorController(deps: IphoneMirrorControllerDeps) {
     });
   };
 
-  const ensureDaemonStarted = async (binaryPath: string): Promise<{ ok: boolean; error?: string }> => {
-    if (daemonStartInflight) return daemonStartInflight;
-    daemonStartInflight = (async () => {
-      if (daemonProcess && daemonProcess.exitCode === null && daemonProcess.signalCode === null) {
-        const ping = await sendRawDaemonCommand({ type: "ping" }, 1200);
-        if (ping.ok && ping.pong) return { ok: true };
-        stopRemoteControl();
-      }
-      const child = spawnDaemon(binaryPath, ["control-daemon"]);
-      daemonProcess = child;
-      daemonStdoutBuffer = "";
-      child.stdout?.setEncoding("utf8");
-      child.stdout?.on("data", (chunk: string) => {
-        daemonStdoutBuffer += chunk;
-        let newlineIdx = daemonStdoutBuffer.indexOf("\n");
-        while (newlineIdx >= 0) {
-          const line = daemonStdoutBuffer.slice(0, newlineIdx).trim();
-          daemonStdoutBuffer = daemonStdoutBuffer.slice(newlineIdx + 1);
-          newlineIdx = daemonStdoutBuffer.indexOf("\n");
-          if (!line) continue;
-          let parsed: { id?: unknown; ok?: unknown; error?: unknown; pong?: unknown } | null = null;
-          try {
-            parsed = JSON.parse(line) as { id?: unknown; ok?: unknown; error?: unknown; pong?: unknown };
-          } catch {
-            parsed = null;
-          }
-          let pending: (typeof pendingDaemonRequests)[number] | undefined;
-          if (parsed && typeof parsed.id === "number") {
-            const idx = pendingDaemonRequests.findIndex((item) => item.id === parsed.id);
-            if (idx < 0) continue;
-            pending = pendingDaemonRequests.splice(idx, 1)[0];
-          } else {
-            pending = pendingDaemonRequests.shift();
-          }
-          if (!pending) continue;
-          clearTimeout(pending.timer);
-          pending.resolve(
-            parsed
-              ? {
-                  ok: Boolean(parsed.ok),
-                  ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
-                  ...(typeof parsed.pong === "boolean" ? { pong: parsed.pong } : {}),
-                }
-              : { ok: false, error: "invalid_daemon_response" },
-          );
+  const ensureDaemonStarted = async (binaryPath: string, generation: number): Promise<{ ok: boolean; error?: string }> => {
+    if (daemonProcess && daemonProcess.exitCode === null && daemonProcess.signalCode === null) {
+      const ping = await sendRawDaemonCommand({ type: "ping" }, 1200);
+      if (generation !== controlGeneration) return stopped;
+      if (ping.ok && ping.pong) return { ok: true };
+      disposeDaemon();
+    }
+    if (generation !== controlGeneration) return stopped;
+    const child = spawnDaemon(binaryPath, ["control-daemon", "--single-window"]);
+    child.stderr?.resume();
+    daemonProcess = child;
+    daemonStdoutBuffer = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (child !== daemonProcess) return;
+      daemonStdoutBuffer += chunk;
+      let newlineIdx = daemonStdoutBuffer.indexOf("\n");
+      while (newlineIdx >= 0) {
+        const line = daemonStdoutBuffer.slice(0, newlineIdx).trim();
+        daemonStdoutBuffer = daemonStdoutBuffer.slice(newlineIdx + 1);
+        newlineIdx = daemonStdoutBuffer.indexOf("\n");
+        if (!line) continue;
+        let parsed: { id?: unknown; ok?: unknown; error?: unknown; pong?: unknown } | null = null;
+        try {
+          parsed = JSON.parse(line) as { id?: unknown; ok?: unknown; error?: unknown; pong?: unknown };
+        } catch {
+          parsed = null;
         }
-      });
-      child.on("error", () => {
-        if (daemonProcess === child) { daemonProcess = null; remoteControlActive = false; flushPendingDaemonRequests("daemon_process_error"); }
-      });
-      child.on("exit", () => {
-        if (daemonProcess === child) { daemonProcess = null; remoteControlActive = false; flushPendingDaemonRequests("daemon_exited"); }
-      });
-      const ping = await sendRawDaemonCommand({ type: "ping" }, 2000);
-      if (!ping.ok || !ping.pong) {
-        stopRemoteControl();
-        return { ok: false, error: ping.error ?? "daemon_handshake_failed" };
+        let pending: (typeof pendingDaemonRequests)[number] | undefined;
+        if (parsed && typeof parsed.id === "number") {
+          const idx = pendingDaemonRequests.findIndex((item) => item.id === parsed.id);
+          if (idx < 0) continue;
+          pending = pendingDaemonRequests.splice(idx, 1)[0];
+        } else {
+          pending = pendingDaemonRequests.shift();
+        }
+        if (!pending) continue;
+        clearTimeout(pending.timer);
+        pending.resolve(
+          parsed
+            ? {
+                ok: Boolean(parsed.ok),
+                ...(typeof parsed.error === "string" ? { error: parsed.error } : {}),
+                ...(typeof parsed.pong === "boolean" ? { pong: parsed.pong } : {}),
+              }
+            : { ok: false, error: "invalid_daemon_response" },
+        );
       }
-      return { ok: true };
-    })().finally(() => { daemonStartInflight = null; });
-    return daemonStartInflight;
+    });
+    child.on("error", () => {
+      if (daemonProcess === child) { daemonProcess = null; remoteControlActive = false; flushPendingDaemonRequests("daemon_process_error"); }
+    });
+    child.on("exit", () => {
+      if (daemonProcess === child) { daemonProcess = null; remoteControlActive = false; flushPendingDaemonRequests("daemon_exited"); }
+    });
+    const ping = await sendRawDaemonCommand({ type: "ping" }, 2000);
+    if (generation !== controlGeneration || child !== daemonProcess) return stopped;
+    if (!ping.ok || !ping.pong) {
+      disposeDaemon();
+      return { ok: false, error: ping.error ?? "daemon_handshake_failed" };
+    }
+    return { ok: true };
   };
 
-  const setRemoteControl = async (enabled: boolean): Promise<{ ok: boolean; active: boolean; error?: string }> => {
+  const enableRemoteControl = async (generation: number): Promise<ControlResult> => {
+    const helperInfo = await binaryManager.ensureCompiledHelper();
+    if (generation !== controlGeneration) return stopped;
+    if (!helperInfo.binaryPath) {
+      stopRemoteControl();
+      return { ok: false, active: false, error: helperInfo.error ?? "helper_unavailable" };
+    }
+    const statusRes = await execFile(helperInfo.binaryPath, ["status"], 2500).catch(() => null);
+    if (generation !== controlGeneration) return stopped;
+    // A daemon ping confirms process health only. Require a current permission check even on re-enable.
+    const parsed = statusRes?.code === 0 ? parseHelperStatusJson(statusRes.stdout) : null;
+    if (parsed?.permissions.accessibility !== "granted") {
+      stopRemoteControl();
+      return { ok: false, active: false, error: parsed ? "accessibility_denied" : "helper_unavailable" };
+    }
+    const started = await ensureDaemonStarted(helperInfo.binaryPath, generation);
+    if (generation !== controlGeneration) return stopped;
+    if (!started.ok) return { ok: false, active: false, error: started.error ?? "daemon_start_failed" };
+    if (!daemonProcess) return stopped;
+    remoteControlActive = true;
+    return { ok: true, active: true };
+  };
+
+  const setRemoteControl = async (enabled: boolean): Promise<ControlResult> => {
     if (typeof enabled !== "boolean") return { ok: false, active: false, error: "invalid_argument" };
     if (!enabled) { stopRemoteControl(); return { ok: true, active: false }; }
     if (platform !== "darwin") return { ok: false, active: false, error: "macOS only" };
-    const helperInfo = await binaryManager.ensureCompiledHelper();
-    if (!helperInfo.binaryPath) return { ok: false, active: false, error: helperInfo.error ?? "helper_unavailable" };
-    const statusRes = await execFile(helperInfo.binaryPath, ["status"], 2500);
-    const parsed = statusRes.code === 0 ? parseHelperStatusJson(statusRes.stdout) : null;
-    if (parsed && parsed.permissions.accessibility !== "granted") {
-      stopRemoteControl();
-      return { ok: false, active: false, error: "accessibility_denied" };
-    }
-    const started = await ensureDaemonStarted(helperInfo.binaryPath);
-    if (!started.ok) return { ok: false, active: false, error: started.error ?? "daemon_start_failed" };
-    remoteControlActive = true;
-    return { ok: true, active: true };
+    if (enableInflight) return enableInflight;
+    const generation = ++controlGeneration;
+    enableInflight = enableRemoteControl(generation).finally(() => {
+      if (generation === controlGeneration) enableInflight = null;
+    });
+    return enableInflight;
   };
 
   const sendControlEvent = async (rawEvent: unknown): Promise<{ ok: boolean; error?: string }> => {

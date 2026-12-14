@@ -1,28 +1,41 @@
 import { formatUsdCost, summarizeUsageCost } from "@better-me/core";
 import { useMemo } from "react";
 import type { UiTranslator } from "../../lib/ui-preferences";
-import { currentServiceStatuses, formatTokens, type RecentModelCall, type StatusItem } from "../../services/system-status-client";
+import { currentServiceStatuses, formatTokens, type DailyUsageHistory, type ModelUsage, type RecentModelCall, type StatusItem } from "../../services/system-status-client";
 import type { useSystemStatus } from "../../lib/use-system-status";
 import {
   buildCostSparkline,
+  buildProviderOverviewCards,
   buildProviderScopes,
   buildTokenHeatmap,
+  buildUsageHistorySeries,
   computeOverviewBentoMetrics,
   computeQuotaSummary,
+  computeSourceShares,
+  computeTokenHorizons,
   computeTokenRollups,
   inferProviderKey,
   projectHistoryForProvider,
   providerIconId,
   type HeatmapMode,
+  type HistoryRangeId,
   type OverviewBentoMetrics,
   type OverviewRangeId,
+  type ProviderOverviewCard,
   type ProviderScopeId,
+  type ShareRangeId,
+  type SourceShareBreakdown,
   type SparklineBar,
   type TokenHeatmapData,
+  type TokenHorizons,
+  type UsageHistorySeries,
 } from "./dynamic-island-analytics";
 import { healthLabel } from "./DynamicIsland-helpers";
 
 const NO_RECENT_CALLS: RecentModelCall[] = [];
+const NO_MODELS: ModelUsage[] = [];
+const NO_HISTORY: DailyUsageHistory[] = [];
+const NO_ACTIVE: ReadonlyArray<{ label: string; startedAt: string; source?: ModelUsage["source"] }> = [];
 const EMPTY_SPARKLINE: SparklineBar[] = [];
 const EMPTY_HEATMAP: TokenHeatmapData = { columns: [], monthTicks: [], activeDays: 0, maxValue: 0, totalTokens: 0 };
 const EMPTY_OVERVIEW: OverviewBentoMetrics = {
@@ -41,6 +54,21 @@ const EMPTY_OVERVIEW: OverviewBentoMetrics = {
   activeDays: 0,
   topModelLabel: null,
   faustCopiesLabel: "0",
+};
+
+const EMPTY_HORIZONS: TokenHorizons = { day1: 0, week1: 0, month1: 0, total: 0 };
+const EMPTY_SHARES: SourceShareBreakdown = { range: "30d", items: [], totalTokens: 0, totalCalls: 0, usesCallWeight: false };
+const EMPTY_CARDS: ProviderOverviewCard[] = [];
+const EMPTY_HISTORY_SERIES: UsageHistorySeries = {
+  range: "30d",
+  days: [],
+  providers: [],
+  totalInputTokens: 0,
+  totalOutputTokens: 0,
+  totalTokens: 0,
+  totalCalls: 0,
+  totalCostUsd: null,
+  activeDays: 0,
 };
 
 const USAGE_MESSAGES: Record<string, [string, string]> = {
@@ -65,6 +93,8 @@ export function useDynamicIslandTelemetryViewModel({
   status,
   selectedProvider,
   overviewRange,
+  shareRange = "30d",
+  historyRange = "30d",
   heatmapMode,
   clockTick,
   panelMounted,
@@ -74,6 +104,8 @@ export function useDynamicIslandTelemetryViewModel({
   status: ReturnType<typeof useSystemStatus>;
   selectedProvider: ProviderScopeId;
   overviewRange: OverviewRangeId;
+  shareRange?: ShareRangeId;
+  historyRange?: HistoryRangeId;
   heatmapMode: HeatmapMode;
   clockTick: number;
   panelMounted: boolean;
@@ -125,16 +157,21 @@ export function useDynamicIslandTelemetryViewModel({
   const todayCostTitle = [hasPlanEquivalent ? planDetail : "", partialCost ? missingRates : ""].filter(Boolean).join(" · ");
   const usageMessage = USAGE_MESSAGES[status.usageState];
 
-  const [zhState, enState] = healthLabel[status.overall];
+  const [zhState, enState] = healthLabel[status.overall] ?? healthLabel.unknown;
   const summaryText = status.loading
     ? t("检查中", "Checking")
     : status.issues.length
       ? t(`${status.issues.length} 项异常`, `${status.issues.length} issue${status.issues.length > 1 ? "s" : ""}`)
       : t(zhState, enState);
-  const serviceRows: StatusItem[] = status.groups.flatMap((group) => group.items);
-  const services = currentServiceStatuses(serviceRows);
+  const serviceRows: StatusItem[] = useMemo(
+    () => status.groups.flatMap((group) => group.items),
+    [status.groups],
+  );
+  const allModels = status.usage?.models ?? NO_MODELS;
+  const allActive = status.usage?.active ?? NO_ACTIVE;
+  const services = useMemo(() => currentServiceStatuses(serviceRows), [serviceRows]);
   const healthyServicesCount = services.filter((item) => item.standby || item.health === "ok").length;
-  const topModel = status.usage?.models[0];
+  const topModel = allModels[0];
   const sinceTime = status.usage?.since
     ? new Date(status.usage.since).toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", {
         hour: "2-digit",
@@ -143,9 +180,10 @@ export function useDynamicIslandTelemetryViewModel({
       })
     : null;
 
+  const usageHistory = status.usage?.history ?? NO_HISTORY;
   const providerScopes = useMemo(
-    () => buildProviderScopes(status.usage?.models ?? [], serviceRows),
-    [status.usage?.models, serviceRows],
+    () => buildProviderScopes(allModels, serviceRows, usageHistory),
+    [allModels, serviceRows, usageHistory],
   );
   const effectiveProvider: ProviderScopeId = useMemo(
     () => (providerScopes.some((s) => s.id === selectedProvider) ? selectedProvider : "all"),
@@ -153,9 +191,8 @@ export function useDynamicIslandTelemetryViewModel({
   );
   const selectedScope = providerScopes.find((s) => s.id === effectiveProvider) ?? providerScopes[0];
   const scopedModels = useMemo(() => {
-    const all = status.usage?.models ?? [];
-    return effectiveProvider === "all" ? all : all.filter((m) => inferProviderKey(m.label) === effectiveProvider);
-  }, [status.usage?.models, effectiveProvider]);
+    return effectiveProvider === "all" ? allModels : allModels.filter((m) => inferProviderKey(m.label, m.source) === effectiveProvider);
+  }, [allModels, effectiveProvider]);
   const scopedTotals = useMemo(
     () =>
       effectiveProvider === "all"
@@ -203,16 +240,14 @@ export function useDynamicIslandTelemetryViewModel({
       : t(`本地省 ${formatUsdCost(c.localReferenceUsd)}`, `Local saved ${formatUsdCost(c.localReferenceUsd)}`);
   }, [scopedCostSummary, t]);
 
-  const usageHistory = status.usage?.history;
   const usageDay = status.usage?.day ?? "";
   const isProviderScoped = effectiveProvider !== "all";
   const selectedScopeLabel = selectedScope ? t(selectedScope.label, selectedScope.enLabel) : "";
   const scopedActive = useMemo(() => {
-    const list = status.usage?.active ?? [];
-    return isProviderScoped ? list.find((a) => inferProviderKey(a.label) === effectiveProvider) : list[0];
-  }, [status.usage?.active, isProviderScoped, effectiveProvider]);
+    return isProviderScoped ? allActive.find((a) => inferProviderKey(a.label, a.source) === effectiveProvider) : allActive[0];
+  }, [allActive, isProviderScoped, effectiveProvider]);
   const scopedHistoryProjection = useMemo(
-    () => projectHistoryForProvider(usageHistory ?? [], effectiveProvider, usageDay),
+    () => projectHistoryForProvider(usageHistory, effectiveProvider, usageDay),
     [usageHistory, effectiveProvider, usageDay],
   );
   const scopedHistory = scopedHistoryProjection.entries;
@@ -308,17 +343,145 @@ export function useDynamicIslandTelemetryViewModel({
     isProviderScoped && selectedScope
       ? selectedScope.iconId
       : active?.label
-        ? providerIconId(active.label)
+        ? providerIconId(active.label, active.source)
         : topModel
-          ? providerIconId(topModel.label)
+          ? providerIconId(topModel.label, topModel.source)
           : "antigravity";
 
   const recentCalls = status.usage?.recentCalls ?? NO_RECENT_CALLS;
   const scopedRecentCalls = useMemo(
-    () => (effectiveProvider === "all" ? recentCalls : recentCalls.filter((call) => inferProviderKey(call.label) === effectiveProvider)),
+    () => (effectiveProvider === "all" ? recentCalls : recentCalls.filter((call) => inferProviderKey(call.label, call.source) === effectiveProvider)),
     [recentCalls, effectiveProvider],
   );
   const showsPillCost = hasReportedTokens && totalEstimatedUsd !== null;
+
+  const tokenHorizons = useMemo(
+    () =>
+      panelMounted
+        ? computeTokenHorizons(allModels, usageHistory, usageDay)
+        : EMPTY_HORIZONS,
+    [panelMounted, allModels, usageHistory, usageDay],
+  );
+
+  const sourceShares = useMemo(
+    () =>
+      panelMounted
+        ? computeSourceShares(allModels, usageHistory, usageDay, shareRange, inferProviderKey)
+        : EMPTY_SHARES,
+    [panelMounted, allModels, usageHistory, usageDay, shareRange],
+  );
+
+  const providerOverviewCards = useMemo(
+    () =>
+      panelMounted
+        ? buildProviderOverviewCards({
+            providerScopes,
+            models: allModels,
+            history: usageHistory,
+            todayDay: usageDay,
+            serviceRows,
+            telemetry: status.usage?.telemetry,
+            recentCalls,
+            active: allActive,
+            pricing: status.pricing,
+            locale,
+            inferProvider: inferProviderKey,
+            formatTokensShort: formatTokens,
+          })
+        : EMPTY_CARDS,
+    [
+      panelMounted,
+      providerScopes,
+      allModels,
+      usageHistory,
+      usageDay,
+      serviceRows,
+      status.usage?.telemetry,
+      recentCalls,
+      allActive,
+      status.pricing,
+      locale,
+    ],
+  );
+
+  const historySeries = useMemo(
+    () =>
+      panelMounted
+        ? buildUsageHistorySeries({
+            history: usageHistory,
+            models: allModels,
+            recentCalls,
+            todayDay: usageDay,
+            todayCostUsd: scopedCostSummary.totalEstimatedUsd,
+            range: historyRange,
+            effectiveProvider,
+            locale,
+            telemetry: status.usage?.telemetry,
+            pricing: status.pricing,
+            inferProvider: inferProviderKey,
+          })
+        : EMPTY_HISTORY_SERIES,
+    [
+      panelMounted,
+      usageHistory,
+      allModels,
+      recentCalls,
+      usageDay,
+      scopedCostSummary.totalEstimatedUsd,
+      historyRange,
+      effectiveProvider,
+      locale,
+      status.usage?.telemetry,
+      status.pricing,
+    ],
+  );
+
+  const speedMetrics = useMemo(() => {
+    const rates: number[] = [];
+    let sumOut = 0;
+    let sumMs = 0;
+    let peakRate: number | undefined;
+    let latestRate: number | undefined;
+    for (let i = 0; i < scopedRecentCalls.length; i++) {
+      const c = scopedRecentCalls[i]!;
+      if (!c.ok || !c.outputTokens || c.durationMs <= 0) continue;
+      const rate = (c.outputTokens * 1000) / c.durationMs;
+      if (!Number.isFinite(rate) || rate <= 0) continue;
+      if (latestRate === undefined) latestRate = rate;
+      rates.push(rate);
+      sumOut += c.outputTokens;
+      sumMs += c.durationMs;
+      if (peakRate === undefined || rate > peakRate) peakRate = rate;
+    }
+    const avgRate = sumMs > 0 && sumOut > 0 ? (sumOut * 1000) / sumMs : undefined;
+    let avgLatencyMs: number | undefined;
+    if (scopedModels.length > 0 && status.usage?.telemetry) {
+      let totDur = 0;
+      let totCalls = 0;
+      for (const m of scopedModels) {
+        const tel = status.usage.telemetry[m.label];
+        if (tel && tel.totalDurationMs > 0 && m.calls > 0) {
+          totDur += tel.totalDurationMs;
+          totCalls += m.calls;
+        }
+      }
+      if (totCalls > 0) avgLatencyMs = totDur / totCalls;
+    }
+    return {
+      latestRate,
+      avgRate,
+      peakRate,
+      avgLatencyMs,
+      speedSeries: rates.slice(0, 16).reverse(),
+      billingTierLabel: scopedCostSummary.allLocalFree
+        ? t("本地免费推理", "Local Free")
+        : scopedCostSummary.hasPlanEquivalent && !scopedCostSummary.hasApiCost
+          ? t("订阅套餐", "Subscription Plan")
+          : scopedCostSummary.hasApiCost
+            ? t("API 按量计费", "API Pay-as-you-go")
+            : t("待机引擎", "Standby Engine"),
+    };
+  }, [scopedRecentCalls, scopedModels, status.usage?.telemetry, scopedCostSummary, t]);
 
   return {
     active,
@@ -368,6 +531,11 @@ export function useDynamicIslandTelemetryViewModel({
     recentCalls,
     scopedRecentCalls,
     showsPillCost,
+    tokenHorizons,
+    sourceShares,
+    providerOverviewCards,
+    historySeries,
+    speedMetrics,
     formatPricingTime,
   };
 }

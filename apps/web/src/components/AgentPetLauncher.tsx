@@ -14,7 +14,7 @@ import {
   type CSSProperties,
   type MouseEvent,
 } from "react";
-import { Check, Copy, Download, Film, Hand, Heart, Image as ImageIcon, RotateCcw, Sparkles, Upload } from "lucide-react";
+import { Check, ChevronRight, Copy, Download, Film, Hand, Heart, Image as ImageIcon, RotateCcw, Sparkles, Upload } from "lucide-react";
 import {
   useReducedMotion,
   useUiPreferences,
@@ -38,8 +38,9 @@ import {
   type AgentPetState,
   type PetCustomMediaItem,
 } from "../lib/pet-media-store";
-import { AGENT_PET_CHARACTERS, AGENT_TASK_POSES, getAgentPetCharacter, resolveAgentPetArtwork, resolveAgentPetCharacter } from "../lib/agent-pet-characters";
+import { AGENT_PET_CHARACTERS, getAgentPetCharacter, resolveAgentPetArtwork, resolveAgentPetCharacter } from "../lib/agent-pet-characters";
 import { canUseDesktopAgentCompanion, useAgentCompanionWindow, type AgentCompanionCommand, type AgentCompanionSnapshot } from "../lib/agent-companion-bridge";
+import type { PhoneCollectionNotice } from "../lib/phone-collection-notice";
 import type { PetAgentIdentity } from "../lib/pet-agent-identity";
 import { AgentPetCharacter } from "./AgentPetCharacter";
 import { AgentPetContextMenu, type AgentPetContextAction } from "./AgentPetContextMenu";
@@ -47,6 +48,9 @@ import { AgentPetModelControls } from "./AgentPetModelControls";
 import { AgentPetModelPreview } from "./AgentPetModelPreview";
 import { AgentPetRolePicker } from "./AgentPetRolePicker";
 import { AgentPetPlacementControls } from "./AgentPetPlacementControls";
+import { resolveCompanionPose, type AgentCompanionTelemetry } from "@better-me/agent-contracts/agent-companion-telemetry";
+import { useAgentPetTelemetry } from "../lib/use-agent-pet-telemetry";
+import { AgentPetTelemetry } from "./AgentPetTelemetry";
 import { AgentPetStageLabel } from "./AgentPetStageLabel";
 import { usePetRoleModel } from "../lib/usePetRoleModel";
 import { usePetFloatPlacement } from "../lib/usePetFloatPlacement";
@@ -679,6 +683,8 @@ export interface AgentPetLauncherProps {
   completedCount?: number;
   snapshotReady?: boolean;
   agentIdentity?: PetAgentIdentity;
+  progress?: AgentCompanionTelemetry;
+  phoneNotice?: PhoneCollectionNotice | null;
   followAgentAvailable?: boolean;
   hideInline?: boolean;
   llmConfig?: LlmConfig;
@@ -690,7 +696,7 @@ export interface AgentPetLauncherProps {
 export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherProps>(
   function AgentPetLauncher(
     { open, running, deepThinking = false, hasError = false, completedCount = 0, snapshotReady = true,
-      agentIdentity, followAgentAvailable = false, hideInline = false, llmConfig, onOpenAiConfig, controlsId, onOpen },
+      agentIdentity, progress, phoneNotice, followAgentAvailable = false, hideInline = false, llmConfig, onOpenAiConfig, controlsId, onOpen },
     ref,
   ) {
     const {
@@ -702,6 +708,8 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       agentCompanionSurface = canUseDesktopAgentCompanion() ? "desktop" : "window",
       agentCompanionShowName = true,
       agentCompanionMotion = true,
+      agentCompanionSpeedTheme = "vehicle",
+      agentCompanionIdleHide = false,
       setDesktopPreferences,
     } = useUiPreferences();
     const reducedMotion = useReducedMotion();
@@ -839,62 +847,6 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       }
     }, [hovered, wardrobeOpen, idleAnimationAwake]);
 
-    // Periodic idle head-turn (Ping-Pong) + natural blink for vector fallback
-    useEffect(() => {
-      if (open || reducedMotion || character) return;
-      let blinkTimeout: ReturnType<typeof setTimeout>;
-      const blinkInterval = setInterval(() => {
-        if (isMediaModeRef.current || (typeof document !== "undefined" && document.hidden)) return;
-        setBlinking(true);
-        blinkTimeout = setTimeout(() => setBlinking(false), 170);
-      }, 4200);
-      return () => {
-        clearInterval(blinkInterval);
-        clearTimeout(blinkTimeout);
-      };
-    }, [open, reducedMotion, character]);
-
-    // Periodic 3D Ping-Pong head turn every ~14s while idle
-    useEffect(() => {
-      if (open || reducedMotion || character || running > 0 || hasError || isResting || hovered || wardrobeOpen) {
-        setAutoHeadTurn(false);
-        return;
-      }
-      let turnEnd: ReturnType<typeof setTimeout>;
-      const interval = setInterval(() => {
-        if (typeof document !== "undefined" && document.hidden) return;
-        setAutoHeadTurn(true);
-        turnEnd = setTimeout(() => setAutoHeadTurn(false), 2400);
-      }, 13500);
-      return () => {
-        clearInterval(interval);
-        clearTimeout(turnEnd);
-      };
-    }, [open, reducedMotion, character, running, hasError, isResting, hovered, wardrobeOpen]);
-
-    // Cozy auto-rest after 90s of idle inactivity
-    const resetIdleSleepTimer = useCallback(() => {
-      setIsResting(false);
-      if (restTimer.current) clearTimeout(restTimer.current);
-      if (open || character || running > 0 || hasError) return;
-      restTimer.current = setTimeout(() => setIsResting(true), 90000);
-    }, [open, character, running, hasError]);
-
-    useEffect(() => {
-      resetIdleSleepTimer();
-    }, [resetIdleSleepTimer]);
-
-    // Allow Dock / Control Center to open the 3D Pet Studio popover directly
-    useEffect(() => {
-      if (typeof window === "undefined") return;
-      const onOpenStudio = () => {
-        resetIdleSleepTimer();
-        setWardrobeOpen(true);
-      };
-      window.addEventListener("betterme:open-pet-studio", onOpenStudio);
-      return () => window.removeEventListener("betterme:open-pet-studio", onOpenStudio);
-    }, [resetIdleSleepTimer]);
-
     // Resolve live state machine
     const autoState: AgentPetState = deepThinking && running > 0
       ? "deep_thinking"
@@ -954,9 +906,243 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
     const isMediaModeRef = useRef(isMediaMode);
     isMediaModeRef.current = isMediaMode;
 
+    // Close studio popover on outside click or Escape
+    useEffect(() => {
+      if (!wardrobeOpen) return;
+      const onDown = (event: globalThis.MouseEvent) => {
+        if (dockRef.current && !dockRef.current.contains(event.target as Node)) {
+          setWardrobeOpen(false);
+          setStudioPreviewState(null);
+        }
+      };
+      const onKey = (event: globalThis.KeyboardEvent) => {
+        const nestedPickerOpen = modelPickerRef.current?.querySelector("[aria-expanded='true'][aria-controls]");
+        if (event.key === "Escape" && !nestedPickerOpen) {
+          event.stopPropagation();
+          setWardrobeOpen(false);
+          setStudioPreviewState(null);
+        }
+      };
+      document.addEventListener("mousedown", onDown);
+      document.addEventListener("keydown", onKey);
+      return () => {
+        document.removeEventListener("mousedown", onDown);
+        document.removeEventListener("keydown", onKey);
+      };
+    }, [wardrobeOpen]);
+    const isHappyOrCelebrate = effectiveState === "happy" || effectiveState === "high_five";
+    const isWorkingState = effectiveState === "thinking" || effectiveState === "deep_thinking";
+    const phase = phoneNotice?.tone ?? agentIdentity?.phase;
+    const characterState = phase === "attention" || (!agentIdentity && effectiveState === "tired")
+      ? "attention"
+      : phase === "running" || (!agentIdentity && isWorkingState)
+        ? "working"
+        : isHappyOrCelebrate ? "happy" : "idle";
+
+    const [characterResting, setCharacterResting] = useState(false);
+    const [characterWaking, setCharacterWaking] = useState(false);
+    const [characterCelebrating, setCharacterCelebrating] = useState(false);
+    const [idleHidden, setIdleHidden] = useState(false);
+    const prevCharacterRef = useRef(character);
+    const prevPhaseRef = useRef<"idle" | "running" | "attention">("idle");
+    const wakeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const cheerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const progressStageRef = useRef(progress?.stage);
+    progressStageRef.current = progress?.stage;
+    const characterRestingRef = useRef(characterResting);
+    characterRestingRef.current = characterResting;
+    const idleHiddenRef = useRef(idleHidden);
+    idleHiddenRef.current = idleHidden;
+
+    const artwork = character ? resolveAgentPetArtwork(character) : undefined;
+    const artPack = artwork?.pack ?? null;
+    const portrait = artwork?.portrait;
+    const stateName = character && (agentIdentity?.provider ?? characterName);
+    const model = agentIdentity?.model;
+    const motion = agentCompanionMotion && !reducedMotion;
+    const nativePhase = phase === "running" || phase === "attention" ? phase : "idle";
+    const telemetry = useAgentPetTelemetry(Boolean(character) && agentCompanionSurface !== "hidden"
+      && (!hideInline || canUseDesktopAgentCompanion()), agentIdentity, progress,
+      agentCompanionSurface === "desktop" && canUseDesktopAgentCompanion(), agentCompanionSpeedTheme);
+
+    // Clear pose lifecycle timers on unmount
+    useEffect(() => () => {
+      if (wakeTimerRef.current) clearTimeout(wakeTimerRef.current);
+      if (cheerTimerRef.current) clearTimeout(cheerTimerRef.current);
+    }, []);
+
+    // 11-pose lifecycle transitions for AI characters: greet on wake, cheer on finish, sleepy after 90s idle.
+    // Intentionally scoped to [character, nativePhase] so mid-run progress.stage changes never cancel wake/cheer timers.
+    useEffect(() => {
+      if (!character) {
+        prevCharacterRef.current = undefined;
+        prevPhaseRef.current = "idle";
+        setCharacterWaking(false);
+        setCharacterCelebrating(false);
+        if (wakeTimerRef.current) { clearTimeout(wakeTimerRef.current); wakeTimerRef.current = null; }
+        if (cheerTimerRef.current) { clearTimeout(cheerTimerRef.current); cheerTimerRef.current = null; }
+        return;
+      }
+      if (prevCharacterRef.current !== character) {
+        prevCharacterRef.current = character;
+        prevPhaseRef.current = nativePhase;
+        setCharacterResting(false);
+        setCharacterWaking(false);
+        setCharacterCelebrating(false);
+        if (wakeTimerRef.current) { clearTimeout(wakeTimerRef.current); wakeTimerRef.current = null; }
+        if (cheerTimerRef.current) { clearTimeout(cheerTimerRef.current); cheerTimerRef.current = null; }
+        return;
+      }
+      const prev = prevPhaseRef.current;
+      prevPhaseRef.current = nativePhase;
+      if (nativePhase === "running") {
+        const shouldGreetOnWake =
+          characterRestingRef.current || idleHiddenRef.current || progressStageRef.current === "starting";
+        setCharacterResting(false);
+        setCharacterCelebrating(false);
+        if (cheerTimerRef.current) { clearTimeout(cheerTimerRef.current); cheerTimerRef.current = null; }
+        if (prev === "idle" && shouldGreetOnWake) {
+          setCharacterWaking(true);
+          if (wakeTimerRef.current) clearTimeout(wakeTimerRef.current);
+          wakeTimerRef.current = setTimeout(() => {
+            wakeTimerRef.current = null;
+            setCharacterWaking(false);
+          }, 1_600);
+        }
+      } else if (nativePhase === "idle" && prev === "running" && progressStageRef.current !== "stopped") {
+        setCharacterWaking(false);
+        if (wakeTimerRef.current) { clearTimeout(wakeTimerRef.current); wakeTimerRef.current = null; }
+        setCharacterCelebrating(true);
+        if (cheerTimerRef.current) clearTimeout(cheerTimerRef.current);
+        cheerTimerRef.current = setTimeout(() => {
+          cheerTimerRef.current = null;
+          setCharacterCelebrating(false);
+        }, 2_400);
+      } else {
+        setCharacterWaking(false);
+        setCharacterCelebrating(false);
+        if (wakeTimerRef.current) { clearTimeout(wakeTimerRef.current); wakeTimerRef.current = null; }
+        if (cheerTimerRef.current) { clearTimeout(cheerTimerRef.current); cheerTimerRef.current = null; }
+      }
+    }, [character, nativePhase]);
+
+    // Once live tokens start streaming, transition smoothly from greet directly into speed-driven poses
+    useEffect(() => {
+      if (characterWaking && telemetry.rateKind === "live" && (telemetry.tokenRate ?? 0) > 0) {
+        if (wakeTimerRef.current) { clearTimeout(wakeTimerRef.current); wakeTimerRef.current = null; }
+        setCharacterWaking(false);
+      }
+    }, [characterWaking, telemetry.rateKind, telemetry.tokenRate]);
+
+    useEffect(() => {
+      if (!character || nativePhase !== "idle" || hovered || wardrobeOpen || open || Boolean(phoneNotice)) {
+        setCharacterResting(false);
+        return;
+      }
+      const timer = setTimeout(() => setCharacterResting(true), 90_000);
+      return () => clearTimeout(timer);
+    }, [character, nativePhase, hovered, wardrobeOpen, open, phoneNotice]);
+
+    // Wake from idle auto-hide immediately when switching models or character roles
+    useEffect(() => {
+      setIdleHidden(false);
+    }, [agentIdentity?.label, display]);
+
+    // Optional idle auto-hide (60s idle fade-out, instant wake on activity — Agent Speed v1.9.0)
+    useEffect(() => {
+      if (!character || !agentCompanionIdleHide || nativePhase !== "idle" || hovered || wardrobeOpen || contextAnchor || open || Boolean(phoneNotice)) {
+        setIdleHidden(false);
+        return;
+      }
+      const timer = setTimeout(() => setIdleHidden(true), 60_000);
+      return () => clearTimeout(timer);
+    }, [character, agentCompanionIdleHide, nativePhase, hovered, wardrobeOpen, contextAnchor, open, phoneNotice]);
+
+    const pose = resolveCompanionPose({
+      stage: progress?.stage,
+      phase: nativePhase,
+      tokenRate: telemetry.rateKind === "live" ? telemetry.tokenRate : undefined,
+      isResting: characterResting,
+      wakingUp: characterWaking,
+      celebrating: nativePhase === "idle" && (characterCelebrating || isHappyOrCelebrate),
+    });
+    const showTelemetry = Boolean(character && followAgentAvailable);
+    const companionState = useMemo<AgentCompanionSnapshot | null>(() => {
+      if (!stateName) return null;
+      const notice = phoneNotice && {
+        sessionId: phoneNotice.sessionId, label: phoneNotice.label, detail: phoneNotice.detail, tone: phoneNotice.tone,
+      };
+      return { pack: artPack, ...(portrait ? { portrait } : {}), pose, name: stateName, model, phase: nativePhase, effort: effortForm, locale,
+        ...(notice ? { phoneNotice: notice } : {}),
+        telemetry: showTelemetry ? telemetry : undefined,
+        motion, showName: agentCompanionShowName, speedTheme: agentCompanionSpeedTheme, idleHide: agentCompanionIdleHide,
+        role: display, roles, surface: agentCompanionSurface };
+    }, [artPack, portrait, pose, stateName, model, nativePhase, effortForm, locale, motion, phoneNotice, telemetry, showTelemetry, agentCompanionShowName, agentCompanionSpeedTheme, agentCompanionIdleHide, display, roles, agentCompanionSurface]);
+    const desktopCompanionVisible = useAgentCompanionWindow(companionState, runCompanionCommand);
+    const showsInline = wardrobeOpen || (agentCompanionSurface !== "hidden" && !desktopCompanionVisible
+      && (Boolean(phoneNotice) || (!hideInline && (!open || Boolean(character)))));
+    const placement = usePetFloatPlacement(dockRef, Boolean(character) && showsInline, showTelemetry, open);
+    const detailArtwork = placement.zoom > AGENT_CHARACTER_DETAIL_ZOOM_THRESHOLD;
+
+    // Periodic idle head-turn (Ping-Pong) + natural blink for vector fallback
+    useEffect(() => {
+      if (!showsInline || open || reducedMotion || character) return;
+      let blinkTimeout: ReturnType<typeof setTimeout>;
+      const blinkInterval = setInterval(() => {
+        if (isMediaModeRef.current || (typeof document !== "undefined" && document.hidden)) return;
+        setBlinking(true);
+        blinkTimeout = setTimeout(() => setBlinking(false), 170);
+      }, 4200);
+      return () => {
+        clearInterval(blinkInterval);
+        clearTimeout(blinkTimeout);
+      };
+    }, [showsInline, open, reducedMotion, character]);
+
+    // Periodic 3D Ping-Pong head turn every ~14s while idle
+    useEffect(() => {
+      if (!showsInline || open || reducedMotion || character || running > 0 || hasError || isResting || hovered || wardrobeOpen) {
+        setAutoHeadTurn(false);
+        return;
+      }
+      let turnEnd: ReturnType<typeof setTimeout>;
+      const interval = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
+        setAutoHeadTurn(true);
+        turnEnd = setTimeout(() => setAutoHeadTurn(false), 2400);
+      }, 13500);
+      return () => {
+        clearInterval(interval);
+        clearTimeout(turnEnd);
+      };
+    }, [showsInline, open, reducedMotion, character, running, hasError, isResting, hovered, wardrobeOpen]);
+
+    // Cozy auto-rest after 90s of idle inactivity
+    const resetIdleSleepTimer = useCallback(() => {
+      setIsResting(false);
+      if (restTimer.current) clearTimeout(restTimer.current);
+      if (!showsInline || open || character || running > 0 || hasError) return;
+      restTimer.current = setTimeout(() => setIsResting(true), 90000);
+    }, [showsInline, open, character, running, hasError]);
+
+    useEffect(() => {
+      resetIdleSleepTimer();
+    }, [resetIdleSleepTimer]);
+
+    // Allow Dock / Control Center to open the 3D Pet Studio popover directly
+    useEffect(() => {
+      if (typeof window === "undefined") return;
+      const onOpenStudio = () => {
+        resetIdleSleepTimer();
+        setWardrobeOpen(true);
+      };
+      window.addEventListener("betterme:open-pet-studio", onOpenStudio);
+      return () => window.removeEventListener("betterme:open-pet-studio", onOpenStudio);
+    }, [resetIdleSleepTimer]);
+
     // Cursor tracking for gentle 3D tilt: mutate CSS variables via ref without React re-renders
     useEffect(() => {
-      if (open || reducedMotion || character || typeof window === "undefined") return;
+      if (!showsInline || open || reducedMotion || character || typeof window === "undefined") return;
       let raf = 0;
       let cachedRect: DOMRect | null = null;
       const invalidateRect = () => { cachedRect = null; };
@@ -996,69 +1182,21 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
         ro?.disconnect();
         if (raf) window.cancelAnimationFrame(raf);
       };
-    }, [open, reducedMotion, character]);
-
-    // Close studio popover on outside click or Escape
-    useEffect(() => {
-      if (!wardrobeOpen) return;
-      const onDown = (event: globalThis.MouseEvent) => {
-        if (dockRef.current && !dockRef.current.contains(event.target as Node)) {
-          setWardrobeOpen(false);
-          setStudioPreviewState(null);
-        }
-      };
-      const onKey = (event: globalThis.KeyboardEvent) => {
-        const nestedPickerOpen = modelPickerRef.current?.querySelector("[aria-expanded='true'][aria-controls]");
-        if (event.key === "Escape" && !nestedPickerOpen) {
-          event.stopPropagation();
-          setWardrobeOpen(false);
-          setStudioPreviewState(null);
-        }
-      };
-      document.addEventListener("mousedown", onDown);
-      document.addEventListener("keydown", onKey);
-      return () => {
-        document.removeEventListener("mousedown", onDown);
-        document.removeEventListener("keydown", onKey);
-      };
-    }, [wardrobeOpen]);
-    const isHappyOrCelebrate = effectiveState === "happy" || effectiveState === "high_five";
-    const isWorkingState = effectiveState === "thinking" || effectiveState === "deep_thinking";
-    const phase = agentIdentity?.phase;
-    const characterState = phase === "attention" || (!agentIdentity && effectiveState === "tired")
-      ? "attention"
-      : phase === "running" || (!agentIdentity && isWorkingState)
-        ? "working"
-        : isHappyOrCelebrate ? "happy" : "idle";
-
-    const artwork = character ? resolveAgentPetArtwork(character) : undefined;
-    const artPack = artwork?.pack ?? null;
-    const portrait = artwork?.portrait;
-    const stateName = character && (agentIdentity?.provider ?? characterName);
-    const model = agentIdentity?.model;
-    const pose = AGENT_TASK_POSES[characterState];
-    const motion = agentCompanionMotion && !reducedMotion;
-    const nativePhase = phase === "running" || phase === "attention" ? phase : "idle";
-    const companionState = useMemo<AgentCompanionSnapshot | null>(() => {
-      if (!stateName) return null;
-      return { pack: artPack, ...(portrait ? { portrait } : {}), pose, name: stateName, model, phase: nativePhase, effort: effortForm, locale,
-        motion, showName: agentCompanionShowName, role: display, roles, surface: agentCompanionSurface };
-    }, [artPack, portrait, pose, stateName, model, nativePhase, effortForm, locale, motion, agentCompanionShowName, display, roles, agentCompanionSurface]);
-    const desktopCompanionVisible = useAgentCompanionWindow(companionState, runCompanionCommand);
-    const showsInline = wardrobeOpen || (!hideInline && !open && (character
-      ? !desktopCompanionVisible && agentCompanionSurface !== "hidden"
-      : agentCompanionSurface !== "hidden"));
-    const placement = usePetFloatPlacement(dockRef, Boolean(character) && showsInline);
-    const detailArtwork = placement.zoom > AGENT_CHARACTER_DETAIL_ZOOM_THRESHOLD;
+    }, [showsInline, open, reducedMotion, character]);
 
     function runCompanionCommand(command: AgentCompanionCommand) {
       switch (command.type) {
         case "open-agent": openCompanion(); break;
+        case "open-phone-collection":
+          if (phoneNotice?.sessionId === command.sessionId) phoneNotice.reveal(command.sessionId);
+          break;
         case "open-settings": setWardrobeOpen(true); break;
         case "set-role": if (isAgentPetDisplay(command.role)) changeDisplay(command.role); break;
+        case "set-speed-theme": setDesktopPreferences({ agentCompanionSpeedTheme: command.theme }); break;
         case "set-surface": setDesktopPreferences({ agentCompanionSurface: command.surface }); break;
         case "toggle-name": setDesktopPreferences({ agentCompanionShowName: !agentCompanionShowName }); break;
         case "toggle-motion": setDesktopPreferences({ agentCompanionMotion: !agentCompanionMotion }); break;
+        case "toggle-idle-hide": setDesktopPreferences({ agentCompanionIdleHide: !agentCompanionIdleHide }); break;
       }
     }
 
@@ -1070,6 +1208,7 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
         case "reset": placement.reset(); break;
         case "zoom": placement.zoomBy(action.factor); break;
         case "set-role": runCompanionCommand(action); break;
+        case "set-speed-theme": runCompanionCommand(action); break;
         default: runCompanionCommand({ type: action.type }); break;
       }
     }
@@ -1198,12 +1337,15 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       }
     }
 
-    const styleVars = {
-      "--pet-rx": "0deg",
-      "--pet-ry": "0deg",
-      "--pet-eye-x": "0px",
-      "--pet-eye-y": "0px",
-    } as CSSProperties;
+    const styleVars = useMemo<CSSProperties>(
+      () => ({
+        "--pet-rx": "0deg",
+        "--pet-ry": "0deg",
+        "--pet-eye-x": "0px",
+        "--pet-eye-y": "0px",
+      } as CSSProperties),
+      [],
+    );
 
     const stateMeta = AGENT_PET_STATE_META[effectiveState];
     const stateBadgeText = getPetStateBadge(currentPet.id, effectiveState, locale);
@@ -1220,16 +1362,30 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
     const selectedStudioMeta = AGENT_PET_STATE_META[studioSelectedState];
     const selectedCustomClip = customMedia[studioSelectedState];
 
+    const overrideEffortForPose = Boolean(
+      showTelemetry && artPack && (
+        (progress?.stage && nativePhase !== "idle") ||
+        pose === "cheer" ||
+        pose === "sleepy" ||
+        pose === "greet"
+      ),
+    );
+    const activeEffortForm = overrideEffortForPose ? undefined : effortForm;
+
     return (
       <div
         ref={dockRef}
         hidden={!showsInline}
+        inert={Boolean(character && idleHidden) || undefined}
         data-pet-name-hidden={character && !agentCompanionShowName ? true : undefined}
         data-pet-motion={character && !motion ? "off" : undefined}
         data-pet-id={currentPet.id}
         data-pet-state={effectiveState}
         data-pet-character={character}
         data-agent-stage={character ? true : undefined}
+        data-pet-telemetry={showTelemetry && !desktopCompanionVisible && !wardrobeOpen ? true : undefined}
+        data-pet-sidebar-open={character && open ? true : undefined}
+        data-pet-idle-hidden={character && idleHidden ? "true" : undefined}
         data-pet-model={modelAsset ? modelName : undefined}
         data-agent-phase={phase}
         className={`agent-pet-dock no-print ${isMediaMode ? "is-media-pet" : ""} ${character ? "is-agent-character" : ""} ${hovered || wardrobeOpen ? "is-hovered" : ""} ${wardrobeOpen ? "is-studio-open" : ""} ${isHappyOrCelebrate ? "is-purring" : ""} ${isWorkingState ? "is-working" : ""}`}
@@ -1252,7 +1408,20 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
           </div>
         )}
 
-        {character && !desktopCompanionVisible && agentCompanionShowName && <AgentPetStageLabel identity={agentIdentity} characterName={characterName} />}
+        {showTelemetry && !desktopCompanionVisible && !wardrobeOpen
+          ? <AgentPetTelemetry value={telemetry} locale={locale} running={nativePhase === "running"} model={model}
+              name={agentCompanionShowName ? stateName || undefined : undefined} />
+          : character && !desktopCompanionVisible && agentCompanionShowName && <AgentPetStageLabel identity={agentIdentity} characterName={characterName} />}
+        {phoneNotice && !desktopCompanionVisible && !wardrobeOpen && (
+          <div className="agent-pet-phone-status" aria-live="polite" aria-atomic="true">
+            <button type="button" data-tone={phoneNotice.tone} title={[phoneNotice.label, phoneNotice.detail].filter(Boolean).join(" · ")}
+              onClick={() => phoneNotice.reveal(phoneNotice.sessionId)}>
+              <i aria-hidden="true" />
+              <span><strong>{phoneNotice.label}</strong>{phoneNotice.detail && <small>{phoneNotice.detail}</small>}</span>
+              <ChevronRight size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {followAgentAvailable && agentIdentity && !character && !wardrobeOpen && !hovered && (
           <div className="agent-pet-role-indicator" role="status" aria-atomic="true">
             <i aria-hidden="true" />
@@ -1540,6 +1709,8 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
             zoom={placement.zoom}
             showName={agentCompanionShowName}
             motion={agentCompanionMotion}
+            speedTheme={agentCompanionSpeedTheme}
+            idleHide={agentCompanionIdleHide}
             detached={canUseDesktopAgentCompanion() ? agentCompanionSurface === "desktop" : undefined}
             onAction={handleContextAction}
             onClose={restoreFocus => {
@@ -1624,8 +1795,8 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
               label={modelName}
               phase={characterState}
               className="agent-pet-model-dock"
-              fallback={<AgentPetCharacter character={character} state={characterState} effortForm={effortForm} detail={detailArtwork} floating motion={motion} />}
-            /> : <AgentPetCharacter character={character} state={characterState} effortForm={effortForm} detail={detailArtwork} floating motion={motion} />
+              fallback={<AgentPetCharacter character={character} state={characterState} pose={showTelemetry ? pose : undefined} effortForm={activeEffortForm} detail={detailArtwork} floating motion={motion} />}
+            /> : <AgentPetCharacter character={character} state={characterState} pose={showTelemetry ? pose : undefined} effortForm={activeEffortForm} detail={detailArtwork} floating motion={motion} />
           ) : resolvedMedia ? (
             <PetMediaStage
               source={resolvedMedia}

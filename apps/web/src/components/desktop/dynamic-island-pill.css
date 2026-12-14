@@ -37,7 +37,12 @@
 .os-island[data-state=expanded] .os-island-panel-inner{max-height:min(650px,calc(100dvh - 50px))}
 .os-island-panel-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;gap:9px;padding:4px 16px 8px}
 .os-island-panel-scroll>*{flex-shrink:0}
-.os-island-panel-inner[data-view=usage] .os-island-services-section,.os-island-panel-inner[data-view=services] .os-island-view-usage,.os-island-panel-inner[data-view=services] .os-island-providers-bar{display:none}
+.os-island-panel-inner[data-view=usage] .os-island-services-section,
+.os-island-panel-inner[data-view=services] .os-island-view-usage,
+.os-island-panel-inner[data-view=services] .os-island-providers-bar,
+.os-island-panel-inner[data-view=tasks] .os-island-view-usage,
+.os-island-panel-inner[data-view=tasks] .os-island-providers-bar,
+.os-island-panel-inner[data-view=tasks] .os-island-services-section{display:none}
 .os-island-view-tabs{display:inline-flex;align-items:center;gap:4px;padding:0;border-radius:0;background:transparent;border:0;box-shadow:none}
 .os-island-view-tab{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 9px;border-radius:999px;border:0;background:#ffffff12;color:#ffffffbd;font-size:10.5px;font-weight:520;font-variant-numeric:tabular-nums;cursor:pointer;transition:background-color .14s var(--island-ease),color .14s var(--island-ease),transform .12s var(--island-ease)}
 .os-island-view-tab:active:not(:disabled){transform:scale(.97)}

@@ -3,13 +3,11 @@
     opacity: 0;
     transform: translate3d(calc(-50% + var(--launchpad-dx, 0px)), calc(-50% + var(--launchpad-dy, 0px) + 10px), 0)
       scale(0.96);
-    filter: blur(4px);
   }
   to {
     opacity: 1;
     transform: translate3d(calc(-50% + var(--launchpad-dx, 0px)), calc(-50% + var(--launchpad-dy, 0px)), 0)
       scale(1);
-    filter: blur(0px);
   }
 }
 
@@ -18,13 +16,11 @@
     opacity: 1;
     transform: translate3d(calc(-50% + var(--launchpad-dx, 0px)), calc(-50% + var(--launchpad-dy, 0px)), 0)
       scale(1);
-    filter: blur(0px);
   }
   to {
     opacity: 0;
     transform: translate3d(calc(-50% + var(--launchpad-dx, 0px)), calc(-50% + var(--launchpad-dy, 0px) + 6px), 0)
       scale(0.96);
-    filter: blur(4px);
   }
 }
 

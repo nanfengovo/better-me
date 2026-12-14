@@ -133,21 +133,83 @@ export type ScopedHistoryProjection = {
   hasLegacyUnattributedDays: boolean;
 };
 
-/** Normalize model labels and runtime IDs into consistent provider filter buckets. */
-export function inferProviderKey(label: string): Exclude<ProviderScopeId, "all"> {
+/** Host dispatch provenance wins. Only use names for legacy records and CLI identities. */
+export function inferProviderKey(label: string, source?: ModelUsage["source"]): Exclude<ProviderScopeId, "all"> {
+  if (source) return PROVIDER_ORDER.find(key => key === source.provider) ?? "other";
   const normalized = label.trim().toLowerCase();
   if (!normalized) return "other";
+  if (normalized.startsWith("chatgpt")) return "chatgpt";
+  if (normalized.startsWith("antigravity")) return "antigravity";
   if (normalized.includes("codex") || normalized.includes("o3") || normalized.includes("o4-")) return "codex";
   if (normalized.includes("claude") || normalized.includes("anthropic")) return "claude-code";
   if (normalized.includes("opencode")) return "opencode";
   if (normalized.includes("antigravity")) return "antigravity";
   if (normalized.includes("deepseek")) return "deepseek";
-  if (normalized.includes("gemini") || normalized.includes("gemma") || normalized.includes("googleapis.com")) return "gemini";
+  if (normalized.includes("gemini") || normalized.includes("googleapis.com")) return "gemini";
   if (normalized.includes("local:") || normalized.includes("ollama") || normalized.includes("llama") || normalized.includes("qwen")) {
     return "ollama";
   }
   if (normalized.includes("chatgpt") || normalized.includes("gpt-") || normalized.includes("openai")) return "chatgpt";
   return "other";
+}
+
+/** Normalize persisted `history[].providers` keys to canonical `ProviderScopeId` buckets. */
+export function normalizeProviderHistoryKey(raw: string): Exclude<ProviderScopeId, "all"> {
+  const key = raw.trim().toLowerCase();
+  if (!key) return "other";
+  if ((PROVIDER_ORDER as readonly string[]).includes(key)) {
+    return key as Exclude<ProviderScopeId, "all">;
+  }
+  if (key === "gemini-cli" || key === "google") return "gemini";
+  if (key === "claude" || key === "anthropic") return "claude-code";
+  if (key === "openai") return "chatgpt";
+  return "other";
+}
+
+export type NormalizedProviderDailyStats = {
+  calls: number;
+  failures: number;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd?: number;
+};
+
+/**
+ * Sum all entries in `entry.providers` that normalize to `targetProvider`
+ * (e.g. `"openai-compatible"` and `"other"` both roll up into `"other"`).
+ */
+export function readScopedProviderHistory(
+  providers: DailyUsageHistory["providers"],
+  targetProvider: Exclude<ProviderScopeId, "all">,
+): NormalizedProviderDailyStats | undefined {
+  if (!providers) return undefined;
+  let matched = false;
+  let calls = 0;
+  let failures = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let costSum = 0;
+  let hasMeasuredCost = false;
+  for (const [rawKey, stats] of Object.entries(providers)) {
+    if (!stats || normalizeProviderHistoryKey(rawKey) !== targetProvider) continue;
+    matched = true;
+    calls += stats.calls;
+    failures += stats.failures;
+    inputTokens += stats.inputTokens;
+    outputTokens += stats.outputTokens;
+    if (stats.estimatedCostUsd !== undefined) {
+      costSum += stats.estimatedCostUsd;
+      hasMeasuredCost = true;
+    }
+  }
+  if (!matched) return undefined;
+  return {
+    calls,
+    failures,
+    inputTokens,
+    outputTokens,
+    ...(hasMeasuredCost ? { estimatedCostUsd: Number(costSum.toFixed(6)) } : {}),
+  };
 }
 
 /**
@@ -168,7 +230,7 @@ export function projectHistoryForProvider(
   for (let i = 0; i < history.length; i++) {
     const entry = history[i]!;
     if (entry.providers) {
-      const scoped = entry.providers[provider];
+      const scoped = readScopedProviderHistory(entry.providers, provider);
       if (scoped && (scoped.calls > 0 || scoped.inputTokens > 0 || scoped.outputTokens > 0)) {
         entries.push({
           day: entry.day,
@@ -187,15 +249,19 @@ export function projectHistoryForProvider(
 }
 
 /** Brand icon id for a model label or runtime id, without assembling filter scopes. */
-export function providerIconId(label: string): string {
-  return PROVIDER_META[inferProviderKey(label)].iconId;
+export function providerIconId(label: string, source?: ModelUsage["source"]): string {
+  return PROVIDER_META[inferProviderKey(label, source)].iconId;
 }
 
-/** Build ordered provider filter scopes strictly from observed models & available CLI runtimes. */
-export function buildProviderScopes(models: readonly ModelUsage[], serviceRows: readonly StatusItem[]): ProviderScope[] {
+/** Build ordered provider filter scopes strictly from observed models, available CLI runtimes, and attributed history. */
+export function buildProviderScopes(
+  models: readonly ModelUsage[],
+  serviceRows: readonly StatusItem[],
+  history: readonly DailyUsageHistory[] = [],
+): ProviderScope[] {
   const counts = new Map<Exclude<ProviderScopeId, "all">, number>();
   for (let i = 0; i < models.length; i++) {
-    const key = inferProviderKey(models[i]!.label);
+    const key = inferProviderKey(models[i]!.label, models[i]!.source);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   for (let i = 0; i < serviceRows.length; i++) {
@@ -204,6 +270,15 @@ export function buildProviderScopes(models: readonly ModelUsage[], serviceRows: 
     const rawId = row.inspector?.runtimeId ?? row.id.slice("runtime:".length);
     const key = inferProviderKey(rawId || row.label);
     if (!counts.has(key)) counts.set(key, 0);
+  }
+  for (let i = 0; i < history.length; i++) {
+    const providers = history[i]!.providers;
+    if (!providers) continue;
+    for (const [rawKey, stats] of Object.entries(providers)) {
+      if (!stats || (stats.calls <= 0 && stats.inputTokens <= 0 && stats.outputTokens <= 0)) continue;
+      const key = normalizeProviderHistoryKey(rawKey);
+      if (!counts.has(key)) counts.set(key, 0);
+    }
   }
 
   const scopes: ProviderScope[] = [
@@ -519,3 +594,22 @@ export {
   type OverviewBentoMetrics,
   type OverviewRangeId,
 } from "./dynamic-island-bento-metrics";
+
+export {
+  PROVIDER_BRAND_COLORS,
+  buildProviderOverviewCards,
+  buildUsageHistorySeries,
+  computeSourceShares,
+  computeTokenHorizons,
+  exportUsageHistoryCsv,
+  type HistoryChartDay,
+  type HistoryMetricId,
+  type HistoryRangeId,
+  type HistoryStackSegment,
+  type ProviderOverviewCard,
+  type ShareRangeId,
+  type SourceShareBreakdown,
+  type SourceShareItem,
+  type TokenHorizons,
+  type UsageHistorySeries,
+} from "./dynamic-island-overview-analytics";

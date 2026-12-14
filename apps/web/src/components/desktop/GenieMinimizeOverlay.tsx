@@ -1019,29 +1019,61 @@ export function GenieMinimizeOverlay({
       }
     };
 
-    const updateLiveDockSpout = (dt: number, elapsedMs: number): void => {
+    let dockSystemEl =
+      typeof document !== "undefined" ? document.querySelector<HTMLElement>(".os-dock-system") : null;
+    let dockBtnEl =
+      typeof document !== "undefined"
+        ? document.querySelector<HTMLElement>(`[data-dock-app="${activeState.targetAppId}"]`)
+        : null;
+    let cachedDockTarget: { x: number; y: number } | null = null;
+
+    const resolveCachedDockTarget = (): void => {
       if (typeof document === "undefined" || typeof window === "undefined") return;
-      const dockSystem = document.querySelector<HTMLElement>(".os-dock-system");
-      if (dockSystem) {
-        const autoHide = dockSystem.dataset.autoHide === "true";
-        const isVisible = dockSystem.dataset.visible === "true";
-        if (autoHide && (!isVisible || elapsedMs < 280)) return;
+      if (!dockSystemEl || !dockSystemEl.isConnected) {
+        dockSystemEl = document.querySelector<HTMLElement>(".os-dock-system");
       }
-      const btn = document.querySelector<HTMLElement>(
-        `[data-dock-app="${activeState.targetAppId}"]`,
-      );
-      if (!btn) return;
-      const rect = btn.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
+      if (!dockBtnEl || !dockBtnEl.isConnected) {
+        dockBtnEl = document.querySelector<HTMLElement>(
+          `[data-dock-app="${activeState.targetAppId}"]`,
+        );
+      }
+      if (!dockBtnEl) {
+        cachedDockTarget = null;
+        return;
+      }
+      const rect = dockBtnEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        cachedDockTarget = null;
+        return;
+      }
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 800;
-      if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) return;
+      if (rect.bottom <= 0 || rect.top >= vh || rect.right <= 0 || rect.left >= vw) {
+        cachedDockTarget = null;
+        return;
+      }
+      cachedDockTarget = {
+        x: rect.left + rect.width * 0.5,
+        y: rect.top + rect.height * 0.5,
+      };
+    };
 
-      const rawTx = rect.left + rect.width * 0.5;
-      const rawTy = rect.top + rect.height * 0.5;
+    resolveCachedDockTarget();
+    const onResize = () => resolveCachedDockTarget();
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", onResize, { passive: true });
+    }
+
+    const updateLiveDockSpout = (dt: number, elapsedMs: number): void => {
+      if (!cachedDockTarget) return;
+      if (dockSystemEl) {
+        const autoHide = dockSystemEl.dataset.autoHide === "true";
+        const isVisible = dockSystemEl.dataset.visible === "true";
+        if (autoHide && (!isVisible || elapsedMs < 280)) return;
+      }
       const alpha = 1 - Math.exp(-28 * dt);
-      activeState.liveTargetX += (rawTx - activeState.liveTargetX) * alpha;
-      activeState.liveTargetY += (rawTy - activeState.liveTargetY) * alpha;
+      activeState.liveTargetX += (cachedDockTarget.x - activeState.liveTargetX) * alpha;
+      activeState.liveTargetY += (cachedDockTarget.y - activeState.liveTargetY) * alpha;
     };
 
     // Synchronous Frame-0 paint BEFORE browser paint (zero-flash handoff)
@@ -1120,6 +1152,9 @@ export function GenieMinimizeOverlay({
     rafId = window.requestAnimationFrame(tick);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onResize);
+      }
     };
   }, [job, reduceMotion]);
 

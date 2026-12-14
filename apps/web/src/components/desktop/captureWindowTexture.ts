@@ -20,8 +20,8 @@ export interface CaptureWindowOptions {
   ignoreRootOpacity?: boolean;
 }
 
-const MAX_CAPTURE_MS = 120;
-const MAX_VISIBLE_ELEMENTS = 1400;
+const MAX_CAPTURE_MS = 28;
+const MAX_VISIBLE_ELEMENTS = 520;
 const MAX_TEXTURE_SIDE = 2048;
 const MAX_DOM_DEPTH = 40;
 const MAX_CACHE_ENTRIES = 6;
@@ -147,6 +147,13 @@ export function getCachedWindowTexture(
   textureCache.delete(key);
   textureCache.set(key, entry);
   return entry;
+}
+
+export function evictWindowTexture(key: WindowCaptureKey): void {
+  const entry = textureCache.get(key);
+  if (!entry) return;
+  releaseCanvasBuffer(entry.canvas);
+  textureCache.delete(key);
 }
 
 export function clearWindowTextureCache(): void {
@@ -548,7 +555,7 @@ function paintCanvasSurfaceBackdrop(
   const isMapLike =
     Boolean(
       canvasEl.closest?.(
-        ".atlas-map, .maplibregl-map, .cesium-viewer, .atlas-globe, [data-map-stage]",
+        ".atlas-map, .maplibregl-map, .cesium-widget, .cesium-viewer, .atlas-globe, [data-map-stage]",
       ),
     ) ||
     (w > 200 && h > 140);
@@ -1207,25 +1214,38 @@ export function captureWindowTexture(
     const rawLineH = Number.parseFloat(parentStyle.lineHeight || "");
     const computedLineH = Number.isFinite(rawLineH) && rawLineH > 0 ? rawLineH * zoom : 0;
 
-    // Fast single-line path ONLY when this Text node is the sole child node of its parent
-    if (parentEl.childNodes.length === 1 && ph <= fontPx * 1.85 && !text.includes("\n")) {
-      const disp = parentStyle.display || "";
-      const align = parentStyle.textAlign || "left";
-      const isFlexCenter = disp.includes("flex") && parentStyle.justifyContent === "center";
-      const ty =
-        disp.includes("flex") && parentStyle.alignItems === "center"
-          ? py + (ph - fontPx) * 0.5
-          : py + padT + Math.max(0, (ph - padT - padB - fontPx) * 0.5);
+    // Fast box-wrapped path whenever this Text node is the sole child node of its parent (skips expensive DOM Range.getClientRects layout queries)
+    if (parentEl.childNodes.length === 1) {
+      if (ph <= fontPx * 1.85 && !text.includes("\n")) {
+        const disp = parentStyle.display || "";
+        const align = parentStyle.textAlign || "left";
+        const isFlexCenter = disp.includes("flex") && parentStyle.justifyContent === "center";
+        const ty =
+          disp.includes("flex") && parentStyle.alignItems === "center"
+            ? py + (ph - fontPx) * 0.5
+            : py + padT + Math.max(0, (ph - padT - padB - fontPx) * 0.5);
 
-      if (align === "center" || isFlexCenter) {
-        ctx.textAlign = "center";
-        ctx.fillText(text, px + pw * 0.5, ty);
-      } else if (align === "right" || align === "end") {
-        ctx.textAlign = "right";
-        ctx.fillText(text, px + pw - padR, ty);
-      } else {
-        ctx.textAlign = "left";
-        ctx.fillText(text, contentLeft, ty);
+        if (align === "center" || isFlexCenter) {
+          ctx.textAlign = "center";
+          ctx.fillText(text, px + pw * 0.5, ty);
+        } else if (align === "right" || align === "end") {
+          ctx.textAlign = "right";
+          ctx.fillText(text, px + pw - padR, ty);
+        } else {
+          ctx.textAlign = "left";
+          ctx.fillText(text, contentLeft, ty);
+        }
+        return fallbackInlineCursorX;
+      }
+      const lineHeight = computedLineH || fontPx * 1.38;
+      const maxLines = clamp(Math.floor(Math.max(fontPx, ph - padT - padB) / lineHeight), 1, 6);
+      const lines = wrapTextLines(ctx, trimmedCore, contentWidth, maxLines);
+      ctx.textAlign = "left";
+      for (let i = 0; i < lines.length; i++) {
+        const ly = py + padT + i * lineHeight;
+        if (ly + fontPx < 0) continue;
+        if (ly >= logicalHeight) break;
+        ctx.fillText(lines[i]!, contentLeft, ly);
       }
       return fallbackInlineCursorX;
     }
@@ -1295,24 +1315,25 @@ export function captureWindowTexture(
     return fallbackInlineCursorX + measuredW;
   };
 
-  const walkElement = (el: HTMLElement, depth: number, parentZoom: number): void => {
-    if (depth > MAX_DOM_DEPTH) return;
-    if (visibleElements >= MAX_VISIBLE_ELEMENTS) return;
-    if (nowMs() - startMs > MAX_CAPTURE_MS) return;
+  const walkElement = (el: HTMLElement, depth: number, parentZoom: number): number => {
+    if (depth > MAX_DOM_DEPTH) return 0;
+    if (visibleElements >= MAX_VISIBLE_ELEMENTS) return 0;
+    if (nowMs() - startMs > MAX_CAPTURE_MS) return 0;
 
     const tag = el.tagName?.toUpperCase() ?? "";
-    if (!tag || SKIPPED_TAGS.has(tag)) return;
-    if (el.hasAttribute?.("hidden") || el.classList?.contains("os-resize-handle")) return;
+    if (!tag || SKIPPED_TAGS.has(tag)) return 0;
+    if (el.hidden || el.hasAttribute?.("hidden") || el.classList?.contains("os-resize-handle")) return 0;
 
     const style = window.getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden") return;
+    if (style.display === "none" || style.visibility === "hidden") return 0;
 
     const opacity = Number.parseFloat(style.opacity || "1");
-    if (Number.isFinite(opacity) && opacity < 0.02) return;
+    if (Number.isFinite(opacity) && opacity < 0.02) return 0;
 
     const effectiveZoom = clamp(parentZoom * parseElementZoom(style), 0.1, 8);
     const isContents = style.display === "contents";
     const rect = el.getBoundingClientRect();
+    const rectRightIfPositive = rect.width > 0 ? rect.right : 0;
     const lx = rect.left - winRect.left;
     const ly = rect.top - winRect.top;
     const lw = rect.width;
@@ -1327,12 +1348,12 @@ export function captureWindowTexture(
       ly >= logicalHeight;
 
     if (outOfView) {
-      if (clipsOverflow(style)) return;
-      if (!isContents && el.childElementCount === 0) return;
+      if (clipsOverflow(style)) return 0;
+      if (!isContents && el.childElementCount === 0) return 0;
       for (let i = 0; i < el.children.length; i++) {
         walkElement(el.children[i] as HTMLElement, depth + 1, effectiveZoom);
       }
-      return;
+      return 0;
     }
 
     visibleElements++;
@@ -1475,7 +1496,7 @@ export function captureWindowTexture(
     if (tag === "SVG") {
       paintSvgElement(ctx, el as unknown as SVGSVGElement, lx, ly, lw, lh, style, isDark);
       if (hasOpacity) ctx.restore();
-      return;
+      return rectRightIfPositive;
     }
 
     if (tag === "IMG") {
@@ -1498,7 +1519,7 @@ export function captureWindowTexture(
         drawImagePlaceholder(ctx, lx, ly, lw, lh, elRadius, img.alt, isDark);
       }
       if (hasOpacity) ctx.restore();
-      return;
+      return rectRightIfPositive;
     }
 
     if (tag === "CANVAS") {
@@ -1520,7 +1541,7 @@ export function captureWindowTexture(
         }
       }
       if (hasOpacity) ctx.restore();
-      return;
+      return rectRightIfPositive;
     }
 
     if (tag === "VIDEO") {
@@ -1540,13 +1561,13 @@ export function captureWindowTexture(
         ctx.restore();
       }
       if (hasOpacity) ctx.restore();
-      return;
+      return rectRightIfPositive;
     }
 
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
       paintFormControl(ctx, el, tag, lx, ly, lw, lh, style, isDark, effectiveZoom);
       if (hasOpacity) ctx.restore();
-      return;
+      return rectRightIfPositive;
     }
 
     if (shouldClip) {
@@ -1557,6 +1578,7 @@ export function captureWindowTexture(
 
     const isClosedDetails = tag === "DETAILS" && !(el as HTMLDetailsElement).open;
     const childNodes = el.childNodes;
+    const padLeftPx = (Number.parseFloat(style.paddingLeft || "0") || 0) * effectiveZoom;
     let inlineCursorX = 0;
     for (let i = 0; i < childNodes.length; i++) {
       const child = childNodes[i]!;
@@ -1565,11 +1587,9 @@ export function captureWindowTexture(
           walkElement(child as HTMLElement, depth + 1, effectiveZoom);
         }
       } else if (child.nodeType === 1) {
-        const childEl = child as HTMLElement;
-        walkElement(childEl, depth + 1, effectiveZoom);
-        const childRect = childEl.getBoundingClientRect();
-        if (childRect.width > 0) {
-          inlineCursorX = Math.max(inlineCursorX, childRect.right - winRect.left - (lx + ((Number.parseFloat(style.paddingLeft || "0") || 0) * effectiveZoom)));
+        const childRight = walkElement(child as HTMLElement, depth + 1, effectiveZoom);
+        if (childRight > 0) {
+          inlineCursorX = Math.max(inlineCursorX, childRight - winRect.left - (lx + padLeftPx));
         }
       } else if (child.nodeType === 3) {
         inlineCursorX = paintTextRun(
@@ -1595,6 +1615,7 @@ export function captureWindowTexture(
     if (hasOpacity) {
       ctx.restore();
     }
+    return rectRightIfPositive;
   };
 
   // Pass 1: Traverse winEl children in DOM paint order

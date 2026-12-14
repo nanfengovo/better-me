@@ -6,11 +6,13 @@ import path from "node:path";
 import { createMainWindow, setupNativeMenu } from "./window.js";
 import { registerAgentCompanion } from "./agent-companion-window.js";
 import { clearStarHud, closeStarHudWindow, getStarHudState, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
-import { externalUrl, validateSmokeProfile } from "./launch-policy.js";
+import { desktopRuntimePorts, externalUrl, validateSmokeProfile } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { createElectronCredentialEncryption } from "./credential-encryption.js";
 import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
+import { probeMirrorPermissions } from "./mirror-permission-probe.js";
 import { createRecruitmentBrowserHost } from "./recruitment-browser.js";
+import { registerGitWorktree } from "./git-worktree-ipc.js";
 
 const STRIPPED_RUNTIME_ENV_RE =
   /^(?:NODE_OPTIONS|NODE_PATH|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|ESBUILD_BINARY_PATH|TSX_TSCONFIG_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i;
@@ -25,6 +27,8 @@ export function sanitizePackagedRuntimeEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS
 
 export function startPackagedApp() {
   const smoke = app.commandLine.hasSwitch("betterme-smoke-test");
+  const product = app.getName();
+  const [workspacePort] = desktopRuntimePorts(product);
   if (smoke) {
     try { app.setPath("userData", validateSmokeProfile(app.commandLine.getSwitchValue("betterme-smoke-profile"))); }
     catch (error) { console.error("Smoke profile rejected:", String(error)); app.exit(1); return; }
@@ -35,6 +39,20 @@ export function startPackagedApp() {
   // Do not silently import a developer browser/old Electron profile.
   for (const [key, name] of [["sessionData", "sessions"], ["logs", "logs"], ["crashDumps", "crashes"]] as const) {
     const directory = path.join(userData, name); mkdirSync(directory, { recursive: true, mode: 0o700 }); app.setPath(key, directory);
+  }
+  // LaunchServices must attribute this check to the installed application.
+  // Run before the instance lock, workspace, servers or focus handlers exist.
+  if (smoke && process.platform === "darwin" && app.commandLine.hasSwitch("mirror-permissions")) {
+    app.setActivationPolicy("prohibited");
+    const mode = app.commandLine.getSwitchValue("mirror-permissions");
+    const helper = path.join(process.resourcesPath, "app.asar.unpacked/dist/native/iphone-mirror-helper");
+    void app.whenReady().then(async () => {
+      const report = await probeMirrorPermissions(helper, mode);
+      writeFileSync(path.join(userData, "mirror-permissions.json"),
+        JSON.stringify({ ...report, executable: process.execPath }), { flag: "wx", mode: 0o600 });
+      app.exit(0);
+    }).catch(() => app.exit(1));
+    return;
   }
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   trace("user-data-ready");
@@ -48,6 +66,7 @@ export function startPackagedApp() {
   const hudPreloadPath = path.resolve(__dirname, "../preload/hud.cjs");
   const companion = registerAgentCompanion(path.resolve(__dirname, "../preload/agent-companion.cjs"));
   const trusted = (event: Electron.IpcMainInvokeEvent) => !!window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
+  registerGitWorktree(() => window, trusted);
   ipcMain.handle("desktop:get-agent-info", event => {
     if (!trusted(event) || !ready) throw new Error("Workspace is not ready.");
     return { endpoint: ready.endpoint, token: ready.token, port: ready.port };
@@ -90,7 +109,7 @@ export function startPackagedApp() {
     trace("runtime-spawn");
     const environment = sanitizePackagedRuntimeEnv(process.env);
     child = spawn(process.execPath, [path.join(app.getAppPath(), "dist/runtime/server.mjs")], {
-      cwd: resources, env: { ...environment, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", BETTERME_DESKTOP_DATA: path.join(userData, "runtime"), BETTERME_DESKTOP_SMOKE: smoke ? "1" : "0", BETTERME_RECRUITMENT_WINDOW_TOKEN: recruitmentWindowToken }, stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
+      cwd: resources, env: { ...environment, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", BETTERME_DESKTOP_PRODUCT: product, BETTERME_DESKTOP_DATA: path.join(userData, "runtime"), BETTERME_DESKTOP_SMOKE: smoke ? "1" : "0", BETTERME_RECRUITMENT_WINDOW_TOKEN: recruitmentWindowToken }, stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
     });
     const ownedRuntime = child;
     child.on("message", (message: unknown) => {
@@ -149,7 +168,7 @@ export function startPackagedApp() {
         if (value?.type !== "betterme:ready") return;
         try {
           const origin = new URL(String(value.origin)), endpoint = new URL(String(value.agentEndpoint));
-          if (origin.hostname !== "127.0.0.1" || origin.protocol !== "http:" || origin.pathname !== "/" || !smoke && origin.port !== "32741"
+          if (origin.hostname !== "127.0.0.1" || origin.protocol !== "http:" || origin.pathname !== "/" || !smoke && origin.port !== String(workspacePort)
             || endpoint.hostname !== "127.0.0.1" || endpoint.protocol !== "http:" || !/^[A-Za-z0-9_-]{43,128}$/.test(String(value.agentToken))) throw new Error("Invalid bundled service handshake.");
           ready = { origin: origin.origin, endpoint: endpoint.origin, token: String(value.agentToken), port: Number(value.port), runtimePid: Number(value.runtimePid), node: String(value.node) };
           cleanup(); accept();
@@ -225,7 +244,15 @@ export function startPackagedApp() {
       })()`);
       if (!recruitmentReady) throw new Error("The workspace could not access its embedded recruitment account overview.");
       trace("recruitment-ready");
-      const state = { version: app.getVersion(), platform: process.platform, arch: process.arch, rendererMounted: rendered, recruitmentReady, node: ready!.node, runtimePid: ready!.runtimePid, origin: ready!.origin };
+      const mirror = process.platform === "darwin" && app.commandLine.hasSwitch("mirror-preflight")
+        ? await iphoneMirror.getStatus() : undefined;
+      const state = {
+        version: app.getVersion(), platform: process.platform, arch: process.arch, rendererMounted: rendered,
+        recruitmentReady, node: ready!.node, runtimePid: ready!.runtimePid, origin: ready!.origin,
+        ...(mirror ? { mirror: {
+          helperReady: mirror.helperReady, permissions: mirror.permissions, windowFound: mirror.iphoneMirroringWindowFound,
+        } } : {}),
+      };
       writeFileSync(path.join(userData, "smoke-result.json"), JSON.stringify(state, null, 2), { flag: "wx", mode: 0o600 });
       app.quit();
     }

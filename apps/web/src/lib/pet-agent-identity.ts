@@ -12,6 +12,7 @@ export interface PetAgentIdentity {
   provider: string;
   label: string;
   model?: string;
+  location?: CareerRuntimeBinding["location"];
   effortForm?: AgentPetEffortForm;
   phase: "selected" | "running" | "attention";
 }
@@ -77,7 +78,13 @@ function identifyNative(runtimeId?: string, model?: string): AgentIdentity | und
 }
 
 function identifyModel(provider: string, model: string, baseUrl?: string): AgentIdentity {
-  if (provider === "ollama") return identify("Ollama", model, modelFamily(model) ?? "local");
+  if (provider === "ollama") {
+    let local = false;
+    try { local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseUrl ?? "").hostname) && !/cloud/i.test(model); }
+    catch { /* The endpoint must be known to report local billing. */ }
+    const identity = identify("Ollama", model, modelFamily(model) ?? "local");
+    return local ? { ...identity, location: "local" } : identity;
+  }
   if (provider === "gemini") return identify("Gemini API", model, "gemini");
   let host: string | undefined;
   if (baseUrl) {
@@ -119,5 +126,6 @@ export function identifyBoundPetAgent(binding: CareerRuntimeBinding): AgentIdent
   const model = /^model:([^:]+):(.+):[a-f0-9]{64}$/.exec(id);
   if (!model) return;
   const publicOrigin = binding.label.includes(" · ") ? binding.label.split(" · ")[0] : undefined;
-  return identifyModel(model[1]!, model[2]!, publicOrigin);
+  const identity = identifyModel(model[1]!, model[2]!, publicOrigin);
+  return binding.location === "local" ? { ...identity, location: "local" } : identity;
 }

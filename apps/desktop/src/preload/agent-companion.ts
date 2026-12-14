@@ -1,3 +1,4 @@
+import { companionRatePeriod, describeAgentCompanionTelemetry } from "@better-me/agent-contracts/agent-companion-telemetry";
 import { ipcRenderer } from "electron";
 import type { CompanionScene } from "../main/agent-companion-contract.js";
 
@@ -11,6 +12,16 @@ const effortLabels = {
 window.addEventListener("DOMContentLoaded", () => {
   const button = document.getElementById("agent") as HTMLButtonElement;
   const art = document.getElementById("art")!;
+  const hud = document.getElementById("telemetry")!;
+  const hudModel = document.getElementById("hud-model")!;
+  const hudModelText = document.getElementById("hud-model-text")!;
+  const hudStage = document.getElementById("hud-stage")!;
+  const hudSpeed = document.getElementById("hud-speed")!;
+  const hudRate = document.getElementById("hud-rate")!;
+  const hudPerf = document.getElementById("hud-performance")!;
+  const hudNetwork = document.getElementById("hud-network")!;
+  const hudCost = document.getElementById("hud-cost")!;
+  const hudToday = document.getElementById("hud-today")!;
   const initials = document.getElementById("initials")!;
   const caption = document.getElementById("caption")!;
   const name = document.getElementById("name")!;
@@ -18,12 +29,23 @@ window.addEventListener("DOMContentLoaded", () => {
   const phase = document.getElementById("phase")!;
   const details = document.getElementById("details")!;
   const effort = document.getElementById("effort")!;
+  const phoneTask = document.getElementById("phone-task") as HTMLButtonElement;
+  const phoneLabel = document.getElementById("phone-label")!;
+  const phoneDetail = document.getElementById("phone-detail")!;
+  let phoneSessionId: string | undefined;
   let generation = 0;
   let artKey = "";
   let artFamily = "";
   let drag: { id: number; x: number; y: number; moved: boolean } | undefined;
   let moveFrame = 0;
   let suppressClick = false;
+  let lastHit: boolean | undefined;
+
+  function sendHit(hit: boolean) {
+    if (lastHit === hit) return;
+    lastHit = hit;
+    ipcRenderer.send("companion:hit", hit);
+  }
 
   function image(url: string) {
     const node = new Image();
@@ -76,6 +98,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function showScene(scene: CompanionScene) {
+    lastHit = undefined;
     document.documentElement.lang = scene.locale === "zh" ? "zh-CN" : "en";
     document.documentElement.toggleAttribute("data-still", !scene.motion);
     const text = scene.phase === "running" ? (scene.locale === "zh" ? "执行中" : "Running") :
@@ -84,7 +107,30 @@ window.addEventListener("DOMContentLoaded", () => {
     button.title = [scene.name, scene.model, text, effortText].filter(Boolean).join(" · ");
     button.setAttribute("aria-label", (scene.locale === "zh" ? "打开 Agent · " : "Open Agent · ") + button.title);
     caption.dataset.phase = scene.phase ?? "idle";
-    caption.hidden = !scene.showName;
+    button.dataset.phase = scene.phase ?? "idle";
+    caption.hidden = !scene.showName || Boolean(scene.telemetry);
+    hud.hidden = !scene.telemetry;
+    hudModel.hidden = hud.hidden || !scene.model && !scene.showName;
+    hudModelText.textContent = scene.model ?? scene.name;
+    hudModel.title = button.title;
+    if (scene.telemetry) {
+      const values = describeAgentCompanionTelemetry(scene.telemetry, scene.locale);
+      hudStage.textContent = hudStage.title = values.status;
+      hudSpeed.textContent = values.speed;
+      hudSpeed.title = values.tokens ?? "";
+      hudRate.textContent = values.tierLabel ?? values.rateNote;
+      hudRate.title = values.rateNote;
+      hudRate.style.color = values.tierLabel ? values.tierColor : "";
+      hudPerf.textContent = values.perf;
+      hudPerf.title = values.perfLabel;
+      hudNetwork.textContent = values.network;
+      hudNetwork.title = [values.networkLabel, values.systemLabel].filter(Boolean).join(" · ");
+      hudCost.textContent = values.currentCost;
+      hudToday.textContent = values.today;
+      hudToday.title = values.todayTitle;
+      hud.style.setProperty("--ring-period", `${companionRatePeriod(scene.telemetry.rateKind === "live" ? scene.telemetry.tokenRate : undefined)}s`);
+      hud.style.setProperty("--ring-color", values.tierColor);
+    }
     name.textContent = scene.name;
     model.textContent = scene.model ?? "";
     model.hidden = !scene.model;
@@ -94,18 +140,32 @@ window.addEventListener("DOMContentLoaded", () => {
     phase.textContent = text;
     phase.hidden = !text;
     initials.textContent = scene.name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
+    const notice = scene.phoneNotice;
+    phoneSessionId = notice?.sessionId;
+    phoneTask.hidden = !notice;
+    phoneTask.dataset.tone = notice?.tone ?? "";
+    phoneLabel.textContent = notice?.label ?? "";
+    phoneDetail.textContent = notice?.detail ?? "";
+    phoneDetail.hidden = !notice?.detail;
     void showArtwork(scene);
   }
 
   function updateHit(x: number, y: number) {
     const box = art.getBoundingClientRect();
     const captionBox = caption.getBoundingClientRect();
+    const phoneBox = phoneTask.getBoundingClientRect();
     // The outer corners remain transparent and usable by the window behind us.
     const fraction = (y - box.top) / box.height;
     const inset = box.width * (fraction < 0.20 ? 0.20 : 0.07);
     const inArt = fraction >= 0 && fraction <= 1 && x >= box.left + inset && x <= box.right - inset;
     const inCaption = !caption.hidden && x >= captionBox.left && x <= captionBox.right && y >= captionBox.top && y <= captionBox.bottom;
-    ipcRenderer.send("companion:hit", inArt || inCaption);
+    const inPhoneTask = !phoneTask.hidden && x >= phoneBox.left && x <= phoneBox.right && y >= phoneBox.top && y <= phoneBox.bottom;
+    const inReading = [hud, hudModel].some(node => {
+      if (node.hidden) return false;
+      const rect = node.getBoundingClientRect();
+      return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+    });
+    sendHit(inArt || inCaption || inPhoneTask || inReading);
   }
 
   button.addEventListener("pointerdown", event => {
@@ -140,6 +200,9 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!suppressClick || event.detail === 0) ipcRenderer.send("companion:open");
     suppressClick = false;
   });
+  phoneTask.addEventListener("click", () => {
+    if (phoneSessionId) ipcRenderer.send("companion:open-phone-collection", phoneSessionId);
+  });
   window.addEventListener("contextmenu", event => {
     event.preventDefault();
     ipcRenderer.send("companion:menu");
@@ -152,7 +215,7 @@ window.addEventListener("DOMContentLoaded", () => {
     ipcRenderer.send("companion:zoom", Math.exp(-delta * (event.ctrlKey ? .008 : .002)));
   }, { passive: false });
   window.addEventListener("mouseout", event => {
-    if (!drag && !event.relatedTarget) ipcRenderer.send("companion:hit", false);
+    if (!drag && !event.relatedTarget) sendHit(false);
   });
   ipcRenderer.on("companion:scene", (_event, scene: CompanionScene) => showScene(scene));
   ipcRenderer.send("companion:ready");

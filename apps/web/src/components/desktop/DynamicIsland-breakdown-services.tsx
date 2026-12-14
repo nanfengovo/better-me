@@ -23,7 +23,13 @@ import {
   kindLabel,
   statusBadge,
 } from "./DynamicIsland-helpers";
-import type { ProviderScopeId } from "./dynamic-island-analytics";
+import type {
+  HistoryMetricId,
+  HistoryRangeId,
+  ProviderScopeId,
+  UsageHistorySeries,
+} from "./dynamic-island-analytics";
+import { DynamicIslandHistoryPanel } from "./DynamicIsland-history-panel";
 
 export type UsageViewTab = "models" | "recent" | "history";
 
@@ -53,6 +59,11 @@ export interface DynamicIslandBreakdownAndServicesProps {
   scopedRecentCalls: readonly RecentModelCall[];
   recentCallsCount: number;
   scopedHistoryDays: readonly DailyUsageHistory[];
+  historySeries: UsageHistorySeries;
+  historyRange: HistoryRangeId;
+  historyMetric: HistoryMetricId;
+  onSelectHistoryRange: (range: HistoryRangeId) => void;
+  onSelectHistoryMetric: (metric: HistoryMetricId) => void;
   effectiveProvider: ProviderScopeId;
   isProviderScoped: boolean;
   selectedScopeLabel: string;
@@ -102,6 +113,11 @@ export function DynamicIslandBreakdownSection({
   scopedRecentCalls,
   recentCallsCount,
   scopedHistoryDays,
+  historySeries,
+  historyRange,
+  historyMetric,
+  onSelectHistoryRange,
+  onSelectHistoryMetric,
   effectiveProvider,
   isProviderScoped,
   selectedScopeLabel,
@@ -174,7 +190,7 @@ export function DynamicIslandBreakdownSection({
             className={`os-island-view-tab ${usageTab === "history" ? "is-active" : ""}`}
             onClick={() => onSelectUsageTab("history")}
           >
-            {t("7 日", "7d")}
+            {t("历史", "History")}
           </button>
         </div>
       </header>
@@ -368,7 +384,17 @@ export function DynamicIslandBreakdownSection({
 
           {usageTab === "history" && (
             <div role="tabpanel" id={`${panelId}-panel-history`} aria-labelledby={`${panelId}-tab-history`} className="os-island-subview">
-              {scopedHistoryDays.length > 0 ? (
+              <DynamicIslandHistoryPanel
+                series={historySeries}
+                range={historyRange}
+                metric={historyMetric}
+                selectedScopeLabel={selectedScopeLabel}
+                isProviderScoped={isProviderScoped}
+                t={t}
+                onSelectRange={onSelectHistoryRange}
+                onSelectMetric={onSelectHistoryMetric}
+              />
+              {scopedHistoryDays.length > 0 && (
                 <ul className="os-island-history-list">
                   {(() => {
                     const recent7 = scopedHistoryDays.slice(-7);
@@ -400,12 +426,6 @@ export function DynamicIslandBreakdownSection({
                     });
                   })()}
                 </ul>
-              ) : (
-                <p className="os-island-empty">
-                  {isProviderScoped
-                    ? t(`${selectedScopeLabel} 暂无近 7 日历史记录。`, `No 7-day history for ${selectedScopeLabel} yet.`)
-                    : t("暂无近 7 日历史记录，产生调用后将自动按日归档留存。", "No 7-day history recorded yet.")}
-                </p>
               )}
             </div>
           )}

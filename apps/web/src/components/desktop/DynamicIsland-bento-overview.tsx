@@ -1,3 +1,4 @@
+import { resolveSpeedTier, type SpeedTitleTheme } from "@better-me/agent-contracts/agent-companion-telemetry";
 import { formatUsdCost } from "@better-me/core";
 import { ChevronDown } from "lucide-react";
 import type { UiTranslator } from "../../lib/ui-preferences";
@@ -10,25 +11,47 @@ import {
 } from "../../services/system-status-client";
 import { AgentBrandIcon } from "../AgentBrandIcon";
 import { Dot, statusBadge } from "./DynamicIsland-helpers";
+import { DynamicIslandLiveStrip, type HostSystemSample } from "./DynamicIsland-live-strip";
 import {
   formatModelHumanName,
   type HeatmapCell,
   type HeatmapMode,
   type OverviewBentoMetrics,
   type OverviewRangeId,
+  type ProviderOverviewCard,
   type ProviderScope,
   type ProviderScopeId,
   type QuotaSummary,
+  type ShareRangeId,
+  type SourceShareBreakdown,
   type SparklineBar,
   type TokenHeatmapData,
+  type TokenHorizons,
   type TokenRollups,
 } from "./dynamic-island-analytics";
 
 export interface DynamicIslandBentoOverviewProps {
   overviewNav: "overview" | "models" | "recent";
   overviewRange: OverviewRangeId;
+  shareRange: ShareRangeId;
   effectiveProvider: ProviderScopeId;
   providerScopes: readonly ProviderScope[];
+  providerOverviewCards: readonly ProviderOverviewCard[];
+  tokenHorizons: TokenHorizons;
+  sourceShares: SourceShareBreakdown;
+  speedTheme: SpeedTitleTheme;
+  speedMetrics: {
+    latestRate?: number;
+    avgRate?: number;
+    peakRate?: number;
+    avgLatencyMs?: number;
+    speedSeries: readonly number[];
+    billingTierLabel: string;
+  };
+  activeDispatchesCount: number;
+  systemSample: HostSystemSample | null;
+  cpuHistory: readonly number[];
+  memHistory: readonly number[];
   savedSessionsCount: number | null;
   savedMessagesCount: number | null;
   scopedModels: readonly ModelUsage[];
@@ -46,6 +69,7 @@ export interface DynamicIslandBentoOverviewProps {
   scopedTotalsCalls: number;
   scopedHasReportedTokens: boolean;
   scopedRollups: TokenRollups;
+  scopedLocalSavings: string;
   heroIconId: string;
   scopedRuntimeStatus?: StatusItem;
   budgetRevision?: number;
@@ -56,21 +80,67 @@ export interface DynamicIslandBentoOverviewProps {
   scopedHistoryDaysCount: number;
   sparkline: readonly SparklineBar[];
   hoveredBar: SparklineBar | null;
-  locale: string;
+  locale: "zh" | "en";
   t: UiTranslator;
   onSelectOverviewNav: (nav: "overview" | "models" | "recent") => void;
   onSelectProvider: (provider: ProviderScopeId) => void;
   onSelectRange: (range: OverviewRangeId) => void;
+  onSelectShareRange: (range: ShareRangeId) => void;
   onSelectHeatmapMode: (mode: HeatmapMode) => void;
+  onCycleSpeedTheme: () => void;
   onHoverCell: (cell: HeatmapCell | null) => void;
   onHoverBar: (bar: SparklineBar | null) => void;
+}
+
+const RING_RADIUS = 20;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function ProviderRingGauge({
+  pct,
+  tone,
+  centerText,
+}: {
+  pct: number;
+  tone: ProviderOverviewCard["ringTone"];
+  centerText: string;
+}) {
+  const clamped = Math.max(0, Math.min(100, pct));
+  const dashOffset = RING_CIRCUMFERENCE * (1 - clamped / 100);
+  return (
+    <div className="os-island-qv-ring" data-tone={tone}>
+      <svg viewBox="0 0 50 50" width="52" height="52" aria-hidden="true">
+        <circle className="os-island-qv-ring-track" cx="25" cy="25" r={RING_RADIUS} />
+        {clamped > 0 && (
+          <circle
+            className="os-island-qv-ring-fill"
+            cx="25"
+            cy="25"
+            r={RING_RADIUS}
+            strokeDasharray={RING_CIRCUMFERENCE.toFixed(2)}
+            strokeDashoffset={dashOffset.toFixed(2)}
+          />
+        )}
+      </svg>
+      <span className="os-island-qv-ring-text">{centerText}</span>
+    </div>
+  );
 }
 
 export function DynamicIslandBentoOverview({
   overviewNav,
   overviewRange,
+  shareRange,
   effectiveProvider,
   providerScopes,
+  providerOverviewCards,
+  tokenHorizons,
+  sourceShares,
+  speedTheme,
+  speedMetrics,
+  activeDispatchesCount,
+  systemSample,
+  cpuHistory,
+  memHistory,
   savedSessionsCount,
   savedMessagesCount,
   scopedModels,
@@ -88,6 +158,7 @@ export function DynamicIslandBentoOverview({
   scopedTotalsCalls,
   scopedHasReportedTokens,
   scopedRollups,
+  scopedLocalSavings,
   heroIconId,
   scopedRuntimeStatus,
   budgetRevision,
@@ -98,11 +169,14 @@ export function DynamicIslandBentoOverview({
   scopedHistoryDaysCount,
   sparkline,
   hoveredBar,
+  locale,
   t,
   onSelectOverviewNav,
   onSelectProvider,
   onSelectRange,
+  onSelectShareRange,
   onSelectHeatmapMode,
+  onCycleSpeedTheme,
   onHoverCell,
   onHoverBar,
 }: DynamicIslandBentoOverviewProps) {
@@ -145,8 +219,449 @@ export function DynamicIslandBentoOverview({
         ? "0"
         : "—";
 
+  const detailRate = speedMetrics.latestRate ?? speedMetrics.avgRate;
+  const detailTier = resolveSpeedTier(detailRate, speedTheme, locale);
+
+  const renderHeatmapBlock = (showScopeBadge: boolean, withSidecar: boolean) => (
+    <div className="os-island-heatmap-card" data-bento-subpanel="overview">
+      <div className="os-island-card-head">
+        <div className="os-island-heatmap-title">
+          <span>{t("Token 活动", "Token activity")}</span>
+          {showScopeBadge && (
+            <span className="os-island-scope-badge" title={legacyHistoryNote}>{selectedScopeLabel}</span>
+          )}
+          <span className="os-island-heatmap-readout" aria-live="polite">
+            {hoveredCell && !hoveredCell.future
+              ? `${hoveredCell.day.slice(5)} · ${formatTokens(hoveredCell.tokens)} tok · ${hoveredCell.calls}${t("次", "×")}`
+              : heatmap.activeDays > 0
+                ? t(`活跃 ${heatmap.activeDays} 天`, `${heatmap.activeDays}d active`)
+                : t("暂无活跃记录", "No activity yet")}
+          </span>
+        </div>
+        <div className="os-island-seg-tabs" role="tablist" aria-label={t("活动热力图维度", "Heatmap mode")}>
+          {(
+            [
+              ["daily", t("每天", "Daily")],
+              ["weekly", t("每周", "Weekly")],
+              ["cumulative", t("累计", "Total")],
+            ] as const
+          ).map(([modeId, label]) => (
+            <button
+              key={modeId}
+              type="button"
+              role="tab"
+              aria-selected={heatmapMode === modeId}
+              className={`os-island-seg-tab ${heatmapMode === modeId ? "is-active" : ""}`}
+              onClick={() => onSelectHeatmapMode(modeId)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className={withSidecar ? "os-island-activity-split" : "os-island-activity-full"}>
+        <div className="os-island-heatmap-wrap is-compact-matrix">
+          <div className="os-island-heatmap-grid" role="img" aria-label={t("近数月 Token 活跃矩阵", "Multi-month token activity heatmap")}>
+            {heatmap.columns.map((col, colIdx) => (
+              <div key={col[0]?.day ?? colIdx} className="os-island-heatmap-col">
+                {col.map((cell) => (
+                  <span
+                    key={cell.day}
+                    className="os-island-heatmap-cell"
+                    data-level={cell.level}
+                    data-future={cell.future || undefined}
+                    title={
+                      cell.future
+                        ? cell.day
+                        : `${cell.day} · ${formatTokens(cell.tokens)} tok · ${cell.calls}${t("次", "×")}`
+                    }
+                    onMouseEnter={() => {
+                      if (!cell.future) onHoverCell(cell);
+                    }}
+                    onMouseLeave={() => onHoverCell(hoveredCell?.day === cell.day ? null : hoveredCell)}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="os-island-heatmap-footer">
+            <div className="os-island-heatmap-months" aria-hidden="true">
+              {heatmap.monthTicks.map((tick) => (
+                <span key={`${tick.weekIndex}-${tick.label}`} style={{ gridColumnStart: tick.weekIndex + 1 }}>
+                  {tick.label}
+                </span>
+              ))}
+            </div>
+            <div className="os-island-heatmap-legend" aria-hidden="true">
+              <span>{t("少", "Less")}</span>
+              <i data-level="0" />
+              <i data-level="1" />
+              <i data-level="2" />
+              <i data-level="3" />
+              <i data-level="4" />
+              <span>{t("多", "More")}</span>
+            </div>
+          </div>
+        </div>
+
+        {withSidecar && (
+          <div className="os-island-activity-sidecar">
+            <div className="os-island-token-rollups">
+              <div className="os-island-rollup-col">
+                <small>{t("今日", "Today")}</small>
+                <strong>{todayRollupText}</strong>
+              </div>
+              <div className="os-island-rollup-col" title={legacyHistoryNote}>
+                <small>{t("30 天", "30d")}</small>
+                <strong>{last30dRollupText}</strong>
+              </div>
+              <div className="os-island-rollup-col" title={legacyHistoryNote}>
+                <small>{t("累计", "Total")}</small>
+                <strong>{cumulativeRollupText}</strong>
+              </div>
+            </div>
+
+            <div className="os-island-top-model-chip" data-kpi="top-model">
+              <small>{t("主力模型", "Top model")}</small>
+              <strong title={topModelDisplay}>{topModelDisplay}</strong>
+            </div>
+
+            <div className="os-island-ag-faust">
+              <p className="os-island-ag-faust-main">
+                {t(
+                  `约 ${overview.faustCopiesLabel} 本《浮士德》阅读量`,
+                  `~${overview.faustCopiesLabel}× Faust token volume`,
+                )}
+              </p>
+              <p className="os-island-ag-faust-sub">
+                {t("仅统计本机保存会话", "Local saved sessions only")}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  // ── SINGLE AGENT DETAIL PAGE (QuotaView 1.0 usage-codex layout) ──
+  if (isProviderScoped) {
+    return (
+      <div className="os-island-agent-detail" data-testid="os-island-agent-detail" data-provider={effectiveProvider}>
+        <div className="os-island-detail-brand">
+          <div className="os-island-detail-brand-left">
+            <span className="os-island-brand-mark" aria-hidden="true">
+              <AgentBrandIcon id={heroIconId} />
+            </span>
+            <strong className="os-island-brand-title">{selectedScopeLabel}</strong>
+            {scopedRuntimeStatus && (
+              <span className="os-island-badge" data-health={scopedRuntimeStatus.standby ? "standby" : scopedRuntimeStatus.health}>
+                {statusBadge(scopedRuntimeStatus, t)}
+              </span>
+            )}
+          </div>
+          {detailRate !== undefined && detailRate > 0 && (
+            <button
+              type="button"
+              className="os-island-tier-pill"
+              data-tier-level={detailTier.level}
+              style={{ "--tier-accent": detailTier.accent } as React.CSSProperties}
+              onClick={onCycleSpeedTheme}
+              title={t("点击切换速度称号主题", "Click to switch speed title theme")}
+            >
+              {detailTier.label} · {detailRate >= 10 ? Math.round(detailRate) : detailRate.toFixed(1)} tok/s
+            </button>
+          )}
+        </div>
+
+        <div className="os-island-detail-hero">
+          <div className="os-island-detail-hero-left">
+            <div className="os-island-card-head">
+              <span>{quota.mode === "budgeted" ? t("每日额度", "Daily Quota") : t("运行配额", "Run Quota")}</span>
+              <span className="os-island-card-meta">{quota.resetLabel}</span>
+            </div>
+            <div className="os-island-quota-hero">
+              <div className="os-island-quota-left">
+                {quota.mode === "unlimited" ? (
+                  <>
+                    <strong>∞</strong>
+                    <span>{t("无上限", "Unlimited")}</span>
+                  </>
+                ) : (
+                  <>
+                    <strong>{quota.remainingPct}%</strong>
+                    <span>{t("剩余", "left")}</span>
+                  </>
+                )}
+              </div>
+              <span className="os-island-quota-used">
+                {quota.usedLabel}
+                {quota.mode === "budgeted" && (
+                  <> · {selectedScopeLabel} {scopedTotalsCalls}{t("次", "×")}</>
+                )}
+              </span>
+            </div>
+            <div
+              className="os-island-quota-track"
+              data-tone={quota.tone}
+              data-split={quota.remainingPct > 0 && quota.remainingPct < 100 ? "true" : undefined}
+              aria-hidden="true"
+            >
+              <span className="os-island-quota-fill" style={{ width: `${Math.max(4, quota.remainingPct)}%` }} />
+              {quota.remainingPct < 100 && <span className="os-island-quota-rest" />}
+            </div>
+
+            <div className="os-island-token-rollups">
+              <div className="os-island-rollup-col">
+                <small>{t("今日 Token", "Latest tokens")}</small>
+                <strong>{todayRollupText}</strong>
+              </div>
+              <div className="os-island-rollup-col" title={legacyHistoryNote}>
+                <small>{t("30 天 Token", "30-day tokens")}</small>
+                <strong>{last30dRollupText}</strong>
+              </div>
+              <div className="os-island-rollup-col" title={legacyHistoryNote}>
+                <small>{t("累计 Token", "Total tokens")}</small>
+                <strong>{cumulativeRollupText}</strong>
+              </div>
+            </div>
+          </div>
+
+          <div className="os-island-account-glass os-island-detail-engine-card">
+            <div className="os-island-card-head">
+              <span>{t("引擎档案", "Engine")}</span>
+              <span className="os-island-card-meta">{scopedModels.length} {t("模型", "models")}</span>
+            </div>
+            <strong className="os-island-account-name" title={speedMetrics.billingTierLabel}>
+              {speedMetrics.billingTierLabel}
+            </strong>
+            <div className="os-island-account-kv">
+              <span>{t("平均速度", "Avg speed")}</span>
+              <strong>
+                {speedMetrics.avgRate !== undefined
+                  ? `${speedMetrics.avgRate >= 10 ? Math.round(speedMetrics.avgRate) : speedMetrics.avgRate.toFixed(1)} tok/s`
+                  : "—"}
+              </strong>
+            </div>
+            <div className="os-island-account-kv">
+              <span>{overview.cacheHitPct !== null ? t("缓存命中", "Cache hit") : t("平均耗时", "Avg latency")}</span>
+              <strong>
+                {overview.cacheHitPct !== null
+                  ? `${overview.cacheHitPct.toFixed(1)}%`
+                  : speedMetrics.avgLatencyMs !== undefined
+                    ? formatDurationMs(speedMetrics.avgLatencyMs)
+                    : "—"}
+              </strong>
+            </div>
+            <div className="os-island-account-bottom">
+              <span className="os-island-emblem-tile is-compact" aria-hidden="true">
+                <AgentBrandIcon id={heroIconId} />
+              </span>
+              <div className="os-island-account-reset">
+                <span>{scopedLocalSavings ? t("本地节省", "Saved") : t("成功率", "Success")}</span>
+                <strong>
+                  {scopedLocalSavings || (overview.reliabilityPct !== null ? `${overview.reliabilityPct.toFixed(0)}%` : "—")}
+                </strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="os-island-account-glass os-island-cost-strip">
+          <div className="os-island-cost-col">
+            <span className="os-island-cost-label">
+              {t("成本估算", "Cost estimate")}
+              <span className="os-island-scope-badge" title={legacyHistoryNote}>{selectedScopeLabel}</span>
+            </span>
+            <strong className="os-island-cost-hero">{cost30dDisplay}</strong>
+            <span className="os-island-cost-sub">
+              {scopedHistoryDaysCount > 1 ? t("近 30 天", "30 days") : t("本周期累计", "Period")}
+            </span>
+          </div>
+
+          <div className="os-island-sparkline-wrap" aria-label={t("每日成本与用量趋势", "Daily cost & token trend")}>
+            {hoveredBar && (
+              <div className="os-island-spark-readout" aria-live="polite">
+                {hoveredBar.day.slice(5)} · {formatTokens(hoveredBar.tokens)} tok{hoveredBar.costUsd > 0 ? ` · ${formatUsdCost(hoveredBar.costUsd)}` : ""}
+              </div>
+            )}
+            <div className="os-island-sparkline">
+              {sparkline.map((bar) => {
+                const sparkLevel = !bar.active
+                  ? 0
+                  : bar.heightPct >= 75
+                    ? 4
+                    : bar.heightPct >= 50
+                      ? 3
+                      : bar.heightPct >= 26
+                        ? 2
+                        : 1;
+                return (
+                  <span
+                    key={bar.day}
+                    className="os-island-spark-bar"
+                    data-active={bar.active || undefined}
+                    data-level={sparkLevel}
+                    data-today={bar.isToday || undefined}
+                    style={{ height: `${bar.heightPct}%` }}
+                    title={`${bar.day} · ${formatTokens(bar.tokens)} tok${bar.costUsd > 0 ? ` · ${formatUsdCost(bar.costUsd)}` : ""}`}
+                    onMouseEnter={() => onHoverBar(bar)}
+                    onMouseLeave={() => onHoverBar(hoveredBar?.day === bar.day ? null : hoveredBar)}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="os-island-cost-col is-right">
+            <span className="os-island-cost-label is-muted">{t("今日估算", "Latest")}</span>
+            <strong className="os-island-cost-today">{costTodayDisplay}</strong>
+            <span className="os-island-cost-sub">{t("参考估算", "Estimated")}</span>
+          </div>
+        </div>
+
+        <div className="os-island-account-glass os-island-detail-heatmap-box">
+          {renderHeatmapBlock(true, false)}
+        </div>
+      </div>
+    );
+  }
+
+  // ── MULTI-AGENT OVERVIEW PAGE (QuotaView 1.0 usage-overview + Agent Speed live strip) ──
   return (
     <>
+      {providerOverviewCards.length > 0 && (
+        <div className="os-island-qv-ring-grid" data-testid="os-island-provider-ring-grid">
+          {providerOverviewCards.slice(0, 6).map((card) => (
+            <button
+              key={card.id}
+              type="button"
+              className="os-island-qv-card"
+              data-provider={card.id}
+              data-active={card.isActive || undefined}
+              onClick={() => onSelectProvider(card.id)}
+              title={t(`查看 ${card.label} 详情`, `Inspect ${card.enLabel} details`)}
+            >
+              <div className="os-island-qv-card-head">
+                <span className="os-island-qv-card-name">{t(card.label, card.enLabel)}</span>
+                {card.isPrimary && (
+                  <span className="os-island-primary-badge">{t("主力", "Primary")}</span>
+                )}
+              </div>
+              <ProviderRingGauge pct={card.ringPct} tone={card.ringTone} centerText={card.centerText} />
+              <span className="os-island-qv-card-sub">{card.subtitle}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <DynamicIslandLiveStrip
+        currentRate={speedMetrics.latestRate ?? speedMetrics.avgRate}
+        isLiveRate={activeDispatchesCount > 0}
+        peakRate={speedMetrics.peakRate}
+        speedSeries={speedMetrics.speedSeries}
+        activeCount={activeDispatchesCount}
+        speedTheme={speedTheme}
+        systemSample={systemSample}
+        cpuHistory={cpuHistory}
+        memHistory={memHistory}
+        locale={locale}
+        t={t}
+        onCycleSpeedTheme={onCycleSpeedTheme}
+      />
+
+      <div className="os-island-qv-horizons" data-testid="os-island-token-horizons">
+        <div className="os-island-qv-section-label">{t("Token 总览", "Token overview")}</div>
+        <div className="os-island-qv-horizon-row">
+          <div className="os-island-qv-horizon-col">
+            <small>{t("1 天", "1 day")}</small>
+            <strong>{formatTokens(tokenHorizons.day1)}</strong>
+          </div>
+          <div className="os-island-qv-horizon-col">
+            <small>{t("1 周", "1 week")}</small>
+            <strong>{formatTokens(tokenHorizons.week1)}</strong>
+          </div>
+          <div className="os-island-qv-horizon-col">
+            <small>{t("1 月", "1 month")}</small>
+            <strong>{formatTokens(tokenHorizons.month1)}</strong>
+          </div>
+          <div className="os-island-qv-horizon-col">
+            <small>{t("累计", "Total")}</small>
+            <strong>{formatTokens(tokenHorizons.total)}</strong>
+          </div>
+        </div>
+      </div>
+
+      {sourceShares.items.length > 0 && (
+        <div className="os-island-qv-share" data-testid="os-island-source-share">
+          <div className="os-island-card-head">
+            <span className="os-island-qv-section-label">{t("按来源占比", "Share by reporting source")}</span>
+            <div className="os-island-seg-tabs" role="tablist" aria-label={t("来源占比窗口", "Source share window")}>
+              {(
+                [
+                  ["1d", "1D"],
+                  ["7d", "1W"],
+                  ["30d", "1M"],
+                  ["all", t("全部", "ALL")],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={shareRange === id}
+                  className={`os-island-seg-tab ${shareRange === id ? "is-active" : ""}`}
+                  onClick={() => onSelectShareRange(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="os-island-share-bar" role="group" aria-label={t("各模型来源用量占比条", "Token share bar by source")}>
+            {sourceShares.items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="os-island-share-seg"
+                style={{ flexGrow: item.sharePct, "--seg-color": item.color } as React.CSSProperties}
+                title={`${t(item.label, item.enLabel)} · ${item.sharePct}% (${formatTokens(item.tokens)} tok)`}
+                onClick={() => onSelectProvider(item.id)}
+              >
+                {item.sharePct >= 20 ? (
+                  <span>{t(item.label, item.enLabel)} {item.sharePct}%</span>
+                ) : item.sharePct >= 10 ? (
+                  <span>{item.sharePct}%</span>
+                ) : null}
+              </button>
+            ))}
+          </div>
+
+          <div className="os-island-share-legend">
+            <div className="os-island-share-dots">
+              {sourceShares.items.slice(0, 5).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="os-island-share-dot-btn"
+                  onClick={() => onSelectProvider(item.id)}
+                >
+                  <i style={{ background: item.color }} aria-hidden="true" />
+                  <span>{t(item.label, item.enLabel)}</span>
+                  <em>{item.sharePct}%</em>
+                </button>
+              ))}
+            </div>
+            <span className="os-island-share-total">
+              {sourceShares.usesCallWeight
+                ? `${sourceShares.totalCalls} ${t("次", "calls")}`
+                : `${formatTokens(sourceShares.totalTokens)} Tokens`}
+            </span>
+          </div>
+        </div>
+      )}
+
       <div className="os-island-antigravity-bento" data-testid="os-island-antigravity-bento" data-bento-nav={overviewNav}>
         <div className="os-island-ag-toolbar">
           <div className="os-island-ag-seg" role="tablist" aria-label={t("用量视图切换", "Usage view mode")}>
@@ -286,9 +801,6 @@ export function DynamicIslandBentoOverview({
             <div className="os-island-card-head">
               <div className="os-island-heatmap-title">
                 <span>{t("活跃模型排行", "Active Model Leaderboard")}</span>
-                {isProviderScoped && (
-                  <span className="os-island-scope-badge" title={legacyHistoryNote}>{selectedScopeLabel}</span>
-                )}
               </div>
             </div>
             {scopedModels.length > 0 ? (
@@ -313,9 +825,6 @@ export function DynamicIslandBentoOverview({
             <div className="os-island-card-head">
               <div className="os-island-heatmap-title">
                 <span>{t("最近调用流水", "Recent Call Stream")}</span>
-                {isProviderScoped && (
-                  <span className="os-island-scope-badge" title={legacyHistoryNote}>{selectedScopeLabel}</span>
-                )}
               </div>
             </div>
             {scopedRecentCalls.length > 0 ? (
@@ -338,123 +847,7 @@ export function DynamicIslandBentoOverview({
             )}
           </div>
         ) : (
-          <div className="os-island-heatmap-card" data-bento-subpanel="overview">
-            <div className="os-island-card-head">
-              <div className="os-island-heatmap-title">
-                <span>{t("Token 活动", "Token activity")}</span>
-                {isProviderScoped && (
-                  <span className="os-island-scope-badge" title={legacyHistoryNote}>{selectedScopeLabel}</span>
-                )}
-                <span className="os-island-heatmap-readout" aria-live="polite">
-                  {hoveredCell && !hoveredCell.future
-                    ? `${hoveredCell.day.slice(5)} · ${formatTokens(hoveredCell.tokens)} tok · ${hoveredCell.calls}${t("次", "×")}`
-                    : heatmap.activeDays > 0
-                      ? t(`活跃 ${heatmap.activeDays} 天`, `${heatmap.activeDays}d active`)
-                      : t("暂无活跃记录", "No activity yet")}
-                </span>
-              </div>
-              <div className="os-island-seg-tabs" role="tablist" aria-label={t("活动热力图维度", "Heatmap mode")}>
-                {(
-                  [
-                    ["daily", t("每天", "Daily")],
-                    ["weekly", t("每周", "Weekly")],
-                    ["cumulative", t("累计", "Total")],
-                  ] as const
-                ).map(([modeId, label]) => (
-                  <button
-                    key={modeId}
-                    type="button"
-                    role="tab"
-                    aria-selected={heatmapMode === modeId}
-                    className={`os-island-seg-tab ${heatmapMode === modeId ? "is-active" : ""}`}
-                    onClick={() => onSelectHeatmapMode(modeId)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="os-island-activity-split">
-              <div className="os-island-heatmap-wrap is-compact-matrix">
-                <div className="os-island-heatmap-grid" role="img" aria-label={t("近数月 Token 活跃矩阵", "Multi-month token activity heatmap")}>
-                  {heatmap.columns.map((col, colIdx) => (
-                    <div key={col[0]?.day ?? colIdx} className="os-island-heatmap-col">
-                      {col.map((cell) => (
-                        <span
-                          key={cell.day}
-                          className="os-island-heatmap-cell"
-                          data-level={cell.level}
-                          data-future={cell.future || undefined}
-                          title={
-                            cell.future
-                              ? cell.day
-                              : `${cell.day} · ${formatTokens(cell.tokens)} tok · ${cell.calls}${t("次", "×")}`
-                          }
-                          onMouseEnter={() => {
-                            if (!cell.future) onHoverCell(cell);
-                          }}
-                          onMouseLeave={() => onHoverCell(hoveredCell?.day === cell.day ? null : hoveredCell)}
-                        />
-                      ))}
-                    </div>
-                  ))}
-                </div>
-                <div className="os-island-heatmap-footer">
-                  <div className="os-island-heatmap-months" aria-hidden="true">
-                    {heatmap.monthTicks.map((tick) => (
-                      <span key={`${tick.weekIndex}-${tick.label}`} style={{ gridColumnStart: tick.weekIndex + 1 }}>
-                        {tick.label}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="os-island-heatmap-legend" aria-hidden="true">
-                    <span>{t("少", "Less")}</span>
-                    <i data-level="0" />
-                    <i data-level="1" />
-                    <i data-level="2" />
-                    <i data-level="3" />
-                    <i data-level="4" />
-                    <span>{t("多", "More")}</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="os-island-activity-sidecar">
-                <div className="os-island-token-rollups">
-                  <div className="os-island-rollup-col">
-                    <small>{t("今日", "Today")}</small>
-                    <strong>{todayRollupText}</strong>
-                  </div>
-                  <div className="os-island-rollup-col" title={legacyHistoryNote}>
-                    <small>{t("30 天", "30d")}</small>
-                    <strong>{last30dRollupText}</strong>
-                  </div>
-                  <div className="os-island-rollup-col" title={legacyHistoryNote}>
-                    <small>{t("累计", "Total")}</small>
-                    <strong>{cumulativeRollupText}</strong>
-                  </div>
-                </div>
-
-                <div className="os-island-top-model-chip" data-kpi="top-model">
-                  <small>{t("主力模型", "Top model")}</small>
-                  <strong title={topModelDisplay}>{topModelDisplay}</strong>
-                </div>
-
-                <div className="os-island-ag-faust">
-                  <p className="os-island-ag-faust-main">
-                    {t(
-                      `约 ${overview.faustCopiesLabel} 本《浮士德》阅读量`,
-                      `~${overview.faustCopiesLabel}× Faust token volume`,
-                    )}
-                  </p>
-                  <p className="os-island-ag-faust-sub">
-                    {t("仅统计本机保存会话", "Local saved sessions only")}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
+          renderHeatmapBlock(false, true)
         )}
       </div>
 
@@ -478,12 +871,7 @@ export function DynamicIslandBentoOverview({
                 </>
               )}
             </div>
-            <span className="os-island-quota-used">
-              {quota.usedLabel}
-              {isProviderScoped && quota.mode === "budgeted" && (
-                <> · {selectedScopeLabel} {scopedTotalsCalls}{t("次", "×")}</>
-              )}
-            </span>
+            <span className="os-island-quota-used">{quota.usedLabel}</span>
           </div>
           <div
             className="os-island-quota-track"
@@ -501,13 +889,9 @@ export function DynamicIslandBentoOverview({
             <div className="os-island-quota-engine-copy">
               <strong title={engineHeadline}>{engineHeadline}</strong>
               <small>
-                {isProviderScoped
-                  ? scopedRuntimeStatus
-                    ? `${t("状态", "Status")}: ${statusBadge(scopedRuntimeStatus, t)}`
-                    : `${scopedModels.length} ${t("模型", "models")}`
-                  : budgetRevision
-                    ? `${t("剩余", "Rem")} ${quota.remainingCalls ?? 0} · v${budgetRevision}`
-                    : `${t("在线引擎", "Online")} ${healthyServicesCount}/${totalServiceRowsCount || 0}`}
+                {budgetRevision
+                  ? `${t("剩余", "Rem")} ${quota.remainingCalls ?? 0} · v${budgetRevision}`
+                  : `${t("在线引擎", "Online")} ${healthyServicesCount}/${totalServiceRowsCount || 0}`}
               </small>
             </div>
           </div>
@@ -515,12 +899,7 @@ export function DynamicIslandBentoOverview({
 
         <div className="os-island-account-glass os-island-cost-card">
           <div className="os-island-cost-head">
-            <span className="os-island-cost-label">
-              {t("成本估算", "Cost estimate")}
-              {isProviderScoped && (
-                <span className="os-island-scope-badge" title={legacyHistoryNote}>{selectedScopeLabel}</span>
-              )}
-            </span>
+            <span className="os-island-cost-label">{t("成本估算", "Cost estimate")}</span>
             <span className="os-island-card-meta">
               {scopedHistoryDaysCount > 1 ? t("近 30 天", "30 days") : t("今日估算", "Today")}
             </span>

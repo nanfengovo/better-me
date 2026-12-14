@@ -144,14 +144,19 @@ export class AgentHostManager {
     } catch (err) {
       console.error("[desktop:agent-host] Failed to spawn agent-host:", err);
     }
+    await this.stop().catch(() => {});
     throw new Error("desktop_agent_host_not_ready：本机 Agent Host 未在启动时间内通过健康检查，请核对本机服务后重试。");
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     if (this.externalOnly) return;
     if (this.process) {
       console.log("[desktop:agent-host] Stopping embedded agent-host process...");
-      this.process.kill();
+      try {
+        this.process.kill();
+      } catch {
+        // Ignore kill errors if the child process already exited.
+      }
       this.process = null;
     }
   }

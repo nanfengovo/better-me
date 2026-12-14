@@ -115,10 +115,13 @@ test("the real desktop bootstrap sets every private profile path before readines
   }
   const electron = { app, nativeTheme, BrowserWindow, shell: {}, desktopCapturer: { getSources: async () => [] }, ipcMain: { handle: (name, callback) => handlers.set(name, callback), on() {} },
     Menu: { buildFromTemplate: value => value, setApplicationMenu() {} }, dialog: { showErrorBox: (...value) => errors.push(value) } };
-  const forbiddenSpawn = { spawn() { starts++; throw Error("external-only must never spawn a service"); } };
+  const forbiddenSpawn = {
+    spawn() { starts++; throw Error("external-only must never spawn a service"); },
+    execFile() { starts++; throw Error("desktop startup must not run git"); },
+  };
   try {
     vm.runInNewContext(source, { __dirname: "/synthetic/desktop/dist/main", require: id => id === "electron" ? electron : id === "node:child_process" ? forbiddenSpawn : require(id),
-      process: { env: { ...qaEnvironment(), BETTERME_DESKTOP_QA_PROFILE_ROOT: root, VITE_DEV_SERVER_URL: "https://remote.invalid/" }, platform: process.platform, getuid: process.getuid },
+      process: { execPath: "/synthetic/Electron.app/Contents/MacOS/Electron", env: { ...qaEnvironment(), BETTERME_DESKTOP_QA_PROFILE_ROOT: root, VITE_DEV_SERVER_URL: "https://remote.invalid/" }, platform: process.platform, getuid: process.getuid },
       console: { log() {}, warn() {}, error() {} }, URL, AbortSignal, TextDecoder, setTimeout,
       fetch: async (url) => { requests.push(url); if (url === "http://127.0.0.1:5279/api/v1/agent/health") return new Response("{}");
         assert.equal(url, "http://127.0.0.1:5273"); return new Response('<html><head><title>迈向更好 · BetterMe</title></head><body><div id="root"></div><script type="module"></script></body></html>', { headers: { "Content-Type": "text/html" } }); },

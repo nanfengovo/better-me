@@ -18,6 +18,20 @@ import {
   validateMirrorControlEvent,
 } from "../src/main/iphone-mirror-bridge.js";
 
+test("iPhone controls stay process-targeted without foreground, cursor or clipboard handoffs", async () => {
+  const swift = await fs.readFile(new URL("../src/native/iphone-mirror-helper.swift", import.meta.url), "utf8");
+  const controls = swift.slice(swift.indexOf("private final class ControlDaemonContext"), swift.indexOf("private func runControlDaemon"));
+  assert.ok(controls.includes("postToPid("));
+  assert.match(controls, /windowNumber: window\.windowId/u);
+  assert.match(controls, /setWindowPoint\?\(/u);
+  assert.match(controls, /release\.postToPid\(window\.pid\)[\s\S]*hover\.postToPid\(window\.pid\)[\s\S]*wheelY: next - sent/u);
+  assert.match(controls, /current\.windowId == window\.windowId/u);
+  assert.doesNotMatch(swift, /kAXRaiseAction|activateRunningApp\(continuityApp\)/);
+  for (const forbidden of [".post(tap:", "CGWarpMouseCursorPosition", "activateContinuity", "activateRunningApp", "NSPasteboard", "kAXRaiseAction"]) {
+    assert.equal(controls.includes(forbidden), false, forbidden);
+  }
+});
+
 test("PhoneMirrorPermit enforces loopback mainFrame, 15s TTL, and strict one-shot display & USB video capture", () => {
   let now = 5_000;
   const origin = "http://127.0.0.1:32741";
@@ -549,5 +563,75 @@ test("createHelperBinaryManager prefers precompiled helper, blocks swiftc in pac
     assert.match(updatedContents, /swift v2/);
   } finally {
     await fs.rm(tmpUserData, { recursive: true, force: true });
+  }
+});
+
+function respondingMirrorDaemon() {
+  const stdin = new PassThrough(), stdout = new PassThrough();
+  stdin.on("data", chunk => stdout.write(JSON.stringify({ id: JSON.parse(chunk.toString()).id, ok: true, pong: true }) + "\n"));
+  return Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, stdin, stdout, kill: () => true }) as never;
+}
+
+for (const failure of ["nonzero", "malformed", "rejected", "missing"]) {
+  test("mirror control stays inactive on an unverifiable helper status: " + failure, async () => {
+    let spawns = 0, granted = false;
+    const controller = createIphoneMirrorController({
+      app: { getPath: () => "/virtual", getAppPath: () => "/virtual" },
+      platform: "darwin", getWindow: () => null, desktopCapturer: { getSources: async () => [] },
+      isPackaged: true, precompiledBinaryCandidates: ["/virtual/fake"], existsSync: () => granted || failure !== "missing",
+      execFile: async () => {
+        const stdout = JSON.stringify({ permissions: { accessibility: "granted", screenRecording: "granted" } });
+        if (granted) return { code: 0, stdout, stderr: "" };
+        if (failure === "rejected") throw new Error("status failed");
+        if (failure === "nonzero") return { code: 1, stdout, stderr: "" };
+        return { code: 0, stdout: "{bad", stderr: "" };
+      },
+      spawnDaemon: () => { spawns++; return respondingMirrorDaemon(); },
+    });
+    try {
+      const unavailable = { ok: false, active: false, error: failure === "missing"
+        ? "Precompiled native Swift helper binary not found in packaged app." : "helper_unavailable" };
+      assert.deepEqual(await controller.setRemoteControl(true), unavailable);
+      assert.equal(spawns, 0);
+      granted = true;
+      assert.equal((await controller.setRemoteControl(true)).active, true);
+      granted = false;
+      assert.deepEqual(await controller.setRemoteControl(true), unavailable);
+      assert.equal(spawns, 1);
+      assert.equal((await controller.sendControlEvent({ type: "action", action: "home" })).error, "remote_control_inactive");
+    } finally { controller.stopRemoteControl(); }
+  });
+}
+
+test("obsolete mirror permission checks cannot re-enable control after stop or window close", async () => {
+  for (const reopen of [false, true]) {
+    const entered = Promise.withResolvers<void>(), complete = Promise.withResolvers<void>();
+    let checks = 0, spawns = 0;
+    const controller = createIphoneMirrorController({
+      app: { getPath: () => "/virtual", getAppPath: () => "/virtual" },
+      platform: "darwin", getWindow: () => null, desktopCapturer: { getSources: async () => [] },
+      isPackaged: true, precompiledBinaryCandidates: ["/virtual/fake"], existsSync: () => true,
+      execFile: async () => {
+        if (++checks === 1) { entered.resolve(); await complete.promise; }
+        return { code: 0, stdout: JSON.stringify({ permissions: { accessibility: "granted", screenRecording: "granted" } }), stderr: "" };
+      },
+      spawnDaemon: () => {
+        spawns++;
+        return respondingMirrorDaemon();
+      },
+    });
+    const pending = controller.setRemoteControl(true);
+    await entered.promise;
+    if (reopen) {
+      controller.stopRemoteControl();
+      assert.equal((await controller.setRemoteControl(true)).active, true);
+    } else {
+      assert.equal((await controller.setRemoteControl(false)).active, false);
+    }
+    complete.resolve();
+    assert.equal((await pending).active, false);
+    assert.equal(spawns, reopen ? 1 : 0);
+    assert.equal((await controller.sendControlEvent({ type: "action", action: "home" })).ok, reopen);
+    controller.stopRemoteControl();
   }
 });

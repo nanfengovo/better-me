@@ -24,11 +24,13 @@ import {
 import { configureDesktopJdBridge, handleDesktopJdRequest, stopDesktopJdBrowser } from "../../../web/server/jd-desktop-bridge.js";
 import { acquireRuntimeVolume } from "../../../web/server/runtime-volume.js";
 import { createRecruitmentIpcClient } from "./recruitment-ipc.js";
+import { desktopRuntimePorts } from "../main/launch-policy.js";
 
 export { createRuntimeGateway, negotiateStaticEncoding, staticEtagMatches };
 
 export type DesktopRuntimeServerOptions = {
   root: string;
+  oidcEnabled?: boolean;
   origins?: string[];
   agentEndpoint?: string;
   jobEndpoint?: string;
@@ -49,6 +51,7 @@ export function createDesktopRuntimeServer(options: DesktopRuntimeServerOptions)
   const origins = options.origins ?? [];
   const gatewayOptions: GatewayOptions = {
     mode: "desktop",
+    ...(options.oidcEnabled !== undefined ? { oidcEnabled: options.oidcEnabled } : {}),
     root: options.root,
     origins,
     agentEndpoint: options.agentEndpoint ?? "http://127.0.0.1:32742",
@@ -85,7 +88,8 @@ async function startPackagedDesktopRuntime() {
   delete process.env.BETTERME_RECRUITMENT_WINDOW_TOKEN;
   // The production origin must remain stable across restarts: browser storage is
   // origin-bound. Never adopt another listener or silently move a user's storage.
-  const [port, agentPort, jobPort] = smoke ? await Promise.all([freePort(), freePort(), freePort()]) : [32741, 32742, 32743];
+  const [port, agentPort, jobPort] = smoke ? await Promise.all([freePort(), freePort(), freePort()])
+    : desktopRuntimePorts(process.env.BETTERME_DESKTOP_PRODUCT);
   const origin = `http://127.0.0.1:${port}`;
   const volume = await acquireRuntimeVolume(data);
   const jobDirectory = resolve(data, "jobs");
@@ -96,13 +100,40 @@ async function startPackagedDesktopRuntime() {
 
   let startedJob: Awaited<ReturnType<typeof startLocalJobService>> | undefined;
   let openedCheckpointer: ReturnType<typeof createCheckpointer> | undefined;
-  let bootResult: {
-    agentToken: string;
-    identity: Awaited<ReturnType<typeof loadIdentityDeployment>>;
-    job: Awaited<ReturnType<typeof startLocalJobService>>;
-    jobToken: string;
-    checkpointer: ReturnType<typeof createCheckpointer>;
-  };
+  let startedAgent: ReturnType<typeof createAgentServer> | undefined;
+  let startedGateway: HttpServer | undefined;
+  let stopping = false;
+
+  async function cleanupResources(): Promise<boolean> {
+    let ok = true;
+    const servers: Promise<void>[] = [];
+    if (startedGateway) servers.push(closeHttp(startedGateway));
+    if (startedAgent) servers.push(closeHttp(startedAgent));
+    if (startedJob) servers.push(startedJob.close());
+    const closed = await Promise.allSettled(servers);
+    if (closed.some(result => result.status === "rejected")) ok = false;
+    try { openedCheckpointer?.db?.close(); }
+    catch { ok = false; }
+    try { volume.close(); }
+    catch { ok = false; }
+    return ok;
+  }
+
+  async function close(code = 0) {
+    if (stopping) return;
+    stopping = true;
+    const deadline = setTimeout(() => process.exit(1), 15_000); deadline.unref();
+    const ok = await cleanupResources();
+    if (!ok) code = 1;
+    clearTimeout(deadline);
+    process.exit(code);
+  }
+
+  process.on("message", message => { if ((message as { type?: string })?.type === "shutdown") void close(); });
+  process.once("disconnect", () => { void close(); });
+  process.once("SIGTERM", () => { void close(); });
+  process.once("SIGINT", () => { void close(); });
+
   try {
     const [agentPrep, jobPrep] = await Promise.all([
       (async () => {
@@ -117,6 +148,10 @@ async function startPackagedDesktopRuntime() {
         const parsedAgentToken = rawToken.trim();
         if (!/^[A-Za-z0-9_-]{43,128}$/.test(parsedAgentToken)) throw new Error("Invalid desktop token; data preserved.");
         const cp = createCheckpointer(resolve(data, "agent", "checkpoints.sqlite"));
+        if (stopping) {
+          try { cp.db?.close(); } catch { /* ignore cleanup error */ }
+          throw new Error("Desktop runtime shutdown during startup.");
+        }
         openedCheckpointer = cp;
         // A portable release must not silently lose checkpoints if a native dependency
         // was omitted or built for the wrong Electron ABI.
@@ -126,76 +161,69 @@ async function startPackagedDesktopRuntime() {
       })(),
       (async () => {
         const svc = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirectory), dataDirectory: jobDirectory, host: "127.0.0.1", port: jobPort!, allowedOrigins: [origin] });
+        if (stopping) {
+          await svc.close().catch(() => {});
+          throw new Error("Desktop runtime shutdown during startup.");
+        }
         startedJob = svc;
         const token = (await readFile(svc.tokenPath, "utf8")).trim();
         return { job: svc, jobToken: token };
       })(),
       configureDesktopJdBridge(data, jdBridgeOptions),
     ]);
-    bootResult = { ...agentPrep, ...jobPrep };
+    const { agentToken, identity, job, jobToken } = { ...agentPrep, ...jobPrep };
+    if (stopping) throw new Error("Desktop runtime shutdown during startup.");
+    const careerOperator = smoke ? undefined : await loadOptionalCareerOperatorConfig();
+    if (stopping) throw new Error("Desktop runtime shutdown during startup.");
+    const agent = createAgentServer({ careerOperator, careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
+      checkpointer: agentPrep.checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "auto", oidc: identity.oidc,
+      chatGptCredentialEncryption: createIpcCredentialEncryption(),
+      pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),
+      pricingNetworkSettingsPath: resolve(data, "network-settings.json"),
+      pricingSyncEnabled: !smoke,
+      ...(smoke ? {} : { careerSemanticVerifier: "environment" }),
+    });
+    startedAgent = agent;
+    if (!agent.listening) await once(agent, "listening");
+    if (stopping) throw new Error("Desktop runtime shutdown during startup.");
+    async function healthy() {
+      try {
+        const responses = await Promise.all([
+          fetch(job.url + "/healthz", { headers: { Authorization: "Bearer " + jobToken }, signal: AbortSignal.timeout(2000) }),
+          fetch(agentEndpoint + "/api/v1/agent/health", { headers: { Authorization: "Bearer " + agentToken }, signal: AbortSignal.timeout(2000) }),
+        ]);
+        for (const response of responses) await response.body?.cancel();
+        return !stopping && responses.every(response => response.ok);
+      } catch { return false; }
+    }
+    const webRoot = smoke && process.env.BETTERME_DESKTOP_WEB_ROOT
+      ? resolve(process.env.BETTERME_DESKTOP_WEB_ROOT)
+      : resolve("web");
+    const gateway = createDesktopRuntimeServer({
+      root: webRoot,
+      oidcEnabled: Boolean(identity.oidc),
+      origins: [origin],
+      jobEndpoint: job.url,
+      agentEndpoint,
+      jobToken,
+      agentToken,
+      networkSettingsFile: resolve(data, "network-settings.json"),
+      jdMiddleware: handleDesktopJdRequest,
+      onClose: stopDesktopJdBrowser,
+      health: healthy,
+    });
+    startedGateway = gateway;
+    gateway.listen(port, "127.0.0.1"); await once(gateway, "listening");
+    if (stopping) throw new Error("Desktop runtime shutdown during startup.");
+    if (!await healthy()) throw new Error("Bundled services failed their startup health checks.");
+    process.send({ type: "betterme:ready", origin, agentEndpoint, agentToken, port: agentPort, runtimePid: process.pid, node: process.versions.node });
   } catch (error) {
-    await startedJob?.close().catch(() => {});
-    try { openedCheckpointer?.db?.close(); } catch { /* ignore cleanup error */ }
-    try { volume.close(); } catch { /* ignore cleanup error */ }
+    if (!stopping) {
+      stopping = true;
+      await cleanupResources();
+    }
     throw error;
   }
-  const { agentToken, identity, job, jobToken, checkpointer } = bootResult;
-  const careerOperator = smoke ? undefined : await loadOptionalCareerOperatorConfig();
-  const agent = createAgentServer({ careerOperator, careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
-    checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "auto", oidc: identity.oidc,
-    chatGptCredentialEncryption: createIpcCredentialEncryption(),
-    pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),
-    pricingNetworkSettingsPath: resolve(data, "network-settings.json"),
-    pricingSyncEnabled: !smoke,
-    ...(smoke ? {} : { careerSemanticVerifier: "environment" }),
-  });
-  if (!agent.listening) await once(agent, "listening");
-  let stopping = false;
-  async function healthy() {
-    try {
-      const responses = await Promise.all([
-        fetch(job.url + "/healthz", { headers: { Authorization: "Bearer " + jobToken }, signal: AbortSignal.timeout(2000) }),
-        fetch(agentEndpoint + "/api/v1/agent/health", { headers: { Authorization: "Bearer " + agentToken }, signal: AbortSignal.timeout(2000) }),
-      ]);
-      for (const response of responses) await response.body?.cancel();
-      return !stopping && responses.every(response => response.ok);
-    } catch { return false; }
-  }
-  const webRoot = smoke && process.env.BETTERME_DESKTOP_WEB_ROOT
-    ? resolve(process.env.BETTERME_DESKTOP_WEB_ROOT)
-    : resolve("web");
-  const gateway = createDesktopRuntimeServer({
-    root: webRoot,
-    origins: [origin],
-    jobEndpoint: job.url,
-    agentEndpoint,
-    jobToken,
-    agentToken,
-    networkSettingsFile: resolve(data, "network-settings.json"),
-    jdMiddleware: handleDesktopJdRequest,
-    onClose: stopDesktopJdBrowser,
-    health: healthy,
-  });
-  gateway.listen(port, "127.0.0.1"); await once(gateway, "listening");
-  async function close(code = 0) {
-    if (stopping) return;
-    stopping = true;
-    const deadline = setTimeout(() => process.exit(1), 15_000); deadline.unref();
-    const closed = await Promise.allSettled([closeHttp(gateway), closeHttp(agent), job.close()]);
-    if (closed.some(result => result.status === "rejected")) code = 1;
-    try { checkpointer.db.close(); }
-    catch { code = 1; }
-    try { volume.close(); }
-    catch { code = 1; }
-    clearTimeout(deadline);
-    process.exit(code);
-  }
-  process.on("message", message => { if ((message as { type?: string })?.type === "shutdown") void close(); });
-  process.once("disconnect", () => { void close(); });
-  process.once("SIGTERM", () => { void close(); });
-  process.once("SIGINT", () => { void close(); });
-  if (!await healthy()) throw new Error("Bundled services failed their startup health checks.");
-  process.send({ type: "betterme:ready", origin, agentEndpoint, agentToken, port: agentPort, runtimePid: process.pid, node: process.versions.node });
 }
 
 const isDirectRuntimeExecution = (() => {

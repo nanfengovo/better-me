@@ -44,8 +44,8 @@ export function statusLabel(item: StatusItem, t: UiTranslator) {
   return entry
     ? t(...entry)
     : item.id === "vork"
-      ? t(item.label, item.label.replace("渲染 · ", "Renderer · "))
-      : item.label;
+      ? t(item.label || "vork", (item.label || "vork").replace("渲染 · ", "Renderer · "))
+      : item.label || item.id;
 }
 
 export function statusBadge(item: StatusItem, t: UiTranslator) {
@@ -70,9 +70,10 @@ export function statusBadge(item: StatusItem, t: UiTranslator) {
     待调用: "Standby",
     正常: "Healthy",
   };
-  const badge = item.badge ?? item.detail;
+  const badge = String(item.badge ?? item.detail ?? "");
   const failures = badge.match(/^(\d+) 失败$/);
-  return t(badge, labels[badge] ?? (failures ? `${failures[1]} failed` : healthLabel[item.health][1]));
+  const fallbackEn = (healthLabel[item.health] ?? healthLabel.unknown)[1];
+  return t(badge, labels[badge] ?? (failures ? `${failures[1]} failed` : fallbackEn));
 }
 
 export function formatServiceRowDisplay(item: StatusItem, t: UiTranslator) {
@@ -209,14 +210,62 @@ export function DynamicIslandServiceInspector({
   const timeFmt = (iso: string) =>
     iso ? new Date(iso).toLocaleTimeString(locale === "zh" ? "zh-CN" : "en-US", { hour12: false }) : "—";
 
-  const findRuntimeUsage = (row: StatusItem): ModelUsage | undefined => {
+  const aggregateRuntimeUsage = (
+    row: StatusItem,
+  ): { calls: number; failures: number; metered: boolean; inputTokens: number; outputTokens: number; totalDurationMs: number } | undefined => {
     const models = usage?.models ?? [];
-    const runtimeId = row.inspector?.runtimeId?.toLowerCase();
-    const labelLower = row.label.toLowerCase();
-    return models.find((m) => {
-      const ml = m.label.toLowerCase();
-      return (runtimeId && (ml === runtimeId || ml.includes(runtimeId))) || ml === labelLower || ml.includes(labelLower);
+    const rawRuntimeId = (
+      row.inspector?.runtimeId ?? (row.id.startsWith("runtime:") ? row.id.slice("runtime:".length) : "")
+    )
+      .trim()
+      .toLowerCase();
+    const baseRuntimeId = rawRuntimeId.split("@")[0] || row.label.trim().toLowerCase();
+    const expectedProvider = baseRuntimeId === "gemini-cli" ? "gemini" : baseRuntimeId;
+    const labelLower = row.label.trim().toLowerCase();
+
+    const matchedModels = models.filter((m) => {
+      if (m.kind === "model" || m.kind === "chatgpt") return false;
+      const ml = m.label.trim().toLowerCase();
+      if (baseRuntimeId !== "antigravity" && (ml.startsWith("antigravity") || m.source?.provider === "antigravity")) {
+        return false;
+      }
+      if (rawRuntimeId.includes("@")) {
+        return ml === rawRuntimeId || ml.startsWith(`${rawRuntimeId} · `);
+      }
+      if (m.source?.provider) {
+        return m.source.provider.toLowerCase() === expectedProvider;
+      }
+      return (
+        ml === baseRuntimeId ||
+        ml.startsWith(`${baseRuntimeId}@`) ||
+        ml.startsWith(`${baseRuntimeId} · `) ||
+        ml.startsWith(`${baseRuntimeId}-`) ||
+        ml === labelLower ||
+        ml.startsWith(`${labelLower} · `)
+      );
     });
+
+    if (matchedModels.length === 0) return undefined;
+    let calls = 0;
+    let failures = 0;
+    let metered = false;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let totalDurationMs = 0;
+    for (const m of matchedModels) {
+      calls += m.calls;
+      failures += m.failures;
+      if (m.metered) {
+        metered = true;
+        inputTokens += m.inputTokens;
+        outputTokens += m.outputTokens;
+      }
+      const tel = usage?.telemetry?.[m.label];
+      if (tel && tel.totalDurationMs > 0) {
+        totalDurationMs += tel.totalDurationMs;
+      }
+    }
+    return { calls, failures, metered, inputTokens, outputTokens, totalDurationMs };
   };
 
   if (item.id === "proxy" || ins?.kind === "proxy") {
@@ -412,9 +461,8 @@ export function DynamicIslandServiceInspector({
   }
 
   if (item.id.startsWith("runtime:") || ins?.kind === "runtime") {
-    const matched = findRuntimeUsage(item);
-    const tel = matched ? usage?.telemetry?.[matched.label] : undefined;
-    const avgMs = matched && matched.calls > 0 && tel ? tel.totalDurationMs / matched.calls : 0;
+    const matched = aggregateRuntimeUsage(item);
+    const avgMs = matched && matched.calls > 0 ? matched.totalDurationMs / matched.calls : 0;
     return (
       <div className="os-island-inspector">
         <div className="os-island-kv">

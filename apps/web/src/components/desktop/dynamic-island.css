@@ -2,6 +2,7 @@
 @import "./dynamic-island-inspector.css";
 @import "./dynamic-island-bento.css";
 @import "./dynamic-island-charts.css";
+@import "./dynamic-island-qv-speed.css";
 
 @media (max-width: 1120px) {
   .os-island-anchor:not(.is-expanded){position:relative;top:0;left:auto;transform:none;height:28px;align-items:flex-start;margin:0 auto;flex:0 1 auto;min-width:0}

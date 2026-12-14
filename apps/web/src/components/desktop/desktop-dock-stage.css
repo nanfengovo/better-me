@@ -106,8 +106,8 @@
 .os-dock-system[data-position="right"] .os-dock>button[data-dock-app="settings"]:before, .os-dock.is-right>button[data-dock-app="settings"]:before { left: 50% !important; top: -8px !important; width: calc(100% - 12px) !important; height: 1px !important; transform: translateX(-50%) !important; }
 /* Stage clearance when dock auto-hide is disabled */
 @media screen and (min-width: 641px) {
-  html[data-dock-position="left"] .os-desktop:not([data-focused="true"]):has(.os-dock-system[data-auto-hide="false"]) .os-stage { padding-left: calc(var(--os-dock-size, 48px) + 38px) !important; }
-  html[data-dock-position="right"] .os-desktop:not([data-focused="true"]):has(.os-dock-system[data-auto-hide="false"]) .os-stage { padding-right: calc(var(--os-dock-size, 48px) + 38px) !important; }
+  html[data-dock-position="left"] .os-desktop[data-dock-pinned="true"]:not([data-focused="true"]) .os-stage { padding-left: calc(var(--os-dock-size, 48px) + 38px) !important; }
+  html[data-dock-position="right"] .os-desktop[data-dock-pinned="true"]:not([data-focused="true"]) .os-stage { padding-right: calc(var(--os-dock-size, 48px) + 38px) !important; }
 }
 /* iOS 26 Flagship Shell Primitives: 1. Integrated Dock Obsidian Companion Capsule (crop_08) 2. Liquid Glass Control Center Popover (crop_09 – crop_11) 3. 3D Stage Manager Workspace Rail (crop_15) 4. Top-Right Liquid Glass Notification Stack (crop_14) */
 /* 1. Integrated Right-Hand Adaptive Companion Capsule inside .os-dock */
@@ -318,7 +318,7 @@
   }
   .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-business-window.is-maximized { inset: auto !important; left: 236px !important; width: calc(100% - 256px) !important; top: 16px !important; height: calc(100% - 32px) !important; border-radius: 16px !important; border: 1px solid var(--os-glass-edge) !important; box-shadow: 0 28px 64px -10px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.12) !important; }
   .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-window.os-business-window.is-centered, .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-window.is-centered:not(.os-settings-window) { left: 236px !important; top: 24px !important; width: min(980px, calc(100% - 260px)) !important; height: calc(100% - 56px) !important; }
-  :root:not([data-dock-position="left"]):not([data-dock-position="right"]) .os-desktop[data-stage-rail="true"]:not([data-focused="true"]):has(.os-dock-system[data-auto-hide="false"]) .os-business-window.is-maximized { height: calc(100% - var(--os-dock-size, 48px) - 50px) !important; }
+  :root:not([data-dock-position="left"]):not([data-dock-position="right"]) .os-desktop[data-stage-rail="true"][data-dock-pinned="true"]:not([data-focused="true"]) .os-business-window.is-maximized { height: calc(100% - var(--os-dock-size, 48px) - 50px) !important; }
   .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-business-window.is-maximized > .os-window-toolbar { border-radius: 15px 15px 0 0; }
   .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-business-window.is-maximized > .os-window-content { border-radius: 0 0 15px 15px; }
   @media (prefers-reduced-motion: no-preference) {

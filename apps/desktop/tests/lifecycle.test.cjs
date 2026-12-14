@@ -43,11 +43,12 @@ async function desktop({ externalHost = false, packaged = false, foreignWeb = fa
     electron, "node:path": path.posix, "node:os": { tmpdir: () => "/fixture/tmp", homedir: () => "/fixture/home", release: () => "24.0.0" },
     "node:crypto": require("node:crypto"),
     "node:events": { EventEmitter },
+    "node:util": require("node:util"),
     "node:net": {},
     "node:url": { fileURLToPath: (u) => String(u).replace(/^file:\/\//, "") },
     "node:fs": { existsSync: (file) => ["/src/cli.ts", "/tsx/dist/loader.mjs", "/package.json", "/.bin/vite"].some((suffix) => file.endsWith(suffix)) },
     "node:fs/promises": { mkdir: async () => undefined, readFile: async () => "", writeFile: async () => undefined, unlink: async () => undefined, access: async () => undefined },
-    "node:child_process": { spawn(command, args) {
+    "node:child_process": { execFile() { assert.fail("desktop lifecycle must not run git"); }, spawn(command, args) {
       const service = args.some((s) => s.endsWith("/src/cli.ts")) ? "host" : command.endsWith("/vite") ? "web" : undefined;
       assert.ok(service, "only the fixture host and Vite may start");
       starts.push(service); services.add(service);
@@ -143,7 +144,7 @@ test("distributable packages always dispatch to the bundled runtime, never devel
   const compiled = buildSync({
     entryPoints: [path.resolve(__dirname, "../src/main/index.ts")], bundle: true,
     platform: "node", format: "cjs", target: "node22", write: false,
-    external: ["electron", "./agent-host-manager.js", "./web-server-manager.js", "./window.js", "./hud-window.js", "./agent-companion-window.js", "./isolated-qa-config.js", "./iphone-mirror-bridge.js", "./packaged.js"],
+    external: ["electron", "./agent-host-manager.js", "./web-server-manager.js", "./window.js", "./hud-window.js", "./agent-companion-window.js", "./isolated-qa-config.js", "./iphone-mirror-bridge.js", "./git-worktree-ipc.js", "./packaged.js"],
   }).outputFiles[0].text;
   for (const name of ["@better-me/desktop", "BetterMe", undefined]) {
     let bundledStarts = 0;
@@ -157,6 +158,7 @@ test("distributable packages always dispatch to the bundled runtime, never devel
       "./agent-companion-window.js": { registerAgentCompanion: unexpected },
       "./isolated-qa-config.js": { resolveDesktopQaConfig: unexpected },
       "./iphone-mirror-bridge.js": { registerIphoneMirrorIpc: unexpected },
+      "./git-worktree-ipc.js": { registerGitWorktree: unexpected },
     };
     vm.runInNewContext(compiled, { require: id => { assert.ok(Object.hasOwn(modules, id), id); return modules[id]; } });
     assert.equal(bundledStarts, 1);

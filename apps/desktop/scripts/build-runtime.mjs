@@ -52,8 +52,12 @@ if (process.platform === "darwin" && existsSync("/usr/bin/swiftc") && existsSync
     await mkdir(nativeOutDir, { recursive: true });
     const tmpBin = path.join(nativeOutDir, `.iphone-mirror-helper.${process.pid}.tmp`);
     try {
-      await execFileAsync("/usr/bin/swiftc", ["-O", "src/native/iphone-mirror-helper.swift", "-o", tmpBin], {
-        timeout: 60_000,
+      // Keep the build cache outside the signed bundle and writable in a workspace sandbox.
+      const moduleCache = path.resolve("node_modules/.cache/iphone-mirror-swift");
+      await execFileAsync("/usr/bin/swiftc", [
+        "-module-cache-path", moduleCache, "-O", "src/native/iphone-mirror-helper.swift", "-o", tmpBin,
+      ], {
+        timeout: 120_000,
         maxBuffer: 8 * 1024 * 1024,
       });
       await chmod(tmpBin, 0o755);
