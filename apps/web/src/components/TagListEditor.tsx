@@ -219,14 +219,14 @@ export function TagListEditor({
   const displayAddLabel = rawAddLabel.replace(/^\+\s*/, "");
 
   const pillClass = isWarning
-    ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2 py-0.5"} text-xs font-medium bg-[var(--color-warn-soft)] text-[var(--color-warn)] border border-[color-mix(in_srgb,var(--color-warn)_25%,transparent)] transition-all select-none hover:border-[var(--color-warn)]`
-    : `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2 py-0.5"} text-xs font-medium bg-[var(--color-accent-soft)] text-[var(--color-accent)] border border-[color-mix(in_srgb,var(--color-accent)_20%,transparent)] transition-all select-none hover:border-[var(--color-accent)]`;
+    ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2 py-0.5"} text-xs font-medium bg-[var(--color-warn-soft)] text-[var(--color-warn)] border border-[color-mix(in_srgb,var(--color-warn)_25%,transparent)] transition-colors duration-150 select-none hover:border-[var(--color-warn)]`
+    : `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2 py-0.5"} text-xs font-medium bg-[var(--color-accent-soft)] text-[var(--color-accent)] border border-[color-mix(in_srgb,var(--color-accent)_20%,transparent)] transition-colors duration-150 select-none hover:border-[var(--color-accent)]`;
 
   const addButtonClass = isDopamine
-    ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.8" : "rounded-md px-2.5 py-0.8"} border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-white/5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-50/70 dark:hover:bg-emerald-500/10 transition-all cursor-pointer shadow-2xs hover:shadow-xs hover:scale-[1.02]`
+    ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.8" : "rounded-md px-2.5 py-0.8"} border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-white/5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-emerald-50/70 dark:hover:bg-emerald-500/10 transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] cursor-pointer shadow-2xs hover:shadow-xs`
     : isWarning
-    ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2.5 py-0.8"} border border-dashed border-[var(--color-line-strong)] bg-transparent text-xs font-medium text-[var(--color-ink-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] transition-colors cursor-pointer`
-    : `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2.5 py-0.8"} border border-dashed border-[var(--color-line-strong)] bg-transparent text-xs font-medium text-[var(--color-ink-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] transition-colors cursor-pointer`;
+    ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2.5 py-0.8"} border border-dashed border-[var(--color-line-strong)] bg-transparent text-xs font-medium text-[var(--color-ink-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] transition-colors duration-150 cursor-pointer`
+    : `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-1" : "rounded-md px-2.5 py-0.8"} border border-dashed border-[var(--color-line-strong)] bg-transparent text-xs font-medium text-[var(--color-ink-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)] transition-colors duration-150 cursor-pointer`;
 
   return (
     <div
@@ -237,13 +237,13 @@ export function TagListEditor({
       {tags.map((tag, idx) => {
         const palette = isDopamine ? getDopaminePalette(tag, idx) : null;
         const currentPillClass = isDopamine && palette
-          ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.8" : "rounded-md px-2 py-0.5"} text-xs font-semibold ${palette.bg} ${palette.text} border ${palette.border} ${palette.hoverBorder} shadow-2xs transition-all select-none hover:shadow-xs hover:scale-[1.02]`
+          ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.8" : "rounded-md px-2 py-0.5"} text-xs font-semibold ${palette.bg} ${palette.text} border ${palette.border} ${palette.hoverBorder} shadow-2xs transition-[border-color,box-shadow] duration-150 select-none hover:shadow-xs`
           : pillClass;
 
         if (editingIndex === idx) {
           const editContainerClass = isDopamine && palette
-            ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.5" : "rounded-md px-2 py-0.5"} text-xs font-semibold ${palette.bg} ${palette.text} border-2 border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/20 shadow-xs transition-all`
-            : `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.5" : "rounded-md px-2 py-0.5"} text-xs font-semibold bg-white dark:bg-slate-800 border-2 border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/20 shadow-xs text-slate-800 dark:text-slate-100 transition-all`;
+            ? `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.5" : "rounded-md px-2 py-0.5"} text-xs font-semibold ${palette.bg} ${palette.text} border-2 border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/20 shadow-xs transition-[border-color,box-shadow] duration-150`
+            : `inline-flex items-center gap-1.5 ${isPill ? "rounded-full px-2.5 py-0.5" : "rounded-md px-2 py-0.5"} text-xs font-semibold bg-white dark:bg-slate-800 border-2 border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/20 shadow-xs text-slate-800 dark:text-slate-100 transition-[border-color,box-shadow] duration-150`;
 
           return (
             <div key={idx} className={editContainerClass}>
@@ -284,7 +284,7 @@ export function TagListEditor({
                 onClick={() => commitEdit(idx)}
                 title={t("保存修改", "Save change")}
                 aria-label={t("保存修改", "Save change")}
-                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-500 hover:bg-emerald-600 active:scale-90 text-white shadow-2xs transition-all cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white shadow-2xs transition-[background-color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] cursor-pointer shrink-0"
               >
                 <Check className="w-2.5 h-2.5 stroke-[2.5]" />
               </button>
@@ -294,7 +294,7 @@ export function TagListEditor({
                 onClick={cancelEdit}
                 title={t("取消", "Cancel")}
                 aria-label={t("取消修改", "Cancel edit")}
-                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-200 dark:bg-slate-700/80 hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-900/50 dark:hover:text-rose-300 active:scale-90 text-slate-500 dark:text-slate-300 shadow-2xs transition-all cursor-pointer shrink-0"
+                className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-slate-200 dark:bg-slate-700/80 hover:bg-rose-100 hover:text-rose-600 dark:hover:bg-rose-900/50 dark:hover:text-rose-300 active:scale-95 text-slate-500 dark:text-slate-300 shadow-2xs transition-[background-color,color,transform] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] cursor-pointer shrink-0"
               >
                 <X className="w-2.5 h-2.5 stroke-[2.5]" />
               </button>
@@ -321,7 +321,7 @@ export function TagListEditor({
               type="button"
               onClick={() => removeTag(idx)}
               aria-label={t(`删除标签 ${tag}`, `Delete tag ${tag}`)}
-              className="text-inherit opacity-60 hover:opacity-100 hover:text-rose-500 hover:scale-120 transition-all px-0.5 leading-none text-sm font-bold cursor-pointer"
+              className="text-inherit opacity-60 hover:opacity-100 hover:text-rose-500 active:scale-95 transition-[opacity,color,transform] duration-150 px-0.5 leading-none text-sm font-bold cursor-pointer"
             >
               ×
             </button>
@@ -333,7 +333,7 @@ export function TagListEditor({
         <div
           className={`inline-flex items-center gap-1.5 ${
             isPill ? "rounded-full px-2.5 py-0.8" : "rounded-md px-2 py-0.8"
-          } text-xs bg-white dark:bg-slate-800 border-2 border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/20 shadow-xs transition-all`}
+          } text-xs bg-white dark:bg-slate-800 border-2 border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/20 shadow-xs transition-[border-color,box-shadow] duration-150`}
         >
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
           <input

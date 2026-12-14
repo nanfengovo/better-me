@@ -55,7 +55,7 @@
     overflow: visible;
     min-height: 46px;
     padding: 8px 14px;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     border-bottom: 1px solid var(--ui-border);
@@ -68,6 +68,7 @@
   html .os-desktop[data-studio=true] .resume-view-picker select { appearance: none; -webkit-appearance: none; font-family: var(--font-sans); font-size: 15px; font-weight: 650; max-width: clamp(200px, 28vw, 380px); }
   html .os-desktop[data-studio=true] .resume-view-picker .bm-select-trigger[data-appearance="title"] {
     height: 28px;
+    min-width: 108px;
     max-width: clamp(200px, 28vw, 380px);
     padding: 0 9px 0 7px;
     font-size: 15px;

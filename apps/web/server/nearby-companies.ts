@@ -86,10 +86,17 @@ type CachedIntelEntry = {
   controllers?: EnterpriseControllerEntry[];
 };
 
+const INTEL_CACHE_STAT_TTL_MS = 2_000;
 let cachedIntelMap: Record<string, CachedIntelEntry> | null = null;
 let cachedIntelMtimeMs = -1;
+let cachedIntelCheckedAt = 0;
 
 function readCompanyIntelCache(): Record<string, CachedIntelEntry> {
+  const now = Date.now();
+  if (cachedIntelMap && now - cachedIntelCheckedAt < INTEL_CACHE_STAT_TTL_MS) {
+    return cachedIntelMap;
+  }
+  cachedIntelCheckedAt = now;
   try {
     const file = resolveJobAtlasCacheFile("company-intelligence-cache.json");
     if (existsSync(file)) {
@@ -103,6 +110,8 @@ function readCompanyIntelCache(): Record<string, CachedIntelEntry> {
         cachedIntelMtimeMs = mtimeMs;
         return cachedIntelMap;
       }
+    } else {
+      cachedIntelMap ??= {};
     }
   } catch { /* Non-fatal: continue with structural classification. */ }
   return cachedIntelMap ?? {};
@@ -551,17 +560,26 @@ export function gcj02ToWgs84(gcjLon: number, gcjLat: number): { longitude: numbe
   };
 }
 
+const AMAP_KEY_CACHE_TTL_MS = 10_000;
+let cachedAmapKey: { value: string | undefined; checkedAt: number } | undefined;
+
 function resolveLocalAmapWebKey(): string | undefined {
   const envKey = process.env.AMAP_WEB_KEY?.trim() || process.env.BETTERME_AMAP_KEY?.trim();
   if (envKey) return envKey;
+  const now = Date.now();
+  if (cachedAmapKey && now - cachedAmapKey.checkedAt < AMAP_KEY_CACHE_TTL_MS) {
+    return cachedAmapKey.value;
+  }
+  let value: string | undefined;
   try {
     const file = resolveJobAtlasCacheFile("amap.key");
     if (existsSync(file)) {
-      const value = readFileSync(file, "utf8").trim();
-      if (value.length >= 16) return value;
+      const raw = readFileSync(file, "utf8").trim();
+      if (raw.length >= 16) value = raw;
     }
   } catch { /* Non-fatal */ }
-  return undefined;
+  cachedAmapKey = { value, checkedAt: now };
+  return value;
 }
 
 type AmapAroundPoi = {
@@ -674,6 +692,13 @@ type AtlasReadOnlyHandle = {
   ownerScanStmt?: import("node:sqlite").StatementSync;
 };
 let cachedAtlasDb: AtlasReadOnlyHandle | null = null;
+let atlasExitHookRegistered = false;
+
+export function closeNearbyAtlasHandle(): void {
+  if (!cachedAtlasDb) return;
+  try { cachedAtlasDb.db.close(); } catch { /* ignore */ }
+  cachedAtlasDb = null;
+}
 
 function normalizeNearbyOwnerScope(ownerId?: string): string {
   const trimmed = ownerId?.trim();
@@ -683,10 +708,7 @@ function normalizeNearbyOwnerScope(ownerId?: string): string {
 
 async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHandle> {
   if (cachedAtlasDb && cachedAtlasDb.dbFile === dbFile) return cachedAtlasDb;
-  if (cachedAtlasDb) {
-    try { cachedAtlasDb.db.close(); } catch { /* ignore */ }
-    cachedAtlasDb = null;
-  }
+  closeNearbyAtlasHandle();
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(dbFile, { readOnly: true });
   db.exec("PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; PRAGMA mmap_size=134217728;");
@@ -697,7 +719,7 @@ async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHand
   const ownerClause = hasJobOwnerId
     ? "AND j.owner_id = ?"
     : hasRunOwnerId
-      ? "AND EXISTS (SELECT 1 FROM job_listings jlist JOIN listings lst ON lst.id = jlist.listing_id JOIN runs rn ON rn.source_id = lst.source_id WHERE jlist.job_id = j.id AND rn.owner_id = ?)"
+      ? "AND EXISTS (SELECT 1 FROM job_listings jlist JOIN listings lst ON lst.id = jlist.listing_id WHERE jlist.job_id = j.id AND lst.source_id IN (SELECT source_id FROM runs WHERE owner_id = ?))"
       : "";
   let rtreeStmt: import("node:sqlite").StatementSync | undefined;
   let ownerRtreeStmt: import("node:sqlite").StatementSync | undefined;
@@ -761,6 +783,10 @@ async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHand
     `)
     : undefined;
   cachedAtlasDb = { dbFile, db, hasJobOwnerId, hasRunOwnerId, rtreeStmt, scanStmt, ownerRtreeStmt, ownerScanStmt };
+  if (!atlasExitHookRegistered) {
+    atlasExitHookRegistered = true;
+    process.once("exit", closeNearbyAtlasHandle);
+  }
   return cachedAtlasDb;
 }
 

@@ -30,6 +30,9 @@ export const loadAgentTaskNavigation = memoizeImport(() =>
 export const loadContinuityHomeWorkspace = memoizeImport(() =>
   import("../components/ContinuityHomeWorkspace").then((m) => ({ default: m.ContinuityHomeWorkspace })),
 );
+export const loadResumeStudioPane = memoizeImport(() =>
+  import("./ResumeStudioPane").then((m) => ({ default: m.ResumeStudioPane })),
+);
 export const loadAtlasWorkspace = memoizeImport(() => import("../components/AtlasWorkspace"));
 export const loadAtlasMapViewport = memoizeImport(() => import("../components/atlas/AtlasMapViewport"));
 export const loadCareerStudioWorkspace = memoizeImport(() =>
@@ -75,6 +78,7 @@ export function preloadWorkspacePage(page: WorkspacePage): void {
       safePreload(loadContinuityHomeWorkspace);
       break;
     case "resume":
+      safePreload(loadResumeStudioPane);
       break;
     case "opportunities":
       safePreload(loadOpportunityWorkspace);

@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { Agent as HttpAgent, createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { extname, resolve, sep } from "node:path";
@@ -165,6 +165,7 @@ async function proxy(
   ollama?: string,
   bypassBearerCheck = false,
   ownerOverride?: string,
+  agent?: HttpAgent,
 ) {
   if (!bypassBearerCheck && !tokenMatches(req, expectedAuth)) return sendRuntimeJson(res, 401, { error: "unauthorized" });
   const target = new URL(req.url!, endpoint);
@@ -182,7 +183,7 @@ async function proxy(
     if (ollama && body.length) body = containerModelBody(body, ollama);
   }
   const ownerHeader = ownerOverride !== undefined ? ownerOverride : req.headers["x-betterme-owner"];
-  const upstream = httpRequest(target, { method: req.method, headers: {
+  const upstream = httpRequest(target, { agent, method: req.method, headers: {
     authorization: "Bearer " + token,
     ...(req.headers.origin ? { origin: req.headers.origin } : {}),
     ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
@@ -234,7 +235,15 @@ const mime: Record<string, string> = {
   ".png": "image/png",
   ".webp": "image/webp",
   ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
   ".ico": "image/x-icon",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".glb": "model/gltf-binary",
+  ".gz": "application/gzip",
   ".wasm": "application/wasm",
   ".woff2": "font/woff2",
   ".txt": "text/plain; charset=utf-8",
@@ -319,11 +328,61 @@ async function compressBufferGzip(raw: Buffer): Promise<Buffer> {
   return gzipAsync(raw, { level: 5 });
 }
 
+function parseSingleByteRange(rangeHeader: string, size: number): { start: number; end: number } | null {
+  if (size <= 0) return null;
+  const match = rangeHeader.trim().match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match) return null;
+  const startStr = match[1]!;
+  const endStr = match[2]!;
+  if (startStr === "" && endStr === "") return null;
+  if (startStr === "") {
+    const suffix = Number(endStr);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(startStr);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= size) return null;
+  if (endStr === "") {
+    return { start, end: size - 1 };
+  }
+  const rawEnd = Number(endStr);
+  if (!Number.isSafeInteger(rawEnd) || rawEnd < start) return null;
+  return { start, end: Math.min(rawEnd, size - 1) };
+}
+
 function streamStaticAssetFallback(req: IncomingMessage, res: ServerResponse, file: string, ext: string, size: number, onError?: () => void) {
   const compressible = size >= MIN_STATIC_COMPRESS_BYTES && COMPRESSIBLE_STATIC_EXTS.has(ext);
   const encoding = compressible ? negotiateStaticEncoding(req) : null;
   if (COMPRESSIBLE_STATIC_EXTS.has(ext)) {
     res.setHeader("Vary", "Accept-Encoding");
+  }
+  if (!encoding) {
+    res.setHeader("Accept-Ranges", "bytes");
+    const rawRange = req.headers.range;
+    const rangeHeader = Array.isArray(rawRange) ? rawRange.join(",") : rawRange;
+    if (typeof rangeHeader === "string" && rangeHeader.trim().length > 0) {
+      const parsed = parseSingleByteRange(rangeHeader, size);
+      if (!parsed) {
+        res.statusCode = 416;
+        res.setHeader("Content-Range", `bytes */${size}`);
+        res.setHeader("Content-Length", "0");
+        res.end();
+        return;
+      }
+      const { start, end } = parsed;
+      const chunkLength = end - start + 1;
+      res.statusCode = 206;
+      res.setHeader("Content-Range", `bytes ${start}-${end}/${size}`);
+      res.setHeader("Content-Length", String(chunkLength));
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      const rangedSource = createReadStream(file, { start, end });
+      rangedSource.on("error", () => { onError?.(); res.destroy(); });
+      rangedSource.pipe(res);
+      return;
+    }
   }
   if (req.method === "HEAD") {
     if (!encoding) res.setHeader("Content-Length", String(size));
@@ -356,6 +415,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
   const jobOrigin = new URL(options.jobEndpoint).origin;
   const expectedAgentAuth = Buffer.from("Bearer " + options.agentToken);
   const expectedJobAuth = Buffer.from("Bearer " + options.jobToken);
+  const upstreamAgent = new HttpAgent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
   let resolvedRootPromise: Promise<string> | undefined;
   const getResolvedRoot = () => (resolvedRootPromise ??= realpath(options.root).catch(error => { resolvedRootPromise = undefined; throw error; }));
   const immutableAssetCache = new Map<string, ImmutableChunkEntry>();
@@ -439,12 +499,18 @@ export function createRuntimeGateway(options: GatewayOptions) {
     return raw;
   };
 
-  const serveImmutableEntry = async (pathname: string, entry: ImmutableChunkEntry, req: IncomingMessage, res: ServerResponse) => {
-    touchImmutableEntry(pathname, entry);
+  const serveImmutableEntry = async (
+    cacheKey: string,
+    entry: ImmutableChunkEntry,
+    req: IncomingMessage,
+    res: ServerResponse,
+    cacheControl = "public, max-age=31536000, immutable",
+  ) => {
+    touchImmutableEntry(cacheKey, entry);
     const compressible = COMPRESSIBLE_STATIC_EXTS.has(entry.ext);
     res.setHeader("Content-Type", entry.contentType);
     res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("Cache-Control", cacheControl);
     res.setHeader("ETag", entry.etag);
     if (compressible) res.setHeader("Vary", "Accept-Encoding");
     if (staticEtagMatches(req, entry.etag)) {
@@ -453,12 +519,12 @@ export function createRuntimeGateway(options: GatewayOptions) {
       return;
     }
     if (entry.size > MAX_CACHEABLE_RAW_ASSET_BYTES) {
-      streamStaticAssetFallback(req, res, entry.file, entry.ext, entry.size, () => evictImmutableEntry(pathname));
+      streamStaticAssetFallback(req, res, entry.file, entry.ext, entry.size, () => evictImmutableEntry(cacheKey));
       return;
     }
     const encoding = compressible && entry.size >= MIN_STATIC_COMPRESS_BYTES ? negotiateStaticEncoding(req) : null;
     try {
-      const payload = await getImmutablePayload(pathname, entry, encoding);
+      const payload = await getImmutablePayload(cacheKey, entry, encoding);
       if (encoding) res.setHeader("Content-Encoding", encoding);
       res.setHeader("Content-Length", String(payload.byteLength));
       if (req.method === "HEAD") {
@@ -467,7 +533,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
       }
       res.end(payload);
     } catch {
-      evictImmutableEntry(pathname);
+      evictImmutableEntry(cacheKey);
       if (!res.headersSent) sendRuntimeJson(res, 404, { error: "not_found" });
       else res.destroy();
     }
@@ -616,10 +682,17 @@ export function createRuntimeGateway(options: GatewayOptions) {
             options.ollamaEndpoint,
             true,
             existingSession ? existingSession.principal.id : "",
+            upstreamAgent,
           );
         }
         const session = await checkGatewaySession(req.headers.cookie);
         if (session) {
+          // Another tab may have changed the cookie since this Atlas page
+          // captured its user. Never send that page the new owner's data.
+          const expectedOwner = req.headers["x-betterme-expected-owner"];
+          if (!agent && expectedOwner !== undefined && expectedOwner !== session.principal.id) {
+            return sendRuntimeJson(res, 409, { error: "identity_changed" });
+          }
           // Validated session cookie: inject internal Bearer token server-side so raw tokens never touch the browser,
           // and unconditionally bind X-BetterMe-Owner to session.principal.id across BOTH agent-host and job-service
           // to eliminate multi-tenant header spoofing.
@@ -633,16 +706,17 @@ export function createRuntimeGateway(options: GatewayOptions) {
             agent ? options.ollamaEndpoint : undefined,
             true,
             session.principal.id,
+            upstreamAgent,
           );
         }
         // Only allow explicit internal Bearer auth for non-OIDC loopback health/service calls; reject all unauthenticated requests.
         if (!options.oidcEnabled && !hasNonLoopbackOrigin && tokenMatches(req, agent ? expectedAgentAuth : expectedJobAuth)) {
-          return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, false);
+          return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, false, undefined, upstreamAgent);
         }
         return sendRuntimeJson(res, 401, { error: "identity_required" });
       }
       const allowLocalPerfRead = agent && req.method === "GET" && url.pathname === "/api/v1/agent/perf" && !req.headers.authorization;
-      return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, oidcCallback || allowLocalPerfRead);
+      return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, oidcCallback || allowLocalPerfRead, undefined, upstreamAgent);
     }
     if (url.pathname.startsWith("/api/") || url.pathname === "/api") return sendRuntimeJson(res, 501, { error: "host_browser_required", message: "此操作需要宿主机可交互的招聘浏览器。请使用本机 pnpm dev，或粘贴岗位原文；容器不会接管你的个人浏览器。" });
     if (!["GET", "HEAD"].includes(req.method ?? "")) return sendRuntimeJson(res, 405, { error: "method_not_allowed" });
@@ -732,12 +806,36 @@ export function createRuntimeGateway(options: GatewayOptions) {
       res.end(htmlPayload);
       return;
     }
+    const compressible = COMPRESSIBLE_STATIC_EXTS.has(ext);
+    if (
+      (pathname.startsWith("/cesium/") || pathname.startsWith("/legal/geography/")) &&
+      compressible &&
+      fileInfo.size >= MIN_STATIC_COMPRESS_BYTES &&
+      fileInfo.size <= MAX_CACHEABLE_RAW_ASSET_BYTES &&
+      !req.headers.range
+    ) {
+      const cacheKey = `${pathname}:${etag}`;
+      let entry = immutableAssetCache.get(cacheKey);
+      if (!entry) {
+        entry = {
+          file,
+          ext,
+          contentType,
+          size: fileInfo.size,
+          etag,
+          cachedBytes: 0,
+        };
+        immutableAssetCache.set(cacheKey, entry);
+        enforceImmutableLruBudget(cacheKey);
+      }
+      await serveImmutableEntry(cacheKey, entry, req, res, mutableCacheControl);
+      return;
+    }
     res.setHeader("Cache-Control", mutableCacheControl);
     res.setHeader("ETag", etag);
-    const compressible = COMPRESSIBLE_STATIC_EXTS.has(ext);
     if (compressible) res.setHeader("Vary", "Accept-Encoding");
     if (staticEtagMatches(req, etag)) { res.statusCode = 304; res.end(); return; }
-    if (compressible && fileInfo.size >= MIN_STATIC_COMPRESS_BYTES && fileInfo.size <= MAX_CACHEABLE_RAW_ASSET_BYTES) {
+    if (compressible && fileInfo.size >= MIN_STATIC_COMPRESS_BYTES && fileInfo.size <= MAX_CACHEABLE_RAW_ASSET_BYTES && !req.headers.range) {
       const encoding = negotiateStaticEncoding(req);
       if (encoding) {
         const raw = await readFile(file);
@@ -763,7 +861,10 @@ export function createRuntimeGateway(options: GatewayOptions) {
   let draining: Promise<void> | undefined;
   const drain = () => draining ??= (async () => {
     try { await options.onClose?.(); }
-    finally { await networkRuntime.close(); }
+    finally {
+      upstreamAgent.destroy();
+      await networkRuntime.close();
+    }
   })();
   const close = server.close.bind(server);
   server.close = callback => close(error => {

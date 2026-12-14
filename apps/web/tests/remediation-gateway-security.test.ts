@@ -140,6 +140,12 @@ test("P0-2 topology matrix: Docker/OIDC mode hides tokens, injects Bearer server
     body: "{}",
   });
   assert.equal(userJobSpoofedOwner.status, 200);
+  const staleTab = await fetch(url + "/api/v1/dataset/sync-page", {
+    method: "POST", headers: { Origin: url, Cookie: "betterme_session=user-tok", "Content-Type": "application/json",
+      "X-BetterMe-Expected-Owner": "other-user" }, body: "{}",
+  });
+  assert.equal(staleTab.status, 409);
+  assert.deepEqual(await staleTab.json(), { error: "identity_changed" });
   const userRunsSpoofedOwner = await fetch(url + "/api/v1/runs", {
     headers: { Cookie: "betterme_session=user-tok", "X-BetterMe-Owner": "u-admin-spoofed" },
   });

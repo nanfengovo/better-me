@@ -1,5 +1,7 @@
+import type { LookupAddress, LookupOptions } from "node:dns";
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
+import { Agent as UndiciAgent, fetch as undiciFetch } from "undici";
 import { isPublicAddress } from "@better-me/source-adapters";
 
 export type EgressDnsAddress = { address: string; family: 4 | 6 };
@@ -202,11 +204,45 @@ function stripCrossOriginHeaders(headers: Record<string, string>): Record<string
   return out;
 }
 
+function createPinnedDirectAgent(addresses: readonly EgressDnsAddress[]): UndiciAgent {
+  const pinnedLookup: LookupFunction = (
+    hostname: string,
+    lookupOptions: LookupOptions,
+    callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
+  ) => {
+    const familyFilter = lookupOptions.family === 4 || lookupOptions.family === "IPv4"
+      ? 4
+      : lookupOptions.family === 6 || lookupOptions.family === "IPv6"
+        ? 6
+        : undefined;
+    const filtered = familyFilter ? addresses.filter((entry) => entry.family === familyFilter) : addresses;
+    if (!filtered.length) {
+      const err = Object.assign(new Error(`No pinned DNS record for ${hostname}`), { code: "ENOTFOUND" });
+      callback(err, lookupOptions.all ? [] : "");
+      return;
+    }
+    if (lookupOptions.all) {
+      callback(null, filtered.map((entry) => ({ address: entry.address, family: entry.family })));
+    } else {
+      const first = filtered[0]!;
+      callback(null, first.address, first.family);
+    }
+  };
+  return new UndiciAgent({
+    connections: 4,
+    connect: {
+      timeout: 10_000,
+      lookup: pinnedLookup,
+    },
+  });
+}
+
 /**
  * Shared SSRF-safe guarded GET transport for `apps/web/server/*`:
  * - Validates protocol, port, hostname, and optional domain allowlist.
  * - Resolves DNS and blocks loopback, RFC1918, link-local, metadata, and reserved IP ranges.
  * - Enforces `redirect: "manual"` with full URL + domain + DNS re-validation on every hop.
+ * - Pins direct-mode Undici fetches to the validated DNS records to prevent DNS rebinding TOCTOU.
  * - Enforces a streaming byte limit BEFORE converting response body to string.
  * - Returns the final post-redirect URL so downstream authwall/login detection is never bypassed.
  */
@@ -216,7 +252,6 @@ export async function guardedFetchText(
 ): Promise<GuardedTextResponse> {
   const maxRedirects = options.maxRedirects ?? 3;
   const maxBytes = options.maxBytes ?? 2 * 1024 * 1024;
-  const fetcher = options.fetcher ?? ((input: string, init?: RequestInit) => fetch(input, init));
   const resolveDns = options.resolveDns ?? defaultResolveDns;
 
   let currentUrl = validateControlledEgressUrl(initialUrl, {
@@ -229,64 +264,84 @@ export async function guardedFetchText(
     if (options.signal?.aborted) {
       throw new ControlledEgressError("request_aborted", "请求已取消。");
     }
-    await assertPublicDns(currentUrl.hostname, resolveDns, { allowFakeIp: options.allowFakeIp });
+    const validatedAddresses = await assertPublicDns(currentUrl.hostname, resolveDns, { allowFakeIp: options.allowFakeIp });
     if (options.signal?.aborted) {
       throw new ControlledEgressError("request_aborted", "请求已取消。");
     }
 
-    const response = await fetcher(currentUrl.href, {
-      method: "GET",
-      headers: currentHeaders,
-      redirect: "manual",
-      signal: options.signal,
-    });
+    let pinnedAgent: UndiciAgent | undefined;
+    try {
+      let response: Response;
+      if (options.fetcher) {
+        response = await options.fetcher(currentUrl.href, {
+          method: "GET",
+          headers: currentHeaders,
+          redirect: "manual",
+          signal: options.signal,
+        });
+      } else {
+        pinnedAgent = createPinnedDirectAgent(validatedAddresses);
+        const undiciResponse = await undiciFetch(currentUrl.href, {
+          method: "GET",
+          headers: currentHeaders,
+          redirect: "manual",
+          ...(options.signal ? { signal: options.signal } : {}),
+          dispatcher: pinnedAgent,
+        });
+        response = undiciResponse as unknown as Response;
+      }
 
-    if ([301, 302, 303, 307, 308].includes(response.status)) {
-      const location = response.headers.get("location");
-      await response.body?.cancel().catch(() => {});
-      if (!location) {
-        throw new ControlledEgressError("invalid_redirect", "重定向缺少 Location 头。");
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("location");
+        await response.body?.cancel().catch(() => {});
+        if (!location) {
+          throw new ControlledEgressError("invalid_redirect", "重定向缺少 Location 头。");
+        }
+        if (hop >= maxRedirects) {
+          throw new ControlledEgressError("too_many_redirects", "重定向次数超过安全上限。");
+        }
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentUrl);
+        } catch {
+          throw new ControlledEgressError("invalid_redirect", "重定向目标地址无效。");
+        }
+        const validatedNext = validateControlledEgressUrl(nextUrl.href, {
+          allowHttp: options.allowHttp,
+          allowedDomains: options.allowedDomains,
+        });
+        if (validatedNext.origin !== currentUrl.origin) {
+          currentHeaders = stripCrossOriginHeaders(currentHeaders);
+        }
+        currentUrl = validatedNext;
+        continue;
       }
-      if (hop >= maxRedirects) {
-        throw new ControlledEgressError("too_many_redirects", "重定向次数超过安全上限。");
-      }
-      let nextUrl: URL;
-      try {
-        nextUrl = new URL(location, currentUrl);
-      } catch {
-        throw new ControlledEgressError("invalid_redirect", "重定向目标地址无效。");
-      }
-      const validatedNext = validateControlledEgressUrl(nextUrl.href, {
-        allowHttp: options.allowHttp,
-        allowedDomains: options.allowedDomains,
-      });
-      if (validatedNext.origin !== currentUrl.origin) {
-        currentHeaders = stripCrossOriginHeaders(currentHeaders);
-      }
-      currentUrl = validatedNext;
-      continue;
-    }
 
-    const finalUrl = response.url && /^https?:\/\//i.test(response.url) ? response.url : currentUrl.href;
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
+      const finalUrl = response.url && /^https?:\/\//i.test(response.url) ? response.url : currentUrl.href;
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return {
+          ok: false,
+          status: response.status,
+          url: finalUrl,
+          headers: response.headers,
+          text: "",
+        };
+      }
+
+      const text = await readResponseTextBounded(response, maxBytes, options.signal);
       return {
-        ok: false,
+        ok: true,
         status: response.status,
         url: finalUrl,
         headers: response.headers,
-        text: "",
+        text,
       };
+    } finally {
+      if (pinnedAgent) {
+        await pinnedAgent.close().catch(() => {});
+      }
     }
-
-    const text = await readResponseTextBounded(response, maxBytes, options.signal);
-    return {
-      ok: true,
-      status: response.status,
-      url: finalUrl,
-      headers: response.headers,
-      text,
-    };
   }
 
   throw new ControlledEgressError("too_many_redirects", "重定向次数超过安全上限。");

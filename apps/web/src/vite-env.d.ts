@@ -101,6 +101,13 @@ export interface DesktopIphoneMirrorApi {
   sendControlEvent: (event: MirrorControlEvent) => Promise<{ ok: boolean; error?: string }>;
 }
 
+export interface GitWorktreeOrigin {
+  taskId: string;
+  revision: number;
+  attempt: number;
+  sourceHash?: string;
+}
+
 export interface DesktopBridgeApi {
   isElectron: true;
   platform: string;
@@ -117,7 +124,16 @@ export interface DesktopBridgeApi {
   notifyJobWatch?: () => Promise<void>;
   onJobWatchNotice?: (callback: () => void) => () => void;
   openExternal?: (url: string) => Promise<void>;
-  exportPdf?: (suggestedFilename?: string) => Promise<{ ok: boolean; cancelled?: boolean; filePath?: string; error?: string }>;
+  createGitWorktree?: (commit: string, note: string, origin?: GitWorktreeOrigin) => Promise<
+    { status: "created"; directory: string; commit: string } | { status: "cancelled" } | { status: "error"; message: string }
+  >;
+  exportPdf?: (suggestedFilename?: string) => Promise<{
+    ok: boolean;
+    cancelled?: boolean;
+    filePath?: string;
+    error?: string;
+    preflight?: { hasFontResources: boolean; linkCount: number; warning?: string };
+  }>;
   armInventoryMicrophone?: () => Promise<boolean>;
   disarmInventoryMicrophone?: () => void;
   onThemeChange?: (callback: (theme: "dark" | "light") => void) => () => void;

@@ -129,7 +129,9 @@ export function exportInteractivePortfolioHtml({
   .brand { font-family: var(--font-serif); font-weight: 700; font-size: 16px; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .seg { display: inline-flex; padding: 3px; border-radius: 9px; background: var(--surface-soft); border: 1px solid var(--border); gap: 2px; }
-  .seg button, .btn { border: 0; border-radius: 7px; padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; background: transparent; color: var(--text-2); transition: all 120ms ease; }
+  .seg button, .btn { border: 0; border-radius: 7px; padding: 6px 11px; font-size: 12px; font-weight: 600; cursor: pointer; background: transparent; color: var(--text-2); transition: background-color 140ms cubic-bezier(0.23,1,0.32,1), border-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 110ms cubic-bezier(0.23,1,0.32,1); }
+  .seg button:active, .btn:active { transform: scale(0.97); }
+  @media (prefers-reduced-motion: reduce) { .seg button, .btn, .keycap { transition: none; } .seg button:active, .btn:active { transform: none; } }
   .seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
   .btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); }
   .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }

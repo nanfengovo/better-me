@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Terminal, Shield, Sparkles } from "lucide-react";
 import { normalizeDisplayMarkdown } from "../lib/clarification-normalize";
 import { AgentMermaidDiagram } from "./AgentMermaidDiagram";
@@ -7,19 +7,56 @@ import { AgentMermaidDiagram } from "./AgentMermaidDiagram";
 interface AgentMarkdownRendererProps {
   content: string;
   isDark?: boolean;
+  replyId?: string;
 }
 
 /**
  * High-Tech Markdown renderer designed specifically for Career Copilot responses.
  * Highlights standards, bold technical terms, interview strategies, and code snippets.
  */
-export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({ content, isDark = true }: AgentMarkdownRendererProps) {
-  const blocks = useMemo(() => (content ? parseBlocks(normalizeDisplayMarkdown(content)) : []), [content]);
+export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({ content, isDark = true, replyId }: AgentMarkdownRendererProps) {
+  const streamCacheRef = useRef<{ prefix: string; blocks: BlockType[] }>({ prefix: "", blocks: [] });
+
+  const blocks = useMemo(() => {
+    if (!content) {
+      streamCacheRef.current = { prefix: "", blocks: [] };
+      return [];
+    }
+    const normalized = normalizeDisplayMarkdown(content);
+    const cache = streamCacheRef.current;
+    if (cache.prefix && normalized.startsWith(cache.prefix)) {
+      const tail = normalized.slice(cache.prefix.length);
+      const parsedTail = parseBlocksWithSafeCut(tail);
+      if (parsedTail.safeCutOffset > 0 && parsedTail.frozenBlockCount > 0) {
+        const nextFrozenBlocks = [
+          ...cache.blocks,
+          ...parsedTail.blocks.slice(0, parsedTail.frozenBlockCount),
+        ];
+        streamCacheRef.current = {
+          prefix: cache.prefix + tail.slice(0, parsedTail.safeCutOffset),
+          blocks: nextFrozenBlocks,
+        };
+        return [...nextFrozenBlocks, ...parsedTail.blocks.slice(parsedTail.frozenBlockCount)];
+      }
+      return [...cache.blocks, ...parsedTail.blocks];
+    }
+
+    const parsedFull = parseBlocksWithSafeCut(normalized);
+    if (parsedFull.safeCutOffset > 0 && parsedFull.frozenBlockCount > 0) {
+      streamCacheRef.current = {
+        prefix: normalized.slice(0, parsedFull.safeCutOffset),
+        blocks: parsedFull.blocks.slice(0, parsedFull.frozenBlockCount),
+      };
+    } else {
+      streamCacheRef.current = { prefix: "", blocks: [] };
+    }
+    return parsedFull.blocks;
+  }, [content]);
 
   if (!content) return null;
 
   return (
-    <div className="agent-markdown-content space-y-2.5 text-xs leading-relaxed font-sans select-text">
+    <div data-chat-reply={replyId} className="agent-markdown-content space-y-2.5 text-xs leading-relaxed font-sans select-text">
       {blocks.map((block, idx) => (
         <BlockRenderer key={idx} block={block} isDark={isDark} />
       ))}
@@ -114,9 +151,26 @@ function isTableDataLine(line: string): boolean {
 }
 
 // ── Block Parser ─────────────────────────────────────────────────────
-function parseBlocks(markdown: string): BlockType[] {
+function computeLineStartOffsets(markdown: string): number[] {
+  const offsets: number[] = [0];
+  for (let idx = 0; idx < markdown.length; idx++) {
+    if (markdown[idx] === "\n") {
+      offsets.push(idx + 1);
+    }
+  }
+  return offsets;
+}
+
+function parseBlocksWithSafeCut(markdown: string): {
+  blocks: BlockType[];
+  frozenBlockCount: number;
+  safeCutOffset: number;
+} {
   const blocks: BlockType[] = [];
   const lines = markdown.split(/\r?\n/);
+  const lineOffsets = computeLineStartOffsets(markdown);
+  let frozenBlockCount = 0;
+  let safeCutOffset = 0;
   let i = 0;
 
   while (i < lines.length) {
@@ -218,8 +272,12 @@ function parseBlocks(markdown: string): BlockType[] {
       continue;
     }
 
-    // 8. Empty line
+    // 8. Empty line outside any code fence: safe blank-line block boundary when terminated by newline
     if (!line.trim()) {
+      if (blocks.length > 0 && i + 1 < lineOffsets.length) {
+        frozenBlockCount = blocks.length;
+        safeCutOffset = lineOffsets[i + 1]!;
+      }
       i++;
       continue;
     }
@@ -249,10 +307,60 @@ function parseBlocks(markdown: string): BlockType[] {
     }
   }
 
-  return blocks;
+  return { blocks, frozenBlockCount, safeCutOffset };
 }
 
 // ── Block Component Renderer ─────────────────────────────────────────
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function areBlocksEqual(
+  prev: { block: BlockType; isDark: boolean },
+  next: { block: BlockType; isDark: boolean },
+): boolean {
+  if (prev.isDark !== next.isDark) return false;
+  const a = prev.block;
+  const b = next.block;
+  if (a === b) return true;
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case "hr":
+      return true;
+    case "paragraph":
+    case "blockquote":
+      return a.text === (b as typeof a).text;
+    case "header":
+      return a.level === (b as typeof a).level && a.text === (b as typeof a).text;
+    case "code": {
+      const codeB = b as typeof a;
+      return a.closed === codeB.closed && a.lang === codeB.lang && a.code === codeB.code;
+    }
+    case "ul":
+    case "ol":
+      return areStringArraysEqual(a.items, (b as typeof a).items);
+    case "table": {
+      const tableB = b as typeof a;
+      if (
+        !areStringArraysEqual(a.headers, tableB.headers) ||
+        !areStringArraysEqual(a.alignments, tableB.alignments) ||
+        a.rows.length !== tableB.rows.length
+      ) {
+        return false;
+      }
+      for (let i = 0; i < a.rows.length; i++) {
+        if (!areStringArraysEqual(a.rows[i]!, tableB.rows[i]!)) return false;
+      }
+      return true;
+    }
+  }
+}
+
 const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: BlockType; isDark: boolean }) {
   switch (block.type) {
     case "header": {
@@ -432,7 +540,7 @@ const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: Bl
     default:
       return null;
   }
-});
+}, areBlocksEqual);
 
 // ── Code Block with Copy Button ──────────────────────────────────────
 function CodeBlock({ lang, code, isDark }: { lang: string; code: string; isDark: boolean }) {

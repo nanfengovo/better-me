@@ -1,9 +1,10 @@
 import { jobServiceRuntimeDefaults } from "../../job-service/src/runtime-defaults.js";
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { constants } from "node:fs";
 import { existsSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
-import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { Agent as HttpAgent, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -108,10 +109,41 @@ function launchJobService(spec: JobServiceStartSpec): StartedJobService {
   const lastLine = () => stderr.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 500);
   child.on("error", (error) => { exitMessage = error.message; });
   child.on("exit", (code, signal) => { exitMessage ??= lastLine() || `岗位服务进程已退出（${signal ?? code ?? "unknown"}）。`; });
+  let stopPromise: Promise<void> | undefined;
+  const stop = (): Promise<void> => {
+    if (stopPromise) return stopPromise;
+    stopPromise = (async () => {
+      if (exitMessage !== undefined || child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, "exit").catch(() => undefined);
+      child.kill("SIGTERM");
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const escalate = new Promise<void>((resolve) => {
+        killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill("SIGKILL"); } catch { /* process already gone */ }
+          }
+          resolve();
+        }, 5_000);
+        killTimer.unref?.();
+      });
+      await Promise.race([exited, escalate]);
+      if (killTimer) clearTimeout(killTimer);
+      if (child.exitCode === null && child.signalCode === null) {
+        await Promise.race([
+          exited,
+          new Promise<void>((resolve) => {
+            const reapTimer = setTimeout(resolve, 500);
+            reapTimer.unref?.();
+          }),
+        ]);
+      }
+    })();
+    return stopPromise;
+  };
   return {
     exited: () => exitMessage !== undefined || child.exitCode !== null || child.signalCode !== null,
     exitError: () => exitMessage ?? lastLine() ?? "岗位服务进程已退出。",
-    stop: async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); },
+    stop,
   };
 }
 
@@ -137,7 +169,7 @@ export function createDevJobIndexBroker(options: {
   const readToken = options.readToken ?? readJobServiceToken;
   const probe = options.probe ?? probeJobServiceOrigin;
   const start = options.start ?? launchJobService;
-  const timeoutMs = options.timeoutMs ?? 30_000;
+  const timeoutMs = options.timeoutMs ?? 60_000;
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   if (!isAbsolute(dataDirectory)) throw new Error("岗位索引数据目录必须是仓库外的绝对路径。");
   if (origins.length === 0) throw new Error("至少要允许一个开发页来源。");
@@ -287,6 +319,8 @@ const JOB_PROXY_RES_HEADERS = [
   "server-timing",
 ] as const;
 
+const devJobIndexProxyAgent = new HttpAgent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
+
 export function createDevJobIndexProxyMiddleware(targetEndpoint = ATLAS_DEV_JOB_INDEX_ENDPOINT) {
   return (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => {
     if (!loopbackPeer(request.socket.remoteAddress) || !loopbackHost(request.headers.host)) { next(); return; }
@@ -307,7 +341,7 @@ export function createDevJobIndexProxyMiddleware(targetEndpoint = ATLAS_DEV_JOB_
       if (typeof value === "string") headers[key] = value;
       else if (Array.isArray(value) && value.length > 0) headers[key] = value.join(", ");
     }
-    const upstream = httpRequest(targetUrl, { method, headers }, (reply) => {
+    const upstream = httpRequest(targetUrl, { method, headers, agent: devJobIndexProxyAgent }, (reply) => {
       if (response.destroyed || response.writableEnded) { reply.resume(); return; }
       const replyHeaders: Record<string, string | string[]> = {};
       for (const key of JOB_PROXY_RES_HEADERS) {
@@ -414,10 +448,36 @@ export function atlasDevIndexPlugin(options: {
       if (options.previewOrigin) server.middlewares.use(atlasPreviewMiddleware(options.previewOrigin, broker));
       server.middlewares.use(createDevJobIndexProxyMiddleware());
       server.middlewares.use(createDevJobIndexMiddleware(broker, { proxyFallbackLoopbackPort: true }));
-      const watch = watchDevService(broker, ATLAS_DEV_PAGE_ORIGINS, options.healthIntervalMs ?? 10_000, (error) => {
-        console.error(`[atlas-dev-index] ${publicDevIndexError(error)}`);
-      });
-      return () => { server.httpServer?.once("close", () => { void watch.close(); }); };
+      let watch: ReturnType<typeof watchDevService> | undefined;
+      let closed = false;
+      const startWatching = () => {
+        if (closed || watch) return;
+        watch = watchDevService(broker, ATLAS_DEV_PAGE_ORIGINS, options.healthIntervalMs ?? 10_000, (error) => {
+          console.error(`[atlas-dev-index] ${publicDevIndexError(error)}`);
+        });
+      };
+      const stopWatching = () => {
+        if (closed) return;
+        closed = true;
+        server.httpServer?.off("listening", startWatching);
+        if (watch) {
+          void watch.close();
+        } else {
+          void broker.close();
+        }
+      };
+      if (server.httpServer?.listening === false) {
+        server.httpServer.once("listening", startWatching);
+      } else {
+        startWatching();
+      }
+      return () => {
+        if (server.httpServer) {
+          server.httpServer.once("close", stopWatching);
+        } else {
+          stopWatching();
+        }
+      };
     },
   };
 }

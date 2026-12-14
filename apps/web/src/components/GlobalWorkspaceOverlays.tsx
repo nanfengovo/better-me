@@ -14,7 +14,8 @@ import type { ResumeDiscoverySelection } from "./ResumeJobDiscoveryDialog";
 import type { DrawerJobContext } from "./JdMatchDrawer";
 import type { OpportunitySeed } from "./OpportunityWorkspace";
 import type { InventoryWritingControl } from "./ResumeWritingCopilot";
-import type { MatchProposal, ResumeTextReference } from "../services/agent-client";
+import type { ReviewedMatchPacket } from "../lib/reviewed-match";
+import type { ResumeTextReference } from "../services/agent-client";
 import type { TranslationCandidate, TranslationField } from "../lib/resume-translation";
 import type { EvidenceWorkspace } from "../lib/requirement-evidence";
 import { createResumeAgentContext, type ResumeProposalWrite } from "../lib/resume-agent-context";
@@ -121,12 +122,7 @@ export interface GlobalWorkspaceOverlaysProps {
   agentDrawerJob: DrawerJobContext | null;
   setAgentDrawerJob?: (job: DrawerJobContext | null) => void;
   onSelectResumeView?: (viewId: string) => void;
-  handleApplyCustomResume: (payload: {
-    acceptedProposals: MatchProposal[];
-    customResumeName: string;
-    targetJobTitle: string;
-    targetCompany: string;
-  }) => void;
+  handleApplyCustomResume: (payload: ReviewedMatchPacket) => void;
   navigationRecovery: { error: string; restored: boolean; download: () => void };
   openJobSearch: (initialMessage?: string) => void;
   agentCompanionReference: ResumeTextReference | null;

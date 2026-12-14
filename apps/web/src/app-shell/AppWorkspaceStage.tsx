@@ -1,10 +1,15 @@
+import { MemoryNetworkHost } from "../components/memory-network/MemoryNetworkHost";
 import { lazy, memo, Suspense, type ComponentProps, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { FactBase, ProjectedResume, ResumeView } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
 import { Loader2 } from "lucide-react";
+import { useAgentSidebar } from "../components/agent-sidebar-context";
+import { hasPreparation, preparationJob, rememberPreparation } from "../lib/job-journey";
+import { peekOpportunityLibrary } from "../lib/opportunities";
+import { useShellEvent } from "../lib/shell-bus";
 import { RecoverableModule } from "../components/atlas/RecoverableModule";
 import { KeepAliveSlot } from "./KeepAliveSlot";
-import { ResumeStudioPane } from "./ResumeStudioPane";
+import type { ResumeStudioPaneProps } from "./ResumeStudioPane";
 import { AppStatusFooter } from "./AppStatusFooter";
 import type { useAppCareerOrchestration } from "./useAppCareerOrchestration";
 import type { useAppNavigationAndShortcuts } from "./useAppNavigationAndShortcuts";
@@ -25,10 +30,20 @@ import {
   loadGrowthWorkspace,
   loadKnowledgeHubWorkspace,
   loadOpportunityWorkspace,
+  loadResumeStudioPane,
 } from "./workspace-preload";
 
 const AgentTaskNavigation = lazy(loadAgentTaskNavigation);
+const MatchEditionReview = lazy(() => import("../components/MatchEditionReview"));
+const OpportunityInterviewNotes = lazy(() => import("../components/OpportunityInterviewNotes"));
 const ContinuityHomeWorkspace = lazy(loadContinuityHomeWorkspace);
+const LazyResumeStudioPane = lazy(loadResumeStudioPane);
+function ResumeStudioPane(props: ResumeStudioPaneProps) {
+  const fallback = props.visible ? (
+    <div className="studio-loading" role="status"><Loader2 className="animate-spin" />{props.t("正在加载简历编辑器…", "Loading résumé editor…")}</div>
+  ) : null;
+  return <Suspense fallback={fallback}><LazyResumeStudioPane {...props} /></Suspense>;
+}
 function AtlasWorkspace(props: ComponentProps<typeof import("../components/AtlasWorkspace").default>) {
   return <RecoverableModule load={loadAtlasWorkspace} componentProps={props} label="岗位地图" onExit={props.onOpenOpportunitySources} />;
 }
@@ -36,6 +51,7 @@ const CareerStudioWorkspace = lazy(loadCareerStudioWorkspace);
 const GrowthJourneyWorkspace = memo(lazy(loadGrowthWorkspace));
 const AgentWorkspace = lazy(loadAgentWorkspace);
 const OpportunityWorkspace = memo(lazy(loadOpportunityWorkspace));
+const OpportunityEditions = lazy(() => import("../components/OpportunityEditions").then(module => ({ default: module.OpportunityEditions })));
 const KnowledgeHubWorkspace = memo(lazy(loadKnowledgeHubWorkspace));
 const AutopilotStudioWorkspace = lazy(loadAutopilotStudioWorkspace);
 
@@ -99,18 +115,26 @@ export interface AppWorkspaceStageProps {
 }
 
 export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
+  const sidebar = useAgentSidebar();
+  useShellEvent("betterme:open-opportunity", () => sidebar?.hide());
+  const workspace = p.doc.documentId ?? "default";
   const { t, page, deferredPage, agentMode, deferredAgentMode, mountFlags, docController, career, nav, persistence, Slot = KeepAliveSlot } = p;
   const isAgentGrowth = page === "agent" && agentMode === "growth";
   const isGrowthActive = page === "growth" || isAgentGrowth;
   const isGrowthChildActive = deferredPage === "growth" || (deferredPage === "agent" && deferredAgentMode === "growth");
 
   return (
-    <div className="studio-workspace">
+    <div className="studio-workspace" data-workspace-page={page}>
+      <MemoryNetworkHost workspaceKey={workspace} />
+      {career.matchReview && <Suspense fallback={null}><MatchEditionReview packet={career.matchReview} docRef={p.docRef}
+        save={career.saveReviewedVersion} onClose={() => career.setMatchReview(undefined)}
+        onSaved={id => { career.setMatchReview(undefined); career.handleEditionAction(id, "preview"); }} /></Suspense>}
       {mountFlags.isCurrentWorkspacePendingMount && <div className="secondary-workspace no-print" aria-busy="true" />}
       {mountFlags.shouldMountHome && (
         <Slot active={page === "home"} childActive={deferredPage === "home"} className="secondary-workspace no-print">
           <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载今日中枢…", "Loading continuity home…")}</div>}>
             <ContinuityHomeWorkspace
+              workspaceKey={workspace}
               active={deferredPage === "home"}
               factBase={p.previewFacts}
               activeResume={p.previewResume}
@@ -228,9 +252,16 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
         <KeepAliveSlot active={page === "opportunities"} childActive={deferredPage === "opportunities"} className="secondary-workspace no-print">
           <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载机会工作区…", "Loading opportunity workspace…")}</div>}>
             <OpportunityWorkspace
+              active={deferredPage === "opportunities"}
+              workspaceKey={workspace}
+              renderInterviewNotes={job => job.application.interviews?.length ? (
+                <Suspense fallback={null}><OpportunityInterviewNotes workspaceKey={workspace} document={p.doc}
+                  job={job} listHistoryVersions={career.listHistoryVersions} /></Suspense>
+              ) : null}
               seed={nav.opportunitySeed}
               onSeedConsumed={nav.handleSeedConsumed}
               focusOpportunityId={nav.focusedOpportunityId}
+              focusAction={nav.focusAction}
               onFocusOpportunityConsumed={nav.handleFocusOpportunityConsumed}
               linkedResumeNames={career.linkedResumeNames}
               getCurrentResumeMaterial={career.careerBridge.currentResumeMaterial}
@@ -239,6 +270,22 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
               onOpenJd={nav.handleOpenJdModal}
               onOpenNetworkSettings={nav.handleOpenNetwork}
               onCreateResume={docController.createJobResume}
+              hasPreparation={job => hasPreparation(workspace, job)}
+              renderResumeActions={(job, pin, applicationPending) => (
+                <Suspense fallback={null}><OpportunityEditions key={job.id} document={p.doc} job={job}
+                  applicationPending={applicationPending}
+                  request={career.editionRequest?.jobId === job.id ? career.editionRequest : undefined}
+                  onRequestConsumed={career.consumeEditionRequest} onPinMaterial={pin} listHistoryVersions={career.listHistoryVersions} /></Suspense>
+              )}
+              onPrepare={(job, description, snapshotId) => {
+                if (!sidebar) return docController.createJobResume(job);
+                const current = peekOpportunityLibrary().library.jobs.find(row => row.id === job.id);
+                if (!current) throw Error(t("岗位已移除，请重新打开机会库。", "Reopen the saved jobs to refresh the list."));
+                const target = preparationJob(current, description, snapshotId);
+                docController.selectJobResumeBase(job.id);
+                rememberPreparation(workspace, current, snapshotId);
+                sidebar.requestTask({ job: target });
+              }}
               onAnalyze={nav.handleAnalyzeOpportunityRecord}
             />
           </Suspense>
@@ -265,7 +312,7 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
       {mountFlags.shouldMountResources && (
         <KeepAliveSlot active={page === "resources"} childActive={deferredPage === "resources"} className="secondary-workspace no-print">
           <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载知识中心…", "Loading knowledge hub…")}</div>}>
-            <KnowledgeHubWorkspace onOpenProjectUnderstanding={nav.handleOpenProjectUnderstanding} onOpenGrowthMaterials={nav.handleNavigateGrowth} />
+            <KnowledgeHubWorkspace active={deferredPage === "resources"} onOpenProjectUnderstanding={nav.handleOpenProjectUnderstanding} onOpenGrowthMaterials={nav.handleNavigateGrowth} />
           </Suspense>
         </KeepAliveSlot>
       )}

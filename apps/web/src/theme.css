@@ -257,7 +257,7 @@ html[data-theme="dark"] .ai-config-modal { background: color-mix(in srgb, var(--
 .ai-config-modal.ai-config-modal { display:flex; flex-direction:column; gap:0; padding:0; overflow:hidden; max-height:calc(100dvh - 32px); background:var(--ui-surface); color:var(--ui-text); border-color:var(--ui-border); }
 dialog.ai-config-modal { position:fixed; inset:0; width:min(42rem,calc(100% - 32px)); margin:auto; }
 dialog.ai-config-modal::backdrop { background:rgb(15 23 42 / 40%); backdrop-filter:blur(3px); }
-body:has(dialog:modal) .agent-guide-spotlight { visibility:hidden; }
+.agent-guide-spotlight[data-modal-occluded="true"] { visibility:hidden; }
 .ai-config-modal .ai-config-receipt { padding:8px 24px 24px; display:flex; gap:12px; overflow:auto; overflow-wrap:anywhere; }
 .ai-config-receipt svg { color:var(--color-accent); flex:none; }
 .ai-config-receipt p { margin-top:6px; line-height:1.6; color:var(--ui-text-secondary); }

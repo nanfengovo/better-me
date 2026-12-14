@@ -1,5 +1,4 @@
 /* Identity Gate & Sign-In Studio — Midnight Aurora Showcase × Ice-Crystal Studio */
-@import "../design-system/tokens.css";
 
 html:has(.identity-screen),
 body:has(.identity-screen) {

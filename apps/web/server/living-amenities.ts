@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import {
@@ -149,8 +150,15 @@ function writeAmenitiesCache(cacheFile: string, cache: Record<string, CacheEntry
   const prev = amenitiesCacheWriteQueue.get(cacheFile) ?? Promise.resolve();
   const next = prev
     .then(async () => {
+      const tmpFile = `${cacheFile}.${process.pid}.${randomUUID()}.tmp`;
       await mkdir(dirname(cacheFile), { recursive: true, mode: 0o700 });
-      await writeFile(cacheFile, payload, { encoding: "utf8", mode: 0o600 });
+      try {
+        await writeFile(tmpFile, payload, { encoding: "utf8", mode: 0o600 });
+        await rename(tmpFile, cacheFile);
+      } catch (error) {
+        await rm(tmpFile, { force: true }).catch(() => undefined);
+        throw error;
+      }
     })
     .catch(() => {
       // Cache persistence is best-effort.

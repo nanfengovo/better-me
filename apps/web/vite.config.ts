@@ -141,7 +141,6 @@ export default defineConfig({
         "./src/index.css",
         "./src/components/IdentityGate.tsx",
         "./src/components/LoginShowcase.tsx",
-        "./src/App.tsx",
       ],
     },
     // S6: Restrict dev proxy Origin normalization and SameSite cookie rewrite strictly to trusted local/configured origins.
@@ -192,33 +191,54 @@ export default defineConfig({
             dep =>
               !dep.includes("fact-editor") &&
               !dep.includes("design-system") &&
-              !dep.includes("better-me-opportunities") &&
-              !dep.includes("better-me-core") &&
               !dep.includes("desktop-shell") &&
               !dep.includes("agent-sidebar-shell") &&
               !dep.includes("vendor-swr") &&
-              !dep.includes("vendor-simple-icons") &&
               !dep.includes("workspace-overlays") &&
               !dep.includes("writing-copilot") &&
               !dep.includes("vendor-maplibre") &&
               !dep.includes("vendor-three") &&
               !dep.includes("vendor-pdfjs") &&
-              !dep.includes("vendor-office"),
+              !dep.includes("vendor-docx") &&
+              !dep.includes("vendor-mammoth") &&
+              !dep.includes("vendor-cesium") &&
+              !dep.includes("vendor-a2ui") &&
+              !dep.includes("vendor-mermaid") &&
+              !dep.includes("vendor-cobe"),
           );
         }
         return deps;
       },
     },
     rollupOptions: {
+      input: {
+        index: path.resolve(appDir, "index.html"),
+        cove: path.resolve(appDir, "agent-cove/index.html"),
+      },
+      // Both entrypoints only re-export modules. Follow selected exports without
+      // initializing every Atlas schema and exporter when the shell needs a helper.
+      treeshake: {
+        moduleSideEffects(id) {
+          return !/\/packages\/(?:core|opportunities|storage|agent-contracts)\/(?:src|dist)\/index\.(?:ts|js)$/.test(id.split(path.sep).join("/"));
+        },
+      },
       output: {
+        // A manual group must not capture unassigned shared dependencies. Doing
+        // so made the shell import the whole lazy overlay and phone tool chunks.
+        onlyExplicitManualChunks: true,
         manualChunks(id) {
           if (id.includes("vite/preload-helper")) {
             return "boot-runtime";
           }
-          if (id.startsWith(SIMPLE_ICONS_RESOLVED_PREFIX)) {
-            return "vendor-simple-icons";
-          }
+          // The two virtual icon subsets are consumed by different entrypoints.
+          // Keep provider artwork out of the guest sign-in form.
+          if (id.startsWith(SIMPLE_ICONS_RESOLVED_PREFIX)) return undefined;
           const normalized = id.split(path.sep).join("/");
+          // The server renderer is used only when exporting a PDF. A broad
+          // react-dom chunk would otherwise pull both SSR engines into login.
+          if (/\/node_modules\/react-dom\/(?:cjs\/react-dom-)?server[.-]/.test(normalized)) {
+            return "pdf-static-markup";
+          }
           if (normalized.includes("/node_modules/react/") || normalized.includes("/node_modules/react-dom/") || normalized.includes("/node_modules/scheduler/")) {
             return "vendor-react";
           }
@@ -243,8 +263,25 @@ export default defineConfig({
           if (normalized.includes("/node_modules/pdfjs-dist/")) {
             return "vendor-pdfjs";
           }
-          if (normalized.includes("/node_modules/docx/") || normalized.includes("/node_modules/mammoth/")) {
-            return "vendor-office";
+          if (normalized.includes("/node_modules/docx/")) return "vendor-docx";
+          if (normalized.includes("/node_modules/mammoth/")) return "vendor-mammoth";
+          if (normalized.includes("/node_modules/cesium/") || normalized.includes("/node_modules/@cesium/")) {
+            return "vendor-cesium";
+          }
+          if (
+            normalized.includes("/node_modules/@a2ui/web_core/") ||
+            normalized.includes("/node_modules/lit/") ||
+            normalized.includes("/node_modules/lit-html/") ||
+            normalized.includes("/node_modules/lit-element/") ||
+            normalized.includes("/node_modules/@lit/")
+          ) {
+            return "vendor-a2ui";
+          }
+          if (normalized.includes("/node_modules/mermaid/") || normalized.includes("/node_modules/@mermaid-js/")) {
+            return "vendor-mermaid";
+          }
+          if (normalized.includes("/node_modules/cobe/")) {
+            return "vendor-cobe";
           }
           if (normalized.includes("/node_modules/simple-icons/")) {
             return "vendor-simple-icons";
@@ -258,19 +295,19 @@ export default defineConfig({
           if (normalized.includes("/apps/web/src/components/GlobalWorkspaceOverlays")) {
             return "workspace-overlays";
           }
-          if (normalized.includes("/apps/web/src/components/templates/")) {
-            if (normalized.endsWith(".css") || normalized.includes(".css?")) {
-              return "resume-theme-styles";
-            }
+          // Keep each ?inline stylesheet behind its own theme-family loader.
+          if (normalized.includes("/apps/web/src/components/templates/") && !normalized.includes(".css")) {
             return "template-catalogs";
           }
           if (
             normalized.includes("/apps/web/src/lib/ui-preferences") ||
+            normalized.includes("/apps/web/src/lib/useAnimatedPresence") ||
             normalized.includes("/apps/web/src/themes/workspace-theme") ||
             normalized.includes("/apps/web/src/lib/identity") ||
             normalized.includes("/apps/web/src/lib/runtime-connection") ||
             normalized.includes("/apps/web/src/lib/private-storage") ||
             normalized.includes("/apps/web/src/lib/runtime-mode") ||
+            normalized.includes("/apps/web/src/lib/perf-long-frame") ||
             normalized.includes("/apps/web/src/lib/perf-monitor") ||
             normalized.includes("/apps/web/src/lib/perf-remediation") ||
             normalized.includes("/apps/web/src/lib/desktop-wallpaper") ||
@@ -279,7 +316,10 @@ export default defineConfig({
             normalized.includes("/apps/web/src/components/ConfirmationDialog") ||
             normalized.includes("/apps/web/src/components/ProductMark") ||
             normalized.includes("/apps/web/src/components/atlas/RecoverableModule") ||
+            normalized.includes("/apps/web/src/components/atlas/module-recovery") ||
             // The startup character picker reads this small, runtime-independent mapping.
+            normalized.includes("/apps/web/src/lib/agent-pet-characters") ||
+            normalized.includes("/apps/web/src/lib/public-assets") ||
             normalized.includes("/packages/agent-contracts/src/agent-character-art") ||
             normalized.includes("/packages/agent-contracts/dist/agent-character-art") ||
             normalized.includes("/packages/agent-contracts/src/social-login") ||
@@ -287,12 +327,7 @@ export default defineConfig({
           ) {
             return "boot-runtime";
           }
-          if (normalized.includes("/packages/core/") || normalized.includes("/packages/storage/") || normalized.includes("/packages/agent-contracts/")) {
-            return "better-me-core";
-          }
-          if (normalized.includes("/packages/opportunities/") || normalized.includes("/packages/source-adapters/")) {
-            return "better-me-opportunities";
-          }
+          // The phone review helpers are only needed inside the mirror window.
           if (
             normalized.includes("/apps/web/src/components/desktop/") &&
             !normalized.includes("/DesktopSettings") &&
@@ -304,13 +339,13 @@ export default defineConfig({
             !normalized.includes("/VorkStudioCard") &&
             !normalized.includes("/DesktopWidgetLayer") &&
             !normalized.includes("/IPhoneMirrorWindow") &&
-            !normalized.includes("/PhoneUseCollectorDrawer") &&
+            !normalized.includes("/Phone") &&
+            !normalized.includes("/phone-use-") &&
             !normalized.includes("/WindowedLaunchpad") &&
             !normalized.includes("/desktop-eval-settings.css") &&
             !normalized.includes("/desktop-sources-settings.css") &&
             !normalized.includes("/desktop-widgets.css") &&
             !normalized.includes("/iphone-mirror.css") &&
-            !normalized.includes("/phone-use-collector.css") &&
             !normalized.includes("/windowed-launchpad.css")
           ) {
             return "desktop-shell";
@@ -320,8 +355,7 @@ export default defineConfig({
             normalized.includes("/apps/web/src/components/AgentPetLauncher") ||
             normalized.includes("/apps/web/src/components/AgentWorkflowGuide") ||
             normalized.includes("/apps/web/src/components/AgentGuideCoach") ||
-            normalized.includes("/apps/web/src/components/AgentHelpHome") ||
-            normalized.includes("/apps/web/src/components/AgentReaderTools")
+            normalized.includes("/apps/web/src/components/AgentHelpHome")
           ) {
             return "agent-sidebar-shell";
           }

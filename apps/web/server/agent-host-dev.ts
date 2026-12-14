@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRequire } from "node:module";
@@ -72,10 +73,41 @@ function launchAgentHost(spec: AgentHostStartSpec): StartedAgentHost {
   const lastLine = () => stderr.trim().split("\n").filter(Boolean).at(-1)?.slice(0, 500);
   child.on("error", (error) => { exitMessage = error.message; });
   child.on("exit", (code, signal) => { exitMessage ??= lastLine() || `Agent Host 进程已退出（${signal ?? code ?? "unknown"}）。`; });
+  let stopPromise: Promise<void> | undefined;
+  const stop = (): Promise<void> => {
+    if (stopPromise) return stopPromise;
+    stopPromise = (async () => {
+      if (exitMessage !== undefined || child.exitCode !== null || child.signalCode !== null) return;
+      const exited = once(child, "exit").catch(() => undefined);
+      child.kill("SIGTERM");
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const escalate = new Promise<void>((resolve) => {
+        killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill("SIGKILL"); } catch { /* process already gone */ }
+          }
+          resolve();
+        }, 5_000);
+        killTimer.unref?.();
+      });
+      await Promise.race([exited, escalate]);
+      if (killTimer) clearTimeout(killTimer);
+      if (child.exitCode === null && child.signalCode === null) {
+        await Promise.race([
+          exited,
+          new Promise<void>((resolve) => {
+            const reapTimer = setTimeout(resolve, 500);
+            reapTimer.unref?.();
+          }),
+        ]);
+      }
+    })();
+    return stopPromise;
+  };
   return {
     exited: () => exitMessage !== undefined || child.exitCode !== null || child.signalCode !== null,
     exitError: () => exitMessage ?? lastLine() ?? "Agent Host 进程已退出。",
-    stop: async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); },
+    stop,
   };
 }
 
@@ -95,7 +127,7 @@ export function createDevAgentHostBroker(options: {
   const endpoint = options.endpoint ?? AGENT_HOST_DEV_ENDPOINT;
   const probe = options.probe ?? ((value, origins) => probeAgentHost(value, fetch, origins));
   const start = options.start ?? launchAgentHost;
-  const timeoutMs = options.timeoutMs ?? 30_000;
+  const timeoutMs = options.timeoutMs ?? 60_000;
   const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   let managed: StartedAgentHost | undefined;
   let inflight: Promise<{ endpoint: string }> | undefined;
@@ -264,10 +296,36 @@ export function agentHostDevPlugin(options: {
     configureServer(server) {
       const broker = options.createBroker?.() ?? createDevAgentHostBroker();
       server.middlewares?.use?.(createDevAgentHostMiddleware(broker));
-      const watch = watchDevService(broker, AGENT_HOST_DEV_ORIGINS, options.healthIntervalMs ?? 10_000, (error) => {
-        console.error(`[agent-host-dev] ${sanitizeAgentHostError(error)}`);
-      });
-      return () => { server.httpServer?.once("close", () => { void watch.close(); }); };
+      let watch: ReturnType<typeof watchDevService> | undefined;
+      let closed = false;
+      const startWatching = () => {
+        if (closed || watch) return;
+        watch = watchDevService(broker, AGENT_HOST_DEV_ORIGINS, options.healthIntervalMs ?? 10_000, (error) => {
+          console.error(`[agent-host-dev] ${sanitizeAgentHostError(error)}`);
+        });
+      };
+      const stopWatching = () => {
+        if (closed) return;
+        closed = true;
+        server.httpServer?.off("listening", startWatching);
+        if (watch) {
+          void watch.close();
+        } else {
+          void broker.close();
+        }
+      };
+      if (server.httpServer?.listening === false) {
+        server.httpServer.once("listening", startWatching);
+      } else {
+        startWatching();
+      }
+      return () => {
+        if (server.httpServer) {
+          server.httpServer.once("close", stopWatching);
+        } else {
+          stopWatching();
+        }
+      };
     },
   };
 }

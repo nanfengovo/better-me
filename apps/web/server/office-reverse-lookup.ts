@@ -1,12 +1,12 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { load } from "cheerio";
 import { z } from "zod";
 import { gcj02ToWgs84, resolveAmapApiKey } from "../../../apps/job-service/src/office-address-provider";
 import { resolveJobAtlasDataDirectory } from "./job-atlas-paths";
-import { getNetworkFetch } from "./network-proxy";
+import { getNetworkOperation } from "./network-proxy";
 import { ControlledEgressError, guardedFetchText, type EgressDnsResolver } from "./controlled-egress";
 
 export const ALLOWED_DETAIL_FETCH_DOMAINS = [
@@ -372,8 +372,15 @@ function writeDiskCache(cache: Record<string, CacheEntry>, dataDir: string, forc
   const prev = diskCacheWriteQueue.get(file) ?? Promise.resolve();
   const next = prev
     .then(async () => {
+      const tmpFile = `${file}.${process.pid}.${randomUUID()}.tmp`;
       await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-      await writeFile(file, payload, { encoding: "utf8", mode: 0o600 });
+      try {
+        await writeFile(tmpFile, payload, { encoding: "utf8", mode: 0o600 });
+        await rename(tmpFile, file);
+      } catch (error) {
+        await rm(tmpFile, { force: true }).catch(() => undefined);
+        throw error;
+      }
     })
     .catch(() => {
       // Cache persistence is best-effort.
@@ -1289,7 +1296,8 @@ export async function reverseLookupJobOffice(
   const startedAt = (deps.now ?? Date.now)();
   const input = ReverseOfficeLookupJobInputSchema.parse(rawInput);
   const now = deps.now ?? Date.now;
-  const fetcher = deps.fetch ?? (await getNetworkFetch());
+  const networkOp = deps.fetch ? undefined : await getNetworkOperation();
+  const fetcher = deps.fetch ?? networkOp!.fetch;
   const dataDir = resolveReverseLookupDataDir(deps.dataDirectory);
   const amapKey = resolveAmapApiKey(deps.amapKey, dataDir);
 
@@ -1555,13 +1563,16 @@ export async function reverseLookupJobOffice(
   const hasHighConfidence = () => allCandidates.some((c) => c.tier === "jd-text" || c.tier === "posting-detail");
   if (!hasHighConfidence() && input.allowDetailFetch !== false && input.listingUrl && /^https?:\/\//i.test(input.listingUrl)) {
     try {
+      const useProxyFetcher = Boolean(
+        deps.fetch || (networkOp && networkOp.routeFor(new URL(input.listingUrl)).proxyUrl),
+      );
       const res = await guardedFetchText(input.listingUrl, {
         headers: WEB_HEADERS,
         signal: buildTimedSignal(undefined, 5500),
         allowedDomains: ALLOWED_DETAIL_FETCH_DOMAINS,
         maxRedirects: 3,
         maxBytes: 2 * 1024 * 1024,
-        fetcher: (u, init) => fetcher(u, init),
+        ...(useProxyFetcher ? { fetcher: (u, init) => fetcher(u, init) } : {}),
         resolveDns: deps.resolveDns,
       });
       if (res.ok) {
@@ -1879,13 +1890,23 @@ export function saveLocalAmapKey(rawKey: string, dataDirectory = resolveReverseL
   const keyFile = join(dataDirectory, "amap.key");
   mkdirSync(dataDirectory, { recursive: true, mode: 0o700 });
   invalidAmapKeyCache.clear();
+  const writeKeyAtomic = (content: string) => {
+    const tmpFile = `${keyFile}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(tmpFile, content, { encoding: "utf8", mode: 0o600 });
+      renameSync(tmpFile, keyFile);
+    } catch (error) {
+      try { rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
+      throw error;
+    }
+  };
   if (!trimmed) {
-    writeFileSync(keyFile, "", { encoding: "utf8", mode: 0o600 });
+    writeKeyAtomic("");
     return readAmapKeyStatus(dataDirectory);
   }
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(trimmed)) {
     throw new Error("高德 Web 服务 Key 格式无效，应为 16–128 位字母或数字。");
   }
-  writeFileSync(keyFile, `${trimmed}\n`, { encoding: "utf8", mode: 0o600 });
+  writeKeyAtomic(`${trimmed}\n`);
   return readAmapKeyStatus(dataDirectory);
 }

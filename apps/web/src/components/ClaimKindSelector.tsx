@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useId, useSyncExternalStore } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useId, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, Plus, Check, X, Sparkles, Tag, Trash2 } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { captureIdentityLease, currentPrincipal, privateStorage } from "../lib/identity";
@@ -121,14 +122,62 @@ export function ClaimKindSelector({
   const [isAddingCustom, setIsAddingCustom] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
+  const [popoverCoords, setPopoverCoords] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    openUp: boolean;
+  }>({ left: 0, top: 0, openUp: false });
+
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    const updatePosition = () => {
+      const anchor = containerRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const menuWidth = 256;
+      const estimatedHeight = 328;
+      const viewportW = window.innerWidth;
+      const viewportH = window.innerHeight;
+      const spaceBelow = viewportH - rect.bottom;
+      const openUp = spaceBelow < estimatedHeight && rect.top > spaceBelow;
+      const clampedLeft = Math.max(8, Math.min(rect.left, viewportW - menuWidth - 8));
+      if (openUp) {
+        setPopoverCoords({
+          left: clampedLeft,
+          bottom: Math.max(8, viewportH - rect.top + 6),
+          openUp: true,
+        });
+      } else {
+        setPopoverCoords({
+          left: clampedLeft,
+          top: rect.bottom + 6,
+          openUp: false,
+        });
+      }
+    };
+    updatePosition();
+    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("resize", updatePosition);
+    return () => {
+      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("resize", updatePosition);
+    };
+  }, [isOpen]);
 
   // Close dropdown when clicking outside or pressing Escape
   useEffect(() => {
     if (!isOpen) return;
     const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!popoverRef.current || !popoverRef.current.contains(target))
+      ) {
         setIsOpen(false);
         setIsAddingCustom(false);
       }
@@ -206,7 +255,7 @@ export function ClaimKindSelector({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-label={ariaLabel ?? t("选择要点类别", "Select entry category")}
-        className={`agent-btn-press group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-all cursor-pointer shadow-2xs select-none ${
+        className={`agent-btn-press group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer shadow-2xs select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/35 ${
           isOpen
             ? "border-emerald-500 ring-2 ring-emerald-500/20 bg-emerald-50/60 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
             : "border-slate-200 dark:border-slate-700 bg-white dark:bg-[#27282f] text-slate-800 dark:text-slate-100 hover:border-emerald-400 dark:hover:border-emerald-500/50 hover:bg-slate-50 dark:hover:bg-[#2e3038]"
@@ -224,13 +273,24 @@ export function ClaimKindSelector({
         />
       </button>
 
-      {/* Custom Elevated Dropdown Popover */}
-      {isOpen && (
-        <div
-          id={listboxId}
-          role="listbox"
-          className="absolute left-0 mt-1.5 w-64 max-h-80 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#27282f] shadow-xl z-50 p-1.5 space-y-2 text-xs agent-custom-scrollbar animate-in fade-in zoom-in-95 duration-100"
-        >
+      {/* Custom Elevated Dropdown Popover (portaled to body to escape claim card stacking contexts) */}
+      {isOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            id={listboxId}
+            role="listbox"
+            style={{
+              left: `${popoverCoords.left}px`,
+              ...(popoverCoords.openUp
+                ? { bottom: `${popoverCoords.bottom ?? 8}px` }
+                : { top: `${popoverCoords.top ?? 0}px` }),
+            }}
+            className={`fixed w-64 max-h-80 ${
+              popoverCoords.openUp ? "origin-bottom-left" : "origin-top-left"
+            } overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#27282f] shadow-2xl z-[220] p-1.5 space-y-2 text-xs agent-custom-scrollbar animate-in fade-in zoom-in-95 duration-150`}
+          >
           {/* Section 1: Standard Kinds */}
           <div>
             <div className="px-2 py-1 text-[10px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-wider">
@@ -246,7 +306,7 @@ export function ClaimKindSelector({
                     role="option"
                     aria-selected={isSelected}
                     onClick={() => handleSelect(opt.id)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer text-left ${
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors duration-150 cursor-pointer text-left ${
                       isSelected
                         ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/30"
                         : "hover:bg-slate-100 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-200"
@@ -279,7 +339,7 @@ export function ClaimKindSelector({
                     role="option"
                     aria-selected={isSelected}
                     onClick={() => handleSelect(opt.label)}
-                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer text-left ${
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors duration-150 cursor-pointer text-left ${
                       isSelected
                         ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/30"
                         : "hover:bg-slate-100 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-200"
@@ -312,7 +372,7 @@ export function ClaimKindSelector({
                       onClick={() => handleSelect(customKind)}
                       role="option"
                       aria-selected={isSelected}
-                      className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition cursor-pointer text-left ${
+                      className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors duration-150 cursor-pointer text-left ${
                         isSelected
                           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-500/30"
                           : "hover:bg-slate-100 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-200"
@@ -328,7 +388,7 @@ export function ClaimKindSelector({
                           type="button"
                           onClick={(e) => handleDeleteCustomKind(customKind, e)}
                           title={t("删除此自定义分类", "Delete this category")}
-                          className="opacity-0 group-hover:opacity-100 hover:text-rose-500 p-0.5 rounded transition"
+                          className="opacity-0 group-hover:opacity-100 hover:text-rose-500 p-0.5 rounded transition-[opacity,color] duration-150"
                         >
                           <Trash2 size={11} />
                         </button>
@@ -365,7 +425,7 @@ export function ClaimKindSelector({
                     type="button"
                     onClick={handleAddCustomKind}
                     disabled={!newKindInput.trim()}
-                    className="agent-btn-press px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs disabled:opacity-40 transition cursor-pointer"
+                    className="agent-btn-press px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs disabled:opacity-40 cursor-pointer"
                   >
                     {t("确定", "Add")}
                   </button>
@@ -382,15 +442,16 @@ export function ClaimKindSelector({
               <button
                 type="button"
                 onClick={() => setIsAddingCustom(true)}
-                className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 hover:border-emerald-500 hover:bg-emerald-50/50 dark:hover:bg-emerald-500/10 text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-300 text-xs font-semibold transition cursor-pointer"
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-dashed border-slate-300 dark:border-slate-600 hover:border-emerald-500 hover:bg-emerald-50/50 dark:hover:bg-emerald-500/10 text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-300 text-xs font-semibold transition-colors duration-150 cursor-pointer"
               >
                 <Plus size={13} />
                 <span>{t("+ 自定义类别...", "+ Custom Category...")}</span>
               </button>
             )}
           </div>
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }

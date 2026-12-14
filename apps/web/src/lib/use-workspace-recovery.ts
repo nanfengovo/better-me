@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { z } from "zod";
+import type { ChatMessage } from "../services/agent-client";
 import { capturePrivateStorage, privateKey } from "./private-storage";
 
 // Failed local writes must survive React unmounts too. This is only a same-process
@@ -7,11 +8,154 @@ import { capturePrivateStorage, privateKey } from "./private-storage";
 type RetainedDraft = { value: unknown; raw: string | null; error: string; blocked: boolean; owner: string };
 const retainedDrafts = new Map<string, RetainedDraft>();
 
+// An A2UI continuation may replay the submitted data model in its surface.
+// Keep that card in the live view and the private task only. Message IDs and
+// text remain aligned for the next turn, including inside archived threads.
+function publicChatHistory(this: object, key: string, value: unknown): unknown {
+  // The protocol also contains arbitrary nested "messages" fields. Only project
+  // the outer conversation or thread, never reinterpret component data.
+  if (key !== "messages" || !Array.isArray(value) || !("inputMessage" in this || "draft" in this)) return value;
+  const messages: ChatMessage[] = value;
+  return messages.map((message, index) => {
+    const previous = messages[index - 1];
+    if (message?.role !== "assistant" || previous?.role !== "user" || !previous.submittedA2ui ||
+        !Array.isArray(message.actions) || !message.actions.some(action => action?.type === "a2ui")) return message;
+    // Other cards use their original action index for reviews and confirmations.
+    return { ...message, actions: message.actions.map(action => action?.type === "a2ui" ? { type: "a2ui" } : action) };
+  });
+}
+
+// Cache pre-serialized JSON fragments for heavy immutable collection references (e.g. 500+ chat messages)
+// so single-keystroke draft updates remain O(1) while producing byte-for-byte identical localStorage envelopes.
+const plainJsonFragmentCache = new WeakMap<object, string>();
+const journalMessagesJsonCache = new WeakMap<readonly unknown[], string>();
+
+const HEAVY_COLLECTION_KEYS = new Set(["messages", "threads", "conversations", "matches", "jobDrafts"]);
+
+function serializeHeavyField(
+  parentObj: Record<string, unknown>,
+  fieldKey: string,
+  fieldVal: unknown,
+  journal: typeof publicChatHistory | undefined,
+): string {
+  if (!fieldVal || typeof fieldVal !== "object") {
+    return JSON.stringify(fieldVal);
+  }
+  if (journal && fieldKey === "messages" && Array.isArray(fieldVal) && ("inputMessage" in parentObj || "draft" in parentObj)) {
+    let cached = journalMessagesJsonCache.get(fieldVal);
+    if (cached === undefined) {
+      const projected = publicChatHistory.call(parentObj, "messages", fieldVal);
+      cached = JSON.stringify(projected);
+      journalMessagesJsonCache.set(fieldVal, cached);
+    }
+    return cached;
+  }
+  if (journal && fieldKey === "threads" && Array.isArray(fieldVal)) {
+    let cached = journalMessagesJsonCache.get(fieldVal);
+    if (cached === undefined) {
+      cached = JSON.stringify(fieldVal, journal);
+      journalMessagesJsonCache.set(fieldVal, cached);
+    }
+    return cached;
+  }
+  let cached = plainJsonFragmentCache.get(fieldVal);
+  if (cached === undefined) {
+    cached = JSON.stringify(fieldVal, journal);
+    plainJsonFragmentCache.set(fieldVal, cached);
+  }
+  return cached;
+}
+
+function serializeRecoveryEnvelope(
+  next: unknown,
+  journal: typeof publicChatHistory | undefined,
+): string {
+  if (!next || typeof next !== "object" || Array.isArray(next)) {
+    return JSON.stringify({ version: 1, value: next }, journal);
+  }
+  const rec = next as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const k of Object.keys(rec)) {
+    const v = rec[k];
+    if (v === undefined) continue;
+    const encodedVal = HEAVY_COLLECTION_KEYS.has(k)
+      ? serializeHeavyField(rec, k, v, journal)
+      : JSON.stringify(v, journal);
+    if (encodedVal === undefined) continue;
+    parts.push(`${JSON.stringify(k)}:${encodedVal}`);
+  }
+  return `{"version":1,"value":{${parts.join(",")}}}`;
+}
+
+function shallowStructurallyIdentical(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) || Array.isArray(b)) {
+    return false;
+  }
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  const keysA = Object.keys(recA);
+  const keysB = Object.keys(recB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const k = keysA[i]!;
+    if (!Object.prototype.hasOwnProperty.call(recB, k) || !Object.is(recA[k], recB[k])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseRecoveryIncrementally<T>(
+  schema: z.ZodType<T>,
+  previousValidated: T,
+  candidate: unknown,
+): T {
+  if (
+    schema instanceof z.ZodObject &&
+    previousValidated &&
+    typeof previousValidated === "object" &&
+    !Array.isArray(previousValidated) &&
+    candidate &&
+    typeof candidate === "object" &&
+    !Array.isArray(candidate)
+  ) {
+    const shape = schema.shape as Record<string, z.ZodTypeAny>;
+    const prevRec = previousValidated as Record<string, unknown>;
+    const candRec = candidate as Record<string, unknown>;
+    const candKeys = Object.keys(candRec);
+    // Fall back to full schema.parse if unknown keys exist or required keys were deleted
+    const allKnown = candKeys.every((k) => Object.prototype.hasOwnProperty.call(shape, k));
+    const allShapePresent = Object.keys(shape).every(
+      (k) => Object.prototype.hasOwnProperty.call(candRec, k) || prevRec[k] === undefined,
+    );
+    if (allKnown && allShapePresent) {
+      let anyChanged = false;
+      const out: Record<string, unknown> = {};
+      for (const k of Object.keys(shape)) {
+        if (!Object.prototype.hasOwnProperty.call(candRec, k) && !Object.prototype.hasOwnProperty.call(prevRec, k)) {
+          continue;
+        }
+        const nextFieldVal = candRec[k];
+        if (Object.is(nextFieldVal, prevRec[k])) {
+          out[k] = prevRec[k];
+        } else {
+          anyChanged = true;
+          out[k] = shape[k]!.parse(nextFieldVal);
+        }
+      }
+      return (anyChanged ? out : previousValidated) as T;
+    }
+  }
+  return schema.parse(candidate);
+}
+
 /** Synchronous, owner-scoped UI journal. Never stores credentials or grants and
  * never starts work on restore. Callers must key their session by workspace. */
 export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initial: () => NoInfer<T>) {
   const [scope] = useState(() => {
     const storage = capturePrivateStorage();
+    const journal = /^(advisor|companion|jd-drawer):/.test(key) ? publicChatHistory : undefined;
     const storageKey = `betterme.recovery.v1:${key}`;
     const eventKey = privateKey(storageKey), owner = privateKey("");
     let raw: string | null = null, value = initial(), error = "", blocked = false;
@@ -32,15 +176,29 @@ export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initi
       raw = retained.raw;
     }
     if (error) retainedDrafts.set(eventKey, { value, raw, error, blocked, owner });
-    return { storage, storageKey, eventKey, owner, raw, value, error, blocked, restored: raw !== null && !error };
+    return { storage, storageKey, eventKey, owner, raw, value, error, blocked, journal, restored: raw !== null && !error };
   });
   const [value, setValue] = useState(scope.value);
   const [error, setError] = useState(scope.error);
   const current = useRef({ value: scope.value, raw: scope.raw, error: scope.error, blocked: scope.blocked });
   const set = useCallback<Dispatch<SetStateAction<T>>>((change) => {
     const previous = current.current;
-    const next = schema.parse(typeof change === "function" ? (change as (value: T) => T)(previous.value) : change);
-    if (JSON.stringify(next) === JSON.stringify(previous.value)) return;
+    const candidate = typeof change === "function" ? (change as (value: T) => T)(previous.value) : change;
+    if (shallowStructurallyIdentical(candidate, previous.value)) return;
+    const next = parseRecoveryIncrementally(schema, previous.value, candidate);
+    if (shallowStructurallyIdentical(next, previous.value)) return;
+    // Compare live unredacted state when heavy collections changed or when a2ui state may differ from journal
+    if (
+      !Object.is(
+        (next as Record<string, unknown> | null)?.messages,
+        (previous.value as Record<string, unknown> | null)?.messages,
+      ) &&
+      JSON.stringify(next) === JSON.stringify(previous.value)
+    ) {
+      return;
+    }
+    const raw = serializeRecoveryEnvelope(next, scope.journal);
+    if (raw === previous.raw && JSON.stringify(next) === JSON.stringify(previous.value)) return;
     previous.value = next;
     setValue(next);
     if (previous.blocked) {
@@ -53,7 +211,6 @@ export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initi
         previous.blocked = true;
         throw new Error("另一窗口已更新记录，本页未覆盖对方内容。请下载本页备份，再刷新页面核对。");
       }
-      const raw = JSON.stringify({ version: 1, value: next });
       scope.storage.setItem(scope.storageKey, raw);
       previous.raw = raw; previous.error = ""; setError("");
       retainedDrafts.delete(scope.eventKey);
@@ -95,7 +252,7 @@ export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initi
   }, [scope]);
   const download = () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, value: current.current.value,
-      ...(scope.blocked && scope.raw ? { unreadableOriginal: scope.raw } : {}) }, null, 2)], { type: "application/json" }));
+      ...(scope.blocked && scope.raw ? { unreadableOriginal: scope.raw } : {}) }, scope.journal, 2)], { type: "application/json" }));
     const link = document.createElement("a"); link.href = url; link.download = "betterme-workspace-recovery.json"; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };

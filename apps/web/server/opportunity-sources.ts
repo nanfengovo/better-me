@@ -1,7 +1,7 @@
 import { greenhousePosting, leverDescription, leverLocations, leverSalary, sourcePlainText, sourceTimeValue, sourceWorkMode, tencentSearchPosting } from "@better-me/source-adapters";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
-import type { OpportunityInput, WorkMode } from "../src/lib/opportunities";
+import type { PostingInput as OpportunityInput, WorkMode } from "../src/lib/opportunity-posting";
 import { getNetworkFetch } from "./network-proxy";
 
 const MAX_REQUEST_BYTES = 32_000;

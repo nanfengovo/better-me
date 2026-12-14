@@ -6,8 +6,10 @@ import { showResumeEditor } from "../lib/agent-navigation";
 import { openSystemSettings } from "../lib/settings-navigation";
 import type { PreviewFollowChannel, PreviewFollowTarget } from "../lib/preview-follow";
 import { createIssueNavigation, type IssueNavigationRequest } from "../lib/issue-navigation";
-import { emitShellEvent } from "../lib/shell-bus";
-import { opportunityDecisionCareerJob } from "../lib/opportunities";
+import { emitShellEvent, useShellEvent } from "../lib/shell-bus";
+import { findMatchingOpportunity, opportunityDecisionCareerJob, peekOpportunityLibrary, saveOpportunityLibrary, setOpportunityStarred } from "../lib/opportunities";
+import type { AtlasJobAction } from "../components/atlas/client";
+import type { OpportunityActionTarget } from "../lib/continuity-inbox";
 import { writingTargetKey, type WritingSource } from "../lib/resume-copilot";
 import { buildWorkspaceCommandItems } from "../lib/command-palette-items";
 import { isMacPlatform, type ShortcutMap } from "../lib/shortcuts";
@@ -49,6 +51,7 @@ export interface UseAppNavigationAndShortcutsParams {
   setWorkspaceTab: (next: WorkspaceTab | ((prev: WorkspaceTab) => WorkspaceTab)) => void;
   setAgentMode: (next: AgentWorkspaceMode) => void;
   commitPendingUpdate: () => void;
+  selectJobBase: (jobId: string) => void;
   setActionError: Dispatch<SetStateAction<string>>;
   shortcuts: ShortcutMap;
   isCommandPaletteOpen: boolean;
@@ -96,6 +99,7 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
     setWorkspaceTab,
     setAgentMode,
     commitPendingUpdate,
+    selectJobBase,
     setActionError,
     shortcuts,
     isCommandPaletteOpen,
@@ -138,7 +142,7 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
   const [mockInterviewTrainingSeed, setMockInterviewTrainingSeed] = useState<TrainingMockInterviewSource>();
   const [jobSearch, setJobSearch] = useState<{ initialMessage?: string }>();
   const [opportunitySeed, setOpportunitySeed] = useState<OpportunitySeed | null>(null);
-  const [focusedOpportunityId, setFocusedOpportunityId] = useState<string | null>(null);
+  const [opportunityFocus, setOpportunityFocus] = useState<{ jobId: string; target?: OpportunityActionTarget }>();
   const [writingFocus, setWritingFocus] = useState<{ key: string; experienceId?: string; locale: "zh" | "en"; requestId: number } | null>(null);
   const [resumeSelectionReference, setResumeSelectionReference] = useState<ResumeTextReference | null>(null);
 
@@ -264,7 +268,7 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
     const target = event.target;
     if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement || target instanceof HTMLButtonElement || target instanceof HTMLSelectElement) return;
     if (!(target instanceof Element) || !target.closest(".resume-workspace-body")) return;
-    if (target.closest("textarea, input, button, select")) return;
+    if (target.closest("textarea, input, button, select, [data-chat-reply]")) return;
     const text = window.getSelection()?.toString().trim();
     if (!text) { setResumeSelectionReference(null); return; }
     const anchor = target.closest<HTMLElement>("[data-editor-anchor]")?.dataset.editorAnchor ?? target.closest<HTMLElement>("[data-preview-anchor]")?.dataset.previewAnchor;
@@ -293,30 +297,69 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
   }, [commitPendingUpdate, setPage, setWorkspaceTab]);
   const handleOpenBackgroundWatch = useCallback(() => openBackgroundWatch(), [openBackgroundWatch]);
   const handleSeedConsumed = useCallback(() => setOpportunitySeed(null), []);
-  const handleFocusOpportunityConsumed = useCallback(() => setFocusedOpportunityId(null), []);
+  const handleFocusOpportunityConsumed = useCallback(() => setOpportunityFocus(undefined), []);
   const handleOpenJdModal = useCallback(() => { commitPendingUpdate(); setIsJdMatchOpen(true); }, [commitPendingUpdate, setIsJdMatchOpen]);
   const handleOpenOpportunitySources = useCallback(() => navigatePage("opportunities"), [navigatePage]);
   const handleOpenJobSearchBlank = useCallback(() => openJobSearch(), [openJobSearch]);
   const handleOpenMicroApp = useCallback((app: Parameters<typeof emitShellEvent>[1]) => { emitShellEvent("betterme:open-micro-app", app as never); }, []);
   const handleAnalyzeOpportunityRecord = useCallback(
     (job: Parameters<typeof opportunityDecisionCareerJob>[0] & { location: { city?: string; region?: string }; salaryText?: string }) => {
+      selectJobBase(job.id);
       openAgentWorkspace({
         ...opportunityDecisionCareerJob(job),
+        opportunityId: job.id,
         location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
         salary: job.salaryText || undefined,
       });
     },
-    [openAgentWorkspace],
+    [openAgentWorkspace, selectJobBase],
   );
-  const handleOpenOpportunityFromHome = useCallback((job: { id: string }) => { setFocusedOpportunityId(job.id); navigatePage("opportunities"); }, [navigatePage]);
+  const handleOpenOpportunityFromHome = useCallback((job: { id: string }, target?: OpportunityActionTarget) => {
+    setOpportunityFocus({ jobId: job.id, target });
+    navigatePage("opportunities");
+  }, [navigatePage]);
+  useShellEvent("betterme:open-opportunity", ({ jobId }) => {
+    setJobSearch(undefined);
+    setIsJdMatchOpen(false);
+    handleOpenOpportunityFromHome({ id: jobId });
+  });
   const handleOpenHomeResumeDiscovery = useCallback(() => { navigatePage("resume"); openResumeDiscovery(); }, [navigatePage, openResumeDiscovery]);
   const handleOpenHomeInventory = useCallback(() => { navigatePage("resume"); openInventory(); }, [navigatePage, openInventory]);
-  const handleSaveAtlasOpportunity = useCallback((seed: OpportunitySeed) => { setOpportunitySeed(seed); navigatePage("opportunities"); }, [navigatePage]);
+  const handleSaveAtlasOpportunity = useCallback((seed: OpportunitySeed & { opportunityId?: string }) => {
+    if (!seed.opportunityId) {
+      setOpportunitySeed(seed);
+      navigatePage("opportunities");
+      return;
+    }
+    try {
+      const { library, error } = peekOpportunityLibrary();
+      if (error) throw Error(error);
+      const restored = setOpportunityStarred(library, seed.opportunityId, true);
+      if (restored !== library) {
+        saveOpportunityLibrary(restored);
+        emitShellEvent("betterme:opportunities-updated");
+      }
+      handleOpenOpportunityFromHome({ id: seed.opportunityId });
+    } catch (failure) {
+      setActionError(failure instanceof Error ? failure.message : t("请重新读取机会库。", "Reload your opportunities."));
+    }
+  }, [navigatePage, handleOpenOpportunityFromHome, setActionError, t]);
   const handleAnalyzeAtlasItem = useCallback(
-    (item: { jobTitle: string; company: string; text: string; url?: string; platform?: string }) => {
-      openAgentWorkspace({ title: item.jobTitle, company: item.company, description: item.text, sourceUrl: item.url, sourcePlatform: item.platform });
+    (item: AtlasJobAction) => {
+      const { library, error } = peekOpportunityLibrary();
+      const existing = item.opportunityId ? library.jobs.find(row => row.id === item.opportunityId)
+        : findMatchingOpportunity(library.jobs, { sourceJobId: item.sourceJobId, sourcePlatform: item.platform, sourceUrl: item.url });
+      if (item.opportunityId && (!existing || error)) {
+        setActionError(error ?? t("原岗位已移除，请重新读取机会库。", "The saved job was removed. Reload your opportunities."));
+        return;
+      }
+      if (existing && (item.opportunityId || existing.description === item.text && existing.title === item.jobTitle && existing.company === item.company)) {
+        handleAnalyzeOpportunityRecord(existing);
+        return;
+      }
+      openAgentWorkspace({ id: item.sourceJobId, title: item.jobTitle, company: item.company, description: item.text, sourceUrl: item.url, sourcePlatform: item.platform });
     },
-    [openAgentWorkspace],
+    [openAgentWorkspace, handleAnalyzeOpportunityRecord, setActionError, t],
   );
   const handleOpenProjectUnderstanding = useCallback(() => {
     preloadWorkspacePage("agent");
@@ -329,10 +372,14 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
   const handleNavigateBackToResumeContent = useCallback(() => { navigatePage("resume"); switchWorkspaceTab("content"); }, [navigatePage, switchWorkspaceTab]);
   const handleSaveAgentOpportunity = useCallback(
     (job: DrawerJobContext) => {
+      if (job.opportunityId) {
+        handleOpenOpportunityFromHome({ id: job.opportunityId });
+        return;
+      }
       setOpportunitySeed({ token: crypto.randomUUID(), title: job.title, company: job.company, description: job.description, sourceJobId: job.id, sourceUrl: job.sourceUrl, sourcePlatform: job.sourcePlatform });
       navigatePage("opportunities");
     },
-    [navigatePage],
+    [navigatePage, handleOpenOpportunityFromHome],
   );
   const handleAnalyzeAutopilotJob = useCallback(
     (job: { id: string; title: string; company: string; location: { city?: string; region?: string }; salaryText?: string; description: string; sourceUrl?: string; sourcePlatform?: string }) => {
@@ -445,7 +492,8 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
     setJobSearch,
     opportunitySeed,
     setOpportunitySeed,
-    focusedOpportunityId,
+    focusedOpportunityId: opportunityFocus?.jobId,
+    focusAction: opportunityFocus?.target,
     writingFocus,
     resumeSelectionReference,
     setResumeSelectionReference,

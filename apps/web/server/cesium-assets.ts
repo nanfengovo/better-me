@@ -39,8 +39,32 @@ function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
     return trimmed === "*" || trimmed === etag || trimmed === `W/${etag}`;
   });
 }
+/** Cesium's ES modules retain the SDK's opt-in debug assertions. Honor only
+ * paired SDK release markers. Leave unfamiliar/malformed input unchanged. */
+export function cesiumReleaseSource(code: string, id: string): string | undefined {
+  if (!code.includes("//>>includeStart") ||
+    !/\/node_modules\/@cesium\/(?:core|engine)\/Source\/.*\.js$/.test(id.replaceAll("\\", "/"))) return;
+  const marker = /^[ \t]*\/\/>>include(Start\((?:'debug'|"debug"), pragmas\.debug\)|End\((?:'debug'|"debug")\));?[ \t]*\r?$/gm;
+  const kept: string[] = [];
+  let start = 0, depth = 0;
+  for (const match of code.matchAll(marker)) {
+    if (match[1]!.startsWith("Start")) {
+      if (!depth) kept.push(code.slice(start, match.index));
+      depth++;
+    } else {
+      if (!depth) return;
+      depth--;
+      if (!depth) start = match.index + match[0].length;
+    }
+  }
+  if (depth || !start) return;
+  kept.push(code.slice(start));
+  return kept.join("");
+}
+
 /** Exact SDK-owned static files, identical in dev/build/subpath deployments; not a proxy. */
 export function cesiumAssetsPlugin(): Plugin {
+  let release = false;
   let files: Promise<Map<string, Uint8Array>> | undefined;
   let servedCache: Promise<Map<string, CachedCesiumAsset>> | undefined;
   const assets = () => files ??= collectCesiumAssets();
@@ -55,6 +79,12 @@ export function cesiumAssetsPlugin(): Plugin {
   });
   return {
     name: "better-me-cesium-assets",
+    configResolved(config) { release = config.command === "build" && config.isProduction; },
+    transform(code, id) {
+      if (!release) return;
+      const source = cesiumReleaseSource(code, id);
+      return source === undefined ? undefined : { code: source, map: null };
+    },
     config(config) { return { define: { CESIUM_BASE_URL: JSON.stringify(`${(config.base ?? "/").replace(/\/?$/, "/")}cesium/`) } }; },
     async generateBundle() { for (const [fileName, source] of await assets()) this.emitFile({ type: "asset", fileName: `cesium/${fileName}`, source }); },
     configureServer(server) {

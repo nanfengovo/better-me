@@ -98,7 +98,8 @@ function createStaticAndProxyGateway(distDir, agentOrigin) {
         });
         const responseHeaders = {};
         upstream.headers.forEach((value, key) => {
-          if (key.toLowerCase() === "transfer-encoding") return;
+          // Node fetch has already decoded the Host's compressed response.
+          if (["transfer-encoding", "content-encoding", "content-length"].includes(key.toLowerCase())) return;
           responseHeaders[key] = value;
         });
         const setCookie = upstream.headers.getSetCookie?.() ?? [];
@@ -384,4 +385,5 @@ async function main() {
   }
 }
 
-await main();
+export { allocatePort, createMockOpenAiServer, createStaticAndProxyGateway, findChromeExecutable };
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

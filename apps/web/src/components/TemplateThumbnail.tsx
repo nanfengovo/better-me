@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { memo, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ProjectedResume } from "@better-me/core";
 import type { UiLocale } from "../lib/ui-preferences";
 import { ResumeTemplate, type ResumeTemplateId } from "./ResumeTemplate";
@@ -79,8 +79,17 @@ const CATALOGUE_RESUMES: Record<UiLocale, ProjectedResume> = {
 };
 
 /** The actual paper renderer at A4 size, scaled into a noninteractive viewport. */
-export const TemplateThumbnail = memo(function TemplateThumbnail({ id, locale }: { id: ResumeTemplateId; locale: UiLocale }) {
+export const TemplateThumbnail = memo(function TemplateThumbnail({ id, locale, index = 0 }: { id: ResumeTemplateId; locale: UiLocale; index?: number }) {
   const viewport = useRef<HTMLSpanElement>(null);
+  const immediate = index < 4 || typeof window === "undefined" || (typeof navigator !== "undefined" && /HappyDOM/i.test(navigator.userAgent || ""));
+  const [awake, setAwake] = useState(immediate);
+  useEffect(() => {
+    if (awake) return;
+    const raf = window.requestAnimationFrame(() => {
+      startTransition(() => setAwake(true));
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [awake]);
   const sampleResume = useMemo(
     () => ({
       ...CATALOGUE_RESUMES[locale],
@@ -107,6 +116,6 @@ export const TemplateThumbnail = memo(function TemplateThumbnail({ id, locale }:
   }, []);
 
   return <span className="template-thumbnail" ref={viewport} aria-hidden="true" inert>
-    <span className="template-thumbnail-sheet"><ResumeTemplate resume={sampleResume} templateId={id} showAvatar={false} decorative /></span>
+    {awake && <span className="template-thumbnail-sheet"><ResumeTemplate resume={sampleResume} templateId={id} showAvatar={false} decorative /></span>}
   </span>;
 });

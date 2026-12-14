@@ -31,6 +31,7 @@ import type { JdSelectionState } from "./components/GlobalWorkspaceOverlays";
 import { KeepAliveSlot, useAfterPaintValue } from "./app-shell/KeepAliveSlot";
 import { StudioBootShell } from "./app-shell/StudioBootShell";
 import { AppWorkspaceStage } from "./app-shell/AppWorkspaceStage";
+import { DeferredBackgroundJobWatch } from "./app-shell/DeferredBackgroundJobWatch";
 import {
   AccountControlsSlot,
   AppRecoveryScreen,
@@ -40,10 +41,9 @@ import {
 } from "./app-shell/AppStatusFooter";
 import { useAppCareerOrchestration } from "./app-shell/useAppCareerOrchestration";
 import { useAppNavigationAndShortcuts } from "./app-shell/useAppNavigationAndShortcuts";
-import { scheduleIdleWorkspaceWarmup } from "./app-shell/workspace-preload";
+import { preloadWorkspacePage, scheduleIdleWorkspaceWarmup } from "./app-shell/workspace-preload";
 import { isPerfMonitorOpen, setPerfWorkspace, subscribePerfMonitor } from "./lib/perf-monitor";
 
-const BackgroundJobWatchCenter = lazy(() => import("./components/BackgroundJobWatch").then(module => ({ default: module.BackgroundJobWatchCenter })));
 const PerfMonitorOverlay = lazy(() => import("./app-shell/PerfMonitorOverlay").then(module => ({ default: module.PerfMonitorOverlay })));
 const identityClone = <T,>(value: T): T => value;
 
@@ -85,11 +85,13 @@ export function App() {
   const [growthInitialized, setGrowthInitialized] = useState(page === "growth" || (page === "agent" && agentMode === "growth"));
   const [autopilotInitialized, setAutopilotInitialized] = useState(page === "autopilot");
   const [agentAdvisorInitialized, setAgentAdvisorInitialized] = useState(page === "agent" && agentMode === "advisor");
-  const [studioInitialized, setStudioInitialized] = useState(agentMode === "studio");
+  const [studioInitialized, setStudioInitialized] = useState(page === "agent" && agentMode === "studio");
   const [perfHudEverOpened, setPerfHudEverOpened] = useState(() => isPerfMonitorOpen());
 
   useEffect(() => {
     setPerfWorkspace(page);
+    // Fetch the editor in parallel with document recovery on a direct résumé entry.
+    if (page === "resume") preloadWorkspacePage(page);
     if (page === "atlas") setAtlasInitialized(true);
   }, [page, agentMode, setAtlasInitialized]);
   useEffect(() => {
@@ -178,12 +180,13 @@ export function App() {
   const career = useAppCareerOrchestration({
     doc, docRef, ready, persistenceStatusKind: status.kind, statusExternalConflict: Boolean(status.externalConflict),
     page, setPage, workspaceTab, setWorkspaceTab, locale, t, confirm, commitPendingUpdate, setActionError,
-    saveReviewedVersion, readOfficialForReview, listHistoryVersions: () => history.list(),
+    saveReviewedVersion, readOfficialForReview, listHistoryVersions: () => history.list(), taskHistory: history,
     inventoryOpen, setInventoryOpen, inventoryReview, setInventoryReview, setInventoryInvite,
     setJobRecommendation, recommendationRequestRef,
   });
 
   const nav = useAppNavigationAndShortcuts({
+    selectJobBase: docController.selectJobResumeBase,
     docRef, t, setPage, workspaceTab, setWorkspaceTab, setAgentMode, commitPendingUpdate, setActionError,
     shortcuts, isCommandPaletteOpen, focused, setFocused,
     canUndo: isCommandPaletteOpen ? docUndo.peekCanUndo() : false,
@@ -250,7 +253,7 @@ export function App() {
   const jobWatchControls = useMemo(
     () => (
       <Suspense fallback={null}>
-        <BackgroundJobWatchCenter
+        <DeferredBackgroundJobWatch
           target={career.backgroundWatch}
           onAnalyzeJob={openAgentWorkspace}
           onCloseTarget={() => setBackgroundWatch(undefined)}
@@ -319,6 +322,14 @@ export function App() {
         ><DesktopShell phoneResumeStack={career.phoneResumeStack} desktopTelemetry={career.desktopTelemetry} factBase={career.bgEffectiveFactBase} jobWatchControls={jobWatchControls} page={page} mainHidden={mainWindowHidden} setMainHidden={setMainWindowHidden} resumeTab={workspaceTab} focused={focused} onContent={nav.handleShellContent} accountControls={accountControls} onNavigate={nav.handleShellNavigate} onDesign={nav.handleShellDesign} onHistory={nav.handleOpenHistory} onAiConfig={nav.handleOpenAiConfig} onNetwork={nav.handleOpenNetwork}><div className="studio-app compact-chrome">
               <AgentSourceBridge sources={career.agentSources} />
               <DeferredCareerTaskSurface
+                sourceOpportunityId={career.bgActiveResume.targetJdId}
+                onSelectJobBase={docController.selectJobResumeBase}
+                onSwitchJobLanguage={docController.switchJobLanguage}
+                sourceProjection={career.projected ?? undefined}
+                projectDelivery={career.projectDelivery}
+                onEditJobResume={docController.editJobById}
+                onEditionAction={career.handleEditionAction}
+                onOpenAiConfig={nav.handleOpenAiConfig}
                 workspaceKey={canonicalWorkspaceKey}
                 sourceResumeId={career.bgActiveResume.id}
                 sourceResumeName={career.bgActiveResume.name}
@@ -328,6 +339,10 @@ export function App() {
                 onSave={career.careerBridge.handleSaveCareerTask}
                 onCommitFact={career.careerBridge.handleCommitCareerFact}
                 onReconcile={career.careerBridge.reconcileCareerWorkspace}
+                onCaptureSourceVersion={career.careerBridge.captureCareerSource}
+                onReadSourceVersion={career.careerBridge.readCareerSourceVersion}
+                onShareSource={career.careerBridge.shareCareerSource}
+                onProtectSourceVersion={career.careerBridge.protectCareerSourceVersion}
               />
               <input type="file" ref={fileInputRef} onChange={handleFileSelected} accept=".json" className="hidden" />
               <AppWorkspaceStage

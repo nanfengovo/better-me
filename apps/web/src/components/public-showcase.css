@@ -2,8 +2,6 @@
    BetterMe Public Landing Page & Zero-Auth ATS Diagnostic Workbench
    Archetype: Ice-Crystal Editorial Showcase × Specular Top-Rim Bento
    ========================================================================== */
-@import "../design-system/tokens.css";
-@import "../design-system/primitives.css";
 
 @media screen {
   :where(:root) {

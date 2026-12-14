@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { resolveJobAtlasCacheFile } from "./job-atlas-paths";
 import { z } from "zod";
@@ -111,8 +112,15 @@ function flushCacheAsync(): Promise<void> {
   const payload = JSON.stringify(memoryCache);
   saveQueue = saveQueue
     .then(async () => {
+      const tmpFile = `${file}.${process.pid}.${randomUUID()}.tmp`;
       await mkdir(dirname(file), { recursive: true });
-      await writeFile(file, payload, "utf8");
+      try {
+        await writeFile(tmpFile, payload, "utf8");
+        await rename(tmpFile, file);
+      } catch (error) {
+        await rm(tmpFile, { force: true }).catch(() => undefined);
+        throw error;
+      }
     })
     .catch(() => { /* Best-effort operation: preserve the surrounding fallback on failure. */ });
   return saveQueue;

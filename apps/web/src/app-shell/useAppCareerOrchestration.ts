@@ -4,6 +4,7 @@ import {
   getJdMatchReadiness,
   LlmConfigSchema,
   projectResume,
+  careerDeliveryView,
   resolveResumeFactBase,
   scanFactBase,
   type ClaimIssue,
@@ -27,14 +28,15 @@ import { useCareerTaskBridge } from "../lib/use-career-task-bridge";
 import { useIdleCoalescedValue } from "../lib/useIdleCoalescedValue";
 import { inventorySource } from "../lib/inventory-source";
 import { inventoryClient } from "../services/inventory-client";
-import { resumeDiscoveryCriteria } from "../lib/resume-discovery-criteria";
 import { showResumeEditor } from "../lib/agent-navigation";
-import { preloadWorkspacePage } from "./workspace-preload";
+import { editionLinkKey, resolveEditionLink } from "../lib/job-journey";
+import { emitShellEvent } from "../lib/shell-bus";
+import type { EditionActionRequest } from "../components/OpportunityEditions";
+import type { ReviewedMatchPacket } from "../lib/reviewed-match";
 import type { DrawerJobContext } from "../components/JdMatchDrawer";
 import type { ResumeDiscoverySelection } from "../components/ResumeJobDiscoveryDialog";
-import type { BackgroundWatchTarget } from "../components/BackgroundJobWatch";
+import type { BackgroundWatchRequest } from "../components/BackgroundJobWatch";
 import type { InventoryWritingControl } from "../components/ResumeWritingCopilot";
-import type { MatchProposal } from "../services/agent-client";
 import type { useConfirm } from "../components/ConfirmationDialog";
 import type { WorkspacePage, WorkspaceTab } from "../lib/workspace-navigation";
 
@@ -63,6 +65,7 @@ export interface UseAppCareerOrchestrationParams {
   ) => Promise<boolean>;
   readOfficialForReview: (current: BetterMeDocument) => Promise<BetterMeDocument | null>;
   listHistoryVersions: () => Promise<DocumentVersion[]>;
+  taskHistory?: import("@better-me/storage").LocalDocumentHistory;
   inventoryOpen: boolean;
   setInventoryOpen: Dispatch<SetStateAction<boolean>>;
   inventoryReview: InventoryView | null;
@@ -80,7 +83,6 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     persistenceStatusKind,
     statusExternalConflict,
     page,
-    setPage,
     workspaceTab,
     setWorkspaceTab,
     locale,
@@ -91,6 +93,7 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     saveReviewedVersion,
     readOfficialForReview,
     listHistoryVersions,
+    taskHistory,
     inventoryOpen,
     setInventoryOpen,
     inventoryReview,
@@ -104,7 +107,7 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
   const [agentDrawerJob, setAgentDrawerJob] = useState<DrawerJobContext | null>(null);
   const [replacementSelection, setReplacementSelection] = useState<{ viewId: string; job: DrawerJobContext }>();
   const [resumeDiscovery, setResumeDiscovery] = useState<ResumeDiscoverySelection>();
-  const [backgroundWatch, setBackgroundWatch] = useState<BackgroundWatchTarget>();
+  const [backgroundWatch, setBackgroundWatch] = useState<BackgroundWatchRequest>();
   const inventoryWriting = useRef<InventoryWritingControl>(null);
   const [careerFpState, setCareerFpState] = useState<{ doc: BetterMeDocument; resumeId: string; value: string }>();
   const lastFpResumeIdRef = useRef<string | undefined>(undefined);
@@ -125,6 +128,7 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     saveReviewedVersion,
     readOfficialForReview,
     listHistoryVersions,
+    taskHistory,
     confirm,
     t,
   });
@@ -213,6 +217,10 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     [bgDoc, doc, effectiveFactBase, bgActiveResume],
   );
   const projected = useMemo(() => (bgDoc && bgActiveResume ? projectResume(bgDoc.factBase, bgActiveResume) : null), [bgDoc, bgActiveResume]);
+  const projectDelivery = useCallback((omitted: string[]) => {
+    if (!bgDoc || !bgActiveResume || !projected) return;
+    return projectResume(bgDoc.factBase, careerDeliveryView(bgActiveResume, projected, omitted));
+  }, [bgDoc, bgActiveResume, projected]);
   const phoneResumeStack = useMemo(() => (
     bgDerivedReady && bgDoc && bgActiveResume && projected
       ? derivePhoneResumeStack(projected, JSON.stringify([bgDoc.documentId, bgActiveResume.id]), bgActiveResume.name)
@@ -374,7 +382,7 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     () => (bgDoc ? [bgDoc.documentId ?? "default", ...bgDoc.resumeViews.map(view => view.id)] : []),
     [bgDoc?.documentId, resumeViewIdsKey], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  const { createEvidenceWorkspace, handleSaveCareerTask, handleCommitCareerFact, reconcileCareerWorkspace } = careerBridge;
+  const { createEvidenceWorkspace, handleSaveCareerTask, handleCommitCareerFact, reconcileCareerWorkspace, captureCareerSource, readCareerSourceVersion, shareCareerSource, protectCareerSourceVersion } = careerBridge;
   const evidenceWorkspace = useMemo(
     () => (bgEffectiveFactBase ? createEvidenceWorkspace(bgEffectiveFactBase, trainingWorkspaces) : null),
     [createEvidenceWorkspace, bgEffectiveFactBase, trainingWorkspaces],
@@ -418,14 +426,13 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     const cur = docRef.current;
     const view = cur?.resumeViews.find(item => item.id === cur.activeResumeId) ?? cur?.resumeViews[0];
     if (!cur || !view) return;
-    const facts = resolveResumeFactBase(cur.factBase, view);
-    const resume = projectResume(cur.factBase, view);
-    const defaults = selection ? resumeDiscoveryCriteria(selection.resume, selection.facts, selection.direction) : resumeDiscoveryCriteria(resume, facts);
     setResumeDiscovery(undefined);
     setBackgroundWatch({
       scopeKey: JSON.stringify([selection?.documentId ?? cur.documentId ?? "legacy", selection?.viewId ?? view.id]),
       name: selection?.name ?? (view.name === "Default" ? t("我的简历", "My resume") : view.name),
-      defaults,
+      // Capture the selected view now. Only the watch dialog needs to load
+      // geographical lookups and derive public search terms from this snapshot.
+      source: selection ?? { resume: projectResume(cur.factBase, view), facts: resolveResumeFactBase(cur.factBase, view) },
     });
   }, [docRef, t]);
 
@@ -437,22 +444,33 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     }
   }, [docRef, recommendationRequestRef, setJobRecommendation]);
 
-  const handleApplyCustomResume = useCallback((payload: {
-    acceptedProposals: MatchProposal[];
-    customResumeName: string;
-    targetJobTitle: string;
-    targetCompany: string;
-  }) => {
-    setActionError(
-      t(
-        `“${payload.customResumeName}”尚未保存。请在岗位定制任务中重新取证并逐句审阅。`,
-        `“${payload.customResumeName}” is not saved. Use the evidence-backed tailoring task and review each change.`,
-      ),
-    );
+  const [matchReview, setMatchReview] = useState<ReviewedMatchPacket>();
+  const handleApplyCustomResume = useCallback((payload: ReviewedMatchPacket) => {
     commitPendingUpdate();
-    preloadWorkspacePage("agent");
-    setPage("agent");
-  }, [commitPendingUpdate, setActionError, setPage, t]);
+    setMatchReview(payload);
+  }, [commitPendingUpdate]);
+
+  const [editionRequest, setEditionRequest] = useState<EditionActionRequest & { jobId: string }>();
+  const handleEditionAction = useCallback((resumeId: string, action: EditionActionRequest["action"]) => {
+    const current = docRef.current;
+    const view = current?.resumeViews.find(row => row.id === resumeId);
+    if (!current || !view) {
+      setActionError(t("现稿已移除，请从原岗位的「本岗位简历」核对历史批准稿。", "Check the removed edition in version history."));
+      return;
+    }
+    let confirmed: string | null = null;
+    try { confirmed = localStorage.getItem(editionLinkKey(current.documentId ?? "default", view)); } catch { /* use the receipt */ }
+    const jobId = resolveEditionLink(view, peekOpportunityLibrary().library.jobs, confirmed).linked;
+    if (!jobId) {
+      setActionError(t("请先在机会库中关联这份简历与岗位。", "Link this edition to a saved job first."));
+      return;
+    }
+    setEditionRequest({ jobId, resumeId, action, requestId: crypto.randomUUID() });
+    emitShellEvent("betterme:open-opportunity", { jobId });
+  }, [docRef, setActionError, t]);
+  const consumeEditionRequest = useCallback((id: string) => {
+    setEditionRequest(current => current?.requestId === id ? undefined : current);
+  }, []);
 
   const handleSelectForResume = useCallback((job: DrawerJobContext) => {
     const viewId = docRef.current?.activeResumeId;
@@ -474,8 +492,12 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
       onSave: handleSaveCareerTask,
       onCommitFact: handleCommitCareerFact,
       onReconcile: reconcileCareerWorkspace,
+      onCaptureSourceVersion: captureCareerSource,
+      onReadSourceVersion: readCareerSourceVersion,
+      onShareSource: shareCareerSource,
+      onProtectSourceVersion: protectCareerSourceVersion,
     }),
-    [bgDoc?.documentId, bgActiveResume?.id, bgActiveResume?.name, careerSourceFingerprint, handleSaveCareerTask, handleCommitCareerFact, reconcileCareerWorkspace],
+    [bgDoc?.documentId, bgActiveResume?.id, bgActiveResume?.name, careerSourceFingerprint, handleSaveCareerTask, handleCommitCareerFact, reconcileCareerWorkspace, captureCareerSource, readCareerSourceVersion, shareCareerSource, protectCareerSourceVersion],
   );
 
   return {
@@ -496,7 +518,7 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     bgDoc,
     bgActiveResume,
     bgEffectiveFactBase,
-    projected,
+    projected, projectDelivery,
     careerSourceFingerprint,
     careerBridge,
     editorJob,
@@ -520,6 +542,8 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     avatarInitial,
     careerTaskConfig,
     handleApplyCustomResume,
+    matchReview, setMatchReview, editionRequest, handleEditionAction, consumeEditionRequest, listHistoryVersions,
+    saveReviewedVersion,
     handleSelectForResume,
   };
 }

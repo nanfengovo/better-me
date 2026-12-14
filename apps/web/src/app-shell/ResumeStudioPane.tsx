@@ -493,11 +493,20 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
     };
   }, [active, editorMounted, previewMounted]);
 
+  const isPaneVisible = props.visible ?? active;
+  const isDesignTabActive = isPaneVisible && workspaceTab === "design";
   const [designInitialized, setDesignInitialized] = useState(workspaceTab === "design");
-  if (workspaceTab === "design" && !designInitialized) {
+  if (isDesignTabActive && !designInitialized) {
     setDesignInitialized(true);
   }
-  const shouldMountDesignPanel = designInitialized || workspaceTab === "design";
+  useEffect(() => {
+    if (isDesignTabActive || !designInitialized) return;
+    const timer = window.setTimeout(() => {
+      startTransition(() => setDesignInitialized(false));
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [isDesignTabActive, designInitialized]);
+  const shouldMountDesignPanel = designInitialized || isDesignTabActive;
   const copilotSessionKey = `${doc.documentId ?? "legacy"}:${previewResume.id}:${previewResume.targetJdId ?? ""}`;
   const forceCopilotNow = Boolean(sidebar?.open || currentInventorySession || inventoryOpen);
   const [copilotIdleReady, setCopilotIdleReady] = useState(() => hasSavedOpenWritingNotes(copilotSessionKey));

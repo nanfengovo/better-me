@@ -1,5 +1,7 @@
 import { createHmac } from 'node:crypto';
-import { request, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Agent, request, type IncomingMessage, type ServerResponse } from 'node:http';
+
+const atlasPreviewAgent = new Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
 
 const verifiedSearchRequests = new WeakSet<IncomingMessage>();
 export const isVerifiedPreviewSearch = (req: IncomingMessage) => verifiedSearchRequests.has(req);
@@ -23,10 +25,10 @@ export function atlasPreviewMiddleware(origin: string, broker: { ensure(): Promi
       if (setup) { res.writeHead(200, { 'content-type':'application/json', 'cache-control':'no-store' }); res.end(JSON.stringify({ endpoint: page, token: ticket })); return; }
       if (req.headers['x-atlas-ticket'] !== ticket) return fail(401, '请重新连接工作区索引。');
       if (search) { verifiedSearchRequests.add(req); return next(); }
-      const upstream = request(endpoint + path, { method: req.method, headers: { authorization: `Bearer ${token}`, origin: 'http://localhost:5173', 'content-type':'application/json', ...(req.headers['idempotency-key'] ? { 'idempotency-key': req.headers['idempotency-key'] } : {}) } }, reply => {
+      const upstream = request(endpoint + path, { method: req.method, agent: atlasPreviewAgent, headers: { authorization: `Bearer ${token}`, origin: 'http://localhost:5173', 'content-type':'application/json', ...(req.headers['idempotency-key'] ? { 'idempotency-key': req.headers['idempotency-key'] } : {}) } }, reply => {
         res.writeHead(reply.statusCode ?? 502, { 'content-type':'application/json', 'cache-control':'no-store', 'x-content-type-options':'nosniff' }); reply.pipe(res); reply.on('error', () => res.destroy());
       });
-      res.once('close', () => upstream.destroy()); upstream.setTimeout(180000, () => upstream.destroy());
+      res.once('close', () => { if (!res.writableEnded) upstream.destroy(); }); upstream.setTimeout(180000, () => upstream.destroy());
       upstream.on('error', () => { if (!res.headersSent && !res.destroyed) fail(503, '岗位服务连接中断，请重试。'); else res.destroy(); }); req.pipe(upstream);
     } catch { if (!res.destroyed) fail(503, '工作区岗位服务尚未就绪，请稍后重试。'); }
   };

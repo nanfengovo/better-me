@@ -16,9 +16,18 @@ export function WorkspaceMenu({ initial, onGuide, onAiConfig }: { initial: strin
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null);
   const hasPrincipal = Boolean(currentPrincipal());
   useEffect(() => {
-    if (!open) return;
+    const stageEl = root.current?.closest<HTMLElement>(".os-stage");
+    if (stageEl) {
+      if (open) stageEl.dataset.workspaceMenuOpen = "true";
+      else delete stageEl.dataset.workspaceMenuOpen;
+    }
+    if (!open) return () => { if (stageEl) delete stageEl.dataset.workspaceMenuOpen; };
     const outside = (event: PointerEvent) => { if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false); };
-    document.addEventListener("pointerdown", outside); return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      if (stageEl) delete stageEl.dataset.workspaceMenuOpen;
+    };
   }, [open]);
   const launch = (action: () => void) => { setOpen(false); trigger.current?.focus(); action(); };
   return <div className="workspace-menu" ref={root} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); trigger.current?.focus(); } }}>
