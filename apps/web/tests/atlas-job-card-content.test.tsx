@@ -124,7 +124,7 @@ test("immutable item, data, anchor and publication changes remain visible while 
   assert.match(card.querySelector(".atlas-card-hint")!.textContent ?? "", /非已核验办公点/);
   props = { ...props, hasAnchor: true };
   await render(props);
-  assert.match(card.querySelector(".atlas-badge-distance")!.textContent ?? "", /距家 待定位/);
+  assert.match(card.querySelector(".atlas-badge-distance")!.textContent ?? "", /直线距离未知/);
   props = { ...props, item: { ...props.item,
     job: { ...props.item.job, title: { ...props.item.job.title, value: "更新后的岗位" } },
     company: { ...props.item.company, names: ["更新后的公司"] },
