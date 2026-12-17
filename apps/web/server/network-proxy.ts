@@ -11,7 +11,7 @@ import { Agent, ProxyAgent, type Dispatcher } from "undici";
 import type { Plugin } from "vite";
 import {
   DEFAULT_NETWORK_SETTINGS, normalizeProxyUrl, validateNetworkSettings,
-  type NetworkDetectionResult, type NetworkRoute, type NetworkSettings, type NetworkTestResult, type NetworkTestTarget,
+  type NetworkDetectionResult, type NetworkRoute, type NetworkRoutePreview, type NetworkSettings, type NetworkTestResult, type NetworkTestTarget,
 } from "../src/lib/network-settings";
 import {
   detectHostNetworkLocation,
@@ -212,6 +212,8 @@ const METADATA_PROXY_HOSTS = new Set([
   "instance-data.ec2.internal",
 ]);
 
+class ProxyProbeDenied extends Error {}
+
 async function assertSafeProxyProbeUrl(
   rawProxyUrl: string,
   resolveDns?: (hostname: string) => Promise<ReadonlyArray<{ address: string }>>,
@@ -220,11 +222,11 @@ async function assertSafeProxyProbeUrl(
   const parsed = new URL(normalized);
   const bareHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (!bareHost || RESERVED_PROXY_HOST_RE.test(bareHost) || METADATA_PROXY_HOSTS.has(bareHost)) {
-    throw new Error("禁止使用回环或内网保留地址进行代理连接探测。");
+    throw new ProxyProbeDenied("禁止使用回环或内网保留地址进行代理连接探测。");
   }
   if (net.isIP(bareHost) !== 0) {
     if (!isPublicAddress(bareHost)) {
-      throw new Error("禁止使用回环、局域网（RFC1918）或云元数据 IP 进行代理连接探测。");
+      throw new ProxyProbeDenied("禁止使用回环、局域网（RFC1918）或云元数据 IP 进行代理连接探测。");
     }
     return;
   }
@@ -233,11 +235,20 @@ async function assertSafeProxyProbeUrl(
   try {
     records = await resolver(bareHost);
   } catch {
-    throw new Error("代理主机域名无法解析，已拒绝连接探测。");
+    throw new ProxyProbeDenied("代理主机域名无法解析，已拒绝连接探测。");
   }
   if (!records.length || records.some((entry) => !isPublicAddress(entry.address))) {
-    throw new Error("禁止使用解析至回环或内网（RFC1918）地址的代理域名进行连接探测。");
+    throw new ProxyProbeDenied("禁止使用解析至回环或内网（RFC1918）地址的代理域名进行连接探测。");
   }
+}
+
+class NetworkSettingsConflict extends Error {}
+const DOMESTIC_RULE_DOMAINS: Partial<Record<NetworkTestTarget, string>> = {
+  "51job": "51job.com", boss: "zhipin.com", liepin: "liepin.com",
+};
+function networkTestTarget(target: unknown): NetworkTestTarget {
+  if (typeof target !== "string" || !Object.hasOwn(TEST_URLS, target)) throw new Error("请选择支持的连接测试目标。");
+  return target as NetworkTestTarget;
 }
 
 export function createNetworkRuntime(options: RuntimeOptions) {
@@ -310,9 +321,12 @@ export function createNetworkRuntime(options: RuntimeOptions) {
       throw new Error("本机网络配置文件无法读取，请在网络设置中重新保存配置。", { cause: error });
     }
   }
-  async function saveSettings(input: unknown): Promise<NetworkSettings> {
+  async function saveSettings(input: unknown, expected?: NetworkSettings): Promise<NetworkSettings> {
     const settings = validateNetworkSettings(input);
     const operation = saves.catch(() => undefined).then(async () => {
+      if (expected && JSON.stringify(await readSettings()) !== JSON.stringify(expected)) {
+        throw new NetworkSettingsConflict("设置已在其他窗口变更，请重新打开此页面后再应用规则。");
+      }
       await mkdir(path.dirname(options.settingsFile), { recursive: true });
       const temporary = `${options.settingsFile}.${randomUUID()}.tmp`;
       try {
@@ -420,12 +434,29 @@ export function createNetworkRuntime(options: RuntimeOptions) {
     inFlightDetect = pending;
     return structuredClone(await pending);
   }
+  async function previewRoute(input: unknown, rawTarget: unknown): Promise<NetworkRoutePreview> {
+    const target = networkTestTarget(rawTarget);
+    const { settings, context } = await prepare(validateNetworkSettings(input));
+    const url = new URL(TEST_URLS[target]);
+    const route = resolveNetworkRoute(settings, url, context);
+    const domain = DOMESTIC_RULE_DOMAINS[target];
+    const blockedByDomesticOverride = Boolean(domain && settings.domesticProxyUrl);
+    const result: NetworkRoutePreview = { host: url.hostname, route, blockedByDomesticOverride };
+    if (route.proxyUrl && domain && !blockedByDomesticOverride) {
+      const bypass = [settings.bypass, domain].filter(Boolean).join(",");
+      if (bypass.length <= 2048) {
+        const proposedRoute = resolveNetworkRoute({ ...settings, bypass }, url, context);
+        if (!proposedRoute.proxyUrl) result.directRule = { domain, bypass, route: proposedRoute };
+      }
+    }
+    return result;
+  }
   async function testConnection(
     input: unknown,
     target: unknown,
     probeOptions?: { resolveDns?: (hostname: string) => Promise<ReadonlyArray<{ address: string }>> },
   ): Promise<NetworkTestResult> {
-    if (typeof target !== "string" || !Object.hasOwn(TEST_URLS, target)) throw new Error("请选择支持的连接测试目标。");
+    const selectedTarget = networkTestTarget(target);
     const validatedInput = validateNetworkSettings(input);
     if (validatedInput.proxyUrl.trim()) {
       await assertSafeProxyProbeUrl(validatedInput.proxyUrl, probeOptions?.resolveDns);
@@ -434,7 +465,7 @@ export function createNetworkRuntime(options: RuntimeOptions) {
       await assertSafeProxyProbeUrl(validatedInput.domesticProxyUrl, probeOptions?.resolveDns);
     }
     const { settings, context } = await prepare(validatedInput);
-    const url = TEST_URLS[target as NetworkTestTarget];
+    const url = TEST_URLS[selectedTarget];
     const route = resolveNetworkRoute(settings, new URL(url), context);
     const start = Date.now();
     const controller = new AbortController();
@@ -449,7 +480,7 @@ export function createNetworkRuntime(options: RuntimeOptions) {
       return { ok: false, route, elapsedMs: Date.now() - start, message: `${reason}${route.proxyUrl ? "本次没有回退到直接连接。" : ""}` };
     } finally { clearTimeout(timer); }
   }
-  return { readSettings, saveSettings, detect, getFetch, getOperation, testConnection, close: async () => { await Promise.all([...dispatchers.values()].map((item) => item.destroy())); dispatchers.clear(); } };
+  return { readSettings, saveSettings, detect, getFetch, getOperation, previewRoute, testConnection, close: async () => { await Promise.all([...dispatchers.values()].map((item) => item.destroy())); dispatchers.clear(); } };
 }
 
 type NetworkRuntime = ReturnType<typeof createNetworkRuntime>;
@@ -579,10 +610,19 @@ export function createNetworkMiddleware(
         return;
       }
       if (pathname === "/api/network/settings" && request.method === "PUT") {
-        const body = await readJson(request) as { settings?: unknown };
+        const body = await readJson(request) as { settings?: unknown; expectedSettings?: unknown };
         const settings = validateNetworkSettings(body?.settings);
-        try { await runtime.saveSettings(settings); } catch { send(500, { error: "无法保存本机网络配置，请检查数据目录的写入权限。" }); return; }
+        const expected = body?.expectedSettings === undefined ? undefined : validateNetworkSettings(body.expectedSettings);
+        try { await runtime.saveSettings(settings, expected); }
+        catch (error) {
+          if (error instanceof NetworkSettingsConflict) { send(409, { error: error.message }); return; }
+          send(500, { error: "无法保存本机网络配置，请检查数据目录的写入权限。" }); return;
+        }
         send(200, { settings }); return;
+      }
+      if (pathname === "/api/network/preview" && request.method === "POST") {
+        const body = await readJson(request) as { settings?: unknown; target?: unknown };
+        send(200, await runtime.previewRoute(body?.settings, body?.target)); return;
       }
       if (pathname === "/api/network/test" && request.method === "POST") { const body = await readJson(request) as { settings?: unknown; target?: unknown }; send(200, await runtime.testConnection(body?.settings, body?.target)); return; }
       if (pathname === "/api/network/amap-key" && request.method === "GET") {
@@ -653,7 +693,7 @@ export function createNetworkMiddleware(
         return;
       }
       send(405, { error: "不支持的网络设置请求。" });
-    } catch (error) { send(400, { error: error instanceof Error ? error.message : "网络设置操作失败。" }); }
+    } catch (error) { send(400, { error: error instanceof Error ? error.message : "网络设置操作失败。", ...(error instanceof ProxyProbeDenied ? { code: "proxy_probe_not_sent" } : {}) }); }
   };
 }
 

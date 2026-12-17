@@ -392,7 +392,7 @@ export function App() {
             </div>
           </DesktopShell>
           <div className="no-print">
-            <NetworkSettingsModal isOpen={isNetworkSettingsOpen} onClose={nav.handleCloseNetworkSettings} />
+            <NetworkSettingsModal llmConfig={career.llmConfig} isOpen={isNetworkSettingsOpen} onClose={nav.handleCloseNetworkSettings} />
             <DeferredWorkspaceOverlays
               hasOpenOverlay={hasOpenOverlay}
               overlayProps={{

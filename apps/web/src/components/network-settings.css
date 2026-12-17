@@ -131,3 +131,44 @@ html[data-theme="dark"] .network-button:not(.is-primary) { background: #0f1621; 
 html[data-theme="dark"] .network-mode-option.is-selected { background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.45); }
 html[data-theme="dark"] .network-mode-title { color: #f1f5f9; }
 html[data-theme="dark"] .network-candidates code { color: #7dd3fc; }
+
+/* Route-first layout; follow the workspace palette, including its neutral dark mode. */
+.network-settings-dialog {
+  --net-ink: var(--ui-text, #1d2924);
+  --net-muted: var(--ui-text-muted, #56645d);
+  --net-line: var(--ui-border, #dce3df);
+  --net-panel: var(--ui-surface, #fff);
+  --net-faint: color-mix(in srgb, var(--net-ink) 4%, var(--net-panel));
+}
+html[data-theme="dark"] .network-settings-dialog {
+  --net-ink: var(--ui-text, #f2f2f2);
+  --net-muted: var(--ui-text-muted, #aaa);
+  --net-line: var(--ui-border, #323232);
+  --net-panel: var(--ui-surface, #171717);
+}
+.network-settings-dialog[open] { background: var(--net-panel); border-color: var(--net-line); color: var(--net-ink); }
+.network-settings-dialog .network-settings-header,
+.network-settings-dialog .network-settings-footer { background: var(--net-panel); border-color: var(--net-line); }
+.network-settings-body { gap: 16px; }
+.network-settings-dialog .network-scope-note { border: 1px solid var(--net-line); background: var(--net-faint); color: var(--net-muted); font-size: 12px; }
+.network-settings-dialog .network-connectivity { background: var(--net-faint); border-color: var(--net-line); }
+.network-section-heading h3 { font-size: 14px; }
+.network-settings-dialog .network-section-heading p,
+.network-settings-dialog .network-test-boundary { font-size: 12px; color: var(--net-muted); }
+.network-route-preview, .network-rule-draft { min-width: 0; margin-top: 11px; padding: 13px; border: 1px solid var(--net-line); border-radius: 10px; background: var(--net-panel); color: var(--net-ink); overflow-wrap: anywhere; }
+.network-route-preview { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
+.network-route-preview > div { display: grid; gap: 4px; min-width: 0; }
+.network-route-preview p, .network-rule-draft p { margin: 5px 0; color: var(--net-muted); font-size: 12px; line-height: 1.6; }
+.network-route-kicker { font-size: 11px; color: var(--net-muted); }
+.network-route-preview strong { font-size: 15px; }
+.network-rule-draft strong { font-size: 13px; }
+.network-rule-draft .network-recovery-actions { margin-top: 10px; }
+.network-advanced { min-width: 0; border: 1px solid var(--net-line); border-radius: 10px; }
+.network-advanced > summary { padding: 12px 14px; cursor: pointer; font-size: 13px; font-weight: 600; }
+.network-advanced > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.network-advanced-body { display: grid; gap: 12px; padding: 0 12px 12px; }
+@media (max-width: 540px) {
+  .network-route-preview { flex-direction: column; }
+  .network-route-preview .network-button { min-height: 44px; }
+}
+.network-agent-advice { margin: 10px 0; padding-top: 10px; border-top: 1px solid var(--net-line); }

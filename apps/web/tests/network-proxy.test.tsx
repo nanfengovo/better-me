@@ -281,5 +281,52 @@ test("设置接口只接受本机同源请求，禁止恶意 Host、跨站写入
     assert.equal((await fetch(`${origin}/api/network/settings`, { ...init, body: " ".repeat(9000) })).status, 400);
     const testResponse = await fetch(`${origin}/api/network/test`, { ...init, method: "POST", body: JSON.stringify({ settings: DEFAULT_NETWORK_SETTINGS, target: "https://arbitrary.invalid" }) });
     assert.equal(testResponse.status, 400);
+    const proxy = { mode: "manual", proxyUrl: "http://127.0.0.1:7890", bypass: "localhost" };
+    const inspection = { ...init, method: "POST", body: JSON.stringify({ settings: proxy, target: "51job" }) };
+    const planned = await fetch(`${origin}/api/network/preview`, inspection);
+    assert.equal(planned.status, 200);
+    assert.equal((await planned.json()).route.proxyUrl, proxy.proxyUrl);
+    const blocked = await fetch(`${origin}/api/network/test`, inspection);
+    assert.equal(blocked.status, 400);
+    assert.equal((await blocked.json()).code, "proxy_probe_not_sent");
+    const conflict = await fetch(`${origin}/api/network/settings`, { ...init, body: JSON.stringify({ settings: proxy, expectedSettings: DEFAULT_NETWORK_SETTINGS }) });
+    assert.equal(conflict.status, 409);
+    assert.equal((await runtime.readSettings()).mode, "direct");
   } finally { await close(server); await cleanup(); }
+});
+
+test("分流预览只计算路线，不访问目标，候选规则不能覆盖独立代理", async (context) => {
+  const mockedFetch = context.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected fetch"); });
+  const { runtime, cleanup } = await temporaryRuntime();
+  const base = { mode: "manual" as const, proxyUrl: "http://127.0.0.1:7890", bypass: "localhost" };
+  try {
+    const preview = await runtime.previewRoute(base, "51job");
+    assert.equal(preview.host, "msearch.51job.com");
+    assert.equal(preview.route.proxyUrl, base.proxyUrl);
+    assert.equal(preview.directRule?.domain, "51job.com");
+    assert.equal(preview.directRule?.route.proxyUrl, undefined);
+    const proposed = { ...base, bypass: preview.directRule!.bypass };
+    assert.equal((await runtime.previewRoute(proposed, "51job")).route.proxyUrl, undefined);
+    assert.equal((await runtime.previewRoute(proposed, "boss")).route.proxyUrl, base.proxyUrl);
+    assert.equal((await runtime.previewRoute(base, "linkedin")).directRule, undefined);
+    const shadowed = await runtime.previewRoute({ ...proposed, domesticProxyUrl: "http://127.0.0.1:17891" }, "51job");
+    assert.equal(shadowed.blockedByDomesticOverride, true);
+    assert.equal(shadowed.directRule, undefined);
+    assert.equal(shadowed.route.proxyUrl, "http://127.0.0.1:17891");
+    await assert.rejects(runtime.previewRoute(base, "https://example.org"), /支持的连接测试目标/);
+    await assert.rejects(runtime.testConnection(base, "51job"), /回环/);
+    assert.equal(mockedFetch.mock.callCount(), 0);
+    assert.deepEqual(await runtime.readSettings(), DEFAULT_NETWORK_SETTINGS);
+  } finally { await cleanup(); }
+});
+
+test("其他窗口改变设置后，过期草稿无法覆盖新版设置", async () => {
+  const { runtime, cleanup } = await temporaryRuntime();
+  try {
+    const previous = await runtime.readSettings();
+    const winner = { ...previous, bypass: "localhost,51job.com" };
+    await runtime.saveSettings(winner, previous);
+    await assert.rejects(runtime.saveSettings({ ...previous, mode: "direct" }, previous), /其他窗口/);
+    assert.deepEqual(await runtime.readSettings(), winner);
+  } finally { await cleanup(); }
 });

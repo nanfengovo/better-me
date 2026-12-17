@@ -17,9 +17,9 @@ const LazyNetworkSettingsModal = lazy(() => import("../components/NetworkSetting
 const FirstRunGuide = lazy(loadFirstRunGuide);
 const UnifiedCareerTaskSurface = lazy(() => import("../components/UnifiedCareerTaskSurface").then(module => ({ default: module.UnifiedCareerTaskSurface })));
 
-export function NetworkSettingsModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+export function NetworkSettingsModal({ isOpen, onClose, llmConfig }: import("../components/NetworkSettingsModal").NetworkSettingsModalProps) {
   if (!isOpen) return null;
-  return <Suspense fallback={null}><LazyNetworkSettingsModal isOpen={isOpen} onClose={onClose} /></Suspense>;
+  return <Suspense fallback={null}><LazyNetworkSettingsModal isOpen={isOpen} onClose={onClose} llmConfig={llmConfig} /></Suspense>;
 }
 
 function hasSavedActiveCareerTask(workspaceKey: string): boolean {

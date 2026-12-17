@@ -631,7 +631,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
         // Global egress/API-key mutations and proxy probing/detection require admin privilege in docker/OIDC/public mode.
         const isAdminOnlyNetworkRoute =
           (req.method === "PUT" && (url.pathname === "/api/network/settings" || url.pathname === "/api/network/amap-key"))
-          || (req.method === "POST" && url.pathname === "/api/network/test")
+          || (req.method === "POST" && (url.pathname === "/api/network/test" || url.pathname === "/api/network/preview"))
           || (req.method === "GET" && url.pathname === "/api/network/detect");
         if (isAdminOnlyNetworkRoute && !session.isAdmin) {
           return sendRuntimeJson(res, 403, { error: "admin_required" });

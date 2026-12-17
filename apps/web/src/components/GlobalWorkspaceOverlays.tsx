@@ -39,11 +39,11 @@ const JobSearchConversation = lazy(() => import("./JobSearchConversation").then(
 const AtsDiagnosticTool = lazy(() => import("./AtsDiagnosticTool").then(module => ({ default: module.AtsDiagnosticTool })));
 const SkillEvidenceAtlas = lazy(() => import("./SkillEvidenceAtlas").then(module => ({ default: module.SkillEvidenceAtlas })));
 
-function NetworkSettingsModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+function NetworkSettingsModal({ isOpen, onClose, llmConfig }: import("./NetworkSettingsModal").NetworkSettingsModalProps) {
   if (!isOpen) return null;
   return (
     <Suspense fallback={null}>
-      <LazyNetworkSettingsModal isOpen={isOpen} onClose={onClose} />
+      <LazyNetworkSettingsModal isOpen={isOpen} onClose={onClose} llmConfig={llmConfig} />
     </Suspense>
   );
 }
@@ -260,7 +260,7 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
 
   return (
     <div className="no-print">
-      <NetworkSettingsModal isOpen={isNetworkSettingsOpen} onClose={() => setIsNetworkSettingsOpen(false)} />
+      <NetworkSettingsModal llmConfig={llmConfig} isOpen={isNetworkSettingsOpen} onClose={() => setIsNetworkSettingsOpen(false)} />
       {inventoryOpen && inventoryMaterial && page === "resume" && (
         <Suspense fallback={null}>
           <CareerInventory

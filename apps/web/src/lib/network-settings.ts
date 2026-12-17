@@ -7,6 +7,12 @@ export type NetworkRoute = { mode: NetworkSettings["mode"]; source: string; prox
 export type NetworkProxyCandidate = { url: string; source: string; reachable: boolean };
 export type NetworkDetectionResult = { candidates: NetworkProxyCandidate[]; warnings: string[]; autoRoute: NetworkRoute };
 export type NetworkTestTarget = "51job" | "boss" | "liepin" | "linkedin" | "greenhouse" | "lever" | "tencent";
+export type NetworkRoutePreview = {
+  host: string;
+  route: NetworkRoute;
+  directRule?: { domain: string; bypass: string; route: NetworkRoute };
+  blockedByDomesticOverride: boolean;
+};
 export type NetworkTestResult = { ok: boolean; status?: number; message: string; route: NetworkRoute; elapsedMs: number };
 
 export const DEFAULT_NETWORK_SETTINGS: NetworkSettings = { mode: "auto", proxyUrl: "", bypass: "localhost,127.0.0.1,::1" };
@@ -41,6 +47,10 @@ export function validateNetworkSettings(value: unknown): NetworkSettings {
   return { mode: input.mode, proxyUrl, bypass: bypass.join(","), ...(domesticProxyUrl ? { domesticProxyUrl } : {}) };
 }
 
+export class NetworkApiError extends Error {
+  constructor(message: string, readonly code?: string) { super(message); }
+}
+
 async function networkApi<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try { response = await fetch(`/api/network/${path}`, { ...init, credentials: "same-origin", cache: "no-store" }); }
@@ -50,7 +60,7 @@ async function networkApi<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   let result: any;
   try { result = await response.json(); } catch { throw new Error("本机网络设置服务不可用；纯静态页面需要启动配套本地服务。"); }
-  if (!response.ok) throw new Error(typeof result?.error === "string" ? result.error : "网络设置操作失败。");
+  if (!response.ok) throw new NetworkApiError(typeof result?.error === "string" ? result.error : "网络设置操作失败。", typeof result?.code === "string" ? result.code : undefined);
   return result as T;
 }
 
@@ -59,9 +69,9 @@ export async function getNetworkSettings(signal?: AbortSignal): Promise<NetworkS
   return validateNetworkSettings(result.settings);
 }
 
-export async function saveNetworkSettings(settings: NetworkSettings, signal?: AbortSignal): Promise<NetworkSettings> {
+export async function saveNetworkSettings(settings: NetworkSettings, signal?: AbortSignal, expectedSettings?: NetworkSettings): Promise<NetworkSettings> {
   const result = await networkApi<{ settings: unknown }>("settings", {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: validateNetworkSettings(settings) }), signal,
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: validateNetworkSettings(settings), expectedSettings }), signal,
   });
   networkSettingsRevision += 1;
   return validateNetworkSettings(result.settings);
@@ -69,6 +79,10 @@ export async function saveNetworkSettings(settings: NetworkSettings, signal?: Ab
 
 export function detectNetworkProxies(signal?: AbortSignal): Promise<NetworkDetectionResult> {
   return networkApi("detect", { signal });
+}
+
+export function previewNetworkRoute(settings: NetworkSettings, target: NetworkTestTarget, signal?: AbortSignal): Promise<NetworkRoutePreview> {
+  return networkApi("preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ settings: validateNetworkSettings(settings), target }), signal });
 }
 
 export function testNetworkConnection(settings: NetworkSettings, target: NetworkTestTarget, signal?: AbortSignal): Promise<NetworkTestResult> {
