@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { BetterMeAgent } from "../src/lib/betterme-agent/kernel";
 import { createMemoryAgentRepository, emptyAgentState } from "../src/lib/betterme-agent/storage";
+import { AgentTaskClientError } from "../src/services/agent-task-transport";
 import { fixtureSession, fixtureUnderstanding } from "./fixtures/project-understanding";
 
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
@@ -198,4 +199,21 @@ test("failed companion turns never poison reusableCompanionHistory, and archiveC
   await agent.run(descriptor, async () => "另外的会话", text => text);
   const reopened = agent.reusableCompanionHistory(false, false, selected);
   assert.deepEqual(reopened.map(message => message.text), [descriptor.input, "第一轮正常回复"]);
+});
+
+test("failed writing stores the exact Host receipt and source across remount without a second submission", async () => {
+  const { agent, repository } = await setup();
+  let dispatched = 0;
+  await assert.rejects(agent.run({ ...descriptor, origin: "writing", targetKey: "synthetic-field" }, async () => {
+    dispatched++;
+    throw new AgentTaskClientError("Model limited", "model_provider_429", "ct_synthetic");
+  }, value => String(value)), AgentTaskClientError);
+  await agent.flush();
+  const restored = new BetterMeAgent("isolated-document", repository, async () => confirmed());
+  await restored.ready;
+  const failure = restored.getSnapshot().data.tasks.at(-1);
+  assert.equal(failure?.status, "failed");
+  assert.equal(failure?.targetKey, "synthetic-field");
+  assert.deepEqual(failure?.failure, { code: "model_provider_429", hostTaskId: "ct_synthetic" });
+  assert.equal(dispatched, 1);
 });

@@ -25,6 +25,8 @@ const Task = z.object({
   id: z.string(), origin: Origin, label: z.string(), destination: z.string(), at: z.string(), updatedAt: z.string(),
   status: z.enum(["running", "waiting", "completed", "failed", "cancelled", "interrupted"]),
   detail: z.string().optional(), memoryIds: z.array(z.string()),
+  targetKey: z.string().max(2048).optional(),
+  failure: z.object({ code: z.string().max(160).optional(), hostTaskId: z.string().max(160).optional() }).strict().optional(),
   remote: z.object({ sessionId: z.string(), turnCount: z.number().int(), targetKey: z.string().optional() }).optional(),
 }).strict();
 const GrowthEvent = z.object({ id: z.string(), kind: z.enum(["consensus", "resume-applied", "plan-adopted", "evidence", "task-status"]),

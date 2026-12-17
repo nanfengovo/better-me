@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { Activity, ArrowUpRight, Box, Boxes, Brain, ChevronLeft, ChevronRight, FilePenLine, FileSearch, Focus, GitFork, MessagesSquare,
   RefreshCw, Search, Sparkles, X, type LucideIcon } from "lucide-react";
 import type { AgentTask, AgentTaskSummary } from "@better-me/agent-contracts";
@@ -8,6 +8,7 @@ import { eventTitle } from "../agent-inspector/event-title";
 import { formatTime } from "../agent-inspector/trace-model";
 import { inspectRun, kindName, listRuns, runStatus, runTitle, type RunFilter, type RunKind } from "./run-data";
 import { RunPauseButton } from "./RunPauseButton";
+import { ResizeGrip } from "../agent-inspector/ResizeGrip";
 
 const icons: Partial<Record<RunKind, LucideIcon>> = {
   free_chat: MessagesSquare, resume_tailor: FilePenLine, experience_refine: FilePenLine, project_understanding: Boxes,
@@ -76,6 +77,7 @@ export function RunIndex({ open, close, closing, query, change }: {
   const [issue, setIssue] = useState("");
   const [nonce, refresh] = useState(0);
   const [updating, setUpdating] = useState(false);
+  const panelId = useId();
   const dismiss = useRef<HTMLButtonElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const { q, state, offset } = query;
@@ -111,13 +113,14 @@ export function RunIndex({ open, close, closing, query, change }: {
   const rows = data?.tasks.filter(item => item.id !== featured?.id) ?? [];
   const filters = [["all", t("全部", "All")], ["active", t("进行中", "Active")], ["attention", t("待处理", "Needs attention")]] as const;
   const clock = new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
-  return <aside className="bm-runs-index no-print" role="dialog" aria-label={t("全部执行记录", "All Agent runs")} data-exit={closing}
+  return <aside id={panelId} className="bm-runs-index no-print" role="dialog" aria-label={t("全部执行记录", "All Agent runs")} data-exit={closing}
     onKeyDown={event => {
       if (event.key === "Escape" && !event.nativeEvent.isComposing) {
         event.stopPropagation();
         if (q) change({ state, offset: 0, q: "" }); else close();
       }
     }}>
+    <ResizeGrip kind="panel" controls={panelId} label={t("调整透视面板宽度", "Resize inspector")} t={t}/>
     <header>
       <i><Activity size={18}/></i>
       <h2>{t("Agent 透视", "Agent inspector")}</h2>
@@ -161,7 +164,8 @@ export function RunIndex({ open, close, closing, query, change }: {
         const title = row.title === row.kind ? kind : row.title;
         const at = Date.parse(row.updatedAt);
         return <button key={row.id} type="button" className="bm-run-item" style={{ "--order": Math.min(i, 7) } as CSSProperties}
-          onClick={() => open(row.id)} data-kind={row.kind}>
+          onClick={() => open(row.id)} data-kind={row.kind}
+          title={row.status === "failed" || row.status === "interrupted" ? t("查看停止原因与恢复方式", "Inspect why the run stopped and recovery options") : undefined}>
           <i><Icon size={16}/></i>
           <span className="bm-run-name"><strong>{title}</strong>
             <small>{row.title !== row.kind && <>{kind} · </>}{Number.isFinite(at) && clock.format(at)} · {row.id.slice(-6)}</small>

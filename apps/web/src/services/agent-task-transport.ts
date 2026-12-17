@@ -155,8 +155,8 @@ const taskIssueTextEn: Record<string, string> = {
 
 export function describeTaskIssue(code: string | undefined, t?: (zh: string, en: string) => string): string | undefined {
   if (!code) return undefined;
-  const zh = taskIssueText[code];
-  const en = taskIssueTextEn[code];
+  const zh = Object.hasOwn(taskIssueText, code) ? taskIssueText[code] : undefined;
+  const en = Object.hasOwn(taskIssueTextEn, code) ? taskIssueTextEn[code] : undefined;
   if (zh) return t ? t(zh, en ?? zh) : zh;
   const httpMatch = /^model_provider_(\d{3})$/.exec(code);
   if (httpMatch) {

@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Activity, ArrowLeft, Box, Maximize2, Minimize2, X } from "lucide-react";
 import { isCareerTask, type AgentTask, type CareerTaskEvent } from "@better-me/agent-contracts";
 import type { LlmConfig } from "@better-me/core";
+import { runFailureGuidance } from "../../lib/betterme-agent/failure-recovery";
 import { captureIdentityLease } from "../../lib/identity";
 import { useAgentTaskRuntime } from "../../lib/agent-task-runtime";
 import { DEFAULT_LLM_CONFIG } from "../../lib/llm-config";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import { useAgentSidebar } from "../agent-sidebar-context";
 import { AgentInspector } from "../agent-inspector/AgentInspector";
+import { ResizeGrip } from "../agent-inspector/ResizeGrip";
 import { CoveRoundtable } from "../agent-inspector/CoveRoundtable";
 import { agentReplayPlan, openReplayConversation, replayAgentTask } from "../../services/agent-task-replay";
 import { RunIndex } from "./RunIndex";
@@ -32,6 +34,8 @@ export default function RunBrowser({ initial, config, onDismiss }: {
   const [notice, setNotice] = useState("");
   const [closing, setClosing] = useState(false);
   const [standaloneWide, setStandaloneWide] = useState(true);
+  const normalWidth = useCallback(() => setStandaloneWide(false), []);
+  const surfaceId = useId();
   const [revision, retry] = useState(0);
   const pending = useRef<{ id: string; key: string } | undefined>(undefined);
   const dispatch = useRef<AbortController | undefined>(undefined);
@@ -160,7 +164,8 @@ export default function RunBrowser({ initial, config, onDismiss }: {
           }
         }}
       >
-        <div className="ai-surface">
+        <ResizeGrip kind="panel" controls={surfaceId} label={t("调整透视面板宽度", "Resize inspector")} t={t} onCustomize={normalWidth}/>
+        <div className="ai-surface" id={surfaceId}>
           <header className="ai-top" style={{ paddingBottom: 12 }}>
             <div className="ai-between">
               <button className="ai-icon" type="button" aria-label={t("返回全部任务", "Back to tasks")} onClick={() => open()}>
@@ -196,7 +201,8 @@ export default function RunBrowser({ initial, config, onDismiss }: {
     );
   }
   if (!taskId) return createPortal(<RunIndex open={open} close={close} closing={closing} query={query} change={change}/>, document.body);
-  if (!current) return createPortal(<aside className="bm-runs-index bm-run-pending" role="dialog" aria-label={t("读取执行记录", "Loading run")}>
+  if (!current) return createPortal(<aside id={surfaceId} className="bm-runs-index bm-run-pending" role="dialog" aria-label={t("读取执行记录", "Loading run")}>
+    <ResizeGrip kind="panel" controls={surfaceId} label={t("调整透视面板宽度", "Resize inspector")} t={t}/>
     <header>
       <button type="button" className="bm-runs-icon" aria-label={t("返回全部任务", "Back to tasks")} onClick={() => open()}><ArrowLeft size={16}/></button>
       <h2>{t("Agent 透视", "Agent inspector")}</h2><span/>
@@ -212,7 +218,7 @@ export default function RunBrowser({ initial, config, onDismiss }: {
   const reason = plan?.scope === "unavailable" && current.status !== "running" ? plan.reason : undefined;
   return <AgentInspector key={current.id} task={current} t={t} selected={selected} title={runTitle(current, t)}
     busy={busy} tab={closing ? null : tab} initialCove={Boolean(coveMode)} initialRoundtable={coveMode === "roundtable"}
-    onClose={close} onBack={() => open()} notice={issue || notice || reason}
+    onClose={close} onBack={() => open()} notice={issue || notice || [runFailureGuidance(current.status, current.error, t), reason].filter(Boolean).join(" ")}
     runAction={current.status === "running" ? <RunPauseButton task={current} t={t}
       onPaused={next => { setTask(next); setIssue(""); }} onError={setIssue}/> : undefined}
     onParent={current.parentTaskId ? () => open(current.parentTaskId) : undefined}

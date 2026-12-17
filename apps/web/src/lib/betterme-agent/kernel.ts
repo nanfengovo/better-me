@@ -1,6 +1,7 @@
 import type { UnderstandingSession } from "@better-me/agent-contracts";
 import { confirmedWritingProjectContext } from "../resume-copilot";
 import { emptyAgentState, type AgentState, type AgentRepository, type AgentOrigin, type AgentTask, type AgentMessage, type AgentGrowthEvent } from "./storage";
+import { taskFailureReceipt } from "./failure-recovery";
 import { agentStorageIssue, type AgentStorageIssue } from "./storage-issue";
 import { mergeAgentBackup, parseAgentBackup } from "./backup";
 import { captureIdentityLease, IdentityBoundaryError } from "../identity";
@@ -18,7 +19,7 @@ export type AgentSnapshot = {
   nativeReady: boolean;
 };
 export type AgentContext = { text: string; memoryIds: string[] };
-type TaskInput = { origin: AgentOrigin; label: string; destination: string; input: string; shareMemories?: boolean; resumeShared?: boolean; id?: string; execution?: "model" | "local"; messageIds?:{input:string;reply?:string} };
+type TaskInput = { origin: AgentOrigin; label: string; destination: string; input: string; shareMemories?: boolean; targetKey?: string; resumeShared?: boolean; id?: string; execution?: "model" | "local"; messageIds?:{input:string;reply?:string} };
 const now = () => new Date().toISOString();
 const messageOf = (error: unknown) => error instanceof Error ? error.message : "本次 Agent 操作未完成，输入和历史保留。";
 
@@ -269,7 +270,7 @@ export class BetterMeAgent {
     const signal = AbortSignal.any([controller.signal, this.identity.signal]);
     const timeout = setTimeout(() => controller.abort("timeout"), 180000);
     try {
-      this.change(state => { state.tasks.push({ id, origin: input.origin, label: input.label, destination: input.destination, status: "running", at: now(), updatedAt: now(), memoryIds }); });
+      this.change(state => { state.tasks.push({ id, origin: input.origin, label: input.label, destination: input.destination, status: "running", at: now(), updatedAt: now(), memoryIds, ...(input.targetKey && input.targetKey.length <= 2048 ? { targetKey: input.targetKey } : {}) }); });
       this.record({ id: input.messageIds?.input??`${id}:input`, taskId: id, origin: input.origin, role: "user", text: input.input, memoryIds, contextRevision, resumeShared: input.resumeShared });
       await this.flush();
       this.updateTask(id, { detail: "正在核对本轮授权与共识版本。" });
@@ -297,7 +298,9 @@ export class BetterMeAgent {
       // Preserve the old owner's mounted draft, but never publish or persist a late result.
       this.identity.assert();
       const detail = this.blocked ? this.snapshot.error : controller.signal.reason === "memory-invalidated" ? "项目共识或资料授权已变化；未发送或采用本轮结果，请重新确认。" : controller.signal.aborted ? controller.signal.reason === "timeout" ? "等待超时，输入和历史保留；请手动重试，未自动补发或切换计费。" : "任务已停止或授权已变化，迟到结果未采用；输入保留。" : messageOf(error);
-      this.updateTask(id, { status: controller.signal.aborted && controller.signal.reason !== "timeout" ? "cancelled" : "failed", detail });
+      const failure = input.origin === "writing" && !this.blocked && !controller.signal.aborted ? taskFailureReceipt(error) : undefined;
+      this.updateTask(id, { status: controller.signal.aborted && controller.signal.reason !== "timeout" ? "cancelled" : "failed", detail, ...(failure ? { failure } : {}) });
+      if (failure) throw error;
       throw new Error(detail, { cause: error });
     } finally {
       clearTimeout(timeout); this.operations.delete(id);
