@@ -1,3 +1,5 @@
+import type { BetterMeDocument } from "@better-me/storage";
+import { bindRefactorDraft } from "../../lib/refactor-plan-source";
 import { useLiveExecutionState } from "./useLiveExecutionState";
 import { useChatInvestigation } from "./useChatInvestigation";
 import { investigationForMessage } from "../../services/chat-investigation";
@@ -44,6 +46,7 @@ import { receiveReplayConversation } from "../../services/agent-task-replay";
 type TranslateFn = (zh: string, en: string) => string;
 
 export interface UseCompanionChatSessionArgs {
+  resumeDoc?: BetterMeDocument | null;
   workspaceKey: string;
   llmConfig: LlmConfig;
   resume?: ProjectedResume | null;
@@ -94,6 +97,7 @@ export interface UseCompanionChatSessionArgs {
 }
 
 export function useCompanionChatSession({
+  resumeDoc,
   workspaceKey,
   llmConfig,
   resume,
@@ -467,7 +471,8 @@ export function useCompanionChatSession({
           });
           signal.throwIfAborted();
           taskRuntime.assertSelected();
-          return reply;
+          return resumeEditContext && resumeDoc && resumeDoc.activeResumeId === resumeView?.id
+            ? bindRefactorDraft(reply, resumeDoc) : reply;
         };
         const reply = agent
           ? await agent.run(
@@ -588,7 +593,7 @@ export function useCompanionChatSession({
         }
       }
     },
-    [account, activeEffort, activeThreadId, investigation, appendExecutionEvent, liveExecutionRef, setLiveExecutionState, agent, agentSnapshot, agentStorageAlert, chatAttachments, chatAutoScrollRef, chatDraft, pendingAction, chatLoading, chatMessages, chatReferences, clearReading, clearTaskProgress, factBase, imageCapability, llmConfig, onOpenJobSearch, onReadingTask, onTaskProgress, readingChatAttachments, resume, resumeView, routing, saveRecoveryField, selection, sendChat, sessionRootScopeKey, sessionWorkspaceKey, setChatAttachments, setChatDraft, setChatMessages, setChatReferences, setOpen, setTaskGuidance, shareAgentMemory, shareResumeContext, storageBannerRef, syncedTaskHistoryRef, t, taskBannerRef, taskRuntime, workflow],
+    [account, activeEffort, activeThreadId, investigation, appendExecutionEvent, liveExecutionRef, setLiveExecutionState, agent, agentSnapshot, agentStorageAlert, chatAttachments, chatAutoScrollRef, chatDraft, pendingAction, chatLoading, chatMessages, chatReferences, clearReading, clearTaskProgress, factBase, imageCapability, llmConfig, onOpenJobSearch, onReadingTask, onTaskProgress, readingChatAttachments, resume, resumeDoc, resumeView, routing, saveRecoveryField, selection, sendChat, sessionRootScopeKey, sessionWorkspaceKey, setChatAttachments, setChatDraft, setChatMessages, setChatReferences, setOpen, setTaskGuidance, shareAgentMemory, shareResumeContext, storageBannerRef, syncedTaskHistoryRef, t, taskBannerRef, taskRuntime, workflow],
   );
 
   sendRefactorProxyRef.current = (prompt, requestedAction) => void handleSendChat(prompt, { authorizeResumeShare: true, requestedAction });

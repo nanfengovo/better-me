@@ -17,10 +17,10 @@ import {
   Wand2,
   X,
 } from "lucide-react";
-import type { HarvestedProjectEvidence } from "@better-me/agent-contracts";
+import { inventoryDigest, type HarvestedProjectEvidence } from "@better-me/agent-contracts";
 import type { BetterMeDocument } from "@better-me/storage";
 import type { BoundResumeRefactorModuleItem, ResumeRefactorPlanViewData } from "../../services/agent-client";
-import type { HtmlTextLayerVerification } from "../../lib/forensic-deliverables";
+import type { RefactorBlocker } from "../../lib/refactor-plan-write";
 import { compileAndVerifyRefactorPlan } from "../../lib/resume-agent-context";
 
 type ForensicDeliverablesModule = typeof import("../../lib/forensic-deliverables");
@@ -34,21 +34,47 @@ export interface ResumeRefactorCanvasProps {
   t: TranslateFn;
   copiedId: string | null;
   onCopy: (text: string, id: string) => void;
-  onApplyDocument: (nextDoc: BetterMeDocument, summaryLabel: string) => Promise<boolean> | boolean;
+  onApplyDocument: (nextDoc: BetterMeDocument, summaryLabel: string, source: BetterMeDocument) => Promise<boolean> | boolean;
   onClose: () => void;
 }
 
 function ownershipBadgeLabel(ownership: string | undefined, t: TranslateFn): { text: string; tone: string } | null {
   if (ownership === "hand-coded") {
-    return { text: t("L1 · 独立手写/生产在用", "L1 · Hand-coded"), tone: "emerald" };
+    return { text: t("L1 · 本人编写", "L1 · Hand-coded"), tone: "emerald" };
   }
   if (ownership === "team-slice") {
     return { text: t("L2 · 团队成果个人切片", "L2 · Team slice"), tone: "amber" };
   }
   if (ownership === "ai-assisted-spec") {
-    return { text: t("L3 · Spec-Driven AI 架构主导", "L3 · Spec-Driven AI"), tone: "sky" };
+    return { text: t("L3 · AI 辅助开发", "L3 · Spec-Driven AI"), tone: "sky" };
   }
   return null;
+}
+
+const projectFields = [
+  ["projectTitleZh", "项目名称", "Project name", 200],
+  ["roleTitleZh", "本人角色", "Your role", 160],
+  ["periodStart", "开始月份（YYYY-MM）", "Start (YYYY-MM)", 32],
+  ["periodEnd", "结束月份（YYYY-MM 或至今）", "End (YYYY-MM or present)", 32],
+  ["projectTitleEn", "英文项目名（选填）", "English project name (optional)", 200],
+  ["roleTitleEn", "英文角色（选填）", "English role (optional)", 160],
+] as const;
+type ProjectField = typeof projectFields[number][0];
+type ProjectOverrides = Partial<Record<ProjectField, string>>;
+
+function blockerMessage(issue: RefactorBlocker, t: TranslateFn) {
+  switch (issue.code) {
+    case "unbound": return t("无法确认原稿版本，请在当前简历重新生成建议。", "Regenerate suggestions for the current résumé to verify the source version.");
+    case "approved": return t("已确认的投递稿不能直接改写，请先创建副本。", "Duplicate this approved edition before editing.");
+    case "incomplete": return t("请补齐项目名称、本人角色和有效的起止月份，结束时间不能早于开始时间。", "Enter a project name, role and valid dates in chronological order.");
+    case "unverified": return t("来源未经核验，请取消勾选。", "Deselect this item. Its source could not be verified.");
+    case "unsupported": return t("原文不足以支持新稿中的数字、贡献或交付范围。请取消勾选，补充本人事实后重新生成。", "The source does not support the new figures, contribution or delivery scope. Deselect the item and add the missing facts before regenerating.");
+    case "confirmation": return t("请在此项中确认本人贡献，或取消勾选。", "Confirm your contribution below or deselect this item.");
+    case "hidden": return t("此项在当前版本中不可见。请先显示相应模块或取消勾选。", "Show the section in this edition or deselect this item.");
+    case "budget": return t("勾选的要点超过自动精简上限，请关闭自动精简或减少勾选。", "Selected edits exceed the limit. Turn off auto-trimming or select fewer edits.");
+    case "collision": return t("编号或内容与已有记录冲突，请核对后重新生成。", "An existing record conflicts with this item. Review it and regenerate.");
+    case "stale": return t("原稿已变更，请取消勾选或重新生成建议。", "The source has changed. Deselect this item or regenerate suggestions.");
+  }
 }
 
 const RefactorModuleCard = memo(function RefactorModuleCard({
@@ -58,13 +84,19 @@ const RefactorModuleCard = memo(function RefactorModuleCard({
   localeFilter,
   t,
   onToggle,
+  onProjectChange,
+  confirmed,
+  onConfirm,
 }: {
   mod: BoundResumeRefactorModuleItem;
   checked: boolean;
+  confirmed: boolean;
+  onConfirm: (id: string, checked: boolean) => void;
   isDark: boolean;
   localeFilter: "both" | "zh" | "en";
   t: TranslateFn;
   onToggle: (id: string) => void;
+  onProjectChange: (id: string, key: ProjectField, value: string) => void;
 }) {
   const ownBadge = ownershipBadgeLabel(mod.ownership, t);
   return (
@@ -96,7 +128,7 @@ const RefactorModuleCard = memo(function RefactorModuleCard({
             <span className="inline-flex items-center gap-1 rounded-full border border-indigo-500/35 bg-indigo-500/12 px-2 py-0.5 font-semibold text-indigo-700 dark:text-indigo-300">
               <PlusCircle size={10} />
               {mod.newAddition.kind === "new_project"
-                ? t("新增遗漏项目（源码已核验）", "New Omitted Project (Repo Verified)")
+                ? t("新增项目（待本人确认）", "New project (confirm contribution)")
                 : t("新增源码机制要点", "New Repo-Backed Mechanism")}
             </span>
           )}
@@ -124,6 +156,20 @@ const RefactorModuleCard = memo(function RefactorModuleCard({
           )}
         </div>
       </div>
+
+      {mod.newAddition?.kind === "new_project" && (
+        <fieldset disabled={!checked} className="grid gap-2 md:grid-cols-2 text-xs">
+          <legend className="mb-2 font-semibold">{t("确认项目事实", "Confirm project details")}</legend>
+          {projectFields.map(([key, zh, en, max]) => (
+            <label key={key} className="grid gap-1">
+              <span>{t(zh, en)}</span>
+              <input name={key} value={mod.newAddition?.[key] ?? ""} maxLength={max}
+                className="rounded border border-slate-400/50 bg-transparent px-2 py-1.5"
+                onChange={e => onProjectChange(mod.id, key, e.target.value)} />
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       <div className="grid gap-2.5 md:grid-cols-2 text-xs">
         <div className={`rounded-lg border p-3 ${isDark ? "border-white/10 bg-black/20 text-slate-300" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
@@ -184,6 +230,14 @@ const RefactorModuleCard = memo(function RefactorModuleCard({
         </div>
       )}
 
+      {mod.newAddition && checked && (
+        <label className="flex items-start gap-2 text-xs leading-relaxed cursor-pointer">
+          <input type="checkbox" name="confirm-contribution" checked={confirmed}
+            onChange={event => onConfirm(mod.id, event.target.checked)} className="mt-0.5 accent-teal-600" />
+          <span>{t("我已核对项目资料和新增内容，确认这些工作由我完成，职责和验证环境准确。", "I reviewed the project and confirm my contribution, role and validation environment.")}</span>
+        </label>
+      )}
+
       {mod.companionInterviewNote && (
         <div
           className={`rounded-lg border p-2.5 text-xs space-y-1 ${
@@ -233,8 +287,12 @@ export function formatRefactorPlanMarkdown(plan: ResumeRefactorPlanViewData): st
   return lines.join("\n").trim();
 }
 
-export function ResumeRefactorCanvas({
-  plan,
+export function ResumeRefactorCanvas(props: ResumeRefactorCanvasProps) {
+  return <RefactorReview key={inventoryDigest([props.plan, props.mountedProjects])} {...props} />;
+}
+
+function RefactorReview({
+  plan: originalPlan,
   doc,
   mountedProjects = [],
   isDark,
@@ -244,6 +302,25 @@ export function ResumeRefactorCanvas({
   onApplyDocument,
   onClose,
 }: ResumeRefactorCanvasProps) {
+  const [edits, setEdits] = useState(() => new Map<string, ProjectOverrides>());
+  const [confirmedAdditionIds, setConfirmedAdditionIds] = useState(new Set<string>());
+  const onConfirm = useCallback((id: string, checked: boolean) => {
+    setConfirmedAdditionIds(previous => {
+      const next = new Set(previous);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const onProjectChange = useCallback((id: string, key: ProjectField, value: string) => {
+    onConfirm(id, false);
+    setEdits(previous => new Map(previous).set(id, { ...previous.get(id), [key]: value }));
+  }, [onConfirm]);
+  const plan = useMemo(() => ({
+    ...originalPlan,
+    modules: originalPlan.modules.map(mod => mod.newAddition?.kind === "new_project" && edits.has(mod.id)
+      ? { ...mod, newAddition: { ...mod.newAddition, ...edits.get(mod.id) } } : mod),
+  }), [originalPlan, edits]);
   const initialSelected = useMemo(() => {
     const ids = new Set<string>();
     if (plan.headlineProposal) ids.add("__headline__");
@@ -257,14 +334,26 @@ export function ResumeRefactorCanvas({
   const [autoTrim, setAutoTrim] = useState(true);
   const [localeFilter, setLocaleFilter] = useState<"both" | "zh" | "en">("both");
   const hasEnglishEdits = Boolean(plan.headlineProposal?.en?.trim()) || plan.modules.some((mod) => Boolean(mod.proposedEn?.trim()));
-  const [appliedSuccess, setAppliedSuccess] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState<{
+    source: BetterMeDocument; result: ReturnType<typeof compileAndVerifyRefactorPlan>;
+  } | null>(null);
   const [applyError, setApplyError] = useState("");
 
+  const selectedPlan = useMemo(() => ({
+    ...plan, modules: plan.modules.filter(mod => selectedIds.has(mod.id)),
+    headlineProposal: selectedIds.has("__headline__") ? plan.headlineProposal : undefined,
+  }), [plan, selectedIds]);
+  const appliedSuccess = saved && (doc === saved.source || doc === saved.result.candidateDoc);
   const compiled = useMemo(
-    () => compileAndVerifyRefactorPlan(doc, plan, selectedIds, { autoTrimToBudget: autoTrim }),
-    [doc, plan, selectedIds, autoTrim],
+    () => appliedSuccess ? saved.result : compileAndVerifyRefactorPlan(doc, plan, selectedIds, {
+      autoTrimToBudget: autoTrim, requireBinding: true, mountedProjects, confirmedAdditionIds,
+    }),
+    [doc, plan, selectedIds, autoTrim, appliedSuccess, saved, mountedProjects, confirmedAdditionIds],
   );
   const { report } = compiled;
+  const blocked = !selectedIds.size || !report.schemaValid || report.blockers.length > 0;
+  const locked = saving || Boolean(appliedSuccess);
 
   const [deliverablesMod, setDeliverablesMod] = useState<ForensicDeliverablesModule | null>(null);
   useEffect(() => {
@@ -277,11 +366,13 @@ export function ResumeRefactorCanvas({
     };
   }, []);
 
-  const htmlAtsCheck = useMemo<HtmlTextLayerVerification | null>(() => {
-    if (!deliverablesMod) return null;
-    const zhHtml = deliverablesMod.buildAtsSafePrintableResumeHtml(compiled.candidateDoc, "zh");
-    return deliverablesMod.verifyHtmlDigitalTextLayer(zhHtml);
-  }, [compiled.candidateDoc, deliverablesMod]);
+  const htmlChecks = useMemo(() => {
+    if (blocked || !deliverablesMod) return [];
+    return (["zh", "en"] as const).map(locale => {
+      const html = deliverablesMod.buildAtsSafePrintableResumeHtml(compiled.candidateDoc, locale);
+      return { locale, check: deliverablesMod.verifyHtmlDigitalTextLayer(html) };
+    });
+  }, [blocked, compiled.candidateDoc, deliverablesMod]);
 
   const triggerBrowserDownload = useCallback((content: string, filename: string, mimeType: string) => {
     const blob = new Blob([content], { type: mimeType });
@@ -298,27 +389,27 @@ export function ResumeRefactorCanvas({
       (mod) => {
         const md = mod.buildForensicDiagnosisReportMarkdown({
           doc: compiled.candidateDoc,
-          plan,
+          plan: selectedPlan,
           report,
           mountedProjects,
         });
         triggerBrowserDownload(md, `${plan.title || "简历诊断与改写建议"}-诊断报告.md`, "text/markdown;charset=utf-8");
       },
     );
-  }, [compiled.candidateDoc, deliverablesMod, mountedProjects, plan, report, triggerBrowserDownload]);
+  }, [compiled.candidateDoc, deliverablesMod, mountedProjects, plan.title, selectedPlan, report, triggerBrowserDownload]);
 
   const handleDownloadEvidenceIndex = useCallback(() => {
     void (deliverablesMod ? Promise.resolve(deliverablesMod) : import("../../lib/forensic-deliverables")).then(
       (mod) => {
         const md = mod.buildLocalEvidenceIndexMarkdown({
           doc: compiled.candidateDoc,
-          plan,
+          plan: selectedPlan,
           mountedProjects,
         });
         triggerBrowserDownload(md, `${plan.title || "本地源码证据索引"}-源码证据与面试手册.md`, "text/markdown;charset=utf-8");
       },
     );
-  }, [compiled.candidateDoc, deliverablesMod, mountedProjects, plan, triggerBrowserDownload]);
+  }, [compiled.candidateDoc, deliverablesMod, mountedProjects, plan.title, selectedPlan, triggerBrowserDownload]);
 
   const handleDownloadEditableHtml = useCallback(
     (locale: "zh" | "en") => {
@@ -334,7 +425,7 @@ export function ResumeRefactorCanvas({
   );
 
   const toggleId = useCallback((id: string) => {
-    setAppliedSuccess(false);
+    setApplyError("");
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -344,11 +435,9 @@ export function ResumeRefactorCanvas({
   }, []);
 
   const handleApplyAll = async () => {
+    if (blocked || locked) return;
     setApplyError("");
-    if (!report.schemaValid) {
-      setApplyError(t("确定性 Schema 校验未通过，已拦截写入。", "Deterministic schema validation failed; write blocked."));
-      return;
-    }
+    setSaving(true);
     try {
       const ok = await onApplyDocument(
         compiled.candidateDoc,
@@ -356,19 +445,22 @@ export function ResumeRefactorCanvas({
           `采纳双语重构方案（${selectedIds.size} 项修改 · 附 ${report.companionNotesAdded} 条私有面试口径）`,
           `Applied bilingual refactor (${selectedIds.size} items · ${report.companionNotesAdded} private defense notes)`,
         ),
+        doc,
       );
       if (ok !== false) {
-        setAppliedSuccess(true);
+        setSaved({ source: doc, result: compiled });
       } else {
-        setApplyError(t("未能写入当前文档，请先处理其他窗口的编辑冲突。", "Could not apply changes; resolve any active conflict first."));
+        setApplyError(t("文档已变更，请核对最新内容并处理窗口间的编辑冲突。", "The document changed. Review the latest edits and resolve any conflicts."));
       }
     } catch (err) {
       setApplyError(err instanceof Error ? err.message : t("写入失败，请重试。", "Failed to apply refactor plan."));
+    } finally {
+      setSaving(false);
     }
   };
 
   const gateAllGreen =
-    report.schemaValid &&
+    !blocked && htmlChecks.length === 2 && htmlChecks.every(({ check }) => check.passesAtsTextLayer) &&
     report.withinPageBudget &&
     report.enPhotoHidden &&
     report.headerAntiPatterns.length === 0 &&
@@ -442,14 +534,11 @@ export function ResumeRefactorCanvas({
           <span className="rounded-md border border-emerald-500/30 px-2 py-0.5 text-emerald-600 dark:text-emerald-300">
             {report.enPhotoHidden ? t("英文 ATS 照片已隐藏", "EN ATS photo hidden") : t("注意：照片仍可见", "Photo visible")}
           </span>
-          {htmlAtsCheck?.passesAtsTextLayer && (
-            <span className="rounded-md border border-teal-500/30 px-2 py-0.5 tabular-nums text-teal-600 dark:text-teal-300">
-              {t(
-                `文字层自检 OK（${htmlAtsCheck.extractableCharCount} 字 · ${htmlAtsCheck.clickableLinkCount} 链接）`,
-                `ATS Text Layer OK (${htmlAtsCheck.extractableCharCount} chars · ${htmlAtsCheck.clickableLinkCount} links)`,
-              )}
+          {htmlChecks.map(({ locale, check }) => (
+            <span key={locale} data-testid="ats-text-check" className={check.passesAtsTextLayer ? "text-teal-600 dark:text-teal-300" : "text-amber-700 dark:text-amber-300"}>
+              {locale.toUpperCase()} · {deliverablesMod?.textLayerBadge(check, t("zh", "en") === "zh" ? "zh" : "en")}
             </span>
-          )}
+          ))}
           {report.sensitiveHits.length > 0 && (
             <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 px-2 py-0.5 text-amber-600 dark:text-amber-300">
               <AlertTriangle size={11} />
@@ -462,12 +551,13 @@ export function ResumeRefactorCanvas({
           <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
             <input
               type="checkbox"
+              disabled={locked}
               checked={autoTrim}
               onChange={(e) => setAutoTrim(e.target.checked)}
               className="accent-teal-600"
             />
             <Wand2 size={12} className="text-teal-500" />
-            <span>{t(`超预算自动收敛至 ≤${report.targetPageBudget} 页`, `Auto-trim views to ≤${report.targetPageBudget}p`)}</span>
+            <span>{t(`自动精简未修改的要点（目标 ${report.targetPageBudget} 页）`, `Trim unchanged points (target ${report.targetPageBudget}p)`)}</span>
           </label>
 
           {hasEnglishEdits && <div className="inline-flex rounded-lg border border-slate-300/60 dark:border-white/15 p-0.5">
@@ -493,7 +583,16 @@ export function ResumeRefactorCanvas({
       </div>
 
       {/* Scrollable Modules Diff Body */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+      <fieldset disabled={locked} className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+        {report.blockers.length > 0 && (
+          <ul role="alert" className="space-y-1 rounded-lg bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+            {report.blockers.map((issue, index) => (
+              <li key={index}><strong>{issue.label}</strong> · {blockerMessage(issue, t)}
+                {issue.current && <p>{t("当前内容", "Current text")} · {issue.current}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
         {plan.headlineProposal && (
           <section
             className={`rounded-xl border p-4 space-y-2.5 ${
@@ -539,9 +638,12 @@ export function ResumeRefactorCanvas({
             localeFilter={localeFilter}
             t={t}
             onToggle={toggleId}
+            onProjectChange={onProjectChange}
+            confirmed={confirmedAdditionIds.has(mod.id)}
+            onConfirm={onConfirm}
           />
         ))}
-      </div>
+      </fieldset>
 
       {/* 4-Piece Closed-Loop Deliverable Kit Bar */}
       <div
@@ -552,11 +654,12 @@ export function ResumeRefactorCanvas({
       >
         <span className="font-semibold text-teal-700 dark:text-teal-300 inline-flex items-center gap-1.5">
           <Download size={12} />
-          {t("四件套交付包导出（含真实文字层自检，彻底规避 PDF 矢量轮廓 0 字符隐患）：", "4-Piece Deliverable Kit (ATS text-layer verified):")}
+          {t("导出选中内容（文字层自检仅适用于 HTML）", "Export selection (text checks cover HTML only)")}
         </span>
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            disabled={blocked || !deliverablesMod}
             data-testid="export-forensic-report-btn"
             onClick={handleDownloadDiagnosisReport}
             className={`bm-btn-press inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 ${
@@ -568,6 +671,7 @@ export function ResumeRefactorCanvas({
           </button>
           <button
             type="button"
+            disabled={blocked || !deliverablesMod}
             data-testid="export-evidence-index-btn"
             onClick={handleDownloadEvidenceIndex}
             className={`bm-btn-press inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 ${
@@ -579,6 +683,7 @@ export function ResumeRefactorCanvas({
           </button>
           <button
             type="button"
+            disabled={blocked || !deliverablesMod}
             data-testid="export-zh-html-btn"
             onClick={() => handleDownloadEditableHtml("zh")}
             className={`bm-btn-press inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 ${
@@ -590,6 +695,7 @@ export function ResumeRefactorCanvas({
           </button>
           <button
             type="button"
+            disabled={blocked || !deliverablesMod}
             data-testid="export-en-html-btn"
             onClick={() => handleDownloadEditableHtml("en")}
             className={`bm-btn-press inline-flex h-7 items-center gap-1 rounded-lg border px-2.5 font-medium cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 ${
@@ -615,15 +721,15 @@ export function ResumeRefactorCanvas({
             <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
               <CheckCircle2 size={14} />
               {t(
-                "已同步写回唯一事实库，并自动配置好「中文主力版」与「English ATS (2-Page)」双视图！",
-                "Applied to FactBase and provisioned both Chinese & English ATS views!",
+                "已将所选修改应用到当前简历。",
+                "Selected edits applied to the current résumé.",
               )}
             </span>
           ) : (
             <span className={isDark ? "text-slate-400" : "text-slate-600"}>
               {t(
-                `已勾选 ${selectedIds.size} 项可写回模块 · 含 ${report.companionNotesAdded} 条伴生面试防守口径`,
-                `${selectedIds.size} verified module(s) selected · ${report.companionNotesAdded} private defense script(s)`,
+                `已勾选 ${selectedIds.size} 项修改 · 含 ${report.companionNotesAdded} 条伴生面试防守口径`,
+                `${selectedIds.size} item(s) selected · ${report.companionNotesAdded} private defense script(s)`,
               )}
             </span>
           )}
@@ -643,7 +749,7 @@ export function ResumeRefactorCanvas({
 
           <button
             type="button"
-            disabled={selectedIds.size === 0}
+            disabled={blocked || locked}
             onClick={() => void handleApplyAll()}
             data-testid="apply-bilingual-refactor-btn"
             className="bm-btn-press inline-flex h-8 items-center gap-1.5 rounded-xl bg-teal-600 px-4 text-xs font-bold text-white shadow-xs hover:bg-teal-500 disabled:opacity-45 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40"
@@ -651,8 +757,8 @@ export function ResumeRefactorCanvas({
             <Check size={13} />
             <span>
               {appliedSuccess
-                ? t("已写入简历（可再次更新）", "Applied to Resume")
-                : t("采纳选中模块并生成中英双视图", "Apply Selected & Provision Bilingual Views")}
+                ? t("已应用", "Applied to Resume")
+                : t("应用到当前简历", "Apply to Current Résumé")}
             </span>
           </button>
         </div>

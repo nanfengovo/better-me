@@ -13,7 +13,7 @@ export interface AgentCompanionCanvasPortalsProps {
   activeBriefing: StrategyBriefingData | null;
   resumeDoc?: BetterMeDocument | null;
   mountedProjects?: readonly HarvestedProjectEvidence[];
-  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string) => Promise<boolean> | boolean;
+  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string, source: BetterMeDocument) => Promise<boolean> | boolean;
   isDark: boolean;
   t: UiTranslator;
   copiedId: string | null;

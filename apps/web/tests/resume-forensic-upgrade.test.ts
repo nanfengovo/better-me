@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDefaultResumeView, projectResume, type FactBase, type ResumeView } from "@better-me/core";
-import type { HarvestedProjectEvidence } from "@better-me/agent-contracts";
+import { RepoCrossAuditSummarySchema, type HarvestedProjectEvidence } from "@better-me/agent-contracts";
 import { createInitialDocument, type BetterMeDocument } from "@better-me/storage";
 import {
   auditBilingualAndCredentialConsistency,
@@ -50,7 +50,7 @@ function createBenchmarkFixtureDoc(): { doc: BetterMeDocument; view: ResumeView 
     profile: {
       displayName: { zh: "测试候选人", en: "Alex Candidate" },
       headline: {
-        zh: ".NET + Vue 全栈开发工程师",
+        zh: ".NET + Vue 全栈开发工程师（RCS / FMS）",
         en: "Full-Stack Developer with 3 years experience.. Familiar with AI,, and robotics.",
       },
       avatarUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -75,7 +75,7 @@ function createBenchmarkFixtureDoc(): { doc: BetterMeDocument; view: ResumeView 
             id: "c-rcs-1",
             kind: "action",
             text: {
-              zh: "开发任务调度、设备管理模块，设计 Adapter 适配层并实现异常处理闭环。",
+              zh: "参与 RCS 任务调度、设备管理模块，设计 Adapter 适配层并实现异常处理闭环。",
               en: "Developed task scheduling and device management modules with exception loop.",
             },
             tags: ["rcs"],
@@ -190,7 +190,7 @@ const sampleRepos: HarvestedProjectEvidence[] = [
     id: "repo-erack",
     name: "ERack-RCS",
     relativePath: "RCS/ERack",
-    detectedStack: ["C# / .NET", "ASP.NET Core / .NET 8", "ABP vNext", "Vue 3"],
+    detectedStack: ["C# / .NET", "ASP.NET Core / .NET 8", "ABP vNext", "Vue 3", "MES", "PLC"],
     sourceVerified: true,
     sourceFileCount: 120,
     languageBreakdown: { "C#": 88, Vue: 32 },
@@ -287,7 +287,7 @@ test("authorized newAddition inserts omitted FMS project & RCS mechanism claim, 
         subtitle: "补齐 FMS 调度仿真平台，深化 RCS 幂等与异常恢复",
         targetPageBudget: 2,
         headlineProposal: {
-          originalText: ".NET + Vue 全栈开发工程师",
+          originalText: ".NET + Vue 全栈开发工程师（RCS / FMS）",
           zh: ".NET 工业软件与机器人调度全栈工程师（RCS / 多系统集成 / AI 辅助诊断）",
           en: ".NET Full-Stack Engineer — Robotics Scheduling (RCS/FMS), Industrial Integration & Applied AI",
           rationale: "收敛分散标签，突出工业调度与复杂状态恢复主线。",
@@ -414,4 +414,118 @@ test("authorized newAddition inserts omitted FMS project & RCS mechanism claim, 
   assert.ok(enHtml.includes("Kuhn-Munkres assignment"));
   assert.ok(!zhHtml.includes("禁止直接跳过，需先核对在途状态"), "private interview defense notes must never leak into exported HTML resume");
   assert.ok(!enHtml.includes("data:image/png;base64"), "EN ATS HTML must never embed avatar photo");
+});
+
+test("a backend repository suggests checking concrete contributions, never invented career highlights", () => {
+  const {doc}=createBenchmarkFixtureDoc();
+  const ledger:HarvestedProjectEvidence={id:"inventory",name:"InventoryLedger",relativePath:"InventoryLedger",
+    sourceVerified:true,sourceFileCount:3,detectedStack:[".NET"],domainTags:["backend-reliability"],
+    engineeringSignals:[{category:"idempotency_conflict",label:"重复请求去重",summary:"发现重复请求判断",evidenceFiles:["Order.cs"]}]};
+  const audit=crossAuditResumeAgainstRepos(doc.factBase,[ledger]);
+  const text=audit.recommendedTrackOrdering.join(" ");
+  assert.match(text,/InventoryLedger/);
+  assert.match(text,/本人/);
+  assert.doesNotMatch(text,/独立交付|实时推送|分布式异常补偿|工控经验/);
+  assert.match(audit.omittedHighValueProjects.join(" "),/Order.cs/);
+  const unverified=crossAuditResumeAgainstRepos(doc.factBase,[{...ledger,sourceVerified:false,sourceFileCount:0}]);
+  assert.equal(unverified.recommendedRepoIds.length,0);
+  assert.equal(unverified.recommendedTrackOrdering.length,0);
+});
+
+test("an identified but thin project gets mechanism-specific questions, including verification and team boundaries", () => {
+  const {doc,view}=createBenchmarkFixtureDoc();
+  const entry=doc.factBase.experiences[2]!;
+  entry.projectName={zh:"ImportLedger"};
+  entry.org={zh:"合成公司"};
+  entry.techStack=["错误行定位"];
+  entry.claims[0]!.text={zh:"参与项目开发。"};
+  const repo:HarvestedProjectEvidence={id:"ledger", name:"ImportLedger",relativePath:"projects/ImportLedger",sourceVerified:true,
+    sourceFileCount:2,detectedStack:["TypeScript"],engineeringSignals:[
+      {category:"field_tooling_simulation",label:"批量导入校验",summary:"可能存在导入校验",evidenceFiles:["ImportRows.ts"]},
+      {category:"retry_recovery",label:"重试恢复",summary:"可能存在重试",evidenceFiles:["RetryConsumer.ts"]},
+    ]};
+  const intake=buildProactiveResumeIntake(doc.factBase,view,projectResume(doc.factBase,view),t);
+  const findings=intake.crossAuditRepos!([repo]);
+  const questions=findings.understatedMechanisms;
+  assert.equal(questions.length,2);
+  assert.match(questions[0]!, /ImportRows\.ts.*本人.*团队/);
+  assert.match(questions[0]!, /错误行|无效行/);
+  assert.match(questions[1]!, /RetryConsumer\.ts.*重试.*验证/);
+  assert.doesNotMatch(questions.join(" "),/源码含|技术深度低估/);
+  const context=createResumeAgentContext(doc.factBase, view, undefined, "2026-12-15", [repo]);
+  assert.deepEqual(context.diagnostics?.repoCrossAudit?.understatedMechanisms,questions);
+});
+
+test("shared parent folders and nearby domain terms cannot assign a project to unrelated work", () => {
+  const {doc}=createBenchmarkFixtureDoc();
+  const repo:HarvestedProjectEvidence={...sampleRepos[1]!,name:"OtherLedger", relativePath:"InvestBrain/OtherLedger"};
+  const findings=crossAuditResumeAgainstRepos(doc.factBase,[repo]);
+  assert.equal(findings.understatedMechanisms.length,0);
+  const question=findings.omittedHighValueProjects[0]!;
+  assert.match(question,/OtherLedger.*MesDispatchAppService\.cs/);
+  assert.match(question,/重复|冲突/);
+  assert.match(question,/本人.*团队.*验证/);
+});
+
+test("a tentative scan does not prove test execution, personal dates or framework choice", () => {
+  const {doc}=createBenchmarkFixtureDoc();
+  const data=crossAuditResumeAgainstRepos(doc.factBase,[sampleRepos[0]!,{...sampleRepos[2]!,detectedStack:["JavaScript"]}]);
+  assert.match(data.omittedHighValueProjects[0]!, /未运行|未执行/);
+  const warnings=data.stackAndTimelineMismatches.join(" ");
+  assert.doesNotMatch(warnings,/React|建议更新项目周期/);
+  assert.match(warnings,/本人.*参与/);
+});
+
+test("project questions fit the Agent contract even with long private paths and names", () => {
+  const { doc, view } = createBenchmarkFixtureDoc();
+  const large: HarvestedProjectEvidence = {
+    ...sampleRepos[0]!,
+    name: "测试候选人-" + "X".repeat(150),
+    detectedStack: Array(5).fill("C".repeat(80)),
+    engineeringSignals: [{
+      ...sampleRepos[0]!.engineeringSignals![0]!,
+      label: "调度".repeat(60),
+      evidenceFiles: ["测试候选人/" + "nested/".repeat(22) + "Route.cs", "nested/".repeat(22) + "Task.cs"],
+    }],
+  };
+  const context = createResumeAgentContext(doc.factBase, view, undefined, "2026-12-15", [large]);
+  const report = RepoCrossAuditSummarySchema.parse(context.diagnostics?.repoCrossAudit);
+  assert.match(report.omittedHighValueProjects[0]!, /Route\.cs.*本人.*验证/);
+  assert.doesNotMatch(JSON.stringify(report), /测试候选人/);
+});
+
+test("a specific action in a claim already answers a lead but stack labels alone do not", () => {
+  const { doc } = createBenchmarkFixtureDoc();
+  const entry = doc.factBase.experiences[2]!;
+  entry.techStack.push("批内去重");
+  entry.claims[0]!.text = { zh: "参与开发。" };
+  const repo = { ...sampleRepos[2]!, engineeringSignals: [sampleRepos[1]!.engineeringSignals![0]!] };
+  assert.equal(crossAuditResumeAgainstRepos(doc.factBase, [repo]).understatedMechanisms.length, 1);
+  entry.claims[0]!.text = { zh: "负责批内去重，按订单号检测重复流水并返回行号。" };
+  assert.equal(crossAuditResumeAgainstRepos(doc.factBase, [repo]).understatedMechanisms.length, 0);
+});
+
+test("a repository can have both row validation and batch deduplication, unrelated simulation keywords do not close either lead", () => {
+  const { doc } = createBenchmarkFixtureDoc();
+  const entry = doc.factBase.experiences[2]!;
+  const repo: HarvestedProjectEvidence = { ...sampleRepos[2]!, engineeringSignals: [
+    { category: "idempotency_conflict", label: "批内去重", summary: "批内重复流水", evidenceFiles: ["importRows.js"] },
+    { category: "field_tooling_simulation", label: "导入校验与错误行定位", summary: "定位无效行", evidenceFiles: ["importRows.js"] },
+  ] };
+  entry.claims[0]!.text = { zh: "负责接口仿真对接和支付请求幂等校验。" };
+  const findings = crossAuditResumeAgainstRepos(doc.factBase, [repo]);
+  assert.equal(findings.understatedMechanisms.length, 2);
+  assert.match(findings.understatedMechanisms[0]!, /importRows\.js.*同一批/);
+  entry.claims[0]!.text = { zh: "实现批内去重，返回异常行号并通过手工复测。" };
+  assert.equal(crossAuditResumeAgainstRepos(doc.factBase, [repo]).understatedMechanisms.length, 0);
+  const omitted = { ...repo, name: "ReconBatch", relativePath: "ReconBatch" };
+  const leads = crossAuditResumeAgainstRepos(doc.factBase, [omitted]).omittedHighValueProjects;
+  assert.match(leads[0]!, /importRows\.js.*同一批.*错误行/);
+});
+
+test("a partial English token does not attach a different repo to an existing entry", () => {
+  const { doc } = createBenchmarkFixtureDoc();
+  const audit = crossAuditResumeAgainstRepos(doc.factBase, [{ ...sampleRepos[1]!, name: "Brain", relativePath: "Brain" }]);
+  assert.equal(audit.understatedMechanisms.length, 0);
+  assert.match(audit.omittedHighValueProjects[0]!, /Brain/);
 });

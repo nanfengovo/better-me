@@ -216,7 +216,8 @@ export function useCareerTaskBridge(params: UseCareerTaskBridgeParams) {
         return { ok: false, message: "已批准的复核要点与当前原句不匹配，请重新复核。" };
       }
       const result = applyResumeProposal(current, proposal);
-      if (!result.ok) return { ok: false, message: "原句已变化，未采用旧提案。" };
+      if (!result.ok) return { ok: false, message: result.reason === "approved" ? "请先创建投递稿副本，再改写。"
+        : result.reason === "unsupported" ? "请先核对技术、本人贡献和测试条件，未写入。" : "原句已变化，未采用旧提案。" };
       const assertLocalVersion = () => {
         identity.assert();
         const latest = docRef.current;

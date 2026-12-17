@@ -20,7 +20,7 @@ function sampleFactBase(): FactBase {
     updatedAt: "2026-11-30T10:00:00.000Z",
     profile: {
       displayName: { zh: "林知行", en: "Zhixing Lin" },
-      headline: { zh: "C# 开发工程师", en: "C# Developer" },
+      headline: { zh: "C# / .NET / Vue 3 / TypeScript 开发工程师", en: "C# Developer" },
       traits: ["服务 HeliosSemi 与 NordicChip 等工业客户"],
       traitTranslations: {
         "服务 HeliosSemi 与 NordicChip 等工业客户": "Served HeliosSemi and NordicChip industrial clients",
@@ -143,6 +143,8 @@ test("applyResumeProposal and compileAndVerifyRefactorPlan save ownership & comp
     activeResumeId: view.id,
   };
 
+  // This test exercises preservation of reviewed ownership, not a model assigning it.
+  fb.experiences[0]!.claims[0]!.ownership = "hand-coded";
   // 1. Single proposal approval with ownership + companionInterviewNote
   const singleApplied = applyResumeProposal(doc, {
     targetRef: { kind: "claim_text", experienceId: "exp-starriver", claimId: "c-estimate", locale: "zh" },
@@ -176,7 +178,7 @@ test("applyResumeProposal and compileAndVerifyRefactorPlan save ownership & comp
       title: "双语去现场化重构",
       targetPageBudget: 2,
       headlineProposal: {
-        originalText: "C# 开发工程师",
+        originalText: "C# / .NET / Vue 3 / TypeScript 开发工程师",
         zh: "全栈开发工程师（.NET / Vue 3 / AI 应用）",
         en: "Full-Stack Software Engineer (.NET / TypeScript / Vue 3)",
         rationale: "拓宽窄头衔",

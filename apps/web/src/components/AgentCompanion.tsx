@@ -73,7 +73,7 @@ export interface AgentCompanionProps {
   document?: BetterMeDocument | null;
   onUpdateFactBase?: (factBase: FactBase) => void;
   onApplyResumeProposal?: (proposal: ResumeProposalWrite) => Promise<{ ok: boolean; message?: string }>;
-  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string) => Promise<boolean> | boolean;
+  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string, source: BetterMeDocument) => Promise<boolean> | boolean;
   onJumpToAnchor?: (anchor: string) => void;
   importedIntake?: ImportedIntakeSignal | null;
   onImportedIntakeConsumed?: () => void;
@@ -205,6 +205,7 @@ function AgentCompanionSession({
         : undefined;
 
   const session = useCompanionChatSession({
+    resumeDoc,
     workspaceKey,
     llmConfig,
     resume,

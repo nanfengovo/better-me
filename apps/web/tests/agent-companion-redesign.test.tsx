@@ -1109,3 +1109,64 @@ test("AgentSidebar hides floating pet dock when open and empty welcome state ren
     await flush(() => root.unmount());
   }
 });
+
+test("review blocks unbound or incomplete projects and lets the user fill confirmed facts before saving", async () => {
+  const { ResumeRefactorCanvas } = await import("../src/components/agent-workspace/ResumeRefactorCanvas");
+  const { bindRefactorDraft } = await import("../src/lib/refactor-plan-source");
+  const { getResumeRefactorReviewPlan } = await import("../src/services/agent-client");
+  const doc = createInitialDocument("2026-12-15T00:00:00.000Z");
+  const projectEvidence = { id: "test", name: "测试项目", relativePath: "demo", detectedStack: [], sourceVerified: true, sourceFileCount: 1 };
+  const { createResumeAgentContext } = await import("../src/lib/resume-agent-context");
+  const reply = bindRefactorDraft(bindResumeProposalSources({ id: "test", role: "assistant", content: "test", actions: [{
+    type: "resume_refactor_plan", title: "审核", modules: [{
+      id: "add", sectionLabel: "待确认项目", proposedZh: "合成测试要点", rationale: "测试",
+      sourceVerified: true, newAddition: { kind: "new_project", sourceProjectId: "test", projectTitleZh: "测试项目" },
+    }],
+  }] }, createResumeAgentContext(doc.factBase, doc.resumeViews[0]!), [projectEvidence]), doc);
+  const plan = getResumeRefactorReviewPlan(reply.actions![0]!)!;
+  const saved: (typeof doc)[] = [];
+  dom.document.body.innerHTML = '<div id="review"></div>';
+  const root = createRoot(dom.document.getElementById("review")! as unknown as Element);
+  const render = (bound: boolean, granted = true) => flush(() => root.render(h(ResumeRefactorCanvas, {
+    mountedProjects: granted ? [projectEvidence] : [],
+    doc, plan: bound ? plan : { ...plan, refactorBinding: undefined }, isDark: false, t: zh => zh,
+    copiedId: null, onClose: () => {}, onCopy: () => {}, onApplyDocument: (candidate, _label, source) => {
+      assert.equal(source, doc, "the save callback needs the exact document used for preview");
+      saved.push(candidate);
+      return true;
+    },
+  })));
+  const apply = () => dom.document.querySelector<HTMLButtonElement>('[data-testid="apply-bilingual-refactor-btn"]')!;
+  try {
+    await render(false);
+    assert.ok(apply().disabled);
+    assert.match(dom.document.body.textContent!, /重新生成/);
+    await render(true, false);
+    assert.ok(apply().disabled);
+    assert.match(dom.document.body.textContent!, /来源未经核验/);
+    await render(true);
+    assert.ok(apply().disabled);
+    assert.equal(dom.document.querySelectorAll('[data-testid="forensic-deliverables-bar"] button:disabled').length, 4);
+    for (const [key, value] of [["roleTitleZh", "后端开发"], ["periodStart", "2024-03"], ["periodEnd", "2025-01"]]) {
+      const input = dom.document.querySelector<HTMLInputElement>('input[name="' + key + '"]')!;
+      assert.equal(input.value, "");
+      await flush(() => {
+        Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+      });
+    }
+    await flush();
+    assert.ok(apply().disabled, "a repository cannot certify personal contribution");
+    await flush(() => dom.document.querySelector<HTMLInputElement>('input[name="confirm-contribution"]')!.click());
+    assert.equal(apply().disabled, false, dom.document.body.textContent ?? "");
+    assert.equal(dom.document.querySelectorAll('[data-testid="ats-text-check"]').length, 2);
+    await flush(() => apply().click());
+    assert.equal(saved.length, 1);
+    const project = saved[0]!.factBase.experiences.find(e => e.projectName?.zh === "测试项目")!;
+    assert.deepEqual([project.title.zh, project.start, project.end], ["后端开发", "2024-03", "2025-01"]);
+    assert.ok(apply().disabled);
+    assert.equal(doc.factBase.experiences.some(e => e.id === project.id), false);
+  } finally {
+    await flush(() => root.unmount());
+  }
+});

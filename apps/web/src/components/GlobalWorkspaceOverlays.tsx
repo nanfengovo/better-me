@@ -144,7 +144,7 @@ export interface GlobalWorkspaceOverlaysProps {
   updateResume: (view: ResumeView) => void;
   updateFactBase?: (factBase: FactBase) => void;
   handleApplyResumeProposal?: (proposal: ResumeProposalWrite) => Promise<{ ok: boolean; message?: string }>;
-  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string) => Promise<boolean> | boolean;
+  onApplyRefactorDocument?: (nextDoc: BetterMeDocument, label: string, source: BetterMeDocument) => Promise<boolean> | boolean;
   handleExportInteractivePortfolio: () => Promise<void>;
   onJumpToAnchor: (anchor: string) => void;
   onNavigateGrowth?: () => void;

@@ -369,6 +369,8 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
       if (!current) return { ok: false, message: t("简历尚未就绪，未写入。", "The resume is not ready. Nothing was written.") };
       const applied = applyResumeProposal(current, proposal);
       if (!applied.ok) {
+        if (applied.reason === "approved") return { ok: false, message: t("已确认的投递稿不能直接改写，请先创建副本。", "Duplicate the approved edition before editing.") };
+        if (applied.reason === "unsupported") return { ok: false, message: t("请先核对新增技术、本人职责和测试条件，补充依据后再写入。", "Check new technologies, personal contributions and test conditions before applying.") };
         return {
           ok: false,
           message:
@@ -391,7 +393,7 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
       const next = resolveResumeFactBase(applied.document.factBase, nextView);
       const isolated = Boolean(nextView.isolatedFactBase);
       const synced = syncResumeViewsWithFactBase(previous, next, applied.document.resumeViews, current.activeResumeId, isolated ? "isolated" : "shared");
-      edit({ ...applied.document, resumeViews: rebaseViewTextStyles(previous, next, synced, isolated ? view.id : undefined) });
+      edit({ ...applied.document, resumeViews: synced });
       return {
         ok: true,
         message: t(

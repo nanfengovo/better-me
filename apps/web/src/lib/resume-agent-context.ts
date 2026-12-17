@@ -1,6 +1,11 @@
+import type { ResumeRefactorPlanViewData } from "../services/agent-client";
+import { selectRefactorResumeView } from "./refactor-resume-view";
+import { rebaseViewTextStyles } from "./text-formatting";
+import { unsupportedResumeWording } from "@better-me/core/writing-grounding";
+import { stageRefactor, type RefactorBlocker, type RefactorReviewOptions } from "./refactor-plan-write";
 import {
+  addsUnsupportedJobTool,
   checkRewriteFactPreservation,
-  createDefaultResumeView,
   ExperienceSchema,
   extractMetricFromText,
   FactClaimSchema,
@@ -25,7 +30,6 @@ import type {
   HarvestedProjectEvidence,
   ResumeEditContext,
   ResumeProposalTarget,
-  ResumeRefactorPlanCard,
 } from "@better-me/agent-contracts";
 import {
   auditBilingualAndCredentialConsistency,
@@ -52,7 +56,7 @@ export type ResumeProposalWrite = {
 
 export type ResumeProposalApplyResult =
   | { ok: true; document: BetterMeDocument }
-  | { ok: false; reason: "conflict" | "invalid" }
+  | { ok: false; reason: "conflict" | "invalid" | "approved" | "unsupported" }
   | { ok: false; reason: "novel_numbers"; novelNumbers: string[] };
 
 /** Run the deterministic `_novel_numbers` fact-preservation guard on a proposed resume rewrite. */
@@ -590,6 +594,7 @@ export function applyResumeProposal(
   const activeViews = document.resumeViews.filter(view => view.id === document.activeResumeId);
   if (activeViews.length !== 1) return { ok: false, reason: "conflict" };
   const active = activeViews[0]!;
+  if (active.careerTaskReceipt) return { ok: false, reason: "approved" };
   const source = resolveResumeFactBase(document.factBase, active);
   // The bilingual writing editor may explicitly review either language.
   if (findResumeContextSource(createResumeAgentContext(document.factBase, { ...active, locale: targetRef.locale }), targetRef) !== originalText) return { ok: false, reason: "conflict" };
@@ -599,10 +604,18 @@ export function applyResumeProposal(
       return { ok: false, reason: "novel_numbers", novelNumbers: preservation.novelNumbers };
     }
   }
+  // Numeric amendments have their own explicit review above. That permission never changes who
+  // performed the work or turns staging measurements into production results.
+  const sources = [originalText, ...(proposal.additionalFactTexts ?? [])];
+  if (unsupportedResumeWording(proposedText, sources, true) || addsUnsupportedJobTool(proposedText, sources)) {
+    return { ok: false, reason: "unsupported" };
+  }
   const effective = active.isolatedFactBase ?? snapshotResumeFacts(source, now);
-  const finish = (factBase: FactBase): ResumeProposalApplyResult => ({ ok: true, document: {
-    ...document, resumeViews: document.resumeViews.map(view => view.id === active.id ? { ...view, isolatedFactBase: factBase, updatedAt: now } : view),
-  } });
+  const finish = (factBase: FactBase): ResumeProposalApplyResult => {
+    // The committee and the editor both persist this result. Rebase exactly once before either sees it.
+    const views = document.resumeViews.map(view => view === active ? { ...view, isolatedFactBase: factBase, updatedAt: now } : view);
+    return { ok: true, document: { ...document, resumeViews: rebaseViewTextStyles(source, factBase, views, active.id) } };
+  };
 
   if (targetRef.kind === "profile_headline") {
     const currentHeadline = effective.profile.headline;
@@ -629,6 +642,10 @@ export function applyResumeProposal(
   const claims = experiences.length === 1 ? experiences[0]!.claims.filter((item) => item.id === targetRef.claimId) : [];
   if (claims.length !== 1) return { ok: false, reason: "conflict" };
   const existingClaim = claims[0]!;
+  const owner = existingClaim.ownership ?? experiences[0]!.ownership;
+  if (proposal.ownership && proposal.ownership !== owner && (owner || proposal.ownership === "hand-coded")) {
+    return { ok: false, reason: "unsupported" };
+  }
   const displayedClaim = targetRef.locale === "en"
     ? (existingClaim.text.en?.trim() ? existingClaim.text.en : existingClaim.text.zh)
     : existingClaim.text.zh;
@@ -730,6 +747,7 @@ export function applyFactAuditDecisionToFactBase(
 }
 
 export interface RefactorCompileGateReport {
+  blockers: RefactorBlocker[];
   schemaValid: boolean;
   zhEstimatedPages: number;
   enEstimatedPages: number;
@@ -744,340 +762,82 @@ export interface RefactorCompileGateReport {
   companionNotesAdded: number;
 }
 
-/**
- * Deterministic Compile & Verification Gate for whole-resume bilingual refactor plans:
- * Builds a candidate `BetterMeDocument` updating `FactBase` (`zh` + `en` + `ownership` + `kind:"interview"` defense notes),
- * ensures both a Chinese primary view and an English `en-ats` view exist, and runs schema + page-budget + ATS + NDA checks.
- */
+/** Compile the selected changes against the active edition and verify both language projections. */
 export function compileAndVerifyRefactorPlan(
   currentDoc: BetterMeDocument,
-  plan: Omit<ResumeRefactorPlanCard, "type">,
+  plan: ResumeRefactorPlanViewData,
   selectedModuleIds: ReadonlySet<string>,
-  options: {
+  options: RefactorReviewOptions & {
     autoTrimToBudget?: boolean;
     sensitiveRules?: readonly SensitiveTermRule[];
     now?: string;
   } = {},
 ): { candidateDoc: BetterMeDocument; report: RefactorCompileGateReport } {
   const now = options.now ?? new Date().toISOString();
-  const normalizePlanYm = (raw: string | undefined, fallbackYm: string): string => {
-    const trimmed = raw?.trim() ?? "";
-    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(trimmed)) return trimmed;
-    if (/^\d{4}\.(0[1-9]|1[0-2])$/.test(trimmed)) return trimmed.replace(".", "-");
-    if (/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(trimmed)) return trimmed.slice(0, 7);
-    return fallbackYm;
-  };
-
-  const applyRefactorModulesToFactBase = (
-    targetFacts: FactBase,
-    requireCasMatch: boolean,
-  ): { nextFacts: FactBase; notesAdded: number; insertedExpIds: string[]; insertedClaimIds: string[] } => {
-    const draft = structuredClone(targetFacts);
-    let notesAdded = 0;
-    const insertedExpIds: string[] = [];
-    const insertedClaimIds: string[] = [];
-    const fallbackYm = /^\d{4}-(0[1-9]|1[0-2])/.test(now) ? now.slice(0, 7) : "2026-01";
-
-    if (plan.headlineProposal && selectedModuleIds.has("__headline__")) {
-      const prevHeadline = draft.profile.headline ?? { zh: "" };
-      if (!requireCasMatch || !plan.headlineProposal.originalText || prevHeadline.zh === plan.headlineProposal.originalText || prevHeadline.en === plan.headlineProposal.originalText) {
-        draft.profile.headline = {
-          zh: plan.headlineProposal.zh.trim() || prevHeadline.zh,
-          ...(plan.headlineProposal.en?.trim() ? { en: plan.headlineProposal.en.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
-        };
-      }
-    }
-
-    for (const mod of plan.modules) {
-      if (!selectedModuleIds.has(mod.id)) continue;
-
-      if (!mod.targetRef && mod.newAddition) {
-        const add = mod.newAddition;
-        const safeModId = mod.id.replace(/[^A-Za-z0-9_-]/g, "-");
-        const newClaimId = `new-claim-${safeModId}`;
-        const newClaim = {
-          id: newClaimId,
-          kind: "action" as const,
-          text: {
-            zh: mod.proposedZh.trim(),
-            ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : {}),
-          },
-          ...(mod.ownership ? { ownership: mod.ownership } : {}),
-          tags: [...new Set(["repo-evidence", ...(add.simulationOnly ? ["simulation-verified"] : []), ...(mod.trackFit ?? [])])],
-          createdAt: now,
-          updatedAt: now,
-        };
-
-        const appendDefenseIfPresent = (claims: typeof draft.experiences[number]["claims"]) => {
-          if (!mod.companionInterviewNote?.zh.trim()) return claims;
-          const defenseId = `interview-defense-${newClaimId}`;
-          const noteText = {
-            zh: mod.companionInterviewNote.zh.trim(),
-            ...(mod.companionInterviewNote.en?.trim() ? { en: mod.companionInterviewNote.en.trim() } : {}),
-          };
-          if (claims.some((c) => c.id === defenseId)) {
-            return claims.map((c) => (c.id === defenseId ? { ...c, kind: "interview" as const, text: noteText, updatedAt: now } : c));
-          }
-          notesAdded += 1;
-          return [
-            ...claims,
-            {
-              id: defenseId,
-              kind: "interview" as const,
-              text: noteText,
-              tags: ["companion-defense", newClaimId],
-              createdAt: now,
-              updatedAt: now,
-            },
-          ];
-        };
-
-        if (add.kind === "new_claim" && add.experienceId) {
-          draft.experiences = draft.experiences.map((exp) => {
-            if (exp.id !== add.experienceId) return exp;
-            insertedClaimIds.push(newClaimId);
-            const mergedClaims = exp.claims.some((c) => c.id === newClaimId)
-              ? exp.claims.map((c) => (c.id === newClaimId ? newClaim : c))
-              : [...exp.claims, newClaim];
-            return {
-              ...exp,
-              claims: appendDefenseIfPresent(mergedClaims),
-            };
-          });
-          continue;
-        }
-
-        if (add.kind === "new_project") {
-          const safeProjId = add.sourceProjectId.replace(/[^A-Za-z0-9_-]/g, "-");
-          const expId = add.experienceId?.trim() || `exp-repo-${safeProjId}`;
-          const startYm = normalizePlanYm(add.periodStart, fallbackYm);
-          const rawEnd = add.periodEnd?.trim();
-          const endYm = !rawEnd || /^(?:now|present|至今)$/i.test(rawEnd) ? null : normalizePlanYm(rawEnd, startYm);
-          const validEnd = endYm !== null && endYm < startYm ? startYm : endYm;
-          const titleZh = add.projectTitleZh?.trim() || mod.sectionLabel.trim();
-          const titleEn = add.projectTitleEn?.trim() || titleZh;
-          const roleZh = add.roleTitleZh?.trim() || (add.simulationOnly ? "核心研发（仿真验证项目）" : "独立/核心开发");
-          const roleEn = add.roleTitleEn?.trim() || (add.simulationOnly ? "Developer (Simulation Platform)" : "Developer");
-
-          insertedExpIds.push(expId);
-          insertedClaimIds.push(newClaimId);
-
-          const existingIdx = draft.experiences.findIndex((e) => e.id === expId);
-          if (existingIdx >= 0) {
-            const existing = draft.experiences[existingIdx]!;
-            const mergedClaims = existing.claims.some((c) => c.id === newClaimId)
-              ? existing.claims.map((c) => (c.id === newClaimId ? newClaim : c))
-              : [...existing.claims, newClaim];
-            draft.experiences[existingIdx] = {
-              ...existing,
-              techStack: [...new Set([...existing.techStack, ...(add.techStack ?? [])])],
-              claims: appendDefenseIfPresent(mergedClaims),
-            };
-          } else {
-            const newExp = {
-              id: expId,
-              type: "opensource" as const,
-              org: { zh: titleZh, en: titleEn },
-              title: { zh: roleZh, en: roleEn },
-              projectName: { zh: titleZh, en: titleEn },
-              start: startYm,
-              end: validEnd,
-              ...(mod.ownership ? { ownership: mod.ownership } : {}),
-              techStack: add.techStack ?? [],
-              claims: appendDefenseIfPresent([newClaim]),
-            };
-            const firstEduIdx = draft.experiences.findIndex((e) => e.type === "education");
-            if (firstEduIdx >= 0) {
-              draft.experiences.splice(firstEduIdx, 0, newExp);
-            } else {
-              draft.experiences.push(newExp);
-            }
-          }
-          continue;
-        }
-      }
-
-      if (!mod.targetRef) continue;
-      if (mod.targetRef.kind === "profile_headline") {
-        const prevHeadline = draft.profile.headline ?? { zh: "" };
-        if (!requireCasMatch || !mod.originalText || prevHeadline.zh === mod.originalText || prevHeadline.en === mod.originalText) {
-          draft.profile.headline = {
-            zh: mod.proposedZh.trim() || prevHeadline.zh,
-            ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : prevHeadline.en ? { en: prevHeadline.en } : {}),
-          };
-        }
-        continue;
-      }
-      const targetRef = mod.targetRef;
-      draft.experiences = draft.experiences.map((exp) => {
-        if (exp.id !== targetRef.experienceId) return exp;
-        let matchedClaim = false;
-        const nextClaims = exp.claims.map((claim) => {
-          if (claim.id !== targetRef.claimId) return claim;
-          if (requireCasMatch && mod.originalText && claim.text.zh !== mod.originalText && claim.text.en !== mod.originalText) {
-            return claim;
-          }
-          matchedClaim = true;
-          const nextZh = mod.proposedZh.trim();
-          const metricStillPresent = claim.metric
-            ? nextZh.includes(String(claim.metric.value)) || (mod.proposedEn ?? "").includes(String(claim.metric.value))
-            : false;
-          return {
-            ...claim,
-            kind: claim.kind === "metric" && !/\d/.test(nextZh) ? ("action" as const) : claim.kind,
-            ...(claim.metric && (!/\d/.test(nextZh) || !metricStillPresent) ? { metric: undefined } : {}),
-            text: {
-              zh: nextZh,
-              ...(mod.proposedEn?.trim() ? { en: mod.proposedEn.trim() } : claim.text.en ? { en: claim.text.en } : {}),
-            },
-            ...(mod.ownership ? { ownership: mod.ownership } : {}),
-            updatedAt: now,
-          };
-        });
-        if (matchedClaim && mod.companionInterviewNote?.zh.trim()) {
-          const defenseId = `interview-defense-${targetRef.claimId}`;
-          const noteText = {
-            zh: mod.companionInterviewNote.zh.trim(),
-            ...(mod.companionInterviewNote.en?.trim() ? { en: mod.companionInterviewNote.en.trim() } : {}),
-          };
-          const exists = nextClaims.some((c) => c.id === defenseId);
-          if (!exists) notesAdded += 1;
-          return {
-            ...exp,
-            claims: exists
-              ? nextClaims.map((c) => (c.id === defenseId ? { ...c, kind: "interview" as const, text: noteText, updatedAt: now } : c))
-              : [
-                  ...nextClaims,
-                  {
-                    id: defenseId,
-                    kind: "interview" as const,
-                    text: noteText,
-                    tags: ["companion-defense", targetRef.claimId],
-                    createdAt: now,
-                    updatedAt: now,
-                  },
-                ],
-          };
-        }
-        return { ...exp, claims: nextClaims };
-      });
-    }
-    draft.updatedAt = now;
-    return {
-      nextFacts: draft,
-      notesAdded,
-      insertedExpIds: [...new Set(insertedExpIds)],
-      insertedClaimIds: [...new Set(insertedClaimIds)],
-    };
-  };
-
-  const compiledBase = applyRefactorModulesToFactBase(currentDoc.factBase, false);
-  const baseSource = compiledBase.nextFacts;
-  const companionNotesAdded = compiledBase.notesAdded;
-
-  // Preserve view-level `isolatedFactBase` across all resumeViews (applying CAS-matched refactor edits without wiping custom JD tailoring).
-  let views = currentDoc.resumeViews.map((v) => {
-    const nextExpIds =
-      (v.experienceSelection === "selected" || v.includedExperienceIds.length > 0) && compiledBase.insertedExpIds.length > 0
-        ? [...new Set([...v.includedExperienceIds, ...compiledBase.insertedExpIds])]
-        : v.includedExperienceIds;
-    const nextClaimIds =
-      (v.claimSelection === "selected" || v.includedClaimIds.length > 0) && compiledBase.insertedClaimIds.length > 0
-        ? [...new Set([...v.includedClaimIds, ...compiledBase.insertedClaimIds])]
-        : v.includedClaimIds;
-    return v.isolatedFactBase
-      ? {
-          ...v,
-          includedExperienceIds: nextExpIds,
-          includedClaimIds: nextClaimIds,
-          isolatedFactBase: applyRefactorModulesToFactBase(v.isolatedFactBase, v.id !== currentDoc.activeResumeId).nextFacts,
-          updatedAt: now,
-        }
-      : {
-          ...v,
-          includedExperienceIds: nextExpIds,
-          includedClaimIds: nextClaimIds,
-          updatedAt: now,
-        };
-  });
-  let zhView = views.find((v) => v.locale === "zh");
-  if (!zhView) {
-    zhView = {
-      ...createDefaultResumeView(baseSource, now),
-      id: "view-zh-primary",
-      name: "中文主力版",
-      locale: "zh",
-      templateId: "clean-modern",
-      profileVisibility: { education: false, photo: false },
-    };
-    views = [zhView, ...views];
+  const active = currentDoc.resumeViews.filter(v => v.id === currentDoc.activeResumeId);
+  if (active.length !== 1 || !active[0] || (active[0].careerTaskReceipt && !active[0].isolatedFactBase)) {
+    return { candidateDoc: currentDoc, report: {
+      schemaValid: false, blockers: [{ code: "unbound", label: plan.title }], targetPageBudget: plan.targetPageBudget,
+      zhEstimatedPages: 0, enEstimatedPages: 0, zhClaimCount: 0, enClaimCount: 0, withinPageBudget: false,
+      enPhotoHidden: false, headerAntiPatterns: [], sensitiveHits: [], autoTrimAvailable: false, companionNotesAdded: 0,
+    } };
   }
-  let enView = views.find((v) => v.locale === "en");
-  if (!enView) {
-    enView = {
-      ...createDefaultResumeView(baseSource, now),
-      id: "view-en-ats",
-      name: "English ATS (2-Page)",
-      locale: "en",
-      templateId: "en-ats",
-      resumePreset: "ats-en",
-      profileVisibility: { education: false, photo: false, targetRoles: false },
-    };
-    views = [...views, enView];
-  } else {
-    enView = {
-      ...enView,
-      templateId: enView.templateId === "zh-classic" ? "en-ats" : enView.templateId,
-      profileVisibility: { ...enView.profileVisibility, photo: false },
-    };
-    views = views.map((v) => (v.id === enView!.id ? enView! : v));
-  }
-
+  const view = active[0];
+  const { next, base, notes, blockers, protectedClaims } = stageRefactor(currentDoc, view, plan, selectedModuleIds, now, options);
   const maxClaimsForBudget = plan.targetPageBudget <= 1 ? 6 : plan.targetPageBudget === 2 ? 14 : 22;
-  if (options.autoTrimToBudget) {
-    const visibleClaims = baseSource.experiences.flatMap((exp) =>
-      exp.claims
-        .filter((c) => c.kind !== "interview" && c.kind !== "pitfall" && !(c.metric && !c.metric.confirmed))
-        .map((c, idx) => ({
-          claimId: c.id,
-          expType: exp.type,
-          tenureMonths: computeTenureMonths(exp.start, exp.end, now.slice(0, 7)) ?? 24,
-          indexInExp: idx,
-        })),
-    );
-    if (visibleClaims.length > maxClaimsForBudget) {
-      // Prioritize keeping top bullets of core roles; trim trailing bullets of short stints (<=6m) or deep lists (>3 bullets) first.
-      const scored = visibleClaims.map((item, globalOrder) => {
-        let keepPriority = 100 - item.indexInExp * 12;
-        if (item.tenureMonths <= 6 && item.indexInExp >= 2) keepPriority -= 40;
-        if (item.indexInExp >= 4) keepPriority -= 30;
-        return { ...item, globalOrder, keepPriority };
-      });
-      const keptIds = new Set(
-        scored
-          .slice()
-          .sort((a, b) => b.keepPriority - a.keepPriority || a.globalOrder - b.globalOrder)
-          .slice(0, maxClaimsForBudget)
-          .map((item) => item.claimId),
-      );
-      views = views.map((v) => ({
-        ...v,
-        claimSelection: "selected" as const,
-        includedClaimIds: visibleClaims.filter((c) => keptIds.has(c.claimId)).map((c) => c.claimId),
-      }));
-      zhView = views.find((v) => v.id === zhView!.id)!;
-      enView = views.find((v) => v.id === enView!.id)!;
-    }
+
+  // Rank only the claims that were visible in this edition. A trim must never
+  // bring a previously hidden claim back into a different job application.
+  const visible = projectResume(base, next).experiences.flatMap(exp =>
+    exp.claims.map((claim, index) => {
+      const months = computeTenureMonths(exp.start, exp.end, now.slice(0, 7)) ?? 24;
+      return { id: claim.id, score: 100 - index * 12 - (months <= 6 && index >= 2 ? 40 : 0) - (index >= 4 ? 30 : 0) };
+    }),
+  );
+  for (const [id, label] of protectedClaims) {
+    if (!visible.some(c => c.id === id)) blockers.push({ code: "hidden", label });
+  }
+  const autoTrimAvailable = visible.length > maxClaimsForBudget;
+  if (options.autoTrimToBudget && protectedClaims.size > maxClaimsForBudget) {
+    blockers.push({ code: "budget", label: plan.title });
+  } else if (options.autoTrimToBudget && autoTrimAvailable) {
+    // Spend the remaining page budget on unchanged content in the existing display order.
+    const keep = new Set(protectedClaims.keys());
+    const others = visible.filter(c => !keep.has(c.id)).sort((a, b) => b.score - a.score);
+    for (const claim of others.slice(0, maxClaimsForBudget - keep.size)) keep.add(claim.id);
+    next.claimSelection = "selected";
+    next.includedClaimIds = visible.filter(c => keep.has(c.id)).map(c => c.id);
   }
 
-  const candidateDoc: BetterMeDocument = {
-    ...currentDoc,
-    factBase: baseSource,
-    resumeViews: views,
-    activeResumeId: views.some((v) => v.id === currentDoc.activeResumeId) ? currentDoc.activeResumeId : zhView.id,
-  };
-
-  const schemaValid = DocumentSchema.safeParse(candidateDoc).success;
+  const views = currentDoc.resumeViews.map(v => v === view ? next : v);
+  // Retain first-time bilingual setup on the shared master only. Never relabel
+  // a saved edition or create another job draft as a side effect of editing it.
+  if (!next.isolatedFactBase && !next.targetJdId) {
+    const locale = next.locale === "zh" ? "en" : "zh";
+    if (!views.some(v => v.locale === locale && !v.isolatedFactBase && !v.targetJdId)) {
+      const id = locale === "en" ? "view-en-ats" : "view-zh-primary";
+      views.push({
+        ...next, id: views.some(v => v.id === id) ? crypto.randomUUID() : id,
+        locale, name: locale === "en" ? "English ATS" : "中文主力版",
+        templateId: locale === "en" ? "en-ats" : "clean-modern",
+        resumePreset: locale === "en" ? "ats-en" : "default",
+        profileVisibility: { ...next.profileVisibility, photo: false },
+      });
+    }
+  }
+  const canStage = blockers.length === 0 && selectedModuleIds.size > 0;
+  const staged = canStage ? {
+    ...currentDoc, factBase: base,
+    resumeViews: rebaseViewTextStyles(
+      resolveResumeFactBase(currentDoc.factBase, view), resolveResumeFactBase(base, next),
+      views, next.isolatedFactBase ? next.id : undefined,
+    ),
+  } : currentDoc;
+  const schemaValid = DocumentSchema.safeParse(staged).success;
+  const candidateDoc = schemaValid ? staged : currentDoc;
+  const companionNotesAdded = canStage && schemaValid ? notes : 0;
+  const zhView = selectRefactorResumeView(candidateDoc, "zh");
+  const enView = selectRefactorResumeView(candidateDoc, "en");
   const zhFacts = resolveResumeFactBase(candidateDoc.factBase, zhView);
   const enFacts = resolveResumeFactBase(candidateDoc.factBase, enView);
   const zhProjected = projectResume(zhFacts, zhView);
@@ -1099,6 +859,7 @@ export function compileAndVerifyRefactorPlan(
     candidateDoc,
     report: {
       schemaValid,
+      blockers,
       zhEstimatedPages,
       enEstimatedPages,
       zhClaimCount,
@@ -1108,7 +869,7 @@ export function compileAndVerifyRefactorPlan(
       enPhotoHidden: !enDiag.hasPhotoVisible,
       headerAntiPatterns: [...new Set([...zhDiag.headerAntiPatterns, ...enDiag.headerAntiPatterns])],
       sensitiveHits,
-      autoTrimAvailable: zhClaimCount > maxClaimsForBudget || enClaimCount > maxClaimsForBudget,
+      autoTrimAvailable,
       companionNotesAdded,
     },
   };

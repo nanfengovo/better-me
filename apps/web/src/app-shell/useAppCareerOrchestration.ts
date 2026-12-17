@@ -249,10 +249,11 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     });
   }, [docRef, t]);
 
+  const drawerTargetId = agentDrawerJob?.opportunityId ?? agentDrawerJob?.id;
   const editorJob =
     activeResume && replacementSelection?.viewId === activeResume.id
       ? replacementSelection.job
-      : activeResume && !activeResume.careerTaskReceipt && (!activeResume.targetJdId || activeResume.targetJdId === agentDrawerJob?.id)
+      : activeResume && !activeResume.careerTaskReceipt && (!activeResume.targetJdId || activeResume.targetJdId === drawerTargetId)
         ? agentDrawerJob ?? undefined
         : undefined;
 

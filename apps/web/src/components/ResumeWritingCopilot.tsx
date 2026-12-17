@@ -507,7 +507,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, resumeLo
     try {
       const result = await onApply({
         ...proposal,
-        additionalFactTexts: !undo && note.answer.trim() ? [note.answer] : undefined,
+        additionalFactTexts: undo ? [note.source.text] : note.answer.trim() ? [note.answer] : undefined,
         allowNovelNumbers: undo || confirmedNovelNumbers,
       });
       if (!alive.current) return;

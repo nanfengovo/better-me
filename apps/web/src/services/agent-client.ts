@@ -29,6 +29,7 @@ import type {
   TaskAgUiProjection,
   VisualArtifactCard,
 } from "@better-me/agent-contracts";
+import { bindRefactorProject, refactorProject, type RefactorBinding } from "../lib/refactor-plan-source";
 import { findResumeContextSource } from "../lib/resume-agent-context";
 import { formatNativeSelectionLabel } from "../lib/agent-task-runtime";
 import { createFreeChatTaskClient, defaultFreeChatTaskClient } from "./free-chat-task-client";
@@ -94,6 +95,7 @@ export type BoundResumeRefactorModuleItem = ResumeRefactorModuleItem & {
 };
 
 export type ResumeRefactorPlanViewData = Omit<ResumeRefactorPlanCard, "type" | "modules"> & {
+  refactorBinding?: RefactorBinding;
   modules: BoundResumeRefactorModuleItem[];
 };
 
@@ -130,6 +132,7 @@ export interface AgentActionCard {
   phases?: StrategyPhaseItem[];
   targetPageBudget?: number;
   headlineProposal?: ResumeRefactorPlanCard["headlineProposal"];
+  refactorBinding?: RefactorBinding;
   modules?: BoundResumeRefactorModuleItem[];
   company?: string;
   salary?: string;
@@ -241,7 +244,7 @@ export function chatMessagesForRequest(messages: ChatMessage[]): ChatMessage[] {
       ...message,
       actions: message.actions.map((action) => {
         if (action.type !== "resume_refactor_plan") return action;
-        const { sourceVerified: _headlineVerified, modules, ...plan } = action;
+        const { sourceVerified: _headlineVerified, refactorBinding: _localBinding, modules, ...plan } = action;
         return {
           ...plan,
           modules: modules?.map(({ sourceVerified: _moduleVerified, sourceIssue: _moduleIssue, ...module }) => module),
@@ -743,7 +746,7 @@ export function getResumeRefactorReviewPlan(action: AgentActionCard): ResumeRefa
   const modules = action.modules?.filter(isReviewableRefactorModule) ?? [];
   const headlineProposal = action.sourceVerified === true ? action.headlineProposal : undefined;
   if (!modules.length && !headlineProposal) return null;
-  return { title: action.title, subtitle: action.subtitle, targetPageBudget: action.targetPageBudget ?? 2, headlineProposal, modules };
+  return { title: action.title, subtitle: action.subtitle, targetPageBudget: action.targetPageBudget ?? 2, headlineProposal, modules, refactorBinding: action.refactorBinding };
 }
 
 export function bindResumeProposalSources(
@@ -752,8 +755,6 @@ export function bindResumeProposalSources(
   harvestedProjects?: readonly HarvestedProjectEvidence[],
 ): ChatMessage {
   if (!reply.actions?.length) return reply;
-  const grantedProjectIds = new Set((harvestedProjects ?? []).map((p) => p.id));
-  const grantedExpIds = new Set((context?.experiences ?? []).map((e) => e.id));
   return {
     ...reply,
     actions: reply.actions.map((action) => {
@@ -762,19 +763,23 @@ export function bindResumeProposalSources(
         const sharedHeadline = context?.profile.headline?.text;
         return {
           ...action,
+          refactorBinding: undefined,
           sourceVerified: Boolean(headline && sharedHeadline && headline.originalText === sharedHeadline),
           modules: action.modules.map((mod) => {
-            if (!mod.targetRef && mod.newAddition) {
-              if (!context || !grantedProjectIds.has(mod.newAddition.sourceProjectId)) {
+            const citesProject = mod.newAddition || mod.evidenceFiles?.length;
+            const project = citesProject ? refactorProject(mod, harvestedProjects) : undefined;
+            if (citesProject && !project) {
+              return { ...mod, sourceVerified: false, sourceIssue: "not_shared" as const };
+            }
+            if (mod.newAddition) {
+              const { kind, experienceId } = mod.newAddition;
+              const validTarget = kind === "new_project"
+                ? experienceId === undefined
+                : context?.experiences.filter(e => e.id === experienceId).length === 1;
+              if (!context || mod.targetRef || !validTarget) {
                 return { ...mod, sourceVerified: false, sourceIssue: "not_shared" as const };
               }
-              if (
-                mod.newAddition.kind === "new_claim" &&
-                (!mod.newAddition.experienceId || !grantedExpIds.has(mod.newAddition.experienceId))
-              ) {
-                return { ...mod, sourceVerified: false, sourceIssue: "not_shared" as const };
-              }
-              return { ...mod, sourceVerified: true };
+              return bindRefactorProject({ ...mod, sourceVerified: true }, project);
             }
             if (!mod.targetRef || !context) {
               return { ...mod, sourceVerified: false, sourceIssue: mod.targetRef ? ("not_shared" as const) : ("missing_target" as const) };
@@ -784,12 +789,12 @@ export function bindResumeProposalSources(
               return { ...mod, sourceVerified: false, sourceIssue: "not_shared" as const };
             }
             const sourceVerified = !mod.originalText || mod.originalText === originalText;
-            return {
+            return bindRefactorProject({
               ...mod,
               originalText,
               sourceVerified,
               ...(!sourceVerified ? { sourceIssue: "original_mismatch" as const } : {}),
-            };
+            }, project);
           }),
         };
       }

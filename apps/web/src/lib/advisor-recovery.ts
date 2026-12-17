@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RefactorBindingSchema } from "./refactor-plan-source";
 import {
   A2uiCardSchema,
   AgentActionTypeSchema,
@@ -83,6 +84,7 @@ export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
     bilingualScripts: z.array(RecoveryBilingualScriptSchema).optional(), pathMatrix: z.array(RecoveryPathTierSchema).optional(),
     resumeRefactor: z.array(RecoveryResumeRefactorSchema).optional(), phases: z.array(RecoveryStrategyPhaseSchema).optional(),
     targetPageBudget: z.number().optional(), headlineProposal: RecoveryHeadlineProposalSchema.optional(),
+    refactorBinding: RefactorBindingSchema.optional(),
     modules: z.array(RecoveryBoundRefactorModuleSchema).optional(),
     company: z.string().optional(), salary: z.string().optional(), location: z.string().optional(), highlight: z.string().optional(),
     gapItem: z.string().optional(), strategy: z.string().optional(), sampleAnswer: z.string().optional(), imageUrl: z.string().optional(), renderDurationMs: z.number().optional(),

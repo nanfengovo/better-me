@@ -242,11 +242,12 @@ export function App() {
     if (!cur || !view) return;
     setImportedIntake({ token: ++importIntakeTokenRef.current, documentId: cur.documentId ?? view.id, fileName: resolveResumeFactBase(cur.factBase, view).importSource?.fileName });
   }, []);
-  const handleApplyRefactorDocument = useCallback((nextDoc: NonNullable<typeof doc>, label: string) => {
-    if (status.externalConflict) return false;
+  const handleApplyRefactorDocument = useCallback((nextDoc: NonNullable<typeof doc>, label: string, source: NonNullable<typeof doc>) => {
+    // The background preview may lag the editor during a pending keystroke.
+    if (status.externalConflict || liveDocStore.getDoc() !== source) return false;
     edit(nextDoc); void protectEdit(label);
     return true;
-  }, [status.externalConflict, edit, protectEdit]);
+  }, [status.externalConflict, edit, protectEdit, liveDocStore]);
 
   const { openAgentWorkspace, navigatePage } = nav;
   const { setBackgroundWatch } = career;

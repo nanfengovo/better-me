@@ -33,6 +33,8 @@ export const FactClaimSchema = z.object({
   text: LocalizedStringSchema,
   metric: MetricSchema.optional(),
   ownership: FactOwnershipSchema.optional(),
+  /** Local provenance for idempotent, user-approved repository additions. */
+  repoEvidenceDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   /** Capability tags for future skill-gap matrix. */
   tags: z.array(z.string()).default([]),
   createdAt: z.string().datetime().optional(),
