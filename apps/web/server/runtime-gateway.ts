@@ -616,14 +616,19 @@ export function createRuntimeGateway(options: GatewayOptions) {
       if (!handled) return sendRuntimeJson(res, 404, { error: "not_found" });
       return;
     }
+    const externalDocumentNavigation = req.method === "GET" && req.headers["sec-fetch-site"] === "cross-site" &&
+      req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document";
+    // A link may open the public HTTPS homepage. This does not admit cross-site subresources, API calls or writes.
+    const publicHomepage = !isDesktop && configured?.startsWith("https://") && !isLoopbackOrigin(configured) &&
+      externalDocumentNavigation && req.url === "/" && req.headers.origin === undefined;
     // Chromium keeps Sec-Fetch-Site: cross-site across the broker's entire redirect chain.
     // Permit only the two static, top-level return documents. Scripts and APIs keep their original checks.
-    const oidcLanding = options.oidcEnabled && configured && req.method === "GET" &&
+    const oidcLanding = options.oidcEnabled && configured && externalDocumentNavigation &&
       (req.url === "/" || req.url === "/?identity=linked") && !req.headers.origin &&
-      req.headers["sec-fetch-site"] === "cross-site" && req.headers["sec-fetch-mode"] === "navigate" &&
-      req.headers["sec-fetch-dest"] === "document" && (!isLoopbackOrigin(configured) || isLoopbackRemoteAddress(req.socket.remoteAddress));
+      (!isLoopbackOrigin(configured) || isLoopbackRemoteAddress(req.socket.remoteAddress));
     // The callback itself requires one-use OIDC state + browser cookie + signed tokens at Agent Host.
-    if (!oidcCallback && !oidcLanding && !trustedRuntimeRequest(req, options.origins, { requireLoopbackSocket: isDesktop && !hasNonLoopbackOrigin })) {
+    if (!oidcCallback && !oidcLanding && !publicHomepage &&
+      !trustedRuntimeRequest(req, options.origins, { requireLoopbackSocket: isDesktop && !hasNonLoopbackOrigin })) {
       return sendRuntimeJson(res, 403, { error: "local_origin_required" });
     }
     if (url.pathname === "/healthz") {

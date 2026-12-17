@@ -42,6 +42,52 @@ test("an OIDC cross-site redirect may land only on the two top-level return docu
   } finally { await close(gateway); await rm(root, { recursive: true, force: true }); }
 });
 
+test("public Docker homepage accepts external top-level navigation without opening private routes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "better-me-public-landing-"));
+  const publicOrigin = "https://betterme-preview.example";
+  const navigation = { Host: new URL(publicOrigin).host, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
+  await writeFile(join(root, "index.html"), "<html><head></head><body>public homepage fixture</body></html>");
+  let upstreamRequests = 0;
+  const backend = createServer((_req, res) => { upstreamRequests++; res.end("unexpected upstream call"); });
+  const endpoint = await listen(backend);
+  const options = { root, agentEndpoint: endpoint, jobEndpoint: endpoint, agentToken: "a".repeat(43), jobToken: "j".repeat(43), health: async () => true };
+  const publicGateway = createRuntimeGateway({ ...options, mode: "docker", origins: [publicOrigin] });
+  const desktop = createRuntimeGateway({ ...options, mode: "desktop", origins: [publicOrigin] });
+  const localOrigins: string[] = [];
+  const local = createRuntimeGateway({ ...options, mode: "docker", origins: localOrigins });
+  const publicUrl = await listen(publicGateway), desktopUrl = await listen(desktop), localUrl = await listen(local);
+  localOrigins.push(localUrl);
+  const visit = (base: string, path: string, headers: Record<string, string> = navigation, method = "GET") =>
+    new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      const req = httpRequest(base + path, { headers, method }, res => {
+        let body = "";
+        res.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => resolve({ status: res.statusCode, body })).on("error", reject);
+      });
+      req.on("error", reject); req.end();
+    });
+  try {
+    const homepage = await visit(publicUrl, "/");
+    assert.equal(homepage.status, 200);
+    assert.match(homepage.body, /public homepage fixture/);
+    assert.doesNotMatch(homepage.body, /agentToken|jobToken/);
+    for (const path of ["/?identity=linked", "/resume", "/__better-me/runtime.js", "/api/v1/agent/tasks", "/api/v1/jobs/search"]) {
+      assert.equal((await visit(publicUrl, path)).status, 403, path);
+    }
+    assert.equal((await visit(publicUrl, "/", { ...navigation, "Sec-Fetch-Dest": "iframe" })).status, 403);
+    assert.equal((await visit(publicUrl, "/", { ...navigation, "Sec-Fetch-Mode": "cors" })).status, 403);
+    assert.equal((await visit(publicUrl, "/", { ...navigation, Origin: "https://other.example" })).status, 403);
+    assert.equal((await visit(publicUrl, "/", { ...navigation, Host: "other.example" })).status, 403);
+    assert.equal((await visit(publicUrl, "/", navigation, "POST")).status, 403);
+    assert.equal((await visit(publicUrl, "/api/v1/agent/tasks", { Host: navigation.Host })).status, 401);
+    assert.equal((await visit(desktopUrl, "/")).status, 403);
+    assert.equal((await visit(localUrl, "/", { ...navigation, Host: new URL(localUrl).host })).status, 403);
+    assert.equal(upstreamRequests, 0, "external navigation never reaches Agent Host or the job service");
+  } finally {
+    await Promise.all([close(publicGateway), close(desktop), close(local), close(backend)]);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("Docker gateway serves real static assets, scoped connections and truthful API boundaries", async () => {
   const root = await mkdtemp(join(tmpdir(), "better-me-gateway-"));
   await mkdir(join(root, "assets")); await writeFile(join(root, "index.html"), "<html><head></head><body>synthetic app</body></html>");
