@@ -162,7 +162,10 @@ async function captureOwnedSearch(
           return { targetId: connection.targetId, resumeCurrent: Boolean(usablePrior), observeOwnedUrl() {}, async release(_reusable, preserve) { hold = !background && Boolean(preserve); } };
         },
       }, plan.provider === "zhaopin" ? undefined : visualRecovery);
-    const gate = result.status === "login_required" || result.status === "verification_required" ? result.status : undefined;
+    const gate = result.status === "login_required" || result.status === "verification_required" ? result.status
+      : result.coverage.stopReason !== "gate" ? undefined
+      : result.coverage.failureKind === "login" ? "login_required"
+      : result.coverage.failureKind === "verification" ? "verification_required" : undefined;
     if (background && gate) {
       result.warnings.push("后台采集已暂停。请由本人处理平台登录或访问验证后重试。");
     } else if (hold && gate && (!prior || usablePrior)) {

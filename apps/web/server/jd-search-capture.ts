@@ -4,7 +4,7 @@ import { reviewedCardIdentity, reviewedPlatformUrl, zhaopinSearchPage } from "@b
 import { allowedJobUrl, type JobPlatform } from "../src/lib/jd-source";
 import type { JobSearchCard, JobSearchCaptureResult, JobSearchCaptureStatus } from "../src/lib/job-search-types";
 import { SearchProjectionDiagnosticsSchema, type BrowserSnapshot } from "./jd-browser-snapshot";
-import { JD_LOGIN_PROMPT, JD_LOGIN_TITLE, JD_VERIFICATION_PROMPT, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
+import { JD_LOGIN_PROMPT, JD_LOGIN_TITLE, JD_PLATFORM_LIMIT_PROMPT, JD_VERIFICATION_PROMPT, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
 
 export type { JobSearchCard, JobSearchCaptureResult, JobSearchCaptureStatus, JobSearchField } from "../src/lib/job-search-types";
 type SearchJobPlatform = Exclude<JobPlatform, "智联招聘">;
@@ -40,10 +40,12 @@ export const JOB_SEARCH_CAPTURE_CONFIGS: Readonly<Record<SearchJobPlatform, JobS
     emptySelectors: [".search-empty", ".joblist-empty", ".no-result", ".table_nolist"],
   },
   BOSS直聘: {
-    platform: "BOSS直聘", cardSelectors: [".job-card-wrapper", ".job-list-box > li", ".job-primary"],
+    platform: "BOSS直聘", cardSelectors: [".rec-job-list > .card-area > .job-card-wrap > li.job-card-box", ".job-card-wrapper", ".job-list-box > li", ".job-primary"],
     titleSelectors: [".job-name", ".job-title", ".name h3"],
-    companySelectors: [".company-name", ".company-text .name"],
-    locationSelectors: [".job-area", ".job-location"],
+    companySelectors: [".company-name", ".company-text .name",
+      '.job-card-footer a.boss-info[href^="/gongsi/"] .boss-name',
+      '.job-card-footer a.boss-info[href^="https://www.zhipin.com/gongsi/"] .boss-name'],
+    locationSelectors: [".job-area", ".job-location", ".job-card-footer .company-location"],
     salarySelectors: [".salary", ".job-salary"],
     publicationSelectors: [".job-publish-time", ".job-published-time", "time[itemprop='datePosted']"],
     emptySelectors: [".job-list-empty", ".search-no-result", ".job-empty", ".no-result"],
@@ -103,7 +105,7 @@ export const JOB_SEARCH_CAPTURE_CONFIGS: Readonly<Record<SearchJobPlatform, JobS
 
 export type JobSearchSnapshot = Pick<BrowserSnapshot, "html" | "url" | "title" | "gate" | "oversized" | "pageLoad" | "searchDiagnostics"> & { captureTruncated?: boolean };
 
-const EXCLUDED = "script,style,template,noscript,iframe,frame,input,textarea,select,option,nav,aside,footer,.recommend,.recommendation,.recommendations,.job-recommend,.job-recommend-list,.related-jobs";
+const EXCLUDED = "script,style,template,noscript,iframe,frame,input,textarea,select,option,nav,aside,footer,.recommend,.recommendation,.recommendations,.job-recommend,.job-recommend-list,.related-jobs,.job-detail-container";
 const GATE_SELECTORS = "[role='dialog'],[aria-modal='true'],dialog[open],.login-mask,.login-panel,.login-page,.verify-wrap,.verify-box,.captcha-container,.geetest_panel,.security-check";
 const EMPTY = /(?:暂无|没有|未找到|暂未找到|未搜索到).{0,15}(?:相关|符合|匹配)?.{0,10}(?:职位|岗位)|no (?:matching |relevant |search )?(?:jobs|results)(?: found)?|we couldn.t find any jobs/i;
 const NOT_PUBLICATION = /更新|活跃|在线|上线|回复|刷新|updated?|active|replied|viewed|promoted/i;
@@ -295,7 +297,12 @@ function extractZhaopinSearchCards(snapshot: JobSearchSnapshot, limit: number): 
 export function extractJobSearchCards(
   snapshot: JobSearchSnapshot,
   platform: JobPlatform,
-  options: { limit?: number; config?: JobSearchCaptureConfig } = {},
+  options: { limit?: number; config?: JobSearchCaptureConfig;
+    /** Live BOSS only. Exclude already verified identities before spending this snapshot's 50-card budget. */
+    seenBossJobIds?: ReadonlySet<string>;
+    /** The direct LinkedIn reader distinguishes blocked HTTP 200 responses from login or verification. */
+    onPlatformLimit?: () => void;
+  } = {},
 ): JobSearchCaptureResult {
   const base = { platform, url: typeof snapshot?.url === "string" ? snapshot.url : "", cards: [] as JobSearchCard[] };
   const diagnostic: { parserCounts?: SearchParserCounts } = {};
@@ -318,7 +325,29 @@ export function extractJobSearchCards(
   diagnostic.parserCounts = parserCounts;
   sanitize($);
   parserCounts.afterSanitize = configuredRootCount($, config);
-  const visibleText = text($("body").text() || $.root().text());
+  let visibleText = text($("body").text() || $.root().text());
+  if (platform === "LinkedIn") {
+    // Reuse the sanitized document. Headings inside job cards can be role
+    // names such as "Security Verification Engineer", not page prompts.
+    const title = text($("head > title").first().text() || snapshot.title);
+    const humanChallenge = /(?:confirm|prove) (?:that )?you(?: are|'re) (?:a )?human\b|are you (?:a )?human\?/i;
+    let body = $("body");
+    if (JD_VERIFICATION_PROMPT.test(visibleText) || JD_PLATFORM_LIMIT_PROMPT.test(visibleText) || humanChallenge.test(visibleText)) {
+      body = body.clone();
+      body.find([".betterme-visible-search-card", ...JOB_SEARCH_CAPTURE_CONFIGS.LinkedIn.cardSelectors].join(",")).remove();
+      visibleText = text(body.text());
+    }
+    const short = visibleText.length < 350;
+    if (JD_PLATFORM_LIMIT_PROMPT.test(title) || JD_PLATFORM_LIMIT_PROMPT.test(text(body.find("h1").text()))
+      || short && JD_PLATFORM_LIMIT_PROMPT.test(visibleText)) {
+      options.onPlatformLimit?.();
+      return stopped("unknown_layout", "LinkedIn 限制了本次访问，尚未确认搜索结果数量。");
+    }
+    if (JD_VERIFICATION_TITLE.test(title) || short && humanChallenge.test(visibleText)) {
+      return stopped("verification_required", "LinkedIn 要求人工验证，尚未确认搜索结果数量。");
+    }
+    if (JD_LOGIN_TITLE.test(title)) return stopped("login_required", "LinkedIn 要求登录后查看，尚未确认搜索结果数量。");
+  }
   if (snapshot.gate === "verification_required" || JD_VERIFICATION_PROMPT.test(visibleText)) return stopped("verification_required", "原站要求人工完成访问验证，尚未确认搜索结果数量。");
   if (snapshot.gate === "login_required") return stopped("login_required", "原站要求登录后查看，尚未确认搜索结果数量。");
   for (const node of $(GATE_SELECTORS).toArray()) {
@@ -343,7 +372,13 @@ export function extractJobSearchCards(
   const seen = new Set<string>();
   let rejected = 0;
   let truncated = Boolean(snapshot.captureTruncated) || candidates.length > MAX_CANDIDATES;
-  for (const card of candidates.slice(0, MAX_CANDIDATES)) {
+  let previouslyRead=0;
+  const previous = platform === "BOSS直聘" ? options.seenBossJobIds : undefined;
+  // Allow for the retained prefix without jumping over unseen cards.
+  // The extra allowance never exceeds the largest live collection budget.
+  const scanLimit = MAX_CANDIDATES + Math.min(previous?.size ?? 0, 3000);
+  const batch = candidates.slice(0, scanLimit);
+  for (const card of batch) {
     if (cards.length >= limit) { truncated = true; break; }
     const targets = new Map<string, { url: string; id: string }>();
     const anchors = $(card).is("a[href]") ? [card, ...$(card).find("a[href]").toArray()] : $(card).find("a[href]").toArray();
@@ -355,6 +390,7 @@ export function extractJobSearchCards(
     }
     if (targets.size !== 1) { rejected++; parserCounts.rejectedLink++; continue; }
     const target = [...targets.values()][0]!;
+    if (previous?.has(target.id)) { previouslyRead++; continue; }
     if (seen.has(target.id)) continue;
     let title: ReturnType<typeof field>;
     let company: ReturnType<typeof field>;
@@ -368,6 +404,7 @@ export function extractJobSearchCards(
       salary = field($, card, config.salarySelectors, 1000);
       publication = field($, card, config.publicationSelectors, 1000);
     } catch { rejected++; parserCounts.rejectedSelector++; continue; }
+    if (previous && !company) { rejected++; continue; }
     if (!title || !text($(card).text())) { rejected++; parserCounts.rejectedTitle++; continue; }
     if (publication && NOT_PUBLICATION.test(publication.text)) publication = undefined;
     const fields: JobSearchCard["evidence"]["fields"] = [{ field: "url", selector: "a[href]", text: target.url }, { field: "title", ...title }];
@@ -384,6 +421,11 @@ export function extractJobSearchCards(
   }
   if (!cards.length) {
     if (JD_LOGIN_PROMPT.test(visibleText)) return stopped("login_required", "原站提示登录后查看，尚未确认搜索结果数量。");
+    if (previouslyRead && previouslyRead + rejected === batch.length) {
+      // A retained list can also contain clipped titles or unverifiable
+      // company links. They do not invalidate previously verified results.
+      return { ...base, status: "ready", partial: true, warnings: [] };
+    }
     let explicitEmpty = false;
     try { explicitEmpty = [".betterme-search-empty", ...config.emptySelectors].some((candidate) => $(candidate).toArray().some((node) => EMPTY.test(text($(node).text())))); }
     catch { /* An invalid empty selector is not evidence of zero matches. */ }
@@ -392,7 +434,9 @@ export function extractJobSearchCards(
   }
   const warnings = ["仅读取当前已渲染搜索卡片；未读取完整 JD、核实在招状态或遍历其他页面。"];
   if (truncated) warnings.push(`本页读取达到预算或内容被截断，最多保留 ${limit} 张卡片。`);
-  if (rejected) warnings.push(`${rejected} 张候选缺少唯一单岗链接或标题，已跳过，不能据此推断完整结果数。`);
+  if (rejected) warnings.push(previous
+    ? `当前列表有 ${rejected} 张卡片未能核实岗位链接、完整标题或公司，已跳过。每次滚动可能重复看到同一卡片。`
+    : `${rejected} 张候选缺少唯一单岗链接或标题，已跳过，不能据此推断完整结果数。`);
   if (JD_LOGIN_PROMPT.test(visibleText)) warnings.push("页面另有登录后查看更多的提示，当前已读取卡片不代表全部结果。");
   return { ...base, status: "ready", cards, partial: true, warnings };
 }

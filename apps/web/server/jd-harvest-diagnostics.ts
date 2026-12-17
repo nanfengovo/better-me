@@ -3,6 +3,7 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { z } from "zod";
+import { SNAPSHOT_FAILURE_REASONS } from "../src/lib/jd-capture-diagnostics";
 import { JD_LOGIN_PATH, JD_LOGIN_PROMPT, JD_LOGIN_TITLE, JD_PLATFORM_LIMIT_PROMPT, JD_VERIFICATION_PATH, JD_VERIFICATION_PROMPT, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
 
 // This is an allowlist, not a redacted DOM/HAR dump. Never add free-form page
@@ -17,6 +18,7 @@ const Observation = z.object({
   candidateLinks: z.number().int().min(0).max(10000).default(0),
   listRoots: z.number().int().min(0).max(10000).default(0),
   loadingIndicators: z.number().int().min(0).max(10000).default(0),
+  snapshotFailure: z.enum(SNAPSHOT_FAILURE_REASONS).optional(),
   verifiedCards: z.number().int().min(0).max(3000).default(0),
   pendingRequests: z.number().int().min(0).max(10000).default(0),
   failedRequests: z.number().int().min(0).max(10000).default(0),
@@ -76,25 +78,40 @@ export const HARVEST_PAGE_OBSERVATION = `(() => {
   const path = location.pathname;
   const title = (document.title || '').trim();
   const limited = ${JD_PLATFORM_LIMIT_PROMPT}.test(title) || ${JD_PLATFORM_LIMIT_PROMPT}.test(text);
-  const verification = (!limited && ${JD_VERIFICATION_TITLE}.test(title)) || ${JD_VERIFICATION_PROMPT}.test(text) || ${JD_VERIFICATION_PATH}.test(path);
+  const shortChallenge = text.length < 350 && !document.querySelector('article,.job-list-container,.job-list,a[href*="/job/"],a[href*="/job_detail/"],a[href*="/jobdetail/"]') &&
+    ((/(?:猎聘|猎聘网)\\s*[-_|·—]\\s*验证码$/u.test(title) && /访问|验证/.test(text)) ||
+      /(?:confirm|prove) (?:that )?you(?: are|'re) (?:a )?human\\b|are you (?:a )?human\\?/i.test(text));
+  const verification = (!limited && (${JD_VERIFICATION_TITLE}.test(title) || shortChallenge)) || ${JD_VERIFICATION_PROMPT}.test(text) || ${JD_VERIFICATION_PATH}.test(path);
   const login = ${JD_LOGIN_TITLE}.test(title) || ${JD_LOGIN_PROMPT}.test(text) || ${JD_LOGIN_PATH}.test(path);
-  const count = selector => Math.min(10000, document.querySelectorAll(selector).length);
+  const count = (selector, root = document) => Math.min(10000, root.querySelectorAll(selector).length);
   const visible = element => {
     for (let node = element; node; node = node.parentElement) {
       if (node.hidden) return false;
       const style = getComputedStyle(node);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
     }
     return true;
   };
   const active = document.querySelector('.ant-pagination-item-active,.el-pager li.active,[aria-current="page"]');
   const marker = Number((active?.textContent || '').trim());
+  // A list footer limits continuation. It does not block the cards above it.
+  const bossList = document.querySelector('.job-list-container .rec-job-list');
+  const loadingList = element => {
+    if (element.closest('aside,header,nav,footer,[role="complementary"],[role="navigation"],.sidebar,.recommend,.recommendation,.related-jobs')) return false;
+    if (bossList && !element.contains(bossList) && !element.closest('.job-list-container')) return false;
+    if (!visible(element)) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const bossListLoginRequired = [...document.querySelectorAll('.job-list-container > .zp-job-list-login-card')]
+    .some(node => visible(node) && /登录账号[，,]?查看更多好职位立即登录/.test((node.innerText || '').replace(/\\s+/g, '')));
   return {readyState: document.readyState, route: verification ? 'verification' : login ? 'login' : location.protocol === 'chrome-error:' ? 'browser_error' : location.protocol === 'about:' ? 'blank' : /search|zhaopin|jobs|job_list|jobs-list/i.test(path) ? 'search' : 'other',
     failure: verification ? 'verification' : login ? 'login' : limited ? 'platform_limit' : 'unknown',
-    candidateLinks: count('a[href*="/job/"],a[href*="jobs.51job.com/"],a[href*="/job_detail/"],a[href*="/jobs/view/"],a[href*="/a/"],a[href*="/jobdetail/"]'),
-    listRoots: count('.job-list-box,.job-list,.joblist,.job-list-item,.job-card-wrapper,.job-card-box,.j_joblist,.base-search-card'),
+    bossListLoginRequired,
+    candidateLinks: bossList ? count('a[href*="/job_detail/"]', bossList) : count('a[href*="/job/"],a[href*="jobs.51job.com/"],a[href*="/job_detail/"],a[href*="/jobs/view/"],a[href*="/a/"],a[href*="/jobdetail/"]'),
+    listRoots: count('.job-list-box,.job-list,.joblist,.job-list-item,.joblist-item,.joblistitem,.job-card-wrapper,.job-card-box,.j_joblist,.base-search-card,.jobCardPcContainer,.job-card-pc-container', bossList || document),
     emptyMarkers: Math.min(10000, [...document.querySelectorAll('.search-empty,.joblist-empty,.job-list-empty,.search-no-result,.job-empty,.no-result,.empty-result,.table_nolist')].filter(visible).length),
-    loadingIndicators: Math.min(10000, [...document.querySelectorAll('[aria-busy="true"],.loading,.skeleton,.job-list-loading')].filter(visible).length),
+    loadingIndicators: Math.min(10000, [...document.querySelectorAll('[aria-busy="true"],.loading,.skeleton,.job-list-loading,.page-loading')].filter(loadingList).length),
     nextControls: count('.ant-pagination-next,.btn-next,.pagination-next,a[aria-label="下一页"]'),
     disabledNextControls: count('.ant-pagination-next.ant-pagination-disabled,.btn-next.disabled,.btn-next[disabled],.pagination-next.disabled'),
     ...(Number.isInteger(marker) && marker > 0 && marker <= 10000 ? {pageMarker: marker} : {})};

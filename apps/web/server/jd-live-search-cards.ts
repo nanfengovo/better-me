@@ -94,34 +94,7 @@ export function createLiveBatchCoverage(options: {
   };
 }
 
-export function liveBatchPageBudget(depth: "quick" | "standard" | "deep" = "standard", requested?: number): number {
-  return Math.max(1, Math.min(50, Math.trunc(requested ?? (depth === "deep" ? 50 : depth === "standard" ? 20 : 5))));
-}
-
-export function liveBatchCardBudget(depth: "quick" | "standard" | "deep" = "standard"): number {
-  return depth === "deep" ? 3000 : depth === "standard" ? 1500 : 500;
-}
-
-export function liveBatchProviderPageBudget(
-  provider: PlatformSearchProvider,
-  depth: "quick" | "standard" | "deep" = "standard",
-  requested?: number,
-): number {
-  return provider === "boss" || provider === "zhaopin" ? 1 : liveBatchPageBudget(depth, requested);
-}
-
-/**
- * BOSS renders one virtual result list instead of numbered search pages. Its
- * coverage must therefore be expressed as scroll batches, independently from
- * the page budget used by numbered providers.
- */
-export function liveBatchScrollBudget(
-  provider: PlatformSearchProvider,
-  depth: "quick" | "standard" | "deep" = "standard",
-): number {
-  if (provider !== "boss") return 0;
-  return depth === "deep" ? 300 : depth === "standard" ? 80 : 20;
-}
+export { liveBatchPageBudget, liveBatchCardBudget, liveBatchProviderPageBudget, liveBatchScrollBudget } from "../src/lib/live-search-budgets";
 
 /** Run independent providers concurrently without creating unbounded CDP tabs. */
 export async function mapWithConcurrency<T, R>(
@@ -316,6 +289,9 @@ export function sanitizeProgressCardBatches(
   return batches;
 }
 
+const bossListCard = ".rec-job-list > .card-area > .job-card-wrap > li.job-card-box";
+const bossLegacyCards = ".job-card-wrapper, .job-card-wrap, .job-card-box, .job-list-box > li, .job-primary, .rec-job-list > li";
+
 export async function extractCardsViaEvaluate(
   cdp: NativeCdp,
   sessionId: string,
@@ -378,12 +354,16 @@ export async function extractCardsViaEvaluate(
               }
             }
           } else if (platform === "BOSS直聘") {
-            const items = document.querySelectorAll(".job-card-wrap, .job-card-box, .rec-job-list > li");
+            const list = document.querySelector(".rec-job-list, .job-list-box");
+            const current = document.querySelectorAll("${bossListCard}");
+            const items = current.length ? current : (list || document).querySelectorAll("${bossLegacyCards}");
             const seenDedup = new Set();
             for (const el of items) {
-              const a = el.querySelector("a.job-name, a[href*='/job_detail/']") || el.querySelector("a");
-              const title = el.querySelector(".job-name, .title")?.textContent?.trim() || a?.textContent?.trim() || "";
-              const company = el.querySelector(".company-name, .company-text .name, .company-info .name")?.textContent?.trim() || "";
+              const a = el.querySelector(".job-title a.job-name[href*='/job_detail/']") || el.querySelector("a[href*='/job_detail/']");
+              if (!a) continue;
+              const title = el.querySelector(".job-name, .title")?.textContent?.trim() || a.textContent?.trim() || "";
+              const companySelector = ".job-card-footer a.boss-info[href*='/gongsi/'] .boss-name, .company-name, .company-text .name, .company-info .name";
+              const company = el.querySelector(companySelector)?.textContent?.trim() || "";
               const salary = el.querySelector(".job-salary, .salary")?.textContent?.trim() || "";
               const location = el.querySelector(".company-location, .job-area")?.textContent?.trim() || "";
               let href = a?.getAttribute("href") || a?.href || "";
@@ -402,11 +382,11 @@ export async function extractCardsViaEvaluate(
                   cardText: el.innerText?.slice(0, 300) || (title + " " + company + " " + salary + " " + location),
                   evidence: {
                     pageUrl: ${JSON.stringify(pageUrl)},
-                    cardSelector: ".job-card-box",
+                    cardSelector: current.length ? "${bossListCard}" : ".job-card-box",
                     fields: [
                       { field: "url", selector: "a", text: href },
                       { field: "title", selector: ".job-name", text: title },
-                      { field: "company", selector: ".company-name", text: company },
+                      { field: "company", selector: companySelector, text: company },
                       ...(location ? [{ field: "locationText", selector: ".company-location", text: location }] : []),
                       ...(salary ? [{ field: "salaryText", selector: ".job-salary", text: salary }] : [])
                     ]
@@ -505,7 +485,7 @@ export async function waitForUnseenCardsAfterScroll(
       stableReads = 0;
     }
     if (stableReads >= 2) break;
-    if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 120));
+    if (attempt < 4) await pauseLiveSearchReadiness(120, signal);
   }
   // The caller's next capture performs the slower structural snapshot once,
   // so a virtual-list selector change is still covered without taking a full
@@ -546,12 +526,11 @@ export function decideLiveBatchAdvance(options: {
       ? { action: "continue-scroll" }
       : { action: "continue-page" };
   }
-  if (options.advance.exhausted) {
+  // A virtual list reaching its current scrollHeight says nothing about
+  // subsequent batches. Do not invent a page URL or claim full coverage.
+  if (options.advance.exhausted && options.advance.kind === "page") {
     return { action: "stop", stopReason: "exhausted" };
   }
-  // BOSS is virtual/infinite-scroll in the supported search flow. Do not invent
-  // a `page=2` route when the current scroll root is exhausted; only follow an
-  // explicit page control that clickPlatformNextPage actually observed.
   if (options.provider === "boss") return { action: "stop", stopReason: "no_progress" };
   if (options.nextPageUrl && options.nextPageUrl !== options.currentPageUrl) {
     return { action: "navigate-page", pageUrl: options.nextPageUrl };
@@ -564,9 +543,10 @@ export function decideLiveBatchAdvance(options: {
 
 export type LiveSearchPageState = { url: string; marker: string; documentAt?: number };
 
+export type LiveSearchPageGate = "login_required" | "verification_required" | "error";
 export type LiveSearchPageTransition =
   | { advanced: true; pageUrl: string; cards: JobSearchCard[] }
-  | { advanced: false };
+  | { advanced: false; gate?: LiveSearchPageGate };
 
 /**
  * A platform click can fire without updating a detectable page marker. When a
@@ -576,27 +556,31 @@ export type LiveSearchPageTransition =
  */
 export async function confirmLiveSearchPageAdvance(options: {
   provider: PlatformSearchProvider;
+  signal?: AbortSignal;
   expectedPageUrl?: string;
   waitForTransition: (expectedPageUrl?: string, timeoutMs?: number) => Promise<LiveSearchPageTransition>;
-  navigateTo: (pageUrl: string) => Promise<void>;
+  navigateTo: (pageUrl: string) => Promise<LiveSearchPageGate | void>;
 }): Promise<LiveSearchPageTransition> {
   const clicked = await options.waitForTransition(undefined, 2_500);
-  if (clicked.advanced || !options.expectedPageUrl || options.provider === "boss") return clicked;
-  await options.navigateTo(options.expectedPageUrl);
+  if (clicked.advanced || clicked.gate || options.signal?.aborted || !options.expectedPageUrl || options.provider === "boss") return clicked;
+  const gate = await options.navigateTo(options.expectedPageUrl);
+  if (gate) return { advanced: false, gate };
+  if (options.signal?.aborted) return { advanced: false };
   return options.waitForTransition(options.expectedPageUrl, 6_000);
 }
 
-/** Classify a BOSS scroll boundary only after delayed list changes were checked. */
+export const BOSS_IDLE_CHECKS = 3;
+
+/** Scroll height alone never proves that an infinite list is complete. */
 export function decideBossScrollBoundary(options: {
   addedCards: number;
   loading: boolean;
   noProgressAttempts: number;
   maxNoProgressAttempts?: number;
-}): "continue" | "exhausted" | "no_progress" {
+}): "continue" | "no_progress" {
   if (options.addedCards > 0) return "continue";
-  const maxAttempts = options.maxNoProgressAttempts ?? 3;
-  if (options.noProgressAttempts + 1 < maxAttempts) return "continue";
-  return options.loading ? "no_progress" : "exhausted";
+  const maxAttempts = options.maxNoProgressAttempts ?? (options.loading ? 6 : BOSS_IDLE_CHECKS);
+  return options.noProgressAttempts + 1 < maxAttempts ? "continue" : "no_progress";
 }
 
 export function hasSearchPageAdvanced(before: LiveSearchPageState, after: LiveSearchPageState): boolean {
@@ -633,6 +617,7 @@ export async function waitForLiveSearchPageTransition(options: {
   provider: PlatformSearchProvider;
   readState: () => Promise<LiveSearchPageState | undefined>;
   readCards: (pageUrl: string) => Promise<JobSearchCard[]>;
+  readGate: () => Promise<LiveSearchPageGate | undefined>;
   signal?: AbortSignal;
   timeoutMs?: number;
   intervalMs?: number;
@@ -645,6 +630,8 @@ export async function waitForLiveSearchPageTransition(options: {
   let previousSignature = "";
   while (Date.now() <= deadline) {
     if (options.signal?.aborted) return { advanced: false };
+    const gate = await options.readGate();
+    if (gate) return { advanced: false, gate };
     const state = await options.readState().catch(() => undefined);
     if (state && (!options.expectedPageUrl || pageUrlEquals(state.url, options.expectedPageUrl))
       && hasSearchPageAdvanced(options.before, state)
@@ -670,7 +657,7 @@ export async function waitForLiveSearchPageTransition(options: {
         extended = true;
       } else break;
     }
-    await new Promise((resolve) => setTimeout(resolve, interval));
+    await pauseLiveSearchReadiness(interval, options.signal);
   }
   return { advanced: false };
 }
@@ -748,12 +735,13 @@ export async function clickPlatformNextPage(
             }
             if (document.querySelector(".ant-pagination-next.ant-pagination-disabled")) return {advanced:false,kind:'page',exhausted:true};
           } else if (platform === "BOSS直聘") {
+            const list = document.querySelector(".rec-job-list, .job-list-box");
             const next = document.querySelector(".pagination-next:not(.disabled):not([disabled]), .btn-next:not(.disabled):not([disabled]), a[aria-label='下一页']");
-            if (next && !next.disabled) {
+            if (!list && next && !next.disabled) {
               next.click();
               return {advanced:true,kind:'page',exhausted:false};
             }
-            const card = document.querySelector('.job-card-wrapper,.job-card-wrap,.job-card-box,.job-list-box > li,.job-primary,.rec-job-list > li');
+            const card = document.querySelector("${bossListCard}") || (list || document).querySelector("${bossLegacyCards}");
             const scrollable = [];
             for (let node = card; node && node !== document.body; node = node.parentElement) {
               const style = getComputedStyle(node);
@@ -791,7 +779,7 @@ export async function isBOSSListLoading(cdp: NativeCdp, sessionId: string): Prom
     const response = await cdp.send<{ result?: { value?: boolean } }>(
       "Runtime.evaluate",
       {
-        expression: `(() => [...document.querySelectorAll('[aria-busy="true"], [class*="loading"], [class*="Loading"], [class*="load-more"], [class*="loadMore"]')].some((el) => {
+        expression: `(() => [...(document.querySelector('.job-list-container') || document).querySelectorAll('[aria-busy="true"], [class*="loading"], [class*="Loading"], [class*="load-more"], [class*="loadMore"]')].some((el) => {
           const style = getComputedStyle(el);
           const rect = el.getBoundingClientRect();
           const visible = style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || 1) > 0 && rect.width > 0 && rect.height > 0;

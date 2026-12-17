@@ -544,6 +544,7 @@ export function projectNativeDomSnapshot(
     // These are the scalar wrappers used by the built-in search configurations.
     const fieldClasses = new Set([
       "jobname", "job-name", "job-title", "jname", "company-name", "companyName", "cname", "com_name",
+      "boss-name", "company-location",
       "job-area", "jobarea", "workarea", "work-area", "area", "job-location", "job-dq-box", "job-dq",
       // The observed Liepin build's salary span must remain a whole scalar,
       // including when only its suffix is clipped or visually unsupported.
@@ -597,14 +598,20 @@ export function projectNativeDomSnapshot(
     const simpleMatch = (index: number, selector: string): boolean => {
       const node = nodes[index];
       if (!node || node.type !== 1) return false;
-      if (/^\.[\w-]+$/.test(selector)) return classAt(index).includes(selector.slice(1));
+      const classSelector = /^([a-z][a-z0-9-]*)?\.([\w-]+)$/i.exec(selector);
+      if (classSelector) return (!classSelector[1] || node.name.toLowerCase() === classSelector[1].toLowerCase()) &&
+        classAt(index).includes(classSelector[2]!);
       return /^[a-z][a-z0-9-]*$/i.test(selector) && node.name.toLowerCase() === selector.toLowerCase();
     };
     const diagnosticRoots = new Set<number>();
     for (let index = 0; index < count; index++) if (nodeAt(index).type === 1 && diagnosticSelectors.some(selector => {
       const parts = selector.split(/\s*>\s*/);
-      const first = parts[0], second = parts[1];
-      return parts.length === 1 && first !== undefined ? simpleMatch(index, first) : parts.length === 2 && first !== undefined && second !== undefined && simpleMatch(index, second) && simpleMatch(nodeAt(index).parent, first);
+      let current = index;
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (!simpleMatch(current, parts[i]!)) return false;
+        current = nodeAt(current).parent;
+      }
+      return true;
     })) diagnosticRoots.add(index);
     const projectedRoots = new Set<number>();
     const renderSearch = (index: number): string => {

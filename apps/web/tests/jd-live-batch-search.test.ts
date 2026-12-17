@@ -10,6 +10,8 @@ import {
   createLiveBatchCoverage,
   decideBossScrollBoundary,
   decideLiveBatchAdvance,
+  extractCardsViaEvaluate,
+  fetchLinkedInDirect,
   isCompleteLinkedInEmptyResult,
   isFirstPlatformPage,
   liveBatchCardBudget,
@@ -26,6 +28,8 @@ import {
 import type { NativeCdp } from "../server/jd-native-cdp";
 import type { JobSearchCard } from "../server/jd-search-capture";
 import { HarvestVisualRecovery } from "../server/jd-harvest-visual";
+import { captureManagedLiveSearch, focusManagedLiveSearchGate } from "../server/jd-managed-live-search";
+import type { PersistentJobPageLease } from "../server/jd-persistent-browser";
 
 function cdpReturning(value: unknown, shouldThrow = false): NativeCdp {
   return {
@@ -48,15 +52,49 @@ test("bootstrap waiting recognizes only exact HTTPS platform hosts and bounded r
   assert.equal(isHarvestBootstrapRequest("51job", "Image", "https://cupid.51job.com/a"), false);
 });
 
+test("BOSS waits for a slow visible first-party bootstrap and stops at a subsequent gate", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const url = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+  let listener: Parameters<NativeCdp["on"]>[0] = () => {};
+  let navigations = 0;
+  const cdp: NativeCdp = { ...cdpReturning(undefined), on(callback) { listener = callback; return () => {}; },
+    async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+      if (method === "Target.createTarget") return { targetId: "test" } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "slow" } as T;
+      if (method === "Page.navigate") {
+        navigations++;
+        listener({ method: "Network.requestWillBeSent", sessionId: "slow", params: { requestId: "bundle",
+          type: "Script", request: { url: "https://static.zhipin.com/app.js" } } });
+      }
+      if (method === "Runtime.evaluate") return { result: { value: String(params?.expression).includes("marker:") ? { url, marker: "" }
+        : { readyState: "complete", route: "search", failure: Date.now() >= 95_000 ? "verification" : "unknown", loadingIndicators: 1 } } } as T;
+      return {} as T;
+    } };
+  let settled = false;
+  const pending = captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url }, [], "C#", undefined,
+    0, "standard", 1, undefined, undefined, async () => undefined).finally(() => { settled = true; });
+  for (let n = 0; n < 500 && !settled; n++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+  assert.equal(settled, true);
+  const result = await pending;
+  assert.equal(result.status, "verification_required");
+  assert.equal(result.coverage.pagesVisited, 0);
+  assert.equal(navigations, 1);
+  assert.ok(Date.now() < 98_000);
+});
+
 for (const completion of ["empty", "login", "hung", "unrelated"] as const) {
   test(`first-party bootstrap grace handles ${completion} without reload, focus or unbounded waiting`, async t => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
     const url = "https://we.51job.com/pc/search?keyword=C%23&jobArea=020000&searchType=2";
     const started = Date.now();
-    let navigations = 0, focused = 0;
+    let navigations = 0, focused = 0, dictionaryFinished = false;
     let listener: Parameters<NativeCdp["on"]>[0] = () => {};
     const cdp: NativeCdp = { ...cdpReturning(undefined), on(callback) { listener = callback; return () => {}; }, async send<T>(method: string, params?: Record<string, unknown>): Promise<T> {
       const complete = completion !== "hung" && Date.now() - started >= 32_000;
+      if (complete && !dictionaryFinished) {
+        dictionaryFinished = true;
+        listener({ method: "Network.loadingFinished", sessionId: "bootstrap-session", params: { requestId: "dictionary" } });
+      }
       if (method === "Target.createTarget") return { targetId: "readiness-target" } as T;
       if (method === "Target.attachToTarget") return { sessionId: "bootstrap-session" } as T;
       if (method === "Target.activateTarget") focused++;
@@ -194,6 +232,68 @@ test("LinkedIn is explicitly empty only when every fetched page proves empty", (
   assert.equal(isCompleteLinkedInEmptyResult([], 0, 0, 5), false);
 });
 
+for (const second of ["authwall", "verification", "limit", "incomplete", "unknown", "empty"] as const) {
+  test(`LinkedIn counts reviewed pages and preserves earlier cards on a 200 ${second} response`, async () => {
+    const url = "https://www.linkedin.com/jobs/search/?keywords=software";
+    const job = (id: number, employer: string) => `<li class="base-search-card">
+      <a href="https://www.linkedin.com/jobs/view/${id}/"><h3 class="base-search-card__title">Software Engineer</h3></a>
+      <span class="base-search-card__subtitle">${employer}</span></li>`;
+    const html = {
+      authwall: "<main>Sign in to view jobs</main>",
+      verification: "<main>Please verify that you are human</main>",
+      limit: "<title>Access Denied</title><main>Too many requests</main>",
+      incomplete: job(111112, ""),
+      unknown: "<main>Unrecognized page</main>",
+      empty: '<div class="jobs-search-no-results">No jobs found</div>',
+    };
+    const progress: number[][] = [];
+    const result = await fetchLinkedInDirect({ provider: "linkedin", platform: "LinkedIn", url }, "software",
+      undefined, "quick", 2, event => { progress.push([event.pagesVisited, event.cardsCaptured]); },
+      [async requested => {
+        if (new URL(requested).searchParams.get("start") !== "25") return new Response(job(111111, "Example Company"));
+        const response = new Response(html[second]);
+        if (second === "authwall") Object.defineProperty(response, "url", { value: "https://www.linkedin.com/authwall" });
+        return response;
+      }], async () => undefined);
+    const expectedPages = second === "empty" ? 2 : 1;
+    assert.equal(result.coverage.pagesVisited, expectedPages);
+    assert.equal(result.cards.length, 1);
+    assert.deepEqual(progress.at(-1), [expectedPages, 1]);
+    const gate = second === "authwall" ? "login" : second === "verification" ? "verification" : second === "limit" ? "platform_limit" : undefined;
+    assert.equal(result.coverage.stopReason, gate ? "gate" : second === "empty" ? "page_limit" : "no_progress");
+    assert.equal(result.coverage.failureKind, gate ?? (second === "empty" ? undefined : "layout"));
+    assert.equal(result.coverage.partial, true);
+  });
+}
+
+for (const scenario of ["short-block", "title-challenge", "inline-challenge", "hidden", "role-title", "challenge-over-list"] as const) {
+  test(`LinkedIn 200 detects page gates and preserves legitimate cards: ${scenario}`, async () => {
+    const url = "https://www.linkedin.com/jobs/search/?keywords=software";
+    const job = `<li class="base-search-card"><a href="https://www.linkedin.com/jobs/view/111111/">
+      <h3 class="base-search-card__title">${scenario === "role-title" ? "Security Verification Engineer" : "Software Engineer"}</h3></a>
+      <span class="base-search-card__subtitle">Example Company</span></li>`;
+    const html = {
+      "short-block": "<main>Access Denied</main>",
+      "title-challenge": "<title>Security Verification</title><main>Are you human?</main>",
+      "inline-challenge": "<main>Are you human?</main>",
+      hidden: '<script>Access Denied</script><h1 hidden>Access Denied</h1><h1 style="display:none">Too many requests</h1>' + job,
+      "role-title": job,
+      "challenge-over-list": "<title>Security Verification</title><main>Are you human?</main>" + job,
+    };
+    let requests = 0, retries = 0;
+    const result = await fetchLinkedInDirect({ provider: "linkedin", platform: "LinkedIn", url }, "software", undefined,
+      "quick", 8, undefined, [async () => { requests++; return new Response(html[scenario]); },
+        async () => { retries++; return new Response(job); }], async () => undefined);
+    const blocked = scenario !== "hidden" && scenario !== "role-title";
+    assert.equal(requests, blocked ? 4 : 8);
+    assert.equal(retries, 0);
+    assert.equal(result.coverage.failureKind, blocked ? scenario === "short-block" ? "platform_limit" : "verification" : undefined);
+    assert.equal(result.coverage.pagesVisited, blocked ? 0 : 8);
+    assert.equal(result.cards.length, blocked ? 0 : 1);
+    assert.equal(result.coverage.stopReason, blocked ? "gate" : "page_limit");
+  });
+}
+
 test("page URL expansion contains only the requested keyword and exactly the bounded primary pages", () => {
   const base = "https://we.51job.com/pc/search?keyword=Java&jobArea=020000&searchType=2";
   const pages = getPlatformExpandedUrls("51job", base, "Java", 20);
@@ -289,7 +389,7 @@ test("CDP page advance preserves exhausted and no-advance results instead of tre
   assert.deepEqual(failedRead, { advanced: false, kind: "page", exhausted: false });
 });
 
-test("virtual-list scroll advances, stops at exhaustion, and does not invent BOSS pagination on no progress", async () => {
+test("BOSS virtual-list scrolling does not equate the current scroll height with complete coverage", async () => {
   const currentPageUrl = "https://www.zhipin.com/web/geek/job?query=Java&city=101020100";
   const scrolled = await clickPlatformNextPage(
     cdpReturning({ advanced: true, kind: "scroll", exhausted: false }), "session", "BOSS直聘",
@@ -308,7 +408,7 @@ test("virtual-list scroll advances, stops at exhaustion, and does not invent BOS
     advance: atEnd, provider: "boss", currentPage: 1, pageLimit: 15,
     currentPageUrl,
     nextPageUrl: "https://www.zhipin.com/web/geek/job?query=Java&city=101020100&page=2",
-  }), { action: "stop", stopReason: "exhausted" });
+  }), { action: "stop", stopReason: "no_progress" });
 
   assert.deepEqual(decideLiveBatchAdvance({
     advance: { advanced: false, kind: "scroll", exhausted: false }, provider: "boss", currentPage: 1,
@@ -353,16 +453,242 @@ test("BOSS scroll confirms actual movement and dispatches the event to the list 
   }
 });
 
-test("BOSS bottom waits through loading and only calls the list exhausted after a stable boundary", () => {
-  assert.equal(decideBossScrollBoundary({ addedCards: 4, loading: true, noProgressAttempts: 0 }), "continue");
-  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: true, noProgressAttempts: 0 }), "continue");
-  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: true, noProgressAttempts: 2 }), "no_progress");
-  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: false, noProgressAttempts: 0 }), "continue");
-  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: false, noProgressAttempts: 1 }), "continue");
-  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: false, noProgressAttempts: 2 }), "exhausted");
+test("BOSS scroll and quick probe use the new job list, excluding the adjacent job detail", async () => {
+  const dom = new Window();
+  try {
+    const { document } = dom;
+    const pageUrl = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+    document.body.innerHTML = `
+      <aside class="job-card-wrapper"><a class="job-name" href="/job_detail/wrong.html">详情推荐</a><span class="company-name">详情公司</span><button class="btn-next"></button></aside>
+      <div class="job-list-container"><div class="rec-job-list"><div class="card-area"><div class="job-card-wrap">
+        <li class="job-card-box">
+          <div class="job-title"><a class="job-name" href="/job_detail/boss_new.html?token=ignored">C# 工程师</a><span class="job-salary"></span></div>
+          <div class="job-card-footer"><a class="boss-info" href="/gongsi/synthetic.html"><span class="boss-name">合成公司</span></a><span class="company-location">上海</span></div>
+        </li></div></div></div></div>`;
+    const list = document.querySelector(".job-list-container")!;
+    Object.defineProperties(list, { scrollHeight: { value: 1800 }, clientHeight: { value: 600 } });
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(_method: string, params?: Record<string, unknown>) {
+      const value = runInNewContext(String(params?.expression), { document, window: dom, Event: dom.Event,
+        getComputedStyle: (node: unknown) => ({ overflowY: node === list ? "auto" : "visible" }) });
+      return { result: { value } } as T;
+    } };
+    const cards = await extractCardsViaEvaluate(cdp, "session", "BOSS直聘", pageUrl);
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0]!.url, "https://www.zhipin.com/job_detail/boss_new.html");
+    assert.equal(cards[0]!.company, "合成公司");
+    assert.equal(cards[0]!.locationText, "上海");
+    assert.equal(cards[0]!.salaryText, undefined);
+    assert.equal((await clickPlatformNextPage(cdp, "session", "BOSS直聘")).kind, "scroll");
+    assert.ok(list.scrollTop > 0);
+  } finally { await dom.happyDOM.abort(); }
 });
 
-test("BOSS collector reaches the next batch after scrolling through already captured cards", async (t) => {
+for (const [total, footerAt] of [[15, 0], [15, 3], [75, 0], [90, 2]] as const) test(`BOSS keeps all ${total} visible jobs and the managed page at login footer on poll ${footerAt}`, async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const url = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+  const plan = { provider: "boss", platform: "BOSS直聘", url } as const;
+  const cards = Array.from({ length: total }, (_, i) => ({ ...card(i, url), url: `https://www.zhipin.com/job_detail/boss_${i}.html` }));
+  let blocked = true, released = 0, navigations = 0, focused = 0, advances = 0, footerReads = 0;
+  const published: string[] = [];
+  const session = {
+    on() {}, async detach() {},
+    async send(method: string, params: Record<string, unknown>) {
+      if (method === "Page.navigate") navigations++;
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "managed", url } } };
+      if (method === "DOMSnapshot.captureSnapshot") {
+        if (blocked && advances === footerAt) footerReads++;
+        const visible = advances < footerAt ? cards.slice(0, 15) : cards;
+        return syntheticSearchSnapshot(url, visible, "BOSS直聘", "managed");
+      }
+      if (method !== "Runtime.evaluate") return {};
+      const expression = String(params.expression);
+      if (expression.includes("const next = document.querySelector")) advances++;
+      const value = expression.includes("marker:") ? { url, marker: "" }
+        : expression.includes("candidateLinks:") ? { readyState: "complete", route: "search", failure: "unknown", bossListLoginRequired: blocked && advances === footerAt }
+        : expression.includes("return cards;") ? []
+        : { kind: "scroll", advanced: false, exhausted: blocked };
+      return { result: { value } };
+    },
+  };
+  const lease = { page: { isClosed: () => false, url: () => url, async bringToFront() { focused++; } },
+    context: { async newCDPSession() { return session; } }, async release() { released++; } } as unknown as PersistentJobPageLease;
+  const capture = () => captureManagedLiveSearch(plan, { keyword: "C#", browserMode: "managed" },
+    { fetch: async () => { throw new Error("unexpected request"); }, routeFor: () => ({ mode: "auto", source: "test" }) },
+    "owner", undefined, progress => { published.push(...(progress.cards ?? []).map(item => item.url)); }, undefined,
+    { acquire: async () => lease, retainDiagnostic: async () => undefined });
+  let settled = false;
+  const pending = capture().finally(() => { settled = true; });
+  for (let n = 0; n < 60 && !settled; n++) {
+    t.mock.timers.tick(500);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.ok(settled);
+  const result = await pending;
+  assert.equal(result.status, "ready");
+  assert.equal(result.cards.length, total);
+  assert.equal(footerReads, 1, "parse the same visible document without a second read");
+  assert.deepEqual(published, result.cards.map(item => item.url));
+  assert.equal(result.coverage.stopReason, "gate");
+  assert.equal(result.coverage.failureKind, "login");
+  assert.equal(result.coverage.partial, true);
+  assert.match(result.warnings.join(" "), new RegExp(`${total}.*登录.*继续`));
+  assert.equal(advances, footerAt);
+  assert.equal(released, 0);
+  assert.equal(focused, 0);
+  assert.equal(await focusManagedLiveSearchGate("other"), false);
+  assert.equal(await focusManagedLiveSearchGate("owner"), true);
+  assert.equal(focused, 1);
+  blocked = false;
+  const resumed = await capture();
+  assert.notEqual(resumed.coverage.stopReason, "gate");
+  assert.equal(navigations, 1);
+  assert.equal(released, 1);
+});
+
+for (const mode of ["verification", "cancel"] as const) {
+  test(`BOSS login footer yields to ${mode} without publishing additional batches`, async () => {
+    const url = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+    const cards = Array.from({ length: 75 }, (_, i) => ({ ...card(i, url), url: `https://www.zhipin.com/job_detail/boss_${i}.html` }));
+    const signal = new AbortController();
+    const published: number[] = [];
+    let reads = 0, advances = 0;
+    const cdp: NativeCdp = { ...cdpReturning(undefined),
+      async send<T>(method: string, params?: Record<string, unknown>) {
+        if (method === "Target.createTarget") return { targetId: "jobs" } as T;
+        if (method === "Target.attachToTarget") return { sessionId: "jobs-session" } as T;
+        if (method === "DOMSnapshot.captureSnapshot") {
+          reads++;
+          return syntheticSearchSnapshot(url, cards, "BOSS直聘", "jobs") as T;
+        }
+        if (method !== "Runtime.evaluate") return {} as T;
+        const expression = String(params?.expression);
+        if (expression.includes("const next = document.querySelector")) advances++;
+        const value = expression.includes("marker:") ? { url, marker: "" } : { readyState: "complete", route: "search",
+          bossListLoginRequired: true, failure: mode === "verification" && reads > 0 ? "verification" : "unknown" };
+        return { result: { value } } as T;
+      },
+    };
+    const result = await captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url }, [], "C#",
+      signal.signal, 0, "quick", undefined, undefined, progress => {
+        if (progress.cards?.length) { published.push(progress.cards.length); signal.abort(); }
+      }, async () => undefined);
+    assert.equal(advances, 0);
+    assert.equal(reads, 1);
+    assert.equal(result.coverage.partial, true);
+    if (mode === "verification") {
+      assert.deepEqual(published, []);
+      assert.equal(result.status, "verification_required");
+      assert.equal(result.coverage.failureKind, "verification");
+    } else {
+      assert.deepEqual(published, [50]);
+      assert.equal(result.cards.length, 50);
+      assert.equal(result.coverage.stopReason, "cancelled");
+    }
+  });
+}
+
+test("BOSS bottom has bounded extra loading checks and cannot prove complete coverage", () => {
+  assert.equal(decideBossScrollBoundary({ addedCards: 4, loading: true, noProgressAttempts: 0 }), "continue");
+  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: true, noProgressAttempts: 0 }), "continue");
+  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: true, noProgressAttempts: 2 }), "continue");
+  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: true, noProgressAttempts: 5 }), "no_progress");
+  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: false, noProgressAttempts: 0 }), "continue");
+  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: false, noProgressAttempts: 1 }), "continue");
+  assert.equal(decideBossScrollBoundary({ addedCards: 0, loading: false, noProgressAttempts: 2 }), "no_progress");
+});
+
+for (const mode of ["idle", "xhr", "spinner", "hung", "third-party"] as const) {
+  test(`BOSS rechecks the visible list on the last bottom poll even if the quick probe misses: ${mode}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const url = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+    const jobs = [1, 2].map(i => ({ ...card(i, url), url: `https://www.zhipin.com/job_detail/boss_${i}.html` }));
+    const sessionId = "boss-session";
+    const arrival = mode === "idle" ? 3 : mode === "xhr" || mode === "spinner" ? 5 : Infinity;
+    let listener: Parameters<NativeCdp["on"]>[0] = () => {};
+    let bottoms = 0;
+    const cdp: NativeCdp = { ...cdpReturning(undefined),
+      on(callback) { listener = callback; return () => {}; },
+      async send<T>(method: string, params?: Record<string, unknown>) {
+        if (method === "Target.createTarget") return { targetId: "jobs" } as T;
+        if (method === "Target.attachToTarget") return { sessionId } as T;
+        if (method === "DOMSnapshot.captureSnapshot") {
+          return syntheticSearchSnapshot(url, jobs.slice(0, bottoms >= arrival ? 2 : 1), "BOSS直聘", "jobs") as T;
+        }
+        if (method !== "Runtime.evaluate") return {} as T;
+        const expression = String(params?.expression);
+        if (expression.includes("const next = document.querySelector")) {
+          bottoms++;
+          if (bottoms === 1 && ["xhr", "hung", "third-party"].includes(mode)) {
+            listener({ method: "Network.requestWillBeSent", sessionId, params: { type: "XHR", requestId: "more",
+              request: { url: mode === "third-party" ? "https://analytics.example.test/pixel" : "https://www.zhipin.com/list" } } });
+          }
+          if (mode === "xhr" && bottoms === arrival) listener({ method: "Network.loadingFinished", sessionId, params: { requestId: "more" } });
+          return { result: { value: { kind: "scroll", advanced: false, exhausted: true } } } as T;
+        }
+        const value = expression.includes("marker:") ? { url, marker: "" }
+          : expression.includes("candidateLinks:") ? { readyState: "complete", route: "search", failure: "unknown", candidateLinks: 1 }
+          : expression.includes("return cards;") ? [] : mode === "spinner" && bottoms < arrival;
+        return { result: { value } } as T;
+      },
+    };
+    let settled = false;
+    const published: string[] = [];
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url }, [], "C#",
+      undefined, 0, "quick", undefined, undefined, progress => { published.push(...(progress.cards ?? []).map(c => c.url)); },
+      async () => undefined).finally(() => { settled = true; });
+    for (let n = 0; n < 100 && !settled; n++) { t.mock.timers.tick(500); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    assert.equal(result.cards.length, Number.isFinite(arrival) ? 2 : 1);
+    assert.deepEqual(published, result.cards.map(c => c.url));
+    assert.equal(bottoms, Number.isFinite(arrival) ? arrival + 3 : mode === "hung" ? 6 : 3);
+    assert.equal(result.coverage.stopReason, "no_progress");
+    assert.equal(result.coverage.partial, true);
+    assert.equal(result.coverage.scrollSteps, 0);
+  });
+}
+
+for (const scenario of ["delayed-company", "login-at-limit"] as const) {
+  test(`BOSS bounds first-page retries and post-login scrolling: ${scenario}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const url = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+    let steps = 0, reads = 0, focused = 0;
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method: string, params?: Record<string, unknown>) {
+      if (method === "Target.createTarget") return { targetId: "jobs" } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "jobs-session" } as T;
+      if (method === "Target.activateTarget") focused++;
+      if (method === "DOMSnapshot.captureSnapshot") {
+        reads++;
+        return syntheticSearchSnapshot(url, [{ title: "C# 服务端", url: "https://www.zhipin.com/job_detail/test_0123.html",
+          company: scenario === "delayed-company" && reads === 1 ? "" : "示例公司" }], "BOSS直聘", "jobs") as T;
+      }
+      if (method !== "Runtime.evaluate") return {} as T;
+      const expression = String(params?.expression);
+      if (expression.includes("const next = document.querySelector")) steps++;
+      const value = expression.includes("marker:") ? { url, marker: "" }
+        : expression.includes("candidateLinks:") ? { readyState: "complete", route: "search", candidateLinks: 1,
+          listRoots: 1, loadingIndicators: Number(scenario === "delayed-company"),
+          bossListLoginRequired: steps === 20 && focused === 0, failure: "unknown" }
+        : expression.includes("return cards;") ? []
+        : { kind: "scroll", advanced: scenario === "login-at-limit", exhausted: false };
+      return { result: { value } } as T;
+    } };
+    let settled = false;
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url }, [], "C#",
+      undefined, 5000, "quick", undefined, async () => true, undefined, async () => undefined).finally(() => { settled = true; });
+    for (let n = 0; n < 240 && !settled; n++) { t.mock.timers.tick(500); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    assert.equal(result.cards.length, 1);
+    if (scenario === "login-at-limit") {
+      assert.equal(focused, 1);
+      assert.equal(steps, 20);
+      assert.equal(result.coverage.scrollSteps, result.coverage.scrollLimit);
+    } else assert.ok(reads >= 2);
+  });
+}
+
+for (const total of [30,75,120]) test(`BOSS collector reaches ${total} after scrolling through already captured cards`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const pageUrl = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
   const target = { targetId: "boss-list", type: "page", url: pageUrl };
@@ -370,7 +696,7 @@ test("BOSS collector reaches the next batch after scrolling through already capt
   let domSnapshotReads = 0;
   const activatedTargets: string[] = [];
   const reportedProgress: Array<{ pagesVisited: number; scrollSteps: number; cardsCaptured: number }> = [];
-  const cards = Array.from({ length: 30 }, (_, index): JobSearchCard => {
+  const cards = Array.from({ length: total }, (_, index): JobSearchCard => {
     const source = card(index, pageUrl);
     const url = `https://www.zhipin.com/job_detail/boss_${index}.html`;
     return {
@@ -380,6 +706,11 @@ test("BOSS collector reaches the next batch after scrolling through already capt
       evidence: { ...source.evidence, fields: source.evidence.fields.map((field) => field.field === "url" ? { ...field, text: url } : field) },
     };
   });
+  // The virtual variant replaces 15 nodes in place. Simulate a layout
+  // missed by the optional lightweight probe, as with job-card-wrapper.
+  const loaded=()=>total===75 ? cards.slice(Math.min(scrolls,4)*15,Math.min(scrolls+1,5)*15)
+    : cards.slice(0,scrolls<5?15:Math.min(total,30*(scrolls-4)));
+  const published:string[]=[];
   const cdp: NativeCdp = {
     connected: true,
     on() { return () => {}; },
@@ -391,7 +722,7 @@ test("BOSS collector reaches the next batch after scrolling through already capt
       if (method === "Target.getTargets") return { targetInfos: [target] } as T;
       if (method === "DOMSnapshot.captureSnapshot") {
         domSnapshotReads++;
-        return syntheticSearchSnapshot(pageUrl, cards.slice(0, scrolls >= 5 ? 30 : 15), "BOSS直聘", target.targetId) as T;
+        return syntheticSearchSnapshot(pageUrl, loaded(), "BOSS直聘", target.targetId) as T;
       }
       if (method !== "Runtime.evaluate") return {} as T;
       const expression = String(params?.expression);
@@ -403,7 +734,7 @@ test("BOSS collector reaches the next batch after scrolling through already capt
         if (advanced) scrolls++;
         value = { advanced, kind: "scroll", exhausted: !advanced };
       } else if (expression.includes("return cards;")) {
-        value = cards.slice(0, scrolls >= 5 ? 30 : 15);
+        value = total===75 ? [] : loaded();
       } else if (expression.includes("marker:")) {
         value = { url: pageUrl, marker: "" };
       } else {
@@ -416,22 +747,25 @@ test("BOSS collector reaches the next batch after scrolling through already capt
   const pending = captureProviderViaNativeCdp(cdp, {
     provider: "boss", platform: "BOSS直聘", url: pageUrl,
   }, [target], "C#", undefined, 0, "quick", undefined, async () => true, (progress) => {
+    published.push(...(progress.cards??[]).map(item=>item.url));
     reportedProgress.push({ pagesVisited: progress.pagesVisited, scrollSteps: progress.scrollSteps, cardsCaptured: progress.cardsCaptured });
-  }).finally(() => { settled = true; });
+  }, async () => undefined).finally(() => { settled = true; });
   for (let turn = 0; turn < 100 && !settled; turn++) {
     t.mock.timers.tick(10_000);
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
   assert.equal(settled, true, "the bounded collector must settle");
   const result = await pending;
-  assert.equal(result.rawCardCount, 30, "scrolling through an existing batch must not hide the next batch");
-  assert.equal(result.cards.length, 30);
+  assert.equal(result.rawCardCount, total, "scrolling through an existing batch must not hide the next batch");
+  assert.equal(result.cards.length, total);
+  assert.deepEqual(published, result.cards.map(item=>item.url));
   assert.equal(result.coverage?.scrollSteps, 8);
-  assert.equal(result.coverage?.stopReason, "exhausted");
+  assert.equal(result.coverage?.stopReason, "no_progress");
+  assert.equal(result.coverage?.partial, true);
   assert.ok(domSnapshotReads <= scrolls + 3, `${domSnapshotReads} full DOM snapshots for ${scrolls} scrolls; a failed lightweight poll must not trigger repeated snapshots`);
   assert.deepEqual(activatedTargets, [], "background collection must not activate the user's Chrome tab");
   assert.ok(reportedProgress.some((progress) => progress.pagesVisited === 1 && progress.cardsCaptured === 15));
-  assert.ok(reportedProgress.some((progress) => progress.pagesVisited === 1 && progress.scrollSteps > 0 && progress.cardsCaptured === 30));
+  assert.ok(reportedProgress.some((progress) => progress.pagesVisited === 1 && progress.scrollSteps > 0 && progress.cardsCaptured === total));
 });
 
 test("collector creates a new platform tab in the background and never activates it", async () => {
@@ -542,6 +876,7 @@ for (const [provider, delay, failedScript = false] of [["liepin", 4000], ["51job
       navigationAt = Date.now();
       renderedPage = 0;
       dom.document.body.innerHTML = '<main aria-busy="true">正在加载岗位</main>';
+      Object.defineProperty(dom.document.querySelector("main"), "getBoundingClientRect", { value: () => ({ width: 400, height: 40 }) });
       if (failedScript && pageNumber() === 2) {
         secondPageNavigations++;
         listener?.({ method: "Network.requestWillBeSent", sessionId: "slow-page-session", params: { requestId: "failed-second-page-script", type: "Script" } });
@@ -686,6 +1021,110 @@ function syntheticSearchSnapshot(pageUrl: string, cards: Array<Pick<JobSearchCar
   }] };
 }
 
+for (const mode of ["dictionary", "document", "dictionary-empty", "dictionary-hung"] as const) {
+  test(`51JOB treats an explicit empty marker as provisional during initialization: ${mode}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
+    const url = "https://we.51job.com/pc/search?keyword=Java&jobArea=020000&searchType=2";
+    const start = Date.now();
+    let listener: Parameters<NativeCdp["on"]>[0] = () => {};
+    let settled = false, finished = false, navigations = 0;
+    const countedAt: number[] = [];
+    const cdp: NativeCdp = { ...cdpReturning(undefined), on(callback) { listener = callback; return () => {}; },
+      async send<T>(method: string, params?: Record<string, unknown>) {
+        if (method === "Target.createTarget") return { targetId: "readiness-target" } as T;
+        if (method === "Target.attachToTarget") return { sessionId: "bootstrap-session" } as T;
+        if (method === "Page.navigate") {
+          navigations++;
+          if (mode !== "document") listener({ method: "Network.requestWillBeSent", sessionId: "bootstrap-session",
+            params: { requestId: "dictionary", type: "XHR", request: { url: "https://cupid.51job.com/open/noauth/dictionary/batch-dictionary" } } });
+        }
+        if (!finished && mode !== "dictionary-hung" && Date.now() - start >= 1000) {
+          finished = true;
+          if (mode !== "document") listener({ method: "Network.loadingFinished", sessionId: "bootstrap-session", params: { requestId: "dictionary" } });
+        }
+        const empty = !finished || mode === "dictionary-empty";
+        if (method === "DOMSnapshot.captureSnapshot") return (empty ? readinessSnapshot(url, "暂无匹配岗位")
+          : syntheticSearchSnapshot(url, [card(1, url)], "51JOB", "readiness-target")) as T;
+        if (method !== "Runtime.evaluate") return {} as T;
+        const value = String(params?.expression).includes("marker:") ? { url, marker: "1" }
+          : { readyState: mode === "document" && !finished ? "loading" : "complete", route: "search", failure: "unknown",
+            loadingIndicators: 1, candidateLinks: Number(!empty), listRoots: 1, emptyMarkers: Number(empty) };
+        return { result: { value } } as T;
+      },
+    };
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "51job", platform: "51JOB", url }, [], "Java",
+      undefined, 0, "quick", 1, undefined, event => { if (event.pagesVisited) countedAt.push(Date.now() - start); },
+      async () => undefined).finally(() => { settled = true; });
+    for (let n = 0; n < 180 && !settled; n++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    assert.equal(navigations, 1);
+    assert.equal(result.status, mode === "dictionary-hung" ? "unknown_layout" : mode === "dictionary-empty" ? "empty" : "ready");
+    assert.ok(countedAt.every(ms => ms >= 1000));
+    assert.equal(result.coverage.pagesVisited, Number(mode !== "dictionary-hung"));
+    assert.equal(result.coverage.partial, mode !== "dictionary-empty");
+    if (mode !== "dictionary-empty") assert.doesNotMatch(result.warnings.join(" "), /明确显示没有匹配岗位/);
+  });
+}
+
+for (const scenario of ["title", "company", "busy-list", "busy-empty", "verification", "late-verification", "incomplete", "invalid", "timeout"] as const) {
+  test(`51JOB scoped readiness with stable link counts: ${scenario}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000 });
+    const url = "https://we.51job.com/pc/search?keyword=Java&jobArea=020000&searchType=2";
+    const start = Date.now();
+    let snapshots = 0, navigations = 0, postReadProbes = 0;
+    const progress: number[][] = [], diagnostics: unknown[] = [];
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method: string, params?: Record<string, unknown>) {
+      if (method === "Target.createTarget") return { targetId: "readiness-target" } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "readiness-session" } as T;
+      if (method === "Page.navigate") navigations++;
+      if (method === "DOMSnapshot.captureSnapshot") {
+        snapshots++;
+        if (scenario === "invalid") return { invalid: "SECRET" } as T;
+        if (scenario === "timeout") throw new Error("Timeout reading SECRET");
+        if (scenario === "busy-empty") return readinessSnapshot(url, "暂无匹配岗位") as T;
+        const arrived = Date.now() - start >= 1200;
+        const job = card(1, url);
+        if (scenario === "title" && !arrived) job.title = "";
+        if (scenario === "company" && !arrived || scenario === "incomplete") job.company = "";
+        return syntheticSearchSnapshot(url, [job], "51JOB", "readiness-target") as T;
+      }
+      if (method !== "Runtime.evaluate") return {} as T;
+      const lateGate = scenario === "late-verification" && snapshots > 0 && String(params?.expression).includes("candidateLinks:") && ++postReadProbes === 1;
+      const value = String(params?.expression).includes("marker:") ? { url, marker: "1" }
+        : { readyState: "complete", route: "search", failure: scenario === "verification" || lateGate ? "verification" : "unknown",
+          loadingIndicators: Number(scenario.startsWith("busy") || scenario === "verification"),
+          candidateLinks: Number(scenario !== "busy-empty"), listRoots: 1, emptyMarkers: Number(scenario === "busy-empty") };
+      return { result: { value } } as T;
+    } };
+    let settled = false;
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "51job", platform: "51JOB", url }, [], "Java",
+      undefined, 0, "quick", 1, undefined, event => { progress.push([event.pagesVisited, event.cardsCaptured]); },
+      async diagnostic => { diagnostics.push(diagnostic); return undefined; }).finally(() => { settled = true; });
+    for (let i = 0; i < 100 && !settled; i++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    const expected = scenario === "busy-empty" ? "empty" : scenario.endsWith("verification") ? "verification_required"
+      : ["invalid", "timeout", "incomplete"].includes(scenario) ? "unknown_layout" : "ready";
+    assert.equal(result.status, expected);
+    assert.equal(navigations, 1);
+    assert.equal(result.cards.length, Number(expected === "ready"));
+    assert.equal(result.coverage.pagesVisited, Number(expected === "ready" || expected === "empty"));
+    assert.deepEqual(progress[0], [0, 0], "opening the tab is not a completed page");
+    assert.deepEqual(progress.at(-1), [result.coverage.pagesVisited, result.cards.length]);
+    assert.ok(snapshots <= 10, `unchanged page triggered ${snapshots} full snapshots`);
+    if (scenario === "verification") assert.equal(snapshots, 0);
+    if (scenario === "late-verification") assert.equal(snapshots, 1);
+    if (scenario === "title" || scenario === "company") {
+      assert.equal(result.cards[0]?.company, "公司 1");
+      assert.ok(Date.now() - start >= 1200 && Date.now() - start < 4000);
+    }
+    if (scenario === "invalid") assert.match(JSON.stringify(diagnostics), /"snapshotFailure":"snapshot_shape"/);
+    if (scenario === "timeout") assert.equal(result.coverage.failureKind, "timeout");
+    assert.doesNotMatch(JSON.stringify([diagnostics, result]), /SECRET/);
+  });
+}
+
 for (const recovers of [false, true]) test(`Liepin pagination operation timeout ${recovers ? "observes the document that loaded despite the command timeout" : "retains verified cards and a typed timeout when the final probe is unavailable"}`, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const url = "https://www.liepin.com/zhaopin/?key=C%23&dq=020";
@@ -744,6 +1183,69 @@ for (const recovers of [false, true]) test(`Liepin pagination operation timeout 
   } finally { await dom.happyDOM.abort(); }
 });
 
+for (const mode of ["main-limit", "main-login", "http-error", "subframe", "early-old", "late-old", "timeout-limit", "clicked-limit"] as const) {
+  test(`CDP binds document status to the owned frame and loader: ${mode}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const url = "https://we.51job.com/pc/search?keyword=Java&jobArea=020000&searchType=2";
+    const sessionId = "owned-session", frameId = "main";
+    let listener: Parameters<NativeCdp["on"]>[0] = () => {};
+    let navigations = 0, snapshots = 0, clicks = 0, late = false, settled = false;
+    const response = (frameId: string, loaderId: string, status: number) => listener({
+      method: "Network.responseReceived", sessionId, params: { type: "Document", frameId, loaderId, response: { status } },
+    });
+    const cdp: NativeCdp = { ...cdpReturning(undefined), on(callback) { listener = callback; return () => {}; },
+      async send<T>(method: string, params?: Record<string, unknown>) {
+        if (method === "Target.createTarget") return { targetId: "owned-tab" } as T;
+        if (method === "Target.attachToTarget") return { sessionId } as T;
+        if (method === "Page.navigate") {
+          navigations++;
+          if (mode === "main-limit" || mode === "timeout-limit") {
+            response(frameId, "A", 429);
+            response(frameId, "old", 200);
+            response("child", "other", 200);
+          } else if (mode === "main-login") response(frameId, "A", 401);
+          else if (mode === "http-error") response(frameId, "A", 503);
+          else if (mode === "subframe") response("child", "other", 429);
+          else if (mode === "early-old") response(frameId, "old", 429);
+          else response(frameId, "A", 200);
+          if (mode === "timeout-limit") throw new Error("synthetic navigation timeout");
+          return { frameId, loaderId: "A" } as T;
+        }
+        const currentUrl = clicks ? url + "&pageNum=2" : url;
+        if (method === "Page.getFrameTree") return { frameTree: { frame: { id: frameId, loaderId: clicks ? "B" : "A", url: currentUrl } } } as T;
+        if (method === "DOMSnapshot.captureSnapshot") {
+          snapshots++;
+          return (mode === "clicked-limit" && !clicks ? syntheticSearchSnapshot(url, [card(1, url)], "51JOB", frameId)
+            : readinessSnapshot(currentUrl, "暂无匹配岗位", "search-empty", frameId)) as T;
+        }
+        if (method !== "Runtime.evaluate") return {} as T;
+        if (mode === "late-old" && !late) { late = true; response(frameId, "old", 429); }
+        const expression = String(params?.expression);
+        if (expression.includes("btn.click()")) {
+          clicks++;
+          response(frameId, "B", 429);
+          return { result: { value: { advanced: true, kind: "page", exhausted: false } } } as T;
+        }
+        const value = expression.includes("marker:") ? { url: currentUrl, marker: clicks ? "2" : "1" }
+          : expression.includes("return cards;") ? [] : { readyState: "complete", route: "search", failure: "unknown", emptyMarkers: 1 };
+        return { result: { value } } as T;
+      },
+    };
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "51job", platform: "51JOB", url }, [], "Java",
+      undefined, 0, "quick", 2, undefined, undefined, async () => undefined).finally(() => { settled = true; });
+    for (let i = 0; i < 60 && !settled; i++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    const restricted = mode.endsWith("limit") || mode === "main-login";
+    assert.equal(result.coverage.stopReason, mode === "http-error" ? "error" : restricted ? "gate" : "exhausted");
+    assert.equal(result.coverage.failureKind, mode === "http-error" ? "http" : restricted ? mode === "main-login" ? "login" : "platform_limit" : undefined);
+    assert.equal(result.coverage.pagesVisited, mode === "http-error" || restricted && mode !== "clicked-limit" ? 0 : 1);
+    assert.equal(result.cards.length, Number(mode === "clicked-limit"));
+    assert.equal(snapshots, result.coverage.pagesVisited);
+    assert.equal(navigations, 1);
+  });
+}
+
 for (const outcome of ["delayed-navigation", "blank-recovery", "navigation-timeout", "persistent-blank", "script-recovery", "persistent-script", "script-gate", "script-http-limit"] as const) {
   test(`owned Liepin initial navigation handles ${outcome} without interrupting an in-flight load`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
@@ -781,6 +1283,7 @@ for (const outcome of ["delayed-navigation", "blank-recovery", "navigation-timeo
         const scriptStuck = outcome === "persistent-script" || outcome === "script-http-limit" || outcome === "script-recovery" && navigations < 2;
         dom.document.body.innerHTML = outcome === "script-gate" ? '<main aria-busy="true">请先登录</main>' : scriptStuck ? '<main aria-busy="true">正在加载</main>' : currentUrl === url
           ? '<article class="jobCardPcContainer"><a href="https://www.liepin.com/job/123456789.shtml"><span class="jobTitleBox">C# 工程师</span></a><span class="companyName">合成公司</span><span class="labels-box">上海</span></article>' : "";
+        if (scriptStuck) Object.defineProperty(dom.document.querySelector("main"), "getBoundingClientRect", { value: () => ({ width: 400, height: 40 }) });
         return { result: { value: runInNewContext(String(params?.expression), {
           document: dom.document, getComputedStyle: dom.getComputedStyle.bind(dom), location: new URL(currentUrl), window: { scrollBy() {} },
         }) } } as T;
@@ -841,7 +1344,8 @@ test("verification redirect is a gate even when structural snapshot projection f
     },
   };
   let settled = false;
-  const pending = captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url }, [], "C#")
+  const pending = captureProviderViaNativeCdp(cdp, { provider: "boss", platform: "BOSS直聘", url }, [], "C#",
+    undefined, 0, "quick", 1, undefined, undefined, async () => undefined)
     .finally(() => { settled = true; });
   for (let i = 0; i < 80 && !settled; i++) {
     t.mock.timers.tick(250);
@@ -934,7 +1438,7 @@ for (const outcome of ["loading-timeout", "loading-stuck", "cancelled", "empty",
     const result = await pending;
     assert.equal(paginationInputs, 0, "readiness failures and terminal results must never trigger a pagination action");
     assert.equal(result.cards.length, 0);
-    assert.equal(result.coverage?.pagesVisited, 1, "readiness retries do not count as additional pages");
+    assert.equal(result.coverage?.pagesVisited, Number(outcome === "empty"), "only a reviewed page or an explicit empty result counts");
     assert.equal(result.status, outcome === "empty" ? "empty" : outcome === "gate" ? "verification_required" : "unknown_layout");
     assert.equal(result.coverage?.stopReason, outcome.startsWith("loading") ? "no_progress" : outcome === "empty" ? "exhausted" : outcome === "gate" ? "cancelled" : outcome);
     assert.equal(result.coverage?.partial, outcome !== "empty");
@@ -947,6 +1451,158 @@ for (const outcome of ["loading-timeout", "loading-stuck", "cancelled", "empty",
       assert.equal(snapshotReads, 1, "cancellation, explicit empty results and gates do not repeat the readiness wait");
       assert.ok(Date.now() - startedAt < 4_000);
     }
+  });
+}
+
+for (const mode of ["delayed", "permanent", "duplicate", "gate-before-next", "gate-before-scroll", "gate-before-fallback"] as const) {
+  test(`published cards survive bounded company checks and last-moment gates: ${mode}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const boss = mode === "gate-before-scroll";
+    const plan = boss ? { provider: "boss", platform: "BOSS直聘", url: "https://www.zhipin.com/web/geek/jobs?query=Java&city=101020100" } as const
+      : { provider: "51job", platform: "51JOB", url: "https://we.51job.com/pc/search?keyword=Java&jobArea=020000&searchType=2" } as const;
+    const { url, platform } = plan;
+    const start = Date.now(), published: string[] = [];
+    let advanced = 0, navigations = 0, stops = 0, snapshots = 0, gate = false, settled = false, clickedAt = 0;
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method: string, params?: Record<string, unknown>) {
+      if (method === "Target.createTarget") return { targetId: "readiness-target" } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "readiness-session" } as T;
+      if (method === "Page.navigate") navigations++;
+      if (method === "Page.stopLoading") stops++;
+      if (method === "DOMSnapshot.captureSnapshot") {
+        snapshots++;
+        const first = card(1, url), second = card(mode === "duplicate" ? 1 : 2, url);
+        if (boss) first.url = "https://www.zhipin.com/job_detail/boss_001.html";
+        if (mode === "permanent" || mode === "delayed" && Date.now() - start < 1000) second.company = "";
+        return syntheticSearchSnapshot(url, mode.startsWith("gate") ? [first] : [first, second], platform, "readiness-target") as T;
+      }
+      if (method !== "Runtime.evaluate") return {} as T;
+      const expression = String(params?.expression);
+      if (expression.includes("btn.click()")) {
+        advanced++;
+        clickedAt = Date.now();
+        return { result: { value: { kind: "page", advanced: mode === "gate-before-fallback", exhausted: true } } } as T;
+      }
+      if (mode === "gate-before-fallback" && advanced && expression.includes("marker:") && Date.now() - clickedAt >= 2500) gate = true;
+      const value = expression.includes("marker:") ? { url, marker: "1" }
+        : { readyState: "complete", route: "search", failure: gate ? "verification" : "unknown",
+          loadingIndicators: Number(!mode.startsWith("gate")), candidateLinks: 2, listRoots: 2 };
+      return { result: { value } } as T;
+    } };
+    const pending = captureProviderViaNativeCdp(cdp, plan, [], "Java", undefined, 0, "quick", 2, undefined, async event => {
+      if (!event.cards?.length) return;
+      published.push(...event.cards.map(c => c.url));
+      await Promise.resolve();
+      if (mode === "gate-before-next" || mode === "gate-before-scroll") gate = true;
+    }, async () => undefined).finally(() => { settled = true; });
+    for (let n = 0; n < 60 && !settled; n++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    assert.equal(result.cards.length, mode === "delayed" ? 2 : 1);
+    assert.deepEqual(published, result.cards.map(c => c.url));
+    assert.equal(result.coverage.pagesVisited, 1);
+    assert.equal(navigations, 1);
+    assert.equal(stops, 0);
+    if (mode.startsWith("gate")) {
+      assert.equal(advanced, Number(mode === "gate-before-fallback"));
+      assert.equal(result.coverage.stopReason, "gate");
+      assert.equal(result.coverage.failureKind, "verification");
+    } else {
+      assert.equal(result.coverage.partial, mode === "permanent");
+      assert.ok(snapshots <= 3 && Date.now() - start < 3500);
+      if (mode === "duplicate") assert.equal(snapshots, 1);
+    }
+  });
+}
+
+for (const mode of ["new-document", "same-document", "stale-loader", "wrong-url"] as const) {
+  test(`51JOB pagination click binds the confirmed document: ${mode}`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const url = "https://we.51job.com/pc/search?keyword=Java&jobArea=020000&searchType=2";
+    const next = url + "&pageNum=2";
+    const published: string[] = [];
+    let clicks = 0, navigations = 0, snapshots = 0, checkedPageTwo = false;
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method: string, params?: Record<string, unknown>) {
+      const page = clicks ? 2 : 1;
+      const currentUrl = clicks ? next : url;
+      const switched = clicks && mode !== "same-document";
+      if (method === "Target.createTarget") return { targetId: "owned-tab" } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "session" } as T;
+      if (method === "Page.navigate") { navigations++; return { frameId: "main", loaderId: "A" } as T; }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main",
+        url: checkedPageTwo && mode === "wrong-url" ? url : currentUrl,
+        loaderId: switched && !(checkedPageTwo && mode === "stale-loader") ? "B" : "A",
+      } } } as T;
+      if (method === "DOMSnapshot.captureSnapshot") {
+        snapshots++;
+        return syntheticSearchSnapshot(currentUrl, [card(page, currentUrl)], "51JOB", "main") as T;
+      }
+      if (method !== "Runtime.evaluate") return {} as T;
+      const expression = String(params?.expression);
+      if (expression.includes("btn.click()")) {
+        clicks++;
+        return { result: { value: { kind: "page", advanced: true, exhausted: false } } } as T;
+      }
+      if (expression.includes("return cards;")) {
+        checkedPageTwo = true;
+        return { result: { value: [card(2, next)] } } as T;
+      }
+      const value = expression.includes("marker:") ? { url: currentUrl, marker: String(page), documentAt: switched ? 200 : 100 }
+        : { readyState: "complete", route: "search", failure: "unknown", candidateLinks: 1, listRoots: 1 };
+      return { result: { value } } as T;
+    } };
+    let settled = false;
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "51job", platform: "51JOB", url }, [], "Java",
+      undefined, 0, "quick", 2, undefined, progress => { published.push(...(progress.cards ?? []).map(c => c.evidence.pageUrl)); },
+      async () => undefined).finally(() => { settled = true; });
+    for (let n = 0; n < 50 && !settled; n++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    assert.deepEqual({ clicks, navigations, checkedPageTwo }, { clicks: 1, navigations: 1, checkedPageTwo: true });
+    const expected = mode === "new-document" || mode === "same-document" ? [url, next] : [url];
+    assert.deepEqual(result.cards.map(item => item.evidence.pageUrl), expected);
+    assert.deepEqual(published, expected);
+    assert.equal(result.coverage.pagesVisited, expected.length);
+    assert.equal(snapshots, expected.length);
+    assert.equal(result.coverage.stopReason, expected.length === 2 ? "page_limit" : "no_progress");
+  });
+}
+
+for (const gate of ["verification", "login", "platform_limit"] as const) {
+  test(`a ${gate} gate after a click preserves page one and forbids fallback navigation`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const url = "https://we.51job.com/pc/search?keyword=Java&jobArea=020000&searchType=2";
+    let clicks = 0, navigations = 0, snapshots = 0, stops = 0;
+    const cdp: NativeCdp = { ...cdpReturning(undefined), async send<T>(method: string, params?: Record<string, unknown>) {
+      if (method === "Target.createTarget") return { targetId: "readiness-target" } as T;
+      if (method === "Target.attachToTarget") return { sessionId: "readiness-session" } as T;
+      if (method === "Page.navigate") navigations++;
+      if (method === "Page.stopLoading") stops++;
+      if (method === "DOMSnapshot.captureSnapshot") {
+        snapshots++;
+        return syntheticSearchSnapshot(url, [card(1, url)], "51JOB", "readiness-target") as T;
+      }
+      if (method !== "Runtime.evaluate") return {} as T;
+      const expression = String(params?.expression);
+      if (expression.includes("btn.click()")) {
+        clicks++;
+        return { result: { value: { kind: "page", advanced: true, exhausted: false } } } as T;
+      }
+      const value = expression.includes("marker:") ? { url, marker: "1" }
+        : { readyState: "complete", route: "search", failure: clicks ? gate : "unknown", candidateLinks: 1, listRoots: 1 };
+      return { result: { value } } as T;
+    } };
+    let settled = false;
+    const pending = captureProviderViaNativeCdp(cdp, { provider: "51job", platform: "51JOB", url }, [], "Java",
+      undefined, 0, "quick", 2, undefined, undefined, async () => undefined).finally(() => { settled = true; });
+    for (let n = 0; n < 50 && !settled; n++) { t.mock.timers.tick(250); await new Promise<void>(resolve => setImmediate(resolve)); }
+    assert.ok(settled);
+    const result = await pending;
+    assert.equal(result.status, "ready");
+    assert.equal(result.cards.length, 1);
+    assert.equal(result.coverage.pagesVisited, 1);
+    assert.equal(result.coverage.failureKind, gate);
+    assert.deepEqual({ clicks, navigations, snapshots, stops }, { clicks: 1, navigations: 1, snapshots: 1, stops: 0 });
+    assert.equal(result.coverage.stopReason, "gate");
   });
 }
 
@@ -1037,7 +1693,7 @@ test("BOSS virtual-list exhaustion is not mislabeled as a numbered-page limit", 
   assert.deepEqual(decideLiveBatchAdvance({
     advance: { advanced: false, kind: "scroll", exhausted: true }, provider: "boss", currentPage: 1,
     pageLimit: 1, currentPageUrl,
-  }), { action: "stop", stopReason: "exhausted" });
+  }), { action: "stop", stopReason: "no_progress" });
   assert.deepEqual(decideLiveBatchAdvance({
     advance: { advanced: false, kind: "scroll", exhausted: false }, provider: "boss", currentPage: 1,
     pageLimit: 1, currentPageUrl,
@@ -1144,13 +1800,15 @@ test("managed release aborts only the matching owner and waits for its operation
   assert.equal(await release, true);
 });
 
-test("Zhaopin batch planning stays opt-in, China-wide and capped to the current page", () => {
+test("Zhaopin batch planning supports verified cities and stays opt-in and capped to the current page", () => {
   assert.equal(buildLiveBatchSearchPlans({ keyword: "C#" }).some(plan => plan.provider === "zhaopin"), false);
   const plans = buildLiveBatchSearchPlans({ providers: ["zhaopin", "zhaopin"], keyword: "C#", regionId: "CN" });
   assert.equal(plans.length, 1);
   assert.equal(new URL(plans[0]!.url).searchParams.get("jl"), "489");
   assert.equal(liveBatchProviderPageBudget("zhaopin", "deep", 50), 1);
-  for (const extra of [{ regionId: "cn-shanghai" }, { regionId: "cn", districtCode: "310115" }]) {
+  const shanghai = buildLiveBatchSearchPlans({ providers: ["zhaopin"], keyword: "C#", regionId: "cn-shanghai" });
+  assert.equal(new URL(shanghai[0]!.url).searchParams.get("jl"), "538");
+  for (const extra of [{ regionId: "cn-beijing" }, { regionId: "cn-shanghai", districtCode: "310115" }]) {
     assert.throws(() => buildLiveBatchSearchPlans({ providers: ["zhaopin"], keyword: "C#", ...extra }), /暂无该城市或区县的映射/);
   }
 });

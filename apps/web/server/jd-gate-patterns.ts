@@ -8,5 +8,5 @@ export const JD_VERIFICATION_PROMPT = /请.{0,15}(?:安全验证|人机验证|�
 export const JD_LOGIN_DIALOG = /请先登录|请登录|登录后查看|sign in to (?:view|continue|see)|join to (?:view|see)/i;
 export const JD_VERIFICATION_DIALOG = /安全验证|人机验证|访问验证|验证码|拖动.{0,12}滑块|verify.{0,25}(?:human|identity)|security verification/i;
 export const JD_PLATFORM_LIMIT_PROMPT = /访问受限|请求过于频繁|access denied|too many requests|unusual traffic/i;
-export const JD_VERIFICATION_PATH = /(?:^|\/)(?:verify|security-check|captcha)(?:[/.]|$)|^\/web\/passport\/zp\/security\.html$/i;
+export const JD_VERIFICATION_PATH = /(?:^|\/)(?:verify|security-check|captcha)(?:[/.]|$)|^\/web\/passport\/zp\/security\.html$|^\/page\/liepin\/captchaPage_ip_PC$/i;
 export const JD_LOGIN_PATH = /(?:^|\/)(?:login|toLogin|authwall|checkpoint)(?:[/.]|$)|^\/web\/user(?:\/|$)/i;

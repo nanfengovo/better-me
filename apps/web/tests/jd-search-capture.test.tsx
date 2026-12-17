@@ -49,6 +49,21 @@ const fixtures = {
   },
 } satisfies Record<ExistingSearchPlatform, Record<string, string>>;
 const platforms = Object.keys(fixtures) as ExistingSearchPlatform[];
+test("current BOSS results only take company names from company links, excluding the detail pane and recruiter names", () => {
+  const item = (id: string, href: string) => `<div class="card-area"><div class="job-card-wrap"><li class="job-card-box">
+    <div class="job-title"><a class="job-name" href="/job_detail/${id}.html">C#软件开发</a><span class="job-salary"></span></div>
+    <div class="job-card-footer"><a class="boss-info" href="${href}"><span class="boss-name">示例公司</span></a>
+    <span class="company-location">上海·浦东</span></div></li></div></div>`;
+  const html = `<ul class="rec-job-list">${item("first_123", "/gongsi/example.html")}${item("second_123", "/boss/recruiter.html")}</ul>
+    <div class="job-detail-container"><div class="job-card-wrapper"><a class="job-name" href="/job_detail/unrelated_456.html">推荐</a>
+      <span class="company-name">详情公司</span></div></div>`;
+  const result = extractJobSearchCards(snapshot("BOSS直聘", html, { url: "https://www.zhipin.com/web/geek/jobs?city=101020100&query=C%23" }),
+    "BOSS直聘", { seenBossJobIds: new Set() });
+  assert.equal(result.status, "ready");
+  assert.deepEqual(result.cards.map(c => [c.title, c.company, c.locationText, c.salaryText]),
+    [["C#软件开发", "示例公司", "上海·浦东", undefined]]);
+});
+
 function escape(value: string) { return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"); }
 function card(platform: ExistingSearchPlatform, options: { href?: string | null; title?: string | null; extra?: string; fields?: boolean } = {}) {
   const spec = fixtures[platform];
@@ -454,4 +469,36 @@ test("Zhaopin returns login or verification gates before cards and rejects unsup
   const unknown = extractJobSearchCards({ ...projected, title: "示例岗位", html: "<p>暂无岗位</p>" }, "智联招聘");
   assert.equal(unknown.status, "unknown_layout");
   assert.equal(unknown.partial, true);
+});
+
+test("BOSS retained lists skip prior verified identities before the snapshot cap; manual reads stay bounded", () => {
+  const row = (i:number) => card("BOSS直聘", { href: "/job_detail/unique_"+i+".html?src=scroll" });
+  const rendered = snapshot("BOSS直聘", Array.from({length:540},(_,i)=>row(i)).join(""));
+  const first = extractJobSearchCards(rendered, "BOSS直聘");
+  assert.equal(first.cards.length, 50);
+  assert.match(first.cards[0]!.url, /unique_0\.html/);
+  const long = snapshot("BOSS直聘", Array.from({length:650},(_,i)=>row(i)).join(""));
+  const prefix = new Set<string>();
+  for (let offset=0;offset<650;offset+=50) {
+    const page=extractJobSearchCards(long, "BOSS直聘", {seenBossJobIds:prefix});
+    assert.deepEqual(page.cards.map(c=>new URL(c.url).pathname),
+      Array.from({length:50},(_,i)=>"/job_detail/unique_"+(i+offset)+".html"));
+    for (let i=0;i<50;i++)prefix.add("unique_"+(offset+i));
+  }
+  const seenBossJobIds = new Set(Array.from({length:500}, (_,i)=>"unique_"+i));
+  const next = extractJobSearchCards(rendered, "BOSS直聘", { seenBossJobIds });
+  assert.equal(next.cards.length, 40);
+  assert.match(next.cards[0]!.url, /unique_500\.html/);
+  assert.match(next.cards.at(-1)!.url, /unique_539\.html/);
+  const repeat=extractJobSearchCards(snapshot("BOSS直聘",row(23)+row(55)),"BOSS直聘",{seenBossJobIds});
+  assert.equal(repeat.status,"ready");
+  assert.deepEqual(repeat.cards,[]);
+  assert.deepEqual(repeat.warnings,[]);
+  const partialRepeat = extractJobSearchCards(snapshot("BOSS直聘", row(23) + card("BOSS直聘", { fields: false })), "BOSS直聘", { seenBossJobIds });
+  assert.equal(partialRepeat.status, "ready");
+  assert.deepEqual(partialRepeat.cards, []);
+  assert.deepEqual(partialRepeat.warnings, []);
+  const recycled = extractJobSearchCards(snapshot("BOSS直聘", row(507)+row(12)+row(507)+row(550)), "BOSS直聘", { seenBossJobIds });
+  assert.equal(recycled.cards.length, 2);
+  assert.equal(seenBossJobIds.size, 500);
 });

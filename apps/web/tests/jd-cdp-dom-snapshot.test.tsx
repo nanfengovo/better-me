@@ -100,6 +100,27 @@ test("search root diagnostics locate hidden, excluded and incomplete ancestor lo
   assert.deepEqual(validateBrowserSnapshot(result, position, position).snapshot?.searchDiagnostics, result.searchDiagnostics);
 });
 
+test("BOSS diagnostics count the nested result list, preserving only complete company and location fields", () => {
+  const f = fixture(), url = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+  f.doc.documentURL = f.str(url);
+  const list = f.add("UL", f.body, { attrs: { class: "rec-job-list" } });
+  const area = f.add("DIV", list, { attrs: { class: "card-area is-seen" } });
+  const wrap = f.add("DIV", area, { attrs: { class: "job-card-wrap active" } });
+  const root = f.add("LI", wrap, { attrs: { class: "job-card-box" } });
+  f.add("LI", f.body, { attrs: { class: "job-card-box" } });
+  f.add("#text", root, { text: "C# 开发" });
+  for (const field of ["boss-name", "company-location"]) {
+    const tag = f.add("SPAN", root, { attrs: { class: field } });
+    f.add("#text", tag, { text: "PRIVATE_PREFIX" });
+    const suffix = f.add("B", tag, { styles: { filter: "blur(1px)" } });
+    f.add("#text", suffix, { text: "PRIVATE_SUFFIX" });
+  }
+  const result = projectNativeDomSnapshot(f.snapshot, { ...frame, url }, load, { purpose: "search" });
+  assert.equal(result.searchDiagnostics?.rawRoots, 1);
+  assert.equal(result.searchDiagnostics?.projectedRootsWithText, 1);
+  assert.doesNotMatch(result.html, /PRIVATE_/);
+});
+
 test("search diagnostics recognize a configured direct-child root without counting unrelated or nested list items", () => {
   const f = fixture(); const url = "https://www.zhipin.com/web/geek/job?query=C%23";
   f.doc.documentURL = f.str(url);

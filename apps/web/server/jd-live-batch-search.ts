@@ -6,6 +6,7 @@ import {
 import { checkCdpRunning, connectRealChromeCdp, launchRealChromeCdp, focusRealChromeWindow } from "./jd-real-chrome-launcher";
 import type { NativeCdp } from "./jd-native-cdp";
 import { extractJobSearchCards, type JobSearchCard } from "./jd-search-capture";
+import { JD_LOGIN_PATH, JD_VERIFICATION_PATH } from "./jd-gate-patterns";
 import { getNetworkFetch, getNetworkOperation } from "./network-proxy";
 import { guardedFetchText, readResponseTextBounded } from "./controlled-egress";
 import type { JobPlatform } from "../src/lib/jd-source";
@@ -46,6 +47,7 @@ export async function fetchLinkedInDirect(
   maxPages?: number,
   onProgress?: (progress: LiveBatchProviderProgress) => void | Promise<void>,
   fetchers?: ReadonlyArray<(url: string) => Promise<Response>>,
+  retainDiagnostic: typeof retainHarvestDiagnostic = retainHarvestDiagnostic,
 ): Promise<LiveBatchProviderResult> {
   const headers = {
     "User-Agent":
@@ -60,9 +62,8 @@ export async function fetchLinkedInDirect(
   const cardLimit = liveBatchCardBudget(depth);
   const pageUrls = expandLinkedInQueryUrls(plan.url, pageLimit);
   let pagesVisited = 0;
-  let cardsCaptured = 0;
   const publishedCardIds = new Set<string>();
-  let platformLimited = false;
+  let gateKind: "login" | "verification" | "platform_limit" | undefined;
   const reportProgress = async (newCards: JobSearchCard[] = []) => {
     const remainingCardBudget = cardLimit - publishedCardIds.size;
     const batches = remainingCardBudget > 0
@@ -73,7 +74,7 @@ export async function fetchLinkedInDirect(
       platform: "LinkedIn" as const,
       pagesVisited,
       scrollSteps: 0,
-      cardsCaptured,
+      cardsCaptured: publishedCardIds.size,
     };
     if (!batches.length) {
       await safelyReport(() => onProgress?.(progressBase));
@@ -92,28 +93,45 @@ export async function fetchLinkedInDirect(
     const indices = pageUrls.map((_, i) => i).filter(i => !output[i] || (output[i]?.status === "rejected" && ["network", "timeout"].includes(failures.get(i)?.failure ?? "")));
     let cursor = 0;
     const workers = Array.from({ length: Math.min(4, indices.length) }, async () => {
-      while (cursor < indices.length && !signal?.aborted && !platformLimited) {
+      while (cursor < indices.length && !signal?.aborted && !gateKind) {
         const index = indices[cursor++]!;
         try {
           const response = await fetcher(pageUrls[index]!);
           if (!response.ok) {
-            failures.set(index, { failure: classifyHarvestFailure(undefined, response.status), httpStatus: response.status });
-            if ([401, 403, 429, 999].includes(response.status)) platformLimited = true;
+            const failure = classifyHarvestFailure(undefined, response.status);
+            failures.set(index, { failure, httpStatus: response.status });
+            if (failure === "login" || failure === "platform_limit") gateKind ??= failure;
             throw new Error("HTTP failure");
           }
           // S2: Always pass final post-redirect response URL so /authwall & /login redirects are caught accurately.
           const finalUrl = response.url || pageUrls[index]!;
+          let limited = false;
           const value = extractJobSearchCards(
-            { url: finalUrl, title: "LinkedIn Search", html: response.html },
-            "LinkedIn",
+            { url: finalUrl, title: "", html: response.html },
+            "LinkedIn", { onPlatformLimit: () => { limited = true; } },
           );
-          if (value.status === "login_required" || value.status === "verification_required") platformLimited = true;
-          pagesVisited++;
+          // A successful HTTP status can also describe an auth wall or an
+          // access-denied document. Never scan raw script text as a prompt.
+          const path = new URL(finalUrl).pathname;
+          const gate = limited ? "platform_limit"
+            : value.status === "verification_required" || JD_VERIFICATION_PATH.test(path) ? "verification"
+            : value.status === "login_required" || JD_LOGIN_PATH.test(path) ? "login"
+            : undefined;
+          if (gate) {
+            gateKind ??= gate;
+            failures.set(index, { failure: gate, httpStatus: response.status });
+            throw new Error("LinkedIn access restricted");
+          }
+          // A raw title without its employer is not a reviewed result. A
+          // duplicate but valid card still proves that we read this page.
+          if (value.status === "ready" && !sanitizeReviewedCards(value.cards, "linkedin", finalUrl, _keyword, 1).length) {
+            value.status = "unknown_layout";
+          }
+          if (value.status === "ready" || value.status === "empty") pagesVisited++;
           output[index] = { status: "fulfilled", value };
           // Parse and publish at page completion, not after every response has
           // arrived. The indexed result still gives the final receipt stable
           // page ordering when concurrent requests finish out of order.
-          if (value.status === "ready") cardsCaptured += value.cards.length;
           await reportProgress(value.status === "ready" ? value.cards : []);
         }
         catch (reason) {
@@ -160,18 +178,17 @@ export async function fetchLinkedInDirect(
     try {
       const responses = await fetchPages(fetcherFactory);
       const recoverable = responses.some((response, index) => response?.status === "rejected" && ["network", "timeout"].includes(failures.get(index)?.failure ?? ""));
-      if (!signal?.aborted && !platformLimited && recoverable && transportIndex < transports.length - 1) continue;
+      if (!signal?.aborted && !gateKind && recoverable && transportIndex < transports.length - 1) continue;
       const observations: HarvestDiagnostic["observations"] = pageUrls.flatMap((_, index) => {
         const res = responses[index];
         const failure = failures.get(index);
         if (!failure && res?.status === "fulfilled" && ["ready", "empty"].includes(res.value.status)) return [];
-        const status = res?.status === "fulfilled" ? res.value.status : undefined;
         return [{ page: index + 1, phase: "request" as const,
-          ...(failure ?? { failure: status === "login_required" ? "login" as const : status === "verification_required" ? "verification" as const : platformLimited ? "platform_limit" as const : "layout" as const }),
+          ...(failure ?? { failure: !res && gateKind ? gateKind : "layout" as const }),
           attempted: !!res, recovered: !!failure && res?.status === "fulfilled" }];
       });
       if (observations.length) {
-        const id = await retainHarvestDiagnostic({ provider: "linkedin", observations });
+        const id = await retainDiagnostic({ provider: "linkedin", observations });
         warnings.push(`脱敏诊断${harvestDiagnosticRetentionLabel(id)}：${[...new Set(observations.map(o => o.failure))].join("、")}；未保存页面正文或身份信息。`);
       }
       const allRawCards: JobSearchCard[] = [];
@@ -183,10 +200,8 @@ export async function fetchLinkedInDirect(
         if (!res || res.status !== "fulfilled") { failedPages++; continue; }
         const extracted = res.value;
         pageStatuses.push(extracted.status);
-        if (i === 0 && extracted.url) primaryUrl = extracted.url;
-        if (extracted.status === "ready" && extracted.cards.length > 0) {
-          allRawCards.push(...extracted.cards);
-        }
+        if (i === 0 && extracted.url && (extracted.status === "ready" || extracted.status === "empty")) primaryUrl = extracted.url;
+        allRawCards.push(...extracted.cards);
         for (const w of extracted.warnings) {
           if (!warnings.includes(w)) warnings.push(w);
         }
@@ -199,15 +214,15 @@ export async function fetchLinkedInDirect(
         }
         const stopReason: LiveBatchStopReason = signal?.aborted
           ? "cancelled"
-          : platformLimited ? "gate"
+          : gateKind ? "gate"
           : failedPages > 0
           ? "error"
-          : allRawCards.length >= cardLimit
+          : cards.length >= cardLimit
             ? "card_limit"
             : pagesVisited >= pageLimit
               ? "page_limit"
-              : "exhausted";
-        const failureKind = [...failures.values()].find(f => ["platform_limit", "login", "verification"].includes(f.failure))?.failure
+              : "no_progress";
+        const failureKind = gateKind
           ?? observations.find(o => !o.recovered)?.failure;
         return {
           provider: "linkedin",
@@ -236,17 +251,13 @@ export async function fetchLinkedInDirect(
     } catch {
       // try next fetcher
     }
-    if (signal?.aborted || platformLimited) break;
+    if (signal?.aborted || gateKind) break;
   }
-  const sawLoginGate = output.some((entry) => entry?.status === "fulfilled" && entry.value.status === "login_required");
-  const sawVerificationGate = output.some((entry) => entry?.status === "fulfilled" && entry.value.status === "verification_required");
-  const stopReason: LiveBatchStopReason = signal?.aborted ? "cancelled" : platformLimited ? "gate" : finalPagesVisited === 0 || finalFailedPages > 0 ? "error" : "no_progress";
-  const resolvedFailureKind = platformLimited
-    ? (sawLoginGate ? "login" : sawVerificationGate ? "verification" : [...failures.values()].find(f => ["platform_limit", "login", "verification"].includes(f.failure))?.failure ?? "verification")
-    : ([...failures.values()][0]?.failure ?? "layout");
+  const stopReason: LiveBatchStopReason = signal?.aborted ? "cancelled" : gateKind ? "gate" : finalPagesVisited === 0 || finalFailedPages > 0 ? "error" : "no_progress";
+  const resolvedFailureKind = gateKind ?? [...failures.values()][0]?.failure ?? "layout";
   return {
     provider: "linkedin", platform: "LinkedIn", pageUrl: plan.url,
-    status: sawLoginGate ? "login_required" : sawVerificationGate ? "verification_required" : "error",
+    status: gateKind === "login" ? "login_required" : gateKind === "verification" ? "verification_required" : "error",
     cards: [], rawCardCount: 0,
     warnings: [...warnings, "未能从 LinkedIn 实时读取到可验证的搜索列表响应；不将连接失败或平台限制当作零岗位。"],
     coverage: createLiveBatchCoverage({ pagesVisited: finalPagesVisited, pageLimit, cardLimit, stopReason, failureKind: resolvedFailureKind }),
