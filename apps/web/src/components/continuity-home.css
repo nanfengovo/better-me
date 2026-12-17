@@ -2,7 +2,9 @@
    Archetype: Deep Obsidian-Ice Command Hero × Specular Top-Rim Bento Hub */
 
 .continuity-home-scroll {
+  container: continuity / inline-size;
   flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -23,9 +25,12 @@
   --bm-tonal-surface: color-mix(in srgb, var(--ui-surface) 90%, var(--ui-surface-soft));
   --bm-bento-border: var(--ui-border);
   display: grid;
-  gap: 20px;
-  padding: var(--bm-space-page-top, 22px) var(--bm-space-page-x, 28px) var(--bm-space-page-bottom, 64px);
-  max-width: 1400px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(16px, 1.25cqi, 24px);
+  padding: var(--bm-space-page-top, 22px) clamp(20px, 2cqi, 48px) var(--bm-space-page-bottom, 64px);
+  max-width: 128rem;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   margin: 0 auto;
   color: var(--ui-text);
   font-family: var(--bm-font-ui, -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif);
@@ -157,6 +162,7 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-liv
 }
 
 .continuity-hero-copy {
+  grid-template-columns: minmax(0, 1fr);
   position: relative;
   z-index: 1;
   display: grid;
@@ -240,6 +246,7 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-liv
 }
 
 .continuity-focus-tag {
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   padding: 3px 11px;
@@ -584,7 +591,7 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-rin
 }
 
 .continuity-metric-card strong {
-  font-size: clamp(16px, 1.5vw, 22px);
+  font-size: clamp(16px, 1.5cqi, 22px);
   font-weight: 740;
   letter-spacing: -0.025em;
   line-height: 1.24;
@@ -1114,8 +1121,10 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-sta
   letter-spacing: -0.01em;
   color: var(--ui-text);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -1711,9 +1720,18 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
   outline-offset: 2px;
 }
 
-/* ── Responsive Breakpoints ── */
-@media (max-width: 1020px) {
-  .continuity-home { padding: 20px 20px 76px; }
+/* A floating workspace can be much narrower than the desktop or the host window. */
+@container continuity (min-width: 1440px) {
+  .continuity-cockpit-split { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+  .continuity-side-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .continuity-cockpit-split:has(.continuity-empty) .continuity-side-stack { align-content: stretch; }
+  .continuity-pillars { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .continuity-kernel-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .continuity-kernel-cell-wide { grid-column: span 2; }
+}
+
+@container continuity (max-width: 1060px) {
+  .continuity-home { padding: 20px 20px 76px; gap: 16px; }
   .continuity-hero { grid-template-columns: minmax(0, 1fr); }
   .continuity-hero-gauge { justify-content: flex-start; width: fit-content; max-width: 100%; box-sizing: border-box; }
   .continuity-gauge-stats { flex: 1 1 auto; min-width: 0; }
@@ -1721,7 +1739,7 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
   .continuity-cockpit-split { grid-template-columns: minmax(0, 1fr); }
 }
 
-@media (max-width: 680px) {
+@container continuity (max-width: 680px) {
   .continuity-empty-readiness {
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
@@ -1741,12 +1759,9 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
     padding: 14px;
     gap: 14px;
   }
-  .continuity-metrics { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .continuity-metric-card,
-  .continuity-inbox,
-  .continuity-credential-card,
-  .continuity-telemetry-panel,
-  .continuity-pillar-card {
+  .continuity-metrics { gap: 10px; }
+  .continuity-home :is(.continuity-metric-card, .continuity-inbox, .continuity-credential-card,
+    .continuity-telemetry-panel, .continuity-pillar-card, .continuity-empty) {
     padding: 16px;
     border-radius: 20px;
   }
@@ -1788,12 +1803,6 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
   .continuity-inbox-company {
     max-width: 100%;
   }
-  .continuity-inbox-role {
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-  }
   .continuity-inbox-btns {
     grid-column: 1 / -1;
     justify-content: flex-end;
@@ -1821,9 +1830,15 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
     min-height: 36px;
   }
   .continuity-inbox-segments .bm-segmented-item {
-    min-height: 30px;
-    height: 30px;
-    padding: 0 10px;
+    min-height: 38px;
+    height: auto;
+    padding: 4px;
+  }
+  .continuity-inbox-segments .continuity-filter-label {
+    flex-wrap: wrap;
+    white-space: normal;
+    justify-content: center;
+    gap: 3px;
   }
   .continuity-inbox-jump,
   .continuity-inbox-more,
@@ -1844,7 +1859,51 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
   }
 }
 
-@media (max-width: 400px) {
+@container continuity (max-width: 560px) {
+  .continuity-hero-copy h1 {
+    font-size: clamp(21px, 5.8cqi, 26px);
+    text-wrap: balance;
+  }
+  .continuity-hero-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    gap: 7px;
+  }
+  .continuity-cta-primary { grid-column: 1 / -1; }
+  .continuity-cta-glass {
+    min-width: 0;
+    padding-inline: 5px;
+    gap: 4px;
+    line-height: 1.3;
+    white-space: normal;
+    font-size: 12px;
+  }
+  .continuity-home .continuity-metric-card { padding: 13px; gap: 8px; }
+  .continuity-metric-top { gap: 6px; }
+  .continuity-metric-label { white-space: normal; line-height: 1.4; }
+  .continuity-metric-arrow { display: none; }
+  .continuity-home .continuity-inbox-segments {
+    display: grid;
+    grid-template-columns: repeat(var(--seg-count), minmax(0, 1fr));
+    width: 100%;
+    height: auto;
+  }
+  .continuity-inbox-segments .bm-segmented-item { min-width: 0; }
+}
+
+@container continuity (max-width: 440px) {
+  .continuity-metric-top .continuity-metric-icon { display: none; }
+  .continuity-metric-card strong {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .continuity-section-title { flex-basis: 100%; }
+  .continuity-inbox-segments .continuity-filter-label { flex-direction: column; }
+}
+
+@container continuity (max-width: 400px) {
   .continuity-home {
     padding-inline: 12px;
   }
@@ -1861,6 +1920,9 @@ html[data-workspace-theme]:not([data-workspace-theme="atelier"]) .continuity-ass
 }
 
 @media (pointer: coarse) {
+  button.continuity-inbox-hint,
+  .continuity-inbox-segments .bm-segmented-item,
+  .continuity-inbox-title-btn,
   .continuity-cta-primary,
   .continuity-cta-glass,
   .continuity-inbox-jump,
@@ -1973,38 +2035,4 @@ html[data-reduce-motion="true"] .continuity-home .continuity-pillar-card::after,
 .os-desktop[data-reduced-motion="true"] .continuity-home .continuity-pillar-card::after {
   opacity: 0 !important;
   transition: none !important;
-}
-
-/* Container-aware adaptation when Agent Sidebar narrows the desktop window */
-@container desktop-content (max-width: 960px) {
-  .continuity-home { padding: 18px 18px 64px; gap: 16px; }
-  .continuity-hero { grid-template-columns: minmax(0, 1fr); }
-  .continuity-hero-gauge { justify-content: flex-start; width: fit-content; max-width: 100%; box-sizing: border-box; }
-  .continuity-gauge-stats { flex: 1 1 auto; min-width: 0; }
-  .continuity-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .continuity-cockpit-split { grid-template-columns: minmax(0, 1fr); }
-  .continuity-pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-@container desktop-content (max-width: 640px) {
-  .continuity-empty-readiness { grid-template-columns: minmax(0, 1fr); gap: 8px; }
-  .continuity-home { padding: 14px 14px 44px; gap: 14px; }
-  .continuity-hero { padding: 16px 14px; gap: 14px; border-radius: 18px; }
-  .continuity-hero-gauge { width: 100%; box-sizing: border-box; padding: 12px; gap: 12px; }
-  .continuity-metrics { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .continuity-metric-card,
-  .continuity-inbox,
-  .continuity-credential-card,
-  .continuity-telemetry-panel,
-  .continuity-pillar-card { padding: 14px; border-radius: 18px; }
-  .continuity-credential-head,
-  .continuity-telemetry-head,
-  .continuity-pillar-top { flex-wrap: wrap; gap: 8px; }
-  .continuity-inbox-item { grid-template-columns: auto minmax(0, 1fr); padding: 12px; gap: 8px 10px; }
-  .continuity-inbox-btns { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; padding-top: 2px; }
-  .continuity-hero-actions { gap: 7px; }
-  .continuity-cta-primary,
-  .continuity-cta-glass { height: 34px; min-height: 34px; padding: 0 13px; font-size: 12px; }
-  .continuity-cta-icon { width: 34px; height: 34px; min-height: 34px; }
-  .continuity-pillars { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }

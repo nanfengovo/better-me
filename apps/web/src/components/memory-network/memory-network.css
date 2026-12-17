@@ -1859,6 +1859,29 @@
   }
 }
 
+/* The workbench may sit beside a resized Agent sidebar. Bind it to the
+   actual workspace rather than letting viewport-sized columns run underneath. */
+.studio-workspace:has(> .mn) { position: relative; container: memory-stage / inline-size; }
+.studio-workspace > .mn { position: absolute; }
+@container memory-stage (max-width: 1160px) {
+  .studio-workspace > .mn { grid-template-columns: minmax(164px, 22%) minmax(0, 1fr) minmax(200px, 25%); }
+  .mn-arms-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mn-health-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mn-ret-head { flex-wrap: wrap; }
+}
+@container memory-stage (max-width: 900px) {
+  .studio-workspace > .mn { grid-template-columns: minmax(0, 1fr); }
+  .mn-rail, .mn-inspector { display: none; }
+}
+@container memory-stage (max-width: 620px) {
+  .studio-workspace > .mn { grid-template-rows: auto minmax(0, 1fr); }
+  .mn-topbar { flex-wrap: wrap; gap: 6px; padding: 8px; }
+  .mn-top-actions { flex-wrap: wrap; max-width: 100%; }
+  .mn-brand-en, .mn-brand .mn-badge:not(.is-sandbox) { display: none; }
+  .mn-recall { flex-wrap: wrap; }
+  .mn-recall input { flex-basis: 55%; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mn,
   [data-node][data-lit="true"] .mn-halo {

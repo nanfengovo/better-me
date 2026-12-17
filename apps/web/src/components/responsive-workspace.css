@@ -7,6 +7,57 @@
   html .studio-app.compact-chrome .fact-editor article { transition: border-color 180ms ease, box-shadow 180ms ease; }
   html .studio-app.compact-chrome .fact-editor article:focus-within { border-color: var(--ui-border-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 6%, transparent); }
   html .studio-app.compact-chrome .jd-workspace-invite { flex-shrink: 0; }
+
+  /* A floating or split window can be much narrower than the viewport. Wrap
+     complete action groups before the title collides with the save button. */
+  html .os-desktop[data-studio="true"] .resume-workspace-body .studio-document-bar {
+    flex-flow: row wrap;
+  }
+  html .os-desktop[data-studio="true"] .resume-workspace-body :is(.document-heading, .document-actions, .document-title-row) {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  html .os-desktop[data-studio="true"] .resume-workspace-body :is(.document-heading, .document-title-row) {
+    flex-grow: 1;
+  }
+  html .os-desktop[data-studio="true"] .resume-workspace-body .document-actions {
+    margin-left: 0;
+  }
+  html .os-desktop[data-studio="true"] .document-title-row .resume-view-picker .bm-select-trigger[data-appearance="title"] {
+    margin-left: 0;
+    min-width: min(108px, 100%);
+    max-width: 100%;
+  }
+  html .os-desktop[data-studio="true"] .resume-workspace-body .document-title-row .resume-view-picker {
+    min-width: min(108px, 100%);
+    max-width: min(50cqi, 360px);
+  }
+  html .os-desktop[data-studio="true"] .studio-document-bar:has(.document-dropdown, .autosave-popover, .bm-select-popover) {
+    z-index: 41;
+  }
+
+  @container desktop-content (max-width: 359px) {
+    html .os-desktop[data-studio="true"] .resume-workspace-body .document-actions .bm-segmented-item {
+      padding-inline: 6px;
+    }
+    html .os-desktop[data-studio="true"] .resume-workspace-body .studio-ats-preset-btn > svg {
+      display: none;
+    }
+  }
+
+  @container resume-preview (max-width: 520px) {
+    html .os-desktop[data-studio="true"] .resume-preview .preview-bottom .preview-display-controls {
+      flex-wrap: wrap;
+      padding-right: 0;
+      mask-image: none;
+    }
+    html .os-desktop[data-studio="true"] .resume-preview .preview-bottom .preview-display-controls button {
+      min-height: 34px;
+    }
+    html .os-desktop[data-studio="true"] .resume-preview .preview-bottom .preview-display-controls .bm-segmented {
+      height: auto;
+    }
+  }
 }
 
 @media screen and (max-width: 940px) {
@@ -73,7 +124,21 @@
   html .studio-app.compact-chrome .studio-footer { padding: 20px 16px; font-size: 11px; }
   html .studio-app.compact-chrome .studio-footer > span:last-child { display: none; }
   html .studio-app.compact-chrome :is(.autosave-popover,.agent-status-dropdown,.workspace-menu-panel) { position: fixed; top: 72px; left: 16px; right: 16px; width: auto; max-width: none; max-height: calc(100dvh - 180px); overflow-y: auto; }
-  html .studio-app.compact-chrome .document-dropdown { position: fixed; top: 72px; left: 16px; right: 16px; width: auto; max-height: calc(100dvh - 164px); z-index: 50; }
+  /* Keep scrolling menus clear of sticky view tabs, the Dock and the virtual keyboard. */
+  html .os-desktop[data-studio="true"] .studio-document-bar :is(.document-dropdown, .autosave-popover) {
+    --menu-top: calc(96px + env(safe-area-inset-top, 0px));
+    --menu-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    position: fixed;
+    inset: calc(var(--bm-viewport-top, 0px) + var(--menu-top)) 12px auto;
+    width: min(360px, 100% - 24px);
+    margin-inline: auto;
+    max-height: calc(var(--bm-viewport-height, 100dvh) - var(--menu-top) - var(--menu-bottom)) !important;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  html[data-keyboard-open] .os-desktop[data-studio="true"] .studio-document-bar :is(.document-dropdown, .autosave-popover) {
+    --menu-bottom: 10px;
+  }
   html .studio-app.compact-chrome .document-dropdown :is(button,input) { min-height: 44px; }
   html .studio-app.compact-chrome .document-dropdown input { font-size: 16px; }
   html .agent-layout .agent-sidebar-launcher:not(.is-3d-pet) { bottom: calc(88px + env(safe-area-inset-bottom, 0px)); right: 16px; min-height: 48px; min-width: 48px; }
@@ -86,6 +151,12 @@
 }
 
 @media screen and (max-width: 640px) {
+  html .os-desktop[data-studio="true"] .resume-workspace-body .document-title-row .resume-view-picker {
+    flex: 1 1 min(300px, 100% - 130px);
+    max-width: 100%;
+  }
+  html .os-desktop[data-studio="true"] .resume-workspace-body .workspace-view-tabs button { min-height: 44px; }
+
   /* JdMatchDrawer: full-screen mobile sheet with 44px header controls and zero left gutter overflow */
   section[role="dialog"][aria-labelledby="drawer-title"] {
     left: 0 !important;
