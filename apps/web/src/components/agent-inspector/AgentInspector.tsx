@@ -190,7 +190,7 @@ function InspectorSheet(props: AgentInspectorProps & { visibleTab: InspectorTab;
         }}><Icon size={15}/>{label}</button>)}
       </nav>
     </header>
-    {props.notice && <div role="status" className="ai-notice">{props.notice}</div>}
+    {props.notice && <div role="status" className="ai-notice" data-task-status={task.status}>{props.notice}</div>}
     <div key={surface} ref={body} className="ai-body" data-tab={surface}>
       {cove && viewProps ? open && <CoveView task={task} trace={trace} t={t} latest={cursor === null} atEnd={position === last} initialRoundtable={props.initialRoundtable}/> : viewProps ? <View {...viewProps}/> : <p className="ai-sub">{t("等待首条执行记录。", "Waiting for the first event.")}</p>}
     </div>

@@ -1,38 +1,81 @@
-.agent-inspector .ai-attempts { display: grid; gap: 8px; padding: 12px; margin-bottom: 10px; border-radius: 12px; border: 1px solid var(--ai-line); }
-.agent-inspector .ai-attempts > header { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.agent-inspector .ai-attempts > header span { color: var(--ai-muted); font-size: 11.5px; }
-.agent-inspector .ai-attempt-scroll { overflow-x: auto; padding-bottom: 4px; }
+.agent-inspector .ai-attempts {
+  display: grid; gap: 10px; min-width: 0; padding: 13px 14px 10px; margin-bottom: 10px;
+  border-radius: 13px; border: 1px solid var(--ai-line); background: var(--ai-paper);
+}
+.agent-inspector .ai-attempt-head { display: flex; justify-content: space-between; gap: 8px 14px; align-items: flex-start; flex-wrap: wrap; }
+.agent-inspector .ai-attempt-head h3 { margin: 0 0 2px; font-size: 14px; font-weight: 680; letter-spacing: -.02em; }
+.agent-inspector .ai-attempt-head p { color: var(--ai-muted); font-size: 11.5px; }
+.agent-inspector .ai-attempt-meta, .agent-inspector .ai-attempt-scroll-controls { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.agent-inspector .ai-attempt-meta > span, .agent-inspector .ai-attempt-meta > strong {
+  padding: 3px 7px; border-radius: 6px; background: var(--ai-soft); color: var(--ai-muted); font-size: 10.5px; font-weight: 600; white-space: nowrap;
+}
+.agent-inspector .ai-attempt-meta > strong[data-state=waiting] { color: var(--ai-amber); background: color-mix(in srgb, var(--ai-amber) 11%, transparent); }
+.agent-inspector .ai-attempt-meta > strong[data-state=failed] { color: var(--ai-red); background: color-mix(in srgb, var(--ai-red) 11%, transparent); }
+.agent-inspector .ai-attempt-meta > strong:is([data-state=running],[data-state=done]) { color: var(--ai-mint); background: var(--ai-tint); }
+.agent-inspector .ai-attempt-scroll-controls .ai-icon { width: 29px; height: 29px; border: 1px solid var(--ai-line); }
+.agent-inspector .ai-attempt-scroll {
+  min-width: 0; max-width: 100%; overflow: auto hidden; overscroll-behavior-inline: contain; scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ai-muted) 39%, transparent) transparent;
+  border: 1px solid var(--ai-line); border-radius: 10px;
+  background: color-mix(in srgb, var(--ai-soft) 36%, var(--ai-paper));
+}
 .agent-inspector .ai-attempt-canvas { position: relative; }
-.agent-inspector .ai-attempt-canvas svg { position: absolute; inset: 0; pointer-events: none; }
-.agent-inspector .ai-fork-line { fill: none; stroke: var(--ai-muted); stroke-width: 1.4; opacity: .55; }
-.agent-inspector .ai-attempt-row { position: absolute; left: 0; right: 0; height: 56px; }
-.agent-inspector .ai-attempt-name { position: absolute; top: 0; font-size: 11px; color: var(--ai-muted); white-space: nowrap; }
-.agent-inspector .ai-attempt-name em { font-style: normal; color: var(--ai-ink); }
-.agent-inspector .ai-cap { position: absolute; top: 18px; height: 28px; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--cap) 45%, transparent); background: color-mix(in srgb, var(--cap) 16%, transparent); color: var(--ai-ink); text-align: left; cursor: pointer; overflow: hidden; }
-.agent-inspector .ai-cap span { font-size: 11.5px; font-weight: 560; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
-.agent-inspector .ai-cap small { font-size: 9.5px; color: var(--ai-muted); line-height: 1.1; }
-.agent-inspector .ai-cap[data-failed="true"] { border-color: #e5484d; background: color-mix(in srgb, #e5484d 14%, transparent); }
-.agent-inspector .ai-cap[data-dim="true"] { opacity: .38; filter: grayscale(.6); }
-.agent-inspector .ai-cap[aria-pressed="true"] { outline: 2px solid var(--cap); outline-offset: 1px; }
-.agent-inspector .ai-mark { position: absolute; width: 16px; height: 16px; display: grid; place-items: center; padding: 0; border-radius: 4px; border: 1px solid var(--cap); background: var(--ai-paper); color: var(--cap); cursor: pointer; }
-.agent-inspector .ai-mark span { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); font-size: 9.5px; white-space: nowrap; color: var(--ai-muted); }
-.agent-inspector .ai-mark[data-locked="true"] { background: color-mix(in srgb, #e8a33d 22%, var(--ai-paper)); border-color: #e8a33d; color: #a8680d; }
-.agent-inspector .ai-mark[data-active="true"] { background: var(--cap); color: #fff; }
-.agent-inspector .ai-mark:disabled { cursor: default; opacity: .6; }
-.agent-inspector .ai-end { position: absolute; top: 18px; height: 28px; line-height: 28px; padding: 0 8px; border-radius: 8px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.agent-inspector .ai-end[data-tone="failed"] { background: color-mix(in srgb, #e5484d 14%, transparent); color: #c4373c; }
-.agent-inspector .ai-end[data-tone="live"] { background: color-mix(in srgb, #3d8bfd 14%, transparent); color: #2a6fd6; }
-.agent-inspector .ai-end[data-tone="waiting"] { background: color-mix(in srgb, #e8a33d 18%, transparent); color: #a8680d; }
-.agent-inspector .ai-attempt-ctx { display: grid; gap: 4px; padding-top: 6px; border-top: 1px dashed var(--ai-line); }
-.agent-inspector .ai-ctx-row { display: grid; grid-template-columns: 54px minmax(0, 1fr) 36px auto; gap: 8px; align-items: center; font-size: 11px; color: var(--ai-muted); }
-.agent-inspector .ai-ctx-track { display: flex; height: 6px; border-radius: 99px; overflow: hidden; background: color-mix(in srgb, var(--ai-muted) 18%, transparent); }
-.agent-inspector .ai-ctx-track .inherited { background: color-mix(in srgb, var(--cap) 45%, transparent); }
-.agent-inspector .ai-ctx-track .added { background: var(--cap); }
-.agent-inspector .ai-ctx-row b { color: var(--ai-ink); font-variant-numeric: tabular-nums; text-align: right; }
-.agent-inspector .ai-ctx-row em { font-style: normal; color: #a8680d; }
-.agent-inspector .ai-rewind { display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, #e8a33d 8%, transparent); border: 1px solid color-mix(in srgb, #e8a33d 35%, transparent); font-size: 12px; }
-.agent-inspector .ai-rewind h4 { margin: 0; display: flex; gap: 6px; align-items: center; font-size: 12.5px; }
-.agent-inspector .ai-rewind ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
-.agent-inspector .ai-rewind li.warn { color: #c4373c; }
-.agent-inspector .ai-rewind li.lock { color: #a8680d; list-style: none; margin-left: -18px; display: flex; gap: 5px; align-items: baseline; }
-.agent-inspector .ai-attempt-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.agent-inspector .ai-attempt-canvas > svg { position: absolute; inset: 0; pointer-events: none; }
+.agent-inspector .ai-attempt-lane, .agent-inspector .ai-fork-line { fill: none; stroke: var(--ai-muted); stroke-width: 1.3; opacity: .36; }
+.agent-inspector .ai-fork-line { stroke-width: 1.5; opacity: .69; stroke-dasharray: 3 3; }
+.agent-inspector .ai-attempt-row { position: absolute; left: 0; right: 0; height: 81px; }
+.agent-inspector .ai-attempt-name { position: absolute; top: 6px; display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; font-size: 10.5px; color: var(--ai-muted); }
+.agent-inspector .ai-attempt-name b { font-weight: 680; color: var(--ai-ink); }
+.agent-inspector .ai-attempt-name em { font-style: normal; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.agent-inspector .ai-attempt-row > :is(.ai-cap,.ai-mark,.ai-end) {
+  --step-color: var(--ai-muted); --step-tint: var(--ai-paper);
+  position: absolute; top: 26px; height: 43px; display: flex; justify-content: center; min-width: 0;
+  gap: 4px; padding: 5px 7px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--step-color) 39%, var(--ai-line));
+  background: var(--step-tint); color: var(--ai-ink); text-align: left; overflow: hidden; isolation: isolate;
+}
+.agent-inspector .ai-attempt-row > :is(.ai-cap,.ai-mark,.ai-end):hover:not(:disabled) { border-color: var(--step-color); background: color-mix(in srgb, var(--step-color) 11%, var(--ai-paper)); }
+.agent-inspector .ai-attempt-row > :is(.ai-cap,.ai-mark,.ai-end)[aria-pressed="true"] {
+  --step-color: var(--ai-mint); --step-tint: color-mix(in srgb, var(--ai-mint) 10%, var(--ai-paper));
+  border-color: var(--step-color); box-shadow: inset 0 0 0 1px var(--step-color), 0 0 0 2px var(--ai-tint);
+}
+.agent-inspector .ai-attempt-row > :is(.ai-cap,.ai-mark,.ai-end):focus-visible { outline-offset: -3px; outline-width: 2px; }
+.agent-inspector .ai-attempt-row > :is(.ai-cap,.ai-mark,.ai-end):disabled { cursor: default; opacity: .66; }
+.agent-inspector .ai-attempt-row > .ai-cap { flex-direction: column; align-items: flex-start; gap: 2px; }
+.agent-inspector .ai-attempt-row strong { font-size: 11.5px; font-weight: 645; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.27; max-width: 100%; }
+.agent-inspector .ai-attempt-row small { display: block; font-size: 10px; color: var(--ai-muted); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.agent-inspector .ai-attempt-row .ai-cap[data-dim="true"]:not([aria-pressed="true"]) { opacity: .59; }
+.agent-inspector .ai-attempt-row > .ai-mark { --step-color: var(--ai-mint); gap: 6px; justify-content: flex-start; }
+.agent-inspector .ai-mark > span { min-width: 0; }
+.agent-inspector .ai-mark strong { display: block; }
+.agent-inspector .ai-mark svg, .agent-inspector .ai-end svg { color: var(--step-color); }
+.agent-inspector .ai-attempt-row > .ai-mark[data-locked="true"] { --step-color: var(--ai-amber); }
+.agent-inspector .ai-attempt-row > :is(.ai-cap[data-failed="true"],.ai-end[data-tone="failed"]) {
+  --step-color: var(--ai-red); --step-tint: color-mix(in srgb, var(--ai-red) 9%, var(--ai-paper)); }
+.agent-inspector .ai-attempt-row > .ai-end[data-tone="waiting"] { --step-color: var(--ai-amber); --step-tint: color-mix(in srgb, var(--ai-amber) 10%, var(--ai-paper)); }
+.agent-inspector .ai-attempt-row > .ai-end[data-tone="live"] { --step-color: var(--ai-blue); --step-tint: color-mix(in srgb, var(--ai-blue) 10%, var(--ai-paper)); }
+.agent-inspector .ai-cap[data-failed="true"] small { color: var(--ai-red); }
+.agent-inspector .ai-attempt-summary, .agent-inspector .ai-attempt-usage > div {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px 10px; color: var(--ai-muted); font-size: 11.5px;
+}
+.agent-inspector .ai-attempt-selection, .agent-inspector .ai-attempt-input { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.agent-inspector .ai-attempt-selection b, .agent-inspector .ai-attempt-input b { color: var(--ai-ink); font-family: var(--ai-mono); }
+.agent-inspector .ai-attempt-input small, .agent-inspector .ai-attempt-selection em { color: var(--ai-mint); font-size: 10px; font-style: normal; }
+.agent-inspector .ai-attempt-usage { color: var(--ai-muted); font-size: 11.5px; }
+.agent-inspector .ai-attempt-usage summary { cursor: pointer; color: var(--ai-mint); }
+.agent-inspector .ai-attempt-usage > div { padding: 5px 0; }
+.agent-inspector .ai-rewind {
+  display: grid; gap: 6px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--ai-amber) 33%, var(--ai-line));
+  background: color-mix(in srgb, var(--ai-amber) 7%, var(--ai-paper)); font-size: 12px;
+}
+.agent-inspector .ai-rewind h4 { margin: 0; display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.agent-inspector .ai-rewind h4 svg { color: var(--ai-amber); }
+.agent-inspector .ai-rewind p { color: var(--ai-muted); }
+.agent-inspector .ai-rewind ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; list-style: disc; }
+.agent-inspector .ai-rewind li.warn { color: var(--ai-red); }
+.agent-inspector .ai-rewind li.lock { color: var(--ai-amber); list-style: none; margin-left: -18px; display: flex; gap: 6px; align-items: baseline; }
+.agent-inspector .ai-attempt-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+@container inspector (max-width: 470px) {
+  .agent-inspector .ai-attempts { padding: 9px; }
+  .agent-inspector .ai-attempt-meta { width: 100%; }
+  .agent-inspector .ai-attempt-scroll-controls { margin-left: auto; }
+}

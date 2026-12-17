@@ -55,11 +55,9 @@ export function WorkflowView(props: ViewProps) {
               {milestones.length > 0 ? milestones.length : ""}
             </button>
           </div>
-          <span className="ai-sub">
-            {surface === "canvas"
-              ? t("单击节点查看详情 · 双击跳转轨迹", "Click to inspect · Double-click for trace")
-              : t("选择检查点可预览回退丢弃项", "Pick a checkpoint to preview rewind")}
-          </span>
+          {surface === "canvas" && <span className="ai-sub">
+            {t("单击节点查看详情 · 双击跳转轨迹", "Click to inspect · Double-click for trace")}
+          </span>}
         </div>
       )}
 

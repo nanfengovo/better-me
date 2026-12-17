@@ -365,14 +365,14 @@ export function rewindPreview(model: AttemptModel, task: AgentTask, trace: Trace
   };
 }
 
-export const LAYOUT = { inset: 14, step: 82, stepExtra: 64, mark: 16, gap: 5, elbow: 22, row: 62, end: 34 } as const;
+export const LAYOUT = { inset: 12, step: 114, stepExtra: 18, mark: 108, gap: 8, elbow: 23, row: 81, end: 36 } as const;
 
 export type Placed = { item: AttemptItem; x: number; width: number };
 export type PlacedRow = { attempt: Attempt; start: number; y: number; placed: Placed[]; forkX?: number; parentY?: number };
 
 export function stepWidth(duration?: number) {
   if (!duration) return LAYOUT.step;
-  return LAYOUT.step + Math.min(LAYOUT.stepExtra, Math.round(Math.log10(1 + duration / 1000) * 40));
+  return LAYOUT.step + Math.min(LAYOUT.stepExtra, Math.round(Math.log10(1 + duration / 1000) * 10));
 }
 
 export function endWidth(label: string) {
@@ -383,17 +383,21 @@ export function endWidth(label: string) {
 export function layoutAttempts(attempts: Attempt[]) {
   const rows: PlacedRow[] = [];
   const markX = new Map<string, number>();
+  const markCenters = new Map<string, number>();
   const rowY = new Map<string, number>();
   let width = 0;
   attempts.forEach((attempt, index) => {
     const y = index * LAYOUT.row;
-    const forkX = attempt.parent && attempt.forkAt !== undefined ? markX.get(`${attempt.parent}:${attempt.forkAt}`) : undefined;
-    const start = forkX !== undefined ? forkX + LAYOUT.mark / 2 + LAYOUT.elbow : LAYOUT.inset;
+    const forkX = attempt.parent && attempt.forkAt !== undefined ? markCenters.get(`${attempt.parent}:${attempt.forkAt}`) : undefined;
+    const start = forkX !== undefined ? forkX + LAYOUT.elbow : LAYOUT.inset;
     let x = start;
     const placed: Placed[] = [];
     for (const item of attempt.items) {
-      const size = item.type === "step" ? stepWidth(item.duration) : item.type === "mark" ? LAYOUT.mark : endWidth(item.label);
-      if (item.type === "mark") markX.set(`${attempt.key}:${item.sequence}`, x);
+      const size = item.type === "step" ? stepWidth(item.duration) : item.type === "mark" ? Math.max(LAYOUT.mark, endWidth(item.label)) : endWidth(item.label);
+      if (item.type === "mark") {
+        markX.set(`${attempt.key}:${item.sequence}`, x);
+        markCenters.set(`${attempt.key}:${item.sequence}`, x + size / 2);
+      }
       placed.push({ item, x, width: size });
       x += size + LAYOUT.gap;
     }

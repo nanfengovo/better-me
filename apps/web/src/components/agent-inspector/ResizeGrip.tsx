@@ -12,7 +12,7 @@ export function ResizeGrip({ kind, controls, label, t, onCustomize }: {
   const preference = privateKey("betterme:inspector-size:v1");
   useLayoutEffect(() => {
     const handle = ref.current!;
-    const sheet = handle.closest<HTMLElement>(".agent-inspector")!;
+    const sheet = handle.closest<HTMLElement>(".agent-inspector, .bm-runs-index")!;
     const region = kind === "panel" ? sheet : kind === "detail" ? handle.parentElement! : handle.closest<HTMLElement>(".ai-trace")!;
     const pane = kind === "panel" ? sheet : kind === "detail" ? region.querySelector<HTMLElement>(".ai-node-pane")! : handle.parentElement!;
     const container = kind === "names" ? pane.parentElement! : region;
