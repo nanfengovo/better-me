@@ -4,6 +4,7 @@ import type { JobSearchItem } from "@better-me/opportunities";
 import {
   formatCardPlatform,
   formatCardPublication,
+  formatCardCommute,
   formatCardDistance,
   formatCardSalaryRMB,
   parseSalaryToMonthlyK,
@@ -132,18 +133,37 @@ test("formatCardDistance handles coordinates, missing coordinates and missing an
   const itemWithDistance = createMockItem({
     distance: { km: 12.4, estimated: false } as any,
   });
-  assert.equal(formatCardDistance(itemWithDistance, true).label, "距家 12km");
+  assert.equal(formatCardDistance(itemWithDistance, true).label, "直线 12 km");
+  assert.doesNotMatch(formatCardDistance(itemWithDistance, true, "en").tooltip, /home/);
 
   const itemEstimated = createMockItem({
-    distance: { km: 24.8, estimated: true } as any,
+    distance: { km: 24.8, estimated: true, precision: "street" } as any,
   });
-  assert.equal(formatCardDistance(itemEstimated, true).label, "距家 约25km");
+  assert.equal(formatCardDistance(itemEstimated, true).label, "直线约 25 km");
+  assert.match(formatCardDistance(itemEstimated, true).tooltip, /街道/);
+  assert.doesNotMatch(formatCardDistance(itemEstimated, true).tooltip, /家|城市中心/);
 
   const itemNoCoordWithAnchor = createMockItem({ distance: undefined });
-  assert.equal(formatCardDistance(itemNoCoordWithAnchor, true).label, "距家 待定位");
+  assert.equal(formatCardDistance(itemNoCoordWithAnchor, true).label, "直线距离未知");
 
   const itemNoAnchor = createMockItem({ distance: undefined });
-  assert.equal(formatCardDistance(itemNoAnchor, false).label, "未设家坐标");
+  assert.equal(formatCardDistance(itemNoAnchor, false).label, "未设参照点");
+});
+
+test("commute badges distinguish travel estimates, city-only references and remote work", () => {
+  const badge = formatCardCommute({
+    status: "available", bestLocationId: "loc", weeklyOnsiteDays: 3, weeklyCommuteMinutes: 180,
+    quote: { destinationId: "loc", mode: "transit", departureSlot: "morning-peak", durationMinutes: 30.1,
+      distanceMeters: 10000, provider: "offline-metro", confidence: "offline-metro", transfersCount: 1,
+      precision: "street-approx", legs: [], polyline: [], observedAt: "2026-10-28T00:00:00Z" },
+  }, "transit");
+  assert.equal(badge?.label, "公交约 30 分钟 · 换乘 1 次");
+  assert.match(badge!.tooltip, /本地地铁拓扑估算/);
+  assert.match(badge!.tooltip, /街道/);
+  const pending = formatCardCommute({ status: "needs-office-lookup", cityEstimateKm: 0.3, reason: "待核实" }, "walking");
+  assert.match(pending!.label, /城市.*直线.*<1 km/);
+  assert.doesNotMatch(pending!.label, /分钟/);
+  assert.equal(formatCardCommute({ status: "remote", label: "远程" }, "transit")?.label, "远程免通勤");
 });
 
 test("formatCardSalaryRMB displays salary ranges explicitly in RMB", () => {

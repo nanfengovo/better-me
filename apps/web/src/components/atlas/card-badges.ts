@@ -49,12 +49,15 @@ export function formatCardPublication(
   presentations?: readonly AtlasListingPresentation[],
   dataset?: AtlasDataset | null,
   locale: "zh" | "en" = "zh",
-): { label: string; tooltip: string; days?: number } {
+): { label: string; tooltip: string; days?: number; undisclosedInZone?: string } {
   const pub = presentations?.[0]?.publication ?? (dataset ? createAtlasListingPresenter(dataset)(item)[0]?.publication : undefined) ?? formatAtlasPublication({});
   // Discovery and collection clocks are not source publication evidence.
   if (pub.status === "review" || (pub.status === "unknown" && !pub.estimatedPublishedAt)) {
     const label = locale === "en" ? pub.status === "review" ? "Publication needs review" : "Publication unknown" : pub.label;
-    return { label, tooltip: pub.raw ? label + (locale === "en" ? " · Source text: " : " · 来源原文：") + pub.raw : label };
+    return {
+      label, tooltip: pub.raw ? label + (locale === "en" ? " · Source text: " : " · 来源原文：") + pub.raw : label,
+      ...(pub.status === "unknown" && pub.precision === "unknown" ? { undisclosedInZone: pub.timeZone } : {}),
+    };
   }
   const days = publicationAgeDays({
     publishedAt: pub.publishedAt,
@@ -77,41 +80,35 @@ export function formatCardPublication(
 
 }
 
-/**
- * 3. 黄框：标距离家的距离
- */
+const shortKilometers = (km: number) => (km < 1 ? "<1" : Math.round(km)) + " km";
+
+/** Straight-line distance to the chosen reference, independent of commute routes. */
 export function formatCardDistance(
   item: JobSearchItem,
   hasAnchor: boolean,
   locale: "zh" | "en" = "zh",
 ): { label: string; tooltip: string } {
-  if (locale === "en") {
-    if (item.distance?.km !== undefined) {
-      const { km, estimated } = item.distance;
-      return { label: `${estimated ? "~" : ""}${km < 1 ? "<1" : Math.round(km)} km from home`, tooltip: `${km.toFixed(1)} km from home (${estimated ? "city-centre estimate" : "precise workplace coordinates"})` };
-    }
-    return hasAnchor ? { label: "Distance unavailable", tooltip: "No workplace coordinates to calculate straight-line distance" } : { label: "Home not set", tooltip: "Set a home reference point in filters to calculate distance" };
-  }
-  if (item.distance?.km !== undefined) {
-    const km = item.distance.km;
-    const isEst = item.distance.estimated;
-    const kmText = km < 1 ? "<1" : String(Math.round(km));
-    return {
-      label: `距家 ${isEst ? "约" : ""}${kmText}km`,
-      tooltip: isEst
-        ? `距家庭参照点约 ${km.toFixed(1)} km（基于城市中心估算）`
-        : `距家庭参照点 ${km.toFixed(1)} km（精确工作地坐标）`,
-    };
-  }
+  const en = locale === "en";
   if (!hasAnchor) {
-    return {
-      label: "未设家坐标",
-      tooltip: "尚未设置家庭坐标参照点，可在筛选中设置以计算通勤距离",
-    };
+    return en
+      ? { label: "Reference point not set", tooltip: "Manually set a reference point in filters to calculate straight-line distance." }
+      : { label: "未设参照点", tooltip: "可在筛选中手动设置参照点，用于计算直线距离" };
   }
+  if (!item.distance) {
+    return en
+      ? { label: "Distance unavailable", tooltip: "No eligible coordinates for straight-line distance." }
+      : { label: "直线距离未知", tooltip: "暂无可用于计算直线距离的坐标" };
+  }
+  const { km, estimated, precision } = item.distance;
+  const basis = precision === "city" ? (en ? "city" : "城市")
+    : precision === "street" ? (en ? "street" : "街道")
+    : precision === "manual" ? (en ? "manual point" : "手动位置") : (en ? "address" : "地址");
+  const value = shortKilometers(km);
   return {
-    label: "距家 待定位",
-    tooltip: "该岗位暂无精确坐标，无法计算直线距离",
+    label: en ? `Straight-line ${estimated ? "≈ " : ""}${value}` : `直线${estimated ? "约" : ""} ${value}`,
+    tooltip: en
+      ? `Straight-line distance from the reference point: ${km.toFixed(1)} km (${basis}${estimated ? " estimate" : ""}). Excludes routing.`
+      : `距参照点直线${estimated ? "约" : ""} ${km.toFixed(1)} km（${basis}${estimated ? "估算" : ""}，未计通勤路线）`,
   };
 }
 
@@ -137,9 +134,10 @@ export function formatCardCommute(
     };
   }
   if (summary.status === "needs-office-lookup") {
-    const cityPart = summary.cityEstimateKm !== undefined ? `~${Math.round(summary.cityEstimateKm)}km · ` : "";
+    const distance = summary.cityEstimateKm === undefined ? "" : shortKilometers(summary.cityEstimateKm);
+    const cityPart = distance ? (locale === "en" ? `City · straight-line ≈ ${distance} · ` : `城市直线约 ${distance} · `) : "";
     return {
-      label: locale === "en" ? `${cityPart}Lookup office` : `${cityPart}反查办公点算通勤`,
+      label: locale === "en" ? `${cityPart}Office pending` : `${cityPart}通勤待定位`,
       tooltip: summary.reason,
       state: "needs-lookup",
     };
@@ -154,13 +152,15 @@ export function formatCardCommute(
       state: "unavailable",
     };
   }
-  const icon = mode === "transit" ? "🚇" : mode === "cycling" ? "🚲" : mode === "driving" ? "🚗" : "🚶";
+  const modeLabel = locale === "en"
+    ? { transit: "Transit", cycling: "Cycling", driving: "Driving", walking: "Walking" }[mode]
+    : { transit: "公交", cycling: "骑行", driving: "驾车", walking: "步行" }[mode];
   const mins = Math.round(summary.quote.durationMinutes);
   const transferSuffix =
     mode === "transit" && summary.quote.transfersCount !== undefined && summary.quote.transfersCount > 0
       ? locale === "en"
-        ? ` · ${summary.quote.transfersCount}x`
-        : ` · ${summary.quote.transfersCount}换乘`
+        ? ` · ${summary.quote.transfersCount} transfer${summary.quote.transfersCount > 1 ? "s" : ""}`
+        : ` · 换乘 ${summary.quote.transfersCount} 次`
       : "";
   const sourceLabel =
     summary.quote.provider === "amap"
@@ -171,12 +171,13 @@ export function formatCardCommute(
           ? "本地地铁拓扑估算"
           : "路网曲折系数估算";
   const kmText = (summary.quote.distanceMeters / 1000).toFixed(1);
+  const street = summary.quote.precision === "street-approx";
   return {
-    label: `${icon} ${mins}m${transferSuffix}`,
+    label: locale === "en" ? `${modeLabel} ≈ ${mins} min${transferSuffix}` : `${modeLabel}约 ${mins} 分钟${transferSuffix}`,
     tooltip:
       locale === "en"
-        ? `${mins} min (${kmText} km · ${summary.quote.provider})`
-        : `单程约 ${mins} 分钟（${kmText} km · ${sourceLabel} · 周到岗 ${summary.weeklyOnsiteDays} 天共 ${summary.weeklyCommuteMinutes} 分钟）`,
+        ? `One-way ≈ ${mins} min (${kmText} km · ${summary.quote.provider}${street ? " · street estimate" : ""})`
+        : `单程约 ${mins} 分钟（${kmText} km · ${sourceLabel}${street ? " · 街道级" : ""} · 周到岗 ${summary.weeklyOnsiteDays} 天共 ${summary.weeklyCommuteMinutes} 分钟）`,
     state: "available",
     minutes: mins,
   };
