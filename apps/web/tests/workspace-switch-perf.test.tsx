@@ -197,3 +197,35 @@ test("scheduleIdleWorkspaceWarmup respects saveData and cancels cleanly before f
   const dockSource = await readFile(new URL("../src/components/desktop/DesktopDock.tsx", import.meta.url), "utf8");
   assert.match(dockSource, /preloadDesktopTarget\(item\.id\)/, "DesktopDock preloads app chunks on pointer intent");
 });
+
+test("window modules are loaded only on demand and a failed load can be retried", async () => {
+  const { useDesktopWindowModule } = await import("../src/app-shell/useDesktopWindowModule.ts");
+  let loads = 0;
+  const load = async () => {
+    loads += 1;
+    if (loads === 1) throw new Error("chunk failed");
+    return { default: "settings content" };
+  };
+  function Probe({ open }: { open: boolean }) {
+    const result = useDesktopWindowModule(open, load);
+    return h("button", { onClick: result.retry }, result.component ?? result.status);
+  }
+  const host = dom.document.createElement("div");
+  dom.document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(h(Probe, { open: false })));
+    assert.equal(loads, 0);
+    await act(async () => root.render(h(Probe, { open: true })));
+    assert.equal(host.textContent, "error");
+    await act(async () => host.querySelector("button")!.click());
+    assert.equal(host.textContent, "settings content");
+    assert.equal(loads, 2);
+    await act(async () => root.render(h(Probe, { open: false })));
+    await act(async () => root.render(h(Probe, { open: true })));
+    assert.equal(loads, 2);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
