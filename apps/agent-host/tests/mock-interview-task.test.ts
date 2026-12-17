@@ -19,7 +19,9 @@ async function read(kernel:AgentTaskKernel,id:string){const task=await kernel.re
 async function settled(kernel:AgentTaskKernel,id:string){for(let i=0;i<300;i++){const task=await read(kernel,id);if(task.status!=="running")return task;await delay(5);}throw Error("Interview did not settle");}
 type Context={phase:string;conversation:{messages:{id:string;role:string;content:string}[]};evidence:{id:string;sourceId:string;excerpt:string;startOffset:number;endOffset:number}[];evidenceManifest:{handle:string;sourceId:string}[];observations:{kind:string;phase?:string;turn?:number;code?:string;recoveryHint?:string}[]};
 const context=(prompt:string)=>JSON.parse(prompt.split("\n\n").at(-1)!) as Context;
-const question=(state:Context,content="你如何区分重试成功和重复提交？")=>JSON.stringify({kind:"question",content,evidenceIds:state.evidence.filter(item=>item.sourceId.startsWith("claim:")).map(item=>item.id)});
+const question=(state:Context,content=[
+  "你如何区分重试成功和重复提交？","你实际验证了哪些返回结果？","还有哪些并发路径未覆盖？",
+][state.conversation.messages.filter(message=>message.role==="user").length])=>JSON.stringify({kind:"question",content,evidenceIds:state.evidence.filter(item=>item.sourceId.startsWith("claim:")).map(item=>item.id)});
 const receipt=(state:Context)=>({kind:"receipt",receipt:{summary:"仅评估本次合成作答，事实仍待核实。",answers:state.conversation.messages.filter(message=>message.role==="user").map(message=>({answerId:message.id,quote:message.content,assessment:"partial",gap:"需要说明测试观察与未覆盖边界。",improvedExpression:message.content,evidenceIds:state.evidence.filter(item=>item.sourceId===`answer:${message.id}`).map(item=>item.id)})),nextSteps:["补充测试环境中的可核对证据。"]}});
 async function fixture(t:test.TestContext){
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-interview-")),kernel=new AgentTaskKernel({ownerId:"synthetic-interview-owner",directory});
@@ -229,7 +231,7 @@ test("English behavioral sessions get their own identity, English prompt and rec
     assert.match(prompt,/cross-cultural or global team collaboration, conflict resolution, stakeholder management, and failure and learning/);
     assert.match(prompt,/never translate or paraphrase a quote/);assert.match(prompt,/EVERY user answer/);
     assert.equal(state.interviewLanguage,"en");assert.equal(state.interviewTrack,"behavioral");
-    if(state.phase==="interview")return question(state,"Tell me about a time you had to align a stakeholder on test scope. What was the situation and what did you personally do?");
+    if(state.phase==="interview")return question(state,state.conversation.messages.length?"What was your personal action in the test environment?":"Tell me about a time you had to align a stakeholder on test scope. What was the situation and what did you personally do?");
     const result=receipt(state);
     result.receipt.summary="Coaching on this synthetic answer only; facts remain unverified.";
     result.receipt.answers[0]!.gap="The Result is missing: what did you observe after the retry check?";

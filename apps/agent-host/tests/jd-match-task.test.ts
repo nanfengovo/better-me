@@ -207,3 +207,23 @@ test("incomplete and oversized outputs remain complete, cannot be adopted or aut
   await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"synthetic-generation",reasoner:async prompt=>{calls++;return {text:match(context(prompt)),finishReason:"length"};}},access);task=await settled(kernel,task.id);
   assert.equal(calls,2);assert.equal(task.status,"paused");assert.equal(task.error,"model_output_incomplete");assert.equal(task.result,undefined);assert.ok(task.partialOutput!.text.endsWith("}"));
 });
+
+test("suggestions and full reports cannot strip staging context or borrow tools only present in a JD",async t=>{
+  const {kernel}=await fixture(t),data=input("synthetic-jd-scope");
+  data.matching.reportRequested=true;
+  data.matching.rawJd="任职要求\n使用 PostgreSQL 或 Kafka。";
+  data.matching.sessionClaims["claim-1"]="调整 PostgreSQL 索引，预发布压测中 P95 延迟从 480 ms 降至 190 ms。";
+  let task=await kernel.createTask(data,access),calls=0;
+  await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"test",reasoner:async prompt=>{
+    const row=context(prompt).evidence[0]!;
+    const safe="优化 PostgreSQL 索引，预发布压测中 P95 延迟从 480 ms 降至 190 ms。";
+    calls++;
+    return JSON.stringify({kind:"match",proposals:[{jdItem:context(prompt).requiredItems[0],evidenceType:"claimed",profileEntryId:"claim-1",evidenceIds:[row.id],
+      suggestion:calls===1?safe.replace("预发布压测中 ",""):safe,rationale:"保留原测量范围。"}],
+      report:{matchScore:50,scoreSummary:"待核对",tailoredSuggestions:[{claimId:"claim-1",suggestedText:calls===2?"使用 Kafka 优化 PostgreSQL 索引。":safe,reason:"原句"}]}});
+  }},access);
+  task=await settled(kernel,task.id);
+  assert.equal(task.status,"awaiting_review",task.error);
+  assert.equal(task.usage.modelCalls,3);
+  assert.match(task.result!.report!.tailoredSuggestions[0]!.suggestedText,/预发布压测/);
+});
