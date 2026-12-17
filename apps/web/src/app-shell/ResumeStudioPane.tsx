@@ -511,13 +511,23 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
   const forceCopilotNow = Boolean(sidebar?.open || currentInventorySession || inventoryOpen);
   const [copilotIdleReady, setCopilotIdleReady] = useState(() => hasSavedOpenWritingNotes(copilotSessionKey));
   const shouldMountCopilot = forceCopilotNow || copilotIdleReady;
+  const previewPanel = useRef<HTMLDivElement>(null);
+
+  // Tools needs the writing controls immediately. Keep the preview mounted on subsequent tab changes.
+  useEffect(() => {
+    if (sidebar?.toolsSettingsActive) setCopilotIdleReady(true);
+  }, [sidebar?.toolsSettingsActive]);
 
   useEffect(() => {
     if (shouldMountCopilot || !active) return;
     let idleId: number | null = null;
     let timerId: ReturnType<typeof setTimeout> | null = null;
     const activate = () => {
-      if (msSinceLastUserActivity() < 2_500) {
+      // Mounting the assistant changes the preview's parent. Defer while a
+      // toolbar interaction is in progress so its menu and focus survive.
+      if (msSinceLastUserActivity() < 2_500 || previewPanel.current?.querySelector(
+        '.preview-toolbar :is(:focus, [aria-expanded="true"], [aria-busy="true"])',
+      )) {
         scheduleCheck(3_000);
         return;
       }
@@ -905,9 +915,12 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
         </div>
         <div
           id="resume-preview-panel"
+          ref={previewPanel}
           className="studio-preview-pane"
-          onMouseUpCapture={() => {
-            if (!shouldMountCopilot) startTransition(() => setCopilotIdleReady(true));
+          onMouseUpCapture={event => {
+            if (shouldMountCopilot || !(event.target instanceof Element)) return;
+            if (!event.target.closest(".resume-preview-paper") || event.target.closest(".no-print")) return;
+            startTransition(() => setCopilotIdleReady(true));
           }}
         >
           {shouldMountCopilot ? (

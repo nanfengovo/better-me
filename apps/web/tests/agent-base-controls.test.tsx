@@ -53,9 +53,9 @@ function Probe() {
 }
 let root: ReturnType<typeof createRoot> | undefined;
 async function flush(action: () => void = () => {}) { await act(async () => { action(); await new Promise(resolve => setTimeout(resolve, 0)); }); }
-async function render(f: ReturnType<typeof fixture>, key = "a", onSelectionChange = () => {}) {
+async function render(f: ReturnType<typeof fixture>, key = "a", onSelectionChange = () => {}, props: Partial<React.ComponentProps<typeof AgentBaseControls>> = {}) {
   if (!root) { const main = dom.document.createElement("main"); dom.document.body.append(main); root = createRoot(main as unknown as Element); }
-  await flush(() => root!.render(h(StrictMode, {}, h(AgentRoutingProvider, { key, client: f.client, onSelectionChange }, h(AgentBaseControls, { legacy: "current", onLegacy: () => {}, model: "unrelated-api", client: f.tools }), h(Probe)))));
+  await flush(() => root!.render(h(StrictMode, {}, h(AgentRoutingProvider, { key, client: f.client, onSelectionChange }, h(AgentBaseControls, { legacy: "current", onLegacy: () => {}, model: "unrelated-api", client: f.tools, ...props }), h(Probe)))));
 }
 function button(text: string) { const value = [...dom.document.querySelectorAll("button")].find(value => value.textContent === text); assert.ok(value, text); return value; }
 async function select(value: string) { const field = dom.document.querySelector<HTMLSelectElement>('select[aria-label="统一 Agent 来源"]')!; await flush(() => { field.value = value; field.dispatchEvent(new dom.Event("change", { bubbles: true })); }); }
@@ -74,6 +74,97 @@ test("manual arbitrary registered selection and auto chain are explicit; unavail
   await save(); assert.equal(f.saved.length, 1); assert.equal(f.saved[0]!.mode, "auto"); assert.equal(f.saved[0]!.allowApiBackups, false); assert.equal(f.requests.length, 0);
   await select("pi"); await save(); assert.equal(f.saved.at(-1)!.preferred, "pi"); assert.equal(f.saved.at(-1)!.mode, "manual");
 });
+test("opening the order editor leaves the actual plan and GPT visible", async () => {
+  const f = fixture();
+  await render(f, "plan", undefined, { legacy: "chatgpt", chatGptModel: "gpt-existing" });
+  await flush(() => button("调整首选与备用顺序").click());
+  assert.equal(dom.document.querySelector<HTMLSelectElement>(".agent-base-source-field select")!.value, "chatgpt");
+  assert.match(dom.document.querySelector(".agent-base-route")!.textContent!, /gpt-existing/);
+  await flush(() => button("取消调整").click());
+  assert.equal(f.saved.length, 0);
+});
+
+test("returning from a draft to the same plan keeps the selected account and model", async () => {
+  const f = fixture(), changes: string[] = [];
+  await render(f, "plan", undefined, { legacy: "chatgpt", chatGptModel: "gpt-existing", onLegacy: kind => changes.push(kind) });
+  for (const draft of ["auto", "claude-code"]) {
+    await select(draft);
+    await select("chatgpt");
+    assert.equal(dom.document.querySelector("form"), null);
+    assert.deepEqual(changes, []);
+    assert.match(dom.document.querySelector(".agent-base-route")!.textContent!, /gpt-existing/);
+  }
+  await select("current");
+  assert.deepEqual(changes, ["current"]);
+  assert.equal(f.saved.length, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test("an inactive source panel does not probe tools or listen for changes until reopened", async () => {
+  const f = fixture();
+  const probes: AbortSignal[] = [];
+  f.tools.getCapabilities = async signal => {
+    assert.ok(signal);
+    probes.push(signal);
+    return items;
+  };
+  await render(f, "tools", undefined, { active: false });
+  assert.equal(probes.length, 0);
+  await render(f, "tools", undefined, { active: true });
+  assert.equal(probes.length, 1);
+  await render(f, "tools", undefined, { active: false });
+  assert.ok(probes[0]?.aborted);
+  await flush(() => dom.dispatchEvent(new dom.Event("betterme:native-tools-changed")));
+  assert.equal(probes.length, 1);
+  await render(f, "tools", undefined, { active: true });
+  assert.equal(probes.length, 2);
+  assert.equal(f.saved.length, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test("refresh rechecks tool status at the same revision and clears a recovered warning", async () => {
+  const f = fixture();
+  f.tools.getCapabilities = async () => { throw new Error("offline"); };
+  await render(f);
+  assert.match(dom.document.body.textContent!, /状态尚未确认/);
+  f.tools.getCapabilities = async () => items;
+  await flush(() => button("刷新底座状态").click());
+  assert.match(dom.document.querySelector(".agent-base-source-field")!.textContent!, /Claude Code/);
+  assert.doesNotMatch(dom.document.body.textContent!, /状态尚未确认/);
+  assert.equal(f.saved.length, 0);
+  assert.equal(f.requests.length, 0);
+});
+
+test("an unlisted preferred tool never appears as a different option in the editor", async () => {
+  const f = fixture();
+  await f.client.update({ ...defaultAgentRoutingPolicy, mode: "manual", preferred: "missing-tool" });
+  await render(f);
+  await flush(() => button("调整首选与备用顺序").click());
+  const preferred = dom.document.querySelectorAll<HTMLSelectElement>(".agent-base-controls form select")[1]!;
+  assert.equal(preferred.value, "missing-tool");
+  assert.match(preferred.textContent!, /missing-tool.*状态待核对/);
+});
+
+test("a local selection failure after a route change is not swallowed", async () => {
+  const f = fixture();
+  await f.client.update({ ...defaultAgentRoutingPolicy, mode: "auto" });
+  await render(f, "pending", undefined, { onLegacy: () => { throw new Error("合成测试：本机存储不可用"); } });
+  await select("chatgpt");
+  assert.match(dom.document.querySelector('[role="alert"]')?.textContent ?? "", /本机存储不可用/);
+  assert.equal(f.requests.length, 0);
+});
+
+test("a tool probe that finishes late does not overwrite a newer status", async () => {
+  const f = fixture();
+  let release!: (result: UnderstandingCapability[]) => void;
+  f.tools.getCapabilities = () => new Promise(resolve => { release = resolve; });
+  await render(f);
+  f.tools.getCapabilities = async () => items;
+  await flush(() => button("刷新底座状态").click());
+  await flush(() => release([]));
+  assert.match(dom.document.querySelector(".agent-base-source-field")!.textContent!, /Claude Code/);
+});
+
 test("switch reasons remain visible for completed and unknown outcomes without automatic replay", async () => {
   for (const failed of [false, true]) {
     const f = fixture(); if (failed) f.fail(); await render(f, String(failed)); await select("auto"); await save();

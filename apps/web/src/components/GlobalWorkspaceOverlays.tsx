@@ -237,26 +237,14 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
   const shouldMountCompanionNow =
     !sidebar ||
     sidebar.open ||
+    sidebar.toolsSettingsActive ||
     Boolean(importedIntake || agentCompanionReference || agentCompanionPrompt);
-  const [companionMounted, setCompanionMounted] = useState(
-    () =>
-      shouldMountCompanionNow ||
-      Boolean(
-        typeof window !== "undefined" &&
-          (window as Window & { __bettermeAgentSettingsActive?: boolean }).__bettermeAgentSettingsActive,
-      ),
-  );
+  const [companionMounted, setCompanionMounted] = useState(shouldMountCompanionNow);
   useEffect(() => {
     if (shouldMountCompanionNow && !companionMounted) {
       setCompanionMounted(true);
     }
   }, [shouldMountCompanionNow, companionMounted]);
-  useEffect(() => {
-    if (companionMounted) return;
-    const onSettingsActivated = () => setCompanionMounted(true);
-    window.addEventListener("betterme:agent-settings-activated", onSettingsActivated);
-    return () => window.removeEventListener("betterme:agent-settings-activated", onSettingsActivated);
-  }, [companionMounted]);
 
   return (
     <div className="no-print">

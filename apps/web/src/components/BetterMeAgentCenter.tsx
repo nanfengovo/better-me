@@ -3,8 +3,10 @@ import { Box, Brain } from "lucide-react";
 import { CoveLauncher, inspectAgent, MemoryNebulaLauncher, RunLauncher } from "./agent-runs/RunLauncher";
 import type { LlmConfig } from "@better-me/core";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
+import { useUiPreferences } from "../lib/ui-preferences";
 import { ChatGptAgentControls } from "./ChatGptAgentControls";
 import { defaultChatGptClient, type ChatGptClient } from "../services/chatgpt-client";
+import { sidebarFailureGuidance } from "../lib/betterme-agent/failure-recovery";
 import type { AgentOrigin, AgentTask } from "../lib/betterme-agent/storage";
 import "./betterme-agent-center.css";
 import { AgentSurface, useAgentSidebar } from "./AgentSidebar";
@@ -29,8 +31,9 @@ import { ProjectMemoryPanel } from "./ProjectMemoryPanel";
 import { MemoryMaintenancePanel } from "./MemoryMaintenancePanel";
 import { MemorySkillPanel } from "./MemorySkillPanel";
 
+const taskClock = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 const origins: Record<AgentOrigin, string> = { writing: "简历伴写", companion: "Agent 伴侣", growth: "职业成长", understanding: "项目理解" };
-const statuses: Record<AgentTask["status"], string> = { running: "运行中", waiting: "等待你参与", completed: "已完成", failed: "本轮失败 · 可回到来源重试", cancelled: "已停止", interrupted: "页面重载 · 待手动恢复" };
+const statuses: Record<AgentTask["status"], string> = { running: "运行中", waiting: "等待你参与", completed: "已完成", failed: "本轮失败", cancelled: "已停止", interrupted: "已中断 · 待核对" };
 export function AgentContinuityButton({ compact = false }: { compact?: boolean } = {}) {
   const { agent, snapshot } = useBetterMeAgent();
   const sidebar = useAgentSidebar();
@@ -41,20 +44,68 @@ export function AgentContinuityButton({ compact = false }: { compact?: boolean }
 }
 export function AgentMemoryConsent({ scope, checked, onChange }: { scope: "writing" | "companion" | "growth"; checked: boolean; onChange: (value: boolean) => void }) {
   const { snapshot } = useBetterMeAgent();
+  const sidebar = useAgentSidebar();
+  const { t } = useUiPreferences();
   if (!snapshot) return null;
   const count = snapshot.data.memories.filter(memory => memory.valid && memory.shared).length;
   const available = count || snapshot.data.goal || snapshot.data.tracking && snapshot.data.events.length;
+  if (sidebar && scope !== "growth") {
+    const label = scope === "writing"
+      ? t("使用共享资料（仅简历伴写）", "Use shared context in writing only")
+      : t("使用共享资料（仅自由对话）", "Use shared context in free chat only");
+    return (
+      <label className="betterme-agent-consent agent-memory-access">
+        <input type="checkbox" checked={checked} disabled={!available && !checked} onChange={event => onChange(event.target.checked)} />
+        <strong>{label}</strong>
+        <span>
+          {available
+            ? t(`开启期间可使用共享共识（${count} 项）、统一目标和已跟踪的近期事件。不授权读取本机文件，也不确认个人贡献。`,
+                `While on, includes shared notes (${count}), the shared goal and recent tracked events. Grants no file access and does not confirm personal contributions.`)
+            : t("暂无可共享的共识、目标或近期事件。", "No shared notes, goals or recent events are available.")}
+        </span>
+      </label>
+    );
+  }
   const scopeLabel = scope === "writing" ? "仅简历伴写" : scope === "companion" ? "仅自由对话" : "仅职业成长";
   return <label className="betterme-agent-consent"><input type="checkbox" checked={checked} disabled={!available} onChange={event => onChange(event.target.checked)} />{scopeLabel}：使用已共享共识与成长上下文（{count} 个项目）<span>只影响此入口，其他入口需单独勾选。包含统一目标和已开启跟踪的近期事件；不授权读取本机文件，也不确认个人贡献。</span></label>;
 }
 export function AgentModelControls({ config, disabled, client = defaultChatGptClient, editable = false }: { config: LlmConfig; disabled?: boolean; client?: ChatGptClient; editable?: boolean }) {
   const { agent, snapshot } = useBetterMeAgent();
   const routing = useAgentRouting();
+  const sidebar = useAgentSidebar();
   if (!agent || !snapshot) return null;
   if (!editable) return <span className="agent-model-summary">{routing?.enabled ? "使用统一 Agent 策略" : snapshot.data.selection.kind === "chatgpt" ? "使用已选 ChatGPT" : snapshot.data.selection.kind === "antigravity" ? formatAntigravitySelectionLabel(snapshot.data.selection.model, snapshot.data.selection.effort) : snapshot.data.selection.kind === "native" ? formatNativeSelectionLabel(snapshot.data.selection) : config.model || "推理尚未配置"}</span>;
-  return <div className="betterme-agent-model"><AgentBaseControls legacy={snapshot.data.selection.kind === "chatgpt" ? "chatgpt" : "current"} model={config.model} chatGptModel={snapshot.data.selection.model} disabled={disabled || !snapshot.ready || Boolean(snapshot.error)} onLegacy={kind => agent.setSelection({ kind, profileId: "", model: "" })} />
-    {!routing?.enabled && snapshot.data.selection.kind === "chatgpt" && <ChatGptAgentControls context="setup" value={snapshot.data.selection} onChange={choice => agent.setSelection({ kind: "chatgpt", ...choice })} onReady={agent.setChatGptReady} client={client} disabled={disabled} />}
-  </div>;
+  const { selection } = snapshot.data;
+  const directSource = selection.kind === "native"
+    ? { nativeLabel: formatNativeSelectionLabel(selection) }
+    : selection.kind === "antigravity"
+      ? { nativeLabel: formatAntigravitySelectionLabel(selection.model, selection.effort) }
+      : selection.kind;
+  return (
+    <div className="betterme-agent-model">
+      <AgentBaseControls
+        legacy={directSource}
+        model={config.model}
+        chatGptModel={selection.model}
+        inSettings={Boolean(sidebar)}
+        active={sidebar?.toolsSettingsActive}
+        client={sidebar?.understandingClient}
+        disabled={!snapshot.ready || Boolean(snapshot.error) || (!routing?.policy && disabled)}
+        onLegacy={kind => agent.setSelection({ kind, profileId: "", model: "" })}
+      />
+      {!routing?.enabled && selection.kind === "chatgpt" && (
+        <ChatGptAgentControls
+          context={sidebar ? "settings" : "setup"}
+          active={sidebar?.toolsSettingsActive}
+          value={selection}
+          onChange={choice => agent.setSelection({ kind: "chatgpt", ...choice })}
+          onReady={agent.setChatGptReady}
+          client={client}
+          disabled={disabled}
+        />
+      )}
+    </div>
+  );
 }
 export function BetterMeAgentCenter({ onNavigate }: { onNavigate: (origin: AgentOrigin) => void }) {
   const { agent, snapshot } = useBetterMeAgent();
@@ -110,14 +161,19 @@ export function BetterMeAgentCenter({ onNavigate }: { onNavigate: (origin: Agent
       {shown && tab === "tasks" && <div className="betterme-agent-quick-launchers"><RunLauncher placement="side"/><CoveLauncher placement="side"/><MemoryNebulaLauncher placement="side"/></div>}
       {shown&&tab === "tasks"&&<AgentTaskLedger key={agent.workspaceKey} rootScopeKey={agent.workspaceKey}/>}
       {tab === "tasks" && <CareerCapabilityTask />}
-      {tab === "tasks" && <><p className="betterme-agent-task-hint">收起或切页，任务继续。关闭或刷新后请手动核对恢复，不会自动重发计费。</p>{!snapshot.data.tasks.length && <div className="betterme-agent-empty"><strong>还没有进行中的事</strong><p>从简历伴写、自由对话或职业成长开始，任务会保留在这里。</p></div>}<div className="betterme-agent-task-list" aria-label="Agent 任务记录">{[...snapshot.data.tasks].reverse().map(task => <article className="betterme-agent-task-card" key={task.id}>
+      {tab === "tasks" && <><p className="betterme-agent-task-hint">收起或切页，任务继续。关闭或刷新后请手动核对恢复，不会自动重发计费。</p>{!snapshot.data.tasks.length && <div className="betterme-agent-empty"><strong>还没有进行中的事</strong><p>从简历伴写、自由对话或职业成长开始，任务会保留在这里。</p></div>}<div className="betterme-agent-task-list" aria-label="Agent 任务记录">{[...snapshot.data.tasks].reverse().map(task => {
+        const recovery = sidebarFailureGuidance(task);
+        return <article className="betterme-agent-task-card" key={task.id}>
         <div className="betterme-agent-task-heading"><strong>{task.label}</strong><span className="betterme-agent-task-status" data-status={task.status} role="status">{statuses[task.status]}</span></div>
-        <small className="betterme-agent-task-meta">{origins[task.origin]} · {task.destination}</small>
+        <small className="betterme-agent-task-meta">{origins[task.origin]} · {task.destination}{recovery && Number.isFinite(Date.parse(task.updatedAt)) && <> · <time dateTime={task.updatedAt}>{taskClock.format(Date.parse(task.updatedAt))}</time></>}</small>
         {task.status === "running" && <p className="betterme-agent-task-elapsed">已等待 {Math.max(0, Math.floor((tick - Date.parse(task.at)) / 1000))} 秒</p>}
-        {task.detail && <p className="betterme-agent-task-detail">{task.detail}</p>}
+        {recovery ? <div className="betterme-agent-task-recovery">
+          <p className="betterme-agent-task-detail">{recovery.reason}</p>
+          <small>{recovery.next}</small>
+        </div> : task.detail && <p className="betterme-agent-task-detail">{task.detail}</p>}
         {task.status === "running" && tick - Date.parse(task.updatedAt) > 30000 && <p className="betterme-agent-task-stale">暂未收到新进度，尚不能据此认定失败。可以回到来源查看或停止。</p>}
-        <div className="betterme-agent-task-actions"><button type="button" onClick={() => navigate(task.origin, task.remote?.targetKey)}>回到来源 <span aria-hidden="true">↗</span></button>{task.status === "running" && !task.remote && <button type="button" onClick={() => perform(() => agent.stop(task.id))}>停止本轮</button>}</div>
-      </article>)}</div></>}
+        <div className="betterme-agent-task-actions"><button type="button" onClick={() => navigate(task.origin, task.targetKey ?? task.remote?.targetKey)}>{recovery && task.origin === "writing" ? "去简历伴写核对" : "回到来源"} <span aria-hidden="true">↗</span></button>{recovery && task.failure?.hostTaskId && <button type="button" onClick={() => inspectAgent({ taskId: task.failure!.hostTaskId, tab: "trace" })}>查看这次执行轨迹</button>}{task.status === "running" && !task.remote && <button type="button" onClick={() => perform(() => agent.stop(task.id))}>停止本轮</button>}</div>
+      </article>; })}</div></>}
       {tab === "memory" && <>
         <div className="betterme-agent-memory-hub" aria-label="记忆与多 Agent 可视化入口">
           <button type="button" className="betterme-agent-hub-btn is-nebula" onClick={() => emitShellEvent("betterme:open-memory-network")}>

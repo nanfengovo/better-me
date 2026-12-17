@@ -110,18 +110,12 @@ export function AgentSurface({ name, children }: { name: Surface; children: Reac
 export function AgentSettingsPanel({ understandingClient, active = true }: { understandingClient?: UnderstandingClient; active?: boolean }) {
   const { t } = useUiPreferences();
   const sidebar = useAgentSidebar();
+  const setToolsSettingsActive = sidebar?.setToolsSettingsActive;
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const win = window as Window & { __bettermeAgentSettingsActive?: boolean };
-    win.__bettermeAgentSettingsActive = active;
-    if (active) {
-      const EventCtor = (window as unknown as { Event?: typeof Event }).Event ?? Event;
-      window.dispatchEvent(new EventCtor("betterme:agent-settings-activated"));
-    }
-    return () => {
-      if (active) win.__bettermeAgentSettingsActive = false;
-    };
-  }, [active]);
+    if (!active || !setToolsSettingsActive) return;
+    setToolsSettingsActive(true);
+    return () => setToolsSettingsActive(false);
+  }, [active, setToolsSettingsActive]);
   if (!sidebar) return null;
   understandingClient ??= sidebar.understandingClient;
   return <div className="agent-sidebar-settings unified-agent-settings">
@@ -192,6 +186,7 @@ export function AgentSidebarProvider({
   const resizeListenersCleanup = useRef<(() => void) | null>(null);
   const handledPointerEvents = useRef(new WeakSet<Event>());
   const [slots, setSlots] = useState<Sidebar["slots"]>({});
+  const [toolsSettingsActive, setToolsSettingsActive] = useState(false);
   const [taskRequest,setTaskRequest]=useState<TaskRequest>();
   const [taskState,updateTaskState]=useState<Sidebar["taskState"]>();
   const setTaskState = useCallback((state: Sidebar["taskState"]) => {
@@ -321,7 +316,13 @@ export function AgentSidebarProvider({
   }, [open]);
   // Older producers may still request the shared memory view through the kernel.
   useEffect(() => { if (snapshot?.centerOpen) { show("memory"); agent?.setCenterOpen(false); } }, [snapshot?.centerOpen, show, agent]);
-  const value = useMemo(() => ({ open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState,setTaskState }), [open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime, understandingClient,taskRequest,requestTask,taskState,setTaskState]);
+  const value = useMemo(() => ({
+    open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime,
+    understandingClient, taskRequest, requestTask, taskState, setTaskState, toolsSettingsActive, setToolsSettingsActive,
+  }), [
+    open, tab, conversation, show, hide, slots, register, learn, readerRuntime, setReaderRuntime,
+    understandingClient, taskRequest, requestTask, taskState, setTaskState, toolsSettingsActive,
+  ]);
   const tabs = [["conversation", t("伴写对话", "Writing & chat")], ["memory", t("共识与进度", "Shared memory")], ["settings", t("模型与工具", "Models & tools")]] as const;
   // Layout/visibility only; no model selection, authorization or autosave mutations here.
   const applyLiveResizeDom = useCallback((width: number, snappedLabel: ResizeSnapLabel, viewportWidth: number) => {

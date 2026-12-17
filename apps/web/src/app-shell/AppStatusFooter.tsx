@@ -45,7 +45,8 @@ const FrozenGlobalOverlays = memo(
 export function DeferredWorkspaceOverlays({ hasOpenOverlay, overlayProps }: { hasOpenOverlay: boolean; overlayProps: ComponentProps<typeof GlobalWorkspaceOverlays> }) {
   const sidebar = useAgentSidebar();
   const { snapshot } = useBetterMeAgent();
-  const activeNow = Boolean(hasOpenOverlay || sidebar?.open || snapshot?.centerOpen);
+  // The tools tab hosts companion controls even if the sidebar has never opened.
+  const activeNow = Boolean(hasOpenOverlay || sidebar?.open || sidebar?.toolsSettingsActive || snapshot?.centerOpen);
   const [mounted, setMounted] = useState(false);
   if (activeNow && !mounted) setMounted(true);
   useEffect(() => {

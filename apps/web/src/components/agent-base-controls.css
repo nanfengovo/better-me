@@ -14,6 +14,7 @@
 .agent-base-route-arrow{color:var(--ui-text-muted);justify-self:center}
 .agent-base-route[data-kind="chatgpt"] .agent-base-route-node:last-child>svg{color:var(--ui-text)}
 .agent-base-controls .agent-base-binding-note{font-size:12px}
+.agent-base-footer{display:grid;gap:10px}
 .agent-base-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .agent-base-actions:empty{display:none}
 .agent-base-actions button{display:inline-flex;align-items:center;gap:6px}

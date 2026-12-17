@@ -22,6 +22,8 @@ export type AgentSidebarSurface =
 
 export type AgentSidebarValue = {
   open: boolean;
+  toolsSettingsActive: boolean;
+  setToolsSettingsActive: (active: boolean) => void;
   tab: AgentSidebarTab;
   conversation: AgentSidebarConversation;
   show: (tab?: AgentSidebarTab, conversation?: AgentSidebarConversation) => void;

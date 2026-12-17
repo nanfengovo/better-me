@@ -69,6 +69,43 @@ async function fill(selector: string, value: string) {
 afterEach(async () => { await act(async () => { root?.unmount(); root = undefined; }); dom.document.body.replaceChildren(); dom.localStorage.clear(); repository = createMemoryAgentRepository(); active = true; writingSignal = undefined; chatSignal = undefined; });
 after(() => { dom.happyDOM.abort(); for (const [key, value] of originals) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); } });
 
+test("opening Tools directly mounts source controls without opening the Agent sidebar first", async () => {
+  const { DeferredWorkspaceOverlays } = await import("../src/app-shell/AppStatusFooter");
+  const { loadGlobalWorkspaceOverlays } = await import("../src/app-shell/workspace-preload");
+  const { createInitialDocument } = await import("@better-me/storage");
+  const element = dom.document.createElement("div");
+  dom.document.body.append(element);
+  root = createRoot(element as unknown as Element);
+  type OverlayProps = React.ComponentProps<typeof DeferredWorkspaceOverlays>["overlayProps"];
+  const doc = createInitialDocument();
+  // Other dialogs are closed. Only supply the data used by the settings and companion surfaces.
+  const overlayProps: Partial<OverlayProps> = {
+    doc, activeResume: doc.resumeViews[0], llmConfig: config,
+    navigationRecovery: { error: "", restored: false, download() {} }, commandItems: [], t: zh => zh,
+  };
+  const showTools = async (visible: boolean) => act(async () => {
+    root!.render(<UiPreferencesProvider>
+      <BetterMeAgentProvider workspaceKey="isolated-sidebar" repository={repository}>
+        <AgentSidebarProvider hideLauncher>
+          <AgentSettingsPanel active={visible} />
+          <DeferredWorkspaceOverlays hasOpenOverlay={false} overlayProps={overlayProps as OverlayProps} />
+        </AgentSidebarProvider>
+      </BetterMeAgentProvider>
+    </UiPreferencesProvider>);
+  });
+  const source = () => element.querySelector(".agent-sidebar-slot-companion-settings .agent-base-source-field select");
+  await showTools(false);
+  assert.equal(source(), null, "visiting another settings tab should not load the companion");
+  await showTools(true);
+  await act(async () => { await loadGlobalWorkspaceOverlays(); });
+  const mounted = source();
+  assert.ok(mounted, "directly opening Tools should populate the portal");
+  assert.equal(element.querySelector(".agent-layout")?.classList.contains("is-agent-open"), false);
+  await showTools(false);
+  await showTools(true);
+  assert.equal(source(), mounted, "tab changes should preserve the mounted controls");
+});
+
 test("desktop Agent width supports keyboard adjustment and reset", async () => {
   await render(); await click("打开 BetterMe Agent");
   const separator = dom.document.querySelector<HTMLElement>('[role="separator"][aria-label="调节 Agent 面板宽度"]');
@@ -128,6 +165,28 @@ test("one sidebar owns writing, memory and tools; preview never contains the con
   assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="统一 Agent 来源"]')?.value, "current");
   assert.equal(await repository.load("isolated-sidebar"), undefined, "layout changes do not create or modify Agent settings");
 });
+
+for (const kind of ["native", "antigravity"] as const) {
+  test(`settings show the active ${kind} selection until the configured model is explicitly chosen`, async () => {
+    const state = emptyAgentState("isolated-sidebar");
+    state.revision = 1;
+    state.selection = { kind, ...(kind === "native" ? { providerId: "codex" as const } : {}), profileId: "", model: "synthetic-cli-model" };
+    await repository.save(state, 0);
+    await render();
+    const field = dom.document.querySelector<HTMLSelectElement>('.agent-base-source-field select')!;
+    const route = dom.document.querySelector('.agent-base-route')!;
+    assert.match(route.textContent!, /synthetic-cli-model/);
+    assert.doesNotMatch(route.textContent!, /fixture|API 模型推理/);
+    assert.notEqual(field.value, "current");
+    assert.equal((await repository.load("isolated-sidebar"))?.revision, 1);
+    await act(async () => {
+      field.value = "current";
+      field.dispatchEvent(new dom.Event("change", { bubbles: true }));
+    });
+    assert.equal(field.value, "current");
+    assert.equal((await repository.load("isolated-sidebar"))?.selection.kind, "current");
+  });
+}
 
 test("writing and free-chat consent have distinct scopes and concurrent requests never borrow each other's grant", async () => {
   await render(); await click("检查当前简历"); await click("共识与进度"); await click("持续成长");
@@ -358,4 +417,23 @@ test("hideLauncher omits floating pet launcher on full Agent Workspace while kee
   await render(undefined, true);
   assert.equal(dom.document.querySelector(".agent-sidebar-launcher"), null, "hideLauncher hides floating pet launcher so it never occludes AgentWorkspace composer");
   assert.ok(dom.document.querySelector(".agent-sidebar"), "sidebar shell remains mounted");
+});
+
+test("failed writing cards offer safe next steps and only known Host receipts deep-link", async () => {
+  const state = emptyAgentState("isolated-sidebar"); state.revision = 1;
+  const old = { id: "old-writing", origin: "writing" as const, status: "failed" as const, label: "隔离伴写", destination: "隔离模型",
+    at: "2026-12-16T06:00:00Z", updatedAt: "2026-12-16T06:00:00Z", memoryIds: [],
+    detail: "任务处于 failed，没有完整伴写回执；原始输出保留，未自动重试。" };
+  state.tasks.push(old, { ...old, id: "new-writing", failure: { code: "model_provider_429", hostTaskId: "ct_synthetic" } });
+  await repository.save(state, 0);
+  await render();
+  await click("BetterMe Agent · 记忆与进度");
+  await click("任务");
+  const list = dom.document.querySelector('[aria-label="Agent 任务记录"]');
+  assert.ok(list);
+  assert.match(list.textContent ?? "", /旧记录没有保存可确认/);
+  assert.match(list.textContent ?? "", /429/);
+  assert.equal(list.querySelectorAll("time").length, 2, "duplicates preserve distinct attempts");
+  assert.equal([...list.querySelectorAll("button")].filter(button => button.textContent === "查看这次执行轨迹").length, 1);
+  assert.equal([...list.querySelectorAll("button")].some(button => /重试|重发/.test(button.textContent ?? "")), false);
 });

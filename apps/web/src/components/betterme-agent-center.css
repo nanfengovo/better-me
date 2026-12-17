@@ -79,7 +79,8 @@
 .betterme-agent-task-status::before { content: ""; width: 4px; height: 4px; flex: 0 0 4px; border-radius: 50%; background: currentColor; }
 .betterme-agent-task-status[data-status=completed] { color: var(--ui-accent); background: color-mix(in srgb, var(--ui-accent) 8%, var(--ui-surface)); }
 .betterme-agent-task-status[data-status=running], .betterme-agent-task-status[data-status=waiting] { color: var(--ui-accent); }
-.betterme-agent-task-status[data-status=failed], .betterme-agent-task-status[data-status=interrupted] { color: var(--ui-text); }
+.betterme-agent-task-status[data-status=failed] { color: var(--ui-danger, var(--ui-text)); background: var(--ui-danger-soft, var(--ui-canvas)); }
+.betterme-agent-task-status[data-status=interrupted] { color: var(--ui-warning-text, var(--ui-text)); background: var(--ui-warning-soft, var(--ui-canvas)); }
 .betterme-agent-center .betterme-agent-task-meta { margin-top: 5px; color: var(--ui-text-muted); opacity: 1; font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
 .betterme-agent-center .betterme-agent-task-detail { margin: 12px 0 0; font-size: 12px; line-height: 1.8; white-space: pre-wrap; }
 .betterme-agent-center .betterme-agent-task-elapsed, .betterme-agent-center .betterme-agent-task-stale { margin: 8px 0 0; color: var(--ui-text-muted); font-size: 11px; }
@@ -113,3 +114,11 @@
 .betterme-agent-hub-btn small { font-size: 11px; opacity: .76; line-height: 1.4; }
 .betterme-agent-v8-panels { display: grid; gap: 12px; margin-bottom: 16px; }
 .betterme-agent-section-head { margin: 16px 0 4px; font-size: 12.5px; font-weight: 600; color: var(--ui-text-muted); }
+
+.betterme-agent-task-recovery {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.betterme-agent-task-recovery small { color: var(--ui-text-secondary, #4b5563); line-height: 1.5; }
