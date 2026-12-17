@@ -612,3 +612,19 @@ test("取消向实际传输与正文流传播，不将主动取消误报为超�
   await assert.rejects(bodyPending, { name: "AbortError" });
   assert.equal(bodyCancelled, true);
 });
+
+test("51job scoped posting preserves the original headings, numbering, and wording instead of page tags", () => {
+  const body = '<h1>软件工程师</h1><div class="job-detail"><div class="job-tags">绩效奖金 C# 员工旅游</div>' +
+    '<div class="job_msg"><div class="job-keywords">熟悉上位机</div><strong>岗位职责：</strong>' +
+    '<ol start="2"><li>开发设备控制软件，维护现场通信模块。</li><li value="6">编写技术文档。<br>遵循安全规范。</li></ol>' +
+    '<strong>岗位要求：</strong><p>1、熟练掌握 C# 和 .NET。</p><p>2、能独立排查串口通信故障。</p></div>' +
+    '<aside>岗位要求：整段属于推荐岗位</aside></div>';
+  const result = extractPublicJobHtml(body, "51JOB", "https://jobs.51job.com/shanghai/123456.html");
+  assert.equal(result.text, "岗位职责：\n2. 开发设备控制软件，维护现场通信模块。\n6. 编写技术文档。\n遵循安全规范。\n岗位要求：\n1、熟练掌握 C# 和 .NET。\n2、能独立排查串口通信故障。");
+});
+
+test("51job scoped body cannot bypass an enclosing job detail's login notice", () => {
+  const html = '<h1>软件工程师</h1><div class="job-detail"><div class="job_msg">' + description +
+    '</div><div>请先登录后查看完整岗位描述</div></div>';
+  assert.throws(() => extractPublicJobHtml(html, "51JOB", "https://jobs.51job.com/shanghai/123456.html"), isFailure("login_required"));
+});
