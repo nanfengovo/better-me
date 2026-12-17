@@ -102,6 +102,24 @@ export function projectTrace(events: CareerTaskEvent[]) {
 
 export type Trace = ReturnType<typeof projectTrace>;
 
+export type InputDispatchState = "blocked_before_dispatch" | "response_received" | "unconfirmed";
+
+/** Input accounting can be recorded before a provider call. Only a linked provider receipt can confirm a response. */
+export function inputDispatchState(input: CareerTaskEvent, result?: CareerTaskEvent): InputDispatchState {
+  const receipt = result?.trace;
+  if (
+    input.kind === "model" && result?.kind === "receipt" && receipt?.resultOf === input.sequence
+    && receipt.generation === input.trace?.generation
+    && (receipt.outcome === "ok" || receipt.outcome === "incomplete" || receipt.inputTokens !== undefined || receipt.outputTokens !== undefined)
+  ) return "response_received";
+  if (input.kind === "decision" && input.trace?.outcome === "failed" && input.trace.context?.budget?.fits === false) {
+    return "blocked_before_dispatch";
+  }
+  return "unconfirmed";
+}
+
+
+
 /** Use a request or its own receipt. A review step refers to the last input before it. */
 export function relatedRequest(trace: Trace, sequence: number) {
   const selected = trace.byId.get(sequence);

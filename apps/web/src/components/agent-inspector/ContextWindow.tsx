@@ -44,7 +44,7 @@ export function ContextWindow({ trace, selected, t, onSelect }: {
     {gauge.overflow > 0 && <p className="ai-window-warn">{t(`超出输入上限 ${gauge.overflow.toLocaleString()} tok`, `${gauge.overflow.toLocaleString()} tok over the input limit`)}</p>}
     {bars.length > 1 && <>
       <div className="ai-between ai-window-head">
-        <strong>{t("请求时间线", "Requests")}</strong>
+        <strong>{t("上下文时间线", "Input history")}</strong>
         <div className="ai-pair" role="group">
           <button type="button" aria-pressed={mode === "total"} onClick={() => setMode("total")}>{t("总量", "Total")}</button>
           <button type="button" aria-pressed={mode === "delta"} onClick={() => setMode("delta")}>{t("增量", "Delta")}</button>

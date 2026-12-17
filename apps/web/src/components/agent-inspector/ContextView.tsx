@@ -4,7 +4,7 @@ import type { CareerTaskEvent, CareerTaskEventTrace } from "@better-me/agent-con
 import { useReducedMotion, type UiTranslator } from "../../lib/ui-preferences";
 import { eventTitle } from "./event-title";
 import type { ViewProps } from "./NodeDetails";
-import { eventTime, relatedRequest } from "./trace-model";
+import { eventTime, inputDispatchState, relatedRequest, type InputDispatchState } from "./trace-model";
 import { SourceList } from "./SourceList";
 import { ContextWindow } from "./ContextWindow";
 
@@ -31,7 +31,7 @@ function packingReason(reason: string | undefined, t: UiTranslator) {
     case "source_handles":
       return t("岗位或简历里已有原文，重复摘录改为证据引用。", "The job or resume already contains this text. References replace duplicate excerpts.");
     case "ranked_passages":
-      return t("优先送入相关段落，其余内容保留回读索引。", "The most relevant passages were included. The rest can be read using the retained index.");
+      return t("组装时优先保留相关段落，其余内容保留回读索引。", "The most relevant passages were included. The rest can be read using the retained index.");
     case "receipt_reference":
       return t("工具长回执改用摘要和引用，完整记录保存在本次任务中。", "A summary and reference replace the long tool result. The full receipt stays with this task.");
   }
@@ -70,7 +70,12 @@ function method(part: Part, t: UiTranslator) {
   }
 }
 
-function Measures({ context, t }: { context: Context; t: UiTranslator }) {
+function Measures({ context, dispatch, t }: { context: Context; dispatch: InputDispatchState; t: UiTranslator }) {
+  const status = {
+    blocked_before_dispatch: t("超限，未发送", "Limit exceeded · not sent"),
+    response_received: t("模型已返回", "Model response received"),
+    unconfirmed: t("发送未确认", "Dispatch unconfirmed"),
+  }[dispatch];
   const { beforeBytes, afterBytes, parts, budget } = context;
   const scale = Math.max(beforeBytes, afterBytes, 1);
   const delta = beforeBytes - afterBytes;
@@ -83,14 +88,15 @@ function Measures({ context, t }: { context: Context; t: UiTranslator }) {
   const limit = budget?.windowTokens || budget?.inputLimit;
   return <section className="ai-measures">
     <div className="ai-between ai-sub">
-      <span>{t("候选材料 → 已送入", "Candidate material → Sent")}</span>
+      <span>{t("候选材料 → 已组装", "Candidate material → Prepared")}</span>
+      <span data-input-dispatch={dispatch}>{status}</span>
       <span className="ai-context-status">{delta > 0 ? t("已压缩", "Compressed") : delta === 0 ? t("原量保留", "Unchanged") : t("已补充", "Expanded")}</span>
     </div>
     <div className="ai-delta">
       {beforeBytes.toLocaleString()} <ArrowRight size={19} aria-hidden="true"/>
       <ByteChange before={beforeBytes} after={afterBytes}/>
       <small>{t("字节", "bytes")}</small>
-      {delta > 0 && <span title={t(`少送入 ${delta.toLocaleString()} 字节`, `${delta.toLocaleString()} fewer bytes`)}>{t("释放", "Saved")} {(delta * 100 / beforeBytes).toFixed(1)}%</span>}
+      {delta > 0 && <span title={t(`组装时减少 ${delta.toLocaleString()} 字节`, `${delta.toLocaleString()} fewer prepared bytes`)}>{t("释放", "Saved")} {(delta * 100 / beforeBytes).toFixed(1)}%</span>}
     </div>
     <div className="ai-stack" aria-hidden="true">
       {parts.map(part => <i key={part.kind} data-packed={part.afterBytes < part.beforeBytes}
@@ -146,7 +152,7 @@ function RequestHistory({ requests, selected, t, onSelect }: HistoryProps) {
   const active = (index - start) * 2 + 1;
   return <section className="ai-history">
     <div className="ai-between">
-      <strong>{t("上下文时间线", "Context history")} <small>{t("候选 / 送入 · 字节", "Before / sent · bytes")}</small></strong>
+      <strong>{t("上下文时间线", "Context history")} <small>{t("候选 / 组装 · 字节", "Before / prepared · bytes")}</small></strong>
       <div className="ai-pair">
         <button type="button" aria-pressed={!total} onClick={() => setTotal(false)}>{t("分项", "Parts")}</button>
         <button type="button" aria-pressed={total} onClick={() => setTotal(true)}>{t("总量", "Total")}</button>
@@ -184,7 +190,7 @@ function Requests({ requests, selected, t, onSelect }: HistoryProps) {
     <span>#{first.sequence}</span><strong>{eventTitle(first, t)}</strong><time dateTime={first.at}>{eventTime(first.at)}</time>
   </div>;
   if (requests.length > 3) return <label className="ai-request">
-    {t("模型请求", "Model request")}
+    {t("上下文记录", "Input record")}
     <select value={selected} onChange={event => onSelect(Number(event.target.value))}>
       {requests.map(item => <option value={item.sequence} key={item.sequence}>#{item.sequence} · {eventTitle(item, t)} · {eventTime(item.at)}</option>)}
     </select>
@@ -192,7 +198,7 @@ function Requests({ requests, selected, t, onSelect }: HistoryProps) {
   return <div className="ai-request-tabs">{requests.map((item, index) =>
     <button type="button" key={item.sequence} aria-pressed={item.sequence === selected} onClick={() => onSelect(item.sequence)}
       title={`#${item.sequence} · ${eventTime(item.at)}`}>
-      <strong>{t("请求", "Request")} {String(index + 1).padStart(2, "0")}</strong><span>{eventTitle(item, t)}</span>
+      <strong>{t("输入", "Input")} {String(index + 1).padStart(2, "0")}</strong><span>{eventTitle(item, t)}</span>
     </button>)}</div>;
 }
 
@@ -209,12 +215,14 @@ export function ContextView({ current, task, trace, onSelect, onTab, t }: ViewPr
       <button type="button" className="ai-action" onClick={() => onTab("trace")}>{t("查看执行轨迹", "View trace")}<ArrowUpRight size={13}/></button>
     </section>;
   }
-  const receipt = trace.byId.get(request.sequence)?.result?.trace ?? request.trace;
+  const result = trace.byId.get(request.sequence)?.result;
+  const dispatch = inputDispatchState(request, result);
+  const receipt = dispatch === "response_received" ? result?.trace : undefined;
   const history = { requests: trace.requests, selected: request.sequence, t, onSelect };
   return <div className="ai-context">
     <ContextWindow trace={trace} selected={request.sequence} t={t} onSelect={onSelect}/>
     <Requests {...history}/>
-    <Measures key={request.sequence} context={context} t={t}/>
+    <Measures key={request.sequence} context={context} dispatch={dispatch} t={t}/>
     <div className="ai-between ai-usage">
       <div className="ai-inline">
         {receipt?.inputTokens !== undefined && <span>{t("输入", "Input")} {receipt.inputTokens.toLocaleString()} tokens</span>}
@@ -226,7 +234,7 @@ export function ContextView({ current, task, trace, onSelect, onTab, t }: ViewPr
     </div>
     {history.requests.length > 1 && <RequestHistory {...history}/>}
     <div className="ai-between ai-section-label"><strong>{t("材料清单", "Input materials")}</strong><span className="ai-sub">{t("UTF-8 字节", "UTF-8 bytes")}</span></div>
-    <div className="ai-part ai-sub"><span>{t("来源", "Source")}</span><span>{t("处理方式", "Treatment")}</span><span>{t("候选", "Before")}</span><span>{t("送入", "Sent")}</span></div>
+    <div className="ai-part ai-sub"><span>{t("来源", "Source")}</span><span>{t("处理方式", "Treatment")}</span><span>{t("候选", "Before")}</span><span>{t("已组装", "Prepared")}</span></div>
     <div key={request.sequence}>
       {context.parts.map(part => {
         const [zh, en, color] = sections[part.kind];
