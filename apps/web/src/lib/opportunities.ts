@@ -97,6 +97,8 @@ export type Opportunity = OpportunityPosting & {
   unstarredAt?: string;
   /** Exact source identity used by the Agent, before opportunity URL normalization. */
   careerSourceUrl?: string;
+  /** Original requisition on this exact employer page. sourceJobId remains the Atlas identity. */
+  officialPostingId?: string;
   application: OpportunityApplication;
   materials: OpportunityMaterial[];
   jdSnapshots?: JobDescriptionSnapshot[];
@@ -106,8 +108,8 @@ export type Opportunity = OpportunityPosting & {
   updatedAt: string;
 };
 export type OpportunityLibrary = { schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7; revision: number; updatedAt: string; jobs: Opportunity[] };
-export type OpportunityInput = PostingInput & Pick<Opportunity, "deliveryPlans">;
-export type OpportunityPatch = Partial<Omit<Opportunity, "id" | "application" | "materials" | "jdSnapshots" | "decisions" | "careerSourceUrl" | "createdAt" | "updatedAt">>;
+export type OpportunityInput = PostingInput & Pick<Opportunity, "deliveryPlans" | "officialPostingId">;
+export type OpportunityPatch = Partial<Omit<Opportunity, "id" | "application" | "materials" | "jdSnapshots" | "decisions" | "careerSourceUrl" | "officialPostingId" | "createdAt" | "updatedAt">>;
 export type OpportunityFilters = {
   search?: string;
   bookmark?: "all" | "starred" | "unstarred";
@@ -548,6 +550,7 @@ function parseOpportunity(value: unknown): Opportunity {
     salaryText: text(job.salaryText, "薪资原文", 2_000),
     employmentType: choice(job.employmentType, ["social", "campus", "internship", "unknown"], "招聘类型"),
     sourceJobId: job.sourceJobId === undefined ? undefined : text(job.sourceJobId, "来源岗位编号", 300),
+    ...(job.officialPostingId === undefined ? {} : { officialPostingId: text(job.officialPostingId, "官网原始职位编号", 1000, true) }),
     sourcePublishedText: job.sourcePublishedText === undefined ? undefined : text(job.sourcePublishedText, "来源发布时间原文", 1_000),
     sourcePublishedAt: date(job.sourcePublishedAt, "来源发布时间", true),
     sourceUpdatedAt: date(job.sourceUpdatedAt, "平台更新时间", true),
@@ -714,12 +717,23 @@ export function createOpportunity(input: OpportunityInput, now?: string): Opport
   return parseOpportunity(job);
 }
 
-type OpportunitySource = Pick<OpportunityInput, "sourcePlatform" | "sourceJobId" | "sourceUrl"> & { careerSourceUrl?: string };
+type OpportunitySource = Pick<OpportunityInput, "sourcePlatform" | "sourceJobId" | "sourceUrl" | "officialPostingId"> & { careerSourceUrl?: string };
+
+// Match the two public Greenhouse hosts only at the comparison boundary. Keep the
+// original source, any other query parameters and historical library rows intact.
+const greenhousePosting = /^https:\/\/(?:job-)?boards\.greenhouse\.io\/([\w-]+)\/jobs\/([1-9]\d*)\/?(\?[^#]*)?$/;
+function comparablePostingUrl(value: string) {
+  return value.replace(greenhousePosting, "https://job-boards.greenhouse.io/$1/jobs/$2$3");
+}
 
 function scopedSourceId(input: OpportunitySource) {
   const id = input.sourceJobId?.trim();
   const platform = input.sourcePlatform?.trim().toLowerCase();
   if (!id || !platform || platform === "手动录入") return undefined;
+  if (platform === "greenhouse" && input.sourceUrl) {
+    const board = greenhousePosting.exec(input.sourceUrl);
+    if (board) return JSON.stringify([platform, board[1], id]);
+  }
   return JSON.stringify([platform, id]);
 }
 
@@ -737,23 +751,46 @@ function detailIdentity(input: OpportunitySource): string | undefined {
       || (name.toLowerCase() === "id" && /\/(?:job|position|posting|vacancy|requisition|detail)s?$/i.test(path))));
   const detailPath = /\/(?:jobs?|job[-_]details?|positions?|postings?|vacancies|openings?|requisitions?|roles?|offres?)\/(?:view\/)?[^/]+$/i.test(path)
     && !/\/(?:search|find|browse|list|all|index|view|results|openings|apply|detail)(?:\.html?)?$/i.test(path);
-  if (!recordParam && !detailPath && !/\/[\w-]*\d{6,}(?:\.html?)?$/i.test(path)) return undefined;
+  const atsPosting = url.hostname === "apply.workable.com" && /^\/[\w-]+\/j\/[a-z0-9]{6,}$/i.test(path)
+    || ["jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"].includes(url.hostname)
+      && /^\/[\w.-]+\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(path)
+    || url.hostname === "jobs.workable.com" && /^\/view\/[a-z0-9_-]{12,}(?:\/[^/]+)?$/i.test(path)
+    || url.hostname.endsWith(".myworkdayjobs.com") && /\/job\/(?:[^/]+\/)+[^/]+_[\w-]*\d+$/i.test(path);
+  if (!recordParam && !detailPath && !atsPosting && !/\/[\w-]*\d{6,}(?:\.html?)?$/i.test(path)) return undefined;
   return normalizeOpportunityUrl(raw) + (route === url ? "" : url.hash);
+}
+
+/** Cross the Atlas / board boundary only for a native identifier embedded in an official detail URL.
+ * The caller must additionally compare the entire normalized page, including the board tenant. */
+function directBoardRequisition(input: OpportunitySource) {
+  if (!input.sourceJobId || !input.sourceUrl) return;
+  const url = URL.parse(input.sourceUrl);
+  if (!url || url.protocol !== "https:" || url.port || url.username || url.password) return;
+  const id = input.sourceJobId.trim();
+  if (input.sourcePlatform?.trim().toLowerCase() === "greenhouse" && greenhousePosting.exec(url.href)?.[2] === id) return id;
+  if (input.sourcePlatform === "Lever" && ["jobs.lever.co", "jobs.eu.lever.co"].includes(url.hostname)
+    && /^\/[\w.-]+\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\/?$/i.test(url.pathname)
+    && url.pathname.replace(/\/$/, "").endsWith("/" + id)) return id;
 }
 
 function sourceMatches(jobs: readonly Opportunity[], input: OpportunitySource) {
   const identity = scopedSourceId(input);
   const exact = identity ? jobs.filter(job => scopedSourceId(job) === identity) : [];
   if (exact.length === 1) return exact;
-  const detail = detailIdentity(input);
-  if (!detail) return exact;
+  const rawDetail = detailIdentity(input);
+  if (!rawDetail) return exact;
+  const detail = comparablePostingUrl(rawDetail);
   const pool = exact.length ? exact : jobs;
   const baseUrl = detail.split("#", 1)[0];
+  const directId = directBoardRequisition(input);
   const byUrl = pool.filter(job => {
-    if (job.sourceUrl !== baseUrl) return false;
+    if (comparablePostingUrl(job.sourceUrl) !== baseUrl) return false;
+    if (input.officialPostingId && input.officialPostingId === directBoardRequisition(job)
+      || directId && directId === job.officialPostingId) return comparablePostingUrl(detailIdentity(job) ?? "") === detail;
+    if (input.officialPostingId && input.officialPostingId !== job.officialPostingId) return false;
     if (input.sourceJobId?.trim() && job.sourceJobId?.trim() && input.sourceJobId.trim() !== job.sourceJobId.trim()) return false;
     if (identity && scopedSourceId(job) && identity !== scopedSourceId(job)) return false;
-    return detailIdentity(job) === detail;
+    return comparablePostingUrl(detailIdentity(job) ?? "") === detail;
   });
   return byUrl.length ? byUrl : exact;
 }
@@ -766,9 +803,14 @@ export function findMatchingOpportunity(jobs: readonly Opportunity[], input: Opp
 export function addOpportunity(library: OpportunityLibrary, input: OpportunityInput, now?: string): { library: OpportunityLibrary; job: Opportunity; duplicate: boolean } {
   const job = createOpportunity(input, now);
   const matches = sourceMatches(library.jobs, job);
-  if (matches.length > 1) throw new Error("有多条相同来源记录，请在机会库核对岗位编号后再收藏。");
-  const [existing] = matches;
-  if (existing) return { library, job: existing, duplicate: true };
+  if (matches.length === 1) return { library, job: matches[0]!, duplicate: true };
+  // A legacy Greenhouse ID lacks a board. Never restore by that ID alone, but
+  // keep multiple ambiguous saved rows from being silently duplicated on save.
+  const legacyId = job.sourcePlatform.trim().toLowerCase() === "greenhouse" && directBoardRequisition(job)
+    ? scopedSourceId({ sourcePlatform: job.sourcePlatform, sourceJobId: job.sourceJobId }) : undefined;
+  if (matches.length > 1 || (legacyId && library.jobs.filter(row => scopedSourceId(row) === legacyId).length > 1)) {
+    throw new Error("有多条相同来源记录，请在机会库核对岗位编号后再收藏。");
+  }
   const result = parseLibrary({ ...library, updatedAt: job.updatedAt, jobs: [job, ...library.jobs] });
   return { library: result, job, duplicate: false };
 }
@@ -779,7 +821,11 @@ export function updateOpportunity(library: OpportunityLibrary, id: string, patch
   const jobs = library.jobs.map(job => {
     if (job.id !== id) return job;
     const careerSourceUrl = patch.sourceUrl !== undefined && patch.sourceUrl !== job.sourceUrl ? (patch.sourceUrl.trim() ? patch.sourceUrl : undefined) : job.careerSourceUrl;
-    const next = parseOpportunity({ ...job, ...patch, careerSourceUrl, id: job.id, application: job.application, materials: job.materials, jdSnapshots: job.jdSnapshots, decisions: job.decisions, createdAt: job.createdAt, updatedAt: at });
+    const changedSource = careerSourceUrl !== job.careerSourceUrl
+      || "sourceJobId" in patch && patch.sourceJobId !== job.sourceJobId
+      || "sourcePlatform" in patch && patch.sourcePlatform !== job.sourcePlatform;
+    const next = parseOpportunity({ ...job, ...patch, careerSourceUrl, officialPostingId: changedSource ? undefined : job.officialPostingId,
+      id: job.id, application: job.application, materials: job.materials, jdSnapshots: job.jdSnapshots, decisions: job.decisions, createdAt: job.createdAt, updatedAt: at });
     const nextId = scopedSourceId(next);
     if (nextId && scopedSourceId(job) !== nextId && library.jobs.some(item => item.id !== id && scopedSourceId(item) === nextId)) {
       throw new Error("机会库存在相同来源岗位编号，请先核对重复岗位。");

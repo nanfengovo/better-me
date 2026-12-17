@@ -10,6 +10,70 @@ const later = "2026-12-12T00:00:00Z";
 const role = { company: "合成技术公司", title: "Engineer", description: "Original JD" };
 const source = { sourcePlatform: "Example", sourceJobId: "job-01", sourceUrl: "https://example.com/jobs/demo" };
 
+test("direct board and official discovery share only the same original board, URL and requisition", () => {
+  for (const [platform, id, page] of [
+    ["Greenhouse", "42", "https://job-boards.greenhouse.io/example/jobs/42"],
+    ["Lever", "1c89ce8f-6c5c-4cc5-b68c-648bd859eacd", "https://jobs.lever.co/example/1c89ce8f-6c5c-4cc5-b68c-648bd859eacd"],
+  ] as const) {
+    const direct = { ...role, sourcePlatform: platform, sourceUrl: page, sourceJobId: id };
+    const indexed = { ...role, sourcePlatform: "企业官网", sourceUrl: page, sourceJobId: "job-canonical", officialPostingId: id };
+    for (const [a, b] of [[direct, indexed], [indexed, direct]] as const) {
+      const { library, job } = addOpportunity(emptyOpportunityLibrary(), a, first);
+      const before = updateApplication(library, job.id, { stage: "saved", notes: "Keep my follow-up" });
+      const parsed = importOpportunityJson(exportOpportunityJson(before));
+      const next = addOpportunity(parsed, b, later);
+      assert.equal(next.duplicate, true);
+      assert.deepEqual(next.library.jobs, parsed.jobs);
+      assert.equal(next.job.id, job.id);
+      assert.equal(next.job.application.notes, "Keep my follow-up");
+      assert.equal(findMatchingOpportunity(parsed.jobs, { sourceUrl: page, officialPostingId: id })?.id, job.id);
+      assert.equal(findMatchingOpportunity(parsed.jobs, { sourceUrl: page, officialPostingId: "other" }), undefined);
+      assert.equal(findMatchingOpportunity(parsed.jobs, { ...b, sourceUrl: page.replace("example", "other") }), undefined);
+    }
+    const record = addOpportunity(emptyOpportunityLibrary(), indexed, first);
+    const changed = updateOpportunity(record.library, record.job.id, { sourceUrl: page.replace("example", "other") }, later);
+    assert.equal(changed.jobs[0]!.officialPostingId, undefined);
+  }
+});
+
+test("Greenhouse aliases preserve the exact saved record without joining different tenants or IDs", () => {
+  const original = "https://boards.greenhouse.io/example/jobs/42/";
+  const moved = "https://job-boards.greenhouse.io/example/jobs/42";
+  const direct = { ...role, sourcePlatform: "Greenhouse", sourceJobId: "42", sourceUrl: original };
+  const official = { ...role, sourcePlatform: "企业官网", sourceJobId: "canonical", officialPostingId: "42", sourceUrl: moved };
+  for (const [a, b] of [[direct, official], [official, direct]] as const) {
+    const saved = addOpportunity(emptyOpportunityLibrary(), a, first);
+    const current = updateApplication(saved.library, saved.job.id, { stage: "interview", notes: "Keep this record" });
+    const next = addOpportunity(current, b, later);
+    assert.equal(next.library, current);
+    assert.equal(next.job.id, saved.job.id);
+    assert.equal(next.job.application.notes, "Keep this record");
+    assert.equal(next.job.sourceUrl, a.sourceUrl);
+    assert.equal(findMatchingOpportunity(current.jobs, { ...b, sourceUrl: b.sourceUrl.replace("example", "another") }), undefined);
+  }
+  const initial = addOpportunity(emptyOpportunityLibrary(), direct, first);
+  assert.equal(findMatchingOpportunity(initial.library.jobs, { ...direct, sourceUrl: moved.replace("example", "other") }), undefined);
+  assert.equal(findMatchingOpportunity(initial.library.jobs, { ...official, officialPostingId: "43" }), undefined);
+  assert.equal(findMatchingOpportunity(initial.library.jobs, { ...official, sourceUrl: moved + "?job_id=43" }), undefined);
+  assert.equal(findMatchingOpportunity(initial.library.jobs, { ...official, sourceUrl: moved.replace("greenhouse.io", "greenhouse.io.example.org") }), undefined);
+});
+
+test("a public Greenhouse save protects ambiguous legacy IDs without merging tenants or overriding a known board", () => {
+  const input = { ...role, sourcePlatform: "Greenhouse", sourceJobId: "42", sourceUrl: "https://job-boards.greenhouse.io/example/jobs/42" };
+  const saved = (sourceUrl: string) => addOpportunity(emptyOpportunityLibrary(), { ...input, sourceUrl }, first).job;
+  const legacy = saved("https://careers.example.invalid/jobs/old");
+  const other = saved("https://boards.greenhouse.io/other/jobs/42");
+  const one = { ...emptyOpportunityLibrary(), jobs: [legacy, other] };
+  assert.equal(addOpportunity(one, input, later).duplicate, false);
+  const ambiguous = { ...one, jobs: [...one.jobs, saved("https://careers.example.invalid/jobs/previous")] };
+  assert.throws(() => addOpportunity(ambiguous, input, later), /核对岗位编号/);
+  assert.throws(() => addOpportunity(ambiguous, { ...input, sourcePlatform: "greenhouse" }, later), /核对岗位编号/);
+  const exact = saved("https://boards.greenhouse.io/example/jobs/42");
+  const withExact = { ...ambiguous, jobs: [...ambiguous.jobs, exact] };
+  assert.equal(addOpportunity(withExact, input, later).job.id, exact.id);
+  assert.equal(addOpportunity(ambiguous, { ...input, sourceJobId: "43", sourceUrl: input.sourceUrl.replace("/42", "/43") }, later).duplicate, false);
+});
+
 test("the full JD is frozen once per source revision without changing the application", () => {
   const description = "  Original\n" + "X".repeat(90_000) + "\n结尾  ";
   const sourceUrl = source.sourceUrl + "?utm_source=first#section";
