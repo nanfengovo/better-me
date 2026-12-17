@@ -28,6 +28,7 @@ import type { CodingLeases } from "../sandbox/coding-leases.js";
 import { CodingTaskService } from "../sandbox/coding-tasks.js";
 import type { ServerOptions } from "../server.js";
 import { measureToolGeneration, meteredCodingGenerator, meteredToolBuilder } from "../tasks/metered-adapters.js";
+import { handleAtlasTranslation } from "./atlas-translation-routes.js";
 import { handleCoveRoutes } from "./cove-routes.js";
 import { capabilitySessionDigest, jsonResponse, readBody } from "./transport.js";
 
@@ -60,6 +61,10 @@ export async function handleOwnerDomainRoutes(
   const sessionId = capabilitySessionDigest(req.headers.cookie);
   const lease = { session: sessionId, valid: isCurrentOwner };
 
+  if (pathname === "/api/v1/agent/atlas/translate") {
+    await handleAtlasTranslation(req, res, owner.modelUsage, isCurrentOwner);
+    return true;
+  }
   if (pathname.startsWith("/api/v1/agent/cove/")) {
     await handleCoveRoutes(req, res, pathname, owner.modelUsage, isCurrentOwner);
     return true;
