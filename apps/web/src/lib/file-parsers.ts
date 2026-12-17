@@ -1,4 +1,4 @@
-import { readResumeImage, resolveImageCrop } from "./resume-image";
+import { readResumeImage, resolveImageCrop, resumeImageMime } from "./resume-image";
 import type { PdfAtsPreflightReport } from "./pdf-ats-preflight";
 
 export interface ExtractedFileResult {
@@ -8,6 +8,7 @@ export interface ExtractedFileResult {
   isScannedPdf: boolean;
   pageImages: string[];
   detectedAvatars: string[];
+  skippedExternalAvatar?: boolean;
   charCount: number;
   numPages?: number;
   /** Original one-based PDF page numbers whose visual content needs recognition. */
@@ -223,33 +224,51 @@ async function extractFromDoc(file: File): Promise<ExtractedFileResult> {
   };
 }
 
-/**
- * HTML resume extraction with DOM formatting and image extraction
- */
+/** Never turn a document-provided URL into a request from the review or resume UI. */
+export function embeddedResumePhoto(source: string): string | undefined {
+  const prefix = /^data:image\/(png|jpe?g|webp|gif|bmp|avif);base64,/i.exec(source);
+  if (!prefix?.[1]) return;
+  // Some resume exporters fold Base64 lines. Never normalize the URL prefix.
+  const payload = source.slice(prefix[0].length).replace(/[ \t\r\n\f]/g, "");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload) || payload.length % 4 === 1) return;
+  try {
+    const header = atob(payload.slice(0, 24));
+    const mime = prefix[1].toLowerCase();
+    const valid = mime === "gif" ? /^GIF8[79]a/.test(header)
+      : mime === "bmp" ? header.startsWith("BM")
+      : mime === "avif" ? /^ftypavi[fs]/.test(header.slice(4))
+      : resumeImageMime(Uint8Array.from(header, c => c.charCodeAt(0))) === `image/${mime === "jpg" ? "jpeg" : mime}`;
+    if (valid) return prefix[0] + payload;
+  } catch {
+    return;
+  }
+}
+
 async function extractFromHtml(file: File): Promise<ExtractedFileResult> {
-  const htmlContent = await file.text();
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(htmlContent, "text/html");
+  // Parse into inert template content and never attach any of its nodes to a live document.
+  const template = document.createElement("template");
+  template.innerHTML = await file.text();
+  const doc = template.content;
+  doc.querySelectorAll("script, style, link, meta, title, noscript, iframe, object, embed").forEach(el => el.remove());
 
   const detectedAvatars: string[] = [];
+  let skippedExternalAvatar = false;
   doc.querySelectorAll("img").forEach((img) => {
-    const src = img.getAttribute("src");
-    if (src && (src.startsWith("data:image/") || src.startsWith("http") || src.startsWith("blob:"))) {
-      detectedAvatars.push(src);
-    }
+    const src = img.getAttribute("src")?.trim();
+    const photo = src && embeddedResumePhoto(src);
+    if (photo) detectedAvatars.push(photo);
+    else if (src || img.hasAttribute("srcset")) skippedExternalAvatar = true;
   });
 
-  // Remove scripts, styles, metadata
-  doc.querySelectorAll("script, style, link, meta, noscript").forEach((el) => el.remove());
-
   // Replace block elements with line breaks before text extraction
+  doc.querySelectorAll("br").forEach(el => el.replaceWith("\n"));
   const blocks = doc.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, tr, div, section, article");
   blocks.forEach((el) => {
     el.prepend(document.createTextNode("\n"));
     el.append(document.createTextNode("\n"));
   });
 
-  const rawText = (doc.body.textContent || "")
+  const rawText = (doc.textContent || "")
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean)
@@ -262,6 +281,7 @@ async function extractFromHtml(file: File): Promise<ExtractedFileResult> {
     isScannedPdf: false,
     pageImages: [],
     detectedAvatars,
+    ...(skippedExternalAvatar ? { skippedExternalAvatar } : {}),
     charCount: rawText.length,
   };
 }

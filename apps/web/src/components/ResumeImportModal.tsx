@@ -1,4 +1,4 @@
-import { useUiPreferences } from "../lib/ui-preferences";
+import { useUiPreferences, type UiTranslator } from "../lib/ui-preferences";
 import { trapDialogTab } from "../lib/dialog-focus";
 import { useState, useRef, useEffect } from "react";
 import {
@@ -14,6 +14,7 @@ import { readRuntimeConnection } from "../lib/runtime-connection";
 import { createCropTaskRunner } from "../lib/resume-image";
 import {
   extractTextFromFile,
+  embeddedResumePhoto,
   type ExtractedFileResult,
   cropImageRegion,
   cropBboxFromImage,
@@ -24,18 +25,32 @@ import {
   CheckCircle2,
   AlertTriangle,
   Sparkles,
-  Bot,
+  ClipboardPaste,
   Eye,
   RotateCw,
   X,
   ArrowRight,
   Download,
-  FileCode,
   User,
   Camera,
   Crop,
   Check,
 } from "lucide-react";
+
+const MAX_PASTE_CHARS = 64_000;
+
+// Core returns Chinese diagnostics. Keep unknown messages and the exported originals intact.
+function displayImportWarning(message: string, t: UiTranslator) {
+  if (message.startsWith("离线规则不会补造缺失信息")) {
+    return t(message, "Offline rules leave missing details blank. Check names, titles, and which role each item belongs to. Verify all numbers before using them.");
+  }
+  if (message.startsWith("未识别出姓名")) return t(message, "Name not detected. Replace the placeholder with your name.");
+  const empty = /^有 (\d+) 段经历只识别到日期、单位和职位/.exec(message);
+  if (empty) return t(message, `Only dates, employer and title were found for ${empty[1]} entries. Compare with the original and add missing details.`);
+  const lines = /^有 (\d+) 行未结构化/.exec(message);
+  if (lines) return t(message, `${lines[1]} lines need review. They stay with the source text and won’t appear on your public resume automatically.`);
+  return message;
+}
 
 export interface ResumeImportModalProps {
   isOpen: boolean;
@@ -59,6 +74,8 @@ export function ResumeImportModal({
   const { t } = useUiPreferences();
 
   const [dragActive, setDragActive] = useState(false);
+  // null selects file import. A pasted draft stays editable until the source changes.
+  const [pasteText, setPasteText] = useState<string | null>(null);
   const [extracted, setExtracted] = useState<ExtractedFileResult | null>(null);
   const fileDate = useRef<string | undefined>(undefined);
   const [isExtracting, setIsExtracting] = useState(false);
@@ -66,6 +83,7 @@ export function ResumeImportModal({
 
   // Avatar state
   const [customAvatar, setCustomAvatar] = useState<string | null>(null);
+  const [skippedPhoto, setSkippedPhoto] = useState(false);
   const [isCropperOpen, setIsCropperOpen] = useState(false);
   const [isRegionCropperOpen, setIsRegionCropperOpen] = useState(false);
   const [cropFileOperation, setCropFileOperation] = useState(0);
@@ -85,6 +103,14 @@ export function ResumeImportModal({
   const avatarOperationRef = useRef(0);
   const avatarChoiceRef = useRef<{ value: string | null; changed: boolean }>({ value: null, changed: false });
 
+  function withLocalPhotoOnly(facts: FactBase): FactBase {
+    const photo = facts.profile.avatarUrl;
+    if (photo === undefined) return facts;
+    const avatarUrl = embeddedResumePhoto(photo);
+    if (!avatarUrl) setSkippedPhoto(true);
+    return { ...facts, profile: { ...facts.profile, avatarUrl } };
+  }
+
   function chooseAvatar(value: string | null) {
     avatarOperationRef.current += 1;
     avatarChoiceRef.current = { value, changed: true };
@@ -98,6 +124,10 @@ export function ResumeImportModal({
   const [previewTab, setPreviewTab] = useState<"text" | "images">("text");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileButtonRef = useRef<HTMLButtonElement>(null);
+  const pasteRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLParagraphElement>(null);
+  const reviewRef = useRef<HTMLHeadingElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!isOpen) return;
@@ -116,50 +146,69 @@ export function ResumeImportModal({
     setParseError(t("已停止接收结果，已读取内容保留。已发出的请求可能仍在运行，不会自动采用。", "Stopped accepting results; extracted content is retained. An already sent request may still run; its result will not be adopted."));
   }
 
-  // Reset state on modal open/close
-  useEffect(() => {
-    if (!isOpen) {
-      operationRef.current += 1;
-      avatarOperationRef.current += 1;
-      avatarChoiceRef.current = { value: null, changed: false };
-      setExtracted(null);
-      setParsedFactBase(null);
-      setExtractError(null);
-      setParseError(null);
-      setCustomAvatar(null);
-      setIsCropperOpen(false);
-      setIsRegionCropperOpen(false);
-      setRecognitionImage(null);
-      setIsExtracting(false);
-      setIsParsing(false);
-      setIsImporting(false);
-      setParseWarnings([]);
-      setUnparsedLines([]);
-      setOcrText("");
-    }
-  }, [isOpen]);
-
-  if (!isOpen) return null;
-
-  async function handleFileProcess(file: File) {
-    if (isImporting) return;
-    const operation = ++operationRef.current;
-    fileDate.current = Number.isFinite(file.lastModified) && file.lastModified > 0 ? new Date(file.lastModified).toISOString() : undefined;
+  function resetSource(draft: string | null = null) {
+    operationRef.current += 1;
+    fileDate.current = undefined;
     avatarOperationRef.current += 1;
     avatarChoiceRef.current = { value: null, changed: false };
-    setIsExtracting(true);
+    setPasteText(draft);
+    setDragActive(false);
+    setIsExtracting(false);
     setExtracted(null);
+    setPreviewTab("text");
     setIsParsing(false);
+    setParseStatusMsg("");
     setExtractError(null);
     setParsedFactBase(null);
     setParseError(null);
     setCustomAvatar(null);
+    setSkippedPhoto(false);
     setRecognitionImage(null);
     setIsCropperOpen(false);
     setIsRegionCropperOpen(false);
     setParseWarnings([]);
     setUnparsedLines([]);
     setOcrText("");
+  }
+
+  useEffect(() => {
+    if (!isOpen) {
+      resetSource();
+      setIsImporting(false);
+    }
+  }, [isOpen]);
+
+  const step = parsedFactBase ? "review" : extracted ? "preview" : pasteText !== null ? "paste" : "file";
+  useEffect(() => {
+    if (!isOpen) return;
+    if (step === "review") {
+      reviewRef.current?.focus();
+      reviewRef.current?.scrollIntoView({ block: "start" });
+    } else if (step === "preview") previewRef.current?.focus();
+    else if (step === "paste") pasteRef.current?.focus();
+    else fileButtonRef.current?.focus();
+  }, [isOpen, step]);
+
+  if (!isOpen) return null;
+
+  const tooLong = (pasteText?.length ?? 0) > MAX_PASTE_CHARS;
+  const canPreview = !tooLong && Boolean(pasteText?.trim());
+  function continuePaste(offline: boolean) {
+    if (!canPreview || pasteText === null || step !== "paste") return;
+    const source: ExtractedFileResult = {
+      fileName: t("粘贴的简历.txt", "Pasted resume.txt"), fileType: "txt", rawText: pasteText,
+      isScannedPdf: false, pageImages: [], detectedAvatars: [], charCount: pasteText.length,
+    };
+    setExtracted(source);
+    if (offline) handleHeuristicParse(source);
+  }
+
+  async function handleFileProcess(file: File) {
+    if (isImporting) return;
+    resetSource();
+    const operation = operationRef.current;
+    fileDate.current = Number.isFinite(file.lastModified) && file.lastModified > 0 ? new Date(file.lastModified).toISOString() : undefined;
+    setIsExtracting(true);
 
     try {
       // Check if it's directly JSON
@@ -167,7 +216,7 @@ export function ResumeImportModal({
         const text = await file.text();
         if (operation !== operationRef.current) return;
         const imported = parseResumeImportJson(text, file.name);
-        const fb = imported.factBase;
+        const fb = withLocalPhotoOnly(imported.factBase);
         setExtracted({ fileName: file.name, fileType: "json", rawText: text,
           isScannedPdf: false, pageImages: [], detectedAvatars: [], charCount: text.length });
         setCustomAvatar(fb.profile.avatarUrl ?? null);
@@ -180,10 +229,10 @@ export function ResumeImportModal({
 
       const res = await extractTextFromFile(file);
       if (operation !== operationRef.current) return;
-      setExtracted(res);
-      if (res.detectedAvatars && res.detectedAvatars.length > 0 && res.detectedAvatars[0]) {
-        setCustomAvatar(res.detectedAvatars[0]);
-      }
+      const detectedAvatars = res.detectedAvatars.map(embeddedResumePhoto).filter(photo => photo !== undefined);
+      setSkippedPhoto(Boolean(res.skippedExternalAvatar) || detectedAvatars.length < res.detectedAvatars.length);
+      setExtracted({ ...res, detectedAvatars });
+      setCustomAvatar(detectedAvatars[0] ?? null);
       if ((res.isScannedPdf || res.fileType === "image") && res.pageImages.length > 0) {
         setPreviewTab("images");
       } else {
@@ -268,7 +317,7 @@ export function ResumeImportModal({
         );
       }
       if (operation !== operationRef.current) return;
-      const result = diagnostics.factBase;
+      const result = withLocalPhotoOnly(diagnostics.factBase);
       const choice = avatarChoiceRef.current;
       if (choice.changed) {
         result.profile.avatarUrl = choice.value ?? undefined;
@@ -292,7 +341,11 @@ export function ResumeImportModal({
       if (operation !== operationRef.current) return;
       if (avatarChoiceRef.current.changed) result.profile.avatarUrl = avatarChoiceRef.current.value ?? undefined;
       setParsedFactBase(result);
-      setParseWarnings([t("AI 提取可能有遗漏或误识别，请逐项对照原文；新解析的量化指标均需你核实后才进入简历输出。", "AI extraction may omit or misread content. Compare each item with the original; newly parsed metrics require your verification before resume output."), ...diagnostics.warnings]);
+      setParseWarnings([
+        t("AI 提取可能有遗漏或误识别，请逐项对照原文；新解析的量化指标均需你核实后才进入简历输出。", "AI extraction may omit or misread content. Compare each item with the original; newly parsed metrics require your verification before resume output."),
+        t("模型提供的头像链接会被跳过。如需头像，可从本机上传。", "Photo links from the model are ignored. You can upload a photo from this device."),
+        ...diagnostics.warnings,
+      ]);
       setUnparsedLines(diagnostics.unparsedLines);
       setOcrText(diagnostics.ocrText ?? "");
     } catch (err) {
@@ -306,14 +359,14 @@ export function ResumeImportModal({
   }
 
   // Parse with offline rules
-  function handleHeuristicParse() {
-    if (!extracted || extracted.isScannedPdf || !extracted.rawText.trim()) return;
+  function handleHeuristicParse(source: ExtractedFileResult) {
+    if (source.isScannedPdf || !source.rawText.trim() || isParsing || isImporting) return;
     setIsParsing(true);
     setParseError(null);
     setParseStatusMsg(t("正在执行离线启发式规则解析…", "Parsing with offline heuristic rules…"));
 
     try {
-      const diagnostics = parseResumeHeuristicallyWithDiagnostics(extracted.rawText);
+      const diagnostics = parseResumeHeuristicallyWithDiagnostics(source.rawText);
       const result = diagnostics.factBase;
       if (customAvatar) {
         result.profile.avatarUrl = customAvatar;
@@ -322,7 +375,10 @@ export function ResumeImportModal({
       setParseWarnings(diagnostics.warnings);
       setUnparsedLines(diagnostics.unparsedLines);
     } catch (err) {
-      setParseError(t("离线解析遇到异常：", "Offline parsing error:") + (err instanceof Error ? err.message : String(err)));
+      const message = err instanceof Error ? err.message : String(err);
+      setParseError(message.startsWith("离线规则未识别到同时含明确起止月份")
+        ? t(message, "Offline parsing needs at least one entry with start and end months, employer and job title. Check the original text and try again.")
+        : t("离线解析遇到异常：", "Offline parsing error: ") + message);
     } finally {
       setIsParsing(false);
     }
@@ -410,9 +466,15 @@ export function ResumeImportModal({
     }
   })();
   const canUseAi = hasApiKey || isLoopbackOrLocalRuntime;
+  const canParseOffline = Boolean(extracted?.rawText.trim() && !extracted.isScannedPdf);
+  const offlineLabel = t("使用离线规则解析", "Parse with offline rules");
 
   return (
-    <dialog ref={dialogRef} tabIndex={-1} data-compact={!extracted ? "true" : undefined} onKeyDown={trapDialogTab} aria-labelledby="resume-import-title" onCancel={event => { event.preventDefault(); if (!isImporting) onClose(); }} className="resume-import-dialog">
+    <dialog ref={dialogRef} tabIndex={-1} data-compact={!extracted ? "true" : undefined} onKeyDown={trapDialogTab} aria-labelledby="resume-import-title"
+      onCancel={event => {
+        event.preventDefault();
+        if (!isImporting && !isCropperOpen && !isRegionCropperOpen) onClose();
+      }} className="resume-import-dialog">
       <div className={`flex w-full flex-col rounded-2xl bg-[var(--ui-surface)] shadow-2xl border border-[var(--ui-border)] overflow-hidden ${extracted ? "h-[90vh] max-h-[820px]" : "max-h-[86vh]"}`}>
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--ui-border)] px-5 py-3.5 bg-[var(--ui-surface-raised)]">
@@ -424,8 +486,8 @@ export function ResumeImportModal({
               <h2 id="resume-import-title" className="text-[15px] font-semibold text-[var(--ui-text)] leading-snug">
                 {t("导入简历与自动结构化", "Import and structure a resume")}
               </h2>
-              <p className="text-xs text-[var(--ui-text-muted)] mt-0.5 truncate">
-                {t("支持 PDF、Word、图片、HTML、MD、TXT · 结构化导入，原版式需另保留", "PDF, Word, images, HTML, MD & TXT · Structured import; keep original for layout")}
+              <p className="text-xs text-[var(--ui-text-muted)] mt-0.5">
+                {t("可离线解析，核对确认后才会保存。", "Parse offline. Review before saving.")}
               </p>
             </div>
           </div>
@@ -442,9 +504,9 @@ export function ResumeImportModal({
 
         {(isParsing || isExtracting) && <div className="workspace-notice" role="status"><button type="button" onClick={cancelPendingParse}>{t("停止等待，保留已读取内容", "Stop waiting; keep extracted content")}</button></div>}
         {/* Content Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {/* Step 1: Upload Dropzone if no file selected yet */}
-          {!extracted && (
+          {step === "file" && (
             <div className="space-y-3.5">
               <div
                 onDragEnter={handleDrag}
@@ -452,7 +514,7 @@ export function ResumeImportModal({
                 onDragOver={handleDrag}
                 onDrop={handleDrop}
                 onClick={() => { if (!isExtracting) fileInputRef.current?.click(); }}
-                className={`relative flex flex-col items-center justify-center rounded-xl border-[1.5px] border-dashed px-6 py-8 text-center transition cursor-pointer ${
+                className={`relative flex flex-col items-center justify-center rounded-xl border-[1.5px] border-dashed px-3 py-6 text-center transition cursor-pointer ${
                   dragActive
                     ? "border-[var(--ui-accent)] bg-[var(--ui-accent-soft)]"
                     : "border-[var(--ui-border-strong)] bg-[var(--ui-surface-raised)] hover:border-[var(--ui-accent)] hover:bg-[color-mix(in_srgb,var(--ui-accent-soft)_38%,var(--ui-surface-raised))]"
@@ -469,16 +531,28 @@ export function ResumeImportModal({
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--ui-surface)] text-[var(--ui-accent)] mb-3.5 border border-[var(--ui-border)] shadow-2xs">
                   <UploadCloud className="h-5 w-5" />
                 </div>
-                <button
-                  type="button"
-                  className="studio-button primary"
-                  disabled={isExtracting}
-                  onClick={(event) => { event.stopPropagation(); fileInputRef.current?.click(); }}
-                >
-                  {t("选择简历文件（也可拖放至此）", "Choose a resume file (or drop it here)")}
-                </button>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <button
+                    ref={fileButtonRef}
+                    type="button"
+                    className="studio-button primary"
+                    disabled={isExtracting}
+                    onClick={event => { event.stopPropagation(); fileInputRef.current?.click(); }}
+                  >
+                    {t("选择简历文件（也可拖放至此）", "Choose a resume file (or drop it here)")}
+                  </button>
+                  <button
+                    type="button"
+                    className="studio-button"
+                    disabled={isExtracting}
+                    onClick={event => { event.stopPropagation(); resetSource(""); }}
+                  >
+                    <ClipboardPaste className="h-4 w-4" />
+                    {t("粘贴简历文本", "Paste resume text")}
+                  </button>
+                </div>
                 <p className="text-xs text-[var(--ui-text-secondary)] max-w-md mt-3 mb-4 leading-relaxed">
-                  {t("提取文本后可选择离线规则或 AI 解析，核对后保存为结构化事实库（FactBase）。", "Extract text, choose offline or AI parsing, then review before saving to your FactBase.")}
+                  {t("图片和扫描件需视觉模型识别，也可直接粘贴文字。", "Images and scans need a vision model. You can also paste the text directly.")}
                 </p>
 
                 {/* Supported Formats */}
@@ -520,7 +594,52 @@ export function ResumeImportModal({
             </div>
           )}
 
-          {/* Step 2 & 3: File Extracted Details & Strategy */}
+          {step === "paste" && pasteText !== null && (
+            <div className="space-y-2 text-xs text-[var(--ui-text-secondary)]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="resume-paste-text" className="text-sm font-semibold text-[var(--ui-text)]">
+                  {t("简历正文", "Resume text")}
+                </label>
+                <button type="button" className="studio-button" onClick={() => resetSource()}>
+                  {t("返回文件导入", "Back to file import")}
+                </button>
+              </div>
+              <textarea
+                id="resume-paste-text"
+                ref={pasteRef}
+                value={pasteText}
+                onChange={event => setPasteText(event.target.value)}
+                onKeyDown={event => {
+                  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    continuePaste(false);
+                  }
+                }}
+                aria-keyshortcuts="Control+Enter Meta+Enter"
+                aria-describedby="resume-paste-hint resume-paste-count"
+                aria-invalid={pasteText.length > 0 && !canPreview}
+                spellCheck={false}
+                autoComplete="off"
+                rows={8}
+                className="block w-full resize-y rounded-lg border border-[var(--ui-border-strong)] bg-[var(--ui-input)] p-3 text-sm leading-relaxed text-[var(--ui-text)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ui-focus)]"
+                placeholder={t("请粘贴简历正文，保留分段和换行", "Paste your resume text with the original line breaks")}
+              />
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <p id="resume-paste-hint" role="status" className="min-w-0 flex-1 leading-relaxed">
+                  {tooLong
+                    ? t("文本过长，请缩短后再继续。", "This text is too long. Shorten it to continue.")
+                    : !canPreview
+                      ? t("请粘贴简历正文，至少包含一段经历的起止月份、单位和职位。", "Paste your resume text with dates, employer and title for at least one role.")
+                      : t("按 Ctrl / ⌘ + Enter 预览原文", "Press Ctrl / ⌘ + Enter to preview")}
+                </p>
+                <span id="resume-paste-count" className="tabular-nums">
+                  {pasteText.length.toLocaleString("en-US")} / {MAX_PASTE_CHARS.toLocaleString("en-US")} {t("字符", "characters")}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Step 2 & 3: Source preview and review */}
           {extracted && (
             <div className="space-y-4">
               {/* File Info Bar */}
@@ -530,7 +649,7 @@ export function ResumeImportModal({
                     {extracted.fileType}
                   </div>
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 truncate">
+                    <p ref={previewRef} tabIndex={-1} className="text-xs font-bold text-slate-900 truncate">
                       {extracted.fileName}
                     </p>
                     <p className="text-[11px] text-slate-500">
@@ -552,23 +671,11 @@ export function ResumeImportModal({
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      operationRef.current += 1;
-                      avatarOperationRef.current += 1;
-                      avatarChoiceRef.current = { value: null, changed: false };
-                      setExtracted(null);
-                      setParsedFactBase(null);
-                      setIsParsing(false);
-                      setCustomAvatar(null);
-                      setParseError(null);
-                      setParseWarnings([]);
-                      setUnparsedLines([]);
-                      setIsCropperOpen(false);
-                    }}
+                    onClick={() => resetSource(pasteText)}
                     disabled={isImporting}
                     className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 transition"
                   >
-                    {t("重新上传", "Upload another file")}
+                    {pasteText !== null ? t("编辑文本", "Edit text") : t("重新上传", "Upload another file")}
                   </button>
                 </div>
               </div>
@@ -602,7 +709,9 @@ export function ResumeImportModal({
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       {customAvatar
                         ? t("已就绪，导入后将展示在简历右上角（纯净打印自适应）", "Ready. The photo appears in the resume after import and adapts to print output.")
-                        : t("若文档内有证件照，可点击右侧「从简历裁剪头像」直接框选，或本地上传", "Use Crop photo from resume to select a photo in the document, or upload one from this computer.")}
+                        : extracted.pageImages.length > 0
+                          ? t("可从简历裁剪照片，或本地上传。", "Crop a photo from the resume or upload one.")
+                          : t("可从本机上传照片，也可跳过。", "Optional. Upload a photo from this device.")}
                     </p>
                     {extracted.detectedAvatars && extracted.detectedAvatars.length > 1 && (
                       <div className="flex items-center gap-1.5 mt-2">
@@ -631,7 +740,7 @@ export function ResumeImportModal({
                   {extracted.pageImages && extracted.pageImages.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => { setCropFileOperation(operationRef.current); setIsCropperOpen(true); }}
+                      onClick={event => { event.currentTarget.focus(); setCropFileOperation(operationRef.current); setIsCropperOpen(true); }}
                       className="flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50/80 px-2.5 py-1 text-xs font-semibold text-blue-700 shadow-2xs hover:bg-blue-100 transition"
                       title={t("直接在简历第 1 页上框选截取证件照", "Select and crop a photo on the resume's first page")}
                     >
@@ -669,7 +778,7 @@ export function ResumeImportModal({
               {extracted.fileType === "image" && <div className="rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-900 space-y-2">
                 <p className="font-semibold">{t("图片简历：尚未识别文字，需要支持图片输入的模型。离线文字规则不适用。", "Image resume: text has not been recognized. Use a model that accepts images; offline text rules do not apply.")}</p>
                 <p>{t("手机截图请裁剪到简历正文，排除状态栏、登录横幅和工具栏；可放大原图核对清晰度。点击解析才会将所选图像发往当前模型服务商。", "Crop phone screenshots to the resume content, excluding status bars, login banners and toolbars. Zoom in to check clarity. The selected image is sent to your provider only when you start parsing.")}</p>
-                <div className="flex flex-wrap gap-2"><button type="button" disabled={isParsing || isImporting} className="rounded border border-blue-300 bg-white px-3 py-1.5" onClick={() => { setCropFileOperation(operationRef.current); setIsRegionCropperOpen(true); }}>{t("裁剪简历识别区域", "Crop recognition area")}</button>{recognitionImage && <button type="button" disabled={isParsing || isImporting} className="rounded border border-blue-300 bg-white px-3 py-1.5" onClick={() => { setRecognitionImage(null); setParsedFactBase(null); setUnparsedLines([]); setParseWarnings([]); }}>{t("恢复整张图片识别", "Use the full image")}</button>}</div>
+                <div className="flex flex-wrap gap-2"><button type="button" disabled={isParsing || isImporting} className="rounded border border-blue-300 bg-white px-3 py-1.5" onClick={event => { event.currentTarget.focus(); setCropFileOperation(operationRef.current); setIsRegionCropperOpen(true); }}>{t("裁剪简历识别区域", "Crop recognition area")}</button>{recognitionImage && <button type="button" disabled={isParsing || isImporting} className="rounded border border-blue-300 bg-white px-3 py-1.5" onClick={() => { setRecognitionImage(null); setParsedFactBase(null); setUnparsedLines([]); setParseWarnings([]); }}>{t("恢复整张图片识别", "Use the full image")}</button>}</div>
                 {recognitionImage && <p>{t("已选择裁剪区域；本次视觉解析仅发送此区域，原图保留用于核对。", "A crop is selected. Vision parsing sends only this region; the original stays available for review.")}</p>}
               </div>}
 
@@ -767,7 +876,7 @@ export function ResumeImportModal({
                       }`}
                     >
                       <FileText className="h-3.5 w-3.5" />
-                      <span>{t("提取文本排版预览", "Extracted text preview")}</span>
+                      <span>{pasteText !== null ? t("粘贴原文", "Pasted text") : t("提取文本排版预览", "Extracted text preview")}</span>
                     </button>
                     {extracted.pageImages.length > 0 && (
                       <button
@@ -784,12 +893,12 @@ export function ResumeImportModal({
                       </button>
                     )}
                   </div>
-                  <span className="text-[11px] text-slate-400">{extracted.fileType === "image" ? t("图片不按文本解码", "Images are not decoded as text") : t("按文字位置重建阅读顺序，请对照原页", "Reading order reconstructed from text positions; compare with the original page")}</span>
+                  {extracted.pageImages.length > 0 && <span className="text-[11px] text-slate-500">{extracted.fileType === "image" ? t("图片不按文本解码", "Images are not decoded as text") : t("按文字位置重建阅读顺序，请对照原页", "Reading order reconstructed from text positions; compare with the original page")}</span>}
                 </div>
 
                 <div className="p-3 max-h-56 overflow-y-auto bg-slate-900/2">
                   {previewTab === "text" ? (
-                    <pre className="text-xs font-mono text-slate-700 whitespace-pre-wrap leading-relaxed select-text">
+                    <pre className="text-xs font-mono text-slate-700 whitespace-pre-wrap break-words leading-relaxed select-text">
                       {extracted.rawText || ocrText || t("（图片暂无文字层，请使用视觉解析后逐项核对）", "(No text layer. Use vision parsing and review each item.)")}
                     </pre>
                   ) : (
@@ -814,118 +923,19 @@ export function ResumeImportModal({
                 </div>
               </div>
 
-              {/* Parsing Action Area (If not parsed yet) */}
-              {!parsedFactBase && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
-                  <h4 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-blue-600" />
-                    <span>{t("选择解析方式转换为标准事实库 (FactBase)", "Choose a parser to create a standard fact base")}</span>
-                  </h4>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* Strategy A: AI Parsing */}
-                    <div className="flex flex-col justify-between rounded-xl border border-blue-200 bg-blue-50/40 p-3.5">
-                      <div className="space-y-1.5 mb-3">
-                        <div className="flex items-center gap-1.5 font-bold text-xs text-blue-900">
-                          <Bot className="h-4 w-4 text-blue-600" />
-                          <span>{t("AI 智能结构化解析 (推荐)", "AI structured parsing (recommended)")}</span>
-                        </div>
-                        <p className="text-[11px] text-slate-600 leading-relaxed">
-                          {t("调用所选模型提取姓名、经历、项目与要点，保留原文已有的中英文内容。缺失信息留待核对，不补造日期、职位或译文。", "Use the selected model to extract names, experience, projects and claims, preserving existing Chinese and English text. Missing details stay for review; dates, titles and translations are not invented.")}
-                        </p>
-                        <p className="text-[11px] break-words text-slate-600">{t("识别服务：", "Recognition provider:")}{llmConfig.provider} / {llmConfig.model}{t("。只在点击解析后发送当前文本或选定图像；图中的个人资料也会一并发送。", ". The text or selected images are sent only when parsing starts, including any personal information in those images.")}</p>
-                      </div>
-
-                      {canUseAi ? (
-                        <button
-                          type="button"
-                          disabled={isParsing}
-                          onClick={() => void handleAiParse()}
-                          className="flex items-center justify-center gap-1.5 w-full rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs py-2 shadow-xs transition disabled:opacity-60"
-                        >
-                          {isParsing ? (
-                            <>
-                              <RotateCw className="h-3.5 w-3.5 animate-spin" />
-                              <span>{t("AI 正在结构化提取…", "AI is extracting structured content…")}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Sparkles className="h-3.5 w-3.5" />
-                              <span>{t("开始 AI 智能解析", "Start AI parsing")}</span>
-                            </>
-                          )}
-                        </button>
-                      ) : (
-                        <div className="space-y-2">
-                          <p className="text-[11px] text-amber-700 bg-amber-50 p-2 rounded border border-amber-200">
-                            {t("尚未配置 AI API Key（支持免费 Gemini 或本地 Ollama）", "No AI API key configured (Gemini or local Ollama supported)")}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={onOpenAiConfig}
-                            className="w-full rounded-lg border border-blue-300 bg-white hover:bg-blue-50 text-blue-700 font-semibold text-xs py-1.5 transition"
-                          >
-                            {t("前往配置 AI Key", "Configure AI key")}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Strategy B: Offline Heuristic Parsing */}
-                    <div className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-3.5">
-                      <div className="space-y-1.5 mb-3">
-                        <div className="flex items-center gap-1.5 font-bold text-xs text-slate-800">
-                          <FileCode className="h-4 w-4 text-slate-600" />
-                          <span>{t("离线启发式规则解析", "Offline heuristic parsing")}</span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 leading-relaxed">
-                          {t("纯本地离线运行，无需任何 API Key 与网络请求。基于正则表达式与排版规则智能提取联系方式、履历与项目要点。", "Runs entirely on this computer without an API key or network requests. Uses text patterns and layout rules to extract contact details, experience and project claims.")}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={isParsing || extracted.isScannedPdf || !extracted.rawText.trim()}
-                        onClick={handleHeuristicParse}
-                        className="flex items-center justify-center gap-1.5 w-full rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs py-2 shadow-2xs transition disabled:opacity-60"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-slate-500" />
-                        <span>{extracted.rawText.trim() && !extracted.isScannedPdf ? t("使用离线规则解析", "Parse with offline rules") : t("图片 / 扫描件需视觉识别", "Images / scans require vision recognition")}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {isParsing && (
-                    <div className="flex items-center gap-2 p-3 rounded-lg bg-blue-50 border border-blue-100 text-xs text-blue-700 font-medium">
-                      <RotateCw className="h-4 w-4 animate-spin shrink-0 text-blue-600" />
-                      <span>{parseStatusMsg}</span>
-                    </div>
-                  )}
-
-                  {parseError && (
-                    <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-                      <div>
-                        <span className="font-semibold">{t("解析遇到问题：", "Parsing issue:")}</span>
-                        {parseError}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
               {/* Step 4: Parsed Result Preview & Confirm */}
               {parsedFactBase && (
                 <div className="rounded-xl border border-emerald-300 bg-emerald-50/50 p-4 space-y-3 animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-emerald-800 font-bold text-xs" role="status">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 ref={reviewRef} tabIndex={-1} className="flex scroll-mt-5 items-center gap-2 text-emerald-800 font-bold text-xs">
                       <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                       <span>{unparsedLines.length ? t("已解析部分内容，还有待补录原文。请逐项核对：", "Some content was parsed; other source text needs entry. Review each item:") : t("已生成结构化预览，请对照原文核对：", "Structured preview ready. Compare it with the original:")}</span>
-                    </div>
+                    </h3>
                     <button
                       type="button"
-                      onClick={() => setParsedFactBase(null)}
-                      className="text-[11px] text-slate-500 hover:text-slate-800 underline"
+                      disabled={isImporting}
+                      onClick={() => { setParsedFactBase(null); setParseError(null); setOcrText(""); }}
+                      className="min-h-6 shrink-0 text-xs text-slate-600 hover:text-slate-800 underline"
                     >
                       {t("重新选择方式解析", "Choose another parser")}
                     </button>
@@ -983,16 +993,15 @@ export function ResumeImportModal({
 
                   {parseWarnings.length > 0 && (
                     <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="status">
-                      <ul className="list-disc space-y-1 pl-4">{parseWarnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>
+                      <ul className="list-disc space-y-1 pl-4">{parseWarnings.map((warning, i) => <li key={i}>{displayImportWarning(warning, t)}</li>)}</ul>
                     </div>
                   )}
                   {unparsedLines.length > 0 && (
                     <details className="rounded-lg border border-amber-200 bg-white p-3 text-xs">
-                      <summary className="cursor-pointer font-semibold text-amber-900">{unparsedLines.length} {t("段待核对 / 补录，请对照原文件", "passages need review / entry; check the original file")}</summary>
+                      <summary className="cursor-pointer font-semibold text-amber-900">{unparsedLines.length} {t("段待核对 / 补录，请对照原文", "passages need review / entry. Check the original text.")}</summary>
                       <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-slate-700">{unparsedLines.join("\n")}</pre>
                     </details>
                   )}
-                  {parseError && <p className="text-xs text-rose-700" role="alert">{parseError}</p>}
 
                   {/* Summary list of experiences */}
                   {ocrText && <details className="rounded border border-blue-200 bg-white p-3 text-xs"><summary className="cursor-pointer font-medium">{t("查看 OCR 转录并对照原图（未核实）", "Review OCR transcription against the original (unverified)")}</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words">{ocrText}</pre></details>}
@@ -1023,39 +1032,86 @@ export function ResumeImportModal({
                     ))}
                   </div>
 
-                  <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-emerald-200/60">
-                    <p className="text-[11px] text-slate-500">
-                      {t("确认后将替换当前事实库和简历视图，请先备份已有内容。提取原文和待补录内容随本地文档及 JSON 备份保存，不进入对外简历；原 PDF / Word 的版式不会随结构化导入保留，请保留原文件。", "Confirmation replaces the current fact base and resume views; back up your work first. Source text and pending passages are kept in local documents and JSON backups, outside the public resume. Structured import does not preserve the original PDF / Word layout; keep that file.")}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleConfirmImport}
-                      disabled={isImporting}
-                      className="flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-4 py-2 shadow-xs transition"
-                    >
-                      <span>{isImporting ? t("正在保存…", "Saving…") : t("确认替换简历并选择下一步", "Replace resume and choose next step")}</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+                  <p className="border-t border-emerald-200 pt-2 text-xs text-slate-600">
+                    {t("原文和待补录内容保存在本地文档及 JSON 备份中，不进入对外简历。", "Source text and pending passages stay in local documents and JSON backups, outside the public resume.")}
+                    {pasteText === null && t("如需原版式，请保留原文件。", " Keep your file for its original layout.")}
+                  </p>
                 </div>
               )}
             </div>
           )}
         </div>
 
-        {/* Footer */}
-        <div className="border-t border-[var(--ui-border)] bg-[var(--ui-surface-raised)] px-5 py-3 flex items-center justify-between gap-4 text-[12px] text-[var(--ui-text-muted)]">
-          <span className="leading-snug">{t("本地保存 · 离线规则不联网 · AI 解析将文本或页面图片直发所选模型服务商", "Saved locally · Offline rules use no network · AI sends text or page images directly to your selected provider")}</span>
-          <button
-            type="button"
-            disabled={isImporting}
-            aria-label={t("关闭导入窗口", "Close import dialog")}
-            onClick={onClose}
-            className="shrink-0 rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--ui-text-secondary)] hover:bg-[var(--ui-hover)] hover:text-[var(--ui-text)] transition cursor-pointer"
-          >
-            {t("取消", "Cancel")}
-          </button>
-        </div>
+        {/* Keep the current action and its consequences visible while reviewing long resumes. */}
+        <footer className="shrink-0 space-y-2 border-t border-[var(--ui-border)] bg-[var(--ui-surface-raised)] px-4 py-3 text-xs text-[var(--ui-text-secondary)] sm:px-5">
+          {skippedPhoto && (
+            <p role="status">{t("已跳过外部图片或不支持的图片。如需头像，可从本机上传。", "Skipped external or unsupported images. You can upload a photo from this device.")}</p>
+          )}
+          {parseError && extracted && (
+            <p role="alert" className="max-h-20 overflow-y-auto break-words rounded-lg bg-rose-50 p-2 text-rose-800">{parseError}</p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p id="resume-import-notice" className="min-w-0 flex-auto basis-48 leading-relaxed [overflow-wrap:anywhere]">
+              {parsedFactBase ? (
+                <strong className="text-[var(--ui-text)]">
+                  {t("确认后将替换当前事实库和所有简历版本。请先备份已有内容。", "Confirming replaces the current fact base and all resume versions. Back up your work first.")}
+                </strong>
+              ) : isParsing ? parseStatusMsg : extracted && !canUseAi ? (
+                pasteText !== null
+                  ? t("配置 AI 会关闭导入窗口，之后需重新粘贴正文。", "AI setup closes this dialog. You’ll need to paste your text again.")
+                  : t("配置 AI 会关闭导入窗口，之后需重新选择文件。", "AI setup closes this dialog. You’ll need to select your file again.")
+              ) : extracted ? (
+                t(
+                  `离线解析不联网。点击 AI 解析会将正文或所选页面图片（含个人信息）发送至 ${llmConfig.provider} / ${llmConfig.model}。`,
+                  `Offline parsing uses no network. AI parsing sends text or selected images, including personal details, to ${llmConfig.provider} / ${llmConfig.model}.`,
+                )
+              ) : step === "paste" ? (
+                t("粘贴和离线解析不联网。", "Pasting and offline parsing stay on this device.")
+              ) : t("离线解析不联网。仅在点击 AI 解析后才向所选模型发送内容。", "Offline parsing stays on this device. Only AI parsing sends content to your chosen model.")}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" disabled={isImporting} aria-label={t("关闭导入窗口", "Close import dialog")} onClick={onClose} className="studio-button">
+                {t("取消", "Cancel")}
+              </button>
+              {step === "paste" && <>
+                <button type="button" className="studio-button" disabled={!canPreview} onClick={() => continuePaste(false)}>
+                  {t("继续预览", "Continue to preview")}
+                </button>
+                <button type="button" className="studio-button primary" disabled={!canPreview} onClick={() => continuePaste(true)}>
+                  <FileText className="h-4 w-4" />
+                  {offlineLabel}
+                </button>
+              </>}
+              {extracted && !parsedFactBase && <>
+                {canUseAi ? (
+                  <button type="button" className={canParseOffline ? "studio-button" : "studio-button primary"}
+                    aria-describedby="resume-import-notice" disabled={isParsing} onClick={event => { if (event.detail <= 1) void handleAiParse(); }}>
+                    {isParsing ? <RotateCw className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                    {isParsing ? t("正在解析…", "Parsing…") : t("开始 AI 智能解析", "Start AI parsing")}
+                  </button>
+                ) : (
+                  <button type="button" className="studio-button" aria-describedby="resume-import-notice" onClick={event => { if (event.detail <= 1) onOpenAiConfig(); }}>
+                    {t("配置 AI", "Set up AI")}
+                  </button>
+                )}
+                {canParseOffline && (
+                  <button type="button" className="studio-button primary" disabled={isParsing} onClick={() => handleHeuristicParse(extracted)}>
+                    <FileText className="h-4 w-4" />
+                    {offlineLabel}
+                  </button>
+                )}
+              </>}
+              {parsedFactBase && (
+                /* A second click on the previous step’s button must not confirm replacement. */
+                <button type="button" className="studio-button primary" aria-describedby="resume-import-notice"
+                  disabled={isImporting} onClick={event => { if (event.detail <= 1) void handleConfirmImport(); }}>
+                  {isImporting ? t("正在保存…", "Saving…") : t("确认替换简历并选择下一步", "Replace resume and choose next step")}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </footer>
       </div>
 
       {/* Interactive Page 1 Avatar Cropper Modal */}
@@ -1113,10 +1169,20 @@ function PageCropperModal({
   const [cropError, setCropError] = useState("");
   const cropActiveRef = useRef(true);
   const cropTasksRef = useRef(createCropTaskRunner());
+  const cropDialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
+    if (!isOpen) return;
     const tasks = cropTasksRef.current;
+    const dialog = cropDialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cropActiveRef.current = true;
-    return () => { cropActiveRef.current = false; tasks.cancel(); };
+    if (dialog && !dialog.open) dialog.showModal();
+    return () => {
+      cropActiveRef.current = false;
+      tasks.cancel();
+      dialog?.close();
+      if (trigger?.isConnected) trigger.focus();
+    };
   }, [pageImageUrl, isOpen, mode]);
   function closeCrop() {
     cropActiveRef.current = false;
@@ -1210,15 +1276,23 @@ function PageCropperModal({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+    <dialog
+      ref={cropDialogRef}
+      aria-labelledby="resume-crop-title"
+      className="m-auto w-[calc(100vw-32px)] max-w-4xl rounded-2xl border-0 bg-transparent p-0 backdrop:bg-black/75 backdrop:backdrop-blur-xs"
+      onKeyDown={event => { event.stopPropagation(); trapDialogTab(event); }}
+      onCancel={event => { event.preventDefault(); event.stopPropagation(); closeCrop(); }}
+    >
       <div className="flex h-[90vh] max-h-[760px] w-full max-w-4xl flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-3.5 bg-slate-50">
           <div className="flex items-center gap-2">
             <Crop className="h-4 w-4 text-blue-600" />
-            <h3 className="text-sm font-bold text-slate-900">{isDocument ? t("选择简历正文识别区域", "Select resume content for recognition") : t("从简历第 1 页截取/裁剪证件照", "Crop a profile photo from the resume's first page")}</h3>
+            <h3 id="resume-crop-title" className="text-sm font-bold text-slate-900">{isDocument ? t("选择简历正文识别区域", "Select resume content for recognition") : t("从简历第 1 页截取/裁剪证件照", "Crop a profile photo from the resume's first page")}</h3>
           </div>
           <button
+            type="button"
+            aria-label={t("关闭裁剪窗口", "Close crop dialog")}
             onClick={closeCrop}
             className="rounded-lg p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 transition"
           >
@@ -1364,6 +1438,6 @@ function PageCropperModal({
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
