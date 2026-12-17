@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   CompletenessSchema,
   defineTool,
+  deriveEntityId,
   EntityIdSchema,
   HttpUrlSchema,
   RevisionSchema,
@@ -99,6 +100,7 @@ export const PHONE_MIRROR_ENTRY_URLS: Readonly<Record<PhonePlatform, string>> = 
 export const PhoneCapturedCardSchema = z
   .object({
     platform: PhonePlatformSchema,
+    hostJobId: z.string().regex(/^phone-job-[a-f0-9]{16}$/).optional(),
     title: text(500),
     company: text(500),
     salaryText: text(1000).optional(),
@@ -194,13 +196,27 @@ export const PhoneCardsPreviewSchema = z
   });
 export type PhoneCardsPreview = z.infer<typeof PhoneCardsPreviewSchema>;
 
+type PhoneCardIdentity = Pick<PhoneCapturedCard, "title" | "company" | "locationText" | "hostJobId">;
+
+// Ordinary rows must still resolve to the existing listing and import receipt.
+// The Host may also retain the original ID after filling in a cropped location.
+function variantId(provider: PhonePlatform, card: PhoneCardIdentity): string | undefined {
+  if (!card.hostJobId) return;
+  const part = (s: string) => s.replace(/[\u200B-\u200D\uFEFF]/gu, "").replace(/\s+/gu, " ").trim().normalize("NFKC").toLowerCase();
+  const stem = `${provider}|${part(card.title)}|${part(card.company)}|`;
+  const ordinary = (place: string) => "phone-job-" + createHash("sha256").update(stem + place).digest("hex").slice(0, 16);
+  if (card.hostJobId === ordinary(part(card.locationText ?? "")) || card.hostJobId === ordinary("")) return;
+  return card.hostJobId;
+}
+
 export function phoneCardRecordId(
   provider: PhonePlatform,
-  card: Pick<PhoneCapturedCard, "title" | "company" | "locationText">,
+  card: PhoneCardIdentity,
 ): string {
   const key = `${normalized(card.title).toLowerCase()}|${normalized(card.company).toLowerCase()}|${normalized(card.locationText ?? "").toLowerCase()}`;
   const hash = createHash("sha256").update(key).digest("hex").slice(0, 24);
-  return `phone:${provider}:${hash}`;
+  const variant = variantId(provider, card);
+  return `phone:${provider}:${hash}` + (variant ? ":" + variant : "");
 }
 
 /** Metadata-only reserved source for local phone-mirror OCR captures; never performs background network crawling. */
@@ -249,8 +265,17 @@ function deduplicateCapturedCards(
   cards: readonly PhoneCapturedCard[],
 ): PhoneCapturedCard[] {
   const byId = new Map<string, PhoneCapturedCard>();
-  for (const card of cards) {
-    const id = phoneCardRecordId(provider, card);
+  for (const original of cards) {
+    let card = original;
+    let id = phoneCardRecordId(provider, card);
+    const prior = byId.get(id);
+    // Older clients omitted Host IDs. Two conflicting salaries visible on the
+    // same screen are not a newer observation of the same posting.
+    if (prior && prior.screenshotHash === card.screenshotHash && prior.capturedAt === card.capturedAt &&
+        prior.salaryText && card.salaryText && payKey(prior.salaryText) !== payKey(card.salaryText)) {
+      card = { ...card, hostJobId: salaryCandidates(provider, card).sibling };
+      id = phoneCardRecordId(provider, card);
+    }
     const existing = byId.get(id);
     const detail = Boolean(card.jdText?.trim());
     const priorDetail = Boolean(existing?.jdText?.trim());
@@ -260,6 +285,39 @@ function deduplicateCapturedCards(
     }
   }
   return [...byId.values()];
+}
+
+// A new OCR session can give either salary the ordinary Host ID. Pin the
+// original listing to its saved pay, then resolve siblings by disclosed pay
+// even if the current frame shows only one of the offers.
+const payKey = (salary: string) => normalized(salary).toLowerCase().replace(/\s+/gu, "")
+  .replace(/[–—~至]/gu, "-").replace(/k-(?=\d+(?:\.\d+)?k)/u, "-").replace(/[•*×x-](?=\d{1,2}薪$)/u, "·");
+
+function salaryCandidates(provider: PhonePlatform, card: PhoneCapturedCard) {
+  const base = phoneCardRecordId(provider, { ...card, hostJobId: undefined });
+  const pay = card.salaryText && payKey(card.salaryText);
+  const sibling = pay && "phone-job-" + digest([base, pay]).slice(0, 16);
+  return { card, base, pay, sibling, variant: variantId(provider, card) };
+}
+
+function resolveSalaryVariants(
+  candidates: ReturnType<typeof salaryCandidates>[],
+  saved: ReadonlyMap<string, string>,
+) {
+  const primary = new Map(saved);
+  const byPay = new Map<string, string | undefined>();
+  for (const { base, pay, sibling, variant } of candidates) {
+    if (!pay || !sibling) continue;
+    const current = primary.get(base);
+    if (!current || (!saved.has(base) && pay < current)) primary.set(base, pay);
+    // Keep explicit Host variants for separate rows with the same pay.
+    if (!byPay.has(sibling) || !variant) byPay.set(sibling, variant);
+  }
+  return candidates.map(({ card, base, pay, sibling, variant }) => {
+    if (!pay || !sibling || byPay.get(sibling) !== variant) return card;
+    if (variant && saved.get(base + ":" + variant) === pay) return card;
+    return { ...card, hostJobId: primary.get(base) === pay ? undefined : sibling };
+  });
 }
 
 export function phoneCardsPage(
@@ -358,7 +416,7 @@ const normalizePreviewInput = (input: PreviewPhoneCardsInput): PreviewPhoneCards
     provider: input.provider,
     capturedAt: input.capturedAt,
     expectedRevision: input.expectedRevision,
-    cards: input.cards,
+    cards: input.cards.map(card => ({ ...card, hostJobId: variantId(input.provider, card) })),
   });
 
 export const phoneCardsPreviewFingerprint = (input: PreviewPhoneCardsInput): string =>
@@ -391,11 +449,14 @@ export function createPhoneCardsTools(options: {
 
     const source = phoneMirrorSource(input.provider);
     const entryUrl = PHONE_MIRROR_ENTRY_URLS[input.provider];
-    const uniqueCards = deduplicateCapturedCards(input.provider, input.cards);
-    const page = phoneCardsPage({ ...input, cards: uniqueCards });
-
+    const candidates = input.cards.map(card => salaryCandidates(input.provider, card));
+    const selection = await sourceProjectionSelection(source, phoneCardsPage(input));
+    // Limit reads to this batch's possible identities, including a sibling
+    // that was not visible on the current screen.
+    const ids = new Set(candidates.flatMap(({ base, sibling }) => sibling ? [base, base + ":" + sibling] : [base]));
+    const alternatives = await Promise.all([...ids].map(id => deriveEntityId("listing", [source.sourceId, id])));
     const before = await repository.readProjectionSnapshot(
-      await sourceProjectionSelection(source, page),
+      { ...selection, listings: [...new Set([...(selection.listings ?? []), ...alternatives])] },
       undefined,
       { includeConfirmedLocations: true },
     );
@@ -415,6 +476,14 @@ export function createPhoneCardsTools(options: {
         .filter((entry) => entry.sourceId === source.sourceId)
         .map((entry) => [entry.sourceRecordId, entry]),
     );
+    const payById = new Map(before.compensations.map(item => [item.id, payKey(item.raw)]));
+    const saved = new Map<string, string>();
+    for (const [id, listing] of currentListings) {
+      const pay = listing.compensationIds?.map(key => payById.get(key)).find(Boolean);
+      if (id && pay) saved.set(id, pay);
+    }
+    const uniqueCards = deduplicateCapturedCards(input.provider, resolveSalaryVariants(candidates, saved));
+    const page = phoneCardsPage({ ...input, cards: uniqueCards });
 
     const skippedStaleCards = uniqueCards.flatMap((card) => {
       const recordId = phoneCardRecordId(input.provider, card);
@@ -525,7 +594,7 @@ export function createPhoneCardsTools(options: {
   function selectionFingerprint(input: ImportPhoneCardsInput) {
     if (phoneCardsPreviewFingerprint(input) !== input.previewFingerprint) throw new ToolError("stale-version");
     return input.collectionCommandId ? digest({ version: VERSION, command: input.collectionCommandId,
-      provider: input.provider, capturedAt: input.capturedAt, cards: input.cards }) : undefined;
+      provider: input.provider, capturedAt: input.capturedAt, cards: normalizePreviewInput(input).cards }) : undefined;
   }
 
   function importOptions(input: ImportPhoneCardsInput, context: ToolHandlerContext) {
@@ -545,7 +614,7 @@ export function createPhoneCardsTools(options: {
     return {
       actorScope: context.actorScope,
       idempotencyKey: `phone-cards:${digest(context.idempotencyKey)}`,
-      requestFingerprint: digest({ version: VERSION, input }),
+      requestFingerprint: digest({ version: VERSION, input: { ...input, cards: normalizePreviewInput(input).cards } }),
       expectedRevision: input.expectedRevision,
     };
   }
