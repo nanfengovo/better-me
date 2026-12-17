@@ -136,6 +136,13 @@ export async function saveOfficialJobEvidence(
     }
     const snapshotId = findSnapshotId(delta.snapshots) ?? findSnapshotId(before.snapshots);
     if (!snapshotId || delta.jobs.length !== 1) throw new ToolError("stale-version");
+    // Keep the exact JD reference in the persisted receipt even when the observation reused
+    // existing text. The repository counts only new IDs and replays this receipt on retries.
+    if (!delta.snapshots.length) {
+      const original = before.snapshots.find(snapshot => snapshot.id === snapshotId);
+      if (!original) throw new ToolError("stale-version");
+      delta.snapshots.push(original);
+    }
     context.throwIfCancelled();
     try {
       const receipt = await repository.importSnapshot(delta, { ...command, projectedRevision: before.revision });
@@ -150,7 +157,9 @@ export async function saveOfficialJobEvidence(
 // A single stalled detail must not erase successful reads from the same employer or provider.
 export const discoverAcrossSources: typeof discoverOfficialJobs = async (input, execution) => {
   const { context } = execution;
-  const workdaySearchBoardHomes = execution.transport.searchWorkday ? new Set(workdaySearchBoards(execution.registeredSources).map(board => board.home)) : undefined;
+  const includeEnterpriseChannels = !input.preferBoutiqueEmployer || input.preferProductOwnership;
+  const workdaySearchBoardHomes = includeEnterpriseChannels && execution.transport.searchWorkday
+    ? new Set(workdaySearchBoards(execution.registeredSources).map(board => board.home)) : undefined;
   async function run(discover: typeof discoverOfficialJobs, label: string) {
     const deadline = AbortSignal.any([context.signal, AbortSignal.timeout(45_000)]);
     const boundedContext = (sourceContext: OfficialJobDiscoveryExecution["context"]) => {
@@ -179,7 +188,7 @@ export const discoverAcrossSources: typeof discoverOfficialJobs = async (input, 
     ...((input.preferBoutiqueEmployer || hasUserAtsSources) ? [
       run(discoverBoutiqueAtsJobs, "精品外企与关注招聘板"),
     ] : []),
-    ...(!input.preferBoutiqueEmployer ? [
+    ...(includeEnterpriseChannels ? [
       run(discoverWorkdayJobs, "Workday"),
       run(discoverEightfoldJobs, "Eightfold"),
     ] : []),
@@ -214,8 +223,10 @@ export const discoverAcrossSources: typeof discoverOfficialJobs = async (input, 
     const aliases = [...new Set([...(closures.get(key)?.aliases ?? []), ...(closure.aliases ?? [])])].slice(0, 4);
     closures.set(key, { ...closure, ...(aliases.length ? { aliases } : {}) });
   }
+  const deferrals = results.flatMap(item => item.sourceDeferrals ?? []);
   return OfficialJobDiscoveryResultSchema.parse({
     observedAt: context.observedAt, status: results.every(item => item.status === "provider-unavailable") ? "provider-unavailable" : "partial",
+    ...(deferrals.length ? { sourceDeferrals: deferrals.slice(0, 20) } : {}),
     queries: [...new Set(results.flatMap(item => item.queries))].slice(0, 48), candidates: [...byEmployer, ...leads.slice(0, 8)].slice(0, 36),
     warnings: [...new Set(results.flatMap(item => item.warnings))].slice(0, 20),
     ...(closures.size ? { closures: [...closures.values()].slice(0, 100) } : {}),

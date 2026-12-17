@@ -5,7 +5,7 @@ import { plainText, publicUrl } from "./adapters/common.js";
 import { workableCompanyBoard } from "./adapters/workable.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
 import { rankOfficialJob, type OfficialJobDiscoveryExecution } from "./official-job-discovery.js";
-import { discoveryRegion, interleaveEmployers, mapDiscoveryItems, officialQuerySkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, interleaveEmployers, mapDiscoveryItems, matchedOfficialSkills, matchesOfficialSkillScope, officialQuerySkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
 import type { DiscoverOfficialJobsInput, OfficialJobDiscoveryResult } from "./official-job-discovery-contracts.js";
 
 const endpoint = "https://jobs.workable.com/api/v1/";
@@ -44,9 +44,6 @@ function queryTerms(input: DiscoverOfficialJobsInput) {
 }
 function scopeText(job: Posting) {
   return [plainText(job.description), plainText(job.requirementsSection)].filter(Boolean).join("\n\n").slice(0, 60_000);
-}
-function matchedSkills(text: string, input: DiscoverOfficialJobsInput) {
-  return [...new Set([...input.skills, ...(input.secondarySkills ?? [])])].filter(skill => includesSearchText(text, skill));
 }
 
 export async function discoverWorkableJobs(input: DiscoverOfficialJobsInput, execution: OfficialJobDiscoveryExecution): Promise<OfficialJobDiscoveryResult> {
@@ -91,10 +88,12 @@ export async function discoverWorkableJobs(input: DiscoverOfficialJobsInput, exe
       if (!raw.success) continue;
       const job = raw.data;
       if (shortlist.has(job.id) || job.state !== "published" || !checked(job.url, "/view/") || !inRegion(job)) continue;
-      const relevant = job.title + "\n" + scopeText(job);
-      const skills = matchedSkills(relevant, input);
+      const description = scopeText(job);
+      const relevant = job.title + "\n" + description;
+      const skills = matchedOfficialSkills(relevant, input);
+      const scope = { title: job.title, description, location: locations(job).join(" / "), matchedSkills: skills, relatedSkills: relatedOfficialSkills(relevant, input) };
       const roleMatches = includesSearchText(job.title, input.role) || engineering.test(input.role) && /engineer|developer|programmer|工程师|开发/i.test(job.title);
-      if (input.skills.length ? !skills.some(skill => input.skills.includes(skill)) && !relatedOfficialSkills(relevant, input).length : !roleMatches && !includesSearchText(relevant, term)) continue;
+      if (input.skills.length ? !matchesOfficialSkillScope(scope, input) : !roleMatches && !includesSearchText(relevant, term)) continue;
       if (engineering.test(input.role) && !roleMatches) continue;
       const score = (roleMatches ? 8 : 0) + skills.reduce((n, skill) => n + (input.skills.includes(skill) ? 10 : 1) + (includesSearchText(job.title, skill) ? 3 : 0), 0);
       shortlist.set(job.id, { job, score });
@@ -111,15 +110,15 @@ export async function discoverWorkableJobs(input: DiscoverOfficialJobsInput, exe
       const item = posting.parse(await fetchJson(new URL("jobs/" + job.id, endpoint)));
       if (item.id !== job.id || item.state !== "published" || item.company.id !== job.company.id || item.url !== job.url || !inRegion(item)) return;
       const text = scopeText(item);
-      const skills = matchedSkills(item.title + "\n" + text, input);
+      const skills = matchedOfficialSkills(item.title + "\n" + text, input);
       const relatedSkills = relatedOfficialSkills(item.title + "\n" + text, input);
-      if (input.skills.length && !skills.some(s => input.skills.includes(s)) && !relatedSkills.length) return;
       const actualLocations = locations(item);
       const primary = item.location;
       const countryCode = resolveSourceCountryCode(primary?.countryName ?? "");
       const workLocations = actualLocations.flatMap((raw, index) => index === 0 && primary?.city
         ? [{ raw, city: primary.city, ...(primary.subregion ? { region: primary.subregion } : {}), ...(countryCode ? { countryCode } : {}) }]
         : sourcePlaces(raw));
+      if (input.skills.length && !matchesOfficialSkillScope({ title: item.title, description: text, locations: workLocations, matchedSkills: skills, relatedSkills }, input)) return;
       const brief = { title: item.title, company: item.company.title, jobId: item.id, location: actualLocations.join(" / ").slice(0, 5000),
         matchedSkills: skills, ...(relatedSkills.length ? { relatedSkills } : {}), travel: "unknown" as const, availability: "unknown" as const };
       const agency = /\b(?:recruitment|recruiting agency|staffing|executive search|headhunters?)\b|人力资源服务|猎头/i.test(item.company.title)

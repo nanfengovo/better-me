@@ -1,5 +1,5 @@
 import { eightfoldDetail, eightfoldListings, microsoftPcsBoard } from "./adapters/eightfold-pcs.js";
-import { discoveryRegion, discoveryRoleScore, mapDiscoveryItems, matchedOfficialSkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, discoveryRoleScore, mapDiscoveryItems, matchedOfficialSkills, matchesOfficialSkillScope, relatedOfficialSkills } from "./official-discovery-coverage.js";
 import type { OfficialJobDiscoveryExecution } from "./official-job-discovery.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
 import type { DiscoverOfficialJobsInput, OfficialJobDiscoveryCandidate, OfficialJobDiscoveryResult } from "./official-job-discovery-contracts.js";
@@ -27,11 +27,13 @@ export async function discoverEightfoldJobs(input: DiscoverOfficialJobsInput, ex
         if (!job?.description || input.region && !job.locations.some(place => area.matches({ ...place, country: place.countryCode }))) return;
         const text = job.title + "\n" + job.description;
         const matchedSkills = matchedOfficialSkills(text, input);
+        const relatedSkills = relatedOfficialSkills(text, input);
         const roleMatch = discoveryRoleScore(job.title, input);
-        if (input.skills.length ? !matchedSkills.some(s => input.skills.includes(s)) : !roleMatch) return;
+        if (input.skills.length ? !matchesOfficialSkillScope({ title: job.title, description: job.description.slice(0, 60_000), matchedSkills, relatedSkills, locations: job.locations }, input) : !roleMatch) return;
         if (input.role && discoveryRoleScore("Software Engineer", input) && !roleMatch) return;
         return { url: row.url, company: "Microsoft", companyWebsite: "https://www.microsoft.com/", title: job.title, jobId: row.id,
           location: job.locations.map(place => place.raw).join(" / ").slice(0, 5000), locations: job.locations, workMode: job.workMode, description: job.description.slice(0, 60_000), matchedSkills,
+          ...(relatedSkills.length ? { relatedSkills } : {}),
           availability: "open", verification: "official-detail", detailEvidenceUrl: row.url,
           verificationEvidence: "微软当前招聘目录与其职位详情中的发布主体、职位编号相互对应。",
           ...describeJobPreferences(job.description, "Microsoft"),

@@ -3,7 +3,7 @@ import { CareerWebSearchResultSchema } from "./career-discovery-contracts.js";
 import { companyBoardFromOfficialJob } from "./career-discovery.js";
 import { assertAllowedDiscoveryHost } from "./discovery-host-policy.js";
 import { extractCareerLinks, safeDiscoveryLink, type CareerLink } from "./web-career-links.js";
-import { discoveryRegion, discoveryRoleScore, interleaveEmployers, mapDiscoveryItems, officialQuerySkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, discoveryRoleScore, interleaveEmployers, mapDiscoveryItems, matchesOfficialSkillScope, officialQuerySkills } from "./official-discovery-coverage.js";
 import type { OfficialJobDiscoveryExecution } from "./official-job-discovery.js";
 import { rankOfficialJob } from "./official-job-discovery.js";
 import { inspectOfficialJobPage } from "./official-job-page.js";
@@ -387,7 +387,7 @@ async function inspectLead(lead: Lead, input: DiscoverOfficialJobsInput, executi
       throw new WebDiscoveryRequestError("source-changed", "failed");
     return { related };
   }
-  const relevant = input.skills.length ? parsed.matchedSkills.some(skill => input.skills.includes(skill)) || parsed.relatedSkills?.length
+  const relevant = input.skills.length ? matchesOfficialSkillScope(parsed, input)
     : discoveryRoleScore(parsed.title, input) > 0;
   if (!relevant || agencyWords.test(parsed.company ?? "")) return { related };
   if (parsed.verification === "official-detail") {

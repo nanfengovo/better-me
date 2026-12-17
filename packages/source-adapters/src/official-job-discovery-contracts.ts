@@ -11,6 +11,7 @@ const criteriaFields = {
   preferLowTravel: z.boolean().optional(),
   preferForeignEmployer: z.boolean().optional(),
   preferBoutiqueEmployer: z.boolean().optional(),
+  preferProductOwnership: z.boolean().optional(),
   avoidStrictDegree: z.boolean().optional(),
 };
 const hasCriteria = (input: { role: string; skills: string[] }) => Boolean(input.role || input.skills.length);

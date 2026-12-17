@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { discoverWorkdayJobs, inspectDiscoveredWorkdayJob, workdayBoard, workdaySource } from "../src/workday-job-search.js";
 import { withEmployerGroupEvidence } from "../src/employer-group-evidence.js";
-import type { SourceAdapterContext, SourceTransport } from "../src/contracts.js";
+import type { SourceAdapterContext, SourceTransport, SourceTransportResponse } from "../src/contracts.js";
 import { validateJobPostingJsonLdSource } from "../src/jobposting-jsonld-contracts.js";
 
 const observedAt = "2026-11-21T03:00:00Z";
@@ -101,7 +101,7 @@ test("Workday CXS uses the allowed board query and checks details returned on la
       return { url: input.url, status: 200, headers: { "content-type": "application/json" },
         text: JSON.stringify({ total: 22, jobPostings }) };
     },
-    async request({ url }) {
+    async request({ url }): Promise<SourceTransportResponse> {
       assert.ok(!url.endsWith("siteMap.xml"), "CXS selection does not fall back to a sitemap");
       if (url !== board.cxs + postedPath) return { url, status: 404, headers: {}, text: "" };
       return { url, status: 200, headers: { "content-type": "application/json" }, text: JSON.stringify({
@@ -112,7 +112,7 @@ test("Workday CXS uses the allowed board query and checks details returned on la
     },
   };
   const result = await discoverWorkdayJobs({ role: "Software Engineer", skills: ["C#"], region: "上海" }, { context, transport, registeredSources: [source] });
-  assert.deepEqual(requests, [["Software Engineer", 0, 20], ["Software Engineer", 20, 20], ["C#", 0, 20], ["C#", 20, 20]]);
+  assert.deepEqual(requests, [["Software Engineer", 0, 20], ["C#", 0, 20], ["Software Engineer", 20, 20], ["C#", 20, 20]]);
   assert.deepEqual(result.candidates.map(candidate => candidate.jobId), ["FIX01"]);
   assert.equal(result.candidates[0]?.sourceId, source.sourceId);
   assert.equal(result.candidates[0]?.availability, "open");
@@ -136,4 +136,81 @@ test("Workday CXS verification does not issue details or alternate enumeration a
   assert.equal(result.status, "provider-unavailable");
   assert.deepEqual(result.candidates, []);
   assert.deepEqual(result.sourceDeferrals, [{ url: board.home, outcome: "blocked", code: "needs-human-verification" }]);
+});
+
+test("the employer directory recognizes a verified group's local entity only on its official board", () => {
+  const candidate = {
+    company: "Dage Test Systems (Suzhou) Co. Ltd.", title: "Test role", verification: "official-detail" as const,
+    url: "https://nordsonhcm.wd501.myworkdayjobs.com/en-US/nordsoncareers/job/Sample/Software-Engineer_X1",
+    availability: "open" as const, travel: "unknown" as const, matchedSkills: [],
+  };
+  assert.equal(withEmployerGroupEvidence(candidate).employerGroup?.name, "Nordson");
+  for (const other of [
+    { ...candidate, company: "Sample contractor for Dage Test Systems (Suzhou) Co. Ltd." },
+    { ...candidate, url: candidate.url.replace("nordsonhcm.", "example.") },
+    { ...candidate, url: candidate.url.replace("/nordsoncareers/", "/elsewhere/") },
+    { ...candidate, verification: "unverified-lead" as const },
+  ]) assert.equal(withEmployerGroupEvidence(other).employerGroup, undefined);
+});
+
+test("a verified local posting survives throttling on later pages, with no further requests on that board", async () => {
+  const board = workdayBoard("https://example.wd3.myworkdayjobs.com/External")!;
+  const source = await workdaySource(board, "Fixture");
+  const path = "/job/Suzhou/Software-Engineer_TEST42";
+  const requests: string[] = [];
+  const transport: SourceTransport = {
+    async searchWorkday({ url, offset }): Promise<SourceTransportResponse> {
+      if (url !== board.cxs + "/jobs") throw new Error("Other boards offline");
+      requests.push("page-" + offset);
+      if (offset > 0) return { url, status: 429, headers: { "retry-after": "60" }, text: "" };
+      const jobPostings = [{ externalPath: path }, ...Array.from({ length: 19 }, (_, i) => ({ externalPath: "/job/Elsewhere/Role_" + i }))];
+      return { url, status: 200, headers: { "content-type": "application/json" }, text: JSON.stringify({ total: 40, jobPostings }) };
+    },
+    async request({ url }) {
+      requests.push("detail");
+      assert.equal(url, board.cxs + path);
+      return { url, status: 200, headers: { "content-type": "application/json" }, text: JSON.stringify({
+        jobPostingInfo: { title: "Software Engineer", jobReqId: "TEST42", jobPostingSiteId: "External", externalUrl: board.home + path,
+          jobDescription: "Build application services in C#.", location: "Suzhou", country: { descriptor: "China" }, canApply: true, posted: true },
+        hiringOrganization: { name: "Fixture" },
+      }) };
+    },
+  };
+  for (const region of ["苏州", "中国"]) {
+    requests.length = 0;
+    const result = await discoverWorkdayJobs({ role: "Software Engineer", skills: ["C#"], region }, { context, transport, registeredSources: [source] });
+    assert.deepEqual(requests, ["page-0", "detail", "page-0", "page-20"]);
+    assert.deepEqual(result.candidates.map(job => job.jobId), ["TEST42"]);
+    assert.equal(result.candidates[0]?.sourceId, source.sourceId);
+    assert.equal(result.sourceDeferrals?.[0]?.outcome, "retry");
+    assert.equal(result.status, "partial");
+  }
+});
+
+test("four city hits must not swallow a second search term while detail budget remains", async () => {
+  const board = workdayBoard("https://fixture.wd3.myworkdayjobs.com/External")!;
+  const source = await workdaySource(board, "Fixture");
+  const track: string[] = [];
+  const transport: SourceTransport = {
+    async searchWorkday({ url, searchText }) {
+      if (url !== board.cxs + "/jobs") throw new Error("Other boards offline");
+      track.push(searchText);
+      const ids = searchText === "C#" ? [5] : [1, 2, 3, 4];
+      const jobPostings = ids.map(id => ({ externalPath: "/job/Shanghai/Software-Engineer_FIX0" + id }));
+      return { url, status: 200, headers: { "content-type": "application/json" }, text: JSON.stringify({ total: ids.length, jobPostings }) };
+    },
+    async request({ url }) {
+      const jobReqId = url.split("_").at(-1);
+      const externalUrl = board.home + url.slice(board.cxs.length);
+      return { url, status: 200, headers: { "content-type": "application/json" }, text: JSON.stringify({
+        jobPostingInfo: { title: "Software Engineer", jobReqId, jobPostingSiteId: "External", externalUrl,
+          jobDescription: "Develop C# software.", location: "Shanghai", country: { descriptor: "China" }, canApply: true, posted: true },
+        hiringOrganization: { name: "Fixture" },
+      }) };
+    },
+  };
+  const result = await discoverWorkdayJobs({ role: "Software Engineer", skills: ["C#"], region: "上海" }, { context, transport, registeredSources: [source] });
+  assert.deepEqual(track, ["Software Engineer", "C#"]);
+  assert.equal(result.candidates.length, 5);
+  assert.ok(result.candidates.some(job => job.jobId === "FIX05"));
 });

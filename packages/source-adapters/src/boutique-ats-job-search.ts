@@ -7,7 +7,9 @@ import {
   interleaveEmployers,
   mapDiscoveryItems,
   matchedOfficialSkills,
+  matchesOfficialSkillScope,
   relatedOfficialSkills,
+  transferableDevelopmentTitle,
 } from "./official-discovery-coverage.js";
 import type { OfficialJobDiscoveryExecution } from "./official-job-discovery.js";
 import { rankOfficialJob } from "./official-job-discovery.js";
@@ -234,7 +236,7 @@ export async function discoverBoutiqueAtsJobs(
           let rawContent = item.content;
           let detailHref = evidenceHref;
           if (!rawContent && usedCompact && /^\d{1,30}$/.test(id)) {
-            if (discoveryRoleScore(title, input) === 0 && !matchedOfficialSkills(title, input).length) continue;
+            if (discoveryRoleScore(title, input) === 0 && !matchedOfficialSkills(title, input).length && !transferableDevelopmentTitle(title, input)) continue;
             if (detailReads >= 3) break;
             detailReads++;
             const dUrl = new URL(`${baseEndpoint}/${id}`);
@@ -250,7 +252,8 @@ export async function discoverBoutiqueAtsJobs(
           const matched = matchedOfficialSkills(fullText, input);
           const related = relatedOfficialSkills(fullText, input);
           const roleScore = discoveryRoleScore(title, input);
-          if (input.skills.length ? !matched.some(s => input.skills.includes(s)) && !related.length : !roleScore) continue;
+          const scope = { title, description, matchedSkills: matched, relatedSkills: related, location: rawLoc };
+          if (input.skills.length ? !matchesOfficialSkillScope(scope, input) : !roleScore) continue;
           if (input.role && discoveryRoleScore("Software Engineer", input) > 0 && roleScore === 0 && matched.length < 2) continue;
           const boardLink = board.registeredSourceId
             ? { sourceId: board.registeredSourceId }
@@ -305,7 +308,8 @@ export async function discoverBoutiqueAtsJobs(
           const matched = matchedOfficialSkills(fullText, input);
           const related = relatedOfficialSkills(fullText, input);
           const roleScore = discoveryRoleScore(title, input);
-          if (input.skills.length ? !matched.some(s => input.skills.includes(s)) && !related.length : !roleScore) continue;
+          const scope = { title, description, matchedSkills: matched, relatedSkills: related, location: rawLoc };
+          if (input.skills.length ? !matchesOfficialSkillScope(scope, input) : !roleScore) continue;
           if (input.role && discoveryRoleScore("Software Engineer", input) > 0 && roleScore === 0 && matched.length < 2) continue;
           const boardLink = board.registeredSourceId
             ? { sourceId: board.registeredSourceId }
@@ -360,7 +364,8 @@ export async function discoverBoutiqueAtsJobs(
           const matched = matchedOfficialSkills(fullText, input);
           const related = relatedOfficialSkills(fullText, input);
           const roleScore = discoveryRoleScore(title, input);
-          if (input.skills.length ? !matched.some(s => input.skills.includes(s)) && !related.length : !roleScore) continue;
+          const scope = { title, description, matchedSkills: matched, relatedSkills: related, location: rawLoc };
+          if (input.skills.length ? !matchesOfficialSkillScope(scope, input) : !roleScore) continue;
           const boardLink = board.registeredSourceId
             ? { sourceId: board.registeredSourceId }
             : await companyBoardFromOfficialJob({ url: postUrl, verification: "official-detail", company: board.company }, registered);
@@ -430,10 +435,11 @@ export async function discoverBoutiqueAtsJobs(
         const fullText = `${title}\n${duties}\n${quals}`;
         const matched = matchedOfficialSkills(fullText, input);
         const related = relatedOfficialSkills(fullText, input);
-        if (input.skills.length ? !matched.some(s => input.skills.includes(s)) && !related.length : !discoveryRoleScore(title, input)) continue;
         const loc = (record.location ?? {}) as { city?: string; region?: string; country?: string; fullLocation?: string };
         const rawLoc = (loc.fullLocation || [loc.city, loc.region, loc.country].filter(Boolean).join(", ")).slice(0, 5000);
         const countryCode = resolveSourceCountryCode(loc.country ?? "");
+        const scope = { title, description: [duties, quals].join("\n").slice(0, 60_000), matchedSkills: matched, relatedSkills: related, location: rawLoc };
+        if (input.skills.length ? !matchesOfficialSkillScope(scope, input) : !discoveryRoleScore(title, input)) continue;
         const boardLink = board.registeredSourceId
           ? { sourceId: board.registeredSourceId }
           : await companyBoardFromOfficialJob({ url: postUrl, verification: "official-detail", company: employerName }, registered);
@@ -476,7 +482,7 @@ export async function discoverBoutiqueAtsJobs(
       if (res.status !== 200 || res.url !== url.href || Buffer.byteLength(res.text) > 2 * 1024 * 1024) return undefined;
       const parsed = inspectOfficialJobPage(res.text, url, input, registered, result.observedAt);
       if (!parsed || parsed === "different-region" || "closure" in parsed || parsed.verification !== "official-detail") return undefined;
-      if (input.skills.length && !parsed.matchedSkills.some(s => input.skills.includes(s)) && !parsed.relatedSkills?.length) return undefined;
+      if (input.skills.length && !matchesOfficialSkillScope(parsed, input)) return undefined;
       Object.assign(parsed, await companyBoardFromOfficialJob(parsed, registered));
       parsed.discoveryEvidenceUrl = evidenceUrl;
       succeededBoards++;

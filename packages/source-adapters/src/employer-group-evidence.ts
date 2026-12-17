@@ -3,6 +3,9 @@ import type { OfficialJobDiscoveryCandidate } from "./official-job-discovery-con
 // These references describe the parent group, never the local hiring entity's shareholders.
 // Only an already verified posting on that group's exact ATS tenant can receive a reference.
 const groups = [
+  // Nordson's annual report lists its Suzhou hiring entity (Exhibit 21).
+  // https://www.sec.gov/Archives/edgar/data/72331/000119312526014673/d69179dars.pdf#page=85
+  { board: "https://nordsonhcm.wd501.myworkdayjobs.com/nordsoncareers", brand: /^(?:Nordson\b|Dage Test Systems \(Suzhou\) Co\.?,? Ltd\.?$)/i, name: "Nordson", headquarters: "美国 · 韦斯特莱克", evidenceUrl: "https://www.nordson.com/en/contact-us/contact-nordson", scale: "enterprise" as const },
   { board: "https://agilent.wd5.myworkdayjobs.com/Agilent_Careers", brand: /\bagilent\b|安捷伦/i, name: "Agilent Technologies", headquarters: "美国 · 圣克拉拉", evidenceUrl: "https://www.agilent.com/en/contact-us/page", scale: "enterprise" as const },
   { board: "https://elekta.wd3.myworkdayjobs.com/Elekta_Careers", brand: /\belekta\b|医科达/i, name: "Elekta", headquarters: "瑞典 · 斯德哥尔摩", evidenceUrl: "https://www.elekta.com/company/offices/", scale: "boutique" as const },
   { board: "https://maersk.wd3.myworkdayjobs.com/Maersk_Careers", brand: /\bm[aæ]ersk\b|\bmaersk\b|马士基/i, name: "A.P. Møller - Mærsk", headquarters: "丹麦 · 哥本哈根", evidenceUrl: "https://investor.maersk.com/static-files/d0d97fdd-9715-463e-abba-259e202466e4", scale: "enterprise" as const },

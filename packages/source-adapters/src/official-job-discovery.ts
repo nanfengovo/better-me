@@ -1,11 +1,11 @@
-import { includesSearchText, normalizeSourceUrl, type SourceDefinition } from "@better-me/opportunities";
+import { includesSearchText, normalizeSourceUrl, productResponsibilityEvidence, productResponsibilityWeight, type SourceDefinition } from "@better-me/opportunities";
 import type { SourceAdapterContext, SourceTransport } from "./contracts.js";
 import { publicUrl } from "./adapters/common.js";
 import { companyBoardFromOfficialJob, type CareerWebSearchProvider } from "./career-discovery.js";
 import { CareerWebSearchResultSchema } from "./career-discovery-contracts.js";
 import { createControlledSourceTransport, SourceTransportError } from "./transport.js";
 import { inspectOfficialJobPage } from "./official-job-page.js";
-import { discoveryRegion, interleaveEmployers, mapDiscoveryItems, officialQuerySkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, interleaveEmployers, mapDiscoveryItems, matchesOfficialSkillScope, officialQuerySkills } from "./official-discovery-coverage.js";
 import { DiscoverOfficialJobsInputSchema, OfficialJobDiscoveryResultSchema, type DiscoverOfficialJobsInput, type OfficialJobDiscoveryCandidate, type OfficialJobDiscoveryResult } from "./official-job-discovery-contracts.js";
 
 import type { WebJobDiscoveryState } from "./web-job-discovery-agent.js";
@@ -62,7 +62,7 @@ function buildQueries(input: DiscoverOfficialJobsInput): string[] {
   const place = discoveryRegion(input.region).english ?? input.region;
   const aliases = officialQuerySkills(input);
   const searchSkill = aliases.find(term => term === ".NET") ?? primary ?? role;
-  if (input.preferBoutiqueEmployer) {
+  if (input.preferBoutiqueEmployer && !input.preferProductOwnership) {
     return [...new Set([
       join([searchSkill, place, "site:boards.greenhouse.io"]),
       join([searchSkill, place, "site:jobs.lever.co"]),
@@ -82,16 +82,29 @@ function buildQueries(input: DiscoverOfficialJobsInput): string[] {
     join([primary ?? role, place, "developer careers apply"]),
   ])];
 }
+const responsibilityWeights = new WeakMap<OfficialJobDiscoveryCandidate, { text: string; weight: number }>();
+function responsibilityWeight(candidate: OfficialJobDiscoveryCandidate) {
+  const text = candidate.description;
+  if (candidate.verification !== "official-detail" || !text) return 0;
+  const cached = responsibilityWeights.get(candidate);
+  if (cached?.text === text) return cached.weight;
+  const weight = productResponsibilityWeight(productResponsibilityEvidence(text));
+  responsibilityWeights.set(candidate, { text, weight });
+  return weight;
+}
+
 export function rankOfficialJob(candidate: OfficialJobDiscoveryCandidate, input: DiscoverOfficialJobsInput): number {
   const primaryHits = candidate.matchedSkills.filter(skill => input.skills.includes(skill)).length;
   let host = "";
   try { host = new URL(candidate.url).hostname; } catch { /* ignore malformed */ }
-  const boutiqueScore = input.preferBoutiqueEmployer
+  const boutiqueScore = input.preferBoutiqueEmployer && input.preferProductOwnership
+    ? (candidate.companyScale === "boutique" ? 15 : 0)
+    : input.preferBoutiqueEmployer
     ? (candidate.companyScale === "boutique" ? 75 : candidate.companyScale === "enterprise" ? -90 : 0)
       + (host && isBoutiqueAtsHost(host) ? 40 : host && isEnterpriseAtsHost(host) ? -60 : 0)
     : 0;
   const degreeScore = input.avoidStrictDegree
-    ? ({ friendly: 65, "not-mentioned": 40, flexible: 10, unknown: 0, strict: -120 }[candidate.educationGate ?? "unknown"])
+    ? ({ friendly: 65, "not-mentioned": 0, flexible: 10, unknown: 0, strict: -120 }[candidate.educationGate ?? "unknown"])
     : 0;
   return (candidate.verification === "official-detail" ? 10000 : 0)
     + (candidate.availability === "open" ? 100 : 0)
@@ -99,6 +112,7 @@ export function rankOfficialJob(candidate: OfficialJobDiscoveryCandidate, input:
     + (input.preferLowTravel ? ({ "not-required": 45, "low-frequency": 15, mentioned: 0, unknown: 0, required: -45 }[candidate.travel]) : 0)
     + (input.preferForeignEmployer && (candidate.employerNature === "foreign-disclosed" || candidate.employerGroup) ? 50 : 0)
     + boutiqueScore + degreeScore
+    + (input.preferProductOwnership ? 32 * responsibilityWeight(candidate) : 0)
     + 20 * primaryHits + candidate.matchedSkills.length;
 }
 
@@ -184,7 +198,7 @@ export async function discoverOfficialJobs(raw: DiscoverOfficialJobsInput, execu
     }
     if (!candidate) candidate = { url: url.href, title: title.slice(0, 1000), verification: "unverified-lead", matchedSkills: [], travel: "unknown", availability: "unknown" };
     if (candidate.verification === "official-detail" && (input.skills.length
-      ? !candidate.matchedSkills.some(skill => input.skills.includes(skill)) && !candidate.relatedSkills?.length
+      ? !matchesOfficialSkillScope(candidate, input)
       : !input.role || !includesSearchText(candidate.title + " " + (candidate.description ?? ""), input.role))) {
       unrelated++; return;
     }

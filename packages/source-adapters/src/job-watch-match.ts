@@ -1,5 +1,5 @@
-import { JOB_SEARCH_PREVIEW_LIMITS, evaluateJobSearchRow, includesSearchText } from "@better-me/opportunities";
-import { discoveryRoleScore, officialQuerySkills } from "./official-discovery-coverage.js";
+import { JOB_SEARCH_PREVIEW_LIMITS, evaluateJobSearchRow } from "@better-me/opportunities";
+import { discoveryRoleScore, includesOfficialSkill, matchesAiEngineeringRole, matchesTransferableDevelopment, negatedRequirement, officialQuerySkills, requirementClauses } from "./official-discovery-coverage.js";
 import type { DiscoverOfficialJobsInput, OfficialJobDiscoveryCandidate } from "./official-job-discovery-contracts.js";
 import type { JobWatchConfig, JobWatchMatch } from "./job-watch-contracts.js";
 
@@ -15,9 +15,11 @@ const excludedHeading = /^(?:education|equal opportunity|accommodations?|about t
 /** Alert only on official, currently observed openings with demonstrable role and technical relevance. */
 export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: DiscoverOfficialJobsInput, rules?: JobWatchConfig["rules"]): JobWatchMatch | undefined {
   if (job.verification !== "official-detail" || job.availability !== "open" || !job.description || !job.company) return;
+  if (!matchesAiEngineeringRole(job, input.role)) return;
   const roleMatches = !input.role || discoveryRoleScore(job.title, input) >= 6;
   const primary = [...new Set([...input.skills, ...officialQuerySkills(input).filter(skill => titledSpecialism.test(skill) && input.skills.some(own => titledSpecialism.test(own)))])];
   const evidence = new Map<string, string>();
+  const negatedSkills = new Set<string>();
   let section: "unknown" | "required" | "optional" | "other" = "unknown";
   for (const raw of job.description.split(/\r?\n+|(?<=[。；;!?])\s*|(?<=\.)\s+(?=[A-Z])/u)) {
     const line = raw.replace(/^\s*[-•·*▪◦]\s*/, "").trim();
@@ -25,19 +27,28 @@ export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: D
     if (optionalHeading.test(line)) section = "optional";
     else if (requirementHeading.test(line) || chineseRequirementHeading.test(line)) section = "required";
     else if (otherHeading.test(line) || excludedHeading.test(line)) section = "other";
-    if (section === "optional" || section === "other" || optionalLanguage.test(line)) continue;
-    if (section !== "required" && !experienceLanguage.test(line)) continue;
-    for (const skill of primary) {
-      if (includesSearchText(line, skill) && !evidence.has(skill)) {
-        const normalizedLine = line.normalize("NFKC");
-        const hitIndex = normalizedLine.toLowerCase().indexOf(skill.normalize("NFKC").toLowerCase());
-        const start = hitIndex >= 0 ? Math.max(0, hitIndex - 180) : 0;
-        evidence.set(skill, normalizedLine.slice(start, start + 500));
+    for (const clause of requirementClauses(line)) {
+      if (negatedRequirement.test(clause)) {
+        for (const skill of primary) if (includesOfficialSkill(clause, skill)) negatedSkills.add(skill);
+        continue;
+      }
+      if (section === "optional" || section === "other" || optionalLanguage.test(clause)) continue;
+      if (section !== "required" && !experienceLanguage.test(clause)) continue;
+      for (const skill of primary) {
+        if (includesOfficialSkill(clause, skill) && !evidence.has(skill)) {
+          const normalizedLine = clause.normalize("NFKC");
+          const hitIndex = normalizedLine.toLowerCase().indexOf(skill.normalize("NFKC").toLowerCase());
+          const start = hitIndex >= 0 ? Math.max(0, hitIndex - 180) : 0;
+          evidence.set(skill, normalizedLine.slice(start, start + 500));
+        }
       }
     }
   }
   // A technology named in the official title can itself substantiate the specialization.
-  for (const skill of primary) if (roleMatches && includesSearchText(job.title, skill)) evidence.set(skill, job.title.slice(0, 500));
+  for (const skill of primary) {
+    if (negatedSkills.has(skill)) evidence.delete(skill);
+    else if (roleMatches && !negatedRequirement.test(job.title) && includesOfficialSkill(job.title, skill)) evidence.set(skill, job.title.slice(0, 500));
+  }
   const requiredSkills = [...evidence].slice(0, 12).map(([skill, quote]) => ({ skill, quote }));
   const skillMatches = !input.skills.length || requiredSkills.length > 0;
   const foreignConfirmed = Boolean(job.employerGroup || job.employerNature === "foreign-disclosed" && job.employerNatureEvidence);
@@ -45,16 +56,18 @@ export function assessJobWatchMatch(job: OfficialJobDiscoveryCandidate, input: D
   const hasDisclosedTravel = !input.preferLowTravel || job.travel === "not-required" || job.travel === "low-frequency";
   const employerMatches = !input.preferForeignEmployer || foreignConfirmed;
   const degreeConflicts = Boolean(input.avoidStrictDegree && job.educationGate === "strict");
-  const degreeNeedsConfirm = Boolean(input.avoidStrictDegree && job.educationGate === "flexible");
-  const scaleConflicts = Boolean(input.preferBoutiqueEmployer && job.companyScale === "enterprise");
+  const degreeNeedsConfirm = Boolean(input.avoidStrictDegree && job.educationGate !== "friendly");
+  const largerEmployer = Boolean(input.preferBoutiqueEmployer && job.companyScale === "enterprise");
+  const scaleConflicts = largerEmployer && !input.preferProductOwnership;
+  const secondaryMatches = (input.secondarySkills ?? []).filter(skill => includesOfficialSkill(job.description!, skill));
   // Related results remain inspectable but cannot create an alert.
-  const relevant = roleMatches && (skillMatches || primary.some(skill => includesSearchText(job.description!, skill)))
-    || skillMatches && input.skills.length > 0;
+  const relevant = roleMatches && (skillMatches || primary.some(skill => includesOfficialSkill(job.description!, skill)))
+    || skillMatches && input.skills.length > 0
+    || matchesTransferableDevelopment({ ...job, matchedSkills: secondaryMatches }, input);
   if (!relevant) return;
   const tier: JobWatchMatch["tier"] = !roleMatches || !skillMatches || travelConflicts || !employerMatches || degreeConflicts || scaleConflicts
     ? "related"
-    : hasDisclosedTravel && !degreeNeedsConfirm ? "priority" : "confirm";
-  const secondaryMatches = (input.secondarySkills ?? []).filter(skill => includesSearchText(job.description!, skill));
+    : hasDisclosedTravel && !degreeNeedsConfirm && !largerEmployer ? "priority" : "confirm";
   const baseMatch = { tier, skillEvidence: requiredSkills, foreignConfirmed, secondaryMatches };
   if (!rules?.length) return baseMatch;
   // The same evidence limits apply to the interactive preview and future rounds.

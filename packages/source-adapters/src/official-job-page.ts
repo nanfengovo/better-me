@@ -1,7 +1,7 @@
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import { includesSearchText, type SourceDefinition } from "@better-me/opportunities";
 import { publicUrl } from "./adapters/common.js";
-import { discoveryRegion, relatedOfficialSkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, includesOfficialSkill, relatedOfficialSkills } from "./official-discovery-coverage.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
 import { readEmbeddedJobPosting, readJobPostingJsonLd } from "./jobposting-jsonld-reader.js";
 import { workdayBoard } from "./workday-job-search.js";
@@ -164,7 +164,7 @@ export function inspectOfficialJobPage(html: string, url: URL, input: DiscoverOf
     && !/(?:\.(?:invalid|test)|\.)$/.test(new URL(organizationUrl).hostname) ? organizationUrl : undefined;
   const evidence = officialEvidence(url, company, orgWebsite, rendered.company, sources);
   const skills = [...new Set([...input.skills, ...(input.secondarySkills ?? [])])];
-  const matchedSkills = skills.filter(skill => includesSearchText(title + " " + description, skill));
+  const matchedSkills = skills.filter(skill => includesOfficialSkill(title + " " + description, skill));
   const relatedSkills = relatedOfficialSkills(title + " " + description, input);
   const location = job?.locations.map(item => item.raw).join(" / ").slice(0, 5000);
   return {

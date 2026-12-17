@@ -172,9 +172,13 @@ test("official saves append observations and versioned JD text, even with concur
   try {
     const first = await save(await discover(), "first-details");
     observedAt = "2026-11-25T02:05:00.000Z";
-    const same = await save(await discover(), "same-text-new-read");
+    const nextRead = await discover();
+    const same = await save(nextRead, "same-text-new-read");
     assert.equal(same.counts.newObservations, 1);
     assert.equal(same.counts.newSnapshots, 0);
+    assert.equal(first.snapshotIds.length, 1);
+    assert.deepEqual(same.snapshotIds, first.snapshotIds, "reuse the exact original JD snapshot on a subsequent analysis");
+    assert.deepEqual(await save(nextRead, "same-text-new-read"), same);
     const originalText = job.description;
     job.description = "Intermediate unpublished revision of the job responsibilities.";
     observedAt = "2026-11-25T02:10:00.000Z";

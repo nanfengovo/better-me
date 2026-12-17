@@ -3,7 +3,7 @@ import { z } from "zod";
 import { resolveSourceCountryCode } from "./source-country.js";
 import { plainText } from "./adapters/common.js";
 import { companyBoardFromOfficialJob } from "./career-discovery.js";
-import { discoveryRegion, discoveryRoleScore, interleaveEmployers, mapDiscoveryItems, matchedOfficialSkills, officialQuerySkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, discoveryRoleScore, interleaveEmployers, mapDiscoveryItems, matchedOfficialSkills, matchesOfficialSkillScope, officialQuerySkills, relatedOfficialSkills, transferableDevelopmentTitle } from "./official-discovery-coverage.js";
 import type { OfficialJobDiscoveryExecution } from "./official-job-discovery.js";
 import type { DiscoverOfficialJobsInput, OfficialJobDiscoveryCandidate, OfficialJobDiscoveryResult } from "./official-job-discovery-contracts.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
@@ -64,7 +64,8 @@ export async function discoverSmartRecruitersJobs(input: DiscoverOfficialJobsInp
     return list(url);
   });
   if (!loaded) return { ...result, status: "provider-unavailable", warnings: ["SmartRecruiters 跨企业公开搜索暂时不可用。"] };
-  const titleScore = (job: Listing) => discoveryRoleScore(job.name, input) + (skills.some(skill => includesSearchText(job.name, skill)) ? 16 : 0)
+  const titleScore = (job: Listing) => (discoveryRoleScore(job.name, input) || Number(transferableDevelopmentTitle(job.name, input)))
+    + (skills.some(skill => includesSearchText(job.name, skill)) ? 16 : 0)
     + (input.preferBoutiqueEmployer && describeJobPreferences("", job.company.name).companyScale === "enterprise" ? -12 : 0);
   const indexed = publicLists.flat().sort((a, b) => titleScore(b) - titleScore(a));
   const tenants = [...new Set(indexed.map(job => job.company.identifier))].slice(0, input.preferBoutiqueEmployer ? 14 : 8);
@@ -103,14 +104,15 @@ export async function discoverSmartRecruitersJobs(input: DiscoverOfficialJobsInp
       const relevant = [record.name, duties, requirements].join("\n");
       const matched = matchedOfficialSkills(relevant, input);
       const relatedSkills = relatedOfficialSkills(relevant, input);
-      if (input.skills.length ? !matched.some(item => input.skills.includes(item)) && !relatedSkills.length : !discoveryRoleScore(record.name, input)) return;
       if (/\b(?:on behalf of our client|our client is (?:seeking|hiring)|staffing agency)\b|代客户招|为客户招聘/i.test(relevant)) return;
       const description = [plainText(sections.companyDescription?.text), duties, requirements, plainText(sections.additionalInformation?.text)].filter(Boolean).join("\n\n").slice(0, 60_000);
-      const company = record.company.name;
-      const board = await companyBoardFromOfficialJob({ verification: "official-detail", url: posting.href, company }, execution.registeredSources);
       const located = record.location;
       const raw = (located.fullLocation || [located.city, located.region, located.country].filter(Boolean).join(", ")).slice(0, 5000);
       const countryCode = resolveSourceCountryCode(located.country ?? "");
+      const skills = { title: record.name, description: [duties, requirements].join("\n").slice(0, 60_000), matchedSkills: matched, relatedSkills, location: raw };
+      if (input.skills.length ? !matchesOfficialSkillScope(skills, input) : !discoveryRoleScore(record.name, input)) return;
+      const company = record.company.name;
+      const board = await companyBoardFromOfficialJob({ verification: "official-detail", url: posting.href, company }, execution.registeredSources);
       return { url: posting.href, company, jobId: record.id, title: record.name, description, matchedSkills: matched, ...(relatedSkills.length ? { relatedSkills } : {}), ...board,
         location: raw, ...(raw ? { locations: [{ raw, ...(located.city ? { city: located.city } : {}),
           ...(located.region ? { region: located.region } : {}), ...(countryCode ? { countryCode } : {}) }] } : {}),

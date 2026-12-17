@@ -2,7 +2,7 @@ import { deriveEntityId, includesSearchText, type SourceDefinition } from "@bett
 import { z } from "zod";
 import { plainText, publicUrl } from "./adapters/common.js";
 import { enumerateJobPostingUrls } from "./jobposting-enumeration.js";
-import { discoveryRegion, discoveryRoleScore, mapDiscoveryItems, matchedOfficialSkills, relatedOfficialSkills } from "./official-discovery-coverage.js";
+import { discoveryRegion, discoveryRoleScore, mapDiscoveryItems, matchedOfficialSkills, matchesOfficialSkillScope, relatedOfficialSkills } from "./official-discovery-coverage.js";
 import { resolveSourceCountryCode, sourcePlace, sourcePlaces } from "./source-country.js";
 import { describeJobPreferences } from "./official-job-preferences.js";
 import { workdayBoardDirectory } from "./employer-group-evidence.js";
@@ -87,13 +87,13 @@ function postingDeadline(date: string | null | undefined) {
 const engineeringRole = /软件|开发|后端|全栈|前端|software|developer|back.?end|front.?end|full.?stack|programmer/i;
 const techWords = /software|developer|development-engineer|程序员|软件|开发|dotnet|full-stack|automation-engineer/i;
 const chinaLocations = /(?:\bChina\b|\bCN\b|中国|Shanghai|Suzhou|Beijing|Shenzhen|Guangzhou|Chengdu|Hangzhou|Wuxi|Nanjing|Wuhan|Xi.an|Chongqing|Tianjin|Dalian|Xiamen)/i;
-function urlScore(url: string, input: DiscoverOfficialJobsInput, region: ReturnType<typeof discoveryRegion>) {
+function postingPriority(url: string, input: DiscoverOfficialJobsInput, region: ReturnType<typeof discoveryRegion>) {
   let path: string;
-  try { path = decodeURIComponent(new URL(url).pathname); } catch { return 0; }
+  try { path = decodeURIComponent(new URL(url).pathname); } catch { return { near: false, score: 0 }; }
   const words = path.replace(/[-_/]/g, " ");
   const near = region.city ? [region.city.name, ...region.city.aliases].some(alias => includesSearchText(words, alias)) : region.country === "CN" && chinaLocations.test(words);
-  const role = (engineeringRole.test(input.role) && techWords.test(path)) || (input.role && includesSearchText(words, input.role));
-  return (near ? 8 : 0) + (role ? 6 : 0) + (input.skills.some(skill => includesSearchText(words, skill)) ? 4 : 0);
+  const titleScore = input.role && includesSearchText(words, input.role) ? 7 : engineeringRole.test(input.role) && techWords.test(path) ? 6 : 0;
+  return { near, score: (near ? 8 : 0) + titleScore + (input.skills.some(skill => includesSearchText(words, skill)) ? 4 : 0) };
 }
 
 async function workdayReader(board: Board, execution: OfficialJobDiscoveryExecution) {
@@ -146,7 +146,7 @@ async function readWorkdayPosting(board: Board, url: string, input: DiscoverOffi
   const roleHit = discoveryRoleScore(job.title, input) > 0;
   let candidate: OfficialJobDiscoveryCandidate | undefined;
   if (description && (!input.region || locations.some(place => region.matches({ city: place.city ?? place.raw, country: place.countryCode, region: place.region })))
-    && (input.skills.length ? input.skills.some(skill => matchedSkills.includes(skill)) || relatedSkills.length > 0 : roleHit)
+    && (input.skills.length ? matchesOfficialSkillScope({ title: job.title, description, matchedSkills, relatedSkills, locations }, input) : roleHit)
     && (!engineeringRole.test(input.role) || roleHit)) {
     const companyWebsite = publicUrl(data.hiringOrganization.url);
     candidate = { url, ...(status.externalUrl === url ? {} : { urlAliases: [status.externalUrl] }), title: job.title, company, jobId: job.jobReqId, description, location: location.slice(0, 5000), locations, matchedSkills, relatedSkills,
@@ -156,7 +156,7 @@ async function readWorkdayPosting(board: Board, url: string, input: DiscoverOffi
   const related = (data.similarJobs ?? []).flatMap(item => {
     if (!/^\/job\/(?:[\p{L}\p{N}_.~%-]+\/)*[\p{L}\p{N}_.~%-]+$/u.test(item.externalPath) || /(?:^|\/)\.{1,2}(?:\/|$)|%(?:25|2e|2f|5c)/i.test(item.externalPath)) return [];
     const href = board.home + item.externalPath;
-    return urlScore(href, input, region) > 0 ? [href] : [];
+    return postingPriority(href, input, region).score > 0 ? [href] : [];
   });
   return { candidate, related };
 }
@@ -190,7 +190,7 @@ const cxsPage = z.object({
   jobPostings: z.array(z.object({ externalPath: z.string().min(1).max(3000) })).max(20),
 });
 
-async function searchWorkdayBoard(board: Board, input: DiscoverOfficialJobsInput, execution: OfficialJobDiscoveryExecution) {
+async function* workdaySearchPages(board: Board, input: DiscoverOfficialJobsInput, execution: OfficialJobDiscoveryExecution) {
   const search = execution.transport.searchWorkday;
   if (!search) return;
   const { context } = execution;
@@ -198,10 +198,11 @@ async function searchWorkdayBoard(board: Board, input: DiscoverOfficialJobsInput
   const source = await workdaySource(board, board.tenant);
   source.endpointPolicy.allowedPathPrefixes.push(new URL(url).pathname);
   const terms = [...new Set([input.role, ...input.skills].map(term => term.trim().slice(0, 200)).filter(Boolean))].slice(0, 2);
-  const urls = new Set<string>();
-  let partial = false;
-  for (const searchText of terms) {
-    for (const offset of [0, 20]) {
+  const finished = new Set<string>();
+  // Give the second search term a first page before spending the budget on deeper pages.
+  for (const offset of [0, 20]) {
+    for (const searchText of terms) {
+      if (finished.has(searchText)) continue;
       context.throwIfCancelled();
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(6500)]);
       const response = await search.call(execution.transport, { url, source, searchText, offset, limit: 20,
@@ -211,38 +212,38 @@ async function searchWorkdayBoard(board: Board, input: DiscoverOfficialJobsInput
       try { raw = JSON.parse(body); } catch { throw new WebDiscoveryRequestError("source-changed", "failed"); }
       const parsed = cxsPage.safeParse(raw);
       if (!parsed.success || offset < parsed.data.total && !parsed.data.jobPostings.length) throw new WebDiscoveryRequestError("source-changed", "failed");
+      const urls = new Set<string>();
+      let partial = false;
       for (const row of parsed.data.jobPostings) {
         const address = /^\/job\/(?:[\p{L}\p{N}_.~%-]+\/)*[\p{L}\p{N}_.~%-]+$/u.test(row.externalPath)
           && !/(?:^|\/)\.{1,2}(?:\/|$)/.test(row.externalPath) && workdayPostingAddress(board.home + row.externalPath);
         if (address && address.board.home === board.home) urls.add(address.url);
         else partial = true;
       }
-      if (offset + parsed.data.jobPostings.length >= parsed.data.total) break;
-      if (parsed.data.jobPostings.length !== 20 || offset === 20) { partial = true; break; }
+      const more = offset + parsed.data.jobPostings.length < parsed.data.total;
+      const limited = more && (parsed.data.jobPostings.length !== 20 || offset === 20);
+      yield { urls, partial: partial || limited };
+      if (!more || limited) finished.add(searchText);
     }
   }
-  return { urls: [...urls], partial };
 }
 
 async function searchBoard(board: Board, input: DiscoverOfficialJobsInput, execution: OfficialJobDiscoveryExecution) {
   const { context } = execution;
   const read = await workdayReader(board, execution);
-  const search = await searchWorkdayBoard(board, input, execution);
-  const manifest = search ? undefined : enumerateJobPostingUrls(await read(board.sitemap, "application/xml, text/xml"), board.sitemap, optionsFor(board));
   const region = discoveryRegion(input.region);
-  const score = (url: string) => urlScore(url, input, region);
-  const queue = (search?.urls ?? manifest?.urls ?? []).flatMap(value => {
-    const address = workdayPostingAddress(value);
-    return address?.board.home === board.home ? [{ url: address.url, score: score(address.url) }] : [];
-  }).filter(hit => search || hit.score > 0);
-  queue.sort((a,b) => b.score - a.score);
+  const priority = (url: string) => postingPriority(url, input, region);
+  const search = Boolean(execution.transport.searchWorkday);
+  const manifest = search ? undefined : enumerateJobPostingUrls(await read(board.sitemap, "application/xml, text/xml"), board.sitemap, optionsFor(board));
   const listed = new Set(manifest?.urls ?? []);
+  const queue = new Map<string, number>();
+  let partial = false;
   const attempted = new Set<string>(), found: OfficialJobDiscoveryCandidate[] = [], closures: OfficialJobClosureEvidence[] = [];
   let failures = 0;
   let deferral: OfficialSourceDeferral | undefined;
   async function wave(urls: string[]) {
     const related: string[] = [];
-    for (const url of [...new Set(urls)].filter(url => !attempted.has(url)).slice(0, 4)) {
+    for (const url of [...new Set(urls)].filter(url => !attempted.has(url)).slice(0, Math.min(4, 8 - attempted.size))) {
       if (deferral) break;
       attempted.add(url);
       try {
@@ -258,8 +259,49 @@ async function searchBoard(board: Board, input: DiscoverOfficialJobsInput, execu
     }
     return related;
   }
-  const related = await wave(queue.slice(0, 4).map(item => item.url));
-  await wave([...new Set([...(search ? [] : related), ...queue.slice(4, 8).map(item => item.url)])].sort((a,b) => score(b) - score(a)));
+  const ranked = (urls: string[]) => urls.sort((a, b) => (queue.get(b) ?? 0) - (queue.get(a) ?? 0));
+  if (search) {
+    // Verify local hits before asking for more pages. A later rate limit must
+    // preserve completed details and stop all requests on this board.
+    try {
+      for await (const page of workdaySearchPages(board, input, execution)) {
+        partial ||= page.partial;
+        const nearby: string[] = [];
+        for (const url of page.urls) {
+          if (queue.has(url)) continue;
+          const { score, near } = priority(url);
+          queue.set(url, score);
+          if (near) nearby.push(url);
+        }
+        if (nearby.length) await wave(ranked(nearby));
+        if (deferral || attempted.size >= 8) { partial = true; break; }
+      }
+    } catch (error) {
+      context.throwIfCancelled();
+      if (!found.length && !closures.length) throw error;
+      partial = true;
+      deferral = workdayDeferral(board, discoveryFailure(error), (execution.webDiscoveryNow ?? Date.now)());
+      failures++;
+      // Still bind the verified postings to an existing source, but never read more after an error.
+      queue.clear();
+    }
+  } else {
+    for (const value of listed) {
+      const address = workdayPostingAddress(value);
+      if (address?.board.home !== board.home) continue;
+      const { score } = priority(address.url);
+      if (score > 0) queue.set(address.url, score);
+    }
+  }
+  const remaining = ranked([...queue.keys()].filter(url => !attempted.has(url)));
+  const related = await wave(remaining.slice(0, 4));
+  const next = new Set(remaining.slice(4, 8));
+  if (!search) for (const url of related) {
+    queue.set(url, priority(url).score);
+    next.add(url);
+  }
+  await wave(ranked([...next]));
+  partial ||= queue.size > attempted.size;
   const prior = execution.registeredSources?.find(source => source.adapterId === "jobposting-jsonld" && source.entryUrl === board.sitemap);
   const proposals = new Map<string, SourceDefinition>();
   for (const job of found) {
@@ -273,7 +315,7 @@ async function searchBoard(board: Board, input: DiscoverOfficialJobsInput, execu
     }
     job.sourceProposal = proposal;
   }
-  return { found, closures, failures, deferral, partial: Boolean(search?.partial || queue.length > 8) };
+  return { found, closures, failures, deferral, partial };
 }
 
 export function workdaySearchBoards(sources: readonly SourceDefinition[] = []) {
