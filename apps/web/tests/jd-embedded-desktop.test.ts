@@ -32,6 +32,10 @@ test("desktop account gate retains the exact embedded search while other sources
     if (platform === "BOSS直聘" && verifyBoss) {
       return { url: "https://www.zhipin.com/web/common/security-check.html", title: "", state: "ready", loading: false, gate: "verification_required" };
     }
+    if (platform === "智联招聘") {
+      const html = '<main><article><h2><a href="/jobdetail/CCL100001J100001.htm">C# 合成工程师</a></h2><div><a href="/companydetail/CZL100001.htm">甲示例公司</a></div></article></main>';
+      return { state: "ready", loading: false, title: "智联招聘", url, httpStatus: 200, snapshot: { html, title: "智联招聘", url } };
+    }
     const isBoss = platform === "BOSS直聘";
     const isDetail = new URL(url).pathname.startsWith("/job_detail/");
     const title = "C# 合成工程师";
@@ -54,7 +58,7 @@ test("desktop account gate retains the exact embedded search while other sources
     },
   });
   const account = "/api/jd/embedded-accounts", search = "/api/jd/search-session";
-  const query = { action: "live-batch-search", input: { keyword: "C#", regionId: "cn-shanghai", providers: ["boss", "zhaopin", "51job"], browserMode: "managed-background" } };
+  const query = { action: "live-batch-search", input: { keyword: "C#", regionId: "cn-beijing", providers: ["boss", "zhaopin", "51job"], browserMode: "managed-background" } };
   try {
     const denied = await call(account, { action: "list" }, false);
     assert.equal(denied.status, 403);
@@ -83,6 +87,10 @@ test("desktop account gate retains the exact embedded search while other sources
     assert.equal(jd.provenance.url, url);
     assert.match(jd.text, /任职要求/);
     assert.match(jd.method, /桌面内嵌/);
+    const shanghai = await (await call(search, { ...query, input: { ...query.input, regionId: "cn-shanghai", providers: ["zhaopin"] } })).json();
+    assert.equal(new URL(opens.at(-1)!).searchParams.get("jl"), "538");
+    assert.equal(shanghai.results[0].status, "ready");
+    assert.equal(shanghai.results[0].cards.length, 1);
     assert.equal(pages.size, 0);
   } finally {
     try { await stopDesktopJdBrowser(); }

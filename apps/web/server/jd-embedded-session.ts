@@ -13,6 +13,7 @@ import { detailIdentity, extractPublicJobHtml, matchesJobUrl } from "./jd-extrac
 import { JD_LOGIN_PATH, JD_LOGIN_TITLE, JD_VERIFICATION_PATH, JD_VERIFICATION_TITLE } from "./jd-gate-patterns";
 import { extractJobSearchCards, VISIBLE_JOB_SEARCH_SNAPSHOT, type JobSearchCaptureResult } from "./jd-search-capture";
 import { isEmbeddedRecruitmentPlatform, matchesPlannedJobSearchUrl, type JobSessionBackend } from "./jd-session-router";
+import { EMBEDDED_BOSS_CARD_LIMIT, embeddedBossSnapshot, type EmbeddedBossReader } from "./jd-embedded-boss";
 import { getNetworkOperation } from "./network-proxy";
 
 const Accounts = {
@@ -33,7 +34,10 @@ type Gate = "login_required" | "verification_required";
 type ViewState = "loading" | "ready" | "blocked" | "failed";
 type View = { id: string; owner: string; provider: EmbeddedRecruitmentProvider; url: string; purpose: "detail" | "search" | "account"; preview?: true; expires: number; lifetime: AbortController; busy: boolean; gate?: Gate; restoredAfterLogin?: true; closing?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 type ViewSnapshot = { url: string; title: string; state: ViewState; loading: boolean; gate?: Gate; httpStatus?: number; snapshot?: unknown };
-type ReadSample = { view: ViewSnapshot; checked?: BrowserSnapshot; oversized?: boolean; truncated?: boolean };
+type ReadSample = {
+  view: ViewSnapshot; checked?: BrowserSnapshot; oversized?: boolean; truncated?: boolean;
+  bossListLoading?: boolean; bossListLoginRequired?: boolean; rateLimited?: boolean;
+};
 type AccountPresence = "opened" | "confirmed";
 const SESSION_MS = 10 * 60_000;
 const GATE_MS = 30 * 60_000;
@@ -72,6 +76,7 @@ function failure(code: JdFailureCode, message: string, stage: "service" | "page"
 const expired = () => failure("browser_session_expired", "此嵌入岗位会话已结束，请重新打开。");
 const busy = () => failure("browser_unavailable", "该招聘平台已有一项读取正在进行，请等待当前操作完成。");
 const unsupported = () => failure("unsupported_page", "当前没有可核对的招聘页面内容，请在 BetterMe 内检查该平台页面后继续。", "page");
+const pageTimeout = () => failure("timeout", "招聘页面尚未在限定时间内返回可核对内容。", "page");
 
 function trustedPage(url: string, provider: EmbeddedRecruitmentProvider): URL | undefined {
   try {
@@ -82,7 +87,12 @@ function trustedPage(url: string, provider: EmbeddedRecruitmentProvider): URL | 
 }
 
 function observedGate(view: ViewSnapshot, provider: EmbeddedRecruitmentProvider, snapshot?: BrowserSnapshot): Gate | undefined {
-  if (view.state !== "ready" || view.loading) return;
+  if (view.state === "failed" || view.state === "blocked") return;
+  if (view.state === "loading" || view.loading) {
+    // The desktop host clears httpStatus on main-frame navigation start and sets
+    // it on commit. Until then getURL() may still describe the previous gate.
+    return view.gate && view.httpStatus !== undefined && trustedPage(view.url, provider) ? view.gate : undefined;
+  }
   if (view.gate) return view.gate;
   const source = trustedPage(view.url, provider), { platform, login } = Accounts[provider];
   if (!source) return;
@@ -259,7 +269,11 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
     const truncated = current.snapshot !== null && typeof current.snapshot === "object"
       && Object.prototype.hasOwnProperty.call(current.snapshot, "captureTruncated")
       && (current.snapshot as { captureTruncated?: unknown }).captureTruncated === true;
-    return { view: current, checked: validation.snapshot, oversized: validation.state === "oversized", truncated };
+    const boss = view.provider === "boss" && view.purpose === "search" && validation.snapshot
+      ? current.snapshot as Record<string, unknown> : undefined;
+    return { view: current, checked: validation.snapshot, oversized: validation.state === "oversized", truncated,
+      bossListLoading: boss?.bossListLoading === true, bossListLoginRequired: boss?.bossListLoginRequired === true,
+      rateLimited: boss?.blockedReason === "rate_limited" };
   }
 
   async function use<T>(view: View, signal: AbortSignal | undefined, action: (operation: AbortSignal) => Promise<T>) {
@@ -292,36 +306,52 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
     const accountSignal = AbortSignal.any([signal, account.lifetime.signal]);
     const accountPage = snapshotEnvelope(await call({ op: "snapshot", id: account.id, script: ACCOUNT_SNAPSHOT }, accountSignal));
     if (!signedIn(accountPage, view.provider) || observedGate(accountPage, view.provider) || httpFailure(accountPage)) return;
-    const original = await sample(view, VISIBLE_JOB_SEARCH_SNAPSHOT, signal);
-    if (original.view.state !== "ready" || original.view.loading || httpFailure(original.view)) return;
+    const original = await sample(view, view.provider === "boss" ? embeddedBossSnapshot() : VISIBLE_JOB_SEARCH_SNAPSHOT, signal);
+    if (original.view.state !== "ready" || original.view.loading || original.rateLimited || httpFailure(original.view)) return;
     const gate = observedGate(original.view, view.provider, original.checked);
     const listRequiresLogin = gate === undefined && original.checked && matchesPlannedJobSearchUrl(original.checked.url, view.url)
-      && extractJobSearchCards(original.checked, Accounts[view.provider].platform).status === "login_required";
+      && (original.bossListLoginRequired || extractJobSearchCards(original.checked, Accounts[view.provider].platform).status === "login_required");
     if (gate !== "login_required" && !listRequiresLogin) return;
     view.restoredAfterLogin = true;
     await call({ op: "restore-search", id: view.id }, signal);
   }
 
-  async function readStable<T>(view: View, script: string, signal: AbortSignal, parse: (snapshot: BrowserSnapshot, truncated: boolean) => T): Promise<T> {
-    const deadline = AbortSignal.timeout(20_000);
-    const operation = AbortSignal.any([signal, deadline]);
+  function checkSample(view: View, observed: ReadSample) {
+    if (observed.oversized) throw failure("unsupported_page", "招聘页面超出可安全核对的范围。", "page");
+    const gate = observedGate(observed.view, view.provider, observed.checked);
+    if (gate) {
+      setGate(view, gate);
+      throw gateError(gate);
+    }
+    if (observed.rateLimited) throw failure("rate_limited", "招聘网站限制了本次读取频率，请等待后再操作。", "page");
+    const errorResponse = httpFailure(observed.view);
+    if (errorResponse) throw errorResponse;
+    if (observed.view.state === "blocked") throw failure("access_denied", "招聘网站要求在当前嵌入页面无法打开的地址继续，原页面已保留。", "page");
+    if (observed.view.state === "failed") throw failure("network", "招聘平台主页面加载失败，请在 BetterMe 中核对。", "page");
+  }
+
+  async function readStable<T>(view: View, script: string, signal: AbortSignal,
+    parse: (snapshot: BrowserSnapshot, truncated: boolean, observed: ReadSample) => T, coldStartMs = 0,
+  ): Promise<T> {
+    let operation = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+    const pollMs = 400;
+    const coldStart = coldStartMs > 0 && AbortSignal.any([signal, AbortSignal.timeout(coldStartMs)]);
+    let attempts = pollLimit;
     let previous: string | undefined, last: T | undefined, problem = unsupported();
     try {
-      for (let attempt = 0; attempt < pollLimit; attempt++) {
+      for (let attempt = 0; attempt < attempts; attempt++) {
         const observed = await sample(view, script, operation);
-        if (observed.oversized) throw failure("unsupported_page", "招聘页面超出可安全核对的范围。", "page");
-        const gate = observedGate(observed.view, view.provider, observed.checked);
-        if (gate) {
-          setGate(view, gate);
-          throw gateError(gate);
+        checkSample(view, observed);
+        // Only extend a list read while the host or the initial BOSS shell reports loading.
+        // Give newly rendered cards two stable samples without extending the deadline.
+        const listLoading = view.purpose === "search" && (observed.view.loading || observed.view.state === "loading" || observed.bossListLoading);
+        if (coldStart && listLoading) {
+          operation = coldStart;
+          attempts = Math.min(Math.ceil(coldStartMs / pollMs), Math.max(attempts, attempt + 3));
         }
-        const errorResponse = httpFailure(observed.view);
-        if (errorResponse) throw errorResponse;
-        if (observed.view.state === "blocked") throw failure("access_denied", "招聘网站要求在当前嵌入页面无法打开的地址继续，原页面已保留。", "page");
-        if (observed.view.state === "failed") throw failure("network", "招聘平台主页面加载失败，请在 BetterMe 中核对。", "page");
         if (observed.checked) {
           try {
-            const parsed = parse(observed.checked, observed.truncated ?? false);
+            const parsed = parse(observed.checked, observed.truncated ?? false, observed);
             const identity = JSON.stringify([observed.checked.url, parsed]);
             if (identity === previous && !(parsed && typeof parsed === "object" && "status" in parsed && parsed.status === "unknown_layout")) {
               clearGate(view);
@@ -336,15 +366,34 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
             problem = error;
           }
         } else { previous = undefined; last = undefined; }
-        if (attempt < pollLimit - 1) await sleep(400, operation);
+        if (attempt < attempts - 1) await sleep(pollMs, operation);
+        else if (listLoading) throw pageTimeout();
       }
     } catch (error) {
       signal.throwIfAborted();
-      if (deadline.aborted) throw failure("timeout", "招聘页面尚未在限定时间内返回可核对内容。", "page");
+      if (operation.aborted) throw pageTimeout();
       throw error;
     }
     if (last && typeof last === "object" && "status" in last && last.status === "unknown_layout") return last;
     throw problem;
+  }
+
+  function readSearchPage(view: View, signal: AbortSignal, seenBossJobIds?: ReadonlySet<string>, firstBossList = false) {
+    const script = seenBossJobIds ? embeddedBossSnapshot() : VISIBLE_JOB_SEARCH_SNAPSHOT;
+    return readStable(view, script, signal, (snapshot, captureTruncated, observed) => {
+      if (!matchesPlannedJobSearchUrl(snapshot.url, view.url)) throw failure("job_mismatch", "当前页面与原搜索的关键词或地区不一致。", "page");
+      const limit = seenBossJobIds ? Math.min(50, EMBEDDED_BOSS_CARD_LIMIT - seenBossJobIds.size) : undefined;
+      const result = extractJobSearchCards({ ...snapshot, captureTruncated }, Accounts[view.provider].platform, { seenBossJobIds, limit });
+      if (result.status === "login_required" || result.status === "verification_required") {
+        setGate(view, result.status);
+        throw gateError(result.status);
+      }
+      if (observed.bossListLoginRequired && result.status !== "ready") {
+        setGate(view, "login_required");
+        throw gateError("login_required");
+      }
+      return { ...result, ...(observed.bossListLoginRequired ? { bossListLoginRequired: true } : {}) };
+    }, firstBossList ? 90_000 : view.provider !== "boss" ? 45_000 : 0);
   }
 
   async function startValidated(owner: string, platform: JobPlatform, url: string, purpose: "detail" | "search", signal?: AbortSignal, preview?: true) {
@@ -379,7 +428,7 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
     finally { opening.delete(key); }
   }
 
-  type EmbeddedBackend = JobSessionBackend & {
+  type EmbeddedBackend = JobSessionBackend & EmbeddedBossReader & {
     account(owner: string, provider: EmbeddedRecruitmentProvider, action: EmbeddedAccountAction, bounds?: EmbeddedViewBounds, signal?: AbortSignal): Promise<EmbeddedAccountReceipt>;
   };
   const backend: EmbeddedBackend & Required<Pick<JobSessionBackend, "startSearch" | "readSearch">> = {
@@ -414,18 +463,36 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
       }));
     },
     async readSearch(owner: string, id: string, signal?: AbortSignal, resumeAfterLogin?: true): Promise<JobSearchCaptureResult> {
-      const view = owned(owner, id), { platform } = Accounts[view.provider];
+      const view = owned(owner, id);
       if (view.purpose !== "search") throw failure("unsupported_page", "单个岗位详情不能作为搜索列表读取。");
       return use(view, signal, async operation => {
         if (resumeAfterLogin) await restoreSearchAfterLogin(view, operation);
-        return readStable(view, VISIBLE_JOB_SEARCH_SNAPSHOT, operation, (snapshot, captureTruncated) => {
-          if (!matchesPlannedJobSearchUrl(snapshot.url, view.url)) throw failure("job_mismatch", "当前页面与原搜索的关键词或地区不一致。", "page");
-          const result = extractJobSearchCards({ ...snapshot, captureTruncated }, platform);
-          if (result.status === "login_required" || result.status === "verification_required") {
-            setGate(view, result.status);
-            throw gateError(result.status);
-          }
-          return result;
+        return readSearchPage(view, operation);
+      });
+    },
+    async withBossList(owner, id, signal, collectList) {
+      const view = owned(owner, id);
+      if (view.purpose !== "search" || view.provider !== "boss") throw unsupported();
+      return use(view, signal, async operation => {
+        await restoreSearchAfterLogin(view, operation);
+        let first = true;
+        let previous: string | undefined;
+        await collectList({
+          async read(seen) {
+            const page = await readSearchPage(view, operation, seen, first);
+            first = false;
+            if (page.bossListLoginRequired) setGate(view, "login_required");
+            previous = page.status === "ready" && !page.bossListLoginRequired ? page.url : undefined;
+            return page;
+          },
+          async advance() {
+            if (!previous || !matchesPlannedJobSearchUrl(previous, view.url)) throw unsupported();
+            const observed = await sample(view, embeddedBossSnapshot(previous), operation);
+            previous = undefined;
+            checkSample(view, observed);
+            if (!observed.checked || !matchesPlannedJobSearchUrl(observed.checked.url, view.url)) throw unsupported();
+            return (observed.view.snapshot as { advanced?: unknown }).advanced === true;
+          },
         });
       });
     },

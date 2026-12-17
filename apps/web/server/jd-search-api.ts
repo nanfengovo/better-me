@@ -7,6 +7,7 @@ import { resolveTrustedRequestOwner } from "./jd-extractor";
 import { JdExtractionError } from "../src/lib/jd-errors";
 import { isJdStartRequestId } from "../src/lib/jd-start-request";
 import { z } from "zod";
+import { embeddedSearchBudget } from "./jd-embedded-boss";
 import { releaseLiveSearchTabs } from "./jd-live-search-tabs";
 import { managedJobBrowserAvailable } from "./jd-persistent-browser";
 import { focusManagedLiveSearchGate, releaseManagedLiveSearch } from "./jd-managed-live-search";
@@ -87,7 +88,7 @@ export async function streamLiveBatchSearch(
     });
   };
   const budget = (provider: Parameters<typeof liveBatchProviderPageBudget>[0]) => embedded && provider !== "linkedin"
-    ? { pageLimit: 1, scrollLimit: 0, cardLimit: 50 }
+    ? embeddedSearchBudget(provider, input.depth)
     : { pageLimit: liveBatchProviderPageBudget(provider, input.depth, input.maxPages),
       scrollLimit: liveBatchScrollBudget(provider, input.depth), cardLimit: liveBatchCardBudget(input.depth) };
   const callbacks: LiveBatchSearchCallbacks = {

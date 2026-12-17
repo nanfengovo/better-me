@@ -10,6 +10,7 @@ import { browserSessionMiddleware } from "../server/jd-extractor.ts";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
+import { createEmbeddedBatchSearch } from "../server/jd-embedded-batch.ts";
 import { ACCOUNT_SNAPSHOT, createEmbeddedJobSessionBackend, type EmbeddedRecruitmentRequest } from "../server/jd-embedded-session.ts";
 import { createJobSessionRouter, type JobSessionBackend } from "../server/jd-session-router.ts";
 import { JdExtractionError, type JdFailureCode } from "../src/lib/jd-errors.ts";
@@ -84,6 +85,94 @@ test("embedded gate retains owner and query while another provider starts, then 
     await f.backend.close(owner, pending.sessionId);
     assert.ok(f.pages.has(parallel.sessionId));
   } finally { await f.backend.closeAll(); }
+});
+
+test("slow embedded lists wait only for observed loading and preserve gates, cancellation and timeouts", async () => {
+  for (const mode of ["ready", "unknown", "timeout", "login_required", "verification_required", "cancel"] as const) {
+    const provider = mode === "timeout" ? "51job" : mode === "verification_required" ? "liepin" : "zhaopin";
+    const controller = new AbortController();
+    let reads = 0, url = "", closed = false;
+    const backend = createEmbeddedJobSessionBackend(async raw => {
+      const command = raw as Command;
+      if (command.op === "open") url = command.url!;
+      else if (command.op === "snapshot") {
+        reads++;
+        if (mode === "unknown") return visible(url, "<main>其他内容</main>");
+        if (reads > 27) {
+          if (mode === "ready") return visible(url, listing);
+          if (mode === "login_required") return { ...visible(url, ""), gate: mode };
+          if (mode === "verification_required") return {
+            url: "https://safe.liepin.com/page/liepin/captchaPage_ip_PC", title: "",
+            state: "loading", loading: true, gate: mode, httpStatus: 200,
+          };
+          if (mode === "cancel") controller.abort();
+        }
+      } else if (command.op === "close") closed = true;
+      return { url, title: "", state: "loading", loading: true };
+    }, { routeProxy: async () => null, sleep: async () => {} });
+    try {
+      const input = { keyword: "C#", regionId: "cn-shanghai", providers: [provider] };
+      const result = (await createEmbeddedBatchSearch(backend)(input, controller.signal)).results[0]!;
+      const gated = mode === "verification_required" || mode === "login_required";
+      assert.equal(closed, !gated, mode);
+      if (mode === "ready") {
+        assert.equal(reads, 29);
+        assert.equal(result.cards.length, 2);
+      } else if (mode === "unknown") {
+        assert.equal(reads, 25);
+        assert.equal(result.status, "unknown_layout");
+      } else if (mode === "timeout") {
+        assert.equal(reads, 113);
+        assert.equal(result.status, "error");
+        assert.equal(result.coverage.failureKind, "timeout");
+      } else {
+        assert.equal(reads, 28);
+        assert.equal(result.coverage.stopReason, gated ? "gate" : "cancelled");
+        if (gated) {
+          assert.equal(result.status, mode);
+          assert.equal(result.coverage.failureKind, mode === "login_required" ? "login" : "verification");
+        }
+      }
+    } finally { await backend.closeAll(); }
+  }
+});
+
+test("loading gate requires a committed provider document, not an old URL, a foreign host or a title", async () => {
+  const f = transport();
+  try {
+    const { sessionId } = await f.backend.startSearch(owner, search);
+    const login = { url: "https://passport.zhaopin.com/login", title: "", state: "loading", loading: true, gate: "login_required" } as const;
+    for (const pending of [
+      login,
+      { ...login, url: "https://passport.zhaopin.com.example.test/login", httpStatus: 200 },
+      { ...login, title: "登录", gate: undefined, httpStatus: 200 },
+    ]) {
+      f.pages.set(sessionId, pending);
+      assert.equal((await f.backend.inspect(owner, sessionId)).navigationGate, undefined);
+    }
+    f.pages.set(sessionId, { ...login, httpStatus: 200 });
+    assert.equal((await f.backend.inspect(owner, sessionId)).navigationGate, "login_required");
+  } finally { await f.backend.closeAll(); }
+});
+
+test("slow embedded lists still enforce the original query and job details keep their poll limit", async () => {
+  const f = transport();
+  let polls = 0;
+  const backend = createEmbeddedJobSessionBackend(f.request, { ...f.options, sleep: async () => {
+    if (++polls === 27) {
+      const [id] = f.pages.keys();
+      f.pages.set(id!, visible("https://www.zhaopin.com/jobs/?kw=Java", listing));
+    }
+  } });
+  try {
+    const pending = await backend.startSearch(owner, search);
+    await assert.rejects(backend.readSearch(owner, pending.sessionId), isCode("job_mismatch"));
+    await backend.close(owner, pending.sessionId);
+    polls = 0;
+    const detail = await backend.start(owner, job);
+    await assert.rejects(backend.read(owner, detail.sessionId), isCode("unsupported_page"));
+    assert.equal(polls, f.options.pollLimit - 1);
+  } finally { await backend.closeAll(); }
 });
 
 test("embedded BOSS reads cards from the observed official search with its planned keyword and city", async () => {
