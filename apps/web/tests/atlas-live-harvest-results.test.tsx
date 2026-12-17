@@ -36,6 +36,15 @@ function button(label: string) {
   return result;
 }
 
+test("the live list keeps streamed cards beyond the per-platform import cap and distinguishes the two counts", async () => {
+  const result = view([card(1), card(2), card(3)]);
+  result.providers[0]!.status = "ready";
+  result.providers[0]!.coverage = { ...result.providers[0]!.coverage, cardLimit: 2, stopReason: "card_limit" };
+  await render(result, false);
+  assert.equal(dom.document.querySelectorAll(".atlas-live-harvest-card").length, 3);
+  assert.match(dom.document.querySelector(".atlas-live-harvest-results")!.textContent!, /51JOB.*本轮最多入库 2 张.*超出.*仍可查看/);
+});
+
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; dom.document.body.replaceChildren(); });
 after(() => { dom.happyDOM.abort(); for (const [key, descriptor] of descriptors) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); } });
 
@@ -110,6 +119,39 @@ test("a settled embedded BOSS source shows verified pages and flags a missing fi
   assert.match(sources, /1 个需关注/);
   assert.match(sources, /已读 1 页.*未收到最终回执/);
   assert.doesNotMatch(sources, /已滚动|继续读取/);
+});
+
+test("the empty workspace opens source failures, distinguishes gates and offers only scoped retries", async () => {
+  const value = view([]);
+  const base = value.providers[0]!;
+  value.providers = [
+    { ...base, provider: "liepin", platform: "猎聘", status: "verification_required", coverage: { ...base.coverage, stopReason: "gate", failureKind: "verification" } },
+    { ...base, status: "unknown_layout", coverage: { ...base.coverage, stopReason: "no_progress", failureKind: "timeout" } },
+    { ...base, provider: "boss", platform: "BOSS直聘", status: "unknown_layout", coverage: { ...base.coverage, stopReason: "no_progress", failureKind: "layout", scrollLimit: 80 } },
+    { ...base, provider: "linkedin", platform: "LinkedIn", status: "error", coverage: { ...base.coverage, stopReason: "gate", failureKind: "platform_limit" } },
+  ];
+  const calls: string[] = [];
+  dom.document.body.innerHTML = "<main></main>";
+  root = createRoot(dom.document.querySelector("main")! as unknown as Element);
+  const show = async (busy: boolean) => act(async () => root!.render(h(AtlasLiveHarvestResults, {
+    view: value, compactHeading: true, busy, onRetryProvider: provider => calls.push(provider),
+    onReviewProvider: provider => calls.push("review-" + provider),
+  })));
+  await show(true);
+  assert.equal(dom.document.querySelectorAll(".atlas-live-harvest-coverage button:enabled").length, 0);
+  await show(false);
+  const sources = dom.document.querySelector(".atlas-live-harvest-sources")!;
+  assert.ok(sources.hasAttribute("open"));
+  assert.match(sources.textContent!, /4 个需关注.*需要安全验证.*页面加载超时.*已滚动 0 步.*列表结构未识别.*平台访问受限/);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-live-harvest-empty")!.textContent!, /展开|空列表/);
+  assert.deepEqual([...sources.querySelectorAll("button")].map(b => b.getAttribute("aria-label")), ["处理猎聘验证", "仅重试 51JOB", "仅重试 BOSS直聘"]);
+  assert.deepEqual(calls, []);
+  await act(async () => dom.document.querySelector<HTMLButtonElement>('.atlas-live-harvest-sources [aria-label="处理猎聘验证"]')!.click());
+  await act(async () => dom.document.querySelector<HTMLButtonElement>('.atlas-live-harvest-sources [aria-label="仅重试 BOSS直聘"]')!.click());
+  assert.deepEqual(calls, ["review-liepin", "boss"]);
+  sources.removeAttribute("open");
+  await show(false);
+  assert.equal(sources.hasAttribute("open"), false, "user collapse survives an unrelated update");
 });
 
 test("run actions open cards and address review only after the requested interaction", async () => {

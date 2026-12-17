@@ -162,7 +162,7 @@ test("platform failures, verification gates and limited coverage remain distinct
     failed: true,
   }));
 
-  assert.match(markup, /本轮采集未完整完成/);
+  assert.match(markup, /本轮采集未完成/);
   assert.match(markup, /平台失败<\/dt><dd>2/);
   assert.match(markup, /需登录 \/ 验证<\/dt><dd>1/);
   assert.match(markup, /部分覆盖平台<\/dt><dd>3/);
@@ -198,6 +198,22 @@ test("completed runs label skipped enrichment as optional without a completed ch
   assert.match(steps[3] ?? "", /地区与企业（可补全）/);
   assert.doesNotMatch(steps[3] ?? "", /lucide-check/);
   assert.match(steps[2] ?? "", /data-state="complete"/);
+});
+
+test("a gated run shows the skipped terms and no phantom background work or submission", () => {
+  const end = toHarvestProgressState({
+    stage: "completed", stageIndex: 5, totalStages: 5, message: "已停止", stats: { enrichmentSkipped: 1 },
+  }, { ...stage, stats: { completedQueryTerms: 1, queryTermTotal: 3, skippedQueryTerms: 2, committedCards: 0 } });
+  const markup = renderToStaticMarkup(createElement(AtlasHarvestProgress, {
+    progress: end, busy: false, failed: true, discoveredCards: 0, onResume: () => {},
+    recoveryMessage: "请处理平台验证后继续。",
+  }));
+  const overview = markup.split('<details class="atlas-harvest-progress-details">')[0]!;
+  assert.match(overview, /检索词 1 \/ 3.*跳过 2/);
+  assert.match(overview, /请处理平台验证后继续/);
+  assert.doesNotMatch(markup, /先核对原提交回执|地区与企业（后台）|地区与企业（可补全）/);
+  const steps = [...markup.matchAll(/<li data-state="[^"]+">[\s\S]*?<\/li>/g)].map(match => match[0]);
+  for (const step of steps.slice(2)) assert.doesNotMatch(step, /lucide-check/);
 });
 
 test("completed runs that performed enrichment retain the normal completed step", () => {

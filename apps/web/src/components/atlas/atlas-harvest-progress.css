@@ -1,4 +1,5 @@
 .atlas-harvest-progress {
+  container: harvest / inline-size;
   --harvest-good: var(--ui-accent, var(--color-accent));
   --harvest-warn: var(--color-warn, #98641c);
   margin: 4px 10px 10px;
@@ -46,6 +47,43 @@
 .atlas-workspace > .atlas-harvest-progress { margin: 5px 0 9px; }
 .atlas-harvest-progress-overview { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; color: var(--color-ink-muted); font-size: 11px; line-height: 1.5; }
 .atlas-harvest-progress-overview > span { min-width: 0; overflow-wrap: anywhere; }
+.atlas-workspace.atlas-experience .atlas-harvest-progress-heading .atlas-harvest-actions {
+  margin: 0;
+  min-width: 0;
+}
+.atlas-workspace.atlas-experience .atlas-harvest-progress .atlas-harvest-issues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-line);
+}
+.atlas-workspace.atlas-experience .atlas-harvest-issues .atlas-harvest-issue {
+  padding: 0;
+  border: 0;
+  align-items: center;
+}
+.atlas-workspace.atlas-experience .atlas-harvest-progress .atlas-harvest-footer {
+  display: block;
+  margin-top: 4px;
+}
+@container harvest (min-width: 650px) {
+  .atlas-workspace.atlas-experience .atlas-harvest-progress-summary {
+    margin-inline-end: 16px;
+  }
+}
+@container harvest (max-width: 500px) {
+  .atlas-workspace.atlas-experience .atlas-harvest-progress-heading .atlas-harvest-progress-summary {
+    flex-basis: 100%;
+    gap: 6px 14px;
+  }
+  .atlas-workspace.atlas-experience .atlas-harvest-progress-heading .atlas-harvest-progress-summary > div {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+  }
+  .atlas-workspace.atlas-experience .atlas-harvest-progress-summary > div dd { font-size: 16px; }
+}
 .atlas-harvest-progress-current { color: var(--color-ink); }
 .atlas-harvest-progress .atlas-harvest-progress-cancel { flex: none; margin: 0; min-height: 32px; padding: 4px 9px; border: 1px solid var(--color-line); border-radius: 7px; background: var(--color-panel); color: var(--color-ink-muted); font: inherit; font-size: 10px; cursor: pointer; }
 .atlas-harvest-progress-details { margin-top: 6px; }
@@ -88,7 +126,77 @@
 .atlas-live-harvest-sources > summary > span { font-weight: 600; color: var(--color-ink); }
 .atlas-live-harvest-sources > summary > small { font-size: 10px; font-variant-numeric: tabular-nums; }
 .atlas-live-harvest-sources > summary > em { margin-left: auto; font-size: 10px; font-style: normal; color: var(--color-warn, #98641c); }
-.atlas-live-harvest-sources .atlas-live-harvest-coverage { margin-top: 4px; }
+.atlas-live-harvest-sources .atlas-live-harvest-coverage {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  align-items: start;
+  gap: 8px;
+  margin: 4px 0 10px;
+  container: live-sources / inline-size;
+}
+.atlas-live-source-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 2px 10px 2px 2px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-panel);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.atlas-live-harvest-coverage .atlas-live-source-row > details {
+  flex: 1 1 184px;
+  min-width: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.atlas-live-source-row summary { border-radius: 7px; }
+.atlas-live-source-row summary small { text-wrap: balance; }
+.atlas-live-source-row summary:hover { background: color-mix(in srgb, var(--color-ink) 4%, transparent); }
+.atlas-live-source-row details:not([open]) .atlas-live-harvest-provider-name svg { transform: rotate(-90deg); }
+.atlas-live-source-row .atlas-live-harvest-provider-name svg { color: var(--color-ink-muted); flex-shrink: 0; }
+.atlas-live-harvest-coverage .atlas-live-source-row:is([data-severity="warning"],[data-severity="error"]) details .atlas-live-harvest-provider-name i {
+  background: var(--color-warn, #c67929);
+  opacity: 1;
+}
+.atlas-live-source-row > button, .atlas-live-source-row > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 76px;
+  min-height: 32px;
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: inherit;
+  line-height: 1.5;
+  font-weight: 550;
+  color: var(--color-ink-muted);
+}
+.atlas-live-source-row > button {
+  cursor: pointer;
+  color: var(--color-ink);
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+}
+.atlas-live-source-row > button:hover {
+  border-color: color-mix(in srgb, var(--ui-accent, var(--color-accent)) 50%, var(--color-line));
+  background: color-mix(in srgb, var(--ui-accent, var(--color-accent)) 7%, var(--color-panel));
+}
+.atlas-live-source-row > button:focus-visible { outline: 2px solid var(--ui-accent, var(--color-accent)); outline-offset: 2px; }
+.atlas-live-source-advice { margin: 1px 9px 9px; color: var(--color-ink-muted); line-height: 1.6; }
+@container live-sources (max-width: 298px) {
+  .atlas-live-source-row { padding: 2px; }
+  .atlas-live-source-row > button, .atlas-live-source-row > span { flex: 1 0 calc(100% - 14px); margin: 0 7px 7px; }
+}
+@media (pointer: coarse) {
+  .atlas-live-source-row > button { min-height: 44px; }
+}
 .atlas-live-harvest-source-note { margin-bottom: 9px; }
 .atlas-live-harvest-results .atlas-live-harvest-coverage summary { grid-template-columns: minmax(0, 1fr) auto; min-height: 36px; padding: 7px 9px; }
 .atlas-live-harvest-results .atlas-live-harvest-coverage summary small { grid-column: 1 / -1; justify-self: start; text-align: left; line-height: 1.6; }

@@ -30,6 +30,18 @@ test("a completed receipt with partial source coverage keeps the next step visib
   assert.match(markup, /<summary>[^<]*(?:<svg[\s\S]*?<\/svg>)?<span>查看来源状态<\/span>/);
 });
 
+test("the visible failure summary stays compact and keeps optional advice inside the disclosure", () => {
+  const markup = renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
+    progress: { stage: "completed", stageIndex: 5, totalStages: 5, message: "读取结束", stats: { queryTermError: "超时", committedCards: 0 } },
+    busy: false, failed: true, discoveredCards: 0, onResume: () => {},
+  }));
+  const summary = markup.slice(0, markup.indexOf("<details"));
+  assert.match(summary, /检索遇到异常/);
+  assert.match(summary, /后台核对并继续/);
+  assert.doesNotMatch(summary, /atlas-harvest-advisor/);
+  assert.match(markup.slice(markup.indexOf("<details")), /atlas-harvest-advisor/);
+});
+
 test("a recovered journal is visible without a current run or fabricated counters", () => {
   const markup = renderToStaticMarkup(React.createElement(AtlasHarvestProgress, {
     progress: null, busy: false, onResume: () => {}, onDiscardRecovery: () => {},

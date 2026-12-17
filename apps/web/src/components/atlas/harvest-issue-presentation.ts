@@ -1,5 +1,5 @@
 import type { HarvestProgressState } from "./harvest-progress-presentation";
-import { finiteProgressStat, stringProgressStat } from "./harvest-progress-presentation";
+import { finiteProgressStat, stringProgressStat, unconfirmedImportCount } from "./harvest-progress-presentation";
 import type { LiveHarvestProvider } from "./live-harvest-view";
 import type { LivePlatformImportSummary } from "./live-platform-auto-import";
 
@@ -98,7 +98,7 @@ function coverageDescription(provider: LiveHarvestProvider): SourceDescription |
     const failure = captureFailures[coverage.failureKind];
     if (failure) return failure;
   }
-  const budget = { severity: "info", kind: "resume", label: "继续读取", advice: "可按需要继续读取；本轮预算不是平台岗位总量，也不代表服务故障。" } as const;
+  const budget = { severity: "info", kind: "resume", label: "继续读取", advice: "本轮已达到采集上限。如需扩大范围，可调整采集深度后重新采集。" } as const;
   switch (coverage.stopReason) {
     case "page_limit": return { ...budget, title: "达到本轮页数上限", reason: `已读取 ${coverage.pagesVisited} / ${coverage.pageLimit} 页，本轮按预算停止，未声明覆盖全部岗位。` };
     case "scroll_limit": return { ...budget, title: "达到本轮滚动上限", reason: `已滚动 ${coverage.scrollSteps} / ${coverage.scrollLimit} 次，本轮按预算停止，未声明覆盖全部岗位。` };
@@ -108,7 +108,7 @@ function coverageDescription(provider: LiveHarvestProvider): SourceDescription |
     case "gate": return { title: "需要登录或验证", reason: "来源要求登录或安全验证，但未返回具体拦截类型。", severity: "warning",
       kind: "login", label: "检查平台登录态", advice: "请在平台页面查看实际要求，完成后再继续读取。" };
     case "cancelled": return { title: "已停止读取", reason: "本轮已请求停止，未继续读取的页面不计作已覆盖。", severity: "info",
-      kind: "resume", label: "继续读取", advice: "已收到的卡片保留；继续读取前可先核对本轮回执。" };
+      kind: "resume", label: "继续读取", advice: "已收到的卡片会保留，未读页面不计入覆盖范围。" };
     case "exhausted":
       return coverage.partial ? { title: "仅确认部分覆盖", reason: "本轮仅确认部分页面或卡片，未声明覆盖全部岗位。", severity: "warning",
         kind: "resume", label: "继续读取", advice: "查看平台覆盖回执，再决定是否继续读取。" } : undefined;
@@ -120,19 +120,19 @@ function coverageDescription(provider: LiveHarvestProvider): SourceDescription |
 export function summarizeHarvestIssues({ providers = [], progress, failed = false, cancelled = false, importFailures = [], failureMessage }: HarvestIssueInput): HarvestIssue[] {
   const issues = providers.flatMap(provider => {
     const hasReportedDiagnostic = Boolean(provider.error?.trim() || provider.warnings.some(warning => warning.trim()));
-    if (provider.status === "running" || provider.status === "queued") {
-      if (!failed && !cancelled && progress?.stage !== "completed") return [];
+    if (provider.missingReceipt || provider.status === "running" || provider.status === "queued") {
+      if (!provider.missingReceipt && !failed && !cancelled && progress?.stage !== "completed") return [];
       return [sourceIssue(provider, "missing_receipt", {
         title: cancelled ? "已停止，未收到最终回执" : "未收到最终回执",
         reason: cancelled ? "已请求停止，该平台未返回最终回执，已收到的卡片保留。"
           : `本轮已结束，但该平台未返回最终回执，无法确认完整读取结果。${hasReportedDiagnostic ? "" : "平台未返回具体原因。"}`,
         severity: cancelled ? "info" : "error", kind: "details", label: "查看原始诊断",
-        advice: "未返回的页面不计作已覆盖；核对当前回执后再决定是否继续读取。",
+        advice: "未返回的页面不计入覆盖范围。请核对平台状态后再试。",
       })];
     }
     if (provider.status === "cancelled") return [sourceIssue(provider, "cancelled", {
       title: "已停止读取", reason: "本轮已请求停止，未继续读取的页面不计作已覆盖。", severity: "info",
-      kind: "resume", label: "继续读取", advice: "已收到的卡片保留；继续读取前可先核对本轮回执。",
+      kind: "resume", label: "继续读取", advice: "已收到的卡片会保留，未读页面不计入覆盖范围。",
     })];
     const description = statusDescriptions[provider.status];
     if (provider.coverage.failureKind && provider.status !== "login_required" && provider.status !== "verification_required") {
@@ -158,7 +158,7 @@ export function summarizeHarvestIssues({ providers = [], progress, failed = fals
     id: "query:current", scope: "query", severity: "error", source: "本轮检索", title: "检索遇到异常", reason: queryError,
     action: { kind: "details", label: "查看原始诊断" }, advice: "根据这次检索返回的原因处理，再决定是否继续读取。", rawDetails: [queryError],
   });
-  const unconfirmed = (finiteProgressStat(progress?.stats, "failedCards") ?? 0) + (finiteProgressStat(progress?.stats, "cancelledCards") ?? 0);
+  const unconfirmed = unconfirmedImportCount(progress?.stats);
   const describeImport = (failure: NonNullable<HarvestIssueInput["importFailures"]>[number]) => `${failure.platform}${Number.isFinite(failure.cards) && failure.cards >= 0 ? `（${failure.cards} 张卡片）` : ""}：${failure.error.trim() || "未返回具体入库原因"}`;
   const conflicts = importFailures.filter(failure => failure.conflict);
   const conflictCount = finiteProgressStat(progress?.stats, "conflictedCards") ?? conflicts.reduce((sum, failure) => sum + failure.cards, 0);
@@ -204,13 +204,21 @@ export function summarizeHarvestIssues({ providers = [], progress, failed = fals
   const hasVisibleFailureCause = issues.some(issue => issue.severity === "error"
     || issue.scope === "source" && issue.severity === "warning");
   if ((failed && issues.length === 0 || hasFailureCounter && !queryError && !hasVisibleFailureCause) && !cancelled) {
-    issues.push({ id: "run:unexplained", scope: "run", severity: "error", source: "本轮采集", title: "采集未完整完成",
+    issues.push({ id: "run:unexplained", scope: "run", severity: "error", source: "本轮采集", title: "平台未返回具体原因",
       reason: "平台未返回具体原因。", action: { kind: "details", label: "查看原始诊断" },
       advice: "查看本轮回执与诊断后再决定是否重试；不能据此推断登录、网络或预算问题。",
       rawDetails: progress?.message.trim() ? [progress.message.trim()] : [],
     });
   }
-  const priority = (issue: HarvestIssue) => issue.scope === "ingestion" ? 0 : issue.severity === "error" ? 1 : issue.action.kind === "login" ? 2 : issue.severity === "warning" ? 3 : 4;
+  // Keep the concrete source diagnosis visible even when a broken stream
+  // generates the same missing-receipt warning for several other platforms.
+  const priority = (issue: HarvestIssue) => {
+    if (issue.scope === "ingestion") return 0;
+    if (issue.id.endsWith(":missing_receipt")) return 4;
+    if (issue.severity === "error") return 1;
+    if (issue.action.kind === "login") return 2;
+    return issue.severity === "warning" ? 3 : 5;
+  };
   return issues.sort((left, right) => priority(left) - priority(right)).map(issue => ({
     ...issue, source: sanitizeHarvestDiagnostic(issue.source), reason: sanitizeHarvestDiagnostic(issue.reason),
     rawDetails: [...new Set(issue.rawDetails.map(sanitizeHarvestDiagnostic))],

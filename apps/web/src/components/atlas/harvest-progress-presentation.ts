@@ -3,9 +3,9 @@ import type { ClientPipelineProgress, ClientPipelineStage } from "./harvest-pipe
 export type HarvestProgressState = Pick<ClientPipelineProgress, "stage" | "stageIndex" | "totalStages" | "message" | "stats">;
 
 const RUN_COUNT_KEYS = [
-  "cardsFetched", "committedCards", "pendingCards", "pendingBatches", "failedCards", "cancelledCards", "conflictedCards",
+  "cardsFetched", "committedCards", "pendingCards", "pendingBatches", "failedCards", "cancelledCards", "cancelledBeforeSubmit", "conflictedCards",
   "totalAdded", "totalUpdated", "totalUnchanged", "failedQueryTerms", "completedQueryTerms", "queryTermTotal",
-  "failedPlatforms", "blockedPlatforms", "partialPlatforms",
+  "failedPlatforms", "blockedPlatforms", "partialPlatforms", "skippedQueryTerms",
 ] as const;
 
 export function toHarvestProgressState(progress: ClientPipelineProgress, previous?: HarvestProgressState | null): HarvestProgressState {
@@ -64,6 +64,12 @@ export function harvestStepState(index: number, activeIndex: number, concurrentI
 export function finiteProgressStat(stats: Record<string, number | string> | undefined, key: string): number | undefined {
   const value = stats?.[key];
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function unconfirmedImportCount(stats: HarvestProgressState["stats"]): number {
+  const cancelled = finiteProgressStat(stats, "cancelledCards") ?? 0;
+  const unsent = finiteProgressStat(stats, "cancelledBeforeSubmit") ?? 0;
+  return (finiteProgressStat(stats, "failedCards") ?? 0) + Math.max(0, cancelled - unsent);
 }
 
 export function stringProgressStat(stats: Record<string, number | string> | undefined, key: string): string | undefined {

@@ -1,7 +1,8 @@
-import { ChevronDown, ExternalLink, MapPin } from "lucide-react";
+import { ChevronDown, ExternalLink, MapPin, RotateCw, ShieldCheck } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getLiveHarvestPage, liveHarvestStopReasonLabel, type LiveHarvestCard, type LiveHarvestView } from "./live-harvest-view";
-import { sanitizeHarvestDiagnostic } from "./harvest-issue-presentation";
+import { sanitizeHarvestDiagnostic, summarizeHarvestIssues } from "./harvest-issue-presentation";
+import { finishedProviderRead, type HarvestProvider } from "./harvest-checkpoint";
 import { AtlasWorkingConditions } from "./AtlasWorkingConditions";
 import { safeHref } from "../../lib/safe-href";
 
@@ -62,7 +63,64 @@ const LiveHarvestCards = memo(function LiveHarvestCards({ cards, onOpenIndexedJo
   </div>;
 });
 
-export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = false, indexedUrls, onOpenIndexedJob }: { view: LiveHarvestView; busy?: boolean; compactHeading?: boolean; indexedUrls?: ReadonlySet<string>; onOpenIndexedJob?: (url: string) => void }) {
+type LiveHarvestResultsProps = {
+  view: LiveHarvestView;
+  busy?: boolean;
+  compactHeading?: boolean;
+  indexedUrls?: ReadonlySet<string>;
+  onOpenIndexedJob?: (url: string) => void;
+  onRetryProvider?: (provider: HarvestProvider) => void;
+  onReviewProvider?: (provider: HarvestProvider) => void;
+};
+
+function LiveHarvestSourceRow({ provider, busy, compactHeading, onRetryProvider, onReviewProvider }:
+  Pick<LiveHarvestResultsProps, "busy" | "compactHeading" | "onRetryProvider" | "onReviewProvider"> & { provider: LiveHarvestView["providers"][number] }) {
+  const reading = provider.status === "queued" || provider.status === "running";
+  const missingReceipt = provider.missingReceipt || (reading && !busy);
+  const coverage = provider.coverage;
+  const pages = !coverage.pageLimit && !coverage.scrollLimit ? "未返回读取进度"
+    : provider.provider === "boss" && coverage.scrollLimit > 0
+    ? `已滚动 ${coverage.scrollSteps} 步 · 预算 ${coverage.scrollLimit} 步`
+    : `已读 ${coverage.pagesVisited} 页 · 预算 ${coverage.pageLimit} 页`;
+  const issue = summarizeHarvestIssues({ providers: [provider], failed: missingReceipt })[0];
+  const gate = issue?.action.kind === "login";
+  const gateLabel = provider.status === "verification_required" || coverage.failureKind === "verification" ? "验证" : "登录";
+  const retryable = !gate && coverage.failureKind !== "platform_limit" && coverage.stopReason !== "gate"
+    && (missingReceipt || provider.status === "unknown_layout" || provider.status === "error"
+      || coverage.stopReason === "no_progress" || coverage.stopReason === "error");
+
+  return (
+    <div className="atlas-live-source-row" data-severity={issue?.severity}>
+      <details data-state={missingReceipt ? "missing-receipt" : provider.status}>
+        <summary>
+          <span className="atlas-live-harvest-provider-name"><ChevronDown size={13} aria-hidden="true" />{provider.platform}<i aria-hidden="true" /></span>
+          <strong>{provider.cardCount} 张</strong>
+          <small>{missingReceipt ? `${pages} · 未收到最终回执`
+            : provider.status === "queued" ? `排队等待 · 预算 ${coverage.cardLimit} 张卡片`
+              : provider.status === "running" ? `${pages} · 当前词候选 ${provider.progressCardsCaptured ?? "—"} 张 · 继续读取`
+                : `${pages} · ${coverage.partial && (!compactHeading || provider.cardCount) ? "部分：" : ""}${liveHarvestStopReasonLabel(provider.status, coverage.stopReason, coverage.failureKind)}`}
+          </small>
+        </summary>
+        <p className="atlas-live-source-advice">{issue?.advice ?? (reading ? "本轮仍在读取，候选卡片通过核验后才会计入列表。" : `本轮卡片上限 ${coverage.cardLimit} 张，来源计数按岗位去重。`)}</p>
+        {(provider.error || provider.warnings.length > 0) && (
+          <ul>
+            {provider.error && <li role="alert">{sanitizeHarvestDiagnostic(provider.error)}</li>}
+            {provider.warnings.map((warning, index) => <li key={`${index}:${warning}`}>{sanitizeHarvestDiagnostic(warning)}</li>)}
+          </ul>
+        )}
+      </details>
+      {!busy && gate && onReviewProvider && <button type="button" aria-label={`处理${provider.platform}${gateLabel}`} aria-haspopup="dialog" onClick={() => onReviewProvider(provider.provider)}>
+        <ShieldCheck size={14} aria-hidden="true" />处理{gateLabel}
+      </button>}
+      {!busy && retryable && onRetryProvider && <button type="button" aria-label={`仅重试 ${provider.platform}`} aria-haspopup="dialog" onClick={() => onRetryProvider(provider.provider)}>
+        <RotateCw size={13} aria-hidden="true" />重试
+      </button>}
+      {!busy && coverage.failureKind === "platform_limit" && coverage.stopReason !== "cancelled" && <span>稍后再试</span>}
+    </div>
+  );
+}
+
+export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = false, indexedUrls, onOpenIndexedJob, onRetryProvider, onReviewProvider }: LiveHarvestResultsProps) {
   const queryKey = JSON.stringify([view.query.keyword, view.query.region, view.query.districtCode, view.query.market, view.query.countryCodes, view.query.regionGroups]);
   const [reading, setReading] = useState({ queryKey, page: 0, acknowledged: view.totalCards });
   const resetReading = reading.queryKey !== queryKey || view.totalCards < reading.acknowledged;
@@ -81,8 +139,9 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
     return next;
   }, [currentPage.items]);
   const runningProviders = busy ? view.providers.filter(provider => provider.status === "running").length : 0;
-  const attentionProviders = view.providers.filter(provider => provider.status === "running" || provider.status === "queued"
-    ? !busy : provider.status !== "ready" && provider.status !== "empty" || provider.coverage.partial).length;
+  const attentionProviders = view.providers.filter(({ status, coverage, missingReceipt }) => status === "running" || status === "queued"
+    ? !busy : missingReceipt || status === "cancelled" || !finishedProviderRead({ status, coverage })).length;
+  const limited = !attentionProviders && !busy && view.providers.some(provider => provider.coverage.partial);
   const confirmedEmpty = view.providers.length > 0 && view.providers.every(provider =>
     provider.status === "empty" && provider.coverage.stopReason === "exhausted" && !provider.coverage.partial);
 
@@ -107,7 +166,7 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
         <span className="atlas-live-harvest-live-dot">{busy ? "采集中" : "本轮回执"}</span>
       </header>}
 
-      {view.scopeSummary && <details className="atlas-live-card-details atlas-live-scope" aria-label="地区过滤回执">
+      {view.scopeSummary && (!compactHeading || view.scopeSummary.capturedCards > 0) && <details className="atlas-live-card-details atlas-live-scope" aria-label="地区过滤回执">
         <summary>本轮捕获 {view.scopeSummary.capturedCards} 张 · 地区匹配 {view.totalCards} 张 · 范围外 {view.scopeSummary.outside.length} 张 · 地点待核实 {view.scopeSummary.unknown.length} 张</summary>
         <p>只依据岗位披露地点过滤，不根据公司名称、总部或搜索条件补造地点。范围外和地点未知卡片保留供核对，不进入当前地区列表或本轮自动入库。</p>
         {[...view.scopeSummary.outside, ...view.scopeSummary.unknown].slice(0, 20).map(({ provider, card }) => {
@@ -118,38 +177,19 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
         })}
         {view.scopeSummary.outside.length + view.scopeSummary.unknown.length > 20 && <small>此处展示前 20 张待核对卡片。</small>}
       </details>}
-      <details className="atlas-live-harvest-sources">
+      <details className="atlas-live-harvest-sources" open={compactHeading && !busy && !view.totalCards && attentionProviders > 0}>
         <summary><ChevronDown size={13} aria-hidden="true" /><span>来源状态</span><small>{view.providers.length} 个平台{runningProviders > 0 ? ` · ${runningProviders} 个读取中` : ""}</small>{attentionProviders > 0 && <em>{attentionProviders} 个需关注</em>}</summary>
         <div className="atlas-live-harvest-coverage" aria-label="实时采集覆盖范围">
-          {view.providers.map((provider) => {
-            const reading = provider.status === "queued" || provider.status === "running";
-            const missingReceipt = reading && !busy;
-            const coverage = provider.coverage;
-            const pages = provider.provider === "boss" && coverage.scrollLimit > 0
-              ? `已滚动 ${coverage.scrollSteps} 步 · 预算 ${coverage.scrollLimit} 步`
-              : `已读 ${coverage.pagesVisited} 页 · 预算 ${coverage.pageLimit} 页`;
-            return <details key={provider.provider} data-state={missingReceipt ? "missing-receipt" : provider.status}>
-              <summary>
-                <span className="atlas-live-harvest-provider-name">{provider.platform}<i aria-hidden="true" /></span>
-                <strong>{provider.cardCount} 张</strong>
-                <small>{missingReceipt ? `${pages} · 未收到最终回执`
-                  : provider.status === "queued" ? `排队等待 · 预算 ${coverage.cardLimit} 张卡片`
-                    : provider.status === "running" ? `当前关键词 · ${pages} · 候选 ${provider.progressCardsCaptured ?? "—"} 张 · 继续读取`
-                      : `${pages} · ${coverage.partial ? "部分：" : ""}${liveHarvestStopReasonLabel(provider.status, coverage.stopReason, coverage.failureKind)}`}
-                </small>
-              </summary>
-              {(provider.error || provider.warnings.length > 0) && (
-                <ul>
-                  {provider.error && <li role="alert">{sanitizeHarvestDiagnostic(provider.error)}</li>}
-                  {provider.warnings.map((warning, index) => <li key={`${index}:${warning}`}>{sanitizeHarvestDiagnostic(warning)}</li>)}
-                </ul>
-              )}
-            </details>;
-          })}
+          {view.providers.map(provider => (
+            <LiveHarvestSourceRow key={provider.provider} provider={provider} busy={busy} compactHeading={compactHeading}
+              onRetryProvider={onRetryProvider} onReviewProvider={onReviewProvider} />
+          ))}
         </div>
-        <p className="atlas-live-harvest-source-note">页数与滚动次数是本轮读取量和预算，不是网站总量；不同关键词按平台岗位 ID 合并去重，追踪链接不会重复计数；候选卡片不计入已核验列表，原始捕获证据保留在回执中。</p>
       </details>
 
+      {view.providers.filter(({ cardCount, coverage }) => coverage.cardLimit > 0 && cardCount > coverage.cardLimit).map(({ platform, provider, coverage }) => (
+        <p className="atlas-live-source-advice" key={provider}>{platform} 本轮最多入库 {coverage.cardLimit} 张，超出上限的卡片仍可查看。实际入库数量以回执为准。</p>
+      ))}
       {view.totalCards > 0 ? (
         <>
           <div className="atlas-live-harvest-pagination" aria-label="实时岗位分页">
@@ -176,14 +216,21 @@ export function AtlasLiveHarvestResults({ view, busy = false, compactHeading = f
       ) : (
         <div className="atlas-live-harvest-empty" role="status">
           {confirmedEmpty ? "已核对来源明确返回空列表，结论仅覆盖本轮实际读取范围。"
-            : attentionProviders > 0 ? "本轮尚未取得可核验岗位卡片。展开「来源状态」核对未完成的平台。"
+            : limited ? "已达读取上限，已读范围内未取得可核验的岗位卡片。"
+            : attentionProviders > 0 ? compactHeading
+              ? "本轮没有取得可核验的岗位卡片。请按来源处理，这不代表该地区没有岗位。"
+              : "本轮尚未取得可核验岗位卡片。展开「来源状态」核对未完成的平台。"
               : "本轮尚未收到可核验的岗位卡片。"}
         </div>
       )}
 
-      <details className="atlas-live-card-details atlas-live-harvest-method"><summary>来源与地图口径</summary><p className="atlas-live-harvest-footnote">
-        岗位列表以本轮地区匹配的唯一岗位卡片为准；地图仅显示这些卡片中已关联本机索引且有可验证办公坐标的岗位。不把未入库卡片当成地图岗位，也不使用整个历史索引凑数。平台来源计数按岗位身份去重，地区筛选数量见上方回执；有限预算不代表网站全量。
-      </p></details>
+      <details className="atlas-live-card-details atlas-live-harvest-method">
+        <summary>来源与地图口径</summary>
+        <p className="atlas-live-harvest-source-note">页数与滚动次数是本轮读取量和预算，不是网站总量；不同关键词按平台岗位 ID 合并去重，追踪链接不会重复计数；候选卡片不计入已核验列表，原始捕获证据保留在回执中。</p>
+        <p className="atlas-live-harvest-footnote">
+          岗位列表按本轮地区匹配的卡片去重。地图仅显示其中已关联本机索引且有可验证办公坐标的岗位。
+        </p>
+      </details>
     </section>
   );
 }
