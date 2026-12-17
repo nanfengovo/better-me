@@ -2,6 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { decomposeJdText, alignJdWithResume } from "../dist/index.js";
 
+test("技术要求与经验只在标题边界拆分，不截断正文或丢失原文定位", () => {
+  const raw = "技术要求与经验：\n熟悉 Redis。\n【技术要求与经验】熟悉 MySQL。\n技术要求与经验应与项目相符。\n熟悉 Kafka。";
+  const { hardRequirements } = decomposeJdText(raw);
+  assert.deepEqual(hardRequirements.map(item => item.originalQuote), [
+    "熟悉 Redis。", "熟悉 MySQL。", "技术要求与经验应与项目相符。", "熟悉 Kafka。"
+  ]);
+  assert.equal(hardRequirements[2].id, "req-at-" + raw.indexOf("技术要求与经验应"));
+  assert.equal(hardRequirements[3].id, "req-3", "恢复正文不应占用后续条目的原有编号");
+  for (const item of hardRequirements) {
+    assert.equal(raw.slice(item.sourceSpan.start, item.sourceSpan.end), item.originalQuote);
+  }
+});
+
 test("E2E闭环验证: 合成候选人履历 × 合成工业软件JD", () => {
   // 1. 合成目标职位 JD 原文（100% 虚构公司与园区，无真实个人信息）
   const jdRaw = `岗位1：
@@ -107,22 +120,31 @@ test("E2E闭环验证: 合成候选人履历 × 合成工业软件JD", () => {
   });
 
   assert.ok(decomposed.responsibilities.length >= 5, "应成功拆解出至少5项核心职责");
-  assert.ok(decomposed.hardRequirements.length >= 5, "应成功拆解出至少5项硬性要求");
+  assert.equal(decomposed.hardRequirements.length, 6, "技术要求与经验是小标题，不应计入硬性要求");
   assert.ok(decomposed.preferredQualifications.length >= 1, "应识别出加分优先项 (AGV/RCS)");
   assert.ok(decomposed.detectedTechStack.includes("C#"), "技术栈必须识别出 C#");
   assert.ok(decomposed.detectedTechStack.includes("PLC"), "技术栈必须识别出 PLC");
   assert.ok(decomposed.detectedTechStack.includes("Modbus"), "技术栈必须识别出 Modbus");
 
   // --- 步骤 2: 运行 3 柱证据链对齐与防编造核验 ---
+  const original = structuredClone(candidateResume);
   const report = alignJdWithResume(decomposed, candidateResume);
+  const findItem = (result, prefix) => {
+    const item = result.alignments.find(row => row.jdItem.summary.startsWith(prefix));
+    assert.ok(item, `找不到 JD 原句：${prefix}`);
+    return item;
+  };
 
-  // 断言强有力匹配项
-  assert.ok(report.metrics.verifiedCount >= 6, `强有力匹配项应至少6项，实际为 ${report.metrics.verifiedCount}`);
-
-  // 断言弱表达项 (存在可采纳建议)
-  assert.ok(report.metrics.weakCount >= 1, `应识别出弱表达待强化项，实际为 ${report.metrics.weakCount}`);
-  const weakItem = report.alignments.find(a => a.status === "weak_expression");
-  assert.ok(weakItem?.suggestedText, "弱表达项必须提供具体的优化润色建议");
+  // 标签不等于经历。强匹配必须指向该条要求对应的原句。
+  assert.equal(report.metrics.verifiedCount, 2);
+  for (const [prefix, id] of [["独立完成软件需求分析", "claim-s1-3"], ["熟练掌握C#", "claim-s2-1"]]) {
+    const item = findItem(report, prefix);
+    assert.equal(item.status, "verified_match");
+    assert.equal(item.matchedClaimId, id);
+  }
+  for (const item of report.alignments.filter(row => row.status === "weak_expression")) {
+    if (item.suggestedText) assert.equal(item.suggestedText, item.currentResumeText, "确定性检索不得自行改写经历");
+  }
 
   // 断言客观缺口与防编造铁律：学历为大专，JD要求本科，绝不能造假篡改为本科，必须标记为 gap
   const educationGap = report.alignments.find(
@@ -135,29 +157,33 @@ test("E2E闭环验证: 合成候选人履历 × 合成工业软件JD", () => {
   // 断言面试防守策略
   assert.ok(report.defenseQuestions.length > 0, "必须生成针对弱项或缺口的面试防守追问");
 
-  // --- 步骤 3: 模拟用户在抽屉中采纳建议并生成定制简历视图 ---
-  const acceptedProposals = report.alignments
-    .filter(a => a.status === "weak_expression")
-    .map(a => ({
-      id: a.id,
-      suggestion: a.suggestedText || "",
-      originalClaimText: a.currentResumeText || ""
-    }));
-
-  assert.ok(acceptedProposals.length > 0, "用户采纳了至少1项优化建议");
-
-  // 模拟将采纳的建议注入定制经历中
-  const customResumeClaims = [
-    ...candidateResume.experiences[0].claims,
-    ...acceptedProposals.map((p, idx) => ({
-      id: `custom-claim-${idx}`,
-      kind: "action",
-      text: p.suggestion,
-      tags: ["AI定制", "海蓝精密仪器"]
-    }))
+  // --- 步骤 3：同一岗位补入四条独立的合成经历，不能把回显的原句当成新证据 ---
+  const additionalEvidence = [
+    ["负责工厂MES", "claim-mes", "负责工厂 MES 上位机及嵌入式程序开发，实现数据采集、工艺控制和生产联动。", /MES/],
+    ["负责车间工控设备", "claim-device", "负责工控机与 PLC、传感器通讯对接，排查 MES 数据同步异常。", /MES/],
+    ["深入理解工控", "claim-protocol", "对接工控设备，使用西门子 S7、Modbus TCP/RTU、OPC UA、串口和 TCP/IP 通讯。", /OPC UA/],
+    ["熟悉SQL Server", "claim-db", "负责 SQL Server、MySQL 查询性能优化和 Redis 缓存异常排查。", /MySQL/],
   ];
-
-  // 校验生成后的定制版履历
-  assert.ok(customResumeClaims.length > candidateResume.experiences[0].claims.length, "定制简历成功合成了采纳的增强内容");
-  assert.equal(candidateResume.profile.education, "合成测试理工职业学院 · 大专 · 电子信息工程技术", "防编造保护：候选人原始大专事实未被篡改");
+  const enriched = structuredClone(candidateResume);
+  for (const [, id, text] of additionalEvidence) {
+    enriched.experiences[0].claims.push({ id, kind: "action", text, tags: [] });
+  }
+  const updated = alignJdWithResume(decomposed, enriched);
+  for (const [prefix, id, text, missing] of additionalEvidence) {
+    const before = findItem(report, prefix);
+    assert.equal(before.status, "weak_expression");
+    assert.match(before.rationale, missing);
+    const after = findItem(updated, prefix);
+    assert.equal(after.status, "verified_match");
+    assert.equal(after.matchedClaimId, id);
+    assert.equal(after.currentResumeText, text);
+  }
+  assert.equal(updated.metrics.verifiedCount, 6, "只有四项补齐了证据");
+  for (const result of [report, updated]) {
+    const tenure = findItem(result, "3年及以上");
+    assert.equal(tenure.status, "weak_expression");
+    assert.match(tenure.rationale, /年限/);
+    assert.equal(findItem(result, "计算机、软件工程").status, "gap");
+  }
+  assert.deepEqual(candidateResume, original, "不得改写候选人原始履历");
 });

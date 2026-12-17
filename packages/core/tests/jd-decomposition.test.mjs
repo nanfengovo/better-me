@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   decomposeJdText,
   alignJdWithResume,
+  addsUnsupportedJobTool,
   DecomposedJdSchema,
   JdEvidenceAlignmentReportSchema,
 } from "../dist/index.js";
@@ -326,4 +327,144 @@ test("alignJdWithResume respects ASCII token boundaries while keeping CJK substr
 
   const trueReport = alignJdWithResume(jd, truePositiveResume);
   assert.ok(trueReport.alignments.every((item) => item.status === "verified_match"));
+});
+
+test("degree, seniority and technical labels carry literal hard requirements without displacing old IDs", () => {
+  const raw = "学历要求：本科及以上\r\n经验要求：5 年以上 C# 经验\r\n技术要求：熟悉 Redis 和 Kafka\r\n任职要求\r\n核对接口文档\r\n工作地点：苏州";
+  const parsed = decomposeJdText(raw);
+  assert.deepEqual(parsed.hardRequirements.map(row => row.originalQuote), ["本科及以上", "5 年以上 C# 经验", "熟悉 Redis 和 Kafka", "核对接口文档"]);
+  assert.equal(parsed.hardRequirements.at(-1).id, "req-1");
+  assert.deepEqual(parsed.constraints.map(row => row.originalQuote), ["苏州"]);
+  for (const row of parsed.hardRequirements) assert.equal(raw.slice(row.sourceSpan.start, row.sourceSpan.end), row.originalQuote);
+  const multiline = decomposeJdText("学历要求\n本科及以上\n经验要求\n至少五年软件开发经验\n技术要求\n熟悉 Redis 和 Kafka\n工作地点\n苏州市高新区");
+  assert.deepEqual(multiline.hardRequirements.map(row => row.id), ["constr-1", "constr-2", "constr-3"]);
+  assert.equal(multiline.constraints[0].id, "constr-4");
+  assert.equal(multiline.hardRequirements[1].category, "experience");
+});
+
+test("a leading role heading is not candidate evidence or a required item", () => {
+  const title = "软件工程师（仓储系统方向）";
+  const jd = decomposeJdText(title + "\n岗位职责\n处理消息重复投递。\n任职要求\n熟悉 PostgreSQL。");
+  assert.equal(jd.title, title);
+  assert.deepEqual(jd.hardRequirements.map(row => [row.originalQuote, row.id]), [["熟悉 PostgreSQL。", "req-2"]]);
+  for (const line of ["至少5年 C# 开发经验", "曾任软件工程师", "必须是高级工程师", "熟悉 PostgreSQL", "软件工程师（5 年以上）"]) {
+    const parsed = decomposeJdText(line + "\n岗位职责\n维护消息接口。");
+    assert.equal(parsed.hardRequirements[0].originalQuote, line);
+  }
+});
+
+function isolatedResume(text, skills = [], educationSummary = "大专") {
+  return {
+    ...sampleResume, skills, educationSummary,
+    experiences: [{
+      ...sampleResume.experiences[0], start: "2025-01", end: "2025-02", title: "实习生", techStack: skills,
+      claims: [{ id: "short", kind: "action", text, tags: [] }],
+    }],
+  };
+}
+
+test("a combined degree and tenure threshold cannot be satisfied by quantified text or skill tags", () => {
+  const text = "本科及以上，至少5年 C# .NET Redis Kafka 开发经验";
+  const jd = decomposeJdText("任职要求：" + text);
+  const resume = isolatedResume("为客户整理了 12 个接口用例。", ["C#", ".NET", "Redis", "Kafka"]);
+  const report = alignJdWithResume(jd, resume);
+  assert.equal(report.metrics.gapCount, 1);
+  assert.equal(report.metrics.matchScore, 0);
+  assert.equal(report.alignments[0].matchedClaimId, undefined);
+  assert.match(report.alignments[0].rationale, /学历/);
+  assert.ok(report.interviewDefenses.some(row => row.category === "education_gap" && row.question.includes(text)));
+  const sufficient = alignJdWithResume(jd, { ...resume, educationSummary: "本科" });
+  assert.notEqual(sufficient.alignments[0].status, "verified_match");
+  assert.match(sufficient.alignments[0].rationale, /年限/);
+});
+
+test("tenure requires an explicit check even with a quantified matching claim", () => {
+  const resume = isolatedResume("使用 C# 和 Redis 排查了 12 个接口故障。");
+  for (const line of ["至少5年 C# 和 Redis 经验", "三年以上 C# 和 Redis 开发经验", "5+ years of C# and Redis", "3 至 5 年 C# 和 Redis 经验"]) {
+    const report = alignJdWithResume(decomposeJdText("经验要求：" + line), resume);
+    assert.notEqual(report.alignments[0].status, "verified_match");
+    assert.match(report.alignments[0].rationale, /年限/);
+    assert.ok(report.interviewDefenses.some(item => item.category === "experience_gap" && item.question.includes(line)));
+  }
+});
+
+test("tags alone never attribute unrelated achievements and missing technologies remain visible", () => {
+  const jd = decomposeJdText("技术要求：熟悉 Redis 和 Kafka");
+  const resume = isolatedResume("整理了 12 个接口用例。", ["Redis", "Kafka"]);
+  const hint = alignJdWithResume(jd, resume).alignments[0];
+  assert.equal(hint.status, "weak_expression");
+  assert.equal(hint.matchedClaimId, undefined);
+  assert.equal(hint.currentResumeText, undefined);
+  assert.match(hint.rationale, /技能|标签/);
+  const partial = alignJdWithResume(jd, isolatedResume("负责 Redis 缓存，排查 12 个故障。", ["Kafka"])).alignments[0];
+  assert.equal(partial.status, "weak_expression");
+  assert.match(partial.rationale, /Kafka/);
+  const missing = alignJdWithResume(jd, isolatedResume("编写自动化测试。")).alignments[0];
+  assert.equal(missing.status, "gap");
+  const related = alignJdWithResume(jd, isolatedResume("使用 Redis 和 Kafka 记录重复投递并排查失败任务。")).alignments[0];
+  assert.equal(related.status, "verified_match");
+});
+
+test("technical heading variants preserve literal data and legacy positions", () => {
+  const raw = "【技术要求】\n熟悉 Kafka。\n1. 技术要求：了解 PostgreSQL。\n熟悉 Redis。";
+  const parsed = decomposeJdText(raw);
+  assert.deepEqual(parsed.hardRequirements.map(item => item.originalQuote), ["熟悉 Kafka。", "了解 PostgreSQL。", "熟悉 Redis。"]);
+  assert.deepEqual(parsed.hardRequirements.map(item => item.id), ["req-2", "req-at-" + raw.indexOf("了解"), "req-3"]);
+  const inline = decomposeJdText("【技术要求】熟悉 Redis。\n熟悉 Kafka。");
+  assert.equal(inline.hardRequirements[0].originalQuote, "熟悉 Redis。");
+  assert.equal(inline.hardRequirements[1].id, "req-2");
+});
+
+test("denials, study plans and test environments are not proof of production experience", () => {
+  for (const [jd, claim] of [
+    ["熟悉 Redis 和 Kafka。", "仅做过 Redis 开发，未使用过 Kafka。"],
+    ["熟悉 Redis 和 Kafka。", "下季度计划学习 Redis 和 Kafka。"],
+    ["熟悉 Redis 和 Kafka。", "熟悉 Redis，不熟悉 Kafka。"],
+    ["具备 Kubernetes 生产集群运维经验。", "在开发环境为 Kubernetes 编写了12个用例。"],
+    ["具备 Kubernetes 生产集群运维经验。", "在预生产环境为 Kubernetes 编写了12个用例。"],
+  ]) {
+    const item = alignJdWithResume(decomposeJdText(jd), isolatedResume(claim)).alignments[0];
+    assert.equal(item.status, "weak_expression", claim);
+    assert.match(item.rationale, /核对|核实/);
+  }
+  const real = alignJdWithResume(decomposeJdText("具备 Kubernetes 生产集群运维经验。"), isolatedResume("负责 Kubernetes 生产集群运维，完成12次扩容。"));
+  assert.equal(real.alignments[0].status, "verified_match");
+});
+
+test("technology rewrites need positive evidence in the cited clause, not a denial or future plan", () => {
+  const target = "使用 Kafka 维护订单接口。";
+  for (const source of [
+    "未使用 Kafka，仅维护原有订单接口。",
+    "Kafka 未使用，维护订单接口。",
+    "没有 Kafka 经验。",
+    "未在生产环境中使用 Kafka。",
+    "下一步计划将 Kafka 引入消息模块。",
+    "Kafka 计划中。",
+    "计划接入 Kafka，已完成订单接口。",
+    "Kafka 尚在评估，未接入。",
+    "目前仅学习 Kafka，维护订单接口。",
+    "使用 Redis，尚未实际使用 Kafka。",
+    "We did not use Kafka. Maintained the order API.",
+    "Kafka is planned for the next release.",
+  ]) {
+    assert.equal(addsUnsupportedJobTool(target, [source]), true, source);
+    assert.equal(addsUnsupportedJobTool(source, [source]), false, "unchanged source " + source);
+  }
+  assert.equal(addsUnsupportedJobTool("未使用 Kafka，维护订单接口。", ["未使用 Kafka，仅维护原有订单接口。"]), false);
+  assert.equal(addsUnsupportedJobTool("使用 Redis 维护订单接口。", ["使用 Redis，尚未使用 Kafka。"]), false);
+  assert.equal(addsUnsupportedJobTool(target, ["未使用 Kafka。", "后来使用 Kafka 维护订单接口。"]), false);
+  assert.equal(addsUnsupportedJobTool("使用 Redis 保存排产计划。", ["基于 Redis 缓存排产计划。"]), false);
+  assert.equal(addsUnsupportedJobTool("维护 .NET 订单接口。", ["从未使用 .NET。"]), true);
+});
+
+test("alias pairs preserve equivalent tools without lifting negative evidence or matching substrings", () => {
+  for (const [alias, name] of [["K8s", "Kubernetes"], ["Go", "Golang"]]) {
+    for (const [before, after] of [[alias, name], [name, alias]]) {
+      const proposal = "使用 " + after + " 维护服务。";
+      assert.equal(addsUnsupportedJobTool(proposal, ["使用 " + before + " 实现服务。"]), false);
+      assert.equal(addsUnsupportedJobTool(proposal, ["未使用 " + before + "。"]), true);
+    }
+  }
+  assert.equal(addsUnsupportedJobTool("使用 Go 编写接口。", ["Google Cloud 和 MongoDB。"]), true);
+  assert.equal(addsUnsupportedJobTool("使用 Java 开发。", ["使用 JavaScript 开发。"]), true);
 });

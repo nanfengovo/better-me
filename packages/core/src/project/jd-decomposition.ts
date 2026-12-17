@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseChineseInteger } from "../ai/grounding.js";
 import type { ProjectedResume } from "./resume-projection.js";
 
 export const DecomposedJdItemCategorySchema = z.enum([
@@ -136,6 +137,7 @@ const COMMON_ACTION_TERMS = [
   "工艺控制", "数据采集", "生产联动", "新技术", "排障", "故障", "稳定性",
   "重连", "上位机", "传感器", "工控机", "死锁", "高并发", "避障", "心跳",
   "性能优化", "软硬件", "落地", "架构", "通讯", "调度", "异常",
+  "集成测试", "幂等", "重复投递", "去重", "唯一约束", "索引",
 ] as const;
 const INDUSTRIAL_KEYWORDS = new Set(["PLC", "Modbus", "S7", "MES", "WCS", "RCS", "上位机", "传感器", "工控机"]);
 const BACKEND_KEYWORDS = new Set(["Redis", "高并发", "SQL Server", "MySQL", "性能优化", "分布式", "微服务"]);
@@ -218,7 +220,26 @@ const sectionHeadings = [
   ["constraint", /^(?:【|\[)?\s*(?:工作地点|工作时间|薪资待遇|福利待遇|学历要求|经验要求|Constraints|Location)/i],
 ] as const;
 
+const TENURE = /(?<!\d)(?:\d{1,2}(?:\.\d+)?(?:\s*\+)?|[一二三四五六七八九十两]{1,3})\s*(?:年|years?\b|yrs?\b)|工作年限/i;
+const LIMITED_SCOPE = /(?:未曾?|没有|不曾|从未|尚未|并非|不)(?:实际|在|参与|使用|负责|接触|实践|做过|部署|上线|掌握|熟悉|了解)|(?:计划|准备|打算|仅|只)(?:学习|尝试|了解)|\b(?:not|never|no experience)\b/i;
+const PRODUCTION_SCOPE = /(?<!预)生产(?:环境|集群|系统|运维|部署)|线上(?:环境|运维)|(?<!pre-)\bproduction\b/i;
+const EDUCATION = /本科|硕士|博士|研究生|大专|专科|高中|中专|学历|计算机相关专业|毕业/;
+
+// Only a short role name directly before a section is a title. A sentence
+// describing required qualifications must still enter the evidence review.
+function leadingRole(raw: string): string | undefined {
+  const [first, second] = raw.trimStart().split(/\r?\n\s*/, 2);
+  const role = first?.trim();
+  if (!role || role.length > 64 || !second || !readSectionHeading(second)) return;
+  if (TENURE.test(role) || EDUCATION.test(role) || /具备|经验|至少|曾任|必须|熟悉|要求|擅长|担任|负责|优先/.test(role)) return;
+  if (/^[\p{L}\d\s#+./-]*(?:工程师|开发人员|架构师|产品经理|设计师|分析师|程序员)(?:\s*[（(][^()（）]+[）)])?$/u.test(role)) return role;
+}
+
 function readSectionHeading(line: string) {
+  // Technical labels used to be skipped subheaders without a section change.
+  // Consume a whole heading, never a prefix of a sentence or a longer label.
+  const tech = /^(?:(?:\d+[.、)]|[-•*★◆◇■□○●—])\s*)?(?:【|\[)?技术要求(?:[与和及]经验)?\s*(?:[】\]]\s*[:：]?|[:：]|$)\s*/u.exec(line);
+  if (tech) return { section: "requirement" as const, legacySection: undefined, body: line.slice(tech[0].length) };
   for (const [section, pattern] of sectionHeadings) {
     const match = pattern.exec(line);
     if (!match) continue;
@@ -226,7 +247,9 @@ function readSectionHeading(line: string) {
     // A bracket or colon introduces literal inline text. A bare section title
     // (including a longer title previously recognized by prefix) has no item.
     const separator = /^\s*(?:[】\]]\s*[:：]?|[:：]\s*[】\]]?)\s*/u.exec(tail);
-    return { section, body: separator ? tail.slice(separator[0].length) : "" };
+    const threshold = /学历要求|经验要求/.test(match[0]);
+    return { section: threshold ? "requirement" as const : section, legacySection: section,
+      body: separator ? tail.slice(separator[0].length) : threshold ? tail.trim() : "" };
   }
   return undefined;
 }
@@ -261,6 +284,9 @@ export function decomposeJdText(
   metadata?: { title?: string; company?: string; location?: string }
 ): DecomposedJd {
   let currentSection: DecomposedJdSection = "requirement";
+  let legacySection: DecomposedJdSection = "requirement";
+  const title = leadingRole(rawText);
+  const titleOffset = title ? rawText.indexOf(title) : -1;
   const sections = {
     responsibility: { items: [] as DecomposedJdItem[], prefix: "resp", nextLegacyId: 1 },
     requirement: { items: [] as DecomposedJdItem[], prefix: "req", nextLegacyId: 1 },
@@ -272,7 +298,15 @@ export function decomposeJdText(
     const heading = readSectionHeading(sourceLine);
     // Extra inline sections get their own category without changing how the
     // original parser classified following physical lines and their old IDs.
-    if (heading && startsLine) currentSection = heading.section;
+    if (heading && startsLine) {
+      currentSection = heading.section;
+      if (heading.legacySection) legacySection = heading.legacySection;
+    }
+    // A bracketed technical heading used to occupy an ordinary item slot.
+    // Reserve it even if it is now empty. Never bind an old ID to new text.
+    if (startsLine && heading && !heading.legacySection && /^(?:【|\[)/.test(cleanBullet(sourceLine))) {
+      sections[legacySection].nextLegacyId++;
+    }
     const line = heading?.body ?? sourceLine;
     const summary = cleanBullet(line);
     const shortItem = summary.length < 3;
@@ -280,37 +314,38 @@ export function decomposeJdText(
 
     // Filter out common sub-headers that do not contain actual criteria
     const isSubHeader =
-      /^(岗位\d+|教育背景|技术要求.*|专业技能|工作经历|其它说明|公司介绍)[：:]?$/i.test(summary);
+      /^(岗位\d+|教育背景|技术要求|专业技能|工作经历|其它说明|公司介绍)[：:]?$/i.test(summary);
     if (isSubHeader) continue;
 
     const keywords = extractKeywords(line);
 
     let category: DecomposedJdItemCategory = "other";
-    if (/(\d+年|工作经验|项目经验|年限|开发经验)/i.test(line)) {
+    if (EDUCATION.test(line)) {
+      category = "education";
+    } else if (TENURE.test(line) || /工作经验|项目经验|年限|开发经验/.test(line)) {
       category = "experience";
     } else if (keywords.length > 0 || /(语言|框架|数据库|中间件|架构|代码|系统|服务)/i.test(line)) {
       category = "tech_stack";
-    } else if (/(本科|硕士|博士|研究生|大专|专科|高中|中专|学历|计算机相关专业|毕业)/i.test(line)) {
-      category = "education";
     } else if (/(金融|电商|游戏|音视频|医疗|制造|工控|仓储|物流|云原生|安全|供应链|领域)/i.test(line)) {
       category = "domain";
     }
 
     // Determine actual section: check inline priority/preference
-    let itemSection = heading?.section ?? currentSection;
-    if (
-      itemSection === "requirement" &&
-      (/(优先考虑|者优先|优先录取|有.*优先)/.test(line) || line.endsWith("优先"))
-    ) {
-      itemSection = "preference";
-    }
+    const preferred = /(优先考虑|者优先|优先录取|有.*优先)/.test(line) || line.endsWith("优先");
+    const sourceSection = heading?.section ?? currentSection;
+    const itemSection = sourceSection === "requirement" && preferred ? "preference" : sourceSection;
 
     const offset = lineOffset + sourceLine.length - line.length;
     const section = sections[itemSection];
     // Existing targets store section-relative IDs. Give items skipped by the
     // earlier parser their own ID space so none can renumber an old target.
-    const id = heading || shortItem
-      ? `${section.prefix}-at-${offset}` : `${section.prefix}-${section.nextLegacyId++}`;
+    const oldSection = heading ? heading.legacySection ?? itemSection : legacySection;
+    const ids = sections[oldSection === "requirement" && preferred ? "preference" : oldSection];
+    // Legacy parsing skipped every line beginning with 技术要求, even prose.
+    const id = heading || shortItem || summary.startsWith("技术要求")
+      ? `${ids.prefix}-at-${offset}` : `${ids.prefix}-${ids.nextLegacyId++}`;
+    // Reserve the old slot even when the heading is no longer a requirement.
+    if (lineOffset === titleOffset) continue;
     section.items.push({
       id,
       section: itemSection,
@@ -337,7 +372,7 @@ export function decomposeJdText(
   );
 
   return {
-    title: metadata?.title || "",
+    title: metadata?.title || title || "",
     company: metadata?.company || "",
     location: metadata?.location || "",
     rawText,
@@ -361,6 +396,35 @@ function degreeRank(value: string): number | undefined {
   return ranks.length === 1 ? ranks[0] : undefined;
 }
 
+function statedYears(value: string) {
+  const found = /(?<![\d.])(\d{1,2}(?:\.\d+)?|[一二三四五六七八九十两]{1,3})\s*\+?\s*(?:年|years?\b|yrs?\b)/i.exec(value);
+  if (!found) return undefined;
+  return /^\d/.test(found[1]!) ? Number(found[1]) : parseChineseInteger(found[1]!);
+}
+
+/** Reject obvious mismatches before a quote can count as material for a JD.
+ * Dates, job titles and skill tags alone do not document work or years of practice. */
+export function canCiteJdMaterial(requirement: string, label: string, quote: string): boolean {
+  const education = /^profile:education(?:_summary)?$/.test(label);
+  if (!education && /^(?:profile:|experience:)/.test(label)) return false;
+  if (PRODUCTION_SCOPE.test(requirement)
+      && (!PRODUCTION_SCOPE.test(quote) || LIMITED_SCOPE.test(quote) || addsUnsupportedJobTool(requirement, [quote]))) return false;
+  const required = degreeRank(requirement);
+  if (education && required === undefined) return false;
+  if (required !== undefined) {
+    const degree = degreeRank(quote);
+    if (degree === undefined || degree < required) return false;
+    if (/全日制/.test(requirement) && !/(?<!非)全日制/.test(quote)) return false;
+  }
+  const years = statedYears(requirement);
+  if (years !== undefined) {
+    const actual = statedYears(quote);
+    if (education || actual === undefined || actual < years || /不足|不到|少于|在读|学制|less than/i.test(quote)
+        || LIMITED_SCOPE.test(quote) || addsUnsupportedJobTool(requirement, [quote])) return false;
+  }
+  return true;
+}
+
 export function alignJdWithResume(
   decomposedJd: DecomposedJd,
   resume: ProjectedResume
@@ -373,17 +437,10 @@ export function alignJdWithResume(
     ...decomposedJd.preferredQualifications,
   ];
 
-  const allResumeSkills = resume.skills || [];
-  const allResumeSkillsLower = new Set(allResumeSkills.map((s) => s.trim().toLowerCase()));
-  const skillMatchCache = new Map<string, boolean>();
-  const skillMatchesKeyword = (kw: string, kwLower: string): boolean => {
-    let matched = skillMatchCache.get(kw);
-    if (matched === undefined) {
-      matched = allResumeSkillsLower.has(kwLower) || allResumeSkills.some((s) => matchesTechKeyword(s, kw));
-      skillMatchCache.set(kw, matched);
-    }
-    return matched;
-  };
+  // Skills and project tags can suggest a follow-up, never attribute an
+  // unrelated claim (or its numbers) to the requested technology.
+  const tags = [...(resume.skills ?? []), ...resume.experiences.flatMap(exp => exp.techStack ?? [])];
+  const tagKeywords = new Set(tags.flatMap(extractKeywords));
 
   const resumeClaims: Array<{
     claimId: string;
@@ -392,16 +449,10 @@ export function alignJdWithResume(
     expOrg: string;
     expTitle: string;
     keywordSet: Set<string>;
-    techStack: string[];
-    techStackLower: Set<string>;
-    techStackMatchCache: Map<string, boolean>;
     isQuantified: boolean;
   }> = [];
 
   for (const exp of resume.experiences) {
-    const expTech = exp.techStack || [];
-    const expTechLower = new Set(expTech.map((t) => t.trim().toLowerCase()));
-    const expTechMatchCache = new Map<string, boolean>();
     for (const claim of exp.claims) {
       const claimText = claim.text || "";
       const claimKeywords = extractKeywords(claimText);
@@ -413,9 +464,6 @@ export function alignJdWithResume(
         expOrg: exp.org || "",
         expTitle: exp.title || "",
         keywordSet: new Set(claimKeywords),
-        techStack: expTech,
-        techStackLower: expTechLower,
-        techStackMatchCache: expTechMatchCache,
         isQuantified,
       });
     }
@@ -429,7 +477,8 @@ export function alignJdWithResume(
 
   for (const jdItem of allJdItems) {
     // 1. Education specific alignment
-    if (jdItem.category === "education") {
+    const hasTenure = TENURE.test(jdItem.summary);
+    if (jdItem.category === "education" || EDUCATION.test(jdItem.summary)) {
       if (!eduStr) {
         gapCount++;
         alignments.push({
@@ -453,7 +502,7 @@ export function alignJdWithResume(
           confidence: 0.95,
         });
         continue;
-      } else if (required !== undefined && actual !== undefined && !/专业|全日制|统招|经验|英语|资格/.test(jdItem.originalQuote)) {
+      } else if (required !== undefined && actual !== undefined && !hasTenure && !jdItem.keywords.length && !/专业|全日制|统招|经验|英语|资格|，|；/.test(jdItem.originalQuote)) {
         verifiedCount++;
         alignments.push({
           id: `align-${jdItem.id}`,
@@ -466,14 +515,13 @@ export function alignJdWithResume(
       }
       weakCount++;
       alignments.push({ id: `align-${jdItem.id}`, status: "weak_expression", jdItem,
-        rationale: `请核对学历自述「${eduStr}」与岗位条件「${jdItem.originalQuote}」中的限定。`, confidence: 0.4 });
+        rationale: `请核对学历自述「${eduStr}」与岗位条件「${jdItem.originalQuote}」中的限定。${hasTenure ? "需单独核对相关工作年限，学历不能证明从业时长。" : ""}`, confidence: 0.4 });
       continue;
     }
 
     const itemKeywords = jdItem.keywords;
     const preparedKeywords = itemKeywords.map((kw) => ({
       kw,
-      kwLower: kw.toLowerCase(),
       isKnown: TECH_KEYWORDS_SET.has(kw),
     }));
     const matchedActionTerms = COMMON_ACTION_TERMS.filter((term) => jdItem.summary.includes(term));
@@ -486,21 +534,8 @@ export function alignJdWithResume(
 
     for (const claim of resumeClaims) {
       let overlap = 0;
-      for (const { kw, kwLower, isKnown } of preparedKeywords) {
-        if (isKnown ? claim.keywordSet.has(kw) : matchesTechKeyword(claim.text, kw)) {
-          overlap += 2;
-        } else {
-          let inTechStack = claim.techStackMatchCache.get(kw);
-          if (inTechStack === undefined) {
-            inTechStack = claim.techStackLower.has(kwLower) || claim.techStack.some((t) => matchesTechKeyword(t, kw));
-            claim.techStackMatchCache.set(kw, inTechStack);
-          }
-          if (inTechStack) {
-            overlap += 1.5;
-          } else if (skillMatchesKeyword(kw, kwLower)) {
-            overlap += 1;
-          }
-        }
+      for (const { kw, isKnown } of preparedKeywords) {
+        if (isKnown ? claim.keywordSet.has(kw) : matchesTechKeyword(claim.text, kw)) overlap += 2;
       }
 
       // Match common engineering action/domain terms
@@ -523,63 +558,54 @@ export function alignJdWithResume(
       }
     }
 
-    if (maxOverlap >= 3 && bestMatch) {
-      if (bestMatch.isQuantified || maxOverlap >= 4) {
-        verifiedCount++;
-        alignments.push({
-          id: `align-${jdItem.id}`,
-          status: "verified_match",
-          jdItem,
-          matchedClaimId: bestMatch.claimId,
-          matchedExperienceId: bestMatch.expId,
-          matchedExperienceOrg: bestMatch.expOrg,
-          matchedExperienceTitle: bestMatch.expTitle,
-          currentResumeText: bestMatch.text,
-          rationale: `经历「${bestMatch.expOrg} · ${bestMatch.expTitle}」的自述与该要求有较多文字关联；这不是独立核实的实践证明，仍需本人核对实际参与范围。`,
-          confidence: Math.min(1, 0.6 + maxOverlap * 0.08),
-        });
-      } else {
-        weakCount++;
-        const suggested = bestMatch.text;
+    const tagHints = itemKeywords.filter(kw => tagKeywords.has(kw));
+    const cited = maxOverlap >= 1.5 ? bestMatch : null;
+    const alternatives = jdItem.summary.split(/[，,、；;与和及]/u).filter(part => /\/|或|\bor\b/i.test(part));
+    const missing = cited ? itemKeywords.filter(kw => {
+      if (cited.keywordSet.has(kw) || COMMON_ACTION_TERMS.some(term => term === kw)) return false;
+      // An explicit alternative (Kafka/RabbitMQ) does not require both tools.
+      return !alternatives.some(part => matchesTechKeyword(part, kw)
+        && itemKeywords.some(other => cited.keywordSet.has(other) && matchesTechKeyword(part, other)));
+    }) : [];
 
-        alignments.push({
-          id: `align-${jdItem.id}`,
-          status: "weak_expression",
-          jdItem,
-          matchedClaimId: bestMatch.claimId,
-          matchedExperienceId: bestMatch.expId,
-          matchedExperienceOrg: bestMatch.expOrg,
-          matchedExperienceTitle: bestMatch.expTitle,
-          currentResumeText: bestMatch.text,
-          suggestedText: suggested,
-          rationale: `自述与「${itemKeywords.join(", ") || jdItem.originalQuote}」有文字关联；原句保持不变。请先确认本人动作、实际验证结果与未覆盖范围，再决定是否改写，不强行补数字或架构职责。`,
-          confidence: Math.min(1, 0.5 + maxOverlap * 0.06),
-        });
-      }
-    } else if (maxOverlap >= 1.5 && bestMatch) {
-      // Partial match: Candidate has relevant tech or task, but expression in resume is weak
-      weakCount++;
-      const suggested = bestMatch.text;
+    if (cited) {
+      const qualified = LIMITED_SCOPE.test(cited.text);
+      const productionMissing = PRODUCTION_SCOPE.test(jdItem.summary) && !PRODUCTION_SCOPE.test(cited.text);
+      const strong = !hasTenure && !missing.length && !qualified && !productionMissing
+        && maxOverlap >= 3 && (cited.isQuantified || maxOverlap >= 4);
+      if (strong) verifiedCount++;
+      else weakCount++;
+      const questions = [
+        qualified ? "原句含否定或计划表述，请核对实际参与过的范围。" : "",
+        productionMissing ? "请核对是否参与生产环境工作，不能从测试结果推定。" : "",
+        hasTenure ? "请按实际参与的起止时间核对相关年限，不能由技能或项目时长推定。" : "",
+        missing.length ? `该原句未覆盖 ${missing.join("、")}，如有相关实践，请补充本人动作和验证结果。` : "",
+      ].join("");
       alignments.push({
-        id: `align-${jdItem.id}`,
-        status: "weak_expression",
-        jdItem,
-        matchedClaimId: bestMatch.claimId,
-        matchedExperienceId: bestMatch.expId,
-        matchedExperienceOrg: bestMatch.expOrg,
-        matchedExperienceTitle: bestMatch.expTitle,
-        currentResumeText: bestMatch.text,
-        suggestedText: suggested,
-        rationale: `「${bestMatch.expOrg}」的自述仅有部分文字关联，不能据此认定承担过该岗位职责。保留完整原句，请先补充真实参与范围、观察结果与尚未核实之处。`,
-        confidence: 0.65,
+        id: `align-${jdItem.id}`, status: strong ? "verified_match" : "weak_expression", jdItem,
+        matchedClaimId: cited.claimId, matchedExperienceId: cited.expId,
+        matchedExperienceOrg: cited.expOrg, matchedExperienceTitle: cited.expTitle,
+        currentResumeText: cited.text,
+        ...(!strong ? { suggestedText: cited.text } : {}),
+        rationale: strong
+          ? `经历「${cited.expOrg} · ${cited.expTitle}」的自述与该要求有较多文字关联，仍需本人核对实际参与范围。`
+          : questions || `「${cited.expOrg}」的自述仅有部分文字关联。请先确认本人动作、验证结果与未覆盖的范围。`,
+        confidence: strong ? Math.min(1, 0.6 + maxOverlap * 0.08) : 0.5,
+      });
+    } else if (tagHints.length && !hasTenure) {
+      weakCount++;
+      alignments.push({
+        id: `align-${jdItem.id}`, status: "weak_expression", jdItem,
+        rationale: `技能或项目标签中列有 ${tagHints.join("、")}，未定位到相关经历原句。请补充在哪个项目使用、本人负责什么以及如何验证。`,
+        confidence: 0.3,
       });
     } else {
       gapCount++;
       alignments.push({
-        id: `align-${jdItem.id}`,
-        status: "gap",
-        jdItem,
-        rationale: `当前简历经历中未发现对应「${itemKeywords.join(", ") || jdItem.summary.slice(0, 20)}」的明确事实证据。防编造原则：请勿在事实库编造无此经历，可在面试沟通时作为待学习项说明。`,
+        id: `align-${jdItem.id}`, status: "gap", jdItem,
+        rationale: hasTenure
+          ? `未找到支持「${jdItem.originalQuote}」的明确年限依据。请核对相关工作的起止日期和实际职责。`
+          : `当前简历经历中未发现对应「${itemKeywords.join(", ") || jdItem.summary.slice(0, 20)}」的明确事实证据。防编造原则要求只补充本人实际参与过的经历。`,
         confidence: 0.8,
       });
     }
@@ -622,7 +648,17 @@ export function alignJdWithResume(
     const isIndustrial = keywords.some((k) => INDUSTRIAL_KEYWORDS.has(k));
     const isBackend = keywords.some((k) => BACKEND_KEYWORDS.has(k));
 
-    if (isIndustrial) {
+    if (TENURE.test(item.jdItem.summary)) {
+      interviewDefenses.push({
+        id: `defense-${defenseIdx++}`,
+        targetTopic: "相关工作年限",
+        question: `针对「${item.jdItem.originalQuote}」，哪些工作直接相关？请分别说明起止月份、实际职责与重叠时间。`,
+        category: "experience_gap",
+        riskLevel: "high",
+        coreDefenseStrategy: "按实际工作区间去重，区分实习、正式工作和技术使用时长。未确认的年限保持未知。",
+        suggestedAnswerFramework: ["列出直接相关的经历、时间和职责。", "核对重叠月份和未覆盖范围。"],
+      });
+    } else if (isIndustrial) {
       interviewDefenses.push({
         id: `defense-${defenseIdx++}`,
         targetTopic: `${keywords.slice(0, 2).join("/") || "工控通讯与排障"} 实战落地`,
