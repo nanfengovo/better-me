@@ -265,7 +265,7 @@
   dialog,
   [role="dialog"]:not([data-testid="web-star-prompter-hud"]):not(.agent-sidebar):not(.os-island) {
     max-width: calc(100vw - 16px) !important;
-    max-height: calc(100dvh - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    max-height: calc(var(--bm-viewport-height, 100dvh) - 20px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
   }
 
   /* Desktop Settings full-screen mobile detail navigation cleanly above Dock */
@@ -546,6 +546,60 @@
   /* ── Atlas: (keyword + CTA row is defined above). ── */
 
   /* ── Opportunities: denser 2×2 KPI tiles (≈70px instead of ≈117px). ── */
+
+
+/* Short landscape phones need the editor and the Dock, not a second floating surface. */
+@media screen and (max-width: 940px) and (max-height: 500px) {
+  .agent-layout > .agent-pet-dock[data-agent-stage] {
+    visibility: hidden;
+  }
+  .os-desktop .os-stage .os-window-content {
+    scroll-padding-block: 8px;
+  }
+  .os-desktop .os-app-menu > nav {
+    max-height: calc(100dvh - 54px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .os-desktop .os-app-menu > nav > button {
+    flex: none;
+  }
+}
+
+/* Only a focused editor and a shrunken visual viewport activate these overrides. */
+html[data-keyboard-open] .agent-layout[data-desktop-page] {
+  position: fixed;
+  min-height: 0;
+  top: var(--bm-viewport-top, 0px);
+  left: 0;
+  height: var(--bm-viewport-height, 100dvh);
+}
+html[data-keyboard-open] .agent-layout .os-desktop {
+  height: 100%;
+  min-height: 0;
+}
+html[data-keyboard-open] .os-desktop .os-dock-system,
+html[data-keyboard-open] .agent-layout > .agent-pet-dock[data-agent-stage] {
+  visibility: hidden;
+}
+html[data-keyboard-open] body .os-desktop .os-stage :is(.os-business-window, .os-settings-window) {
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-height: 100% !important;
+}
+html[data-keyboard-open] .os-desktop .os-window-content {
+  scroll-padding-block: 12px;
+}
+/* Native modal dialogs live in the top layer, outside the resized app shell. */
+html[data-keyboard-open] body dialog:modal {
+  top: var(--bm-viewport-top) !important;
+  bottom: calc(100dvh - var(--bm-viewport-top) - var(--bm-viewport-height)) !important;
+  margin-block: auto !important;
+}
+html[data-keyboard-open] :is(dialog, [role="dialog"]):not(.agent-sidebar):not(.os-island) {
+  max-height: calc(var(--bm-viewport-height) - 16px) !important;
+}
   html body .opportunity-workspace .opportunity-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     gap: 8px !important;

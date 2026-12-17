@@ -7,6 +7,7 @@ import { RecoverySpaceGate } from "./components/RecoveryArchives";
 import { ConfirmationProvider } from "./components/ConfirmationDialog";
 import { StudioBootShell } from "./app-shell/StudioBootShell";
 import { getResolvedFirstRunGuide, isFirstRunGuidePending, loadFirstRunGuide } from "./lib/first-run-guide-loader";
+import { bindMobileViewport } from "./lib/mobile-viewport";
 import { installPerfMonitor } from "./lib/perf-monitor";
 import { initializePerfRemediation } from "./lib/perf-remediation";
 import { initializeUiAppearance, UiPreferencesProvider, useUiPreferences } from "./lib/ui-preferences";
@@ -146,6 +147,7 @@ function EarlyFirstRunTour() {
 }
 
 function App() {
+  useEffect(() => bindMobileViewport(window), []);
   const { t } = useUiPreferences();
   const [earlyTour] = useState(shouldMountEarlyFirstRunGuide);
   const [appReady, setAppReady] = useState(() => !earlyTour);
