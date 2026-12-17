@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AgentTaskSchema, ProjectUnderstandingTaskSchema, UnderstandingTurnSchema, careerRuntimeBinding, canBindPreparedProject, type ProjectUnderstandingTask, type CareerRuntimeBinding, type UnderstandingSession, type UnderstandingEvent, type RemoteGrantRequest } from "@better-me/agent-contracts";
+import { AgentTaskSchema, ProjectUnderstandingTaskSchema, UnderstandingTurnSchema, careerRuntimeBinding, canBindPreparedProject, type ProjectUnderstandingTask, type CareerRuntimeBinding, type UnderstandingSession, type UnderstandingEvent, type RemoteGrantRequest, type RecordProjectFactInput } from "@better-me/agent-contracts";
 import { createTaskTransport, AgentTaskClientError, type TaskClientOptions } from "./agent-task-transport";
 import { captureIdentityLease, IdentityBoundaryError } from "../lib/identity";
 import type { UnderstandingCreateInput, UnderstandingTurnRequest } from "./understanding-client";
@@ -51,6 +51,7 @@ export function createProjectTaskClient(options:TaskClientOptions={}){
       const parsed=z.object({task:ProjectUnderstandingTaskSchema,check:z.object({checkedAt:z.string(),verificationBasis:z.literal("remote_live"),pinnedCommitSha:z.string().optional(),remoteHeadSha:z.string().optional(),upToDate:z.boolean(),note:z.string()})}).parse(raw.raw);
       return {session:projectSessionView(parsed.task),check:parsed.check};
     },
+    recordFact:async(id:string,input:RecordProjectFactInput,signal?:AbortSignal)=>projectSessionView(await read(id,signal,input,"/project/facts")),
     confirm:async(id:string,input:{expectedRevision:number;summaryHash:string},signal?:AbortSignal)=>projectSessionView(await read(id,signal,input,"/project/confirm")),
     cancel:async(id:string,expectedTurnCount:number,signal?:AbortSignal)=>projectSessionView(await read(id,signal,{expectedTurnCount},"/project/cancel")),
   };

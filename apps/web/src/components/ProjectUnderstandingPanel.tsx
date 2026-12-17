@@ -3,7 +3,8 @@ import { privateStorage as localStorage } from "../lib/identity";
 import { AlertCircle, BookOpen, Check, FileText, FolderOpen, GitBranch, Globe, Link2, Loader2, Lock, RefreshCw, Send, ShieldCheck, Square, X, Cpu, MessageCircle } from "lucide-react";
 import type { LlmConfig } from "@better-me/core";
 import type { ProjectUnderstanding, RemoteGrantRequest, UnderstandingCapability, UnderstandingEvidence, UnderstandingSession } from "@better-me/agent-contracts";
-import { isImplementationEvidencePath, careerRuntimeBinding, projectSourceHistory, projectSourceUpdatePrefix } from "@better-me/agent-contracts";
+import { canRecordProjectFact, isProjectFactOther, mirrorsProjectFact, isImplementationEvidencePath, careerRuntimeBinding, projectSourceHistory } from "@better-me/agent-contracts";
+import { extractUnderstandingUserSupplement } from "../lib/project-contribution";
 import { z } from "zod";
 import { confirmedWritingProjectContext, type ConfirmedWritingProjectContext } from "../lib/resume-copilot";
 import { defaultUnderstandingClient, understandingModelRuntime, UnderstandingClientError, type UnderstandingClient, type UnderstandingRuntime } from "../services/understanding-client";
@@ -16,7 +17,7 @@ import { AgentExecutionLog } from "./AgentExecutionLog";
 import { useAgentSidebar } from "./AgentSidebar";
 import { nativeToolStatus } from "../lib/native-tool-status";
 import { useUiPreferences } from "../lib/ui-preferences";
-import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
+import { ProjectFactReview, ProjectFactReceipts } from "./ProjectFactReview";
 import { RemoteSourceGrantControl } from "./RemoteSourceGrantControl";
 
 type Props = {
@@ -31,7 +32,7 @@ type Props = {
 };
 const PendingSchema = z.object({ id: z.string(), revision: z.number(), turnCount: z.number().int().nonnegative().optional(), answer: z.string(), options: z.array(z.string()) });
 const DraftSchema = z.object({ sessionId: z.string().optional(), answer: z.string().max(16000).default(""),
-  options: z.array(z.string()).max(8).default([]), questionId: z.string().optional(), pending: PendingSchema.optional() });
+  options: z.array(z.string()).max(8).default([]), factAnswer: z.string().max(2000).optional(), questionId: z.string().optional(), pending: PendingSchema.optional() });
 type Pending = z.infer<typeof PendingSchema>;
 type Translate = ReturnType<typeof useUiPreferences>["t"];
 type GrantFeedback = { kind: "success" | "error" | "unknown" | "info"; detail: string };
@@ -55,17 +56,7 @@ function relativeSeconds(at: string | undefined, now: number): number {
   return Number.isFinite(time) ? Math.max(0, Math.floor((now - time) / 1000)) : 0;
 }
 
-export function extractUnderstandingUserSupplement(session: UnderstandingSession | undefined, draftAnswer = "", includeSource = true): string {
-  const filler = /^(没有|没问题|没有问题|确认|对的|好的|无|ok|okay|no|none|nothing|yes|confirmed|fine|looks good|那现在这里是闭环了吗.*)$/i;
-  const messages = session?.messages ?? [];
-  const { currentId, supersededIds } = projectSourceHistory(messages);
-  const parts = [
-    ...messages.filter(m => m.role === "user" && !supersededIds.has(m.id) && (includeSource || m.id !== currentId)).map(m =>
-      (m.id === currentId && m.text.startsWith(projectSourceUpdatePrefix) ? session!.sourceText : m.text).trim()),
-    draftAnswer.trim(),
-  ].filter(text => text.length > 0 && !filler.test(text));
-  return [...new Set(parts)].join("\n");
-}
+export { extractUnderstandingUserSupplement };
 
 function evidenceVerificationTag(source: UnderstandingEvidence, t: Translate): string | undefined {
   if (source.readCoverage === "abstract_only") return t("已读摘要（Abstract Only）", "Abstract Only");
@@ -128,6 +119,8 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
   const [pointer, setPointer] = useState<string>();
   const [answer, setAnswer] = useState("");
   const [options, setOptions] = useState<string[]>([]);
+  const [factAnswer, setFactAnswer] = useState("");
+  const [correctionOpen, setCorrectionOpen] = useState(false);
   const [pending, setPending] = useState<Pending>();
   const [initializing, setInitializing] = useState(true);
   const [operation, setOperation] = useState<string>();
@@ -149,7 +142,7 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [now, setNow] = useState(Date.now());
   const alive = useRef(true), lock = useRef(false), activeRequest = useRef<AbortController | undefined>(undefined);
-  const bodyRef = useRef<HTMLDivElement>(null), cardRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const current = useRef({ session, scope, answer, options, pending }); current.current = { session, scope, answer, options, pending };
   const confirmedCallback = useRef(onConfirmed); confirmedCallback.current = onConfirmed;
   const sessionChangeCallback = useRef(onSessionChange); sessionChangeCallback.current = onSessionChange;
@@ -162,7 +155,7 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
     }
     if (snapshot.session && next.revision < snapshot.session.revision) return;
     if (next.revision !== snapshot.session?.revision) setConsent(false);
-    if (next.question?.id !== snapshot.session?.question?.id) setOptions([]);
+    if (next.question?.id !== snapshot.session?.question?.id) { setOptions([]); setFactAnswer(""); setCorrectionOpen(false); }
     const submitted = snapshot.pending;
     if (submitted && next.revision > submitted.revision && (submitted.turnCount !== undefined ? next.turnCount > submitted.turnCount : ["awaiting-answer", "awaiting-confirmation", "confirmed"].includes(next.phase))) {
       if (snapshot.answer === submitted.answer) setAnswer("");
@@ -198,7 +191,7 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
         if (saved.sessionId) {
           try {
             const restored = await client.getSession(saved.sessionId, controller.signal);
-            if (live) { acceptRef.current(restored); if (restored.question?.id === saved.questionId) setOptions(saved.options); }
+            if (live) { acceptRef.current(restored); if (restored.question?.id === saved.questionId) { setOptions(saved.options); setFactAnswer(saved.factAnswer ?? ""); } }
           } catch (caught) {
             if (live) { setError(caught instanceof Error ? caught.message : t("暂时无法读取项目对话，草稿仍保留。", "Cannot read the project conversation right now; your draft is kept.")); setMissing(caught instanceof UnderstandingClientError && caught.status === 404); }
           }
@@ -213,16 +206,16 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
   useEffect(() => {
     if (initializing || !scope) return;
     try {
-      localStorage.setItem(scope.storageKey, JSON.stringify({ sessionId: pointer, answer, options, questionId: session?.question?.id, pending }));
+      localStorage.setItem(scope.storageKey, JSON.stringify({ sessionId: pointer, answer, options, factAnswer, questionId: session?.question?.id, pending }));
       setStorageError("");
     } catch { setStorageError(t("对话指针或输入草稿未能保存到浏览器；服务端历史不受影响，请复制未发送内容后再离开。", "The conversation pointer or input draft could not be saved in this browser; server history is unaffected, so copy anything unsent before leaving.")); }
-  }, [answer, initializing, options, pending, pointer, scope, session?.question?.id, t]);
+  }, [answer, factAnswer, initializing, options, pending, pointer, scope, session?.question?.id, t]);
   useEffect(() => {
     confirmedCallback.current(session && session.sourceText === sourceText ? confirmedWritingProjectContext(session) : undefined);
     sessionChangeCallback.current?.(session);
     setConfirmationToken("");
-    if (session?.understanding && cardRef.current && bodyRef.current) {
-      bodyRef.current.scrollTop = Math.max(0, cardRef.current.offsetTop - bodyRef.current.offsetTop - 8);
+    if (session?.question || session?.phase === "awaiting-confirmation" || session?.messages.at(-1)?.projectFact) {
+      if (bodyRef.current) bodyRef.current.scrollTop = 0;
     }
   }, [session, sourceText]);
   useEffect(() => {
@@ -334,11 +327,11 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
     }, grantFailure);
   };
   const send = () => void perform("send", async signal => {
-    if (!consent || sourceChanged) return;
+    if (!consent || sourceChanged || (activeFactQuestion && (!correctionOpen || !answer.trim()))) return;
     if (routing?.blocked) throw new Error(t("本账号统一底座状态尚未确认，请刷新模型与工具；未使用旧 API 配置。", "This account's unified base status is unconfirmed; refresh Models & tools. The old API configuration was not used."));
     const before = await ensureSession(signal);
     if (before.phase === "running") throw new Error(t("上一轮仍在运行，请先查看进度或停止，不会重复发送。", "The previous round is still running; check its progress or stop it first. Nothing is sent twice."));
-    const selected = options.filter(id => before.question?.options.some(option => option.id === id));
+    const selected = activeFactQuestion ? [] : options.filter(id => before.question?.options.some(option => option.id === id));
     const oldPending = current.current.pending;
     const submission = oldPending && oldPending.revision === before.revision && oldPending.answer === answer && JSON.stringify(oldPending.options) === JSON.stringify(selected)
       ? oldPending : { id: crypto.randomUUID(), revision: before.revision, turnCount: before.turnCount, answer, options: selected };
@@ -401,15 +394,49 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
   const runStart = session?.events[lastTerminal + 1]?.at ?? session?.updatedAt;
   const idleSeconds = relativeSeconds(lastEvent?.at ?? session?.updatedAt, now);
   const visibleMessages = showAllHistory ? session?.messages : session?.messages.slice(-20);
-  const { supersededIds } = projectSourceHistory(session?.messages ?? []);
+  const { currentId: sourceMessageId, supersededIds } = projectSourceHistory(session?.messages ?? []);
+  const activeFactQuestion = session?.phase === "awaiting-answer" && session.question && client.recordFact && canRecordProjectFact(session.question)
+    ? session.question : undefined;
+  const facts = sourceChanged || !sourceMessageId ? [] : (session?.messages ?? []).flatMap(message =>
+    message.projectFact?.sourceMessageId === sourceMessageId && message.projectFact ? [{ id: message.id, fact: message.projectFact }] : []);
+  const contributionLeads = (session?.understanding?.contributionLeads ?? []).filter(lead =>
+    ![...(activeFactQuestion ? [activeFactQuestion] : []), ...facts.map(({ fact }) => fact.question)].some(question => mirrorsProjectFact(lead, question)));
+  const saveFact = () => {
+    if (!session || !activeFactQuestion || !client.recordFact || busy || sourceChanged || uncertain) return;
+    void perform("fact", async signal => {
+      const requiresText = !activeFactQuestion.options.length || activeFactQuestion.options.some(option => options.includes(option.id) && isProjectFactOther(option.label));
+      const next = await client.recordFact!(session.id, { expectedRevision: session.revision, questionId: activeFactQuestion.id,
+        selectedOptionIds: options, answer: requiresText ? factAnswer : "" }, signal);
+      if (!alive.current) return;
+      acceptRef.current(next);
+      if (!next.messages.some(message => message.projectFact?.question.id === activeFactQuestion.id && message.projectFact.sourceMessageId === sourceMessageId)) {
+        throw new UnderstandingClientError(t("未收到事实保存回执，请刷新状态核对。", "No fact receipt returned; refresh to verify."), undefined, "invalid_response");
+      }
+    });
+  };
+  const chosenLabel = routing?.enabled ? agentBaseLabel(routing.policy, t) : runtime === "model" ? config.model || t("未配置", "Not configured")
+    : runtime === "chatgpt" ? chatGpt?.model || "ChatGPT" : capabilities.find(item => item.id === runtime)?.name || runtime;
+  const destinationLabel = pinnedRuntime?.label ?? chosenLabel;
+  const destinationScope = (pinnedRuntime ?? currentSelectedBinding)?.location;
+  const modelDetailsRef = useRef<HTMLDetailsElement>(null);
+  const showModelDetails = () => {
+    if (!modelDetailsRef.current) return;
+    modelDetailsRef.current.open = true;
+    modelDetailsRef.current.scrollIntoView({ block: "nearest" });
+    modelDetailsRef.current.querySelector("summary")?.focus({ preventScroll: true });
+  };
   const sessionPhaseLabel = session?.phase === "idle" && session.turnCount > 0 ? t("等待继续对齐", "Waiting to continue aligning") : session ? phaseLabel(session.phase, t) : t("等待你发起第一轮", "Waiting for you to start the first round");
-  const currentStep = session?.phase === "confirmed" ? 3 : session?.understanding ? 2 : 1;
+  const currentStep = session?.phase === "confirmed" ? 3 : session?.understanding || activeFactQuestion ? 2 : 1;
 
   return <section className="understanding-panel no-print" aria-labelledby={`${uid}-title`}>
     <div className="understanding-sticky">
     <header className="understanding-heading"><div className="understanding-title"><span className="understanding-title-icon"><BookOpen size={20} strokeWidth={1.8} /></span><div><h2 id={`${uid}-title`}>{t("一起弄清这个项目", "Let's get this project clear together")}</h2><div className="understanding-current" role="status" aria-live="polite" data-running={running}><span aria-hidden="true" />{initializing ? t("正在恢复本地对话…", "Restoring the local conversation…") : operation === "send" ? t("正在提交本轮请求…", "Submitting this round…") : sourceChanged ? t("原文已变化 · 需要重新确认", "Source text changed · needs re-confirmation") : sessionPhaseLabel}</div></div></div><button className="understanding-close" type="button" onClick={onClose} aria-label={t("收起项目理解面板", "Collapse the project understanding panel")}><X size={17} /></button></header>
     </div>
     <div ref={bodyRef} className="understanding-body" role="region" aria-label={t("项目理解对话与证据", "Project understanding conversation and evidence")} tabIndex={0}>
+    {activeFactQuestion && session && <ProjectFactReview key={activeFactQuestion.id} question={activeFactQuestion} options={options}
+      answer={factAnswer} disabled={busy || sourceChanged || uncertain} saving={operation === "fact"}
+      onOptions={setOptions} onAnswer={setFactAnswer} onConfirm={saveFact} />}
+    {!activeFactQuestion && <ProjectFactReceipts facts={facts} />}
     <div className="understanding-meta-bar">
       <nav className="understanding-steps" aria-label={t("项目协作进度", "Project collaboration progress")}>{[t("理解项目", "Understand"), t("核对共识", "Align"), t("认领贡献", "Contributions"), t("旁批与候选", "Rewrite")].map((step, index) => <span key={index} data-step-state={index + 1 < currentStep ? "done" : index + 1 === currentStep ? "active" : "pending"} aria-current={index + 1 === currentStep ? "step" : undefined}><i>{index + 1 < currentStep ? <Check size={12} /> : index + 1}</i><b>{step}</b></span>)}</nav>
       <details className="understanding-progress"><summary>{t("协作进度", "Progress")} · {currentStep} / 4</summary><span>{session ? t(`已交流 ${session.turnCount} 轮 · 版本 ${session.revision}`, `${session.turnCount} rounds so far · version ${session.revision}`) : t("没有预设轮数", "No preset number of rounds")}</span>
@@ -455,8 +482,8 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
           </div></div>;
         })}
       </details>
-      <details className="understanding-runtime"><summary><Cpu size={15} /><span>{t("本轮模型与资料去向", "Model and material destination")}</span><small>{routing?.enabled ? agentBaseLabel(routing.policy, t) : runtime === "model" ? config.model || t("未配置", "Not configured") : runtime === "chatgpt" ? chatGpt?.model || "ChatGPT" : capabilities.find(item => item.id === runtime)?.name || runtime}</small></summary>
-        {routing?.enabled ? <p>{t("跟随统一 Agent 底座；在“模型与工具”中可任意调整首选和备选。跳过和选择原因在同处可见；本轮授权只覆盖当前原文与已批准资料。", "Follows the unified Agent base; adjust the preferred and fallback bases any time in Models & tools, where skip and selection reasons are also shown. This round's authorization covers only the current source text and approved material.")}</p> : <><label htmlFor={`${uid}-runtime`}>{t("本轮使用", "Use this round")}</label><select id={`${uid}-runtime`} value={runtime} disabled={running || busy} onChange={event => { setRuntime(event.target.value); sidebar?.setReaderRuntime(["model", "chatgpt"].includes(event.target.value) ? "model" : event.target.value); setConsent(false); }}><option value="model">{t("当前模型 · ", "Current model · ")}{config.model || t("尚未配置", "Not configured yet")}</option><option value="chatgpt">{t("ChatGPT 账号授权 · ", "ChatGPT account · ")}{chatGpt?.model || t("请在上方伴写 Agent 中授权并选模型", "Authorize and pick a model in the writing Agent above")}</option>{capabilities.map(item => <option key={item.id} value={item.id} disabled={!item.available || !item.supported}>{item.name} · {nativeToolStatus(item, t)}</option>)}</select></>}
+      <details ref={modelDetailsRef} className="understanding-runtime"><summary><Cpu size={15} /><span>{t("本轮模型与资料去向", "Model and material destination")}</span><small>{destinationLabel}</small></summary>
+        {routing?.enabled ? <p>{t("跟随统一 Agent 底座；在“模型与工具”中可任意调整首选和备选。跳过和选择原因在同处可见；本轮授权只覆盖当前原文与已批准资料。", "Follows the unified Agent base; adjust the preferred and fallback bases any time in Models & tools, where skip and selection reasons are also shown. This round's authorization covers only the current source text and approved material.")}</p> : <><label htmlFor={`${uid}-runtime`}>{pinnedRuntime ? t("当前选择（不会更改原任务绑定）", "Selection (does not change this task’s binding)") : t("本轮使用", "Use this round")}</label><select id={`${uid}-runtime`} value={runtime} disabled={running || busy} onChange={event => { setRuntime(event.target.value); sidebar?.setReaderRuntime(["model", "chatgpt"].includes(event.target.value) ? "model" : event.target.value); setConsent(false); }}><option value="model">{t("当前模型 · ", "Current model · ")}{config.model || t("尚未配置", "Not configured yet")}</option><option value="chatgpt">{t("ChatGPT 账号授权 · ", "ChatGPT account · ")}{chatGpt?.model || t("请在上方伴写 Agent 中授权并选模型", "Authorize and pick a model in the writing Agent above")}</option>{capabilities.map(item => <option key={item.id} value={item.id} disabled={!item.available || !item.supported}>{item.name} · {nativeToolStatus(item, t)}</option>)}</select></>}
         {!routing?.enabled && runtime === "chatgpt" && <p className="understanding-hint">{t("BetterMe Agent 执行项目理解与取证，所选 GPT 提供推理。使用 ChatGPT 套餐额度，授权或额度异常时停止。", "BetterMe Agent runs project understanding and evidence tools; the selected GPT provides reasoning using your ChatGPT plan. It stops on authorization or quota errors.")}</p>}
         {capabilityError && <p className="understanding-hint">{capabilityError}</p>}{capabilities.some(item => !item.available || !item.supported) && <details><summary>{t("本机 Agent 兼容性", "Local agent compatibility")}</summary>{capabilities.filter(item => !item.available || !item.supported).map(item => <p className="understanding-hint" key={item.id}>{item.name}{t("：", ": ")}{item.reason ?? t("当前环境不支持此只读工作流", "This environment does not support the read-only workflow")}</p>)}</details>}
         {!runtimeReady && <p className="understanding-hint">{t("请先完成当前模型配置，或选择明确可用的原生 Agent。不会自动改用其他提供方。", "Finish the current model configuration or pick a native agent that is clearly available. No other provider is substituted automatically.")}</p>}
@@ -466,7 +493,9 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
       {Boolean(session?.evidence.length) && <details className="understanding-evidence"><summary>{t("已读取材料 · ", "Material read · ")}{t(`${session?.evidence.length} 段`, `${session?.evidence.length} excerpts`)}</summary>{session?.evidence.map(item => <details key={item.id}><summary>{item.path} · {t(`${item.startLine}–${item.endLine} 行`, `lines ${item.startLine}–${item.endLine}`)}</summary><p>{t("采集于 ", "Collected ")}<time dateTime={item.collectedAt}>{new Date(item.collectedAt).toLocaleString()}</time>{t(" · 内容指纹 ", " · content fingerprint ")}<code>{item.hash}</code>{t("。这是采集时快照，不代表当前生产状态，也不证明个人贡献。", ". This is a snapshot from collection time; it does not reflect current production or prove a personal contribution.")}</p><pre>{item.excerpt || t("此材料已撤销或不再用于后续推理；仅保留采集记录。", "This material was revoked or is no longer used for later reasoning; only the collection record is kept.")}</pre></details>)}</details>}
     </div>
     <details className="understanding-context-card"><summary><strong>{t("项目上下文", "Project context")}</strong><small>{session?.messages.length ?? 0} {t("条记录", "records")} · {session?.evidence.length ?? 0} {t("段证据", "excerpts")}</small></summary><div><p>{t("当前原文", "Source text")} · {label}</p><p>{t("有效只读授权", "Active read-only grants")} · {session?.grants.filter(grant => !grant.revokedAt).length ?? 0}</p><p>{t("项目理解", "Project understanding")} · {session?.phase === "confirmed" ? t("已由你确认", "Confirmed by you") : session?.understanding ? t("待你核对", "Awaiting review") : t("尚未生成", "Not generated")}</p><p>{t("这里是保存的记录数量；实际本轮有效消息与证据准备情况见执行回执。个人贡献与简历修改仍需独立确认。", "These are stored record counts; see execution receipts for active messages and evidence prepared for the current request. Personal contributions and resume changes require separate confirmation.")}</p></div></details>
+    <details className="understanding-audit-disclosure" open={requestActive}><summary>{t("执行记录", "Execution records")} <span>{session?.events.length ?? 0}</span></summary>
     <AgentExecutionLog live running={running || operation === "send"} uncertain={uncertain || Boolean(error && running)} status={sessionPhaseLabel} entries={(session?.events ?? []).map(event => ({ id: String(event.sequence), at: event.at, kind: event.kind, label: event.label, important: !["reading", "thinking"].includes(event.kind) }))} />
+    </details>
     {!session?.messages.length && !session?.understanding && !running && !initializing && <div className="understanding-welcome"><span><MessageCircle size={23} strokeWidth={1.7} /></span><h3>{t("从项目背景开始", "Start with the project background")}</h3><p>{t("描述项目解决了什么问题、系统如何协作。也可以先让 Agent 提问，一起逐步梳理。", "Describe the problem and how the system works, or let the Agent ask questions to work through it with you.")}</p></div>}
     {session?.phase === "confirmed" && !sourceChanged && <ProjectMemoryPanel key={session.id} session={session} />}
     {sourceChanged && <div className="understanding-alert" role="alert"><p>{t("原文已变化，旧共识暂不可用于伴写。对话历史仍保留；只有你确认后才会更新本次材料。", "The source text changed, so the old shared view cannot be used for writing help for now. The conversation history is kept, and the material is updated only after you confirm.")}</p><button type="button" disabled={busy || running || sourceText.length > 16000 || !sourceText.trim()} onClick={() => void perform("source", async signal => {
@@ -500,8 +529,8 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
     </section>}
     {missing && <button type="button" disabled={busy} onClick={() => { setPointer(undefined); setMissing(false); setError(""); setSession(undefined); }}>{t("保留输入，重新建立对话", "Keep the input and start a new conversation")}</button>}
     {session?.id.startsWith("understanding_")&&<button type="button" disabled={busy||running} onClick={()=>{current.current.session=undefined;setPointer(undefined);setSession(undefined);setPending(undefined);setOptions([]);setConsent(false);setError("");confirmedCallback.current(undefined);}}>{t("保留旧记录，建立内核任务（重新授权）", "Keep the old record and create a kernel task (re-authorize)")}</button>}
-    {Boolean(session?.messages.length) && <details className="understanding-history" open><summary>{t("对话历史 · ", "Conversation history · ")}{t(`${session?.messages.length} 条`, `${session?.messages.length} messages`)}</summary>{!showAllHistory && (session?.messages.length ?? 0) > 20 && <button type="button" onClick={() => setShowAllHistory(true)}>{t(`展开更早的 ${(session?.messages.length ?? 0) - 20} 条记录`, `Show ${(session?.messages.length ?? 0) - 20} earlier messages`)}</button>}<ol>{visibleMessages?.map(message => <li key={message.id} data-role={message.role}><div><strong>{supersededIds.has(message.id) ? t("你 · 已替换的项目原文", "You · superseded project text") : message.role === "user" ? t("你", "You") : message.role === "agent" ? "Agent" : t("状态", "Status")}</strong><time dateTime={message.at}>{new Date(message.at).toLocaleTimeString()}</time></div><p>{message.text}</p>{message.question && <p className="understanding-history-question">{t("追问：", "Follow-up: ")}{message.question.text}</p>}</li>)}</ol></details>}
-    {session?.understanding && <section ref={cardRef} tabIndex={-1} className="understanding-card" data-agent-guide="understanding-summary" aria-label={t("当前项目理解卡片", "Current project understanding card")}><div className="understanding-card-heading"><h3>{session.checkpoint && session.checkpoint.status !== "complete" ? t("上次理解 · 本轮尚未更新", "Previous understanding · not updated this round") : session.checkpoint?.stopReason==="closing_reserve"?t("我目前这样理解（阶段整理）","My current understanding (interim summary)"):t("我目前这样理解（完整整理）", "My current understanding (full summary)")}</h3><span>{sourceChanged ? t("原文已变化 · 待重确认", "Source changed · re-confirm") : session.phase === "confirmed" ? t("你已确认", "You confirmed") : t("待你核对", "Awaiting your review")}</span></div><p>{session.understanding.summary}</p>
+    {Boolean(session?.messages.length) && <details className="understanding-history"><summary>{t("对话历史 · ", "Conversation history · ")}{t(`${session?.messages.length} 条`, `${session?.messages.length} messages`)}</summary>{!showAllHistory && (session?.messages.length ?? 0) > 20 && <button type="button" onClick={() => setShowAllHistory(true)}>{t(`展开更早的 ${(session?.messages.length ?? 0) - 20} 条记录`, `Show ${(session?.messages.length ?? 0) - 20} earlier messages`)}</button>}<ol>{visibleMessages?.map(message => <li key={message.id} data-role={message.role}><div><strong>{supersededIds.has(message.id) ? t("你 · 已替换的项目原文", "You · superseded project text") : message.role === "user" ? t("你", "You") : message.role === "agent" ? "Agent" : t("状态", "Status")}</strong><time dateTime={message.at}>{new Date(message.at).toLocaleTimeString()}</time></div><p>{message.text}</p>{message.question && message.question.id !== session?.question?.id && <p className="understanding-history-question">{t("追问：", "Follow-up: ")}{message.question.text}</p>}</li>)}</ol></details>}
+    {session?.understanding && <details open={session.phase === "awaiting-confirmation"} className="understanding-summary-disclosure"><summary>{t("项目理解与依据", "Project understanding and evidence")}</summary><section tabIndex={-1} className="understanding-card" data-agent-guide="understanding-summary" aria-label={t("当前项目理解卡片", "Current project understanding card")}><div className="understanding-card-heading"><h3>{session.phase === "idle" && session.messages.at(-1)?.projectFact ? t("上次整理 · 尚未纳入新事实", "Previous summary · new fact not yet reflected") : session.checkpoint && session.checkpoint.status !== "complete" ? t("上次理解 · 本轮尚未更新", "Previous understanding · not updated this round") : session.checkpoint?.stopReason==="closing_reserve"?t("我目前这样理解（阶段整理）","My current understanding (interim summary)"):t("我目前这样理解（完整整理）", "My current understanding (full summary)")}</h3><span>{sourceChanged ? t("原文已变化 · 待重确认", "Source changed · re-confirm") : session.phase === "confirmed" ? t("你已确认", "You confirmed") : t("待你核对", "Awaiting your review")}</span></div><p>{session.understanding.summary}</p>
       {session.understanding.terms.length > 0 && <dl className="understanding-terms">{session.understanding.terms.map((term, index) => <div key={`${term.term}-${index}`}><dt>{term.term}</dt><dd>{term.meaning}</dd></div>)}</dl>}
       {session.understanding.boundaries.length > 0 && <><h4>{t("项目边界", "Project boundaries")}</h4><ul>{session.understanding.boundaries.map((text, index) => <li key={index}>{text}</li>)}</ul></>}
       {session.understanding.claims.length > 0 && <details><summary>{t("理解依据与待核对推断", "Evidence and inferences to verify")}</summary>{session.understanding.claims.map(claim => <ProjectClaim key={claim.id} claim={claim} session={session} t={t} />)}</details>}
@@ -511,10 +540,10 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
         if (alive.current) acceptRef.current(next);
       })}><Check size={14} />{t("确认共同理解，再讨论贡献", "Confirm the shared understanding, then discuss contributions")}</button></div>}
       {session.phase === "confirmed" && !sourceChanged && <div className="understanding-confirmed-block"><p className="understanding-confirmed"><ShieldCheck size={15} />{t("确认仅作为术语背景；个人动作和成果仍需你另外提供、逐字核对。", "This confirmation is only terminology background; your personal actions and results still need to be provided and checked word by word.")}</p>{onCompleteToWriting && confirmedWritingProjectContext(session) && <button type="button" className="understanding-primary" disabled={busy} onClick={() => onCompleteToWriting(extractUnderstandingUserSupplement(session, "", false), confirmedWritingProjectContext(session)!)}><Check size={14} />{t("同步项目理解与对话记忆，进入经历改写 →", "Sync the understanding and conversation memory, then rewrite the experience →")}</button>}</div>}
-    </section>}
-    {session && Boolean(session.understanding?.contributionLeads?.length) && <section tabIndex={-1} className="understanding-contributions" data-agent-guide="contribution-review" aria-label={t("贡献线索与个人确认", "Contribution leads and personal confirmation")}><h3>{t("从项目理解到你的贡献", "From project understanding to your contribution")}</h3><p className="understanding-hint">{t("下面是 Agent 根据材料提出的方向，不是对你职责的认定。项目背景确认、个人贡献确认、简历采用是三个独立步骤。", "These are directions the Agent proposes from the material, not a statement of your responsibilities. Confirming the project background, confirming your contribution and adopting it into the resume are three separate steps.")}</p>
+    </section></details>}
+    {session && contributionLeads.length > 0 && <section tabIndex={-1} className="understanding-contributions" data-agent-guide="contribution-review" aria-label={t("贡献线索与个人确认", "Contribution leads and personal confirmation")}><h3>{t("从项目理解到你的贡献", "From project understanding to your contribution")}</h3><p className="understanding-hint">{t("下面是 Agent 根据材料提出的方向，不是对你职责的认定。项目背景确认、个人贡献确认、简历采用是三个独立步骤。", "These are directions the Agent proposes from the material, not a statement of your responsibilities. Confirming the project background, confirming your contribution and adopting it into the resume are three separate steps.")}</p>
       {composeNotice && <p role="status">{composeNotice}</p>}
-      {session.understanding!.contributionLeads!.map(lead => <ProjectContributionReview key={`${session.id}:${session.summaryHash}:${lead.id}`} session={session} lead={lead} enabled={session.phase === "confirmed" && !sourceChanged && !busy} onDiscuss={text => {
+      {contributionLeads.map(lead => <ProjectContributionReview key={`${session.id}:${session.summaryHash}:${lead.id}`} session={session} lead={lead} enabled={session.phase === "confirmed" && !sourceChanged && !busy} onDiscuss={text => {
         const combined = answer.includes(text) ? answer : [answer, text].filter(Boolean).join("\n\n");
         if (combined.length > 16000) { setComposeNotice(t("当前纠正草稿过长，未覆盖原输入；请先整理下方输入框。", "The correction draft is too long and the original input was not overwritten; tidy the input box below first.")); return; }
         setAnswer(combined); setOptions([]); setConsent(false); setComposeNotice(t("已追加到下方「补充或纠正理解」输入框，保留原草稿；核对并授权本轮后再发送。", "Added to the “Add or correct understanding” box below and your original draft is kept; review and authorize this round before sending."));
@@ -527,37 +556,31 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
         onContribution(supplement, context, lead.question);
       }) : undefined} />)}
     </section>}
-    {session?.question && <fieldset className="understanding-question"><legend>{session.question.text}</legend><p>{session.question.why}</p><span className="understanding-hint">{session.question.allowMultiple ? t("可以多选，也可以只在下面自由说明。", "You can pick several, or just explain freely below.") : t("可以选一项，也可以只在下面自由说明。", "You can pick one, or just explain freely below.")}{t("没有默认答案。", " There is no default answer.")}</span>
+    {session?.question && !activeFactQuestion && <fieldset className="understanding-question"><legend>{session.question.text}</legend><p>{session.question.why}</p><span className="understanding-hint">{session.question.allowMultiple ? t("可以多选，也可以只在下面自由说明。", "You can pick several, or just explain freely below.") : t("可以选一项，也可以只在下面自由说明。", "You can pick one, or just explain freely below.")}{t("没有默认答案。", " There is no default answer.")}</span>
       <div className="understanding-choices">{session.question.options.map(option => <label key={option.id} className={options.includes(option.id) ? "is-selected" : ""}><input type={session.question?.allowMultiple ? "checkbox" : "radio"} name={`${uid}-question`} value={option.id} checked={options.includes(option.id)} onChange={event => setOptions(old => session.question?.allowMultiple ? event.target.checked ? [...old, option.id] : old.filter(id => id !== option.id) : [option.id])} /><span>{option.label}</span></label>)}</div>
       {options.length > 0 && <button type="button" onClick={() => setOptions([])}>{t("清除选择", "Clear selection")}</button>}
     </fieldset>}
     </div>
     <div className="understanding-compose" role="region" aria-label={t("项目理解输入", "Project understanding input")}>
-      {onCompleteToWriting && session?.understanding && !sourceChanged && (session.phase === "awaiting-confirmation" || session.phase === "confirmed") && <div className="understanding-handoff-bar">
-        <small>{session.phase === "confirmed" ? t("项目理解已确认，可携带记忆直接改写", "Project understanding confirmed; you can rewrite with the memory attached") : t("若上方理解准确，可直接闭环进入改写", "If the understanding above is accurate, you can wrap up and go straight to rewriting")}</small>
-        <button type="button" className="understanding-primary" disabled={busy || running || (session.phase !== "confirmed" && (!token||!canConfirmBudget))} onClick={() => void perform("confirm-handoff", async signal => {
-          let latestSession = session;
-          if (latestSession.phase !== "confirmed") {
-            latestSession = await client.confirm(latestSession.id, { expectedRevision: latestSession.revision, summaryHash: latestSession.summaryHash! }, signal);
-            if (!alive.current) return;
-            acceptRef.current(latestSession);
-          }
-          const ctx = confirmedWritingProjectContext(latestSession);
-          if (ctx) onCompleteToWriting(extractUnderstandingUserSupplement(latestSession, "", false), ctx);
-        })}><Check size={13} />{session.phase === "confirmed" ? t("同步理解与对话记忆，去改写 →", "Sync understanding and memory, go rewrite →") : t("理解无误，同步记忆去改写 →", "Looks right, sync memory and go rewrite →")}</button>
-      </div>}
+      {activeFactQuestion && <button type="button" className="understanding-correction-link" aria-expanded={correctionOpen}
+        onClick={() => { setCorrectionOpen(open => !open); setConsent(false); }}>
+        <MessageCircle size={14} />{correctionOpen ? t("收起补充草稿", "Collapse correction draft") : t("不确定？补充说明", "Not sure? Add a clarification")}
+      </button>}
+      {(!activeFactQuestion || correctionOpen) && <>
       <label className="understanding-compose-label" htmlFor={`${uid}-answer`}>{session?.understanding ? t("补充或纠正理解", "Add or correct understanding") : t("用自己的话说说这个项目（也可以先让 Agent 提问）", "Describe this project in your own words (or let the Agent ask first)")}</label><textarea id={`${uid}-answer`} data-agent-guide="understanding-answer" rows={3} maxLength={16000} value={answer} onChange={event => setAnswer(event.target.value)} placeholder={t("说说原来的困难、你做的事，或纠正 Agent 的理解。", "Describe the original difficulty, what you did, or correct the Agent's understanding.")} />
       <div className="understanding-compose-footer">
         <div className="understanding-compose-consent-col">
           <label className="understanding-consent"><input type="checkbox" checked={consent} onChange={event => setConsent(event.target.checked)} />{t("允许本轮将这条原文、对话和授权资料交给所选运行方式处理", "Allow this round to pass this source text, the conversation and authorized material to the selected runtime")}</label>
-          <p className="understanding-destination">{t("发送至：", "Send to: ")}{routing?.enabled ? agentBaseLabel(routing.policy, t) : runtime === "model" ? `${config.provider} · ${config.model || t("未配置", "Not configured")}` : runtime === "chatgpt" ? `BetterMe Agent · ChatGPT · ${chatGpt?.model || t("未配置", "Not configured")}` : capabilities.find(item => item.id === runtime)?.name || runtime}{runtime === "chatgpt" && !routing?.enabled ? t(" · 云端", " · cloud") : t(" · 可能使用云模型", " · may use a cloud model")}</p>
+          <p className="understanding-destination">{t("发送至：", "Send to: ")}{destinationLabel}{destinationScope === "cloud" ? t(" · 云端", " · cloud") : destinationScope === "local" ? t(" · 本机", " · local") : t(" · 可能使用云模型", " · may use a cloud model")}</p>
         </div>
         <div className="understanding-compose-actions">
-          <ChatGptComposerMenu llmConfig={config} disabled={busy || running} compact align="right" />
-          <button type="button" className="understanding-primary" disabled={busy || running || sourceChanged || uncertain || missing || !scope || !consent || !runtimeReady || sourceText.length > 16000 || !sourceText.trim() || recoveringRound&&!answer.trim()&&!options.length} onClick={send}><Send size={13} />{operation === "send" ? t("正在提交…", "Submitting…") : recoveringRound?t("提交新补充 · 开启新轮次", "Submit new input · new round"):session?.phase === "confirmed" ? t("继续纠正，重新对齐", "Keep correcting and re-align") : t("让 Agent 继续理解", "Let the Agent keep reading")}</button>
+          {sidebar && (!pinnedRuntime || !bindingMatches) && <button type="button" className="understanding-runtime-link" onClick={showModelDetails}><Cpu size={14} />{t("模型与资料去向", "Model and material destination")}</button>}
+          <button type="button" className="understanding-primary" disabled={busy || running || (Boolean(activeFactQuestion) && !answer.trim()) || sourceChanged || uncertain || missing || !scope || !consent || !runtimeReady || sourceText.length > 16000 || !sourceText.trim() || recoveringRound&&!answer.trim()&&!options.length} onClick={send}><Send size={13} />{operation === "send" ? t("正在提交…", "Submitting…") : recoveringRound?t("提交新补充 · 开启新轮次", "Submit new input · new round"):session?.phase === "confirmed" ? t("继续纠正，重新对齐", "Keep correcting and re-align") : t("让 Agent 继续理解", "Let the Agent keep reading")}</button>
         </div>
       </div>
-      {pinnedRuntime && <p className="understanding-hint">{t(`本任务已固定使用 ${pinnedRuntime.label}。${bindingMatches ? "" : running ? "正在按原模型继续运行，新的模型选择仅影响新任务。" : "继续原任务需选回该模型；资料授权不受影响。"}`, `This task is pinned to ${pinnedRuntime.label}. ${bindingMatches ? "" : running ? "The original model continues running; the new selection applies to new tasks." : "Select the original model to continue this task; material access is unaffected."}`)}</p>}
+      {activeFactQuestion && <p className="understanding-hint">{t("如果暂不能确认，可在草稿里说明。发送只会发起讨论，不会记录为事实。", "If you can’t verify it, explain in the draft. Sending starts a discussion, not a fact record.")}</p>}
+      {pinnedRuntime && !bindingMatches && <p className="understanding-hint">{running ? t("本轮仍使用原模型。", "This round is still using the original model.") : t("当前选择与任务绑定不同。请在「模型与资料去向」选回原模型后再发送。", "The current selection differs from this task’s binding. Pick the original model before sending.")}</p>}
+      </>}
       {!runtimeReady && bindingMatches && <p className="understanding-hint">{t("模型未就绪，请展开“本轮模型与资料去向”检查。", "The model is not ready; expand “Model and material destination this round” to check.")}</p>}
       {uncertain && <p className="understanding-hint">{t("上次请求结果未确认，请先展开协作进度刷新状态；不会自动重发。", "The last request's outcome is unconfirmed; expand Progress and refresh the status first. Nothing is resent automatically.")}</p>}
     </div>

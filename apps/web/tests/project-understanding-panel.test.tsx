@@ -10,7 +10,9 @@ import type { UnderstandingClient, UnderstandingTurnRequest } from "../src/servi
 import { UnderstandingClientError } from "../src/services/understanding-client";
 import type { ConfirmedWritingProjectContext } from "../src/lib/resume-copilot";
 import { fixtureSession, fixtureUnderstanding } from "./fixtures/project-understanding";
-import { contributionSupplement, emptyContributionDraft } from "../src/lib/project-contribution";
+import { contributionSupplement, emptyContributionDraft, reviewContributionDraft } from "../src/lib/project-contribution";
+import { parseWritingReply } from "../src/lib/resume-copilot";
+import { isDesignOnlyContribution } from "@better-me/core/writing-grounding";
 
 registerHooks({ load(url, context, next) { return url.endsWith(".css") ? { format: "module", source: "", shortCircuit: true } : next(url, context); } });
 const dom = new Window({ url: "https://understanding-fixture.invalid" });
@@ -193,7 +195,7 @@ test("contribution handoff excludes hypotheses, unknown ownership and private cl
   assert.equal(contributionSupplement({ ...draft, stage: "unknown" }), undefined);
   assert.equal(contributionSupplement({ ...draft, stage: "not-mine" }), undefined);
   const privateOnly = contributionSupplement({ ...draft, stage: "design" })!;
-  assert.match(privateOnly, /设计方案，未声明已实现或上线/);
+  assert.match(privateOnly, /仅参与设计方案，未确认是否实现或上线/);
   assert.equal(privateOnly.includes("PRIVATE_CUSTOMER"), false);
   assert.equal(privateOnly.includes("半导体现场"), false);
   const publicText = contributionSupplement({ ...draft, stage: "design", disclose: true })!;
@@ -388,4 +390,151 @@ test("project claims open their own source excerpt and a replaced project field 
   await waitFor(() => reference.parentElement?.querySelector("pre")?.textContent === note);
   assert.match(reference.parentElement!.textContent ?? "", /recording\.md · 第 2–2 行/);
   assert.ok((reference.parentElement!.textContent ?? "").includes("a".repeat(64)));
+});
+
+test("vague, team-only and contradictory answers do not become personal implementation, concrete mixed work is retained", () => {
+  const draft={...emptyContributionDraft(), stage:"implementation" as const};
+  for (const answer of ["参与项目开发。","团队实现了批量导入。","这不是我做的，其他同事负责实现。","我只做了接口设计，没有参与实现。","不确定。","I did not implement the importer."]) {
+    assert.equal(contributionSupplement({...draft,answer}),undefined,answer);
+  }
+  for(const answer of ["我负责导入校验和集成测试。部署由平台团队负责。","团队负责导入，我只编写了回归测试。","我没有参与部署，仅实现了输入校验。","设计由同事完成，我负责落地校验接口。"]) {
+    assert.ok(contributionSupplement({...draft,answer})?.includes(answer),answer);
+  }
+  assert.ok(contributionSupplement({...draft, stage:"design", answer:"我只参与方案设计，没有参与实现。"}));
+});
+
+test("the contribution card asks for missing details, respects correction and lets a concrete self-report through without a repo", async () => {
+  const fake=fakeClient(); const sent:string[]=[];
+  const understanding={...fixtureUnderstanding,contributionLeads:[{id:"import",title:"批量导入",category:"challenge" as const,
+    evidenceIds:["msg-1"],hypothesis:"可能负责导入",question:"导入失败时怎么处理？",options:["参与项目开发。"]}]};
+  await seed(fake,{phase:"confirmed",revision:3,summaryHash:"v3",confirmation:{revision:3,summaryHash:"v3",confirmedAt:"2026-12-15"},
+    messages:[{id:"msg-1",role:"user",text:"参与项目开发。",at:"2026-12-15"}],understanding});
+  await render(fake,{onContribution:value=>sent.push(value)});
+  await click(/^参与项目开发。$/);
+  await flush(()=>{const field=dom.document.querySelector('select[id$="-stage"]')!;(field as unknown as HTMLSelectElement).value="implementation";field.dispatchEvent(new dom.Event("change",{bubbles:true}));});
+  const box=dom.document.querySelector(".contribution-lead")!;
+  assert.match(box.querySelector('[role="status"]')?.textContent??"",/本人|你具体/);
+  assert.ok(button(/带入伴写/).disabled);
+  await fill("我负责导入校验和集成测试。部署由平台团队负责。");
+  assert.match(box.querySelector('[role="status"]')?.textContent??"",/验证|测试.*结果/);
+  await click(/围绕这条线索继续问/);
+  const compose=dom.document.querySelector(".understanding-compose textarea") as unknown as HTMLTextAreaElement;
+  assert.match(compose.value,/导入失败.*|我负责导入校验/);
+  assert.match(compose.value,/平台团队负责/);
+  assert.match(compose.value,/验证|测试.*结果/);
+  assert.equal(fake.turns.length,0);
+  assert.equal(extractUnderstandingUserSupplement(undefined,compose.value),"","discussion preview is not evidence");
+  await toggle(/我确认这些是我的实际经历/);
+  await click(/带入伴写/);
+  assert.equal(sent.length,1);
+  assert.match(sent[0]!,/本人确认的动作：我负责导入校验和集成测试。部署由平台团队负责/);
+  assert.doesNotMatch(sent[0]!,/可能负责导入|导入失败时/);
+});
+
+test("writing keeps separate user notes but excludes both generations of unconfirmed contribution discussions", () => {
+  const at = "2026-12-15";
+  const session = fixtureSession({ messages: [
+    { id: "source", role: "user", text: sourceText, at },
+    { id: "legacy", role: "user", text: [
+      "我负责 CSV 解析。", "",
+      "请继续核对这条贡献线索，不要把假设当事实：你是否独立实现部署？",
+      "我的回答：不确定。", "认领状态：implementation",
+    ].join("\n"), at },
+    { id: "new", role: "user", text: [
+      "请继续核对这条贡献线索，不要把假设当事实：是否拥有整个项目？",
+      "我的回答（待核对）：我在核对。", "第二行暂未确认。", "",
+      "请优先追问：如何验证？", "部署由平台团队负责。",
+      "已选择（服务端核对选项）：负责整个项目",
+    ].join("\n"), selectedOptionIds: ["opt"], at },
+  ] });
+  assert.equal(extractUnderstandingUserSupplement(session, "", false), "我负责 CSV 解析。\n部署由平台团队负责。");
+});
+
+test("choosing a negative option after an action requires clarification before contribution handoff", () => {
+  for (const answer of ["我编写了导入校验。\n不是我做的", "我负责导入校验。\n不确定。", "我设计了导入方案，没有参与实现。", "我做了接口设计。"]) {
+    assert.equal(contributionSupplement({ ...emptyContributionDraft(), stage: "implementation", answer }), undefined);
+  }
+});
+
+test("quantified answers prompt for a baseline while verified examples prompt for boundaries", () => {
+  const draft = { ...emptyContributionDraft(), stage: "implementation" as const };
+  const metric = reviewContributionDraft({ ...draft, answer: "我优化了校验规则，吞吐提升了 40%。" });
+  assert.match(metric.prompt, /基线|优化前/);
+  assert.match(metric.supplement!, /40%/);
+  const replay = reviewContributionDraft({ ...draft, answer: "我编写了校验，用错误行回放验证，结果与预期一致。" });
+  assert.match(replay.prompt, /边界|例外|未覆盖/);
+});
+
+test("a technology, a denial or another actor never serves as a personal action", () => {
+  const draft = { ...emptyContributionDraft(), stage: "implementation" as const };
+  const unsupported = [
+    "我不负责项目开发", "该工作由平台组负责", "Python", "我并未实现批内去重。", "线上由平台组执行发布。",
+    "我们团队实现了交易对账。", "我让同事实现了异常恢复。", "我只是参与了项目开发。", "系统支持导入并能校验。",
+  ];
+  assert.deepEqual(unsupported.filter(answer => contributionSupplement({ ...draft, answer })), []);
+});
+
+test("a concrete personal action can include a location, a team beneficiary or a division of work", () => {
+  const draft = { ...emptyContributionDraft(), stage: "implementation" as const };
+  const supported = [
+    "团队负责部署，我在本地验证了异常恢复。", "我给团队编写了校验脚本。", "我为平台组整理了异常回放用例。",
+    "我负责导入校验和集成测试。部署由平台团队负责。", "用 Python 编写了批量导入检查。", "只改了错误行提示。",
+    "我在测试环境中回放了错误行。", "I built a validation script for the team.",
+  ];
+  assert.deepEqual(supported.filter(answer => !contributionSupplement({ ...draft, answer })?.includes(answer)), []);
+});
+
+function previewContribution(stage: "implementation" | "design", answer: string, proposedText: string) {
+  const supplement = contributionSupplement({ ...emptyContributionDraft(), stage, answer });
+  assert.ok(supplement, answer);
+  assert.equal(isDesignOnlyContribution([supplement]), stage === "design", supplement);
+  return parseWritingReply(JSON.stringify({ questions: [], rationale: "fixture", evidenceQuotes: [answer], proposedText }), {
+    targetRef: { kind: "claim_text", locale: "zh" },
+    text: "参与项目开发。",
+  }, supplement).proposedText;
+}
+
+for (const [answer, candidate] of [
+  ["我用 JavaScript 校验金额，在单次导入内按客户编号和单号去重。", "用 JavaScript 校验金额，在单次导入内按客户编号和单号去重。"],
+  ["我增加唯一索引，防止重复提交。", "增加唯一索引，防止重复提交。"],
+  ["我在本地执行了三条自动化测试。", "在本地执行了三条自动化测试。"],
+  ["我按客户编号和单号去重。", "按客户编号和单号去重。"],
+  ["我负责导入校验。", "负责导入校验。"],
+] as const) {
+  test("the contribution card and core preserve a self-reported action: " + answer, () => {
+    assert.equal(previewContribution("implementation", answer, candidate), candidate);
+  });
+}
+
+test("the contribution card and core keep design separate from development", () => {
+  assert.equal(previewContribution("design", "我设计了导入流程。", "开发导入流程。"), undefined);
+  assert.equal(previewContribution("design", "我设计了导入流程。", "设计导入流程。"), "设计导入流程。");
+});
+
+test("one local fact card replaces the duplicate database contribution and never sends a turn or writes into the resume", async () => {
+  const fake = fakeClient();
+  const question = {id:"database",text:"你最后一句没写完，RCS 系统实际使用的数据库是什么？",why:"补全项目技术栈",allowMultiple:false,options:[{id:"sql",label:"SQL Server"},{id:"my",label:"MySQL"},{id:"other",label:"其他（请说明）"}]};
+  await seed(fake,{turnCount:1,phase:"awaiting-answer",question,messages:[{id:"original",role:"user",text:sourceText,at:"2026-12-16"}],understanding:{...fixtureUnderstanding,contributionLeads:[{id:"db",title:"补全数据库技术栈",hypothesis:"数据库类型未明",category:"responsibility",evidenceIds:["source"],question:"RCS 系统实际使用的数据库是什么？",options:["SQL Server","MySQL"]}]}});
+  let saves=0,writes=0;
+  fake.client.recordFact=async (_id,input)=>{
+    saves++;
+    assert.deepEqual(input.selectedOptionIds,["sql"]);
+    const original=fake.server.messages[0]!;
+    return fake.change({phase:"idle",question:undefined,messages:[...fake.server.messages,{id:"fact",role:"user",at:original.at,text:"项目事实：SQL Server",projectFact:{question,answer:"SQL Server",sourceMessageId:original.id}}]});
+  };
+  await render(fake,{onContribution(){writes++;},onCompleteToWriting(){writes++;}});
+  assert.equal(dom.document.querySelectorAll(".understanding-fact-card").length,1);
+  assert.equal(dom.document.querySelectorAll(".contribution-lead").length,0);
+  const choice=dom.document.querySelector('.understanding-fact-card input[value="sql"]')!;
+  await flush(()=>(choice as unknown as HTMLInputElement).click());
+  assert.equal(saves,0,"selecting is not confirmation");
+  await click(/^确认项目事实$/);
+  assert.equal(saves,1);
+  assert.equal(fake.turns.length,0);
+  assert.equal(writes,0);
+  assert.equal(extractUnderstandingUserSupplement(fake.server,"",false),"");
+  assert.match(dom.document.querySelector(".understanding-fact-receipts")?.textContent??"",/SQL Server/);
+  await unmount();
+  await render(fake);
+  assert.match(dom.document.querySelector(".understanding-fact-receipts")?.textContent??"",/SQL Server/);
 });

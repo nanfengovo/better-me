@@ -2,7 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, use
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowRight, ArrowUp, Bot, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LocateFixed, Pause, RotateCcw, Settings2, ShieldAlert, Sparkles, Square, X } from "lucide-react";
 import { checkRewriteFactPreservation, type LlmConfig } from "@better-me/core";
-import { projectSourceHistory, projectSourceUpdatePrefix, type InventorySession, type ExperienceRefineTask, type ResumeProposalTarget, type UnderstandingSession } from "@better-me/agent-contracts";
+import type { InventorySession, ExperienceRefineTask, ResumeProposalTarget, UnderstandingSession } from "@better-me/agent-contracts";
+import { extractUnderstandingUserSupplement } from "../lib/project-contribution";
 import { inventoryRefinements } from "../lib/inventory-refinements";
 import { choiceLabels } from "../lib/inventory-interview";
 import {
@@ -23,18 +24,6 @@ const LazyProjectUnderstandingPanel = lazy(() =>
   import("./ProjectUnderstandingPanel").then(m => ({ default: m.ProjectUnderstandingPanel })),
 );
 
-function extractUnderstandingUserSupplement(session: UnderstandingSession | undefined, draftAnswer = "", includeSource = true): string {
-  const filler = /^(没有|没问题|没有问题|确认|对的|好的|无|ok|okay|no|none|nothing|yes|confirmed|fine|looks good|那现在这里是闭环了吗.*)$/i;
-  const messages = session?.messages ?? [];
-  const { currentId, supersededIds } = projectSourceHistory(messages);
-  const parts = [
-    ...messages
-      .filter(m => m.role === "user" && !supersededIds.has(m.id) && (includeSource || m.id !== currentId))
-      .map(m => (m.id === currentId && m.text.startsWith(projectSourceUpdatePrefix) ? session!.sourceText : m.text).trim()),
-    draftAnswer.trim(),
-  ].filter(text => text.length > 0 && !filler.test(text));
-  return [...new Set(parts)].join("\n");
-}
 import { ResumeWritingExamples } from "./ResumeWritingExamples";
 import { ChatGptAgentControls } from "./ChatGptAgentControls";
 import { defaultChatGptClient, ChatGptClientError, type ChatGptClient, type ChatGptChoice } from "../services/chatgpt-client";
@@ -208,14 +197,12 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, resumeLo
   const linkedAgentMemory = focusedNote ? agentSnapshot?.data.memories.find(mem => mem.valid && sameExperienceTargetKey(mem.targetKey, focusedTargetKey, isolatedResumeId)) : undefined;
   const linkedUserSupplement = useMemo(() => {
     if (!focusedNote) return "";
-    const fromSession = extractUnderstandingUserSupplement(linkedUnderstandingSession, "", false);
-    if (fromSession) return fromSession;
+    if (linkedUnderstandingSession) return extractUnderstandingUserSupplement(linkedUnderstandingSession, "", false);
     if (!linkedAgentTask) return "";
-    const filler = /^(没有|没问题|没有问题|确认|对的|好的|无|ok|okay|那现在这里是闭环了吗.*)$/i;
     const msgs = (agentSnapshot?.data.messages ?? [])
       .filter(m => m.origin === "understanding" && m.taskId === linkedAgentTask.id && m.role === "user")
-      .map(m => m.text.trim())
-      .filter(text => text.length > 0 && !filler.test(text) && text !== writingOriginal(focusedNote.source).trim());
+      .map(m => extractUnderstandingUserSupplement(undefined, m.text))
+      .filter(text => text.length > 0 && text !== writingOriginal(focusedNote.source).trim());
     return [...new Set(msgs)].join("\n");
   }, [focusedNote, linkedUnderstandingSession, linkedAgentTask, agentSnapshot?.data.messages]);
   const linkedSummary = usableContext?.understanding.summary ?? linkedUnderstandingSession?.understanding?.summary ?? linkedAgentMemory?.summary;

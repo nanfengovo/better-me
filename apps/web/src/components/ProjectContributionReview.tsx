@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { z } from "zod";
 import type { ContributionLead, UnderstandingSession } from "@better-me/agent-contracts";
 import { capturePrivateStorage } from "../lib/identity";
-import { ContributionDraftSchema, contributionSupplement, emptyContributionDraft, type ContributionDraft } from "../lib/project-contribution";
+import { contributionDiscussionPrefix, ContributionDraftSchema, reviewContributionDraft, emptyContributionDraft, type ContributionDraft } from "../lib/project-contribution";
 
 type Props = { session: UnderstandingSession; lead: ContributionLead; enabled: boolean;
   onDiscuss: (answer: string) => void; onPrepare?: (supplement: string) => void };
@@ -26,7 +26,7 @@ export function ProjectContributionReview({ session, lead, enabled, onDiscuss, o
     try { storage.setItem(storageKey, JSON.stringify({ summaryHash: session.summaryHash ?? "", draft: next })); setError(""); }
     catch { setError("贡献草稿尚未保存，请保留输入；不会写入简历或自动发送。"); }
   }
-  const supplement = contributionSupplement(draft);
+  const { prompt, supplement } = reviewContributionDraft(draft);
   return <details className="contribution-lead">
     <summary>{lead.title} <span>待本人认领</span></summary>
     {restored.summaryHash !== session.summaryHash && <p className="understanding-alert">已恢复上一版线索的个人草稿；项目理解已更新，请对照新依据重新核对，原确认不自动沿用。</p>}
@@ -48,6 +48,7 @@ export function ProjectContributionReview({ session, lead, enabled, onDiscuss, o
       <option value="">请选择，不默认认领</option><option value="implementation">我实际实现过</option><option value="design">我参与了设计，尚未声明落地</option><option value="not-mine">不是我做的</option><option value="unknown">不确定／暂不认领</option>
     </select>
     <label htmlFor={`${uid}-answer`}>我的回答与个人动作</label><textarea id={`${uid}-answer`} rows={3} maxLength={2500} value={draft.answer} onChange={event => update({ answer: event.target.value })} placeholder="写清你做了哪部分、团队做了哪部分；也可以纠正 Agent 的猜测。" />
+    <p role="status" className="understanding-hint">{prompt}</p>
     <details className="contribution-context"><summary>补充职责、客户与使用现场（可选）</summary>
       <label htmlFor={`${uid}-role`}>本人职责（不确定可留空）</label><input id={`${uid}-role`} maxLength={300} value={draft.role} onChange={event => update({ role: event.target.value })} placeholder="例如：负责运单拆解模块；不是整个项目负责人" />
       <label htmlFor={`${uid}-deployment`}>我的工作在哪个阶段使用</label><input id={`${uid}-deployment`} maxLength={600} value={draft.deployment} onChange={event => update({ deployment: event.target.value })} placeholder="例如：内部验证／客户试点／已在现场使用；不知道可留空" />
@@ -57,7 +58,11 @@ export function ProjectContributionReview({ session, lead, enabled, onDiscuss, o
     </details>
     {!enabled && <p className="understanding-hint">先核对并确认本版项目理解，再认领贡献或向 Agent 继续追问。草稿会保留。</p>}
     {error && <p role="alert">{error}</p>}
-    <button type="button" disabled={!enabled} onClick={() => onDiscuss(`请继续核对这条贡献线索，不要把假设当事实：${lead.question}\n我的回答：${draft.answer || "仍不确定，请依据现有材料提出更具体的问题；不要求披露客户真名。"}\n认领状态：${draft.stage || "尚未认领"}`)}>围绕这条线索继续问（先预览）</button>
+    <button type="button" disabled={!enabled} onClick={() => onDiscuss([
+      contributionDiscussionPrefix + lead.question,
+      `我的回答（待核对）：${draft.answer.trim() || "仍不确定"}`,
+      `请优先追问：${prompt}`,
+    ].join("\n"))}>围绕这条线索继续问（先预览）</button>
     {supplement && <><details><summary>预览将交给伴写的补充</summary><pre>{supplement}</pre></details><label className="understanding-consent"><input type="checkbox" checked={checked} onChange={event => setChecked(event.target.checked)} />我确认这些是我的实际经历；设计方案没有被当作已上线成果</label></>}
     {onPrepare && <button type="button" className="understanding-primary" disabled={!enabled || !supplement || !checked} onClick={() => { if (supplement && checked) onPrepare(supplement); }}>带入伴写核对，不修改简历</button>}
   </details>;

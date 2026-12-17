@@ -1,6 +1,6 @@
 import type { LlmConfig } from "@better-me/core";
 import {
-  UnderstandingCreateSchema, UnderstandingSessionSchema,
+  UnderstandingCreateSchema, UnderstandingSessionSchema, type RecordProjectFactInput,
   type AntigravityEffortLevel, type AntigravityPermissionMode, type AntigravityProfileId,
   type UnderstandingCapability, type UnderstandingSession, type UnderstandingTurnInput, type CareerRuntimeBinding, type RemoteGrantRequest,
 } from "@better-me/agent-contracts";
@@ -77,6 +77,7 @@ export interface UnderstandingClient {
   rebuildPublicContext?(id: string, signal?: AbortSignal): Promise<UnderstandingSession>;
   checkGrantLatest?(id: string, grantId: string, signal?: AbortSignal): Promise<{ session: UnderstandingSession; check: { checkedAt: string; verificationBasis: "remote_live"; pinnedCommitSha?: string; remoteHeadSha?: string; upToDate: boolean; note: string } }>;
   startTurn(id: string, input: UnderstandingTurnRequest, signal?: AbortSignal): Promise<UnderstandingSession>;
+  recordFact?(id: string, input: RecordProjectFactInput, signal?: AbortSignal): Promise<UnderstandingSession>;
   confirm(id: string, input: { expectedRevision: number; summaryHash: string }, signal?: AbortSignal): Promise<UnderstandingSession>;
   cancel(id: string, expectedTurnCount: number, signal?: AbortSignal): Promise<UnderstandingSession>;
   getCapabilities(signal?: AbortSignal): Promise<UnderstandingCapability[]>;
@@ -147,6 +148,7 @@ export function createUnderstandingClient(options: { baseUrl?: string; fetch?: t
     rebuildPublicContext: (id, signal) => taskCall(()=>tasks.rebuildPublicContext(id,signal)),
     checkGrantLatest: (id, grantId, signal) => taskCall(()=>tasks.checkGrantLatest(id,grantId,signal)),
     startTurn: (id, input, signal) => isTask(id)?taskCall(()=>tasks.start(id,input,signal)):legacy(),
+    recordFact: (id, input, signal) => isTask(id)?taskCall(()=>tasks.recordFact(id,input,signal)):request(`${sessionPath(id)}/facts`,SessionResponse,"POST",input,signal),
     confirm: (id, input, signal) => isTask(id)?taskCall(()=>tasks.confirm(id,input,signal)):request(`${sessionPath(id)}/confirm`,SessionResponse,"POST",input,signal),
     cancel: (id, expectedTurnCount, signal) => isTask(id)?taskCall(()=>tasks.cancel(id,expectedTurnCount,signal)):request(`${sessionPath(id)}/cancel`,SessionResponse,"POST",{expectedTurnCount},signal),
     getCapabilities: signal => {

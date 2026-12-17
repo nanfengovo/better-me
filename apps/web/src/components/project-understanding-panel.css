@@ -123,3 +123,62 @@
 :is(html[data-reduce-motion="true"], html[data-reduced-motion="true"], .os-desktop[data-reduced-motion="true"]) .understanding-panel button:active:not(:disabled) { transform: none !important; }
 .understanding-context-card{padding:11px 13px;background:var(--color-panel);border:1px solid var(--color-line);border-radius:12px}
 .understanding-context-card>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}.understanding-context-card>summary small{font-size:11px;color:var(--color-ink-muted)}.understanding-context-card>div{display:grid;gap:5px;padding:10px 0 0;margin-top:10px;border-top:1px solid var(--color-line);font-size:12px}.understanding-context-card>div p:last-child{color:var(--color-ink-muted);font-size:11px}
+
+/* The user's next decision is the strongest surface. Evidence and history
+   stay available without competing with it for first-screen attention. */
+.understanding-panel .understanding-fact-card {
+  display: grid; gap: 16px; padding: clamp(14px, 4cqi, 24px); min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--ui-action, var(--color-accent, var(--ui-action, #1364c8))) 34%, var(--color-line, var(--ui-border, #d8dee5)));
+  border-radius: 15px; background: var(--color-panel, var(--ui-surface, #fff));
+  box-shadow: 0 2px 6px color-mix(in srgb, var(--color-ink, var(--ui-text, #182127)) 4%, transparent);
+}
+.understanding-fact-card > header { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.understanding-fact-icon {
+  display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; flex: 0 0 36px;
+  color: var(--color-accent, var(--ui-action, #1364c8)); background: color-mix(in srgb, var(--color-accent, var(--ui-action, #1364c8)) 10%, var(--color-panel, var(--ui-surface, #fff)));
+}
+.understanding-fact-kicker { color: var(--color-ink-muted, var(--ui-text-muted, #53616b)); font-size: 11px; font-weight: 650; }
+.understanding-panel .understanding-fact-card h3 { font-size: clamp(15px, 3cqi, 21px); line-height: 1.4; margin-top: 3px; }
+.understanding-fact-options {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+  margin: 0; padding: 0; border: 0; min-inline-size: 0;
+}
+.understanding-fact-options > label {
+  display: flex; align-items: center; min-width: 0; gap: 9px; min-height: 43px; padding: 8px 12px;
+  border: 1px solid var(--color-line, var(--ui-border, #d8dee5)); border-radius: 9px; color: var(--color-ink, var(--ui-text, #182127)); background: var(--color-canvas, var(--color-panel, var(--ui-surface, #fff)));
+  font-size: 13px; cursor: pointer;
+}
+.understanding-fact-options > label:hover:not(:has(input:disabled)) { border-color: color-mix(in srgb, var(--color-accent, var(--ui-action, #1364c8)) 52%, var(--color-line, var(--ui-border, #d8dee5))); }
+.understanding-fact-options > label[data-selected=true] { background: color-mix(in srgb, var(--color-accent, var(--ui-action, #1364c8)) 8%, var(--color-panel, var(--ui-surface, #fff))); border-color: var(--color-accent, var(--ui-action, #1364c8)); font-weight: 650; }
+.understanding-panel .understanding-fact-options input { margin: 0; }
+.understanding-fact-options > label:has(input:focus-visible) { outline: 2px solid var(--color-accent, var(--ui-action, #1364c8)); outline-offset: 2px; }
+.understanding-fact-options > label:has(input:disabled) { cursor: default; }
+.understanding-fact-answer { display: grid; gap: 5px; font-size: 12px; font-weight: 600; }
+.understanding-panel .understanding-fact-answer input { min-height: 41px; font-size: 13px; }
+.understanding-fact-card > footer, .understanding-fact-receipts > header {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+}
+.understanding-fact-card > footer { border-top: 1px solid var(--color-line, var(--ui-border, #d8dee5)); padding-top: 12px; }
+.understanding-fact-card > footer > span { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-ink-muted, var(--ui-text-muted, #53616b)); }
+.understanding-panel .understanding-fact-card > footer > button.understanding-primary[class] { padding-inline: 14px; min-height: 40px; background: var(--ui-action, var(--color-accent, var(--ui-action, #1364c8))); color: var(--ui-on-action, var(--color-accent-contrast, #fff)); margin-left: auto; }
+.understanding-fact-receipts { padding: 13px 15px; border: 1px solid var(--color-line, var(--ui-border, #d8dee5)); border-radius: 12px; background: var(--color-panel, var(--ui-surface, #fff)); }
+.understanding-fact-receipts > header { justify-content: flex-start; gap: 7px; }
+.understanding-fact-receipts > header > svg { color: var(--color-accent, var(--ui-action, #1364c8)); }
+.understanding-fact-receipts > header > span { color: var(--color-ink-muted, var(--ui-text-muted, #53616b)); margin-left: auto; }
+.understanding-fact-receipts > div { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 8px; }
+.understanding-fact-receipts > div > span { color: var(--color-ink-muted, var(--ui-text-muted, #53616b)); }
+.understanding-fact-receipts dl { margin-bottom: 0; }
+.understanding-audit-disclosure, .understanding-summary-disclosure {
+  border: 1px solid var(--color-line, var(--ui-border, #d8dee5)); border-radius: 12px; background: var(--color-panel, var(--ui-surface, #fff)); min-width: 0;
+}
+.understanding-audit-disclosure > summary, .understanding-summary-disclosure > summary { padding: 10px 14px; font-weight: 650; }
+.understanding-audit-disclosure > summary > span { color: var(--color-ink-muted, var(--ui-text-muted, #53616b)); margin-inline-start: 5px; font-variant-numeric: tabular-nums; }
+.understanding-audit-disclosure > .agent-activity, .understanding-panel .understanding-summary-disclosure > .understanding-card { margin: 0 10px 10px; }
+.understanding-panel .understanding-compose .understanding-correction-link { justify-self: start; background: transparent; color: var(--color-ink-muted, var(--ui-text-muted, #53616b)); border-color: transparent; }
+@container (max-width: 355px) {
+  .understanding-fact-options { grid-template-columns: minmax(0, 1fr); }
+  .understanding-panel .understanding-fact-card > footer > button.understanding-primary[class] { margin-left: 0; width: 100%; }
+}
+.understanding-panel .contribution-lead > summary { font-size: 13px; padding-block: 4px; }
+.understanding-panel .contribution-lead > button { margin-top: 6px; }
+.understanding-panel .contribution-lead > p > strong { font-size: 14px; }
