@@ -46,6 +46,7 @@ export interface AgentFitStats {
   claimed: number;
   gaps: number;
   score: number;
+  hardGaps?: readonly string[];
   acceptedCount: number;
   pendingCount: number;
   rejectedCount: number;
@@ -100,13 +101,7 @@ export function AgentFitAnalyticsHeader({
     ? t("正在比对", "Matching")
     : stats.total === 0
       ? t("尚无结果", "No result")
-      : stats.score >= 80
-        ? t("高度契合", "Strong fit")
-        : stats.score >= 55
-          ? t("基本契合", "Fair fit")
-          : stats.score >= 35
-            ? t("部分契合", "Partial fit")
-            : t("差距较大", "Wide gap");
+      : t("材料覆盖", "Evidence coverage");
   const mixTotal = Math.max(stats.total, 1);
 
   return (
@@ -176,6 +171,11 @@ export function AgentFitAnalyticsHeader({
                   </span>
                 </span>
               </div>
+              {!loading && !!stats.hardGaps?.length && (
+                <p className={`mt-1 text-xs break-words ${isDark ? "text-amber-300" : "text-amber-800"}`}>
+                  {t("硬性要求待核对", "Requirements needing evidence")} · {stats.hardGaps.join(" / ")}
+                </p>
+              )}
               {company ? (
                 <p className={`text-[11px] truncate mt-0.5 ${isDark ? "text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-500"}`}>
                   {company}

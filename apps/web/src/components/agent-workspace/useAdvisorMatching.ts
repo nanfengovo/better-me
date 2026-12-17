@@ -5,7 +5,7 @@ import type { UiTranslator } from "../../lib/ui-preferences";
 import { triggerAgentGuide } from "../../lib/agent-guide";
 import { displayedClaimText, useReviewedMatchHandoff, type ReviewedMatchPacket } from "../../lib/reviewed-match";
 import { startJdMatch, type MatchProposal } from "../../services/agent-client";
-import { jdMatchResumeMaterial } from "../../services/jd-match-task-client";
+import { jdEvidenceCoverage, jdMatchResumeMaterial } from "../../services/jd-match-task-client";
 import type { DrawerJobContext } from "../JdMatchDrawer";
 import { advisorMatchKey, emptyAdvisorMatch, type AdvisorMatch, type AdvisorRecoverySchema } from "../../lib/advisor-recovery";
 
@@ -193,16 +193,12 @@ export function useAdvisorMatching({
 
   const stats = useMemo(() => {
     const list = Array.isArray(proposals) ? proposals : [];
-    const verified = list.filter((p) => p.evidenceType === "verified").length;
-    const claimed = list.filter((p) => p.evidenceType === "claimed").length;
-    const gaps = list.filter((p) => p.evidenceType === "gap").length;
-    const total = list.length;
-    const score = total > 0 ? Math.round(((verified * 1.0 + claimed * 0.7) / total) * 100) : 0;
+    const coverage = jdEvidenceCoverage(list, structuredJd?.requirements);
     const acceptedCount = list.filter((p) => { const d = decisions[p.id]; return d?.status === "accepted" || d?.status === "edited"; }).length;
     const pendingCount = list.filter((p) => { const s = decisions[p.id]?.status; return s !== "accepted" && s !== "edited" && s !== "rejected"; }).length;
     const rejectedCount = list.filter((p) => decisions[p.id]?.status === "rejected").length;
-    return { verified, claimed, gaps, total, score, acceptedCount, pendingCount, rejectedCount };
-  }, [proposals, decisions]);
+    return { ...coverage, acceptedCount, pendingCount, rejectedCount };
+  }, [proposals, decisions, structuredJd]);
 
   const gapProposals = useMemo(() => (Array.isArray(proposals) ? proposals : []).filter((p) => p.evidenceType === "gap"), [proposals]);
 

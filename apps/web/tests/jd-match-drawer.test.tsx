@@ -192,6 +192,193 @@ test("JdMatchDrawer renders job info and tab headers when open", async () => {
   assert.ok(textContent.includes("助理协同对话"), "Chat tab header should be present");
 });
 
+test("outreach shows the posting clauses and offers a localized question without claiming screening odds", async () => {
+  const job = {
+    title: "Software developer",
+    company: "Example lab",
+    description: [
+      "Requirements:",
+      "Bachelor's degree or equivalent experience.",
+      "3+ years of relevant software development experience.",
+      "Maintain TypeScript applications across multiple research teams.",
+    ].join("\n"),
+  };
+  await mount(h(JdMatchDrawer, {
+    isOpen: true, onClose() {}, job, resume: null,
+    llmConfig: mockLlmConfig, onOpenConfig() {}, onApplyToResume() {},
+  }));
+  const dialog = dom.document.querySelector('[role="dialog"]')!;
+  const button = (text: string) => {
+    const el = [...dialog.querySelectorAll("button")].find(item => item.textContent === text);
+    assert.ok(el, text);
+    return el;
+  };
+  assert.match(dialog.textContent!, /提到同等经验/);
+  assert.match(dialog.textContent!, /经验原文.*3\+ years/);
+  assert.doesNotMatch(dialog.textContent!, /简历可过率|破局自荐信|容易被 ATS/);
+  await flush(() => button("查看联系草稿").click());
+  const draft = () => dialog.querySelector("pre")!.textContent!;
+  assert.match(draft(), /equivalent experience.*\?/);
+  assert.doesNotMatch(draft(), /attached|end-to-end|global industrial/i);
+  const original = Object.getOwnPropertyDescriptor(dom.navigator, "clipboard");
+  try {
+    Object.defineProperty(dom.navigator, "clipboard", {
+      configurable: true, value: { async writeText() { throw new Error("clipboard unavailable"); } },
+    });
+    await flush(() => button("复制草稿").click());
+    assert.match(dialog.textContent!, /请手动复制/);
+    await flush(() => button("中文").click());
+    assert.match(draft(), /同等经验.*？/);
+    assert.doesNotMatch(dialog.textContent!, /请手动复制/);
+    assert.doesNotMatch(draft(), /跨国客户|全栈与工业|附上/);
+  } finally {
+    if (original) Object.defineProperty(dom.navigator, "clipboard", original);
+    else Reflect.deleteProperty(dom.navigator, "clipboard");
+  }
+});
+
+test("editing a replacement JD isolates the draft, cancel restores A, and submitting B cannot reuse A’s identity", async t => {
+  const original = {
+    id: "original-a", opportunityId: "47d452c2-606a-4b54-86ad-5db31dae0442", sourceSnapshotId: "snapshot-a",
+    title: "Developer A", company: "Employer A", description: "Build TypeScript services for the original employer.",
+    sourcePlatform: "Original source", sourceUrl: "https://careers.example.invalid/jobs/42",
+    salary: "Original salary", location: "Original city",
+  };
+  const replacement = {
+    title: "Developer B", company: "Employer B", description: "Build cloud tools for the replacement employer.",
+  };
+  const analyzed: string[] = [];
+  const saved: unknown[] = [];
+  t.mock.method(defaultJdMatchTaskClient, "match", async (params: { matching: { rawJd: string } }) => {
+    analyzed.push(params.matching.rawJd);
+    return { id: "ct_" + "b".repeat(32), status: "awaiting_review", result: { proposals: [] } };
+  });
+  await mount(h(JdMatchDrawer, {
+    isOpen: true, onClose() {}, job: original, resume: mockResume, llmConfig: mockLlmConfig,
+    onOpenConfig() {}, onApplyToResume() {}, onSaveOpportunity(job) { saved.push(job); },
+  }));
+  const find = (label: string) => [...dom.document.querySelectorAll("button")].find(item => item.textContent?.trim() === label);
+  const click = (label: string) => flush(() => {
+    const control = find(label);
+    assert.ok(control && !control.disabled, label);
+    control.click();
+  });
+  const edit = async () => {
+    await click("更换岗位 / 编辑 JD");
+    const [title, company] = dom.document.querySelectorAll('input[type="text"]');
+    const description = dom.document.querySelector("textarea")!;
+    assert.equal(description.value, original.description);
+    await flush(() => {
+      for (const [el, value] of [[title!, replacement.title], [company!, replacement.company], [description, replacement.description]] as const) {
+        const prototype = el.tagName === "TEXTAREA" ? dom.HTMLTextAreaElement.prototype : dom.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(el, value);
+        el.dispatchEvent(new dom.Event("input", { bubbles: true }));
+      }
+    });
+    assert.equal(description.value, replacement.description);
+    assert.ok(!find("授权当前简历并分析") || find("授权当前简历并分析")!.disabled);
+    assert.ok(!find("收藏跟进") || find("收藏跟进")!.disabled);
+    assert.doesNotMatch(dom.document.body.textContent ?? "", /Employer A|Original salary|Original city/);
+    assert.equal(dom.document.querySelector('a[href="' + original.sourceUrl + '"]'), null);
+    await click("查看联系草稿");
+    assert.match(dom.document.querySelector("pre")?.textContent ?? "", /Employer B/);
+    await click("收起联系草稿");
+  };
+  await edit();
+  await click("取消");
+  assert.ok(dom.document.querySelector('a[href="' + original.sourceUrl + '"]'));
+  await click("收藏跟进");
+  assert.deepEqual(saved, [original]);
+  await edit();
+  assert.deepEqual(analyzed, []);
+  await click("授权当前简历并开始分析");
+  assert.deepEqual(analyzed, [replacement.description]);
+  assert.equal(dom.document.querySelector('a[href="' + original.sourceUrl + '"]'), null);
+  await click("收藏跟进");
+  assert.deepEqual(saved, [original, replacement]);
+  await click("授权当前简历并分析");
+  assert.deepEqual(analyzed, [replacement.description, replacement.description]);
+});
+
+function drawerRecoveryFixture(t: import("node:test").TestContext) {
+  const analyzed: string[] = [];
+  const saved: unknown[] = [];
+  t.mock.method(defaultJdMatchTaskClient, "match", async (params: { matching: { rawJd: string } }) => {
+    analyzed.push(params.matching.rawJd);
+    return { id: "ct_" + "d".repeat(32), status: "awaiting_review", result: { proposals: [] } };
+  });
+  const open = (job: React.ComponentProps<typeof JdMatchDrawer>["job"]) => mount(h(JdMatchDrawer, {
+    isOpen: true, onClose() {}, job, resume: mockResume, llmConfig: mockLlmConfig,
+    onOpenConfig() {}, onApplyToResume() {}, onSaveOpportunity(target) { saved.push(target); },
+  }));
+  const click = (label: string) => flush(() => {
+    const button = [...dom.document.querySelectorAll("button")].find(item => item.textContent?.trim() === label);
+    assert.ok(button && !button.disabled, label);
+    button.click();
+  });
+  return { open, click, analyzed, saved };
+}
+
+for (const sourceSnapshotId of ["snap-a", undefined]) {
+  test("explicit drawer reopens A after analyzing B, snapshot " + sourceSnapshotId, async t => {
+    const original = {
+      id: "job-a", ...(sourceSnapshotId ? { sourceSnapshotId } : {}),
+      title: "Developer A", company: "Employer A", description: "Build TypeScript services for the original employer.",
+      sourcePlatform: "Original source", sourceUrl: "https://careers.example.invalid/jobs/42",
+    };
+    const { open, click, analyzed, saved } = drawerRecoveryFixture(t);
+    await open(original);
+    const chat = () => dom.document.querySelector('textarea[placeholder*="向 Agent 提问"]')!;
+    await click("助理协同对话 (Agent Chat)");
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(chat(), "Draft for A");
+      chat().dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await click("更换岗位 / 编辑 JD");
+    await click("载入范例岗位 JD");
+    await click("授权当前简历并开始分析");
+    await click("收藏跟进");
+    assert.equal(analyzed.length, 1);
+    assert.notEqual(analyzed[0], original.description);
+    assert.deepEqual(saved, [{ title: "资深前端/全栈架构师", company: "某知名高科技企业", description: analyzed[0] }]);
+    await mount(null);
+    if (!sourceSnapshotId) {
+      // Older journals kept A as the entry seed even after submitting B.
+      const key = Array.from({ length: dom.localStorage.length }, (_, i) => dom.localStorage.key(i))
+        .find(item => item?.includes("betterme.recovery.v1:jd-drawer:"));
+      assert.ok(key);
+      const journal = JSON.parse(dom.localStorage.getItem(key)!);
+      journal.value.jobSeed = original;
+      dom.localStorage.setItem(key, JSON.stringify(journal));
+    }
+    await open({ ...original });
+    assert.ok(dom.document.querySelector('a[href="' + original.sourceUrl + '"]'), "A should be visible on reopen");
+    await click("收藏跟进");
+    assert.deepEqual(saved[1], original);
+    await click("助理协同对话 (Agent Chat)");
+    assert.equal(chat().value, "Draft for A");
+    await click("授权当前简历并分析");
+    assert.deepEqual(analyzed.slice(1), [original.description]);
+    const revised = { ...original, sourceSnapshotId: "snap-new", description: "Build Python tools for the updated role." };
+    await open(revised);
+    await click("收藏跟进");
+    assert.deepEqual(saved[2], revised);
+    await click("授权当前简历并分析");
+    assert.deepEqual(analyzed.slice(2), [revised.description]);
+  });
+}
+
+test("targetless drawer restores the last manual job without sending another request", async t => {
+  const { open, click, analyzed, saved } = drawerRecoveryFixture(t);
+  await open(null);
+  await click("载入范例岗位 JD");
+  await click("授权当前简历并开始分析");
+  await open(null);
+  await click("收藏跟进");
+  assert.equal(analyzed.length, 1);
+  assert.deepEqual(saved, [{ title: "资深前端/全栈架构师", company: "某知名高科技企业", description: analyzed[0] }]);
+});
+
 test("unconfirmed Host health never claims a direct-browser model fallback",async()=>{
   const original=globalThis.fetch;let calls=0;
   globalThis.fetch=async()=>{calls++;return Response.json({error:"synthetic_health_unknown"},{status:503});};
@@ -304,7 +491,9 @@ for (const variant of ["advisor", "drawer"] as const) {
         suggestion: "Ran cache checks.", rationale: "Cache", evidenceIds: ["ev-cache"] },
       { id: "p3", jdItem: "Own deployment.", evidenceType: "gap", suggestion: "Confirm deployment ownership.", rationale: "Gap", evidenceIds: [] },
     ];
-    t.mock.method(defaultJdMatchTaskClient, "match", async () => ({ id, status: "awaiting_review", result: { proposals } }));
+    t.mock.method(defaultJdMatchTaskClient, "match", async () => ({ id, status: "awaiting_review",
+      structuredJd: { title: job.title, company: job.company, location: "", requirements: ["Own deployment."],
+        preferences: [], techStack: [], compensationRaw: null }, result: { proposals } }));
     let verified = false;
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -329,6 +518,8 @@ for (const variant of ["advisor", "drawer"] as const) {
       return control;
     };
     await flush(() => button("授权当前简历并分析").click());
+    assert.match(dom.document.body.textContent ?? "", /硬性要求待核对/);
+    assert.match(dom.document.body.textContent ?? "", /材料覆盖/);
     await flush(() => button("采纳").click());
     await flush(() => button("微调", 1).click());
     assert.ok(button("请先保存或取消微调").disabled);

@@ -1,9 +1,9 @@
 /** @jsxRuntime automatic */
-import { useCallback, useEffect, useRef, useState, useMemo } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useBetterMeAgent } from "../lib/betterme-agent/react";
 import { useAgentRouting } from "../lib/agent-routing";
-import { defaultJdMatchTaskClient, jdMatchResumeMaterial } from "../services/jd-match-task-client";
+import { defaultJdMatchTaskClient, jdEvidenceCoverage, jdMatchResumeMaterial } from "../services/jd-match-task-client";
 import { understandingModelRuntime } from "../services/understanding-client";
 import {
   type LlmConfig,
@@ -59,7 +59,7 @@ import { isEmptyInterviewDefense } from "../lib/legacy-agent-card";
 import { InventoryJobCheck } from "./InventoryJobCheck";
 import { useRecoveryField, useWorkspaceRecovery } from "../lib/use-workspace-recovery";
 import { displayedClaimText, useReviewedMatchHandoff, type ReviewedMatchPacket } from "../lib/reviewed-match";
-import { AdvisorRecoverySchema, advisorJobKey, advisorMatchKey, initialAdvisorRecovery } from "../lib/advisor-recovery";
+import { AdvisorRecoverySchema, advisorJobDraft, advisorJobKey, advisorMatchKey, emptyAdvisorMatch, initialAdvisorRecovery, switchAdvisorConversation, switchAdvisorJob } from "../lib/advisor-recovery";
 import { privateKey } from "../lib/private-storage";
 import { contextFingerprint } from "../lib/career-coach/state";
 import { WorkspaceRecoveryNotice } from "./WorkspaceRecoveryNotice";
@@ -99,9 +99,11 @@ export interface JdMatchDrawerProps {
 }
 
 export function JdMatchDrawer(props: JdMatchDrawerProps) {
+  if (!props.isOpen) return null;
   const identity = props.job?.opportunityId ? advisorJobKey(props.job) : props.job?.id ?? contextFingerprint({ job: props.job ?? undefined });
   const scope = JSON.stringify([props.workspaceKey ?? "active-resume", identity]);
-  return <JdMatchDrawerSession key={privateKey(scope)} recoveryKey={scope} {...props} />;
+  // A new snapshot starts a new session, but keeps the existing conversation journal.
+  return <JdMatchDrawerSession key={privateKey(JSON.stringify([scope, advisorJobKey(props.job)]))} recoveryKey={scope} {...props} />;
 }
 
 function JdMatchDrawerSession({
@@ -128,44 +130,55 @@ function JdMatchDrawerSession({
   const [activeTab, setActiveTab] = useState<"proposals" | "decomposition" | "defenses" | "chat">("proposals");
 
   // Current Target Job state
-  const [currentJob, setCurrentJob] = useRecoveryField(recovery, "currentJob");
+  const { currentJob } = recovery.value;
+  const setRecovery = recovery.set;
+  // Reconcile only at entry. An old journal can have seed A and current job B,
+  // while a manual replacement during this open session must stay selected.
+  const [openingJob, setOpeningJob] = useState(() =>
+    job && advisorJobKey(job) !== advisorJobKey(currentJob) ? job : null);
+  useLayoutEffect(() => {
+    if (!openingJob) return;
+    setRecovery(previous => ({
+      ...switchAdvisorJob(previous, openingJob), ...emptyAdvisorMatch, drawerMatchKey: undefined,
+    }));
+    setOpeningJob(null);
+  }, [openingJob, setRecovery]);
   const [isEditingJob, setIsEditingJob] = useRecoveryField(recovery, "isEditingJob");
   const [inputTitle, setInputTitle] = useRecoveryField(recovery, "inputTitle");
   const [inputCompany, setInputCompany] = useRecoveryField(recovery, "inputCompany");
-  const [inputSalary, setInputSalary] = useRecoveryField(recovery, "inputSalary");
-  const [inputLocation, setInputLocation] = useRecoveryField(recovery, "inputLocation");
   const [inputDescription, setInputDescription] = useRecoveryField(recovery, "inputDescription");
 
-  // Deterministic JD Decomposition & Evidence Alignment
+  // Keep the saved job available for Cancel. Only the visible form fields
+  // describe a replacement, so it cannot inherit hidden source or salary data.
+  const activeJob = !openingJob && !isEditingJob && currentJob?.description ? currentJob : null;
+  const visibleJob = useMemo<DrawerJobContext>(() => activeJob ?? {
+    title: inputTitle.trim(), company: inputCompany.trim(), description: inputDescription.trim(),
+  }, [activeJob, inputTitle, inputCompany, inputDescription]);
   const decomposedJd = useMemo<DecomposedJd | null>(() => {
-    const desc = currentJob?.description || inputDescription;
-    if (!desc || desc.trim().length < 5) return null;
-    return decomposeJdText(desc, {
-      title: currentJob?.title || inputTitle,
-      company: currentJob?.company || inputCompany,
-      location: currentJob?.location || inputLocation,
-    });
-  }, [currentJob?.description, currentJob?.title, currentJob?.company, currentJob?.location, inputDescription, inputTitle, inputCompany, inputLocation]);
+    const { description, title, company, location } = visibleJob;
+    if (description.trim().length < 5) return null;
+    return decomposeJdText(description, { title, company, location });
+  }, [visibleJob]);
 
   const alignmentReport = useMemo<JdEvidenceAlignmentReport | null>(() => {
-    if (!decomposedJd || !resume) return null;
+    if (isEditingJob || !decomposedJd || !resume) return null;
     return alignJdWithResume(decomposedJd, resume);
-  }, [decomposedJd, resume]);
+  }, [isEditingJob, decomposedJd, resume]);
 
-  const boutiqueAssessment = useMemo(() => {
-    const desc = currentJob?.description || inputDescription;
-    if (!desc || desc.trim().length < 20) return null;
-    return assessBoutiqueOutreach({
-      title: currentJob?.title || inputTitle,
-      company: currentJob?.company || inputCompany,
-      description: desc,
-      sourceUrl: currentJob?.sourceUrl,
-    }, resume);
-  }, [currentJob?.description, currentJob?.title, currentJob?.company, currentJob?.sourceUrl, inputDescription, inputTitle, inputCompany, resume]);
-
+  const boutiqueAssessment = useMemo(() => assessBoutiqueOutreach(visibleJob, resume), [visibleJob, resume]);
+  const experienceQuote = decomposedJd?.hardRequirements.find(item =>
+    item.category === "experience" && item.originalQuote.length <= 320 &&
+    !boutiqueAssessment?.educationEvidence?.includes(item.originalQuote))?.originalQuote;
   const [outreachOpen, setOutreachOpen] = useState(false);
   const [outreachLang, setOutreachLang] = useState<"zh" | "en">("en");
-  const [copiedOutreach, setCopiedOutreach] = useState(false);
+  const draft = outreachLang === "en" ? boutiqueAssessment?.outreachEn : boutiqueAssessment?.outreachZh;
+  const [copyStatus, setCopyStatus] = useState<{ text: string; ok: boolean }>();
+  const copiedOutreach = draft && copyStatus?.text === draft ? copyStatus.ok : undefined;
+  useEffect(() => {
+    if (!copyStatus) return;
+    const id = setTimeout(() => setCopyStatus(undefined), 2200);
+    return () => clearTimeout(id);
+  }, [copyStatus]);
 
   // Matching state
   const [threadId, setThreadId] = useRecoveryField(recovery, "threadId");
@@ -186,7 +199,7 @@ function JdMatchDrawerSession({
 
   // Initialize deterministic alignment proposals when no async proposals have loaded
   useEffect(() => {
-    if (alignmentReport && currentMatchKey && proposals.length === 0 && !loading && !hasAttemptedAsyncMatchRef.current && !errorNotice) {
+    if (activeJob && alignmentReport && currentMatchKey && proposals.length === 0 && !loading && !hasAttemptedAsyncMatchRef.current && !errorNotice) {
       const generatedProposals: MatchProposal[] = alignmentReport.alignments.map((a) => ({
         id: a.id,
         jdItem: a.jdItem.originalQuote,
@@ -200,7 +213,7 @@ function JdMatchDrawerSession({
       setDrawerMatchKey(currentMatchKey);
       setDecisions({});
     }
-  }, [alignmentReport, currentMatchKey, proposals.length, loading, errorNotice, setDecisions, setProposals, setDrawerMatchKey]);
+  }, [activeJob, alignmentReport, currentMatchKey, proposals.length, loading, errorNotice, setDecisions, setProposals, setDrawerMatchKey]);
 
   // Chat state
   const [messages, setMessages] = useRecoveryField(recovery, "messages");
@@ -217,23 +230,6 @@ function JdMatchDrawerSession({
   const [drawerWidth, setDrawerWidth] = useState<"standard" | "wide">("standard");
   const [showRawJd, setShowRawJd] = useState(false);
   const [showGapsSummary, setShowGapsSummary] = useState(true);
-
-  // Sync prop job changes to local currentJob
-  const previousJob = useRef(recovery.value.jobSeed);
-  useEffect(() => {
-    if (advisorJobKey(previousJob.current) === advisorJobKey(job)) return;
-    previousJob.current = job;
-    hasAttemptedAsyncMatchRef.current = false;
-    if (job) {
-      setCurrentJob(job);
-      setInputTitle(job.title || "");
-      setInputCompany(job.company || "");
-      setInputSalary(job.salary || "");
-      setInputLocation(job.location || "");
-      setInputDescription(job.description || "");
-      setIsEditingJob(false);
-    }
-  }, [job, setCurrentJob, setInputCompany, setInputDescription, setInputLocation, setInputSalary, setInputTitle, setIsEditingJob]);
 
   // Check agent host health on open (with unmount/close cancellation guard)
   useEffect(() => {
@@ -437,7 +433,7 @@ function JdMatchDrawerSession({
 
   // Resume application
   const { apply: handleApply, reviewing: resuming } = useReviewedMatchHandoff({
-    active: isOpen && !isEditingJob && !loading && !staleMatch,
+    active: isOpen && !openingJob && !isEditingJob && !loading && !staleMatch,
     job: currentJob, resume, personalStatements, sourceResumeId: activeResumeId,
     threadId, proposals, decisions, editingProposalId,
     onApplyToResume: packet => { onApplyToResume(packet); onClose(); },
@@ -447,23 +443,34 @@ function JdMatchDrawerSession({
   // Counts and metrics
   const stats = useMemo(() => {
     const list = Array.isArray(proposals) ? proposals : [];
-    const verified = list.filter((p) => p.evidenceType === "verified").length;
-    const claimed = list.filter((p) => p.evidenceType === "claimed").length;
-    const gaps = list.filter((p) => p.evidenceType === "gap").length;
-    const total = list.length;
-    const score = total > 0 ? Math.round(((verified * 1.0 + claimed * 0.7) / total) * 100) : 0;
-
+    const coverage = jdEvidenceCoverage(list, structuredJd?.requirements);
     const acceptedCount = list.filter((p) => {
       const d = decisions[p.id];
       return d?.status === "accepted" || d?.status === "edited";
     }).length;
 
-    return { verified, claimed, gaps, total, score, acceptedCount };
-  }, [proposals, decisions]);
+    return { ...coverage, acceptedCount };
+  }, [proposals, decisions, structuredJd]);
 
   const gapProposals = useMemo(() => (Array.isArray(proposals) ? proposals : []).filter((p) => p.evidenceType === "gap"), [proposals]);
 
-  if (!isOpen) return null;
+  function submitJobDraft() {
+    if (activeJob || !visibleJob.description || loading || resuming || editingProposalId || chatLoading) return;
+    const unchanged = currentJob && currentJob.title === visibleJob.title && currentJob.company === visibleJob.company &&
+      currentJob.description === visibleJob.description;
+    const target = unchanged ? currentJob : {
+      ...visibleJob,
+      title: visibleJob.title || t("目标职位", "Target Position"),
+      company: visibleJob.company || t("目标企业", "Target Company"),
+    };
+    setRecovery(previous => ({
+      ...switchAdvisorConversation(previous, target), ...advisorJobDraft(target), currentJob: target, jobSeed: target,
+    }));
+    setActiveTab("proposals");
+    void runMatching(target);
+  }
+
+  if (!isOpen || openingJob) return null;
 
   return (
     <div className="fixed inset-0 z-[100] pointer-events-none overflow-hidden transition-opacity">
@@ -490,7 +497,7 @@ function JdMatchDrawerSession({
                   <h2 id="drawer-title" className="text-base font-semibold truncate text-white">
                     {t("AI 岗位匹配与求职助手", "AI Job Match & Copilot")}
                   </h2>
-                  {threadId && (
+                  {activeJob && threadId && (
                     <span className="text-[10px] font-mono text-slate-400 px-1" title={threadId}>
                       #{threadId.slice(-6)}
                     </span>
@@ -503,7 +510,7 @@ function JdMatchDrawerSession({
                 </div>
                 <div className="flex items-center gap-2 mt-0.5">
                   <p className="text-xs text-slate-400 truncate">
-                    {currentJob?.title ? `${currentJob.company} · ${currentJob.title}` : t("智能拆解 JD，逐条核实履历契合点", "Inspect JD and match with resume facts")}
+                    {[visibleJob.company, visibleJob.title].filter(Boolean).join(" · ") || t("智能拆解 JD，逐条核实履历契合点", "Inspect JD and match with resume facts")}
                   </p>
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shrink-0">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -562,9 +569,9 @@ function JdMatchDrawerSession({
           )}
 
           {/* ── Upper Section: Current Job & Match Overview ─────────── */}
-          <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 shrink-0 space-y-3">
+          <div className={`px-6 py-4 bg-slate-50 border-b border-slate-200 space-y-3 ${isEditingJob ? "min-h-0 flex-1 overflow-y-auto" : "shrink-0"}`}>
             {/* 1. Job Setup Form (When no job or when user clicks Change Job) */}
-            {(!currentJob?.description || isEditingJob) && (
+            {!activeJob && (
               <div className="bg-white rounded-xl p-4 border border-emerald-200 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -579,8 +586,6 @@ function JdMatchDrawerSession({
                       onClick={() => {
                         setInputTitle("资深前端/全栈架构师");
                         setInputCompany("某知名高科技企业");
-                        setInputSalary("35k-50k · 16薪");
-                        setInputLocation("上海 / 远程");
                         setInputDescription(`岗位职责：
 1. 负责核心业务中台与高并发系统架构演进，主导微前端与组件库技术标准落地；
 2. 推进系统性能治理与工程化建设，首屏性能与交互流畅度达到行业领先水平；
@@ -601,7 +606,7 @@ function JdMatchDrawerSession({
                     {isEditingJob && currentJob?.description && (
                       <button
                         type="button"
-                        onClick={() => setIsEditingJob(false)}
+                        onClick={() => setRecovery(previous => ({ ...previous, ...advisorJobDraft(previous.currentJob) }))}
                         className="text-[11px] text-slate-500 hover:text-slate-800 px-2 py-0.5 rounded border border-slate-200 cursor-pointer"
                       >
                         {t("取消", "Cancel")}
@@ -647,19 +652,8 @@ function JdMatchDrawerSession({
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
-                    disabled={loading || !inputDescription.trim()}
-                    onClick={() => {
-                      const newJob: DrawerJobContext = {
-                        title: inputTitle.trim() || t("目标职位", "Target Position"),
-                        company: inputCompany.trim() || t("目标企业", "Target Company"),
-                        salary: inputSalary.trim() || undefined,
-                        location: inputLocation.trim() || undefined,
-                        description: inputDescription.trim(),
-                      };
-                      setCurrentJob(newJob);
-                      setIsEditingJob(false);
-                      void runMatching(newJob);
-                    }}
+                    disabled={loading || resuming || !!editingProposalId || chatLoading || !visibleJob.description}
+                    onClick={submitJobDraft}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition disabled:opacity-50 shadow-2xs cursor-pointer"
                   >
                     <Sparkles size={14} />
@@ -670,25 +664,25 @@ function JdMatchDrawerSession({
             )}
 
             {/* 2. Job summary card (when a job is loaded and not editing) */}
-            {currentJob && !isEditingJob && (
+            {activeJob && (
               <div className="bg-white rounded-xl p-3.5 border border-slate-200 shadow-2xs space-y-2">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">{currentJob.title}</h3>
+                    <h3 className="text-sm font-bold text-slate-900">{activeJob.title}</h3>
                     <div className="flex items-center gap-2 text-xs text-slate-600 mt-1">
                       <Building2 size={13} className="text-slate-400" />
-                      <span>{currentJob.company}</span>
-                      {currentJob.location && (
+                      <span>{activeJob.company}</span>
+                      {activeJob.location && (
                         <>
                           <span className="text-slate-300">·</span>
                           <MapPin size={13} className="text-slate-400" />
-                          <span>{currentJob.location}</span>
+                          <span>{activeJob.location}</span>
                         </>
                       )}
-                      {currentJob.salary && (
+                      {activeJob.salary && (
                         <>
                           <span className="text-slate-300">·</span>
-                          <span className="font-semibold text-emerald-700">{currentJob.salary}</span>
+                          <span className="font-semibold text-emerald-700">{activeJob.salary}</span>
                         </>
                       )}
                     </div>
@@ -697,6 +691,7 @@ function JdMatchDrawerSession({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={loading || resuming || chatLoading || !!editingProposalId}
                       onClick={() => setIsEditingJob(true)}
                       className="text-xs text-emerald-700 hover:text-emerald-900 px-2 py-1 rounded-md border border-emerald-200 bg-emerald-50/50 hover:bg-emerald-100/50 flex items-center gap-1 cursor-pointer font-medium"
                     >
@@ -704,7 +699,7 @@ function JdMatchDrawerSession({
                       <span>{t("更换岗位 / 编辑 JD", "Edit JD")}</span>
                     </button>
                     {(() => {
-                      const safeSourceUrl = safeHref(currentJob.sourceUrl);
+                      const safeSourceUrl = safeHref(activeJob.sourceUrl);
                       return safeSourceUrl ? (
                         <a
                           href={safeSourceUrl}
@@ -712,7 +707,7 @@ function JdMatchDrawerSession({
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 px-2 py-1 rounded-md border border-slate-200 hover:bg-slate-50"
                         >
-                          <span>{currentJob.sourcePlatform || t("原文", "Source")}</span>
+                          <span>{activeJob.sourcePlatform || t("原文", "Source")}</span>
                           <ExternalLink size={12} />
                         </a>
                       ) : null;
@@ -728,10 +723,10 @@ function JdMatchDrawerSession({
                   </div>
                 </div>
 
-                <InventoryJobCheck description={currentJob.description}/>
+                <InventoryJobCheck description={activeJob.description}/>
                 {showRawJd && (
                   <div className="mt-2 p-2.5 bg-slate-50 rounded-lg text-xs text-slate-700 whitespace-pre-wrap max-h-40 overflow-y-auto font-mono border border-slate-200">
-                    {currentJob.description}
+                    {activeJob.description}
                   </div>
                 )}
 
@@ -748,6 +743,13 @@ function JdMatchDrawerSession({
               </div>
             )}
 
+            {activeJob && <>
+            {stats.hardGaps.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <strong>{t("硬性要求待核对", "Requirements needing evidence")}</strong>
+                <ul className="mt-1 list-disc pl-4">{stats.hardGaps.map(item => <li key={item}>{item}</li>)}</ul>
+              </div>
+            )}
             {/* Match Overview Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-white rounded-xl border border-slate-200 shadow-2xs">
               <div className="flex items-center gap-3">
@@ -756,7 +758,7 @@ function JdMatchDrawerSession({
                 </div>
                 <div>
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                    <span>{stats.score >= 80 ? t("综合匹配度：高", "Match level: High") : stats.score >= 60 ? t("综合匹配度：良好", "Match level: Good") : t("匹配度：待补齐", "Match level: Gaps found")}</span>
+                    <span>{t("材料覆盖", "Evidence coverage")} · {stats.verified + stats.claimed}/{stats.total}</span>
                   </div>
                   <div className="flex items-center gap-2 mt-1 text-[11px] text-slate-500">
                     <span className="flex items-center gap-1 text-emerald-700 font-medium">
@@ -771,7 +773,7 @@ function JdMatchDrawerSession({
                     <span className="text-slate-300">|</span>
                     <span className="flex items-center gap-1 text-rose-700 font-medium">
                       <span className="h-2 w-2 rounded-full bg-rose-500" />
-                      {stats.gaps} {t("项需防守", "Gaps")}
+                      {stats.gaps} {t("项待补充", "Gaps")}
                     </span>
                   </div>
                 </div>
@@ -780,13 +782,7 @@ function JdMatchDrawerSession({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (currentJob?.description) {
-                      void runMatching(currentJob);
-                    } else {
-                      setIsEditingJob(true);
-                    }
-                  }}
+                  onClick={() => void runMatching(activeJob)}
                   disabled={loading || resuming || !!editingProposalId}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:border-slate-300 transition disabled:opacity-50 cursor-pointer"
                 >
@@ -807,49 +803,24 @@ function JdMatchDrawerSession({
               </div>
             )}
 
-            {/* Boutique Passability & Direct Hiring-Manager Outreach Card */}
+            </>}
+
+            {/* Check posting evidence before contacting the employer. */}
             {boutiqueAssessment && (
               <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-2xs space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                      boutiqueAssessment.passabilityTier === "high"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                        : boutiqueAssessment.passabilityTier === "medium"
-                          ? "bg-amber-50 text-amber-700 border-amber-200"
-                          : "bg-rose-50 text-rose-700 border-rose-200"
-                    }`}>
-                      <ShieldCheck size={12} />
-                      <span>
-                        {boutiqueAssessment.passabilityTier === "high"
-                          ? t("简历可过率：高（适合直投）", "Passability: High")
-                          : boutiqueAssessment.passabilityTier === "medium"
-                            ? t("简历可过率：中（建议带作品破局）", "Passability: Medium (lead with portfolio)")
-                            : t("简历可过率：谨慎（疑似硬卡学历/大厂ATS）", "Passability: Cautious (strict gate)")}
-                      </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700">
+                      <FileText size={12} aria-hidden="true" />
+                      {t(boutiqueAssessment.educationLabelZh, boutiqueAssessment.educationLabelEn)}
                     </span>
-                    {boutiqueAssessment.educationGate !== "unknown" && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700">
-                        {({
-                          friendly: t("学历友好", "Degree-friendly"),
-                          "not-mentioned": t("全文未卡学历", "No degree gate"),
-                          flexible: t("本科优先·非硬卡", "Degree preferred"),
-                          strict: t("硬性学历要求", "Strict degree"),
-                        })[boutiqueAssessment.educationGate]}
-                      </span>
-                    )}
-                    {boutiqueAssessment.companyScale === "boutique" && (
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-200">
-                        {t("小而美 / 扁平信号", "Boutique / Flat team")}
-                      </span>
-                    )}
                     {boutiqueAssessment.localeMismatch && (() => {
                       const matchingView = resumeViews?.find(v => v.locale === boutiqueAssessment.recommendedResumeLocale && v.id !== activeResumeId);
                       return (
                         <>
                           <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
                             {boutiqueAssessment.recommendedResumeLocale === "en"
-                              ? t("英文 JD · 建议切到英文 ATS 简历视图", "English JD · switch to English ATS resume")
+                              ? t("英文 JD · 建议使用英文简历", "English JD · consider an English resume")
                               : t("中文 JD · 建议切到中文简历视图", "Chinese JD · switch to Chinese resume")}
                           </span>
                           {matchingView && onSelectResumeView ? (
@@ -877,6 +848,7 @@ function JdMatchDrawerSession({
                   </div>
                   <button
                     type="button"
+                    aria-expanded={outreachOpen}
                     onClick={() => {
                       if (!outreachOpen) setOutreachLang(boutiqueAssessment.recommendedResumeLocale);
                       setOutreachOpen(!outreachOpen);
@@ -884,59 +856,72 @@ function JdMatchDrawerSession({
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer transition"
                   >
                     <Send size={11} />
-                    <span>{outreachOpen ? t("收起破局自荐信", "Hide outreach note") : t("生成直投破局自荐信", "Direct outreach note")}</span>
+                    <span>{outreachOpen ? t("收起联系草稿", "Hide draft") : t("查看联系草稿", "View outreach draft")}</span>
                   </button>
                 </div>
                 <p className="text-[11.5px] text-slate-600 leading-relaxed">
                   {t(boutiqueAssessment.strategyTipZh, boutiqueAssessment.strategyTipEn)}
                 </p>
                 {boutiqueAssessment.educationEvidence && (
-                  <p className="text-[11px] text-slate-500 pl-2.5 border-l-2 border-slate-300">
-                    {t("JD 学历原文：", "JD education clause: ")}{boutiqueAssessment.educationEvidence}
+                  <p className="text-[11px] text-slate-600 pl-2.5 border-l-2 border-slate-300 [overflow-wrap:anywhere]">
+                    <strong>{t("学历原文", "Education excerpt")}</strong> · {boutiqueAssessment.educationEvidence}
+                  </p>
+                )}
+                {experienceQuote && (
+                  <p className="text-[11px] text-slate-600 pl-2.5 border-l-2 border-slate-300 [overflow-wrap:anywhere]">
+                    <strong>{t("经验原文", "Experience excerpt")}</strong> · {experienceQuote}
                   </p>
                 )}
                 {outreachOpen && (
                   <div className="pt-2 border-t border-slate-100 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="inline-flex rounded-full bg-slate-100 p-0.5 text-[11px]">
                         <button
                           type="button"
+                          aria-pressed={outreachLang === "en"}
                           onClick={() => setOutreachLang("en")}
                           className={`px-2.5 py-0.5 rounded-full font-medium cursor-pointer ${outreachLang === "en" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"}`}
                         >
-                          {t("英文直投 (Email / LinkedIn)", "English Note")}
+                          {t("英文", "English")}
                         </button>
                         <button
                           type="button"
+                          aria-pressed={outreachLang === "zh"}
                           onClick={() => setOutreachLang("zh")}
                           className={`px-2.5 py-0.5 rounded-full font-medium cursor-pointer ${outreachLang === "zh" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-600"}`}
                         >
-                          {t("中文打招呼话术", "Chinese Note")}
+                          {t("中文", "Chinese")}
                         </button>
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          const text = outreachLang === "en" ? boutiqueAssessment.outreachEn : boutiqueAssessment.outreachZh;
-                          void navigator.clipboard?.writeText(text);
-                          setCopiedOutreach(true);
-                          setTimeout(() => setCopiedOutreach(false), 1800);
+                        onClick={async () => {
+                          if (!draft) return;
+                          try {
+                            await navigator.clipboard.writeText(draft);
+                            setCopyStatus({ text: draft, ok: true });
+                          } catch {
+                            setCopyStatus({ text: draft, ok: false });
+                          }
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
                       >
                         {copiedOutreach ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
-                        <span>{copiedOutreach ? t("已复制", "Copied") : t("一键复制", "Copy")}</span>
+                        <span aria-live="polite">{copiedOutreach ? t("已复制", "Copied") : copiedOutreach === false
+                          ? t("请手动复制", "Copy manually") : t("复制草稿", "Copy draft")}</span>
                       </button>
                     </div>
-                    <pre className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-800 whitespace-pre-wrap font-sans leading-relaxed m-0">
-                      {outreachLang === "en" ? boutiqueAssessment.outreachEn : boutiqueAssessment.outreachZh}
-                    </pre>
+                    <pre className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-800 whitespace-pre-wrap [overflow-wrap:anywhere] font-sans leading-relaxed m-0">{draft}</pre>
+                    <p className="text-[11px] text-slate-600">
+                      {t("草稿只引用当前简历中同语言的相关经历。请核对内容和链接后自行发送。", "The draft uses only relevant experience in the selected language. Review the wording and links before sending it yourself.")}
+                    </p>
                   </div>
                 )}
               </div>
             )}
           </div>
 
+          {!isEditingJob && <>
           {/* ── Mode Switcher (Tabs) ─────────────────────────────────── */}
           <div className="flex items-center px-6 border-b border-slate-200 bg-white shrink-0">
             <button
@@ -1901,10 +1886,10 @@ function JdMatchDrawerSession({
               </div>
 
               <div className="flex items-center gap-2">
-                {onSaveOpportunity && currentJob && (
+                {onSaveOpportunity && activeJob && (
                   <button
                     type="button"
-                    onClick={() => onSaveOpportunity(currentJob)}
+                    onClick={() => onSaveOpportunity(activeJob)}
                     className="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
                   >
                     {t("收藏跟进", "Track job")}
@@ -1923,6 +1908,7 @@ function JdMatchDrawerSession({
               </div>
             </div>
           </footer>
+          </>}
         </div>
       </section>
     </div>

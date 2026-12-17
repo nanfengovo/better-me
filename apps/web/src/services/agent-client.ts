@@ -1,4 +1,4 @@
-import { decomposeJdText, type LlmConfig } from "@better-me/core";
+import { addsUnsupportedJobTool, canCiteJdMaterial, decomposeJdText, type LlmConfig } from "@better-me/core";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { agentOrigin, ownedFetch as fetch, captureIdentity } from "../lib/identity";
 import type { UiTranslator } from "../lib/ui-preferences";
@@ -826,19 +826,15 @@ async function executeClientSideJdMatch(
 ): Promise<JdMatchStartResponse> {
     // No-model path: a JD supplies requirements, not applicant evidence. An
     // overlapping word is only a lead for a question, never verification.
-    const lines = rawJd.split(/\r?\n/).map(line => line.trim()).filter(line =>
-      line.length > 2 && !/^(?:https?:\/\/|www\.|\/\/|@)/i.test(line)).flatMap(line => {
-      // A one-line paste such as “岗位职责：维护入库流程” contains a real
-      // requirement. Send the parser a heading AND its verbatim body.
-      const inline = line.match(/^(岗位职责|工作职责|职位职责|主要职责|任职要求|任职资格|职位要求|岗位要求|基本要求|加分项|优先条件|Responsibilities|Requirements|Qualifications|Preferred|Bonus)\s*[:：]\s*(\S.*)$/i);
-      return inline ? [inline[1]!, inline[2]!] : [line];
-    });
+    const lines = rawJd.split(/\r?\n/).filter(line => !/^\s*(?:https?:\/\/|www\.|\/\/|@)/i.test(line));
     const jd = decomposeJdText(lines.join("\n"));
     const items = [...jd.hardRequirements, ...jd.responsibilities, ...jd.preferredQualifications];
-    const claims = Object.values(sessionClaims ?? {});
+    const claims = Object.entries(sessionClaims ?? {});
     const proposals: MatchProposal[] = items.map((item, index) => {
-      const overlap = claims.some(text => text.includes(item.originalQuote)
-        || item.keywords.some(word => text.toLowerCase().includes(word.toLowerCase())));
+      const overlap = claims.some(([key, text]) =>
+        canCiteJdMaterial(item.originalQuote, key, text) && !addsUnsupportedJobTool(item.originalQuote, [text])
+        && (item.category === "education" || text.includes(item.originalQuote)
+          || item.keywords.some(word => text.toLowerCase().includes(word.toLowerCase()))));
       return {
         id: `prop-local-${index}-${Date.now()}`, jdItem: item.originalQuote,
         evidenceType: overlap ? "claimed" : "gap",
