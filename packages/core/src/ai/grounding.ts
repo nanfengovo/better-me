@@ -693,7 +693,10 @@ const stages = [
   /独立(?:完成|开发|实现)|\b(?:single[- ]handedly|independently)\b/gi,
   release,
 ];
-const implementation = [/实现|交付|部署|实际开发|落地|\b(?:implemented|delivered|deployed|shipped|built)\b/gi, release];
+// Match 开发 as a delivery verb, not an activity label like 参与项目开发
+// or 参与开发. Those labels must not override a confirmed design-only role.
+const development = /(?:^|(?<=:|我|本人|亲自|独立|实际|自行|负责|主导|已|并|未|没有))开发(?!环境|工具|阶段|周期|团队|人员|流程设计|规范)|(?<!参与|参与了|协助|配合)开发(?=了)|\bdeveloped\b/gi;
+const implementation = [/实现|交付|部署|落地|\b(?:implemented|delivered|deployed|shipped|built)\b/gi, development, release];
 const uncertainBefore = /是否|能否|未声明|未确认|无法确认|不能确认|不确定|尚不清楚|计划|拟于|预计|有待|尚待|\b(?:whether|may|might|planned|proposed|pending|unknown|unconfirmed|not confirmed)\b/i;
 const uncertainAfter = /^(?:[\s的]|状态|情况|时间|与否)*(?:未知|待定|待确认|尚待确认|不确定|未确认|不清楚|尚不清楚|方案|计划|前检查)|^\s*(?:(?:status|date|is|was|remains|still)\s+)*(?:unknown|pending|unconfirmed|unclear)\b/i;
 const negativeBefore = /尚未|并未|未曾|没有|不是|并非|未(?:能|负责|参与|实际|正式|亲自)?(?:实际|正式|亲自)?$|\b(?:not|never|didn't|did not|wasn't|was not|hasn't|has not|haven't|have not|without)\b/i;

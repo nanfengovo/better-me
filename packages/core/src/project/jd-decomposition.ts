@@ -190,6 +190,23 @@ function extractKeywords(text: string): string[] {
   return found;
 }
 
+/** A target job naming a tool does not authorize adding it to a candidate's work. */
+export function addsUnsupportedJobTool(text: string, sources: readonly string[]) {
+  if (sources.includes(text)) return false;
+  // Preserve literal caveats, but don't let a denied or planned tool support a
+  // new assertion. Keep .NET and Node.js intact when splitting English prose.
+  const clauses = (value: string) => value.split(/[，,。；;！？!?\r\n]+|\.(?=\s|$)/u).map(part => part.trim()).filter(Boolean);
+  const cited = new Set(sources.flatMap(clauses));
+  const changed = clauses(text).filter(part => !cited.has(part)).join("\n");
+  if (!changed) return false;
+  const denied = /没有|尚未|从未|(?:未|没|不曾|不)(?:实际|直接|独立|亲自)?(?:在|用|使用|接入|采用|部署|引入|实践|涉及|接触|负责|配置|参与|掌握|熟悉|了解)|无.{0,30}(?:经验|实践)|\b(?:not|never|without|no)\b/i;
+  const prospective = /仅(?:学习|了解|调研|评估)|(?:计划|准备|打算|拟)(?:中|在|将|用|使用|尝试|引入|采用|接入|学习|部署)|(?:尚在|仍在|待)(?:计划|调研|评估|接入)|\b(?:planned|planning|plan to|intend to)\b/i;
+  const positive = [...cited].filter(part => !denied.test(part) && !prospective.test(part)).join("\n");
+  const aliases: Record<string, string> = { K8s: "Kubernetes", Kubernetes: "K8s", Go: "Golang", Golang: "Go" };
+  return TECH_KEYWORDS.some(kw => /[a-z]/i.test(kw) && matchesTechKeyword(changed, kw)
+    && !matchesTechKeyword(positive, kw) && !(aliases[kw] && matchesTechKeyword(positive, aliases[kw])));
+}
+
 function cleanBullet(text: string): string {
   return text.replace(/^(\d+[.、)]|[-•*★◆◇■□○●—]\s*)/, "").trim();
 }
