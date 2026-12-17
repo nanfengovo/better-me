@@ -24,7 +24,7 @@
     "typecheck:dev": "turbo run typecheck --concurrency=2 --log-order=grouped",
     "lint": "eslint apps/web/src apps/web/server apps/web/tests apps/web/vite.config.ts packages/agent-contracts/src packages/core/src packages/core/tests packages/storage/src packages/storage/tests packages/opportunities/src packages/opportunities/tests packages/source-adapters/src packages/source-adapters/tests apps/desktop/src apps/desktop/tests apps/job-service/src apps/job-service/tests apps/agent-host/src apps/agent-host/tests --max-warnings 0",
     "test": "pnpm run test:unit && pnpm run test:resume-quality",
-    "test:unit": "turbo run build --filter=./packages/* && node scripts/run-unit-tests.mjs",
+    "test:unit": "turbo run build --filter=./packages/* --filter=./extensions/* && node scripts/run-unit-tests.mjs",
     "test:opportunities": "tsx --test packages/opportunities/tests/*.test.ts",
     "eval:meta": "node --import tsx apps/agent-host/src/evals/cli.ts meta",
     "eval:run": "node --import tsx apps/agent-host/src/evals/cli.ts run",
