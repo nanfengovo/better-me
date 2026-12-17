@@ -1,3 +1,4 @@
+import { localProjectTurn } from "./local-project-turn.js";
 import { randomUUID } from "node:crypto";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import type { ProjectUnderstandingTask, UnderstandingGrant } from "@better-me/agent-contracts";
@@ -8,7 +9,7 @@ import { traceModelInput, traceModelReturn } from "./agent-execution-trace.js";
 import { decisionTimeEstimate, projectClosingPlan, projectReadAllowance, type ClosingReservation } from "./budget-controller.js";
 import { date, event, fail, hold, type Store } from "./kernel-helpers.js";
 import { careerTaskProtocol, modelFinishReason, modelOutputIncomplete, modelOutputText, type CareerTaskReasoner } from "./model-protocol.js";
-import { sharedProjectInputPrefixBytes, compileProjectContext, type ProjectContextBudget } from "./project-context-compiler.js";
+import { DEFAULT_PROJECT_CONTEXT_BUDGET, sharedProjectInputPrefixBytes, compileProjectContext, type ProjectContextBudget } from "./project-context-compiler.js";
 import { projectPassageMatches, reusableProjectObservation } from "./project-investigation.js";
 import { checkQuoteProvenance, verifyProjectQuoteReview, type ProjectQuoteReview } from "./project-quote-review.js";
 import {
@@ -75,6 +76,7 @@ export interface ProjectExecutionHost {
   token: number;
   signal: AbortSignal;
   broker: EvidenceBroker;
+  localWindow?:()=>Promise<number|undefined>;
   projectContextBudget?: ProjectContextBudget;
   checkedProject: (fn: (s: Store<ProjectUnderstandingTask>) => void | Promise<void>) => Promise<Store<ProjectUnderstandingTask>>;
   effectiveAvailable: (s: Store<ProjectUnderstandingTask>) => Promise<EffectiveProjectBudget>;
@@ -219,7 +221,8 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       });
       if (planned.task.status !== "running") return;
       await recheckProjectFiles(host);
-      let prepared: { prompt: string; modelInput: Buffer; quotation: ReturnType<typeof projectQuoteTurn>;
+      const window = await host.localWindow?.();
+      let prepared: { local: ReturnType<typeof localProjectTurn>; prompt: string; modelInput: Buffer; quotation: ReturnType<typeof projectQuoteTurn>;
         sourceRead: ReturnType<typeof projectInventorySourceContract>; contract: Record<string, unknown> | undefined } | undefined;
       const state = await host.checkedProject(async s => {
         if (Buffer.byteLength(JSON.stringify(s)) > 8 * 1024 * 1024) fail("task_storage_budget");
@@ -232,16 +235,22 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
         const sourceRead = quotation?.kind === "read" ? quotation.contract : !quotation && !execution.forceSynthesis
           ? projectInventorySourceContract(s) : undefined;
         const contract = quotation?.contract ?? sourceRead ?? (execution.forceSynthesis ? projectReplyContract(s) : projectReadContract(s));
-        const protocol = careerTaskProtocol("project_understanding", undefined, contract);
-        const overhead = [protocol.instructions, JSON.stringify(protocol.jsonSchema ?? toJsonSchema(protocol.schema))].join("\n\n");
         const { toolCalls, rootLedger } = await host.effectiveAvailable(s);
+        const local = window && !quotation && !sourceRead
+          ? localProjectTurn(s, projection, execution.forceSynthesis ? 0 : toolCalls, window) : undefined;
+        const protocol = careerTaskProtocol("project_understanding", undefined, local?.schema ?? contract);
+        const overhead = [protocol.instructions, JSON.stringify(protocol.jsonSchema ?? toJsonSchema(protocol.schema))].join("\n\n");
         s.task.rootLedger = rootLedger;
+        const policy = host.projectContextBudget ?? DEFAULT_PROJECT_CONTEXT_BUDGET;
+        // The full protocol can be necessary for paging, remote grants or
+        // quotation. Keep its immutable history and stop before charging if
+        // even the maximum native local context cannot contain the evidence.
         const compiled = compileProjectContext(
           s,
           (rows, metadata) => projectPrompt(s, toolCalls, execution.forceSynthesis, { rows, metadata }, projection),
           overhead,
-          host.projectContextBudget,
-          quotation?.prompt,
+          window && !local ? {...policy,maxTextBytes: Math.min(policy.maxTextBytes, 29_000)} : policy,
+          quotation?.prompt ?? local?.prompt,
         );
         if (compiled.prompt === undefined) {
           // The derived passages may remain in the evidence journal, but no
@@ -264,7 +273,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
         await host.reserve(s, "model");
         const available = await host.effectiveAvailable(s);
         const modelInput = Buffer.from(overhead + "\n\n" + compiled.prompt);
-        prepared = { prompt: compiled.prompt, modelInput, quotation, sourceRead, contract };
+        prepared = { local, prompt: compiled.prompt, modelInput, quotation, sourceRead, contract };
         s.recent.push({
           kind: "project_context_receipt",
           turn: s.task.project.turnCount,
@@ -295,7 +304,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       });
       if (state.task.status !== "running") return;
       const synthesisOnly = projectExecution(state).forceSynthesis;
-      const { quotation, sourceRead, contract, prompt: compiledPrompt, modelInput: attemptedModelInput } = prepared!;
+      const { local, quotation, sourceRead, contract, prompt: compiledPrompt, modelInput: attemptedModelInput } = prepared!;
       if (quotation?.kind === "review") {
         await host.checkedProject(s => {
           if (quotation.coverage) {
@@ -322,7 +331,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
       }
       previousModelInput = attemptedModelInput;
       const modelStarted = performance.now();
-      const response = await host.reasoner(compiledPrompt, host.signal, "project_understanding", undefined, undefined, contract);
+      const response = await host.reasoner(compiledPrompt, host.signal, "project_understanding", undefined, undefined, local?.schema ?? contract);
       const output = modelOutputText(response);
       const finishReason = modelFinishReason(response);
       const observedWallMs = Math.max(1, Math.ceil(performance.now() - modelStarted));
@@ -355,7 +364,7 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
           verified = verifyProjectQuoteReview(quotation.rows, JSON.parse(output), quotation.missingFiles, quotation.requestedInference);
           decision = verified.reply;
         } else {
-          decision = projectDecision(state, output);
+          decision = projectDecision(state, local ? local.decode(output) : output);
           if (
             sourceRead &&
             (decision.kind !== "read" ||

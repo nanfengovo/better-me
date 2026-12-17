@@ -1,3 +1,5 @@
+import { localInterviewTurn } from "./local-interview.js";
+import { localJdTurn } from "./local-jd-match.js";
 import { randomUUID } from "node:crypto";
 import type { CareerTaskEvidence, JdMatchTask, MockInterviewTask } from "@better-me/agent-contracts";
 import { CareerTaskError } from "../tasks/evidence.js";
@@ -17,6 +19,7 @@ type Delivery=Exclude<Decision,{kind:"read_evidence"}>;
 export type PageAdmission="read"|"retry"|"stop";
 
 export type PagedDecisionHost<T extends PagedTask>=Pick<TaskExecutionContext<T>,"checkpoint"|"admitModel">&{
+  localWindow?:()=>Promise<number|undefined>;
   planDecision(store:Store<T>):Promise<DecisionBudgetHint>;
   admitPage(request:PageRequest,detail:string):Promise<PageAdmission>;
   preserveOverflow(store:Store<T>,output:string,providerFields:ReturnType<typeof providerJournalFields>):Promise<void>;
@@ -56,7 +59,7 @@ function pagedRecoveryHint(code: string): string {
       return "Use profileEntryId only for an allowed claim backed by its own mounted citation. Otherwise omit profileEntryId.";
     case "jd_unsupported_personal_claim":
     case "jd_unsupported_report_claim":
-      return "Remove unsupported numbers, ownership, and production scope. Preserve the facts and qualifications in the cited passages.";
+      return "When a citation does not support the required mechanism or qualification, use gap. Remove unsupported numbers, ownership, and production scope. Keep all cited test environment qualifiers verbatim; never add a technology from the job description.";
     case "jd_full_report_required":
       return "Include the complete report object alongside all proposals in the same match decision.";
     case "interview_answer_quote_changed":
@@ -67,6 +70,10 @@ function pagedRecoveryHint(code: string): string {
       return "Cite a mounted evidence ID from the same answer. If needed, page its granted answer handle before citing it.";
     case "interview_evidence_not_mounted":
       return "Use IDs from citableEvidenceIds. Page a granted source if more evidence is needed, or ask a gap question without citations.";
+    case "interview_question_repeated":
+      return "Ask one NEW question about a missing detail of the latest answer. Do not repeat a prior question.";
+    case "interview_unsupported_question":
+      return "Do not assume ownership, production use or outcomes. Ask a neutral question about what the candidate personally did. Cite only a supporting source.";
     case "interview_unsupported_rewrite":
       return "Rewrite only what the answer and citations support. Remove new metrics, ownership, or production scope and retain the answer's uncertainty.";
     case "interview_receipt_required":
@@ -84,18 +91,22 @@ async function executePagedDecision<T extends PagedTask,D extends Delivery>(host
   const kind=definition.kind;
   for(;;){
     let executionBudget!:DecisionBudgetHint;
+    const window = await host.localWindow?.();
+    let compact:ReturnType<typeof localJdTurn|typeof localInterviewTurn>|undefined;
     const admission=await host.admitModel(async s=>{
       if(Buffer.byteLength(JSON.stringify(s))>8*1024*1024)fail("task_storage_budget");
       executionBudget=await host.planDecision(s);
-      const context=definition.context(s.task,s.recent);
+      compact=!window ? undefined : s.task.kind==="jd_match" ? localJdTurn(s.task,s.recent,executionBudget,window)
+        : localInterviewTurn(s.task,s.recent,executionBudget,window);
+      const context=compact??definition.context(s.task,s.recent);
       for(const item of context.evidence)if(!s.task.evidence.some(previous=>previous.id===item.id))s.task.evidence.push(item);
       if(s.task.evidence.length>2000)fail("task_evidence_budget");
       s.exposedEvidenceIds=[...new Set([...(s.exposedEvidenceIds??[]),...context.evidence.map(item=>item.id)])];
     },s=>event(s.task,"model",definition.modelDetail(s.task)));
     const state=admission.state;
-    const prompt=definition.prompt(state.task,state.recent,state.exposedEvidenceIds??[],executionBudget);
+    const prompt=compact?.prompt??definition.prompt(state.task,state.recent,state.exposedEvidenceIds??[],executionBudget);
     const started=performance.now();
-    const response=await admission.send(prompt);
+    const response=await admission.send(prompt,compact?{schema:compact.schema}:undefined);
     const output=modelOutputText(response),finishReason=modelFinishReason(response),observedWallMs=Math.max(1,Math.ceil(performance.now()-started)),providerFields=providerJournalFields(response,state.task.usage.modelCalls);
     await host.checkpoint(async s=>{
       traceModelReturn(s, observedWallMs, response, prompt);
@@ -106,7 +117,7 @@ async function executePagedDecision<T extends PagedTask,D extends Delivery>(host
     if(output.length>126000)fail("decision_output_budget",413);
     if(modelOutputIncomplete(response))fail("model_output_incomplete",422);
     let decision:PageRequest|D;
-    try{decision=definition.parse(state.task,output,state.exposedEvidenceIds??[]);}
+    try{decision=definition.parse(state.task,compact?compact.decode(output):output,state.exposedEvidenceIds??[]);}
     catch(error){
       const code=error instanceof SyntaxError?"invalid_json":error instanceof CareerTaskError?error.code:definition.invalidCode;
       const tag=`${kind}_rejected`,scope=definition.scope(state.task);

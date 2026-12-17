@@ -360,9 +360,23 @@ test("configured runtime selects the distinct experience-writing wire schema wit
   await runtime.reasoner("完整授权字段与补充。",new AbortController().signal,"experience_refine");assert.equal(calls,1);resolve.close();
 });
 
-test("project-understanding uses its explicit broker/paging schema on the selected SDK transport",async t=>{
-  const rt={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-project",baseUrl:"http://127.0.0.1:1/v1",apiKey:""}};let calls=0;
-  t.mock.method(globalThis,"fetch",async(_url:unknown,init?:{body?:unknown})=>{calls++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format.json_schema.name,"agent_project_understanding");assert.match(JSON.stringify(body.response_format.json_schema.schema),/read_evidence/);assert.match(body.messages[0].content,/project understanding/);assert.equal(body.messages[1].content,"完整项目原文及证据句柄。");return Response.json({id:"synthetic",object:"chat.completion",created:1,model:rt.modelSettings.model,choices:[{index:0,message:{role:"assistant",content:'{"kind":"read","requests":[{"grantId":"evidence","operation":"read_evidence","path":"ref_synthetic","offset":0,"length":100}]}'},finish_reason:"stop"}]});});
+test("project-understanding uses the explicit broker schema and disables native input truncation", async t => {
+  const rt = { kind:"model" as const, modelSettings: {
+    provider:"ollama" as const, model:"synthetic-project", baseUrl:"http://127.0.0.1:1/v1", apiKey:"",
+  } };
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: {body?:unknown}) => {
+    calls++;
+    assert.equal(String(url), "http://127.0.0.1:1/api/chat");
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.truncate, false);
+    assert.equal(body.shift, false);
+    assert.match(JSON.stringify(body.format), /read_evidence/);
+    assert.match(body.messages[0].content, /project understanding/);
+    assert.equal(body.messages[1].content, "完整项目原文及证据句柄。");
+    return Response.json({ done: true, done_reason: "stop", model: rt.modelSettings.model,
+      message: { role: "assistant", content: '{"kind":"read","requests":[{"grantId":"evidence","operation":"read_evidence","path":"ref_synthetic","offset":0,"length":100}]}' } });
+  });
   const resolve=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none}),runtime=await resolve(rt,lease,sample(rt),none);await runtime.reasoner("完整项目原文及证据句柄。",new AbortController().signal,"project_understanding");assert.equal(calls,1);resolve.close();
 });
 
@@ -708,14 +722,16 @@ test("a length-limited local project response preserves the original bytes and p
   const fragment = '{"kind":"reply","message":"仓储联调😀 未完成';
   let sends = 0;
   t.mock.method(globalThis, "fetch", async (url: unknown, init?: { body?: unknown }) => {
+    if (String(url) === "http://127.0.0.1:11434/api/ps") return Response.json({ models: [] });
     sends++;
-    assert.equal(String(url), "http://127.0.0.1:11434/v1/chat/completions");
+    assert.equal(String(url), "http://127.0.0.1:11434/api/chat");
     const sent = JSON.parse(String(init?.body));
-    assert.equal(sent.response_format.json_schema.name, "agent_project_understanding_reply");
-    assert.equal(sent.response_format.json_schema.strict, true);
-    return Response.json({id:"synthetic-length",object:"chat.completion",created:1,model:"synthetic-gemma",
-      choices:[{index:0,message:{role:"assistant",content:fragment},finish_reason:"length"}],
-      usage:{prompt_tokens:2051,completion_tokens:2045,total_tokens:4096,prompt_tokens_details:{cached_tokens:512}}});
+    assert.equal(sent.truncate, false);
+    assert.equal(sent.shift, false);
+    assert.match(JSON.stringify(sent.format), /reply/);
+    assert.doesNotMatch(JSON.stringify(sent.format), /read_evidence/);
+    return Response.json({ done:true, done_reason:"length", model:"synthetic-gemma", message:{role:"assistant",content:fragment},
+      prompt_eval_count:2051, eval_count:2045, prompt_eval_cached_count:512 });
   });
   const meter = new ModelUsageMeter();
   const resolve = createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:none,usage:meter});

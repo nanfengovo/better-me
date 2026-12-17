@@ -66,7 +66,8 @@ export async function executeConversationTask(id: string, host: ConversationExec
   const localChat = initialTask.kind === "free_chat" && !initialTask.responseContract
     && usesLocalChatBudget(initialTask.runtimeBinding) && !freeChatImages(initialTask).length;
   const resources = localChat ? await host.readChatResources?.(host.signal) : undefined;
-  const availableWindow = host.readChatResources ? resources?.runner.window
+  const availableWindow = initialTask.kind === "experience_refine" ? await host.readLocalChatWindow?.(host.signal)
+    : host.readChatResources ? resources?.runner.window
     : localChat ? await host.readLocalChatWindow?.(host.signal) : undefined;
   const count = availableWindow ? await host.resolveLocalTokenCounter?.(host.signal) : undefined;
   const policy = localChat && resources ? planLocalWindow(initialTask, resources, count) : undefined;
@@ -121,7 +122,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
     let workCoverage: ReturnType<typeof reviewResumeCandidateWorkCoverage> | undefined;
     try {
       if (task.kind === "experience_refine") {
-        refinementReply = experienceRefineReply(task, output);
+        refinementReply = experienceRefineReply(task, planned.refinement ? planned.refinement.decode(output) : output);
         decision = { kind: "reply", content: JSON.stringify(refinementReply) };
       } else if (task.responseContract === "job_search_comparison_v1") {
         if (!JobSearchComparisonProgramSchema.safeParse(JSON.parse(output)).success) fail("invalid_job_search_comparison", 422);

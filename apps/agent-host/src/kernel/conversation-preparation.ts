@@ -9,7 +9,7 @@ import { chatCheckpoint, deliveryStep } from "./chat-delivery.js";
 import { chatHistoryProjection } from "./chat-history.js";
 import type { ConversationExecutionHost } from "./conversation-executor.js";
 import { resolveRefinementProject } from "./conversation-project.js";
-import { experienceRefinePrompt } from "./experience-refine.js";
+import { experienceRefinePrompt, localRefinementTurn } from "./experience-refine.js";
 import {
   freeChatPrompt, isLocalOllamaChatRetry, planChatDelivery, planChatIntent, planLocalFreeChat, requestedStrategy,
 } from "./free-chat.js";
@@ -27,6 +27,7 @@ export async function prepareConversationAttempt(
 ) {
   const planned: {
     local?: { prompt: string; budget: LocalChatBudgetReceipt; beforeBytes: number; canLoadSkills: boolean };
+    refinement?: ReturnType<typeof localRefinementTurn>;
     reading?: ReturnType<typeof prepareResumeReading>;
     skills?: ChatSkillContext;
     delivery?: ReturnType<typeof planChatDelivery>;
@@ -101,6 +102,9 @@ export async function prepareConversationAttempt(
         context: measureAgentInput(planned.local.prompt, { budget: planned.local.budget }) };
       return;
     }
+    if (s.task.kind === "experience_refine" && windowTokens) {
+      planned.refinement = localRefinementTurn(s.task, windowTokens);
+    }
     await host.reserve(s, "model");
     event(
       s.task,
@@ -123,7 +127,7 @@ export async function prepareConversationAttempt(
   if (!isConversationTask(state.task)) fail("task_kind_not_supported_by_operation", 422);
   const task = state.task as ConversationTask;
   const localPlan = planned.local;
-  const prompt = task.kind === "experience_refine" ? experienceRefinePrompt(task, state.recent)
+  const prompt = task.kind === "experience_refine" ? planned.refinement?.prompt ?? experienceRefinePrompt(task, state.recent)
     : planned.intent?.prompt ?? planned.delivery?.prompt ?? localPlan?.prompt ?? freeChatPrompt(task, state.recent, planned.skills);
   const boundSource = task.kind === "free_chat" ? resumeCandidateSource(task) : undefined;
   const contract = task.kind === "free_chat" ? task.responseContract : undefined;
@@ -146,6 +150,7 @@ export async function prepareConversationAttempt(
         ...(planned.reading ? { readingIds: planned.reading.ids, selectSources: planned.reading.select } : {}),
         ...(step ? { delivery: step } : {}),
         replyTokens: localPlan.budget.replyTokens, nativeWindow: windowTokens }
+    : planned.refinement ? planned.refinement.schema
     : planned.intent ? { mode: "chat_intent", replyOnly }
     : step ? { mode: "chat_delivery", delivery: step }
     : task.kind === "free_chat" && isLocalOllamaChatRetry(task) ? { mode: "local_free_chat_retry", replyOnly }

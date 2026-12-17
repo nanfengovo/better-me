@@ -96,6 +96,8 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
     return {
       checkpoint: exec.checkpoint,
       admitModel: exec.admitModel,
+      localWindow: a.runtime.readLocalChatWindow
+        ? () => a.runtime.readLocalChatWindow!(a.controller.signal) : undefined,
       planDecision: (s) => host.lineageBudget.planPagedDecision(s, kind),
       admitPage: async (request, detail) => {
         const planned: { admission: PageAdmission } = { admission: "stop" };
@@ -159,6 +161,7 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
         signal: a.controller.signal,
         broker: host.broker,
         projectContextBudget: a.runtime.projectContextBudget,
+        localWindow: a.runtime.readLocalChatWindow ? () => a.runtime.readLocalChatWindow!(a.controller.signal) : undefined,
         checkedProject: async (fn) => projectStore(await host.checkedAny(id, a, (s) => fn(projectStore(s)))),
         effectiveAvailable: (s) => host.lineageBudget.effectiveAvailable(s),
         holdAccountResources: (s, slots) => host.lineageBudget.holdAccountResources(s, slots),

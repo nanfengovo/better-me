@@ -7,7 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
 import { careerRuntimeBinding, resolveAntigravityModelSlug, type AgentMessageReasoningEffort, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
-import { LocalChatAnalysisSchema, LocalDecisionBudgetSchema, careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
+import { localDecisionBudget, LocalPracticeBudgetSchema, LocalJdBudgetSchema, LocalChatAnalysisSchema, LocalDecisionBudgetSchema, careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
 import { buildModel, configuredModelRequestEffort, DeepSeekApiError } from "../model.js";
 import {CareerTaskError} from "./evidence.js";
 import type { UnderstandingRuntime } from "../understanding/http.js";
@@ -295,18 +295,28 @@ export function createCareerTaskRuntimeResolver(deps: {
           // The SDK's structured parse throws on "length" before returning
           // the response. These task phases need the actual partial text and
           // finish reason from this same authorized request.
-          const preserveLocalCompletion = phase === "free_chat" || phase === "decision"
+          const preserveLocalCompletion = phase === "jd_match" || phase === "free_chat" || phase === "decision"
             || (typeof content === "string" && ["project_understanding", "resume_text_plan", "resume_text_draft"].includes(phase));
           const budget = localFormat && phase === "free_chat" && analysisContract?.mode === "local_free_chat_budget"
             ? LocalChatAnalysisSchema.parse(analysisContract) : undefined;
           const decisionBudget = localFormat && phase === "decision" && analysisContract?.mode === "local_decision_budget"
             ? LocalDecisionBudgetSchema.parse(analysisContract) : undefined;
-          const nativeBudget = budget ?? decisionBudget;
+          const jdBudget = phase === "jd_match" && analysisContract?.mode === "local_jd_match"
+            ? LocalJdBudgetSchema.parse(analysisContract) : undefined;
+          const practiceBudget = (phase === "mock_interview" || phase === "project_understanding" || phase === "experience_refine") && analysisContract?.mode === "local_"+phase
+            ? LocalPracticeBudgetSchema.parse(analysisContract) : undefined;
+          // An employer review may include multiple publications. Size the local window before
+          // dispatch, and never let a short default context silently evict a source.
+          const structuredRead = nativeOrigin && ((phase === "project_understanding" && !practiceBudget))
+            ? localDecisionBudget(protocol.instructions+prompt,4096) : undefined;
+          if (structuredRead && !structuredRead.fits) throw new CareerTaskError("local_chat_context_limit",422);
+          const nativeBudget = budget ?? decisionBudget ?? jdBudget ?? practiceBudget ??
+            (structuredRead ? {nativeWindow:structuredRead.windowTokens,replyTokens:structuredRead.replyTokens} : undefined);
           if (nativeOrigin && nativeBudget?.nativeWindow && typeof content === "string" && localFormat) {
             const wire = await sendOllamaBudgetedChat({
               origin: nativeOrigin, model: settings.model, temperature: settings.temperature ?? 0,
               window: nativeBudget.nativeWindow, reply: nativeBudget.replyTokens,
-              think: !budget?.retry && settings.reasoningEffort !== undefined,
+              think: !practiceBudget && !structuredRead && !jdBudget && !budget?.retry && settings.reasoningEffort !== undefined,
               messages: [{ role: "system", content: protocol.instructions }, { role: "user", content }],
               schema: localFormat.json_schema.schema, signal, decision: Boolean(decisionBudget),
             });
@@ -332,7 +342,7 @@ export function createCareerTaskRuntimeResolver(deps: {
               messages: [{role:"system",content:protocol.instructions},{role:"user",content}],
             }, { ...options, fetchOptions: { redirect: "error" } });
             const choice = wire.choices[0];
-            const text = phase === "decision" && choice?.finish_reason === "length" && choice.message?.content == null
+            const text = (phase === "decision" || phase === "jd_match") && choice?.finish_reason === "length" && choice.message?.content == null
               ? "" : choice?.message?.content;
             if (!choice || typeof text !== "string" || !["length","stop"].includes(choice.finish_reason)) {
               const issue = phase === "free_chat" ? "invalid_local_chat_completion" : phase === "decision" ? "invalid_local_decision_completion"
