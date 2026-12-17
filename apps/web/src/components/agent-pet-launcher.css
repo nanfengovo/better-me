@@ -1,6 +1,38 @@
 /* Interactive 3D Pixar Media & Volumetric Desktop Pet Launcher + Studio
    Harmonized with iOS 26 Ice-Crystal Liquid Glass (Daylight & Deep Obsidian-Slate) */
 
+.atlas-workspace .atlas-agent-slot > .agent-pet-toolbar-button {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 2px;
+  color: var(--journey-accent);
+  background: var(--journey-paper);
+  border: 1px solid var(--journey-line);
+  border-radius: 9px;
+}
+.atlas-agent-slot > .agent-pet-toolbar-button:is(:hover, [aria-expanded=true]) {
+  background: var(--journey-tint);
+}
+.atlas-agent-slot > .agent-pet-toolbar-button:focus-visible {
+  outline: 2px solid var(--journey-accent);
+  outline-offset: 2px;
+}
+.agent-pet-toolbar-button:is([data-phase=running], [data-phase=attention])::after {
+  content: "";
+  position: absolute;
+  inset: auto 1px 1px auto;
+  width: 7px;
+  height: 7px;
+  background: var(--journey-accent);
+  border: 1px solid var(--journey-paper);
+  border-radius: 50%;
+}
+.agent-pet-toolbar-button[data-phase=attention]::after { background: #dc7622; }
+
 .agent-pet-dock {
   --pet-rx: 0deg;
   --pet-ry: 0deg;

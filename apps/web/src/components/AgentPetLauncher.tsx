@@ -10,11 +10,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type CSSProperties,
   type MouseEvent,
 } from "react";
-import { Check, ChevronRight, Copy, Download, Film, Hand, Heart, Image as ImageIcon, RotateCcw, Sparkles, Upload } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Check, ChevronRight, Copy, Download, Film, Hand, Heart, Image as ImageIcon, RotateCcw, Smartphone, Sparkles, Upload } from "lucide-react";
 import {
   useReducedMotion,
   useUiPreferences,
@@ -57,6 +59,12 @@ import { usePetFloatPlacement } from "../lib/usePetFloatPlacement";
 import "./agent-pet-launcher.css";
 
 const DesktopAgentModelPicker = lazy(() => import("./ChatGptComposerMenu").then(module => ({ default: module.ChatGptComposerMenu })));
+
+function subscribeDesktopVisibility(update: () => void) {
+  if (!canUseDesktopAgentCompanion()) return () => {};
+  document.addEventListener("visibilitychange", update);
+  return () => document.removeEventListener("visibilitychange", update);
+}
 
 export interface PetCatalogItem {
   id: AgentPetId;
@@ -687,6 +695,8 @@ export interface AgentPetLauncherProps {
   phoneNotice?: PhoneCollectionNotice | null;
   followAgentAvailable?: boolean;
   hideInline?: boolean;
+  /** Undefined outside Atlas, null while its toolbar mounts or changes layout. */
+  atlasSlot?: HTMLSpanElement | null;
   llmConfig?: LlmConfig;
   onOpenAiConfig?: () => void;
   controlsId: string;
@@ -696,7 +706,7 @@ export interface AgentPetLauncherProps {
 export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherProps>(
   function AgentPetLauncher(
     { open, running, deepThinking = false, hasError = false, completedCount = 0, snapshotReady = true,
-      agentIdentity, progress, phoneNotice, followAgentAvailable = false, hideInline = false, llmConfig, onOpenAiConfig, controlsId, onOpen },
+      agentIdentity, progress, phoneNotice, followAgentAvailable = false, hideInline = false, atlasSlot, llmConfig, onOpenAiConfig, controlsId, onOpen },
     ref,
   ) {
     const {
@@ -1067,6 +1077,12 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       celebrating: nativePhase === "idle" && (characterCelebrating || isHappyOrCelebrate),
     });
     const showTelemetry = Boolean(character && followAgentAvailable);
+    const [desktopRequested, setDesktopRequested] = useState(false);
+    const inAtlas = atlasSlot !== undefined;
+    useEffect(() => { if (!inAtlas) setDesktopRequested(false); }, [inAtlas]);
+    const toolbarDocked = inAtlas && !(desktopRequested && agentCompanionSurface === "desktop");
+    const desktopVisible = useSyncExternalStore(subscribeDesktopVisibility, () => !document.hidden, () => true);
+    const dockNativeWindow = toolbarDocked && desktopVisible;
     const companionState = useMemo<AgentCompanionSnapshot | null>(() => {
       if (!stateName) return null;
       const notice = phoneNotice && {
@@ -1074,12 +1090,13 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       };
       return { pack: artPack, ...(portrait ? { portrait } : {}), pose, name: stateName, model, phase: nativePhase, effort: effortForm, locale,
         ...(notice ? { phoneNotice: notice } : {}),
+        ...(dockNativeWindow ? { toolbarDocked: true } : {}),
         telemetry: showTelemetry ? telemetry : undefined,
         motion, showName: agentCompanionShowName, speedTheme: agentCompanionSpeedTheme, idleHide: agentCompanionIdleHide,
         role: display, roles, surface: agentCompanionSurface };
-    }, [artPack, portrait, pose, stateName, model, nativePhase, effortForm, locale, motion, phoneNotice, telemetry, showTelemetry, agentCompanionShowName, agentCompanionSpeedTheme, agentCompanionIdleHide, display, roles, agentCompanionSurface]);
+    }, [artPack, portrait, pose, stateName, model, nativePhase, effortForm, locale, motion, phoneNotice, telemetry, showTelemetry, agentCompanionShowName, agentCompanionSpeedTheme, agentCompanionIdleHide, display, roles, agentCompanionSurface, dockNativeWindow]);
     const desktopCompanionVisible = useAgentCompanionWindow(companionState, runCompanionCommand);
-    const showsInline = wardrobeOpen || (agentCompanionSurface !== "hidden" && !desktopCompanionVisible
+    const showsInline = wardrobeOpen || (!toolbarDocked && agentCompanionSurface !== "hidden" && !desktopCompanionVisible
       && (Boolean(phoneNotice) || (!hideInline && (!open || Boolean(character)))));
     const placement = usePetFloatPlacement(dockRef, Boolean(character) && showsInline, showTelemetry, open);
     const detailArtwork = placement.zoom > AGENT_CHARACTER_DETAIL_ZOOM_THRESHOLD;
@@ -1193,7 +1210,11 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
         case "open-settings": setWardrobeOpen(true); break;
         case "set-role": if (isAgentPetDisplay(command.role)) changeDisplay(command.role); break;
         case "set-speed-theme": setDesktopPreferences({ agentCompanionSpeedTheme: command.theme }); break;
-        case "set-surface": setDesktopPreferences({ agentCompanionSurface: command.surface }); break;
+        case "set-surface":
+          // An explicit “Show Agent” menu action overrides docking for this visit only.
+          setDesktopRequested(inAtlas && command.surface === "desktop");
+          setDesktopPreferences({ agentCompanionSurface: command.surface });
+          break;
         case "toggle-name": setDesktopPreferences({ agentCompanionShowName: !agentCompanionShowName }); break;
         case "toggle-motion": setDesktopPreferences({ agentCompanionMotion: !agentCompanionMotion }); break;
         case "toggle-idle-hide": setDesktopPreferences({ agentCompanionIdleHide: !agentCompanionIdleHide }); break;
@@ -1371,6 +1392,31 @@ export const AgentPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherPr
       ),
     );
     const activeEffortForm = overrideEffortForPose ? undefined : effortForm;
+
+    if (toolbarDocked && !wardrobeOpen) {
+      if (!atlasSlot || agentCompanionSurface === "hidden" || (character && idleHidden && !phoneNotice)) return null;
+      const openLabel = t("打开 BetterMe Agent", "Open BetterMe Agent");
+      const noticeLabel = phoneNotice ? [phoneNotice.label, phoneNotice.detail].filter(Boolean).join(" · ") : undefined;
+      return createPortal(<>
+        <button ref={ref} type="button" className="agent-pet-toolbar-button no-print" data-phase={nativePhase}
+          aria-label={openLabel} aria-expanded={open} aria-controls={controlsId}
+          title={[stateName, openLabel, t("右键打开角色设置", "Right-click for character settings")].filter(Boolean).join(" · ")}
+          onClick={openCompanion}
+          onContextMenu={event => { event.preventDefault(); setWardrobeOpen(true); }}
+          onKeyDown={event => {
+            if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+              event.preventDefault();
+              setWardrobeOpen(true);
+            }
+          }}>
+          {character ? <AgentPetCharacter character={character} state={characterState} avatar /> : <Sparkles size={16} aria-hidden />}
+        </button>
+        {phoneNotice && <button type="button" className="agent-pet-toolbar-button no-print" data-phase={phoneNotice.tone}
+          aria-label={noticeLabel} title={noticeLabel} onClick={() => phoneNotice.reveal(phoneNotice.sessionId)}>
+          <Smartphone size={16} aria-hidden />
+        </button>}
+      </>, atlasSlot);
+    }
 
     return (
       <div
