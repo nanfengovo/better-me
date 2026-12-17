@@ -2,6 +2,8 @@ import { lazy, memo, Suspense, useEffect, useState, type Dispatch, type SetState
 import { Loader2, MapPin } from "lucide-react";
 import type { AtlasDataset, GeocodingCandidate, GeocodingResult, JobLocation, JobSearchItem } from "@better-me/opportunities";
 import type { AtlasDataMode } from "./connection-session";
+import { resolveAtlasReading } from "./atlas-journey";
+import type { LlmConfig } from "@better-me/core";
 import { AtlasJobDetail } from "./AtlasJobDetail";
 import { getDatasetIndex } from "./dataset-index";
 import type { AtlasListingPresentation } from "./presentation";
@@ -34,6 +36,7 @@ export type AtlasOfficeFocusRequest = {
 
 interface AtlasJobDetailPaneProps {
   active: boolean;
+  agentConfig?: LlmConfig;
   enrichmentScope: string[] | null;
   enrichmentBatchJobIds?: string[];
   detailReviewJobId: string;
@@ -77,6 +80,7 @@ interface AtlasJobDetailPaneProps {
 
 export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
   active,
+  agentConfig,
   enrichmentScope,
   enrichmentBatchJobIds,
   detailReviewJobId,
@@ -118,16 +122,29 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
   chooseLocationCandidate,
 }: AtlasJobDetailPaneProps) {
   const [reverseLookupReview, setReverseLookupReview] = useState<{ jobId: string; location: JobLocation }>();
+  const liveIndex = active && connected && dataMode === "live" && liveData !== null && data === liveData;
+  const evidenceData = selectedEvidence.detailData ?? selectedEvidence.data;
+  const reviewJob = liveIndex && selected && resultData === data && displayedData === data
+    && !selectedEvidence.loading && !selectedEvidence.error && evidenceData?.revision === liveData.revision
+    && resolveAtlasReading(selected, evidenceData)
+    ? getDatasetIndex(evidenceData).getJobs().get(selected.job.id) : undefined;
+  function reviewLocation(review?: { jobId: string; location: JobLocation }) {
+    if (!reviewJob || !evidenceData || review?.jobId !== reviewJob.id || !reviewJob.locationIds.includes(review.location.id)) return;
+    return getDatasetIndex(evidenceData).getLocations().get(review.location.id);
+  }
+  const reverseLocation = reviewLocation(reverseLookupReview);
+  const districtLocation = reviewLocation(locationReview);
+  const officeLocation = reviewLocation(officeReview);
   useEffect(() => {
-    setReverseLookupReview((current) => (current && current.jobId === selected?.job.id ? current : undefined));
-  }, [selected?.job.id]);
+    setReverseLookupReview(undefined);
+  }, [reviewJob?.id, endpoint, token, data]);
   useEffect(() => {
     const hasSubPanel = Boolean(
       (reverseLookupReview && reverseLookupReview.jobId === selected?.job.id)
       || (locationReview && locationReview.jobId === selected?.job.id)
       || (officeReview && officeReview.jobId === selected?.job.id),
     );
-    if (!active || !hasSubPanel) return;
+    if (!reviewJob || !hasSubPanel) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -138,11 +155,11 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [active, selected?.job.id, reverseLookupReview, locationReview, officeReview, setLocationReview, setOfficeReview]);
+  }, [reviewJob, selected?.job.id, reverseLookupReview, locationReview, officeReview, setLocationReview, setOfficeReview]);
 
   return (
     <>
-      {active && enrichmentScope && connected && dataMode === "live" && liveData && (
+      {liveIndex && enrichmentScope && (
         <aside id="atlas-job-detail" className="atlas-job-detail atlas-enrichment-detail" aria-label="岗位办公地点批量核对面板">
           <div className="atlas-job-detail-body">
             <Suspense fallback={<p role="status">正在打开办公地点补全…</p>}>
@@ -194,7 +211,7 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
           </div>
         </aside>
       )}
-      {!enrichmentScope && detailReviewJobId && active && connected && liveData && (
+      {liveIndex && !enrichmentScope && detailReviewJobId && (
         <aside id="atlas-job-detail" className="atlas-job-detail atlas-address-detail" aria-label="岗位办公地址核对面板">
           <div className="atlas-job-detail-body">
             <Suspense fallback={<p role="status">正在打开原岗位地址核对…</p>}>
@@ -228,8 +245,10 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
       {!enrichmentScope && !detailReviewJobId && selected && data && (
         <AtlasJobDetail
           key={selected.job.id}
+          active={active}
+          agentConfig={agentConfig}
           item={selected}
-          data={selectedEvidence.detailData ?? selectedEvidence.data ?? displayedData ?? data}
+          data={evidenceData ?? displayedData ?? data}
           evidenceLoading={selectedEvidence.loading}
           evidenceError={selectedEvidence.error}
           searchQuery={text}
@@ -241,7 +260,7 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
           onSave={() => routeJob(selected, false)}
           onAnalyze={() => routeJob(selected, true)}
           onConfirmLocation={
-            connected && resultData === data
+            reviewJob
               ? (location) => {
                   setOfficeReview(undefined);
                   setReverseLookupReview(undefined);
@@ -250,7 +269,7 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
               : undefined
           }
           onConfirmOffice={
-            connected && resultData === data
+            reviewJob
               ? (location) => {
                   setLocationReview(undefined);
                   setReverseLookupReview(undefined);
@@ -259,7 +278,7 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
               : undefined
           }
           onReverseLookupOffice={
-            connected && resultData === data && liveData
+            reviewJob
               ? (location) => {
                   setLocationReview(undefined);
                   setOfficeReview(undefined);
@@ -268,23 +287,21 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
               : undefined
           }
           onReadLocations={
-            connected && (() => {
-              const listingsMap = getDatasetIndex(data).getListings();
-              return selected.job.listingIds.some((id) => listingsMap.get(id)?.sourceId.startsWith("reviewed-platform-"));
-            })()
+            reviewJob && evidenceData && reviewJob.listingIds.some((id) =>
+              getDatasetIndex(evidenceData).getListings().get(id)?.sourceId.startsWith("reviewed-platform-"))
               ? () => setDetailReviewJobId(selected.job.id)
               : undefined
           }
         >
-          {reverseLookupReview?.jobId === selected.job.id && active && connected && liveData && (
+          {liveIndex && reviewJob && evidenceData && reverseLookupReview && reverseLocation && (
             <Suspense fallback={<p role="status">正在打开办公地址反查…</p>}>
               <AtlasReverseOfficePanel
                 key={`${reverseLookupReview.jobId}:${reverseLookupReview.location.id}:${endpoint}:${token}`}
                 endpoint={endpoint}
                 token={token}
-                data={selectedEvidence.data ?? liveData}
-                job={selectedEvidence.detailData?.jobs[0] ?? (selectedEvidence.data ? getDatasetIndex(selectedEvidence.data).getJobs().get(selected.job.id) : undefined) ?? selected.job}
-                location={reverseLookupReview.location}
+                data={evidenceData}
+                job={reviewJob}
+                location={reverseLocation}
                 onClose={() => setReverseLookupReview(undefined)}
                 onConfirmed={(snapshot, location) => {
                   if (liveData.revision > snapshot.revision) return;
@@ -297,14 +314,14 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
               />
             </Suspense>
           )}
-          {locationReview?.jobId === selected.job.id && connected && liveData && (
+          {liveIndex && locationReview && districtLocation && (
             <Suspense fallback={<p role="status">正在打开地区核对…</p>}>
               <AtlasLocationConfirmation
                 key={`${locationReview.jobId}:${locationReview.location.id}:${endpoint}`}
                 endpoint={endpoint}
                 token={token}
                 jobId={locationReview.jobId}
-                location={locationReview.location}
+                location={districtLocation}
                 revision={liveData.revision}
                 onClose={() => setLocationReview(undefined)}
                 onSnapshot={(snapshot) => {
@@ -316,14 +333,14 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
               />
             </Suspense>
           )}
-          {officeReview?.jobId === selected.job.id && active && connected && liveData && (
+          {liveIndex && officeReview && officeLocation && (
             <Suspense fallback={<p role="status">正在打开办公地址核对…</p>}>
               <AtlasOfficeAddressConfirmation
                 key={`${officeReview.jobId}:${officeReview.location.id}:${endpoint}:${token}`}
                 endpoint={endpoint}
                 token={token}
                 jobId={officeReview.jobId}
-                location={officeReview.location}
+                location={officeLocation}
                 revision={liveData.revision}
                 onClose={() => setOfficeReview(undefined)}
                 onSnapshot={(snapshot) => {

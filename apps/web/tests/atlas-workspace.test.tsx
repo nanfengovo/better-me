@@ -927,7 +927,7 @@ async function selectConfirmedDomesticCard() {
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
   await flush(() => pointerClick(dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!, 0));
   const detail = dom.document.querySelector('[aria-label="地图岗位详情"]'); assert.ok(detail);
-  assert.match(detail.textContent!, /本人确认的行政范围.*浦东新区/);
+  assert.match(detail.textContent!, /本机记录的行政范围.*浦东新区/);
   assert.equal(mapProps!.buckets.length, 0, "a confirmed administrative area still has no office point");
 }
 
@@ -977,7 +977,7 @@ test("revoking the selected area closes a now-excluded domestic detail and retai
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1, "the real source record still exists globally");
   await flush(() => pointerClick(dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!, 0));
   const freshDetail = dom.document.querySelector('[aria-label="地图岗位详情"]'); assert.ok(freshDetail);
-  assert.doesNotMatch(freshDetail.textContent!, /本人确认的行政范围/); assert.equal(detailData!.revision, 26);
+  assert.doesNotMatch(freshDetail.textContent!, /本机记录的行政范围/); assert.equal(detailData!.revision, 26);
 });
 
 test("background enrichment publishes its newer snapshot without manual actions or blocking search", async () => {

@@ -127,15 +127,16 @@ test("published streets with only a coarse point label the next action as addres
   await render(props); assert.ok(button("地图定位"), "a disconnected reading pane does not promise the local review flow");
 });
 
-test("manual office addresses retain source text, structured street/postal fields, unverified labels and their own evidence link", async () => {
+test("local office records do not claim individual review and retain source text, structured street/postal fields, unverified labels and their own evidence link", async () => {
   const props = await fixture();
   props.item.locations = [structuredClone(officeConfirmed)];
   let chosen: typeof officeConfirmed | undefined; props.onConfirmOffice = location => { chosen = location; };
   const pane = await render(props), location = props.item.locations[0]!;
-  assert.match(pane.textContent!, /办公楼.*本人核对的办公位置.*待核实.*非来源认证/);
-  assert.match(pane.textContent!, /本人核对的街道／门牌.*Synthetic Example Road 10/); assert.match(pane.textContent!, /本人核对的邮政编码.*200000/);
+  assert.match(pane.textContent!, /本机记录.*办公位置.*待核实.*非来源认证/);
+  assert.match(pane.textContent!, /本机记录的街道／门牌.*Synthetic Example Road 10/); assert.match(pane.textContent!, /本机记录的邮政编码.*200000/);
   assert.doesNotMatch(pane.textContent!, /来源披露的街道／门牌|来源披露的邮政编码/);
-  assert.match(pane.textContent!, /本人核对的地址.*手工核对，仍待核实/);
+  assert.match(pane.textContent!, /本机记录的地址.*待核实/);
+  assert.doesNotMatch(pane.textContent!, /本人核对|手工核对|本人确认的行政范围/);
   assert.ok(pane.textContent!.includes(location.raw), "the publisher location remains visible next to the local address");
   const evidence = [...pane.querySelectorAll<HTMLAnchorElement>("a")].find(link => link.textContent?.includes("地址核对出处"))!;
   assert.equal(evidence.href, location.officeResolution!.evidenceUrl); assert.equal(evidence.target, "_blank"); assert.match(evidence.rel, /noopener/);
@@ -150,7 +151,7 @@ test("publisher-disclosed street and postal fields retain their source label wit
   const pane = await render(props);
   assert.match(pane.textContent!, /来源披露的街道／门牌.*Synthetic published street 20/);
   assert.match(pane.textContent!, /来源披露的邮政编码.*100000/);
-  assert.doesNotMatch(pane.textContent!, /本人核对的街道／门牌|本人核对的邮政编码/);
+  assert.doesNotMatch(pane.textContent!, /本机记录的街道／门牌|本机记录的邮政编码/);
   const maps = [...pane.querySelectorAll<HTMLAnchorElement>("a")].find(link => link.textContent?.includes("Google"))!;
   assert.ok(new URL(maps.href).searchParams.get("query")!.startsWith("Synthetic published street 20"), "a disclosed street takes priority over a coarse city point in the external maps query");
 });
@@ -291,4 +292,285 @@ test("foreign decision signals section renders verbatim quotes from item.foreign
   assert.match(preferredSection.textContent!, /外包 \/ 驻场/);
   assert.match(preferredSection.textContent!, /Employed through a vendor\./);
   assert.doesNotMatch(preferredSection.textContent!, /研发中心/);
+});
+
+const wdExample = "Responsibilities\nMaintain production equipment.\n已有的中文职责保持原样。";
+async function bilingualFixture() {
+  const props = await fixture();
+  props.item.job.title.value = "Manufacturing Engineer";
+  props.item.job.description = wdExample;
+  descriptionFixture(props, "detail");
+  return props;
+}
+function fakeLocalTranslator(t: import("node:test").TestContext, translate: (text: string) => Promise<string>) {
+  const api = { availability: async () => "available", create: async () => ({ translate, destroy() {} }) };
+  for (const target of [globalThis, dom]) {
+    const original = Object.getOwnPropertyDescriptor(target, "Translator");
+    Object.defineProperty(target, "Translator", { value: api, configurable: true });
+    t.after(() => { if (original) Object.defineProperty(target, "Translator", original); else Reflect.deleteProperty(target, "Translator"); });
+  }
+}
+
+test("source section titles stand out in long job descriptions without editing or interpreting the source", async () => {
+  const props = await bilingualFixture();
+  const text = "岗位职责：\r\nMake fixtures.\n\nQualifications\nWork on devices.\n其他信息\n<em>Source</em>";
+  props.item.job.description = text;
+  const pane = await render(props);
+  const copy = pane.querySelector(".atlas-job-detail-copy")!;
+  assert.equal(copy.textContent, text);
+  assert.deepEqual([...copy.querySelectorAll("strong")].map(node => node.textContent), ["岗位职责：", "Qualifications", "其他信息"]);
+  assert.equal(copy.querySelector("em"), null);
+});
+
+test("JD Chinese reading is opt-in, reversible, keeps original evidence and works without a second inference", async t => {
+  const props = await bilingualFixture();
+  const before = JSON.stringify(props.item);
+  const calls: string[] = [];
+  fakeLocalTranslator(t, async text => {
+    calls.push(text);
+    return text.replace("Manufacturing Engineer", "制造工程师").replace("Responsibilities", "岗位职责").replace("Maintain production equipment.", "维护生产设备。");
+  });
+  const pane = await render(props);
+  assert.equal(calls.length, 0);
+  assert.ok(pane.querySelector(".atlas-job-detail-header")!.contains(button("翻译为中文")));
+  await act(async () => { button("翻译为中文").click(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  assert.equal(pane.querySelector("h2")!.textContent, "制造工程师");
+  const copy = () => pane.querySelector(".atlas-job-detail-copy")!.textContent!;
+  assert.match(copy(), /维护生产设备。/);
+  assert.match(copy(), /已有的中文职责保持原样。/);
+  assert.match(pane.querySelector(".atlas-job-detail-description")!.textContent!, /机器翻译/);
+  const originBadge = () => pane.querySelector(".atlas-job-detail-description .atlas-job-detail-section-heading > span")!.textContent;
+  assert.equal(originBadge(), "正文译文");
+  assert.equal(JSON.stringify(props.item), before);
+  const count = calls.length;
+  assert.ok(count > 0);
+  await act(async () => button("查看原文").click());
+  assert.equal(originBadge(), "来源正文");
+  assert.equal(copy(), wdExample);
+  assert.equal(pane.querySelector("h2")!.textContent, "Manufacturing Engineer");
+  await act(async () => button("翻译为中文").click());
+  assert.equal(calls.length, count);
+  assert.equal(pane.querySelector("h2")!.textContent, "制造工程师");
+  await render({ ...props, evidenceLoading: true });
+  assert.equal(pane.querySelector("h2")!.textContent, "Manufacturing Engineer");
+  assert.equal(pane.querySelector(".atlas-translate-jd"), null);
+  const newer = { ...props, data: { ...props.data, revision: props.data.revision + 1 } };
+  await render({ ...newer, evidenceError: "正在重新核对" });
+  assert.equal(pane.querySelector("h2")!.textContent, "Manufacturing Engineer");
+  await render(newer);
+  assert.equal(pane.querySelector("h2")!.textContent, "制造工程师", "unchanged text should resume after an unrelated refresh");
+  assert.equal(calls.length, count);
+  await render({ ...newer, item: { ...newer.item, job: { ...newer.item.job, description: "Replacement content." } } });
+  assert.equal(copy(), "Replacement content.");
+  assert.equal(pane.querySelector("h2")!.textContent, "Manufacturing Engineer");
+});
+
+test("an in-flight translation is hidden during a background recheck and only resumes on identical verified evidence", async t => {
+  const props = await bilingualFixture();
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  fakeLocalTranslator(t, async text => {
+    await wait;
+    return text.replace("Manufacturing Engineer", "制造工程师").replace("Responsibilities", "岗位职责").replace("Maintain production equipment.", "维护生产设备。");
+  });
+  const pane = await render(props);
+  await act(async () => { button("翻译为中文").click(); });
+  await render({ ...props, item: { ...props.item, job: { ...props.item.job, description: "" } }, evidenceLoading: true });
+  await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 5)); });
+  assert.equal(pane.querySelector(".atlas-translate-jd"), null);
+  assert.doesNotMatch(pane.textContent!, /制造工程师/);
+  await render({ ...props, data: { ...props.data, revision: props.data.revision + 1 } });
+  assert.equal(pane.querySelector("h2")!.textContent, "制造工程师");
+  await render({ ...props, item: { ...props.item, job: { ...props.item.job, selectedSnapshotId: "updated" } } });
+  assert.equal(pane.querySelector("h2")!.textContent, "Manufacturing Engineer");
+});
+
+test("late translations cannot cross an account switch, even for the identical posting", async t => {
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const first = { id: "11111111-1111-4111-8111-111111111111", username: "alice", displayName: "Synthetic Alice" };
+  const second = { id: "22222222-2222-4222-8222-222222222222", username: "bob", displayName: "Synthetic Bob" };
+  activatePrincipal(first);
+  t.after(async () => { await act(async () => activatePrincipal(undefined)); });
+  const props = await bilingualFixture();
+  const pending: ((value: string) => void)[] = [];
+  fakeLocalTranslator(t, () => new Promise(resolve => pending.push(resolve)));
+  const pane = await render(props);
+  await act(async () => { button("翻译为中文").click(); });
+  assert.ok(pending.length, "the first owner has started a local translation");
+  await act(async () => activatePrincipal(second));
+  assert.ok(button("翻译为中文"));
+  await act(async () => { pending.forEach(finish => finish("前一账号的迟到译文")); });
+  assert.equal(pane.querySelector("h2")!.textContent, "Manufacturing Engineer");
+  assert.equal(pane.querySelector(".atlas-job-detail-copy")!.textContent, wdExample);
+  assert.doesNotMatch(pane.textContent!, /迟到译文|查看原文/);
+  await act(async () => activatePrincipal(first));
+  assert.ok(button("翻译为中文"));
+});
+
+test("JD Chinese reading can be cancelled and never applies a late result to different text", async t => {
+  const props = await bilingualFixture();
+  const pending: ((value:string) => void)[] = [];
+  fakeLocalTranslator(t, () => new Promise(resolve => pending.push(resolve)));
+  const pane = await render(props);
+  await act(async () => { button("翻译为中文").click(); });
+  await act(async () => { button("取消翻译").click(); });
+  assert.ok(button("翻译为中文"));
+  await act(async () => { button("翻译为中文").click(); });
+  props.item.job.description = "Replacement job description.";
+  props.item.job.title.value = "New role";
+  await render({ ...props, item: { ...props.item } });
+  await act(async () => { pending.forEach(finish => finish("过期的翻译")); });
+  assert.equal(pane.querySelector("h2")!.textContent, "New role");
+  assert.doesNotMatch(pane.textContent!, /过期的翻译/);
+  assert.ok(button("翻译为中文"));
+});
+
+test("JD Chinese reading reports a recoverable local failure without hiding the original", async t => {
+  const props = await bilingualFixture();
+  fakeLocalTranslator(t, async () => { throw new Error("SENSITIVE_PROVIDER_DATA"); });
+  const prev = globalThis.fetch;
+  globalThis.fetch = async () => new Response(null, { status: 503 });
+  t.after(() => { globalThis.fetch = prev; });
+  const pane = await render(props);
+  await act(async () => { button("翻译为中文").click(); await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.match(pane.querySelector(".atlas-translation-feedback")?.textContent ?? "", /翻译|模型/);
+  assert.doesNotMatch(pane.textContent!, /SENSITIVE_PROVIDER_DATA/);
+  assert.equal(pane.querySelector(".atlas-job-detail-copy")!.textContent, wdExample);
+  assert.ok(button("翻译为中文"));
+});
+
+test("a search-card observation preserves its raw evidence without posing as the original JD", async () => {
+  const props = await fixture();
+  props.item.job.description = "软件工程师\n某设备公司\nC#\n五险一金\n员工旅游";
+  descriptionFixture(props, "excerpt");
+  props.data.observations.find(entry => entry.snapshotId === "snapshot.synthetic")!.warnings =
+    ["人工核对的搜索卡片仅作为摘要入索引，不代表完整 JD、核实在招或全站覆盖。"];
+  const pane = await render(props);
+  assert.match(pane.querySelector(".atlas-job-detail-section-heading")!.textContent!, /仅搜索卡片/);
+  assert.doesNotMatch(pane.querySelector(".atlas-job-detail-copy")!.textContent!, /员工旅游|五险一金/);
+  const evidence = pane.querySelector("details.atlas-job-card-evidence")!;
+  assert.equal(evidence.hasAttribute("open"), false);
+  assert.equal(evidence.querySelector(".atlas-job-detail-copy")?.textContent, props.item.job.description);
+  assert.equal(button("用这份 JD 分析简历").disabled, true);
+});
+
+test("in-page original posting preview keeps the selected detail mounted and does not open a tab", async () => {
+  const props = await fixture();
+  const pane = await render(props);
+  const trigger = button("在此预览源岗位");
+  await act(async () => trigger.click());
+  const dialog = dom.document.querySelector<HTMLDialogElement>("dialog.atlas-original-preview")!;
+  assert.ok(dialog?.open);
+  assert.equal(dialog.querySelector("iframe"), null, "dialog opens before the third-party renderer");
+  await act(async () => {
+    for (let i = 0; i < 2; i += 1) {
+      await new Promise<void>(resolve => dom.requestAnimationFrame(() => resolve()));
+    }
+  });
+  const frame = dialog.querySelector<HTMLIFrameElement>("iframe")!;
+  assert.equal(frame.getAttribute("src"), props.presentations[0]!.url);
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+  assert.equal(frame.getAttribute("referrerpolicy"), "no-referrer");
+  assert.equal(dom.document.querySelector(".atlas-job-detail"), pane);
+  const tab = dialog.querySelector<HTMLAnchorElement>(".atlas-original-open-tab")!;
+  assert.equal(tab.getAttribute("target"), "_blank");
+  assert.equal(tab.getAttribute("rel"), "noopener noreferrer");
+  await act(async () => dialog.querySelector<HTMLButtonElement>("button[aria-label=\"关闭原站预览\"]")!.click());
+  assert.equal(dom.document.querySelector("dialog.atlas-original-preview"), null);
+  assert.equal(dom.document.querySelector(".atlas-job-detail"), pane);
+});
+
+test("phone OCR without a captured body is card-only; a captured detail is retained", async () => {
+  for (const completeness of ["excerpt", "detail"] as const) {
+    const props = await fixture();
+    const source = props.data.sources.find(entry => entry.sourceId === props.item.sources[0]!.sourceId)!;
+    source.adapterId = "phone-use-vision-ocr";
+    props.item.job.description = completeness === "excerpt" ? "软件工程师\n员工旅游" : "岗位职责：\n开发控制软件。";
+    descriptionFixture(props, completeness);
+    const pane = await render(props);
+    assert.equal(Boolean(pane.querySelector("details.atlas-job-card-evidence")), completeness === "excerpt");
+    assert.equal(button("用这份 JD 分析简历").disabled, completeness === "excerpt");
+    if (completeness === "detail") assert.equal(pane.querySelector(".atlas-job-detail-copy")!.textContent, props.item.job.description);
+  }
+});
+
+test("desktop preview commits the latest resize and queues a reopen behind only its old session", async (context) => {
+  const href = "https://jobs.51job.com/shanghai-pdxq/123456789.html";
+  const props = await fixture();
+  props.data.listings[0]!.canonicalUrl = href;
+  props.item = (await queryJobs(props.data, { jobIds: [props.data.jobs[0]!.id] })).items[0]!;
+  props.presentations = buildAtlasListingPresentations(props.data, props.item);
+  const savedLocation = dom.location.href;
+  dom.happyDOM.setURL("http://127.0.0.1:5173/");
+  Object.defineProperties(dom, {
+    desktopApi: { configurable: true, value: {} },
+    __BETTER_ME_RUNTIME__: { configurable: true, value: { mode: "desktop", origin: dom.location.origin + "/", sessionAuth: true } },
+  });
+  let unpauseFocus: (() => void) | undefined;
+  let unpauseClose: (() => void) | undefined;
+  const focusGate = new Promise<void>(resolve => { unpauseFocus = resolve; });
+  const closeGate = new Promise<void>(resolve => { unpauseClose = resolve; });
+  const requests: { action: string; sessionId?: string; bounds?: { x: number; y: number; width: number; height: number } }[] = [];
+  const count = (action: string) => requests.filter(request => request.action === action).length;
+  context.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, options?: RequestInit) => {
+    const request = JSON.parse(String(options?.body)) as (typeof requests)[number];
+    requests.push(request);
+    switch (request.action) {
+      case "start-preview":
+        return Response.json({ sessionId: `session-desktop-preview-${count("start-preview")}`, url: href, platform: "51JOB", expiresAt: new Date(Date.now() + 60_000).toISOString() });
+      case "focus":
+        if (count("focus") === 1) await focusGate;
+        return Response.json({ activationRequested: true });
+      case "close":
+        if (count("close") === 1) await closeGate;
+        return Response.json({ closed: true });
+      default: throw new Error(`Unexpected synthetic action: ${request.action}`);
+    }
+  });
+  const dialog = () => dom.document.querySelector("dialog.atlas-original-preview");
+  const close = () => dialog()!.querySelector<HTMLButtonElement>('[aria-label="关闭原站预览"]')!.click();
+  const wait = async (predicate: () => boolean) => {
+    for (let n = 0; n < 80 && !predicate(); n++) await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
+    assert.ok(predicate(), JSON.stringify(requests));
+  };
+  let size = { x: 18, y: 105, width: 1080, height: 500 };
+  const originalMeasure = dom.HTMLElement.prototype.getBoundingClientRect;
+  context.mock.method(dom.HTMLElement.prototype, "getBoundingClientRect", function (this: HTMLElement) {
+    return this.hasAttribute("data-native-preview-slot")
+      ? new dom.DOMRect(size.x, size.y, size.width, size.height)
+      : originalMeasure.call(this);
+  });
+  try {
+    const pane = await render(props);
+    await act(async () => button("在此预览源岗位").click());
+    await wait(() => count("focus") === 1);
+    size = { x: 18, y: 138, width: 840, height: 410 };
+    await act(async () => {
+      dom.dispatchEvent(new dom.Event("resize"));
+      await new Promise(resolve => setTimeout(resolve, 80));
+    });
+    assert.equal(count("focus"), 1, "resize while IPC is pending must not send in parallel");
+    await act(async () => unpauseFocus?.());
+    await wait(() => count("focus") >= 2);
+    assert.deepEqual(requests.filter(request => request.action === "focus").at(-1)?.bounds, size);
+    await act(async () => close());
+    await wait(() => count("close") === 1);
+    await act(async () => button("在此预览源岗位").click());
+    assert.ok(dialog(), "reopening shows the modal immediately, even during cleanup");
+    assert.equal(count("start-preview"), 1);
+    await act(async () => unpauseClose?.());
+    await wait(() => count("start-preview") === 2 && dialog()?.textContent?.includes("内容来自招聘网站") === true);
+    assert.equal(dom.document.querySelector(".atlas-job-detail"), pane);
+    await act(async () => close());
+    await wait(() => count("close") === 2);
+    assert.deepEqual(requests.filter(request => request.action === "close").map(request => request.sessionId), [
+      "session-desktop-preview-1", "session-desktop-preview-2",
+    ]);
+  } finally {
+    unpauseFocus?.(); unpauseClose?.();
+    if (dialog()) await act(async () => close());
+    Reflect.deleteProperty(dom, "desktopApi");
+    Reflect.deleteProperty(dom, "__BETTER_ME_RUNTIME__");
+    dom.happyDOM.setURL(savedLocation);
+  }
 });

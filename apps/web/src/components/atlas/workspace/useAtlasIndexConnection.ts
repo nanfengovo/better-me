@@ -1,6 +1,6 @@
 import { startTransition, useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { AtlasDataset, BaselineProgress } from "@better-me/opportunities";
-import { readOpportunityLibrary } from "../../../lib/opportunities";
+import { useAtlasOpportunitySnapshot } from "../use-atlas-saved-jobs";
 import { readAtlasBrowseSnapshot as readAtlasSnapshot } from "../client";
 import { shouldAutoReconnectAtlas } from "../connection-recovery";
 import {
@@ -21,12 +21,14 @@ import { projectCurrentOpportunities } from "../local-opportunities";
 
 export interface UseAtlasIndexConnectionOptions {
   active: boolean;
+  /** A saved opportunity may be absent from the current index. Reveal its local entry without switching the underlying source. */
+  temporaryLocal?: boolean;
   devJobIndex?: (signal: AbortSignal) => Promise<DevJobIndexBootstrap | undefined>;
   activeRef: MutableRefObject<boolean>;
   mapInteractingRef: MutableRefObject<boolean>;
   deferredMapIdleTasksRef: MutableRefObject<Map<string, () => void>>;
   runWhenMapIdle: (slot: string, task: () => void) => void;
-  searchAbort: MutableRefObject<AbortController | null>;
+  searchAbort?: MutableRefObject<AbortController | null>;
   locationAbort: MutableRefObject<AbortController | null>;
   onResetConnectionPanels: () => void;
   onConnectedCleanup: () => void;
@@ -37,6 +39,7 @@ export interface UseAtlasIndexConnectionOptions {
 export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions) {
   const {
     active,
+    temporaryLocal = false,
     devJobIndex,
     activeRef,
     mapInteractingRef,
@@ -60,11 +63,10 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     endpoint: string;
     token: string;
   }>();
-  const [dataMode, setDataMode] = useState<AtlasDataMode>(initialConnection?.dataMode ?? "local");
-  const [localData, setLocalData] = useState<AtlasDataset | null>(null);
-  const [localError, setLocalError] = useState("");
-  const [localWarnings, setLocalWarnings] = useState(0);
-  const [localLoading, setLocalLoading] = useState(false);
+  const [baseDataMode, setDataMode] = useState<AtlasDataMode>(initialConnection?.dataMode ?? "local");
+  const dataMode = temporaryLocal ? "local" : baseDataMode;
+  const [localProjection, setLocalProjection] = useState<{ generation: string; dataset: AtlasDataset; warnings: number }>();
+  const [projectionFailure, setProjectionFailure] = useState<{ request: object; revision: number; error: string }>();
   const [publicationNow, setPublicationNow] = useState(() => new Date().toISOString());
   const [localReload, setLocalReload] = useState(0);
 
@@ -101,43 +103,44 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     return () => clearInterval(timer);
   }, [active]);
 
-  const lastProjectedLocalRevisionRef = useRef<number | null>(null);
+  const { snapshot: localSnapshot, ready: localReady } = useAtlasOpportunitySnapshot(active && dataMode === "local", localReload);
+  // Keep this owner's selection stable while a new revision projects. The saved-job
+  // bridge and local writes independently require the latest library revision.
+  const projection = dataMode === "local" && localSnapshot && !localSnapshot.error && localSnapshot.generation === localProjection?.generation
+    ? localProjection : undefined;
+  const localData = projection?.dataset ?? null;
+  const localCurrent = !!localData && localData.revision === localSnapshot?.library.revision;
+  const localWarnings = projection?.warnings ?? 0;
+  const localError = localReady && localSnapshot
+    ? localSnapshot.error || (projectionFailure?.request === localSnapshot.request && projectionFailure.revision === localSnapshot.library.revision
+      ? projectionFailure.error : "")
+    : "";
+  const localLoading = active && dataMode === "local" && (!localReady || (!localCurrent && !localError));
   useEffect(() => {
-    if (!active || dataMode !== "local") return;
-    const snapshot = readOpportunityLibrary();
-    if (snapshot.error) {
-      lastProjectedLocalRevisionRef.current = null;
-      setLocalError(snapshot.error);
-      setLocalLoading(false);
-      return;
-    }
-    if (
-      lastProjectedLocalRevisionRef.current === snapshot.library.revision &&
-      localData?.revision === snapshot.library.revision
-    ) {
+    if (!localReady || !localSnapshot || localCurrent) return;
+    setProjectionFailure(undefined);
+    if (localSnapshot.error) {
+      setLocalProjection(undefined);
       return;
     }
     const abort = new AbortController();
-    setLocalLoading(true);
-    setLocalError("");
-    void projectCurrentOpportunities(snapshot.library, abort.signal).then(
-      (projection) => {
-        if (!abort.signal.aborted) {
-          lastProjectedLocalRevisionRef.current = projection.dataset.revision;
-          setLocalData((current) => (current?.revision === projection.dataset.revision ? current : projection.dataset));
-          setLocalWarnings(projection.warnings.length);
-          setLocalLoading(false);
-        }
+    void projectCurrentOpportunities(localSnapshot.library, abort.signal).then(
+      ({ dataset, warnings }) => {
+        if (!abort.signal.aborted) setLocalProjection({ generation: localSnapshot.generation, dataset, warnings: warnings.length });
       },
       (error: unknown) => {
         if (!abort.signal.aborted) {
-          setLocalError(error instanceof Error ? error.message : "无法读取当前机会库。");
-          setLocalLoading(false);
+          setLocalProjection(undefined);
+          setProjectionFailure({
+            request: localSnapshot.request,
+            revision: localSnapshot.library.revision,
+            error: error instanceof Error ? error.message : "无法读取当前机会库。",
+          });
         }
       },
     );
     return () => abort.abort();
-  }, [active, dataMode, localReload, localData?.revision]);
+  }, [localReady, localSnapshot, localCurrent]);
 
   const callbacksRef = useRef({
     onResetConnectionPanels,
@@ -153,7 +156,7 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
   };
 
   const connect = useCallback(async (identity: AtlasConnectionIdentity, remember: boolean) => {
-    searchAbort.current?.abort();
+    searchAbort?.current?.abort();
     locationAbort.current?.abort();
     locationAbort.current = null;
     connectionAbort.current?.abort();
@@ -338,7 +341,7 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     const abort = connectionAbort.current;
     connectionAbort.current = null;
     abort?.abort();
-    searchAbort.current?.abort();
+    searchAbort?.current?.abort();
     setConnecting(false);
     setBaselinePreview(undefined);
     locationAbort.current?.abort();
@@ -394,12 +397,14 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     else void connect({ endpoint, token }, true);
   }
 
-  const preview = baselinePreview?.endpoint === endpoint && baselinePreview.token === token ? baselinePreview : undefined;
+  const basePreview = baselinePreview?.endpoint === endpoint && baselinePreview.token === token ? baselinePreview : undefined;
+  const baseData = baseDataMode === "demo" ? demo : baseDataMode === "live" ? liveData ?? basePreview?.dataset ?? null : localData;
+  const data = temporaryLocal ? localData : baseData;
+  const preview = dataMode === "live" ? basePreview : undefined;
   const hasBaselinePreview = Boolean(preview && !liveData);
-  const data = dataMode === "demo" ? demo : dataMode === "live" ? liveData ?? preview?.dataset ?? null : localData;
   const connected = Boolean(liveData && connectedIdentity.current?.endpoint === endpoint && connectedIdentity.current.token === token);
   const emptyIndex = !!data && !data.jobs.length;
-  const dataLoading = connecting || (dataMode === "local" && localLoading);
+  const dataLoading = dataMode === "live" ? connecting : localLoading;
   const indexError = dataMode === "live" ? connectionError : dataMode === "local" ? localError : "";
   const indexState: "attention" | "working" | "ready" | "idle" = indexError ? "attention" : dataLoading ? "working" : data ? "ready" : "idle";
 
@@ -407,6 +412,8 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     liveData,
     setLiveData: setLiveData as Dispatch<SetStateAction<AtlasDataset | null>>,
     dataMode,
+    baseDataMode,
+    baseData,
     setDataMode,
     localData,
     localError,

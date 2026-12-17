@@ -1,0 +1,19 @@
+.product-responsibility {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink);
+}
+.product-responsibility > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
+.product-responsibility > summary span {
+  margin-inline-start: 10px;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--color-ink-muted);
+}
+.product-responsibility > summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.product-responsibility > blockquote { margin: 6px 0; padding-inline: 12px 4px; border-inline-start: 2px solid var(--color-accent); }
+.product-responsibility > p { font-weight: 610; margin: 10px 0 4px; }
+.product-responsibility > ol { list-style: decimal; padding-inline-start: 1.5em; margin: 0 0 6px; }
+.product-responsibility li + li { margin-top: 5px; }

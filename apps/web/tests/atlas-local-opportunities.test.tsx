@@ -53,7 +53,7 @@ test("current-library projection includes four platforms and arbitrary reviewed 
 });
 
 test("modern personal libraries map back to the original job even without a public URL, without publishing private identifiers", async () => {
-  for (const schemaVersion of [2, 3, 4, 5, 6]) {
+  for (const schemaVersion of [2, 3, 4, 5, 6, 7]) {
     const snapshot = fixture();
     snapshot.jobs[0]!.sourceUrl = "";
     const savedId = snapshot.jobs[0]!.id;

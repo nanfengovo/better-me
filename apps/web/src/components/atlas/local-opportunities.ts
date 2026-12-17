@@ -65,7 +65,7 @@ export async function projectCurrentOpportunities(library: OpportunityLibrary, s
 function publicPreviewInput(snapshot: unknown) {
   if (!snapshot || typeof snapshot !== "object") return snapshot;
   const version = Object.getOwnPropertyDescriptor(snapshot, "schemaVersion")?.value;
-  if (![2, 3, 4, 5, 6].includes(version)) return snapshot;
+  if (![2, 3, 4, 5, 6, 7].includes(version)) return snapshot;
   // Later schemas extend private history. The legacy projector still validates
   // the public fields and rejects accessors before reading any input values.
   const properties = Object.getOwnPropertyDescriptors(snapshot);

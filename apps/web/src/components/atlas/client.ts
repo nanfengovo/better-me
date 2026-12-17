@@ -60,7 +60,15 @@ export async function queryAtlasPageDirect(data: AtlasDataset, query: JobQueryIn
   return queryJobPage(data, query, options, scopedPage);
 }
 
-export type AtlasJobAction = { sourceJobId: string; opportunityId?: string; title: string; jobTitle: string; company: string; text: string; url?: string; platform: string; observedAt?: string; sourcePublishedAt?: string; sourcePublishedText?: string };
+export type AtlasJobAction = {
+  sourceJobId: string;
+  sourceSnapshotId?: string;
+  /** The complete index has resolved (or rejected) the private record. Do not match the URL a second time. */
+  atlasLinkChecked?: boolean;
+  opportunityId?: string;
+  title: string; jobTitle: string; company: string; text: string; url?: string; platform: string;
+  observedAt?: string; sourcePublishedAt?: string; sourcePublishedText?: string;
+};
 
 /** A record update or a failed read never becomes a source capture timestamp. */
 export function buildAtlasJobAction(data: AtlasDataset, item: JobSearchItem): AtlasJobAction {
@@ -93,7 +101,7 @@ export function buildAtlasJobAction(data: AtlasDataset, item: JobSearchItem): At
     observation = matched[0];
   }
   const url = primary ? snapshot?.sourceUrl ?? primary.listing?.canonicalUrl : undefined;
-  const official = candidates.some(entry => entry.source.sourceId === "official-job-discovery");
+  const official = primary?.source.sourceId === "official-job-discovery";
   const company = item.company.names[0] || "目标企业";
   const jobTitle = item.job.title.value || "目标岗位";
   return {

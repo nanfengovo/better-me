@@ -381,6 +381,21 @@
   color: var(--ui-text, var(--color-ink));
 }
 
+.atlas-job-card-evidence {
+  margin-top: 10px;
+  color: var(--ui-text-muted, var(--color-ink-muted));
+  font-size: 12px;
+}
+
+.atlas-job-card-evidence summary {
+  cursor: pointer;
+  padding-block: 5px;
+}
+
+.atlas-job-card-evidence .atlas-job-detail-copy {
+  margin-block-start: 6px;
+}
+
 .atlas-job-detail-footer {
   position: sticky;
   bottom: 0;

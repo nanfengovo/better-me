@@ -51,6 +51,11 @@ import "./atlas/atlas-desktop-layout.css";
 import "./atlas/atlas-precision.css";
 import "./atlas/atlas-spatial-craft.css";
 import "./atlas/atlas-map-focus.css";
+import "./atlas/atlas-journey.css";
+import "./atlas/atlas-reading.css";
+import { emitShellEvent } from "../lib/shell-bus";
+import { AtlasCareerBridge, AtlasSaveReceipt } from "./atlas/AtlasCareerBridge";
+import { useAtlasSavedJobs } from "./atlas/use-atlas-saved-jobs";
 
 const loadAtlasMap = () => import("./atlas/AtlasMapViewport");
 const AtlasMap = memo(function AtlasMap(props: AtlasPrototypeProps) {
@@ -231,6 +236,8 @@ export default function AtlasWorkspace({
     activeRef, mapInteractingRef, deferredMapIdleTasksRef, runWhenMapIdle,
   });
 
+  const saved = useAtlasSavedJobs({ active, data: conn.data, dataMode: conn.dataMode });
+  const viewSavedOpportunity = useCallback((jobId: string) => emitShellEvent("betterme:open-opportunity", { jobId }), []);
   const activeLiveHarvest = harvest.liveScopeActive && !queryEngine.bucket && !nearbySelection ? harvest.scopedLiveHarvest : null;
   const showLiveCardList = Boolean(activeLiveHarvest && !(queryEngine.result?.totalJobs ?? harvest.liveIndexJobIds.length));
   const showingLiveRun = Boolean(activeLiveHarvest);
@@ -361,7 +368,9 @@ export default function AtlasWorkspace({
   );
 
   return (
-    <section ref={workspace} className="atlas-workspace atlas-experience atlas-command-center" data-pane-layout={layout} data-flexible-layout aria-label={t("岗位地图", "Opportunity atlas")}>
+    <AtlasCareerBridge narrow={layout === "narrow"} data={conn.data} saved={saved} onViewOpportunity={viewSavedOpportunity}
+      writable={Boolean(active && conn.data && conn.dataMode !== "demo" && queryEngine.resultData === conn.data && !conn.hasBaselinePreview)}>
+    <section ref={workspace} className="atlas-workspace atlas-experience atlas-command-center atlas-journey" data-pane-layout={layout} data-flexible-layout aria-label={t("岗位地图", "Opportunity atlas")}>
       <AtlasPrimarySearchBar
         active={active} text={filters.text} setText={filters.setText} mode={filters.mode}
         chinaFilter={filters.chinaFilter} chinaSelection={filters.chinaSelection} setChinaSelection={filters.setChinaSelection}
@@ -484,7 +493,7 @@ export default function AtlasWorkspace({
         }
         detail={
           <AtlasJobDetailPane
-            active={active} enrichmentScope={sel.enrichmentScope} enrichmentBatchJobIds={sel.enrichmentBatchJobIds}
+            active={active} agentConfig={agentConfig} enrichmentScope={sel.enrichmentScope} enrichmentBatchJobIds={sel.enrichmentBatchJobIds}
             detailReviewJobId={sel.detailReviewJobId} connected={conn.connected} dataMode={conn.dataMode}
             liveData={conn.liveData} data={conn.data} displayedData={queryEngine.displayedData}
             resultData={queryEngine.resultData} selected={sel.selected} selectedEvidence={sel.selectedEvidence}
@@ -502,6 +511,7 @@ export default function AtlasWorkspace({
           />
         }
       />
+      {active && (!sel.selected || layout !== "narrow") && <AtlasSaveReceipt />}
       <AtlasCommandSettingsModal
         active={active} resumeIdentity={resumeIdentity} showingDiscovery={showingDiscovery}
         closeDiscovery={() => setDiscoveryOpen(false)} discoveryCriteria={discoveryCriteria}
@@ -552,5 +562,6 @@ export default function AtlasWorkspace({
         searchLivePlatformsOnly={searchLivePlatformsOnly} t={t}
       />
     </section>
+    </AtlasCareerBridge>
   );
 }
