@@ -178,3 +178,85 @@ test("live AG-UI observers share a turn, avoid repeated detail polling and fall 
   assert.equal(calls, 1);
   assert.ok(reads[0] === 0 && reads[1]! >= 2, JSON.stringify(reads));
 });
+
+test("execution SSE reconnects from the last frame without redispatching a running task", { timeout: 12_000 }, async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-web-execution-reconnect-"));
+  const release = Promise.withResolvers<void>();
+  const attached = Promise.withResolvers<void>();
+  let modelCalls = 0;
+  const server = createAgentServer({
+    host: "127.0.0.1", port: 0, authToken: "synthetic-stream-token", allowedOrigins: [], runtimeDefinitions: [],
+    identityDirectory: path.join(directory, "identity"), runsDirectory: path.join(directory, "runs"),
+    understandingDirectory: path.join(directory, "understanding"), checkpointer: new MemorySaver() as never,
+    careerTaskReasoner: async () => async () => {
+      modelCalls++;
+      await release.promise;
+      return JSON.stringify({ kind: "reply", content: "合成回复。" });
+    },
+  });
+  t.after(async () => {
+    release.resolve();
+    activatePrincipal(undefined);
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const identity = await registerTestIdentity(baseUrl, "synthetic-stream-token", "isolated-stream");
+  activatePrincipal(identity.principal);
+  const cursors: string[] = [];
+  const sequences: number[] = [];
+  let dispatches = 0;
+  let reopening = false;
+  const workspaceKey = "advisor:isolated-stream";
+  const rootScopeKey = "fixture-stream-scope";
+  const runtime = { kind: "model", modelSettings: { provider: "ollama", model: "fixture", baseUrl: "http://127.0.0.1:1/v1" } } as const;
+  const client = createFreeChatTaskClient({ baseUrl, fetch: async (url, init) => {
+    const headers = new Headers(init?.headers);
+    for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value);
+    headers.set("Authorization", "Bearer synthetic-stream-token");
+    const route = new URL(String(url));
+    if (route.pathname.endsWith("/start")) dispatches++;
+    const response = await fetch(url, { ...init, headers });
+    if (!route.pathname.endsWith("/stream") || reopening) return response;
+    assert.equal(response.status, 200);
+    cursors.push(route.searchParams.get("after") ?? "");
+    const taskId = route.pathname.split("/").at(-2);
+    const frame = (seq: number) => `event: execution\nid: ${seq}\ndata: ${JSON.stringify({
+      taskId, seq, timestamp: new Date().toISOString(), type: "phase", phase: "reading",
+    })}\n\n`;
+    // Simulate a transport interruption at an SSE frame boundary; the next
+    // response maliciously duplicates the old frame, which must be ignored.
+    void response.body?.cancel().catch(() => undefined);
+    return new Response(cursors.length === 1 ? frame(1) : frame(1) + frame(2), { headers: response.headers });
+  } });
+  const task = client.send({
+    workspaceKey, rootScopeKey, messages: [{ id: "observer-1", role: "user", content: "帮我分析合成岗位。" }],
+    runtime,
+    onExecutionEvent: event => { sequences.push(event.seq); if (event.seq === 2) attached.resolve(); },
+  });
+  const waiting = Promise.race([attached.promise, task.then(() => { throw Error("task ended before reconnect"); })]);
+  await waiting;
+  release.resolve();
+  const answer = await task;
+  assert.deepEqual(cursors.slice(0, 2), ["0", "1"]);
+  assert.deepEqual(sequences, [1, 2]);
+
+  // Reopen with an empty execution reducer after the task already completed.
+  // The actual (not injected) Host stream supplies the committed turn recap.
+  reopening = true;
+  assert.ok(answer.meta?.taskId);
+  const saved = await client.get(answer.meta.taskId);
+  assert.equal(saved.rootScopeKey, rootScopeKey);
+  const replayed: string[] = [];
+  const reopened = await client.reattach({
+    workspaceKey, rootScopeKey, messageId: "observer-1", runtime,
+    onExecutionEvent: event => replayed.push(event.type),
+  });
+  assert.equal(reopened?.status, saved.status);
+  assert.equal(replayed.at(-1), "completed");
+  assert.equal(dispatches, 1);
+  assert.equal(modelCalls, 1);
+});

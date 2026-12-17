@@ -347,7 +347,10 @@ export async function streamTaskExecutionEvents(
   if (!response.ok || !response.body) return;
 
   const reader = response.body.getReader();
+  let lastSeen = after;
   const observe = (event: AgentExecutionEvent) => {
+    if (event.taskId && event.taskId !== taskId || event.seq <= lastSeen) return;
+    lastSeen = event.seq;
     if (event.type === "effort_applied") recordPetTaskEffort(taskId, event);
     else recordPetExecutionProgress(taskId, event);
     onEvent(event);
@@ -362,9 +365,14 @@ export async function streamTaskExecutionEvents(
       buffer += decoder.decode(chunk.value, { stream: true });
       const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? "";
+      if (buffer.length > 256_000) break;
       for (const frame of frames) {
+        if (frame.length > 256_000) throw Error("execution_event_too_large");
         assertIdentity();
-        if (/^event:\s*history_reset\s*$/m.test(frame)) options?.onHistoryReset?.();
+        if (/^event:\s*history_reset\s*$/m.test(frame)) {
+          lastSeen = 0;
+          options?.onHistoryReset?.();
+        }
         else emitExecutionSseFrame(frame, observe);
         assertIdentity();
       }

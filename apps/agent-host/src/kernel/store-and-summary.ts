@@ -61,6 +61,11 @@ export function validateCheckedPrivateStore(ownerId: string, id: string, raw: un
   ) {
     fail("invalid_private_task", 503);
   }
+  const restart = s.investigationRestart;
+  if (restart !== undefined && (!restart || s.task.kind !== "free_chat"
+      || !Number.isSafeInteger(restart.turn) || restart.turn < 1 || restart.turn !== s.task.turn
+      || !/^[a-f0-9]{64}$/u.test(restart.sessionHash) || !/^[a-f0-9]{64}$/u.test(restart.proof)
+      || typeof restart.used !== "boolean")) fail("invalid_private_task", 503);
   if (s.task.kind === "project_understanding") {
     const metaState = s.projectState;
     const session = s.task.project;

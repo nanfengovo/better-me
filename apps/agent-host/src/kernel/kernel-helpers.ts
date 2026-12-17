@@ -49,6 +49,8 @@ export type Store<T extends AgentTask = CareerTask> = {
   committeeState?: CommitteeTaskState;
   lastActiveAt?: number;
   runGeneration: number;
+  /** Restart credit for one already-authorized local read-only turn. No credentials. */
+  investigationRestart?: { turn: number; sessionHash: string; proof: string; used: boolean };
   /** Only an explicit resume may reuse exact immutable observations from earlier runs. */
   careerResumeHistory?: boolean;
   /** Historical field name; common non-project career decision closing slots, only while running. */
@@ -64,6 +66,7 @@ export type CareerTaskAccess = { session: string; valid: () => Promise<boolean> 
 export type CareerTaskRuntime = {
   reasoner: CareerTaskReasoner;
   runtimeFingerprint: string;
+  localRestartProof?: () => Promise<string | undefined>;
   supportsImages?: boolean;
   release?: () => void;
   projectContextBudget?: ProjectContextBudget;

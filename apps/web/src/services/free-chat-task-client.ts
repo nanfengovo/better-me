@@ -22,6 +22,14 @@ const investigationIssues: Record<string, string> = {
 };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+function latestUserMessageId(task: FreeChatTask) {
+  const messages = task.conversation.messages;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message?.role === "user") return message.id;
+  }
+}
+
 const resumeFields = AgentChatContextSchema.pick({ resumeEditContext: true, resumeSummary: true });
 
 /** Recheck the fields that were actually shared, including legacy summary-only
@@ -101,7 +109,19 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     onAgUiState?: (state: TaskAgUiProjection) => void,
   ): Promise<FreeChatTask> {
     if ((!onExecutionEvent && !onAgUiState) || task.status !== "running") {
-      if (task.status !== "running" && task.status !== "ready") onAgUiState?.(freeChatAgUiProjection(task));
+      if (task.status !== "running" && task.status !== "ready") {
+        onAgUiState?.(freeChatAgUiProjection(task));
+        if (onExecutionEvent) {
+          // The task can finish while its window is closed. Its observation
+          // socket is absent, but its already committed execution recap is not.
+          const deadline = AbortSignal.timeout(1500);
+          await streamTaskExecutionEvents(task.id, onExecutionEvent, {
+            signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+            baseUrl: options.baseUrl,
+            fetch: options.fetch,
+          });
+        }
+      }
       return observe(task, signal, onTask);
     }
     const streamAbort = new AbortController();
@@ -109,20 +129,42 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     // A terminal frame may precede the Host commit. Wake only the current
     // wait; if the next snapshot is still running, resume normal polling.
     let wakePoll: (() => void) | null = null;
-    if (onExecutionEvent) void streamTaskExecutionEvents(
-      task.id,
-      (event) => {
-        onExecutionEvent(event);
-        if (event.type === "completed" || event.type === "error") wakePoll?.();
-      },
-      {
-        after: 0,
-        onHistoryReset: () => wakePoll?.(),
-        signal: streamSignal,
-        baseUrl: options.baseUrl,
-        fetch: options.fetch,
-      },
-    ).catch(() => undefined);
+    if (onExecutionEvent) {
+      const owner = captureIdentityLease();
+      void (async () => {
+        let cursor = 0;
+        let settled = false;
+        let attempt = 0;
+        while (!settled && !streamSignal.aborted) {
+          owner.assert();
+          await streamTaskExecutionEvents(task.id, event => {
+            cursor = Math.max(cursor, event.seq);
+            attempt = 0;
+            onExecutionEvent(event);
+            if (event.type === "completed" || event.type === "error") {
+              settled = true;
+              wakePoll?.();
+            }
+          }, {
+            after: cursor,
+            onHistoryReset: () => { cursor = 0; wakePoll?.(); },
+            signal: streamSignal,
+            baseUrl: options.baseUrl,
+            fetch: options.fetch,
+          });
+          if (settled || streamSignal.aborted) return;
+          // While task state polling remains alive, recover transport without
+          // restarting the task or replaying any POST.
+          const backoff = Math.min(3000, 400 * 2 ** Math.min(attempt++, 3));
+          await new Promise<void>(resolve => {
+            const done = () => { clearTimeout(timer); streamSignal.removeEventListener("abort", done); resolve(); };
+            const timer = setTimeout(done, backoff);
+            streamSignal.addEventListener("abort", done, { once: true });
+            if (streamSignal.aborted) done();
+          });
+        }
+      })().catch(() => undefined);
+    }
     let receivingState = false;
     if (onAgUiState) {
       const lease = captureIdentityLease();
@@ -159,6 +201,100 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       wakePoll = null;
       streamAbort.abort();
     }
+  }
+
+  /** Recover only the already accepted turn. A lost recovery response is read
+   * back by task id. No retry of any POST, no new message or task. */
+  async function observeRecoverably(initial: FreeChatTask, runtime: UnderstandingRuntime, messageId: string,
+    signal?: AbortSignal, onTask?: (task: FreeChatTask) => void,
+    onExecutionEvent?: (event: AgentExecutionEvent) => void, onAgUiState?: (state: TaskAgUiProjection) => void) {
+    const owner = captureIdentityLease();
+    const investigation = initial.conversation.context?.investigation;
+    if (initial.runtimeBinding.location !== "local" || investigation?.messageId !== messageId ||
+      investigation.allowComputation || investigation.allowExternalModel || runtime.kind !== "model" ||
+      runtime.modelSettings.provider !== "ollama" || !same(initial.runtimeBinding, careerRuntimeBinding(runtime))) {
+      return observeWithStream(initial, signal, onTask, onExecutionEvent, onAgUiState);
+    }
+    const matches = (task: FreeChatTask) => task.ownerId === initial.ownerId && task.id === initial.id
+      && task.workspaceKey === initial.workspaceKey && task.rootScopeKey === initial.rootScopeKey
+      && task.sourceFingerprint === initial.sourceFingerprint
+      && latestUserMessageId(task) === messageId;
+    let task = initial;
+    let attempted = false;
+    let readBackoffs = 0;
+    const readAfterDisconnect = async (error: unknown) => {
+      if (!(error instanceof FreeChatTaskError) || !["outcome_unknown", "host_stopped"].includes(error.code ?? "")) throw error;
+      while (readBackoffs < 3) {
+        await new Promise<void>((resolve, reject) => {
+          const stop = () => { clearTimeout(timer); reject(signal?.reason); };
+          const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, 400 * 2 ** readBackoffs++);
+          signal?.addEventListener("abort", stop, { once: true });
+          if (signal?.aborted) stop();
+        });
+        owner.assert();
+        try { return await read(initial.id, signal); }
+        catch (failure) {
+          if (!(failure instanceof FreeChatTaskError) || !["outcome_unknown", "host_stopped"].includes(failure.code ?? "")) throw failure;
+        }
+      }
+      throw error;
+    };
+    for (;;) {
+      owner.assert();
+      signal?.throwIfAborted();
+      if (!matches(task)) throw new FreeChatTaskError("原任务已变化，未恢复执行。", "conversation_history_changed", initial.id);
+      if (!attempted && task.status === "interrupted" && ["host_stopped", "host_restarted"].includes(task.error ?? "")) {
+        attempted = true;
+        try {
+          task = await read(task.id, signal, {
+            expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint,
+            runtimeBinding: task.runtimeBinding, consent: true, runtime,
+          }, "/recover");
+        } catch {
+          owner.assert();
+          signal?.throwIfAborted();
+          // Kernels already resumed by another observer and requests whose
+          // receipt was lost both resolve through the authoritative GET.
+          task = await read(initial.id, signal).catch(readAfterDisconnect);
+        }
+        continue;
+      }
+      try {
+        const observed = await observeWithStream(task, signal, onTask, onExecutionEvent, onAgUiState);
+        if (!attempted && matches(observed) && observed.status === "interrupted"
+            && ["host_stopped", "host_restarted"].includes(observed.error ?? "") && task.status === "running") {
+          task = observed;
+          continue;
+        }
+        return observed;
+      } catch (error) {
+        task = await readAfterDisconnect(error);
+      }
+    }
+  }
+
+  /** Observe the existing turn on reopen, in the current authenticated scope. */
+  async function reattach(params: {
+    workspaceKey: string;
+    rootScopeKey: string;
+    messageId: string;
+    runtime: UnderstandingRuntime;
+    signal?: AbortSignal;
+    onTask?: (task: FreeChatTask) => void;
+    onExecutionEvent?: (event: AgentExecutionEvent) => void;
+    onAgUiState?: (state: TaskAgUiProjection) => void;
+  }) {
+    const lease = captureIdentityLease();
+    if (!lease.ownerId) return;
+    const candidates = (await list(params.workspaceKey, params.signal)).filter(task =>
+      !task.responseContract && !task.replay && task.rootScopeKey === params.rootScopeKey &&
+      latestUserMessageId(task) === params.messageId);
+    lease.assert();
+    params.signal?.throwIfAborted();
+    if (candidates.length !== 1) return;
+    const [saved] = candidates;
+    if (!saved || saved.ownerId !== lease.ownerId || saved.workspaceKey !== params.workspaceKey) return;
+    return observeRecoverably(saved, params.runtime, params.messageId, params.signal, params.onTask, params.onExecutionEvent, params.onAgUiState);
   }
 
   /** Explicit reauthorization of the exact saved task, never a new task/budget. */
@@ -431,7 +567,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       params.onTask?.(task);
       lease.assert();
     }
-    task = await observeWithStream(task, params.signal, params.onTask, params.onExecutionEvent, params.onAgUiState);
+    task = await observeRecoverably(task, params.runtime, latest.id, params.signal, params.onTask, params.onExecutionEvent, params.onAgUiState);
     lease.assert();
     params.signal?.throwIfAborted();
     if (task.status !== "awaiting_answer" || !task.reply || task.conversation.messages.at(-2)?.id !== latest.id) {
@@ -446,7 +582,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     return task.reply;
   }
 
-  return { send, get: read, pause, find, observe, resume };
+  return { send, get: read, pause, find, observe, resume, reattach };
 }
 
 export const defaultFreeChatTaskClient = createFreeChatTaskClient();

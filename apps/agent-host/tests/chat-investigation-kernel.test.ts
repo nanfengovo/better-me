@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -874,4 +877,94 @@ test("valid findings cannot cover an unrelated unsupported top-line operational 
   assert.equal(result.status, "awaiting_answer", result.error);
   assert.match(JSON.parse(prompts.at(-1)!).feedback, /部署状态/);
   assert.doesNotMatch(result.reply?.content ?? "", /已部署/);
+});
+
+
+test("a killed Host resumes the same authorized local investigation from committed evidence exactly once", { timeout: 30_000 }, async t => {
+  const { dir, kernel, task, runtime } = await fixture(t);
+  await kernel.close();
+  const directory = path.join(dir, "journal");
+  const proof = "a".repeat(64);
+  const moduleUrl = new URL("../src/kernel/service.ts", import.meta.url).href;
+  const source = `import { AgentTaskKernel } from ${JSON.stringify(moduleUrl)};
+    const host=new AgentTaskKernel({ownerId:"fixture-owner",directory:${JSON.stringify(directory)}});
+    const access={session:${JSON.stringify(access.session)},valid:async()=>true};
+    const original=await host.readTask(${JSON.stringify(task.id)});let calls=0;
+    await host.run(original.id,"start",${JSON.stringify(command(task))},{
+      runtimeFingerprint:"synthetic-local",localRestartProof:async()=>${JSON.stringify(proof)},
+      checkEgress:async()=>{},reasoner:async()=>{
+        if(++calls===1)return ${JSON.stringify(decision("read","R1:desk.md"))};
+        const checkpoint=await host.readTask(original.id);
+        process.send({calls:checkpoint.usage.modelCalls,tools:checkpoint.usage.toolCalls});
+        return new Promise(()=>{});
+      }},access);
+    setInterval(()=>{},1000);`;
+  const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", source], {
+    cwd: fileURLToPath(new URL("../../../", import.meta.url)), stdio: ["ignore", "ignore", "pipe", "ipc"],
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TMPDIR: os.tmpdir() },
+  });
+  let diagnostic = "";
+  child.stderr!.on("data", bytes => { diagnostic += String(bytes); });
+  const exited = once(child, "exit");
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exited; });
+  const [message] = await Promise.race([once(child, "message"), exited.then(() => { throw Error(diagnostic); })]);
+  assert.deepEqual(message, { calls: 2, tools: 2 });
+  child.kill("SIGKILL");
+  await exited;
+
+  const recoveredHost = new AgentTaskKernel({ ownerId: "fixture-owner", directory });
+  const submitted = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<string>();
+  let resumedCalls = 0;
+  const adapter = {
+    ...runtime(prompt => {
+      resumedCalls++;
+      assert.match(prompt, /BOOK_NOTE_X7/, "committed observation was mounted");
+      submitted.resolve();
+      return reply.promise;
+    }),
+    localRestartProof: async () => proof,
+  };
+  t.after(async () => { reply.resolve(answer("保留检查点。")); await recoveredHost.close(); });
+  const interrupted = FreeChatTaskSchema.parse(await recoveredHost.readTask(task.id));
+  assert.equal(interrupted.error, "host_restarted");
+  assert.equal(interrupted.usage.modelCalls, 2);
+  await assert.rejects(recoveredHost.run(task.id, "resume", command(interrupted), adapter,
+    { ...access, session: "different-login" }, true), /automatic_recovery_unavailable/);
+  await assert.rejects(recoveredHost.run(task.id, "resume", command(interrupted),
+    { ...adapter, localRestartProof: async () => "b".repeat(64) }, access, true), /local_runtime_changed/);
+  const outcomes = await Promise.allSettled([
+    recoveredHost.run(task.id, "resume", command(interrupted), adapter, access, true),
+    recoveredHost.run(task.id, "resume", command(interrupted), adapter, access, true),
+  ]);
+  assert.equal(outcomes.filter(result => result.status === "fulfilled").length, 1);
+  await submitted.promise;
+  assert.equal(resumedCalls, 1);
+  await recoveredHost.close();
+  reply.resolve(answer("旧代次迟到的输出 [S1]"));
+  const reopened = new AgentTaskKernel({ ownerId: "fixture-owner", directory });
+  t.after(() => reopened.close());
+  const stopped = FreeChatTaskSchema.parse(await reopened.readTask(task.id));
+  assert.equal(stopped.error, "host_stopped");
+  assert.equal(stopped.usage.modelCalls, 3);
+  assert.equal(stopped.reply, undefined);
+  assert.deepEqual(stopped.conversation.messages.map(message => message.id), ["u1"]);
+  await assert.rejects(reopened.run(task.id, "resume", command(stopped), adapter, access, true), /automatic_recovery_unavailable/);
+  assert.equal(resumedCalls, 1);
+});
+
+test("an interrupted computation-enabled task is never auto-replayed by the read-only recovery route", async t => {
+  const { dir, kernel, task, runtime } = await fixture(t, undefined, undefined, true);
+  const entered = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<string>();
+  const adapter = { ...runtime(() => { entered.resolve(); return reply.promise; }), localRestartProof: async () => "a".repeat(64) };
+  await kernel.run(task.id, "start", command(task), adapter, access);
+  await entered.promise;
+  await kernel.close();
+  reply.resolve(answer("不应保存"));
+  const reopened = new AgentTaskKernel({ ownerId: "fixture-owner", directory: path.join(dir, "journal") });
+  t.after(() => reopened.close());
+  const saved = FreeChatTaskSchema.parse(await reopened.readTask(task.id));
+  await assert.rejects(reopened.run(task.id, "resume", command(saved), adapter, access, true), /automatic_recovery_unavailable/);
+  assert.equal((await reopened.readTask(task.id)).usage.modelCalls, 1);
 });

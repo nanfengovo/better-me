@@ -89,9 +89,13 @@ export function useCompanionStorageAndTasks({
   const prevStorageIssueRef = useRef(false);
   const [taskGuidance, setTaskGuidance] = useState<ChatTaskGuidance | null>(null);
   const [taskRecovery, setTaskRecovery] = useState<"sync" | "resume" | null>(null);
-  const taskRecoveryBusy = taskRecovery !== null;
+  const [reattachedTurn, setReattachedTurn] = useState<{ workspace: string; messageId: string; owner: string }>();
+  const reattachedRunning = open && reattachedTurn?.workspace === sessionWorkspace
+    && reattachedTurn?.messageId === latestMessageId && reattachedTurn?.owner === currentPrincipal()?.id;
+  const taskRecoveryBusy = taskRecovery !== null || reattachedRunning;
   const [recoveringReply, setRecoveringReply] = useState(false);
   const { liveExecutionState: recoveryExecutionState, setLiveExecutionState: setRecoveryExecutionState, appendExecutionEvent: appendRecoveryExecutionEvent } = useLiveExecutionState();
+  const { liveExecutionState: reattachedExecution, setLiveExecutionState: initializeReattachedExecution, appendExecutionEvent: appendReattachedEvent } = useLiveExecutionState();
   const [taskProgress, setTaskProgress] = useState<{ workspace: string; state: TaskAgUiProjection } | null>(null);
   // Owner-only task reads can include a checked suggestion. Keep it separate
   // from chat history, the public activity stream, and persisted UI recovery.
@@ -264,6 +268,68 @@ export function useCompanionStorageAndTasks({
   const syncController = useRef<AbortController | null>(null);
   useEffect(() => () => syncController.current?.abort(), [sessionScope, sessionWorkspace, latestMessageId]);
 
+  // Reopen/reconnect is attached to the saved message, never to a draft.
+  const reconnectRuntime = useRef(taskRuntime.runtime);
+  reconnectRuntime.current = taskRuntime.runtime;
+  const reopenOwner = currentPrincipal()?.id;
+  const openedScope = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!open) { openedScope.current = undefined; return; }
+    if (!reopenOwner || !latestMessageId || !agentSnapshot?.ready || agentStorageAlert) return;
+    const controller = new AbortController();
+    const alive = () => !controller.signal.aborted && currentSession.current === sessionWorkspace
+      && currentPrincipal()?.id === reopenOwner;
+    let observing = false;
+    let executionTaskId: string | undefined;
+    const thisObserver = { workspace: sessionWorkspace, messageId: latestMessageId, owner: reopenOwner };
+    const clearLive = () => setReattachedTurn(previous => previous === thisObserver ? undefined : previous);
+    const startExecutionView = (taskId: string) => {
+      if (executionTaskId === taskId) return;
+      executionTaskId = taskId;
+      initializeReattachedExecution(createInitialExecutionState({ taskId, phase: "idle" }));
+    };
+    const reconnect = () => {
+      if (!alive() || observing) return;
+      observing = true;
+      void defaultFreeChatTaskClient.reattach({
+        workspaceKey: sessionWorkspace, rootScopeKey: sessionScope, messageId: latestMessageId,
+        runtime: reconnectRuntime.current, signal: controller.signal,
+        onTask: task => {
+          if (!alive() || task.status !== "running") return;
+          startExecutionView(task.id);
+          setReattachedTurn(thisObserver);
+          onTaskProgress(freeChatAgUiProjection(task));
+        },
+        onAgUiState: state => { if (alive()) onTaskProgress(state); },
+        onExecutionEvent: event => {
+          if (!alive() || !event.taskId) return;
+          startExecutionView(event.taskId);
+          appendReattachedEvent(event);
+        },
+      }).then(task => {
+        if (!alive() || !task?.reply) return;
+        setChatMessages(current => current.at(-1)?.id === latestMessageId ? mergeFreeChatTaskMessages(task, current) : current);
+      }).catch(() => { /* Leave the draft and authoritative status intact. */ })
+        .finally(() => { observing = false; if (alive()) clearLive(); });
+    };
+    // Avoid competing with the first dispatch when the same render just sent
+    // a message. The retry trigger only re-reads; Host owns the restart limit.
+    const scopeKey = JSON.stringify([reopenOwner, sessionScope, sessionWorkspace]);
+    const timer = window.setTimeout(() => {
+      if (openedScope.current === scopeKey) return;
+      openedScope.current = scopeKey;
+      reconnect();
+    }, 150);
+    window.addEventListener("online", reconnect);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", reconnect);
+      controller.abort();
+      clearLive();
+    };
+  }, [agentSnapshot?.ready, agentStorageAlert, appendReattachedEvent, initializeReattachedExecution, latestMessageId,
+    onTaskProgress, open, reopenOwner, sessionScope, sessionWorkspace, setChatMessages]);
+
   const handleSyncTaskHistory = useCallback(
     async (taskId: string, expectedReplyId?: string) => {
       if (!taskId || taskRecoveryBusy || syncController.current || (expectedReplyId && expectedReplyId !== latestMessageId)) return;
@@ -397,8 +463,9 @@ export function useCompanionStorageAndTasks({
     setTaskGuidance,
     taskRecoveryBusy,
     taskRecovery,
-    recoveringReply,
-    recoveryExecutionState,
+    recoveringReply: recoveringReply || reattachedRunning,
+    recoveryExecutionState: recoveringReply ? recoveryExecutionState
+      : reattachedExecution?.taskId === taskProgress?.state.taskId ? reattachedExecution : null,
     taskProgress: taskProgress?.workspace === sessionWorkspace ? taskProgress.state : undefined,
     reading: reading?.workspace === sessionWorkspace && reading.ownerId === currentPrincipal()?.id ? reading : undefined,
     onReadingTask,

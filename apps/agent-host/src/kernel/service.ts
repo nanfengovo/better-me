@@ -104,6 +104,16 @@ export interface AgentTaskKernelOptions {
   semanticVerifier?: SemanticVerifier;
 }
 
+/** Only this executor has no outside writes and already reloads committed
+ * observations before a new local model step. Everything else fails closed. */
+function localReadonlyInvestigation(task: AgentTask): task is FreeChatTask {
+  if (task.kind !== "free_chat" || task.responseContract || task.replay || task.runtimeBinding.location !== "local") return false;
+  const choice = task.conversation.context?.investigation;
+  const latest = task.conversation.messages.at(-1);
+  return !!choice?.projects.length && !choice.allowComputation && !choice.allowExternalModel
+    && latest?.role === "user" && choice.messageId === latest.id && !latest.attachments?.length;
+}
+
 /** One instance per authenticated owner (never per tab). Operations serialize before publication; no credential is part of Store. */
 export class AgentTaskKernel {
   private readonly lifecycle: TaskRunLifecycle;
@@ -1078,7 +1088,7 @@ export class AgentTaskKernel {
     return this.summaryScanner.listRuns(offset, query, state);
   }
 
-  async run(id: string, op: "start" | "resume" | "answer", input: CareerTaskRun, runtime: CareerTaskRuntime, access: CareerTaskAccess) {
+  async run(id: string, op: "start" | "resume" | "answer", input: CareerTaskRun, runtime: CareerTaskRuntime, access: CareerTaskAccess, automaticRecovery = false) {
     let a: Active | undefined;
     let accepted = false;
     try {
@@ -1094,6 +1104,13 @@ export class AgentTaskKernel {
           if (replayed) return replayed;
         }
         checkRevision(s, data.expectedRevision);
+        if (automaticRecovery && (op !== "resume" || t.status !== "interrupted" ||
+            !["host_restarted", "host_stopped"].includes(t.error ?? "") || !localReadonlyInvestigation(t) ||
+            !s.investigationRestart || s.investigationRestart.turn !== t.turn || s.investigationRestart.used ||
+            s.investigationRestart.sessionHash !== digest(access.session) ||
+            data.answer !== undefined || data.message !== undefined || data.contextUpdate !== undefined)) {
+          fail("automatic_recovery_unavailable");
+        }
         if (isCareerTask(t)) {
           if (t.archivedAt) fail("task_archived");
           if (t.sourceHistoryRevoked) fail("checkpoint_source_unavailable");
@@ -1132,6 +1149,18 @@ export class AgentTaskKernel {
         await this.lineageBudget.checkRoot(s, digest(runtime.runtimeFingerprint), true);
         await descriptor.applyRunInput?.({ store: s as never, op, data, runtime, access });
         await this.assertAccess(access);
+        if (automaticRecovery) {
+          const proof = await runtime.localRestartProof?.().catch(() => undefined);
+          if (!proof || proof !== s.investigationRestart!.proof) fail("local_runtime_changed");
+          s.investigationRestart!.used = true;
+        } else if (op !== "resume") {
+          delete s.investigationRestart;
+          if (localReadonlyInvestigation(t)) {
+            const proof = await runtime.localRestartProof?.().catch(() => undefined);
+            if (proof) s.investigationRestart = { turn: t.turn, sessionHash: digest(access.session), proof, used: false };
+          }
+        }
+        await this.assertAccess(access);
         if (isCareerTask(t)) s.careerResumeHistory = op === "resume";
         if (descriptor.holdsAccountClosing?.(t as never) && runtime.accountClosingId) s.accountClosingId = runtime.accountClosingId;
         if (bindPrepared) {
@@ -1140,7 +1169,7 @@ export class AgentTaskKernel {
         }
         s.runtimeHash = digest(runtime.runtimeFingerprint);
         stage(t, "running");
-        event(t, "started", op === "start" ? "Bounded execution started." : "Runtime, source fingerprint and consent checked before continuing.",
+        event(t, "started", automaticRecovery ? "从已保存的只读检查点恢复；沿用原授权、模型和预算。" : op === "start" ? "Bounded execution started." : "Runtime, source fingerprint and consent checked before continuing.",
           t.kind === "free_chat" && op === "resume" ? { stage: "resumed" } : undefined);
         a = this.lifecycle.claim(s, runtime, access);
         await this.save(s);

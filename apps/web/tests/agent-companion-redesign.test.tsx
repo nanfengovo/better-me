@@ -1170,3 +1170,71 @@ test("review blocks unbound or incomplete projects and lets the user fill confir
     await flush(() => root.unmount());
   }
 });
+
+test("reopening a saved Agent turn shows live execution and does not replace a draft", async t => {
+  const { useCompanionStorageAndTasks } = await import("../src/components/agent-workspace/useCompanionStorageAndTasks");
+  const { useAgentTaskRuntime } = await import("../src/lib/agent-task-runtime");
+  const { useAgentRouting } = await import("../src/lib/agent-routing");
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const { defaultFreeChatTaskClient } = await import("../src/services/free-chat-task-client");
+  const { FREE_CHAT_DEFAULT_BUDGET, FreeChatTaskSchema } = await import("@better-me/agent-contracts");
+  const ownerId = "11111111-1111-4111-8111-111111111111";
+  const scope = "durable-renderer-fixture";
+  const id = "ct_" + "a".repeat(32);
+  const now = new Date().toISOString();
+  const user = { id: "original-u1", role: "user" as const, content: "原任务" };
+  const saved = FreeChatTaskSchema.parse({
+    id, ownerId, kind: "free_chat", workspaceKey: "companion:" + scope, rootScopeKey: scope,
+    objective: user.content, status: "running", revision: 1, createdAt: now, updatedAt: now,
+    sourceFingerprint: "synthetic", turn: 1, events: [], budget: FREE_CHAT_DEFAULT_BUDGET,
+    usage: { modelCalls: 0, toolCalls: 0, activeMs: 0 }, runtimeBinding: { id: "synthetic", label: "fixture", location: "local" },
+    conversation: { messages: [user] },
+  });
+  const reply = { id: "resume-reply", role: "assistant" as const, content: "后台续跑的结果" };
+  const end = Promise.withResolvers<void>();
+  const attached = t.mock.method(defaultFreeChatTaskClient, "reattach", async (request: Parameters<typeof defaultFreeChatTaskClient.reattach>[0]) => {
+    assert.equal(request.messageId, user.id);
+    request.onTask?.(saved);
+    request.onExecutionEvent?.({ type: "phase", taskId: id, seq: 1, timestamp: now, phase: "thinking" });
+    await end.promise;
+    return { ...saved, revision: 2, status: "awaiting_answer" as const, reply, conversation: { messages: [user, reply] } };
+  });
+  const repo = createMemoryAgentRepository();
+  const llmConfig = { provider: "ollama" as const, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", model: "fixture", temperature: 0 };
+  const noop = () => {};
+  const translated = (zh: string) => zh;
+  function Probe() {
+    const [messages, setChatMessages] = React.useState<ChatMessage[]>([user]);
+    const routing = useAgentRouting();
+    const taskRuntime = useAgentTaskRuntime(llmConfig);
+    const state = useCompanionStorageAndTasks({
+      workspaceKey: scope, latestMessageId: messages.at(-1)?.id, llmConfig, open: true, routing, taskRuntime,
+      setChatMessages, setChatDraft: noop, setChatNotice: noop, setChatError: noop, t: translated,
+    });
+    return h("section", null,
+      h("output", { id: "reopen-activity" }, state.recoveringReply ? state.recoveryExecutionState?.phase : "settled"),
+      h("span", { id: "reopen-output" }, messages.at(-1)?.content),
+      h("input", { defaultValue: "未发送的新草稿" }),
+    );
+  }
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ runtimes: [] });
+  activatePrincipal({ id: ownerId, username: "fixture", displayName: "Fixture" });
+  dom.document.body.innerHTML = '<div id="reopen-fixture"></div>';
+  const root = createRoot(dom.document.querySelector("#reopen-fixture")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, null,
+      h(BetterMeAgentProvider, { workspaceKey: scope, repository: repo }, h(Probe)))));
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+    assert.equal(attached.mock.callCount(), 1);
+    assert.equal(dom.document.querySelector("#reopen-activity")?.textContent, "thinking");
+    await flush(() => end.resolve());
+    assert.equal(dom.document.querySelector("#reopen-output")?.textContent, reply.content);
+    assert.equal(dom.document.querySelector("input")?.value, "未发送的新草稿");
+  } finally {
+    end.resolve();
+    await flush(() => root.unmount());
+    activatePrincipal(undefined);
+    globalThis.fetch = previousFetch;
+  }
+});

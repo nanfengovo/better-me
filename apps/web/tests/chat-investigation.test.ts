@@ -109,3 +109,113 @@ test("authenticated folder grants bind to the current scope without invoking a m
   assert.deepEqual((await listInvestigationFolders(scope, signal)).map(f => f.path), [second]);
   assert.equal(models, 0);
 });
+
+test("reopened Web client restores the saved turn over authenticated HTTP and projects recovered AG-UI", { timeout: 30_000 }, async t => {
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), "betterme-web-turn-restart-")));
+  const source = path.join(directory, "source");
+  await mkdir(source);
+  await writeFile(path.join(source, "limits.txt"), "FIXTURE_SOURCE: 借阅上限是 7 本");
+  const token = "synthetic-reopen-web-token";
+  const runtime = { kind: "model" as const, modelSettings: {
+    provider: "ollama" as const, model: "synthetic", baseUrl: "http://127.0.0.1:11434/v1",
+  } };
+  const id = "durable-http-u1";
+  const entered = Promise.withResolvers<void>();
+  const resumeEntered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const observer = new AbortController();
+  let calls = 0;
+  let baseUrl = "";
+  let server: ReturnType<typeof createAgentServer> | undefined;
+  const stop = async () => {
+    const current = server;
+    server = undefined;
+    if (current) await new Promise<void>(resolve => current.close(() => resolve()));
+  };
+  t.after(async () => {
+    release.resolve();
+    observer.abort();
+    activatePrincipal(undefined);
+    await stop();
+    await rm(directory, { recursive: true, force: true });
+  });
+  async function launch(recovery: boolean) {
+    server = createAgentServer({
+      host: "127.0.0.1", port: 0, authToken: token, allowedOrigins: [], runtimeDefinitions: [],
+      identityDirectory: path.join(directory, "identity"), runsDirectory: path.join(directory, "runs"),
+      understandingDirectory: path.join(directory, "understanding"), checkpointer: new MemorySaver() as never,
+      verifyLocalOllama: async () => ({ verifiedLocal: true, backend: "ollama-verified-local", model: "synthetic",
+        digest: "b".repeat(64), fingerprint: "a".repeat(64) }),
+      careerTaskReasoner: async () => async (prompt, signal) => {
+        if (++calls === 1) return JSON.stringify({ action: "read", target: "R1:limits.txt", input: "" });
+        assert.match(prompt, /FIXTURE_SOURCE/);
+        if (!recovery) {
+          entered.resolve();
+          await new Promise<void>((_, reject) => {
+            if (signal.aborted) reject(signal.reason);
+            else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        }
+        resumeEntered.resolve();
+        await release.promise;
+        return JSON.stringify({ action: "answer", target: "", input: "借阅上限 7 本 [S1]" });
+      },
+    });
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    baseUrl = "http://127.0.0.1:" + address.port;
+  }
+  await launch(false);
+  const account = await registerTestIdentity(baseUrl, token, "synthetic-web-turn-restart");
+  activatePrincipal(account.principal);
+  const requests: string[] = [];
+  const fetchOwned: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    requests.push((init?.method ?? "GET") + " " + url.pathname);
+    const headers = new Headers(init?.headers);
+    for (const [key, value] of Object.entries(account.headers)) headers.set(key, value);
+    headers.set("Authorization", "Bearer " + token);
+    return fetch(baseUrl + url.pathname + url.search, { ...init, headers });
+  };
+  const globalFetch = globalThis.fetch;
+  let grant: Awaited<ReturnType<typeof grantInvestigationFolder>>;
+  try {
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      for (const [key, value] of Object.entries(account.headers)) headers.set(key, value);
+      headers.set("Authorization", "Bearer " + token);
+      return globalFetch(baseUrl + url.pathname + url.search, { ...init, headers });
+    };
+    grant = await grantInvestigationFolder(scope, localInvestigationBinding(runtime)!, source, observer.signal);
+  } finally { globalThis.fetch = globalFetch; }
+  assert.ok(grant?.selectable);
+  requests.length = 0;
+  const first = createFreeChatTaskClient({ baseUrl, fetch: fetchOwned, pollMs: 25 });
+  const initial = first.send({ ...scope, messages: [{ id, role: "user", content: "核对原文借阅上限" }],
+    context: { investigation: investigationForMessage(id, [grant]) }, runtime, signal: observer.signal });
+  const handled = initial.catch(error => error);
+  await Promise.race([entered.promise, handled.then(error => { throw error; })]);
+  const original = await first.find(scope.workspaceKey, id);
+  assert.equal(original?.status, "running");
+  observer.abort(); // Disposing the UI observer must not cancel Host execution.
+  await handled;
+  assert.equal((await first.get(original.id)).status, "running");
+  await stop();
+  await launch(true);
+  const next = createFreeChatTaskClient({ baseUrl, fetch: fetchOwned, pollMs: 25 });
+  const states: { status: string; cursor: number }[] = [];
+  const reading = next.reattach({ ...scope, messageId: id, runtime, onAgUiState: state => states.push(state) });
+  await Promise.race([resumeEntered.promise, reading.then(value => { throw Error("recovery did not run: " + value?.error); })]);
+  release.resolve();
+  const final = await reading;
+  assert.equal(final?.id, original.id);
+  assert.match(final?.reply?.content ?? "", /借阅上限 7 本/);
+  assert.equal(calls, 3);
+  assert.equal(requests.filter(value => value.startsWith("POST ") && value.endsWith("/recover")).length, 1);
+  assert.equal(requests.filter(value => value === "POST /api/v1/agent/tasks").length, 1);
+  assert.ok(requests.some(value => value.endsWith("/ag-ui")));
+  assert.equal(states.at(-1)?.status, "awaiting_answer");
+  assert.ok((states.at(-1)?.cursor ?? 0) > (original.events.at(-1)?.sequence ?? 0));
+});

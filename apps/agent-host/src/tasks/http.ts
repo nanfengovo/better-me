@@ -66,7 +66,7 @@ export function createCareerTaskHandler(deps:Dependencies){
     const root=roots.find(root=>pathname===root||pathname.startsWith(`${root}/`));if(!root)return false;
     res.setHeader("Cache-Control","no-store");const {service}=deps;
     const valid=async()=>{if(!await lease.valid())throw new CareerTaskError("interaction_lease_invalid",403);};
-    async function dispatchTurn(id: string, op: "start" | "resume" | "answer", command: z.output<typeof runSchema>, resume?: ReturnType<typeof parseAgUiContinuation>["resume"]) {
+    async function dispatchTurn(id: string, op: "start" | "resume" | "answer", command: z.output<typeof runSchema>, resume?: ReturnType<typeof parseAgUiContinuation>["resume"], automaticRecovery = false) {
       const { runtime, ...input } = command;
       if (runtime.kind === "model" && runtime.modelSettings.employerConnection &&
           (!deps.employerOpenAI || !isLocalEmployerRequest(req, deps.employerSurface)))
@@ -81,6 +81,7 @@ export function createCareerTaskHandler(deps:Dependencies){
       // Resolve the explicitly consented destination. The kernel atomically
       // rechecks revision and persists the first execution binding on acceptance.
       const selected=await deps.resolveReasoner(runtime,lease,bindPrepared&&current.kind==="project_understanding"?{...current,runtimeBinding:input.runtimeBinding}:current,()=>service.cancelActive(id,input.expectedRevision+1));
+      if (automaticRecovery) return service.run(id, "resume", input, selected, lease, true);
       return service.dispatch(id,{kind:op,input,runtime:selected},input.expectedRevision,lease);
     }
 
@@ -355,7 +356,7 @@ export function createCareerTaskHandler(deps:Dependencies){
         }
         throw new CareerTaskError("method_not_allowed", 405);
       }
-      const match=/^\/(ct_[a-f0-9]{32})(?:\/(start|resume|answer|pause|revoke|budget|update-budget|receipt|facts|events|stream|ag-ui|tools|fork|replay-node|archive|pin-checkpoint|revoke-material)(?:\/(fact_[a-f0-9]{24})\/(approve|reject))?)?$/.exec(pathname.slice(root.length));
+      const match=/^\/(ct_[a-f0-9]{32})(?:\/(start|resume|recover|answer|pause|revoke|budget|update-budget|receipt|facts|events|stream|ag-ui|tools|fork|replay-node|archive|pin-checkpoint|revoke-material)(?:\/(fact_[a-f0-9]{24})\/(approve|reject))?)?$/.exec(pathname.slice(root.length));
       if(!match)throw new CareerTaskError("task_route_not_found",404);
       const [,rawId,op,factId,factOp]=match,id=rawId!;
       if(!op&&req.method==="GET"){const task=await service.readTask(id);await valid();deps.sendJson(res,200,{task});return true;}
@@ -436,13 +437,19 @@ export function createCareerTaskHandler(deps:Dependencies){
       const raw=await deps.readBody(req);await valid();let task:AgentTask;
       if(op==="start"||op==="resume"||op==="answer"){
         task = await dispatchTurn(id, op, runSchema.parse(raw));
+      }else if(op==="recover"){
+        const command = runSchema.pick({expectedRevision:true,sourceFingerprint:true,runtimeBinding:true,consent:true,runtime:true}).parse(raw);
+        if (command.runtime.kind !== "model" || command.runtime.modelSettings.provider !== "ollama") {
+          throw new CareerTaskError("automatic_recovery_unavailable", 409);
+        }
+        task = await dispatchTurn(id, "resume", command, undefined, true);
       }else if(op==="pause"||op==="revoke"){const c=CareerTaskMutationSchema.parse(raw);task=await service.dispatch(id,{kind:op},c.expectedRevision,lease);}
       else if(op==="budget"||op==="update-budget"){const c=CareerTaskMutationSchema.extend({budget:CareerTaskBudgetSchema,consent:z.literal(true)}).parse(raw);task=await service.dispatch(id,{kind:"budget",budget:c.budget},c.expectedRevision,lease);}
       else if(op==="receipt"){task=await service.receipt(id,CareerTaskReceiptSchema.parse(raw),lease);}
       else if(op==="facts"&&factId&&factOp){const c=CareerTaskMutationSchema.parse(raw);task=await service.decideFact(id,c.expectedRevision,factId,factOp==="approve",lease);}
       else if(op==="facts"){const c=CareerTaskMutationSchema.extend({text:z.string().min(1).max(4000),evidenceIds:z.array(z.string().min(1).max(300)).min(1).max(40)}).parse(raw);task=await service.fact(id,c.expectedRevision,c.text,c.evidenceIds,lease);}
       else throw new CareerTaskError("task_route_not_found",404);
-      await valid();deps.sendJson(res,["start","resume","answer"].includes(op)?202:200,{task});
+      await valid();deps.sendJson(res,["start","resume","recover","answer"].includes(op)?202:200,{task});
     }catch(error){
       const candidate=error as {code?:unknown;status?:unknown};
       const code=typeof candidate.code==="string"&&/^[a-z][a-z0-9_]{1,100}$/.test(candidate.code)?candidate.code:error instanceof z.ZodError?"invalid_task_request":"task_request_failed";

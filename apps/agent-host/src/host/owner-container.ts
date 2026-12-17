@@ -41,6 +41,7 @@ import { ControlledRemoteTransport } from "../sources/remote-transport.js";
 import { SnapshotStore } from "../sources/snapshot-store.js";
 import { AccountModelBudget } from "../tasks/account-dispatch.js";
 import { CareerTaskError } from "../tasks/evidence.js";
+import { TaskExecutionJournal } from "../tasks/execution-journal.js";
 import { TaskExecutionStreamHub } from "../tasks/execution-stream.js";
 import { createA2aDelegationHandler } from "../tasks/a2a-delegation.js";
 import { createCareerTaskHandler } from "../tasks/http.js";
@@ -148,7 +149,9 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
   });
   const antigravityProvider: AntigravityAcpService =
     opts.antigravityService && firstOwner ? opts.antigravityService : antigravity;
-  const executionStreams = new TaskExecutionStreamHub();
+  const executionStreams = new TaskExecutionStreamHub({
+    journal: new TaskExecutionJournal(principal.id, path.join(root, "task-execution-observations-v1")),
+  });
   const nativeTools = new NativeAccountTools({
     directory: path.join(root, "native-tools-v1"),
     registry: understandingRegistry,

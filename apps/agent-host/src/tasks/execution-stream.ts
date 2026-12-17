@@ -15,13 +15,16 @@ import {
   type AgentToolLocation,
   type AgentToolStatus,
 } from "@better-me/agent-contracts";
+import type { TaskExecutionJournal } from "./execution-journal.js";
 
 const MAX_TASKS_PER_OWNER = 64;
 const MAX_EVENTS_PER_TASK = 256;
+const MAX_SSE_PENDING_BYTES = 1024 * 1024;
 
 type TaskStreamChannel = {
   taskId: string;
   seq: number;
+  reservedThrough: number;
   settled: boolean;
   generation: symbol;
   turn?: { revision: number; started: number; summary?: AgentExecutionSummary; stopReason?: string };
@@ -398,7 +401,17 @@ export class TaskExecutionStreamHub {
   private readonly openResponses = new Map<string, Set<http.ServerResponse>>();
   private closed = false;
 
-  constructor(private readonly options: { now?: () => Date } = {}) {}
+  constructor(private readonly options: { now?: () => Date; journal?: TaskExecutionJournal } = {}) {}
+
+  private durable<T>(operation: () => T): T | undefined {
+    try { return operation(); }
+    catch {
+      // Observe fail-closed; an unavailable auxiliary journal must not abort
+      // the model or advertise a replay position that was never committed.
+      this.close();
+      return undefined;
+    }
+  }
 
   /** Called only after the kernel accepts and persists a new run. */
   prepareTurn(taskId: string, revision = 0): void {
@@ -407,6 +420,7 @@ export class TaskExecutionStreamHub {
     if (revision && channel.turn && revision <= channel.turn.revision) return;
     channel.events.length = 0;
     channel.firstSeq = channel.seq + 1;
+    this.durable(() => this.options.journal?.start(taskId, channel.firstSeq));
     channel.settled = false;
     channel.generation = Symbol();
     channel.updatedAt = (this.options.now?.() ?? new Date()).getTime();
@@ -447,6 +461,7 @@ export class TaskExecutionStreamHub {
       // Standalone adapters outside the kernel still own one complete run.
       channel.events.length = 0;
       channel.firstSeq = channel.seq + 1;
+      this.durable(() => this.options.journal?.start(taskId, channel.firstSeq));
       channel.settled = false;
       channel.generation = Symbol();
     }
@@ -483,14 +498,16 @@ export class TaskExecutionStreamHub {
           .sort((a, b) => a[1].updatedAt - b[1].updatedAt)[0];
         if (oldest) this.channels.delete(oldest[0]);
       }
+      const restored = this.durable(() => this.options.journal?.restore(taskId));
       channel = {
         taskId,
-        seq: 0,
-        settled: false,
+        seq: restored?.seq ?? 0,
+        reservedThrough: restored?.seq ?? 0,
+        settled: restored?.settled ?? false,
         generation: Symbol(),
-        firstSeq: 1,
+        firstSeq: restored?.firstSeq ?? 1,
         updatedAt: (this.options.now?.() ?? new Date()).getTime(),
-        events: [],
+        events: restored?.events ?? [],
         listeners: new Set(),
       };
       this.channels.set(taskId, channel);
@@ -502,12 +519,19 @@ export class TaskExecutionStreamHub {
     if (this.closed) return undefined;
     const channel = this.ensureChannel(taskId);
     const now = this.options.now?.() ?? new Date();
-    const event = AgentExecutionEventSchema.parse({
+    let event = AgentExecutionEventSchema.parse({
       ...payload,
-      seq: ++channel.seq,
+      seq: channel.seq + 1,
       timestamp: now.toISOString(),
       taskId,
     });
+    const journal = this.options.journal;
+    if (journal && !this.durable(() => {
+      if (channel.seq >= channel.reservedThrough) channel.reservedThrough = journal.reserve(taskId, channel.seq, channel.firstSeq);
+      event = journal.record(event);
+      return true;
+    })) return undefined;
+    channel.seq = event.seq;
     channel.updatedAt = now.getTime();
     channel.events.push(event);
     if (channel.events.length > MAX_EVENTS_PER_TASK) {
@@ -525,7 +549,7 @@ export class TaskExecutionStreamHub {
   }
 
   replay(taskId: string, afterSeq = 0): { events: AgentExecutionEvent[]; settled: boolean; latestSeq: number } {
-    const channel = this.channels.get(taskId);
+    const channel = this.channels.get(taskId) ?? (this.options.journal && !this.closed ? this.ensureChannel(taskId) : undefined);
     if (!channel) return { events: [], settled: false, latestSeq: 0 };
     return {
       events: channel.events.filter((ev) => ev.seq > afterSeq),
@@ -558,21 +582,23 @@ export class TaskExecutionStreamHub {
   }): void {
     const { taskId, taskRunning, afterSeq, session, res, isValidLease, ownerStreams } = params;
     if (res.destroyed || res.writableEnded) return;
+    const channel = this.channels.get(taskId) ?? (this.options.journal ? this.ensureChannel(taskId) : undefined);
+    if (this.closed) { res.writeHead(503).end(); return; }
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
+      "Cache-Control": "no-store, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     });
     res.write("retry: 1500\n\n");
 
-    const channel = this.channels.get(taskId);
     const oldest = channel?.events[0]?.seq ?? channel?.firstSeq ?? 1;
     const reset = afterSeq > (channel?.seq ?? 0) || (afterSeq > 0 && afterSeq + 1 < oldest)
       || (!afterSeq && oldest > (channel?.firstSeq ?? 1));
     if (reset) res.write("event: history_reset\ndata: " + JSON.stringify({ cursor: channel?.seq ?? 0 }) + "\n\n");
     const snapshot = this.replay(taskId, reset ? 0 : afterSeq);
     for (const ev of snapshot.events) {
+      if (res.writableLength > MAX_SSE_PENDING_BYTES) { res.destroy(); return; }
       if (!res.destroyed && !res.writableEnded) {
         res.write(encodeExecutionSseEvent(ev));
       }
@@ -628,6 +654,11 @@ export class TaskExecutionStreamHub {
     unsubscribe = this.subscribe(taskId, (ev) => {
       if (ev.seq <= lastSentSeq) return;
       lastSentSeq = ev.seq;
+      if (res.writableLength > MAX_SSE_PENDING_BYTES) {
+        cleanup(false);
+        res.destroy();
+        return;
+      }
       if (!res.destroyed && !res.writableEnded) {
         res.write(encodeExecutionSseEvent(ev));
       }
@@ -662,5 +693,6 @@ export class TaskExecutionStreamHub {
       channel.listeners.clear();
     }
     this.channels.clear();
+    try { this.options.journal?.close(); } catch { /* The task journal is independent. */ }
   }
 }

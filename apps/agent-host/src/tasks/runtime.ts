@@ -487,9 +487,18 @@ export function createCareerTaskRuntimeResolver(deps: {
         signal,
       });
     };
+    const localRestartProof = runtime.kind === "model" && binding.location === "local"
+      && runtime.modelSettings.provider === "ollama"
+      && /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):11434\/v1\/?$/u.test(runtime.modelSettings.baseUrl ?? "")
+      ? async () => {
+        const proof = await verifyRuntimeLocalExecution(runtime, {
+          verifyLocalOllama: deps.verifyLocalOllama, signal: AbortSignal.timeout(3500),
+        });
+        return proof.verifiedLocal ? proof.fingerprint : undefined;
+      } : undefined;
     // Built-in adapters consume the Host protocol. An injected reasoner owns
     // its wire format and can offer a delivery plan in its regular decision.
-    return { runtimeFingerprint, release, accountClosingId, supportsChatPlanning: !deps.reasoner, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>) => {
+    return { runtimeFingerprint, localRestartProof, release, accountClosingId, supportsChatPlanning: !deps.reasoner, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
         if (phase === "employer_discovery" && !supportsEmployerDiscoveryRuntime(binding)) {

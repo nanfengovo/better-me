@@ -753,8 +753,10 @@ test("End-to-end Antigravity ACP HTTP routes, controlled free_chat task executio
     assert.ok(sseEvents.some((e) => e.type === "phase" && e.phase === "thinking"));
     assert.ok(sseEvents.some((e) => e.type === "thought_delta" && e.text.includes("分布式架构")));
     assert.ok(sseEvents.some((e) => e.type === "plan_update" && e.entries.length === 2));
-    assert.ok(sseEvents.some((e) => e.type === "tool_call" && e.toolCall.name === "read_file" && e.toolCall.kind === "read"));
-    assert.ok(sseEvents.some((e) => e.type === "tool_call_update" && e.toolCallId === "call_read_1" && e.status === "completed"));
+    const readStart = sseEvents.find((e) => e.type === "tool_call" && e.toolCall.name === "read_file" && e.toolCall.kind === "read");
+    assert.ok(readStart?.type === "tool_call");
+    assert.notEqual(readStart.toolCall.toolCallId, "call_read_1");
+    assert.ok(sseEvents.some((e) => e.type === "tool_call_update" && e.toolCallId === readStart.toolCall.toolCallId && e.status === "completed"));
     assert.ok(sseEvents.some((e) => e.type === "tool_call" && e.toolCall.status === "denied"));
     assert.ok(sseEvents.some((e) => e.type === "usage_update" && e.usedTokens === 2450));
     assert.ok(sseEvents.some((e) => e.type === "text_delta"));
