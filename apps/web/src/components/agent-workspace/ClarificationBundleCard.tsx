@@ -11,6 +11,7 @@ export interface ClarificationBundleCardProps {
   summary?: string;
   questions: ClarificationQuestion[];
   submitLabel?: string;
+  answersOnly?: boolean;
   isDark: boolean;
   t: TranslateFn;
   disabled?: boolean;
@@ -24,21 +25,25 @@ export function formatClarificationResponse(
   freeTexts: Readonly<Record<string, string>>,
   skipped: Readonly<Record<string, boolean>>,
   t: TranslateFn,
+  answersOnly = false,
 ): string {
   const lines = questions.map((question, index) => {
     const num = index + 1;
     const prefix = `${num}. ${question.prompt.replace(/[?？。.：:]+$/, "")}${t("：", ": ")}`;
     if (skipped[question.id]) {
-      return prefix + t("暂时跳过", "Skipped for now");
+      return answersOnly ? "" : prefix + t("暂时跳过", "Skipped for now");
     }
     const pickedLabels = (selectedIds[question.id] ?? [])
       .map((optionId) => question.options.find((opt) => opt.id === optionId)?.label)
       .filter((label): label is string => Boolean(label));
     const note = (freeTexts[question.id] ?? "").trim();
+    // The questions themselves can reveal information inferred from the resume.
+    if (answersOnly) return [...pickedLabels, note].filter(Boolean).join("\n");
     const choices = pickedLabels.join(t("、", ", "));
     if (choices && note) return prefix + choices + t(`（补充：${note}）`, ` (Note: ${note})`);
     return prefix + (choices || note || t("暂未填写", "Not specified"));
   });
+  if (answersOnly) return lines.filter(Boolean).join("\n");
   return `${t("以下是我的澄清回答：", "Here are my clarification answers:")}\n${lines.join("\n")}`;
 }
 
@@ -63,6 +68,7 @@ export function ClarificationBundleCard({
   summary,
   questions,
   submitLabel,
+  answersOnly = false,
   isDark,
   t,
   disabled = false,
@@ -84,6 +90,7 @@ export function ClarificationBundleCard({
     return hasChoice || hasText;
   };
   const answeredCount = normalizedQuestions.filter((q) => isQuestionAnswered(q) || Boolean(skipped[q.id])).length;
+  const canSubmit = answersOnly ? normalizedQuestions.some(isQuestionAnswered) : answeredCount > 0;
   const progressRatio = normalizedQuestions.length > 0 ? Math.min(1, answeredCount / normalizedQuestions.length) : 0;
   const allAnswered = normalizedQuestions.length > 0 && answeredCount === normalizedQuestions.length;
 
@@ -125,8 +132,9 @@ export function ClarificationBundleCard({
   };
 
   const handleSubmit = async () => {
-    if (!onSubmit || disabled || submitting || isSubmitted || answeredCount === 0) return;
-    const formatted = formatClarificationResponse(normalizedQuestions, selectedIds, freeTexts, skipped, t);
+    if (!onSubmit || disabled || submitting || isSubmitted || !canSubmit) return;
+    const formatted = formatClarificationResponse(normalizedQuestions, selectedIds, freeTexts, skipped, t, answersOnly);
+    if (!formatted) return;
     setSubmitting(true);
     setSubmitError(null);
     try {
@@ -316,7 +324,7 @@ export function ClarificationBundleCard({
               <div className="clarify-footer-actions">
                 <button
                   type="button"
-                  disabled={disabled || submitting || answeredCount === 0}
+                  disabled={disabled || submitting || !canSubmit}
                   onClick={() => void handleSubmit()}
                   className="clarify-submit"
                 >

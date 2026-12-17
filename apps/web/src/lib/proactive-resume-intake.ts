@@ -3,7 +3,7 @@ import { extractMetricFromText, resolveResumeFactBase, type FactBase, type FactO
 import type { ClarificationQuestion } from "../services/agent-client";
 import { loadSensitiveTermRules, scanResumeSensitiveTerms, type SensitiveTermRule } from "./local-privacy-guard";
 import { buildCareerDiagnosticSnapshot } from "./resume-agent-context";
-import { crossAuditResumeAgainstRepos, type DetailedRepoCrossAudit } from "./resume-forensic-audit";
+import { crossAuditResumeAgainstRepos, redactProjectMetadata, type DetailedRepoCrossAudit } from "./resume-forensic-audit";
 
 export type ProactiveFindingSeverity = "high" | "medium";
 
@@ -46,6 +46,7 @@ export interface ProactiveResumeIntake {
   questions: ClarificationQuestion[];
   /** Pure 0-token offline cross-repo evaluator (non-serialized by JSON.stringify). */
   crossAuditRepos?: (repos: readonly HarvestedProjectEvidence[]) => DetailedRepoCrossAudit;
+  redactProjects: (repos: readonly HarvestedProjectEvidence[]) => HarvestedProjectEvidence[];
 }
 
 type TranslateFn = (zh: string, en: string) => string;
@@ -461,6 +462,7 @@ export function buildProactiveResumeIntake(
     factAuditItems,
     questions,
     crossAuditRepos: (repos) => crossAuditResumeAgainstRepos(resolved, repos),
+    redactProjects: (repos) => redactProjectMetadata(repos, resolved),
   };
 }
 
@@ -507,18 +509,19 @@ export function buildProactiveStrategyPrompt(
     .join("\n");
 
   // Send the selected summaries in the per-turn context only. User text lives across sharing changes.
-  const verifiedCount = extras?.harvestedProjects?.filter((p) => p.sourceVerified).length ?? 0;
-  const repoSummary = extras?.harvestedProjects?.length
-    ? verifiedCount > 0
-      ? t(
-          `本轮已在加密上下文附带 ${extras.harvestedProjects.length} 个经本机只读源码取证的工程档案（含真实语言占比、Git 时间线与工程机制信号；请严格区分本人贡献、仿真测试指标与未提交工作区，开展跨仓库交叉诊断、遗漏高价值项目增补与三赛道作品重排）。`,
-          `${extras.harvestedProjects.length} read-only source-inspected local engineering dossiers are attached in turn context (with language breakdown, Git timeline, and mechanism signals; perform cross-repo triangulation, surface omitted projects, and propose 3-track portfolio ordering while distinguishing personal scope, simulation benchmarks, and dirty worktrees).`,
-        )
-      : t(
-          `本轮另附 ${extras.harvestedProjects.length} 个本机项目摘要，仅作线索。源码、个人分工和实际效果有待核对。`,
-          `${extras.harvestedProjects.length} local project summaries are provided for this turn. Source, personal contribution and outcomes are unverified.`,
-        )
-    : "";
+  const projects = extras?.harvestedProjects ?? [];
+  const verifiedCount = projects.filter(p => p.sourceVerified && p.sourceFileCount).length;
+  const unverifiedCount = projects.length - verifiedCount;
+  const repoSummary = [
+    verifiedCount && t(
+      `本轮附带 ${verifiedCount} 个经本机只读源码核验的项目档案。请区分仓库线索、本人贡献、仿真测试指标与未提交修改。`,
+      `${verifiedCount} source-inspected project dossiers attached. Distinguish repository leads from personal contributions, simulated results and uncommitted changes.`,
+    ),
+    unverifiedCount && t(
+      `另有 ${unverifiedCount} 个未核验源码的项目摘要，仅作线索。个人分工和实际效果有待核对。`,
+      `${unverifiedCount} additional project summaries have unverified sources. Treat them only as leads and check ownership and outcomes.`,
+    ),
+  ].filter(Boolean).join(" ");
 
   return [
     t(

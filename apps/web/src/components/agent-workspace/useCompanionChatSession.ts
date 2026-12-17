@@ -280,7 +280,8 @@ export function useCompanionChatSession({
         return false;
       }
 
-      const effectiveShareResume = !handoff && (shareResumeContext || Boolean(options?.authorizeResumeShare));
+      const answersOnly = options?.authorizeResumeShare === false;
+      const effectiveShareResume = !handoff && (options?.authorizeResumeShare ?? shareResumeContext);
       if (options?.authorizeResumeShare && !shareResumeContext) {
         setShareResumeContext(true);
       }
@@ -294,7 +295,7 @@ export function useCompanionChatSession({
         if (customPrompt && !isolatedFollowUp) setChatDraft((current) => current || textToSend);
         return false;
       }
-      const includeFolders = customPrompt === undefined && !handoff && investigation.selected.length > 0;
+      const includeFolders = !answersOnly && customPrompt === undefined && !handoff && investigation.selected.length > 0;
       if (includeFolders && requestedAction) {
         setChatNotice(t("目录调查需单独发送。请移除目录，或编辑草稿改为普通提问。", "Send folder investigation separately. Remove folders or edit the draft into a regular question."));
         return false;
@@ -303,7 +304,7 @@ export function useCompanionChatSession({
         setChatNotice(t("目录调查暂时只支持文字。请将图片和项目目录分开发送。", "Send images separately. Folder investigation currently supports text only."));
         return false;
       }
-      const search = !includeFolders && !handoff && !requestedAction && !isolatedFollowUp && !options?.clarificationReply && !references.length && !attachments.length
+      const search = !answersOnly && !includeFolders && !handoff && !requestedAction && !isolatedFollowUp && !options?.clarificationReply && !references.length && !attachments.length
         ? routeJobSearch(textToSend, !customPrompt, chatMessages) : undefined;
       if (search === "website" && onOpenJobSearch) {
         onOpenJobSearch(textToSend);
@@ -348,7 +349,7 @@ export function useCompanionChatSession({
         setChatAttachmentError(modelImageCapabilityDescription(imageCapability, t));
         return false;
       }
-      const history = activeThreadId && !chatMessages.length
+      const history = answersOnly || (activeThreadId && !chatMessages.length)
         ? []
         : syncedTaskHistoryRef.current
           ? syncedTaskHistoryRef.current.messages
@@ -423,7 +424,7 @@ export function useCompanionChatSession({
         const produce = async (signal: AbortSignal, sharedText = ""): Promise<ChatMessage> => {
           taskRuntime.assertSelected();
           // Inventory summaries are shared only through the explicit intake submission.
-          const effectiveProjects = handoff ? [] : options?.harvestedProjectsOverride ?? [];
+          const effectiveProjects = effectiveShareResume ? options?.harvestedProjectsOverride ?? [] : [];
           const resumeEditContext =
             effectiveShareResume && factBase && resumeView
               ? createResumeAgentContext(factBase, resumeView, resume ?? undefined, undefined, effectiveProjects)
@@ -484,12 +485,12 @@ export function useCompanionChatSession({
                     : account
                       ? `ChatGPT · ${selection?.model}`
                       : `${llmConfig.provider} · ${llmConfig.model}`,
-                shareMemories: !handoff && shareAgentMemory,
+                shareMemories: !answersOnly && !handoff && shareAgentMemory,
                 resumeShared: effectiveShareResume,
                 messageIds,
               },
               async (signal, shared) => {
-                const result = await produce(AbortSignal.any([signal, controller.signal]), shared.text);
+                const result = await produce(AbortSignal.any([signal, controller.signal]), answersOnly ? "" : shared.text);
                 messageIds.reply = result.id;
                 return result;
               },

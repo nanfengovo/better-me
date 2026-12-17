@@ -514,10 +514,12 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
             onMountedProjectsChange={onMountedProjectsChange}
             onDismiss={onDismissIntake}
             onSubmitAnswers={async (formattedAnswers, authorizeResumeShare, extras) => {
-              const promptText = buildProactiveStrategyPrompt(proactiveIntake, formattedAnswers, t, extras);
+              const promptText = authorizeResumeShare
+                ? buildProactiveStrategyPrompt(proactiveIntake, formattedAnswers, t, extras)
+                : formattedAnswers;
               const sent = await onSendChat(promptText, {
                 authorizeResumeShare,
-                harvestedProjectsOverride: extras.harvestedProjects,
+                ...(authorizeResumeShare ? { harvestedProjectsOverride: extras.harvestedProjects } : {}),
               });
               if (sent) onIntakeSubmitted(formattedAnswers);
               return sent;

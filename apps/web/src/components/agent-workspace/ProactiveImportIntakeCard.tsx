@@ -60,7 +60,7 @@ export function ProactiveImportIntakeCard({
   onDismiss,
 }: ProactiveImportIntakeCardProps) {
   const [diagExpanded, setDiagExpanded] = useState(true);
-  const [includeResumeOnSubmit, setIncludeResumeOnSubmit] = useState(true);
+  const [consent, setConsent] = useState({ shared: shareResumeContext, enabled: true });
   const [localDecisions, setLocalDecisions] = useState<Record<string, FactAuditQuickDecision>>({});
   const [repoDirInput, setRepoDirInput] = useState("~/Documents/Code");
   const [repoScannerOpen, setRepoScannerOpen] = useState(false);
@@ -71,7 +71,11 @@ export function ProactiveImportIntakeCard({
 
   const decisions = controlledDecisions ?? localDecisions;
   const mountedProjects = controlledProjects ?? localMountedProjects;
-  const effectiveShare = shareResumeContext || includeResumeOnSubmit;
+  // Follow changes in the header, including revocation of a previous grant.
+  if (consent.shared !== shareResumeContext) {
+    setConsent({ shared: shareResumeContext, enabled: shareResumeContext });
+  }
+  const effectiveShare = consent.enabled;
 
   const setProjects = (next: HarvestedProjectEvidence[]) => {
     if (onMountedProjectsChange) onMountedProjectsChange(next);
@@ -83,15 +87,20 @@ export function ProactiveImportIntakeCard({
     onFactAuditDecision?.(item, decision);
   };
 
-  const handleScanLocalDir = async () => {
-    if (!repoDirInput.trim() || scanningRepos) return;
-    setScanningRepos(true);
+  const resetScan = () => {
     setRepoScanError("");
+    setScannedCandidates([]);
+    if (mountedProjects.length) setProjects([]);
+  };
+
+  const handleScanLocalDir = async () => {
+    if (!repoDirInput.trim() || scanningRepos || busy) return;
+    resetScan();
+    setScanningRepos(true);
     try {
       const redactTerms = loadSensitiveTermRules().map((r) => r.term);
       const res = await scanLocalProjectDirectory(repoDirInput.trim(), redactTerms);
-      setScannedCandidates(res.projects);
-      setProjects([]);
+      setScannedCandidates(intake.redactProjects(res.projects));
       if (res.projects.length === 0) {
         setRepoScanError(t("该路径下未识别到常见工程清单（.csproj / package.json / pyproject.toml）。", "No project manifests (.csproj / package.json / pyproject.toml) found under that folder."));
       }
@@ -112,15 +121,18 @@ export function ProactiveImportIntakeCard({
     [intake, scannedCandidates],
   );
 
-  const handleSelectRecommendedRepos = () => {
-    if (!scannedCandidates.length) return;
-    const recSet = new Set(liveRepoCrossAudit?.recommendedRepoIds ?? []);
-    const picked = (recSet.size > 0
-      ? scannedCandidates.filter((p) => recSet.has(p.id))
-      : scannedCandidates
-    ).slice(0, 24);
-    setProjects(picked);
-  };
+  const recSet = new Set(liveRepoCrossAudit?.recommendedRepoIds ?? []);
+  const recommendations = scannedCandidates.filter(project =>
+    project.sourceVerified && project.sourceFileCount && recSet.has(project.id) &&
+    !mountedProjects.some(selected => selected.id === project.id),
+  );
+  const auditGroups = liveRepoCrossAudit ? [
+    liveRepoCrossAudit.omittedHighValueProjects,
+    liveRepoCrossAudit.understatedMechanisms,
+    liveRepoCrossAudit.stackAndTimelineMismatches,
+  ] : [];
+  const visibleFindings = auditGroups.flatMap(group => group.slice(0, 2));
+  const moreFindings = auditGroups.flatMap(group => group.slice(2));
 
   return (
     <section
@@ -288,7 +300,8 @@ export function ProactiveImportIntakeCard({
                   <input
                     type="text"
                     value={repoDirInput}
-                    onChange={(e) => setRepoDirInput(e.target.value)}
+                    disabled={scanningRepos || busy}
+                    onChange={(e) => { resetScan(); setRepoDirInput(e.target.value); }}
                     placeholder="~/Documents/Code"
                     aria-label={t("本机项目文件夹路径", "Local project directory path")}
                     className="proactive-repo-input"
@@ -316,12 +329,12 @@ export function ProactiveImportIntakeCard({
                       <div className="proactive-repo-toolbar-actions">
                         <button
                           type="button"
-                          disabled={busy || scanningRepos}
-                          onClick={handleSelectRecommendedRepos}
+                          disabled={busy || scanningRepos || recommendations.length === 0 || mountedProjects.length >= 24}
+                          onClick={() => setProjects([...mountedProjects, ...recommendations].slice(0, 24))}
                           className="proactive-repo-quick-btn"
                           data-testid="select-recommended-repos-btn"
                         >
-                          {t("一键勾选高价值推荐项目", "Select high-value projects")}
+                          {recSet.size ? t("一键勾选高价值推荐项目", "Select high-value projects") : t("暂无已核验推荐，可逐项选择", "No verified recommendations. Choose individually.")}
                         </button>
                         {mountedProjects.length > 0 && (
                           <button
@@ -336,25 +349,18 @@ export function ProactiveImportIntakeCard({
                       </div>
                     </li>
 
-                    {liveRepoCrossAudit &&
-                      (liveRepoCrossAudit.omittedHighValueProjects.length > 0 ||
-                        liveRepoCrossAudit.stackAndTimelineMismatches.length > 0 ||
-                        liveRepoCrossAudit.understatedMechanisms.length > 0) && (
-                        <li className="proactive-repo-cross-audit" data-testid="proactive-repo-cross-audit">
-                          <div className="proactive-repo-cross-title">
-                            {t("本机 0 额度跨仓库交叉互证发现：", "Instant 0-token cross-repo findings:")}
-                          </div>
-                          <ul>
-                            {[
-                              ...liveRepoCrossAudit.omittedHighValueProjects.slice(0, 2),
-                              ...liveRepoCrossAudit.stackAndTimelineMismatches.slice(0, 2),
-                              ...liveRepoCrossAudit.understatedMechanisms.slice(0, 2),
-                            ].map((line, idx) => (
-                              <li key={idx}>{line}</li>
-                            ))}
-                          </ul>
-                        </li>
-                      )}
+                    {visibleFindings.length > 0 && (
+                      <li className="proactive-repo-cross-audit" data-testid="proactive-repo-cross-audit">
+                        <div className="proactive-repo-cross-title">
+                          {t("本机发现的项目线索，待本人确认", "Local project leads to confirm")}
+                        </div>
+                        <ul>{visibleFindings.map((line, idx) => <li key={idx}>{line}</li>)}</ul>
+                        {moreFindings.length > 0 && <details>
+                          <summary>{t(`再看 ${moreFindings.length} 条线索`, `Show ${moreFindings.length} more`)}</summary>
+                          <ul>{moreFindings.map((line, idx) => <li key={idx}>{line}</li>)}</ul>
+                        </details>}
+                      </li>
+                    )}
 
                     {scannedCandidates.map((proj) => {
                       const active = mountedProjects.some((p) => p.id === proj.id);
@@ -380,12 +386,12 @@ export function ProactiveImportIntakeCard({
                             <div className="min-w-0 flex-1 space-y-1">
                               <div className="proactive-repo-name">
                                 <strong>{proj.name}</strong>
-                                {proj.sourceVerified && (
+                                {proj.sourceVerified && Boolean(proj.sourceFileCount) && (
                                   <small>{t("源码结构已核验", "Source verified")}</small>
                                 )}
                                 {proj.publicRepoUrl && <small>{t("含公开仓库地址", "Public repo URL")}</small>}
                                 {testCases > 0 && (
-                                  <small>{t(`${testCases} 项单测`, `${testCases} tests`)}</small>
+                                  <small>{t(`检出 ${testCases} 项测试，未执行`, `${testCases} tests found, not run`)}</small>
                                 )}
                                 {dirtyGit && (
                                   <span className="proactive-repo-dirty-tag">
@@ -433,7 +439,7 @@ export function ProactiveImportIntakeCard({
             disabled={busy}
             onChange={(event) => {
               const checked = event.target.checked;
-              setIncludeResumeOnSubmit(checked);
+              setConsent({ shared: shareResumeContext, enabled: checked });
               if (!checked && shareResumeContext) {
                 onShareResumeContextChange(false);
               }
@@ -452,25 +458,33 @@ export function ProactiveImportIntakeCard({
       <div className="proactive-intake-clarify">
         <ClarificationBundleCard
           cardKey={`proactive-intake:${intake.fileName ?? "active"}`}
-          title={t("再确认这 4 个求职红线问题，一次出齐策略与双语简历", "Confirm 4 career constraints to generate strategy & bilingual refactor")}
-          summary={t(
+          title={effectiveShare
+            ? t("再确认这 4 个求职红线问题，一次出齐策略与双语简历", "Confirm 4 career constraints to generate strategy & bilingual refactor")
+            : t("确认求职偏好", "Confirm career preferences")}
+          summary={effectiveShare ? t(
             "不用写长文，点选即可；提交后 Agent 会严格按上方核实的归属度与指标边界生成双语重构对比台与伴生面试口径。",
             "Pick the chips that fit; the Agent will honor your verified fact & ownership boundaries to generate a bilingual refactor plan.",
+          ) : t(
+            "仅发送你选择的答案和补充说明。简历、诊断、核查结论和项目资料保留在本机。",
+            "Only your selections and notes will be sent. Resume data, diagnostics, audit decisions and projects stay on this device.",
           )}
           questions={intake.questions}
-          submitLabel={t("提交并生成专属策略方案", "Generate strategy & bilingual refactor")}
+          answersOnly={!effectiveShare}
+          submitLabel={effectiveShare
+            ? t("提交并生成专属策略方案", "Generate strategy & bilingual refactor")
+            : t("仅发送回答", "Send answers only")}
           isDark={isDark}
           t={t}
-          disabled={busy}
+          disabled={busy || scanningRepos}
           submittedSummary={submittedSummary}
           onSubmit={async (_key, formattedAnswers) => {
+            if (scanningRepos) return false;
             if (effectiveShare && !shareResumeContext) {
               onShareResumeContextChange(true);
             }
-            const factAuditSummary = formatFactAuditDecisionSummary(intake.factAuditItems, decisions, t);
             return onSubmitAnswers(formattedAnswers, effectiveShare, {
-              factAuditSummary,
-              harvestedProjects: mountedProjects,
+              factAuditSummary: effectiveShare ? formatFactAuditDecisionSummary(intake.factAuditItems, decisions, t) : "",
+              harvestedProjects: effectiveShare ? intake.redactProjects(mountedProjects) : [],
             });
           }}
         />
