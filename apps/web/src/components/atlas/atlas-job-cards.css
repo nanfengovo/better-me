@@ -1,0 +1,49 @@
+/* Keep location precision visible even when the address needs truncation. */
+.atlas-journey .atlas-job-card .atlas-card-address,
+.atlas-journey .atlas-job-card .atlas-card-company-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+.atlas-journey .atlas-job-card .atlas-card-precision {
+  flex: none;
+  line-height: 1.4;
+  font-size: 11.5px;
+  color: var(--journey-hint);
+  border-inline-start: 1px solid var(--journey-line);
+  margin-inline-start: 3px;
+  padding-inline-start: 7px;
+}
+.atlas-journey .atlas-job-card .job-source-badges {
+  margin-top: 0;
+}
+.atlas-journey .atlas-job-card .atlas-record-update {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--journey-hint);
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* Preserve the source disclosure for assistive technology alongside the update date. */
+.atlas-journey .atlas-job-card .atlas-source-with-update .job-publication-badge[data-publication-status="unknown"][data-publication-precision="unknown"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.atlas-journey .atlas-job-card .atlas-work-claim {
+  color: var(--journey-accent);
+  background: var(--journey-tint);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-weight: 550;
+}
+.atlas-journey .atlas-job-card :is(.atlas-badge-commute, .atlas-badge-distance) {
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+}

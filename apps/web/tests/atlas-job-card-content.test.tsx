@@ -58,7 +58,7 @@ test("English badges distinguish missing, conflicting and normalized amounts wit
   const { item } = await fixture();
   const missing = { ...item, salary: undefined, salarySelection: undefined, salaryCandidates: [] } as unknown as typeof item;
   assert.equal(formatCardSalaryRMB(missing, "en").label, "Salary undisclosed");
-  assert.equal(formatCardDistance({ ...item, distance: undefined }, false, "en").label, "Home not set");
+  assert.equal(formatCardDistance({ ...item, distance: undefined }, false, "en").label, "Reference point not set");
   assert.equal(formatCardPublication(missing, [], undefined, "en").label, "Publication unknown");
   const disclosed = { ...item, salary: { ...item.salary!, cnyAnnual: { currency: "CNY" as const, min: 120000, max: 240000 } } };
   const before = JSON.stringify(disclosed);
@@ -76,14 +76,14 @@ test("card reading content stays cached for parent selection, filters and curren
   const card = await render(props);
   const before = card.innerHTML;
   assert.equal(presentations, 1);
-  assert.equal(countries, 0);
+  assert.equal(countries, 1, "the verified controller is resolved once per card");
   for (let index = 0; index < 10; index++) {
     await render(props, { selected: index % 2 === 1, filtersOpen: index % 2 === 0, originalCurrency: index % 2 === 1 });
   }
   assert.equal(card.getAttribute("aria-expanded"), "true", "the parent still updates selection immediately");
   assert.equal(card.innerHTML, before, "reading content and RMB card salary preserve their established semantics");
   assert.equal(presentations, 1, "parent-only state never calls the real listing presenter again");
-  assert.equal(countries, 0, "parent-only state never rebuilds static country labels");
+  assert.equal(countries, 1, "parent-only state never rebuilds static country labels");
   assert.equal(dom.document.querySelectorAll("button").length, 1, "the content seam adds no nested button or interaction owner");
 });
 
@@ -106,7 +106,7 @@ test("raw keyword changes update the rule match fragment without rebuilding head
   assert.equal(card.querySelector(".atlas-job-salary"), salary);
   assert.equal(card.querySelector(".atlas-card-hint"), disclosure);
   assert.equal(presentations, 1);
-  assert.equal(countries, 0);
+  assert.equal(countries, 1, "the verified controller is resolved once per card");
 });
 
 test("a source city-only location retains its more specific published text without claiming an office address", async () => {
@@ -168,4 +168,76 @@ test("foreign decision signal badges render with verbatim quote tooltips without
   const firstBadge = renderedSignals[0];
   await render({ ...props, keyword: "Platform" });
   assert.equal(card.querySelector(".atlas-badge-signal"), firstBadge, "keyword updates must not rebuild static signal badges");
+});
+
+test("unpublished jobs disclose record updates separately and preserve publication conflicts and source dates", async () => {
+  const props = await fixture();
+  const item = { ...props.item, job: { ...props.item.job, updatedAt: "2026-10-27T20:00:00Z" } };
+  const presentListing = createAtlasListingPresenter(props.data, { now: "2026-10-28T00:00:00Z", timeZone: "Asia/Shanghai" });
+  const card = await render({ ...props, item, presentListing });
+  assert.equal(card.querySelector(".atlas-record-update")?.textContent, "记录更新 2026-10-28");
+  assert.equal(card.querySelector(".atlas-record-update")?.getAttribute("datetime"), item.job.updatedAt);
+  assert.equal(card.querySelector(".atlas-source-with-update [data-publication-status=unknown]")?.textContent, "发布时间未知");
+  const { formatAtlasPublication } = await import("../src/components/atlas/presentation");
+  for (const publishedRaw of ["2025-01-12", "2028-02-30", "周二"]) {
+    const publication = formatAtlasPublication({ publishedRaw }, { now: "2026-10-28T00:00:00Z" });
+    await render({ ...props, item, presentListing: job => presentListing(job).map(value => ({ ...value, publication })) });
+    assert.equal(card.querySelector(".atlas-record-update"), null);
+    assert.equal(card.querySelector(".job-publication-badge")?.textContent, publication.label);
+  }
+});
+
+test("card separates city references, unlocated street text, street coordinates, mixed locations and remote eligibility", async () => {
+  const props = await fixture();
+  const { item } = props;
+  const card = await render(props);
+  const precision = () => card.querySelector(".atlas-card-precision")?.textContent;
+  assert.equal(precision(), "城市参考");
+  const source = item.locations[0]!;
+  const city = { ...source, coordinates: undefined };
+  await render({ ...props, item: { ...item, locations: [city] } });
+  assert.equal(precision(), "仅城市");
+  await render({ ...props, item: { ...item, locations: [city], mapReferences: [{
+    locationId: city.id, locationFingerprint: "a".repeat(64), placeId: "city-test", label: city.city!, countryCode: city.countryCode!,
+    coordinates: source.coordinates!, precision: "city", estimated: true, coordinateMeaning: "populated-place-reference-point",
+    providerId: "test", datasetVersion: "1", sourceRecordUrl: "https://example.invalid/test",
+  }] } });
+  assert.equal(precision(), "城市参考");
+  assert.equal(card.querySelector(".atlas-badge-distance"), null);
+  const street = { ...source, precision: "street" as const, streetAddress: "演示街道" };
+  await render({ ...props, item: { ...item, locations: [{ ...street, coordinates: undefined }] } });
+  assert.equal(precision(), "街址待定位");
+  await render({ ...props, item: { ...item, locations: [street] } });
+  assert.equal(precision(), "街道级");
+  await render({ ...props, item: { ...item, locations: [{ ...street, kind: "unknown" }] } });
+  assert.equal(precision(), "街址待定位");
+  await render({ ...props, item: { ...item, locations: [{ ...street, verification: "conflicting" }] } });
+  assert.equal(precision(), "地点有冲突");
+  await render({ ...props, item: { ...item, locations: [street, { ...source, id: "city" }] } });
+  assert.equal(precision(), "多种精度");
+  await render({ ...props, hasAnchor: true, item: { ...item, job: { ...item.job, workMode: "remote" } } });
+  assert.equal(precision(), "远程范围");
+  assert.equal(card.querySelector(".atlas-badge-distance"), null);
+});
+
+test("work conditions come from the posting and conflicting or missing evidence clears them", async () => {
+  const props = await fixture();
+  const { item } = props;
+  const card = await render({ ...props, item: { ...item, job: { ...item.job, workMode: "hybrid", description: "周末双休，无需出差。" } } });
+  assert.deepEqual([...card.querySelectorAll(".atlas-work-claim")].map(el => el.textContent), ["混合办公", "双休", "少出差"]);
+  await render({ ...props, item: { ...item, job: { ...item.job, description: "周末双休，实际为大小周。每月频繁出差。" } } });
+  assert.equal(card.querySelector(".atlas-work-claim"), null);
+});
+
+test("controller chip exposes verified control and joint origins without guessing from the work location", async () => {
+  const props = await fixture();
+  const { classification } = props.item.color;
+  const withControl = (patch: Partial<typeof classification>) => render({ ...props, item: { ...props.item,
+    color: { ...props.item.color, classification: { ...classification, ...patch } } } });
+  const verified = await withControl({ status: "verified", jurisdictions: ["US"], jointControl: false, jurisdictionComplete: true });
+  assert.match(verified.querySelector(".atlas-card-controller")?.textContent ?? "", /US.*控股/);
+  const joint = await withControl({ status: "verified", jurisdictions: ["DE", "US"], jointControl: true });
+  assert.match(joint.querySelector(".atlas-card-controller")?.textContent ?? "", /DE.*US.*共同控制/);
+  const unknown = await withControl({ status: "unknown", jurisdictions: ["US"] });
+  assert.equal(unknown.querySelector(".atlas-card-controller"), null);
 });

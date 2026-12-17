@@ -1,6 +1,7 @@
 import { memo, startTransition, useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { MapPin } from "lucide-react";
 import type { JobSearchItem } from "@better-me/opportunities";
+import { AtlasJobContext, AtlasSavedAction } from "../AtlasCareerBridge";
 import { AtlasJobCardContent } from "../AtlasJobCardContent";
 import type { CardCommuteBadge } from "../card-badges";
 import type { ClientPipelineProgress } from "../harvest-pipeline";
@@ -124,7 +125,9 @@ const AtlasJobCardRow = memo(function AtlasJobCardRow({
         onDoubleClick={() => { onLocate(item); }}
       >
         <AtlasJobCardContent item={item} presentListing={presentListing} data={data} hasAnchor={hasAnchor} commuteBadge={commuteBadge} keyword={keyword} countryName={resolveCountryName} />
+        <AtlasJobContext item={item} />
       </button>
+      <AtlasSavedAction item={item} compact />
       <button type="button" className="atlas-job-locate" aria-label={"在地图定位：" + item.job.title.value} title="在地图定位；未披露坐标时先核对地点" onClick={() => onLocate(item)}><MapPin size={16} aria-hidden="true" /></button>
     </div>
   );

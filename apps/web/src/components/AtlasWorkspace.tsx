@@ -52,6 +52,7 @@ import "./atlas/atlas-precision.css";
 import "./atlas/atlas-spatial-craft.css";
 import "./atlas/atlas-map-focus.css";
 import "./atlas/atlas-journey.css";
+import "./atlas/atlas-job-cards.css";
 import "./atlas/atlas-reading.css";
 import { emitShellEvent } from "../lib/shell-bus";
 import { AtlasCareerBridge, AtlasSaveReceipt } from "./atlas/AtlasCareerBridge";
