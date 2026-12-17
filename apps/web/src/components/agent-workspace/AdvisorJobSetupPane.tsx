@@ -125,7 +125,7 @@ export function AdvisorJobSetupPane({
   const safeExtractedLinkUrl = toSafeHttpUrl(extractJobLink(linkInputValue));
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+    <div className="advisor-setup flex-1 flex flex-col min-h-0 overflow-hidden">
       <PageHeader
         compact
         headingLevel={3}
@@ -149,7 +149,52 @@ export function AdvisorJobSetupPane({
         }
       />
 
-      <div className="flex-1 min-h-0 overflow-y-auto agent-custom-scrollbar p-5 space-y-4">
+      <div className="advisor-setup-body flex-1 min-h-0 overflow-y-auto agent-custom-scrollbar">
+        <div className="advisor-setup-editor">
+          <div className="advisor-jd-section">
+            <div className="advisor-field-head">
+              <label className="advisor-field-label">
+                <span>{t("岗位完整 JD 文本", "Job Description")}</span>
+                <span className="advisor-field-badge">{t("必填", "Required")}</span>
+              </label>
+              <div className="flex items-center gap-2">
+                {inputDescription.trim().length > 0 && (
+                  <span className="advisor-char-pill">
+                    {inputDescription.trim().length} {t("字符", "chars")}
+                  </span>
+                )}
+                {sourcePlatform && (
+                  <span className="advisor-source-pill">
+                    {sourcePlatform} {sourceUrl ? "· 已关联链接" : ""}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {isJdLinkOnly(inputDescription) && (
+              <div className="advisor-link-detect-banner">
+                <span className="flex items-center gap-2">
+                  <Sparkles size={14} className="shrink-0" style={{ color: "var(--ui-accent)" }} aria-hidden="true" />
+                  <span className="font-medium">{t("检测到您粘贴了招聘链接，是否一键解析所有字段？", "Detected a job link. Extract all fields?")}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={onAutoExtractFromDescription}
+                  disabled={isExtractingLink}
+                  data-tone="primary"
+                  className="req-evidence-btn"
+                >
+                  <span>{isExtractingLink ? t("解析中...", "Extracting...") : t("一键解析填入", "Auto-Extract Now")}</span>
+                </button>
+              </div>
+            )}
+
+            {jdTextarea}
+          </div>
+
+          {evidencePanel}
+        </div>
+
         {!isEditingJob && !inputDescription.trim() && (
           <div className="advisor-factbase-banner">
             <div className="advisor-factbase-head">
@@ -184,49 +229,6 @@ export function AdvisorJobSetupPane({
             </div>
           </div>
         )}
-
-        <div className="advisor-jd-section">
-          <div className="advisor-field-head">
-            <label className="advisor-field-label">
-              <span>{t("岗位完整 JD 文本", "Job Description")}</span>
-              <span className="advisor-field-badge">{t("必填", "Required")}</span>
-            </label>
-            <div className="flex items-center gap-2">
-              {inputDescription.trim().length > 0 && (
-                <span className="advisor-char-pill">
-                  {inputDescription.trim().length} {t("字符", "chars")}
-                </span>
-              )}
-              {sourcePlatform && (
-                <span className="advisor-source-pill">
-                  {sourcePlatform} {sourceUrl ? "· 已关联链接" : ""}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {isJdLinkOnly(inputDescription) && (
-            <div className="advisor-link-detect-banner">
-              <span className="flex items-center gap-2">
-                <Sparkles size={14} className="shrink-0" style={{ color: "var(--ui-accent)" }} aria-hidden="true" />
-                <span className="font-medium">{t("检测到您粘贴了招聘链接，是否一键解析所有字段？", "Detected a job link. Extract all fields?")}</span>
-              </span>
-              <button
-                type="button"
-                onClick={onAutoExtractFromDescription}
-                disabled={isExtractingLink}
-                data-tone="primary"
-                className="req-evidence-btn"
-              >
-                <span>{isExtractingLink ? t("解析中...", "Extracting...") : t("一键解析填入", "Auto-Extract Now")}</span>
-              </button>
-            </div>
-          )}
-
-          {jdTextarea}
-        </div>
-
-        {evidencePanel}
 
         <details open={isExtractingLink || Boolean(linkError) || undefined} className="advisor-job-options">
           <summary>

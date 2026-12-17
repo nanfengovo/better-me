@@ -81,6 +81,15 @@ function handleCardSpotlightLeave(event: PointerEvent<HTMLElement>) {
   target.style.setProperty("--spot-opacity", "0");
 }
 
+function compactLabel(full: string, short: string) {
+  return (
+    <>
+      <span className="knowledge-hub-label-full">{full}</span>
+      <span aria-hidden="true" className="knowledge-hub-label-short">{short}</span>
+    </>
+  );
+}
+
 function sourceIconFor(sourceKind: string) {
   const normalized = sourceKind.toLowerCase();
   if (normalized.includes("repo") || normalized.includes("git")) return FolderGit2;
@@ -210,8 +219,8 @@ export function KnowledgeHubWorkspace({
               <SegmentedControl
                 value={tab}
                 options={[
-                  { value: "sources", label: t("我的取证来源库", "My Evidence Sources") },
-                  { value: "curated", label: t("精选求职参考", "Curated References") },
+                  { value: "sources", label: compactLabel(t("我的取证来源库", "My Evidence Sources"), t("取证来源", "Sources")) },
+                  { value: "curated", label: compactLabel(t("精选求职参考", "Curated References"), t("求职参考", "References")) },
                   ...(!staticPreview ? [{ value: "memory" as const, label: t("记忆", "Memory") }] : []),
                 ]}
                 onChange={setTab}
@@ -219,15 +228,15 @@ export function KnowledgeHubWorkspace({
               />
               {!staticPreview && <Button variant="secondary" size="sm" onClick={() => emitShellEvent("betterme:open-memory-network")}>
                 <Brain size={14} />
-                {t("记忆星云", "Memory Nebula")}
+                {compactLabel(t("记忆星云", "Memory Nebula"), t("记忆星云", "Nebula"))}
               </Button>}
               {!staticPreview && <Button variant="secondary" size="sm" onClick={() => inspectAgent({ coveMode: "roundtable" })}>
                 <Box size={14} />
-                {t("3D 多 Agent 工位", "3D Agent Cove")}
+                {compactLabel(t("3D 多 Agent 工位", "3D Agent Cove"), t("3D 工位", "3D Cove"))}
               </Button>}
               <Button variant="secondary" size="sm" onClick={() => openSystemSettings("sources")}>
                 <Settings2 size={14} />
-                {t("来源与凭据设置", "Sources & Credentials")}
+                {compactLabel(t("来源与凭据设置", "Sources & Credentials"), t("来源设置", "Settings"))}
               </Button>
             </div>
           }
@@ -286,13 +295,13 @@ export function KnowledgeHubWorkspace({
               {onOpenProjectUnderstanding && (
                 <Button variant="tinted" size="sm" onClick={onOpenProjectUnderstanding}>
                   <ShieldCheck size={14} />
-                  {t("前往项目理解取证", "Project Evidence")}
+                  {compactLabel(t("前往项目理解取证", "Project Evidence"), t("项目取证", "Evidence"))}
                 </Button>
               )}
               {onOpenGrowthMaterials && (
                 <Button variant="ghost" size="sm" onClick={onOpenGrowthMaterials}>
                   <GraduationCap size={14} />
-                  {t("资料与隔时复测", "Learning Materials")}
+                  {compactLabel(t("资料与隔时复测", "Learning Materials"), t("学习资料", "Materials"))}
                 </Button>
               )}
               <Button variant="ghost" size="sm" disabled={loading || busyId !== null} onClick={() => setRefreshVersion(version => version + 1)}>

@@ -3,6 +3,8 @@
    in both the full DesktopShell app and standalone fixtures (e.g. ui-audit.html?panel=resources). */
 
 .knowledge-hub-workspace {
+  container: knowledge-hub / inline-size;
+  --hub-content-max: 1900px;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
@@ -27,13 +29,15 @@
 .knowledge-hub-topbar {
   box-sizing: border-box;
   width: 100%;
-  max-width: 1400px;
+  max-width: var(--hub-content-max, 1400px);
   margin: 0 auto;
   padding: 22px 28px 0;
+  flex: none;
 }
 
 .knowledge-hub-topbar > .bm-page-header {
   padding: 16px 20px;
+  margin: 0;
   border-radius: 20px;
   border: 1px solid var(--bm-bento-border, var(--ui-border));
   background: color-mix(in srgb, var(--ui-surface) 92%, var(--ui-canvas));
@@ -52,7 +56,11 @@
   color: var(--ui-text-secondary);
 }
 
+.knowledge-hub-label-short { display: none; }
+
 .knowledge-hub-actions {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -136,9 +144,11 @@ html .knowledge-hub-workspace button:disabled {
 .knowledge-hub-sources {
   box-sizing: border-box;
   width: 100%;
-  max-width: 1400px;
+  max-width: var(--hub-content-max, 1400px);
   margin: 0 auto;
+  flex: none;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   padding: 18px 28px 40px;
 }
@@ -153,10 +163,11 @@ html .knowledge-hub-workspace button:disabled {
 
 .knowledge-hub-stats-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(170px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
   align-items: stretch;
   gap: 14px;
-  flex: 1 1 520px;
+  flex: 1 1 550px;
 }
 
 .knowledge-hub-stat {
@@ -619,11 +630,12 @@ html[data-theme="dark"] .knowledge-hub-policy[data-local="true"] {
 /* ── ResourceLibrary — Self-Contained Specular Bento & Capsule Bar Rules ──
    Ensures pixel-sharp layout both inside DesktopShell and standalone ui-audit.html?panel=resources. */
 .resource-workspace {
+  container: knowledge-hub / inline-size;
   box-sizing: border-box;
   width: 100%;
-  max-width: 1400px;
+  max-width: var(--hub-content-max, 1400px);
   margin: 0 auto;
-  padding: var(--bm-space-page-top, 22px) var(--bm-space-page-x, 28px) var(--bm-space-page-bottom, 56px);
+  padding: var(--bm-space-page-top, 22px) min(4%, var(--bm-space-page-x, 28px)) var(--bm-space-page-bottom, 56px);
   background: var(--ui-canvas);
   color: var(--ui-text);
   overflow: auto;
@@ -1128,7 +1140,7 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
   border-color: color-mix(in srgb, var(--ui-accent) 30%, transparent);
 }
 
-@media (max-width: 860px) {
+@container knowledge-hub (max-width: 860px) {
   .knowledge-hub-topbar {
     padding: 18px 20px 0;
   }
@@ -1148,10 +1160,9 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
   }
 }
 
-@media (max-width: 680px) {
+@container knowledge-hub (max-width: 680px) {
   .knowledge-hub-stats-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
+    gap: 8px;
   }
   .knowledge-hub-stat {
     padding: 14px 16px;
@@ -1180,12 +1191,13 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
   }
 }
 
-@media (max-width: 640px) {
+@container knowledge-hub (max-width: 640px) {
   .knowledge-hub-topbar {
     padding: 12px 12px 0;
   }
   .knowledge-hub-topbar > .bm-page-header {
-    padding: 14px;
+    padding: 12px;
+    gap: 12px;
     border-radius: 18px;
   }
   .knowledge-hub-topbar > .bm-page-header .bm-page-header-actions {
@@ -1204,10 +1216,13 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
   }
   .knowledge-hub-actions .bm-segmented-item {
     min-width: 0;
-    height: 36px;
-    padding: 0 8px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    min-height: 44px;
+    height: auto;
+    padding: 6px 4px;
+    line-height: 1.3;
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
   }
   .knowledge-hub-actions .bm-btn,
   .knowledge-hub-quick-links .bm-btn,
@@ -1357,71 +1372,95 @@ html[data-theme="dark"] .resource-workspace .resource-tabs button[aria-pressed="
   transform: none !important;
 }
 
-/* Container-aware adaptation when Agent Sidebar narrows the desktop window */
-@container desktop-content (max-width: 840px) {
-  .knowledge-hub-topbar {
-    padding: 16px 16px 0;
+/* Empty states have a next action, not a full-width line of instructional text. */
+@container knowledge-hub (min-width: 1000px) {
+  .knowledge-hub-empty-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) 1px minmax(280px, 27%);
+    grid-template-rows: auto auto;
+    align-items: center;
+    gap: 8px clamp(16px, 1.8cqi, 36px);
+    padding: clamp(26px, 2.4cqi, 48px);
   }
-  .knowledge-hub-sources {
-    padding: 14px 16px 32px;
+  .knowledge-hub-empty-icon { grid-column: 1; grid-row: 1 / span 2; align-self: start; }
+  .knowledge-hub-empty-card h3 { grid-column: 2; grid-row: 1; align-self: end; }
+  .knowledge-hub-empty-card p { grid-column: 2; grid-row: 2; align-self: start; }
+  .knowledge-hub-empty-card .knowledge-hub-glow-divider {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+    width: 1px;
+    height: 100%;
+    margin: 0;
+    background: var(--ui-border);
   }
-  .resource-workspace {
-    padding: 16px 16px 40px;
+  .knowledge-hub-empty-actions {
+    grid-column: 4;
+    grid-row: 1 / span 2;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
   }
-  .knowledge-hub-stats-grid {
-    flex-basis: 100%;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .knowledge-hub-quick-links {
-    margin-left: 0;
-    width: 100%;
+  .knowledge-hub-empty-actions .bm-btn {
+    height: auto;
+    min-height: 42px;
+    padding: 10px 16px;
+    white-space: normal;
+    line-height: 1.4;
   }
 }
 
-@container desktop-content (max-width: 640px) {
-  .knowledge-hub-topbar {
-    padding: 12px 12px 0;
+@container knowledge-hub (max-width: 640px) {
+
+  .knowledge-hub-actions,
+  .knowledge-hub-quick-links {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
   }
-  .knowledge-hub-topbar > .bm-page-header {
-    padding: 14px;
-    border-radius: 16px;
-  }
-  .knowledge-hub-topbar > .bm-page-header .bm-page-header-actions,
-  .knowledge-hub-actions {
-    width: 100%;
+  .knowledge-hub-actions .bm-segmented { grid-column: 1 / -1; }
+  .knowledge-hub-quick-links { grid-template-columns: repeat(auto-fit, minmax(min(92px, 100%), 1fr)); }
+  .knowledge-hub-actions > .bm-btn:only-of-type { grid-column: 1 / -1; }
+
+  .knowledge-hub-actions .bm-btn,
+  .knowledge-hub-quick-links .bm-btn {
     min-width: 0;
+    padding: 6px 8px;
+    border-radius: 12px;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
   }
-  .knowledge-hub-actions .bm-segmented {
-    width: 100%;
-    max-width: 100%;
-  }
-  .knowledge-hub-stats-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-  .knowledge-hub-stat {
-    padding: 13px 14px;
-    border-radius: 16px;
-  }
-  .resource-workspace .bm-filter-meta {
-    margin-left: 0;
-  }
-  .resource-workspace .resource-tabs {
-    display: flex;
-    flex-wrap: nowrap;
-    width: 100%;
-    max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding-right: 18px;
-    -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
-    mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 16px), transparent 100%);
-  }
-  .resource-workspace .resource-tabs::-webkit-scrollbar {
-    display: none;
-  }
-  .resource-workspace .resource-tabs button {
-    flex: 0 0 auto;
+  .knowledge-hub-actions .bm-btn svg, .knowledge-hub-quick-links .bm-btn svg { flex: none; }
+  .knowledge-hub-stat { padding: 12px; gap: 8px; border-radius: 16px; }
+  .knowledge-hub-empty-actions { width: 100%; }
+  .knowledge-hub-empty-actions .bm-btn { flex: 1 1 200px; }
+  .knowledge-hub-card, .knowledge-hub-alert { overflow-wrap: anywhere; }
+}
+
+@container knowledge-hub (max-width: 530px) {
+  /* Full labels remain the accessible names, even when the screen is narrow. */
+  .knowledge-hub-label-short { display: inline; }
+  .knowledge-hub-label-full {
+    position: absolute;
+    width: 1px;
+    height: 1px;
     white-space: nowrap;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
+  .knowledge-hub-workspace :is(.knowledge-hub-actions, .knowledge-hub-quick-links) > .bm-btn {
+    min-width: 0;
+    padding: 6px;
+    min-height: 44px;
+    height: auto;
+    gap: 4px;
+    border-radius: 12px;
+  }
+  .knowledge-hub-stat { justify-content: center; text-align: center; padding: 10px 6px; }
+  .knowledge-hub-stat .knowledge-hub-stat-icon { display: none; }
+  .knowledge-hub-stat div { align-items: center; }
+  .knowledge-hub-stat span { font-size: 11.5px; text-wrap: balance; overflow-wrap: anywhere; max-width: 100%; }
+}
+
+@container knowledge-hub (max-width: 420px) {
+  .knowledge-hub-actions .bm-btn { flex-direction: column; gap: 4px; font-size: 12px; }
 }

@@ -209,13 +209,13 @@ export function AdvisorChatPane({
     <>
       <div
         data-global-advisor={isGlobalAdvisorActive ? "true" : undefined}
-        className={`px-3.5 ${isGlobalAdvisorActive ? "py-2" : "py-2.5"} border-b shrink-0 space-y-2 ${
+        className={`advisor-chat-header px-3.5 ${isGlobalAdvisorActive ? "py-2" : "py-2.5"} border-b shrink-0 space-y-2 ${
           isDark ? "bg-[var(--ui-surface-raised,#2e3038)] border-[var(--ui-border,#484b58)]" : "bg-white border-slate-200"
         }`}
       >
         {evidencePanel}
         {isGlobalAdvisorActive ? (
-          <div className="space-y-1">
+          <div className="advisor-chat-heading space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <div className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border ${isDark ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300" : "border-emerald-200 bg-emerald-50 text-emerald-700"}`}>
@@ -231,7 +231,7 @@ export function AdvisorChatPane({
                   {t("全局顾问 · 免 JD", "Global · No JD")}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="advisor-chat-actions flex flex-wrap items-center gap-1.5">
                 {onStartNewThread && (
                   <ConversationThreadSwitcher
                     threads={threads}
@@ -323,7 +323,7 @@ export function AdvisorChatPane({
         )}
       </div>
 
-      <div key={leftViewMode} className={`flex-1 flex flex-col min-h-0 overflow-hidden ${pageMotion === "forward" ? "agent-page-forward" : pageMotion === "back" ? "agent-page-back" : ""}`}>
+      <div key={leftViewMode} className={`advisor-chat-body flex-1 flex flex-col min-h-0 overflow-hidden ${pageMotion === "forward" ? "agent-page-forward" : pageMotion === "back" ? "agent-page-back" : ""}`}>
         {leftViewMode === "jd" && (
           <AgentJdDetailsView
             isDark={isDark}
@@ -345,12 +345,12 @@ export function AdvisorChatPane({
         {leftViewMode === "chat" && (
           <div className={`flex flex-col min-h-0 flex-1 ${isDark ? "bg-[var(--ui-surface,#27282f)]" : "bg-white"}`}>
             {!isGlobalAdvisorActive && (
-              <div className={`px-4 py-2 border-b flex items-center justify-between shrink-0 ${isDark ? "bg-[var(--ui-surface-raised,#2e3038)] border-[var(--ui-border,#484b58)]" : "bg-slate-50/70 border-slate-200"}`}>
+              <div className={`advisor-chat-heading flex-wrap px-4 py-2 border-b flex items-center justify-between shrink-0 ${isDark ? "bg-[var(--ui-surface-raised,#2e3038)] border-[var(--ui-border,#484b58)]" : "bg-slate-50/70 border-slate-200"}`}>
                 <div className="flex items-center gap-2">
                   <MessageSquare size={14} className="text-emerald-500" />
                   <h3 className={`text-xs font-bold ${isDark ? "text-[var(--ui-text,#edeef4)]" : "text-slate-900"}`}>{t("助理协同对话 (Career Copilot)", "Career Copilot Chat")}</h3>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="advisor-chat-actions flex flex-wrap items-center gap-2">
                   {onStartNewThread && (
                     <ConversationThreadSwitcher
                       threads={threads}
@@ -405,7 +405,7 @@ export function AdvisorChatPane({
               </div>
             )}
 
-            <div ref={chatThreadRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3 min-h-0 agent-custom-scrollbar">
+            <div ref={chatThreadRef} className="advisor-chat-thread flex-1 overflow-y-auto px-4 py-3 space-y-3 min-h-0 agent-custom-scrollbar">
               {quoteSelection}
               {messagesCount === 0 && (
                 <AgentEmptyPromptCards isDark={isDark} t={t} mode={isGlobalAdvisorActive ? "global" : "job"} company={currentJob?.company} onSendMessage={onSendMessage} onTriggerGuide={triggerAgentGuide} />
@@ -490,7 +490,7 @@ export function AdvisorChatPane({
               )}
             </div>
 
-            <div className={`px-3 py-2.5 border-t shrink-0 ${isDark ? "border-[var(--ui-border,#262f3d)] bg-[var(--ui-surface-raised,#1e232d)]" : "border-[var(--ui-border,#d5dfec)] bg-[var(--ui-surface-raised,#f6f9fd)]"}`}>
+            <div className={`advisor-chat-composer px-3 py-2.5 border-t shrink-0 ${isDark ? "border-[var(--ui-border,#262f3d)] bg-[var(--ui-surface-raised,#1e232d)]" : "border-[var(--ui-border,#d5dfec)] bg-[var(--ui-surface-raised,#f6f9fd)]"}`}>
               {onStartNewThread && (
                 <ContextLengthHintBar
                   messagesCount={messagesCount}
@@ -533,7 +533,7 @@ export function AdvisorChatPane({
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
+                <div className="advisor-chat-controls flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800/80">
                   <div className="flex min-w-0 flex-1 items-center gap-2 text-[11px] select-none">
                     <button type="button" disabled={chatLoading || readingChatImages || pendingAttachments.length >= MAX_CHAT_IMAGES} onClick={() => chatImageInputRef.current?.click()} title={t("添加原始图片（最多 3 张，单张不超过 2 MB，不压缩）", "Attach original images (up to 3, at most 2 MB each, no compression)")} className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 disabled:opacity-40 cursor-pointer ${isDark ? "border-[var(--ui-border,#484b58)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-emerald-500/40 hover:text-emerald-300" : "border-slate-200 text-slate-600 hover:border-emerald-300 hover:text-emerald-700"}`} aria-label={t("上传图片", "Upload image")}><ImagePlus size={14} /></button>
                     <div className="min-w-0 flex-1">
