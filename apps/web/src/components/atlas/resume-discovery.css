@@ -65,6 +65,33 @@
   font-size: 12px;
 }
 
+.ard-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
+.atlas-resume-discovery .ard-switch > button {
+  border: 0;
+  padding: 3px 5px;
+  font-size: 12px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  color: var(--color-accent);
+  background: transparent;
+}
+.ard-switch button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ard-switch button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.ard-stretch {
+  font-size: 12px;
+  font-weight: 580;
+  padding-inline-start: 9px;
+  border-inline-start: 2px solid currentColor;
+  color: var(--color-ink);
+}
 .ard-preferences {
   display: flex;
   align-items: center;
@@ -141,8 +168,7 @@
   font-weight: 620;
   border: 1px solid var(--color-line);
 }
-.ard-education-badge[data-gate="friendly"],
-.ard-education-badge[data-gate="not-mentioned"] {
+.ard-education-badge[data-gate="friendly"] {
   border-color: rgba(16, 185, 129, 0.3);
   background: rgba(16, 185, 129, 0.09);
   color: #047857;
@@ -832,8 +858,8 @@ details.ard-company-jobs > .ard-job-item:first-of-type {
 /* Individual job item */
 .ard-job-item {
   display: grid;
-  gap: 8px;
-  padding: 12px 0 2px;
+  gap: 9px;
+  padding: 16px 0 5px;
   border-top: 1px solid color-mix(in srgb, var(--color-line) 78%, transparent);
 }
 
@@ -844,7 +870,7 @@ details.ard-company-jobs > .ard-job-item:first-of-type {
 
 .ard-job-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px 12px;
@@ -1263,4 +1289,94 @@ details.ard-company-jobs > .ard-job-item:first-of-type {
   .ard-spin {
     animation: none;
   }
+}
+
+/* Let the posting and its evidence use the available width, even in the map's compact settings dialog. */
+.atlas-workspace.atlas-command-center .atlas-settings-dialog.atlas-discovery-dialog {
+  width: min(810px, calc(100vw - 28px));
+  max-height: min(900px, calc(100dvh - 32px));
+}
+.atlas-discovery-dialog > .atlas-settings-dialog-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--color-panel);
+}
+.atlas-workspace.atlas-command-center .atlas-discovery-dialog .atlas-resume-discovery p {
+  margin: 0;
+  line-height: 1.55;
+}
+.atlas-workspace.atlas-command-center .atlas-discovery-dialog :is(.ard-preferences, .ard-ownership-toggles) label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  line-height: 1.4;
+}
+.atlas-workspace.atlas-command-center .atlas-discovery-dialog :is(.ard-preferences, .ard-ownership-toggles) input[type=checkbox] {
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+}
+.ard-preferences label:has(input:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+.ard-job-item, .ard-company h4, .ard-job-actions, .ard-qualifications, .ard-job-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ard-job-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.ard-job-actions .ard-save-job {
+  background: var(--color-accent);
+  color: var(--color-on-accent, #fff);
+  border: 1px solid transparent;
+}
+.ard-job-actions .ard-match-btn:not(.ard-save-job) {
+  background: var(--color-panel);
+  color: var(--color-accent);
+  border: 1px solid var(--color-line);
+}
+.ard-job-actions .ard-match-btn:not(.ard-save-job):enabled:hover {
+  background: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel));
+  border-color: var(--color-accent);
+}
+.ard-job-actions .ard-save-job:enabled:hover {
+  background: color-mix(in srgb, var(--color-accent) 87%, black);
+}
+.ard-job-actions button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+.ard-qualifications {
+  display: grid;
+  grid-template-columns: minmax(3em, max-content) minmax(0, 1fr);
+  gap: 6px 12px;
+  align-items: baseline;
+  margin: 2px 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--color-ink);
+}
+.ard-qualifications dt {
+  font-size: 12px;
+  font-weight: 610;
+  color: var(--color-ink-muted);
+}
+.ard-qualifications dd { margin: 0; }
+.ard-unconfirmed, .ard-education-badge:is([data-gate="not-mentioned"], [data-gate="unknown"]) {
+  color: var(--color-ink-muted);
+}
+@media (max-width: 620px) {
+  .atlas-discovery-dialog .atlas-settings-dialog-body { padding-inline: 12px; }
+  .ard-job-actions > button { min-height: 40px; }
+  .ard-job-actions { width: 100%; }
+  .ard-company .ard-job-head h4 { flex-basis: 100%; }
+  .ard-qualifications { gap: 5px 9px; }
 }

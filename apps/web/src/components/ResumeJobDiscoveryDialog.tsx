@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { FileText, Loader2, PlugZap, Radar } from "lucide-react";
 import type { FactBase, ProjectedResume } from "@better-me/core";
+import { emitShellEvent } from "../lib/shell-bus";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { resolveResumeJobConnection } from "../lib/resume-job-connection";
 import { invalidateResumeJobCandidates } from "../lib/resume-job-source";
@@ -42,6 +43,9 @@ export function ResumeJobDiscoveryDialog({ selection, onClose, onOpenMap, onColl
     {connection ? <AtlasResumeDiscovery {...criteria} {...connection} autoSearchOnOpen onCollected={() => {
         invalidateResumeJobCandidates();
         onCollected();
+      }} onOpenOpportunity={jobId => {
+        onClose();
+        emitShellEvent("betterme:open-opportunity", { jobId });
       }} onAnalyzeJob={onAnalyzeJob ? job => {
         onClose();
         onAnalyzeJob(job);

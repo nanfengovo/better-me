@@ -85,6 +85,15 @@ test("the resume toolbar opens the current version and searches an uploaded resu
   const page = await context.newPage();
   page.setDefaultTimeout(25_000);
   await page.goto(origin + "/?workspace=resume", { waitUntil: "domcontentloaded" });
+  // Cold start: mounting the lazy writing assistant used to detach the open
+  // export menu on the first mouseup, before a user could choose a format.
+  const exportToggle = page.getByRole("button", { name: "更多导出格式" });
+  await exportToggle.click();
+  const docx = page.getByRole("menuitem", { name: /下载 DOCX/ });
+  await docx.waitFor({ timeout: 5_000 });
+  const [download] = await Promise.all([page.waitForEvent("download"), docx.click()]);
+  assert.match(download.suggestedFilename(), /\.docx$/i);
+  assert.equal(await download.failure(), null);
   const trigger = page.getByRole("button", { name: "按简历找岗位", exact: true });
   const dialog = page.getByRole("dialog", { name: "按简历找岗位", exact: true });
   const picker = page.getByRole("combobox", { name: "切换简历", exact: true });
@@ -98,6 +107,27 @@ test("the resume toolbar opens the current version and searches an uploaded resu
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 
+  // On a phone, keep the Dock shortcut without covering the document with a second launcher.
+  await page.setViewportSize({ width: 390, height: 730 });
+  await page.getByRole("button", { name: "切换 BetterMe Agent 伴写助手栏" }).waitFor();
+  assert.equal(await page.locator(".agent-pet-dock[data-agent-stage]").isVisible(), false);
+  const directImport = page.getByRole("button", { name: "导入简历", exact: true });
+  await directImport.click();
+  const pasteDialog = page.getByRole("dialog", { name: "导入简历与自动结构化" });
+  await pasteDialog.getByRole("button", { name: "粘贴简历文本" }).click();
+  await pasteDialog.getByRole("textbox", { name: "简历正文" }).fill(resumeText);
+  await pasteDialog.getByRole("button", { name: "使用离线规则解析" }).dblclick();
+  const confirm = pasteDialog.getByRole("button", { name: "确认替换简历并选择下一步" });
+  await confirm.waitFor();
+  const bounds = await confirm.boundingBox();
+  assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= 730 && bounds.x >= 0 && bounds.x + bounds.width <= 390);
+  assert.match(await pasteDialog.innerText(), /所有简历版本/);
+  await page.keyboard.press("Escape");
+  await pasteDialog.waitFor({ state: "hidden" });
+  assert.equal(await directImport.evaluate(button => document.activeElement === button), true);
+  assert.match(await picker.innerText(), /空白测试版本/);
+  assert.equal(queries.length, 0);
+  await page.setViewportSize({ width: 1424, height: 1067 });
   await page.getByRole("button", { name: "更多简历操作", exact: true }).click();
   await page.getByRole("menuitem", { name: "导入简历", exact: true }).click();
   const importer = page.locator("dialog.resume-import-dialog");

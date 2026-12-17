@@ -8,7 +8,7 @@ import type { OfficialJobDiscoveryResult } from "@better-me/source-adapters/brow
 
 const dom = new Window({ url: "http://discovery-fixture.invalid" });
 const React = await import("react");
-const globals = { window: dom, document: dom.document, navigator: dom.navigator, Node: dom.Node,
+const globals = { window: dom, localStorage: dom.localStorage, document: dom.document, navigator: dom.navigator, Node: dom.Node,
   HTMLElement: dom.HTMLElement, Element: dom.Element, React, IS_REACT_ACT_ENVIRONMENT: true };
 const originals = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
@@ -17,6 +17,9 @@ const hooks = registerHooks({ load(url, context, nextLoad) {
 } });
 const { createRoot } = await import("react-dom/client");
 const { AtlasResumeDiscovery } = await import("../src/components/atlas/AtlasResumeDiscovery.tsx");
+const { activatePrincipal } = await import("../src/lib/identity.ts");
+const { readOpportunityLibrary, OPPORTUNITY_STORAGE_KEY, saveOpportunityLibrary, setOpportunityStarred, updateApplication } = await import("../src/lib/opportunities.ts");
+const { emitShellEvent } = await import("../src/lib/shell-bus.ts");
 let root: ReturnType<typeof createRoot> | undefined;
 const sample: OfficialJobDiscoveryResult = {
   observedAt: "2026-11-20T02:13:11Z", status: "partial", queries: ["C# synthetic city"], warnings: ["Some pages could not be read."],
@@ -42,7 +45,7 @@ async function render(extra: Partial<ComponentProps<typeof AtlasResumeDiscovery>
     targetRole: "Backend developer", location: "Synthetic city", skills: ["C#", "Python", "Vue"], preferForeignEmployer: true,
     preferLowTravel: true, onManageSources() {}, ...extra }))));
 }
-afterEach(async () => { if (root) await React.act(async () => root!.unmount()); root = undefined; mock.restoreAll(); dom.document.body.replaceChildren(); });
+afterEach(async () => { if (root) await React.act(async () => root!.unmount()); root = undefined; mock.restoreAll(); activatePrincipal(undefined); dom.localStorage.clear(); dom.document.body.replaceChildren(); });
 after(() => { hooks.deregister(); void dom.happyDOM.abort(); for (const [key, value] of originals) {
   if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key);
 } });
@@ -123,6 +126,27 @@ test("the resume entry automatically follows new discovery rounds, retains earli
   await click("继续发现更多官网");
   assert.equal(requests.length, 5);
   assert.equal(dom.document.querySelectorAll(".ard-company").length, 5);
+});
+
+test("a later page from another board cannot suppress or re-date a posting with the same native number", async () => {
+  let round = 0;
+  mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.pathname.endsWith("/import")) return envelope(receipt);
+    const current = round++;
+    const job = { ...sample.candidates[0]!, title: "Backend " + current, url: "https://board" + current + ".example.org/jobs/42",
+      candidateId: "board-" + current, jobId: "42" };
+    return envelope({ ...sample, candidates: [job], observedAt: current ? "2026-11-20T02:17:11Z" : sample.observedAt,
+      discovery: { sessionId: "33333333-3333-4333-8333-333333333333", round: current, checkedPages: 5, pendingPages: current ? 0 : 5, canContinue: !current, newCompanies: 1 } });
+  });
+  await render({ autoSearchOnOpen: true, onOpenOpportunity() {} });
+  assert.equal(round, 2);
+  const cards = [...dom.document.querySelectorAll<HTMLElement>(".ard-job-item")];
+  assert.equal(cards.length, 2);
+  const first = cards.find(card => card.textContent?.includes("Backend 0"))!;
+  await React.act(async () => first.querySelector<HTMLButtonElement>(".ard-save-job")!.click());
+  const job = readOpportunityLibrary().library.jobs[0]!;
+  assert.equal(Date.parse(job.lastVerifiedAt!), Date.parse(sample.observedAt));
+  assert.equal(job.officialPostingId, "42");
 });
 
 test("pausing the agent keeps completed results and discards the canceled round", async () => {
@@ -463,10 +487,10 @@ test("boutique & degree-friendly toggles send opt-in flags, display passability 
   assert.equal(cards.length, 2);
   assert.match(cards[0]!.textContent!, /Boutique Craft GmbH/);
   assert.match(cards[0]!.textContent!, /小而美 \/ 隐形冠军/);
-  assert.match(dom.document.body.textContent!, /学历友好 · 等效经验可投/);
-  assert.match(dom.document.body.textContent!, /硬卡学历门槛/);
+  assert.match(dom.document.body.textContent!, /学历条件较宽，见原文/);
+  assert.match(dom.document.body.textContent!, /列有学历要求/);
   const hideToggle = [...dom.document.querySelectorAll<HTMLLabelElement>(".ard-ownership label")]
-    .find(label => label.textContent?.includes("隐藏硬卡学历岗位"))?.querySelector("input");
+    .find(label => label.textContent?.includes("隐藏列有学历要求的岗位"))?.querySelector("input");
   assert.ok(hideToggle);
   await React.act(async () => hideToggle.click());
   assert.equal(dom.document.querySelectorAll(".ard-company").length, 1);
@@ -501,7 +525,7 @@ test("1-click Save & JD Match collects once idempotently and opens JdMatchDrawer
   await render({ autoSearchOnOpen: true, preferBoutiqueEmployer: true, onManageSources: undefined, onAnalyzeJob: job => analyzed.push(job) });
 
   // 1-click Save & JD Match imports and forwards jobId + snapshotId
-  await click("保存并进入 JD 匹配");
+  await click("收录并匹配 JD");
   assert.equal(importCalls, 1);
   assert.equal(analyzed.length, 1);
   assert.deepEqual(analyzed[0], {
@@ -516,7 +540,7 @@ test("1-click Save & JD Match collects once idempotently and opens JdMatchDrawer
   });
 
   // Clicking Save & JD Match again reuses the cached receipt without re-importing
-  await click("保存并进入 JD 匹配");
+  await click("收录并匹配 JD");
   assert.equal(importCalls, 1);
   assert.equal(analyzed.length, 2);
 
@@ -585,4 +609,224 @@ test("stops automatic expansion cleanly on nextRetryAt cooldown and degrades HTT
   assert.doesNotMatch(dom.document.body.textContent!, /来源工具返回 rate-limited/);
   assert.match(dom.document.body.textContent!, /短暂限流保护/);
   assert.ok(dom.document.querySelector(".ard-company"), "verified company results remain intact");
+});
+
+test("changing search direction preserves visible terms and does not submit or leak local experience", async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  const senior = { ...sample.candidates[0]!, candidateId: "a", url: "https://example.org/jobs/2", company: "Software Lab",
+    description: "Own the full product lifecycle. Improve code quality. Minimum 5 years of experience." };
+  mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    requests.push(JSON.parse(String(init.body)));
+    return envelope({ ...sample, candidates: [senior, sample.candidates[0]] });
+  });
+  await render({ skills: ["C#", ".NET", "TypeScript", "React", "Python"], preferProductOwnership: true, resumeExperienceYears: 3 });
+  await click("不限岗位名称");
+  await click("主搜 TypeScript / React");
+  assert.equal(requests.length, 0);
+  await click("查找正在招聘的公司");
+  const body = requests[0]!;
+  assert.equal(body.role, "");
+  assert.deepEqual(body.skills, ["TypeScript", "React"]);
+  assert.deepEqual(body.secondarySkills, ["C#", ".NET", "Python"]);
+  assert.equal(body.region, "Synthetic city");
+  assert.ok(body.preferProductOwnership && body.preferForeignEmployer && body.preferLowTravel);
+  assert.ok(!Object.keys(body).some(key => /years|experience/i.test(key)));
+  const jobs = dom.document.querySelectorAll(".ard-job-item");
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0]!.querySelector(".ard-stretch"), null);
+  assert.match(jobs[1]!.querySelector(".ard-stretch")!.textContent!, /5 年，当前简历为 3 年/);
+});
+
+test("product preference elevates quoted responsibilities, leaves claims about actual time to interviews", async () => {
+  let payload: Record<string, unknown> = {};
+  const product = { ...sample.candidates[0]!, company: "Product Test", url: "https://careers.example.org/jobs/2",
+    title: "Product engineer", candidateId: "different", description: "Own the full product lifecycle. Improve test coverage." };
+  mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+    payload = JSON.parse(String(init.body));
+    return envelope({ ...sample, candidates: [sample.candidates[0], product] });
+  });
+  await render({ preferProductOwnership: true });
+  await click("查找正在招聘的公司");
+  assert.equal(payload.preferProductOwnership, true);
+  const first = dom.document.querySelector(".ard-job-item")!;
+  assert.equal(first.querySelector("h4")?.textContent, product.title);
+  assert.match(first.querySelector(".product-responsibility")!.textContent!, /Own the full product lifecycle/);
+  assert.match(first.querySelector(".product-responsibility")!.textContent!, /实际投入了多久/);
+  assert.equal(dom.document.querySelectorAll(".product-responsibility").length, 2);
+});
+
+test("a fresh search can open a unique saved posting but never analyze a new JD with an old snapshot", async () => {
+  let imports = 0, revision = 0;
+  const actions: string[] = [];
+  const opening = { ...sample.candidates[0]!, url: "https://apply.workable.com/example/j/123DEF4567" };
+  mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.pathname.endsWith("/import")) return envelope({ ...receipt, snapshotIds: ["snapshot-" + (++imports)] });
+    const candidate = { ...opening, candidateId: "candidate-" + (++revision), description: revision < 3 ? opening.description : "Changed duties with C#." };
+    return envelope({ ...sample, candidates: [candidate] });
+  });
+  await render({ onOpenOpportunity: id => actions.push(id), onAnalyzeJob: job => actions.push(job.sourceSnapshotId + " " + job.description) });
+  await click("查找正在招聘的公司");
+  await click("收藏到机会库");
+  const saved = readOpportunityLibrary().library.jobs[0]!;
+  await click("查找正在招聘的公司");
+  await click("查看收藏");
+  assert.equal(imports, 1);
+  await click("查找正在招聘的公司");
+  assert.match(dom.document.body.textContent!, /保留了之前的岗位版本/);
+  assert.equal(button("收录这个岗位").disabled, false);
+  await click("收录并匹配 JD");
+  assert.equal(imports, 2);
+  assert.deepEqual(actions, [saved.id, "snapshot-2 Changed duties with C#."]);
+  assert.deepEqual(readOpportunityLibrary().library.jobs, [saved]);
+});
+
+test("reused employer URL and job title cannot bind a fresh requisition to an earlier favorite", async () => {
+  let revision = 1;
+  const actions: string[] = [];
+  mock.method(globalThis, "fetch", async (url: URL) => {
+    if (url.pathname.endsWith("/import")) return envelope({ ...receipt, jobIds: ["job-atlas-" + revision] });
+    const candidate = { ...sample.candidates[0]!, jobId: "native-" + revision, candidateId: "capture-" + revision };
+    return envelope({ ...sample, candidates: [candidate] });
+  });
+  await render({ onOpenOpportunity: id => actions.push(id) });
+  await click("查找正在招聘的公司");
+  await click("收藏到机会库");
+  const original = readOpportunityLibrary().library.jobs[0]!;
+  await click("查找正在招聘的公司");
+  await click("查看收藏");
+  revision++;
+  await click("查找正在招聘的公司");
+  assert.doesNotMatch(dom.document.body.textContent!, /查看收藏/);
+  await click("收藏到机会库");
+  const both = readOpportunityLibrary().library.jobs;
+  assert.equal(both.length, 2);
+  assert.deepEqual(both[1], original);
+  await click("查找正在招聘的公司");
+  await click("查看收藏");
+  assert.deepEqual(actions, [original.id, both[0]!.id]);
+});
+
+for (const host of ["jobs.lever.co", "jobs.eu.lever.co", "jobs.ashbyhq.com"]) {
+  test("reopen a publisher-scoped UUID from " + host + " without matching a different board", async () => {
+    const uuid = "7c89ce8f-6c5c-4cc5-b68c-648bd859eacd";
+    let board = "one";
+    mock.method(globalThis, "fetch", async (url: URL) => {
+      if (url.pathname.endsWith("/import")) return envelope(receipt);
+      const candidate = { ...sample.candidates[0]!, jobId: uuid, url: "https://" + host + "/" + board + "/" + uuid };
+      return envelope({ ...sample, candidates: [candidate] });
+    });
+    const opened: string[] = [];
+    await render({ onOpenOpportunity: id => opened.push(id) });
+    await click("查找正在招聘的公司");
+    await click("收藏到机会库");
+    await click("查找正在招聘的公司");
+    await click("查看收藏");
+    assert.deepEqual(opened, [readOpportunityLibrary().library.jobs[0]!.id]);
+    board = "two";
+    await click("查找正在招聘的公司");
+    assert.doesNotMatch(dom.document.body.textContent!, /查看收藏/);
+  });
+}
+
+test("index, bookmark, open the saved record and JD analysis reuse a single verified receipt", async () => {
+  let imports = 0, indexed = 0;
+  const opened: string[] = [], analyses: string[] = [];
+  mock.method(globalThis, "fetch", async (url: URL) => {
+    if (!url.pathname.endsWith("/import")) return envelope(sample);
+    imports++;
+    return envelope({ ...receipt, snapshotIds: ["snap-1"] });
+  });
+  await render({ onCollected() { indexed++; }, onOpenOpportunity: id => opened.push(id), onAnalyzeJob: job => analyses.push(job.sourceSnapshotId!) });
+  await click("查找正在招聘的公司");
+  assert.equal(dom.document.querySelectorAll(".ard-save-job").length, 1, "unverified leads cannot be bookmarked");
+  await click("收录这个岗位");
+  assert.equal(readOpportunityLibrary().library.jobs.length, 0);
+  await click("收藏到机会库");
+  const { library } = readOpportunityLibrary();
+  assert.equal(library.jobs.length, 1);
+  const [saved] = library.jobs;
+  assert.equal(saved!.sourceJobId, receipt.jobIds[0]);
+  assert.equal(saved!.description, sample.candidates[0]!.description);
+  assert.equal(saved!.application.stage, "saved");
+  assert.equal(saved!.lastVerifiedAt, sample.observedAt);
+  assert.equal(analyses.length, 0);
+  await click("查看收藏");
+  assert.deepEqual(opened, [saved!.id]);
+  await click("收录并匹配 JD");
+  assert.deepEqual(analyses, ["snap-1"]);
+  const annotated = updateApplication(library, saved!.id, { stage: "saved", notes: "other tab kept note" });
+  await React.act(async () => {
+    saveOpportunityLibrary(setOpportunityStarred(annotated, saved!.id, false));
+    emitShellEvent("betterme:opportunities-updated");
+  });
+  await click("重新收藏");
+  const current = readOpportunityLibrary().library;
+  assert.equal(current.jobs.length, 1);
+  assert.equal(current.jobs[0]!.id, saved!.id);
+  assert.equal(current.jobs[0]!.application.notes, "other tab kept note");
+  assert.equal(current.jobs[0]!.unstarredAt, undefined);
+  assert.equal(imports, 1);
+  assert.equal(indexed, 1);
+});
+
+test("a failed local save preserves the original data and retries the bookmark without another import", async () => {
+  let imports = 0;
+  mock.method(globalThis, "fetch", async (url: URL) => {
+    if (!url.pathname.endsWith("/import")) return envelope(sample);
+    imports++;
+    return envelope(receipt);
+  });
+  dom.localStorage.setItem(OPPORTUNITY_STORAGE_KEY, "invalid fixture");
+  await render({ onOpenOpportunity() {} });
+  await click("查找正在招聘的公司");
+  await click("收藏到机会库");
+  assert.match(dom.document.querySelector('[role="alert"]')!.textContent!, /已收录，收藏未完成/);
+  assert.equal(dom.localStorage.getItem(OPPORTUNITY_STORAGE_KEY), "invalid fixture");
+  dom.localStorage.removeItem(OPPORTUNITY_STORAGE_KEY);
+  await click("收藏到机会库");
+  assert.equal(readOpportunityLibrary().library.jobs.length, 1);
+  assert.equal(imports, 1);
+  assert.ok(button("查看收藏"));
+});
+
+test("an ambiguous posting receipt never binds a personal job or an analysis", async () => {
+  const rejected = { ...receipt, jobIds: ["job-one", "job-two"] };
+  mock.method(globalThis, "fetch", async (url: URL) => envelope(url.pathname.endsWith("/import") ? rejected : sample));
+  let actions = 0;
+  await render({ onOpenOpportunity() { actions++; }, onAnalyzeJob() { actions++; } });
+  await click("查找正在招聘的公司");
+  await click("收藏到机会库");
+  assert.match(dom.document.querySelector('[role="alert"]')!.textContent!, /无法确定唯一岗位/);
+  await click("收录并匹配 JD");
+  assert.equal(actions, 0);
+  assert.equal(readOpportunityLibrary().library.jobs.length, 0);
+});
+
+test("late import after an account change cannot write, navigate or report a saved job", async () => {
+  const pending = Promise.withResolvers<Response>();
+  let imports = 0, callbacks = 0;
+  mock.method(globalThis, "fetch", async (url: URL) => {
+    if (!url.pathname.endsWith("/import")) return envelope(sample);
+    imports++;
+    return pending.promise;
+  });
+  const identity = { id: crypto.randomUUID(), username: "alpha", displayName: "A" };
+  activatePrincipal(identity);
+  await render({ onOpenOpportunity() { callbacks++; }, onCollected() { callbacks++; } });
+  await click("查找正在招聘的公司");
+  await React.act(async () => {
+    const save = button("收藏到机会库");
+    save.click();
+    save.click();
+  });
+  assert.equal(imports, 1);
+  await React.act(async () => {
+    activatePrincipal({ id: crypto.randomUUID(), username: "beta", displayName: "B" });
+    pending.resolve(envelope(receipt));
+  });
+  assert.match(dom.document.body.textContent!, /账号已切换/);
+  assert.equal(readOpportunityLibrary().library.jobs.length, 0);
+  await React.act(async () => activatePrincipal(identity));
+  assert.equal(readOpportunityLibrary().library.jobs.length, 0);
+  assert.equal(callbacks, 0);
 });

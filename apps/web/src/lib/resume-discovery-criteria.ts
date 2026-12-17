@@ -44,6 +44,9 @@ export function resumeDiscoveryCriteria(resume?: ProjectedResume | null, facts?:
   const skills = [...skillsFromResumeTraits(traits), ...(profile?.skills ?? prefill.skills)]
     .flatMap(skill => skill.split(/\s+\/\s+/)).map(skill => skill.trim()).filter(skill => skill && publicTerm(skill));
   const constraints = (facts?.profile.constraints ?? []).join("；");
+  const preferProductOwnership = constraints.split(/[。！？；;，,\n]/u).some(part =>
+    !/(?:不|无需|拒绝|避免|排除).{0,8}(?:长期|持续|自研|产品|技术)|\b(?:no|not|avoid|without|don't)\b/iu.test(part)
+    && /(?:长期负责|持续迭代|长期维护).{0,12}(?:产品|业务模块|平台)|长期产品(?:责任|职责|研发)|(?:自研产品|产品研发|技术深度|技术做深|技术深耕).{0,8}(?:优先|为主|$)|(?:long.term product ownership|own (?:a |the )?product end.to.end)/i.test(part.trim()));
   const preferBoutiqueEmployer = /(?:小而美|小而精|精品外企|中小外企|隐形冠军|扁平外企|boutique|small[- ]to[- ]mid)/i.test(constraints);
   const avoidStrictDegree = /(?:不卡学历|学历友好|学历不限|大专|专科|非统招|过滤硬卡学历|equivalent experience|no degree)/i.test(constraints);
   const resolvedLocation = prefill.chinaSelection.provinceCode
@@ -53,11 +56,14 @@ export function resumeDiscoveryCriteria(resume?: ProjectedResume | null, facts?:
       : undefined;
   return {
     targetRole: role ?? "", skills: [...new Set(skills)].slice(0, 12),
+    // Local presentation only. A public search request never contains this value.
+    resumeExperienceYears: facts?.profile.yearsOfExperience,
     location: resolvedLocation,
     preferLowTravel: /(?:少|低频|减少|避免|不(?:想|愿|接受|喜欢|要)?|无|零|0)出差|(?:no|minimal|limited) travel/i.test(constraints),
     preferForeignEmployer: preferBoutiqueEmployer || (!/(?:不(?:想去|喜欢|考虑|要)|排除|拒绝)(?:外企|外资企业)/.test(constraints)
       && /(?:^|[，,、；;\s])(?:外企|外资企业)(?:优先|$|[，,、；;\s])|(?:优先|首选|偏好|只考虑|希望去|想去)(?:外企|外资企业)/.test(constraints)),
     ...(preferBoutiqueEmployer ? { preferBoutiqueEmployer: true } : {}),
+    ...(preferProductOwnership ? { preferProductOwnership: true } : {}),
     ...(avoidStrictDegree ? { avoidStrictDegree: true } : {}),
   };
 }
@@ -80,5 +86,18 @@ export function primaryResumeSkills(skills: readonly string[]) {
     return skills.filter(skill => family.test(skill)).slice(0, 3);
   }
   return skills.slice(0, 2);
+}
+
+/** Offer alternative search terms from user-visible skills only. No query is sent by selecting a family. */
+export function discoverySkillAlternatives(main: string, secondary: string) {
+  const current = uniqueSkills(main);
+  const terms = uniqueSkills(main + "," + secondary);
+  return SKILL_ECOSYSTEM_FAMILIES.flatMap(family => {
+    if (current.some(term => family.test(term))) return [];
+    const skills = terms.filter(term => family.test(term)).slice(0, 3);
+    const additional = terms.filter(term => !skills.includes(term));
+    if (!skills.length || additional.length > 16 || additional.join(", ").length > 500) return [];
+    return [{ skills, additional }];
+  });
 }
 

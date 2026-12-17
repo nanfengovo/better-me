@@ -1,13 +1,21 @@
 /** @jsxRuntime automatic */
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowUpRight, BookmarkPlus, Building2, Check, ChevronRight, Compass, ExternalLink, Globe, Loader2, Search, SlidersHorizontal, Sparkles } from "lucide-react";
-import { normalizeSourceUrl } from "@better-me/opportunities";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, ArrowUpRight, Database, Star, Building2, Check, ChevronRight, Compass, ExternalLink, Globe, Loader2, Search, SlidersHorizontal, Sparkles } from "lucide-react";
+import { normalizeOfficialPostingUrl, productResponsibilityEvidence, productResponsibilityWeight } from "@better-me/opportunities";
 import {
   DiscoverOfficialJobsInputSchema,
   type DiscoverOfficialJobsInput,
   type OfficialJobDiscoveryCandidate,
   type OfficialJobDiscoveryResult,
 } from "@better-me/source-adapters/browser-contracts";
+import { captureIdentityLease } from "../../lib/identity";
+import { officialEducationLabel } from "../../lib/official-education";
+import { officialOpportunitySource, saveOfficialOpportunity } from "../../lib/official-opportunity";
+import { findMatchingOpportunity, peekOpportunityLibrary } from "../../lib/opportunities";
+import { emitShellEvent } from "../../lib/shell-bus";
+import { listedExperienceThreshold, officialJobExcerpts } from "./official-job-excerpts";
+import { ProductResponsibility } from "./ProductResponsibility";
+import { useAtlasOpportunitySnapshot } from "./use-atlas-saved-jobs";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { AtlasSourceServiceError } from "./service-client";
 import { createOfficialJobDiscoveryClient } from "./official-job-discovery-client";
@@ -16,7 +24,7 @@ import { safeUrlHostname } from "./safe-url";
 import { BoutiqueWatchlistPanel } from "./BoutiqueWatchlistPanel";
 import { sourceCatalogIdentity } from "./source-catalog";
 import { getChinaProvinces, matchDisclosedChinaCities } from "./china-regions";
-import { uniqueSkills, primaryResumeSkills } from "../../lib/resume-discovery-criteria";
+import { discoverySkillAlternatives, uniqueSkills, primaryResumeSkills } from "../../lib/resume-discovery-criteria";
 import "./resume-discovery.css";
 
 export interface AtlasResumeDiscoveryProps {
@@ -24,14 +32,17 @@ export interface AtlasResumeDiscoveryProps {
   token: string;
   targetRole?: string;
   skills?: readonly string[];
+  resumeExperienceYears?: number;
   location?: string;
   preferLowTravel?: boolean;
   preferForeignEmployer?: boolean;
   preferBoutiqueEmployer?: boolean;
+  preferProductOwnership?: boolean;
   avoidStrictDegree?: boolean;
   autoSearchOnOpen?: boolean;
   onManageSources?: (company?: string, officialJobUrl?: string) => void;
   onCollected?: () => void;
+  onOpenOpportunity?: (jobId: string) => void;
   onAnalyzeJob?: (job: {
     id: string;
     sourceSnapshotId?: string;
@@ -43,6 +54,20 @@ export interface AtlasResumeDiscoveryProps {
     location?: string;
   }) => void;
 }
+
+type IndexReceipt = { jobId: string; snapshotId?: string };
+type CollectionAction = "index" | "bookmark" | "match";
+
+const PostingExcerpts = memo(function PostingExcerpts({ description }: { description: string }) {
+  const { t } = useUiPreferences();
+  const { experience, language, pay } = officialJobExcerpts(description);
+  return <dl className="ard-qualifications" aria-label={t("岗位原文摘录", "Posting excerpts")}>
+    {experience && <><dt>{t("年限", "Experience")}</dt><dd>{experience}</dd></>}
+    {language && language !== experience && <><dt>{t("英语", "English")}</dt><dd>{language}</dd></>}
+    {pay && pay !== experience && pay !== language && <><dt>{t("薪酬", "Pay")}</dt><dd>{pay}</dd></>}
+    {!pay && <><dt>{t("薪酬", "Pay")}</dt><dd className="ard-unconfirmed">{t("月基本工资与年总包待确认", "Confirm monthly base and annual compensation")}</dd></>}
+  </dl>;
+});
 
 function groupCandidates(candidates: OfficialJobDiscoveryCandidate[]) {
   const groups = new Map<string, OfficialJobDiscoveryCandidate[]>();
@@ -56,9 +81,13 @@ function groupCandidates(candidates: OfficialJobDiscoveryCandidate[]) {
 }
 
 function jobIdentity(candidate: OfficialJobDiscoveryCandidate) {
-  return candidate.company && candidate.jobId
-    ? JSON.stringify([candidate.company.trim().toLowerCase(), candidate.jobId])
-    : normalizeSourceUrl(candidate.url);
+  // Requisition numbers can collide across different boards. Slugs can be reused for new vacancies.
+  return JSON.stringify([normalizeOfficialPostingUrl(candidate.url), candidate.jobId?.trim() || ""]);
+}
+
+/** Refresh the index when the posting changes, even if its source URL was reused. */
+function postingVersion(candidate: OfficialJobDiscoveryCandidate) {
+  return JSON.stringify([jobIdentity(candidate), candidate.title, candidate.company, candidate.description, candidate.availability]);
 }
 
 /** City and national searches may return different evidence handles for the same posting. */
@@ -66,8 +95,11 @@ function combineScopes(local: OfficialJobDiscoveryResult, national: OfficialJobD
   const candidates: OfficialJobDiscoveryCandidate[] = [];
   const index = new Map<string, number>();
   for (const item of [...local.candidates, ...national.candidates]) {
-    const url = normalizeSourceUrl(item.url), identity = jobIdentity(item);
-    const position = index.get(url) ?? index.get(identity) ?? candidates.length;
+    const url = normalizeOfficialPostingUrl(item.url), identity = jobIdentity(item);
+    const sameUrl = index.get(url);
+    const previous = sameUrl === undefined ? undefined : candidates[sameUrl];
+    const conflict = previous?.jobId?.trim() && item.jobId?.trim() && previous.jobId.trim() !== item.jobId.trim();
+    const position = index.get(identity) ?? (conflict ? undefined : sameUrl) ?? candidates.length;
     if (!candidates[position] || item.verification === "official-detail") candidates[position] = item;
     index.set(url, position); index.set(identity, position);
   }
@@ -83,7 +115,7 @@ function combineScopes(local: OfficialJobDiscoveryResult, national: OfficialJobD
 /** A new resume or service must begin with its own editable search and import receipts. */
 export function AtlasResumeDiscovery(props: AtlasResumeDiscoveryProps) {
   const identity = JSON.stringify([props.endpoint, props.token, props.targetRole, props.skills, props.location,
-    props.preferLowTravel, props.preferForeignEmployer, Boolean(props.preferBoutiqueEmployer), Boolean(props.avoidStrictDegree)]);
+    props.preferLowTravel, props.preferForeignEmployer, Boolean(props.preferBoutiqueEmployer), Boolean(props.avoidStrictDegree), Boolean(props.preferProductOwnership), props.resumeExperienceYears]);
   return <DiscoverySession key={identity} {...props} />;
 }
 
@@ -97,6 +129,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
   const [lowTravel, setLowTravel] = useState(Boolean(props.preferLowTravel));
   const [foreignEmployer, setForeignEmployer] = useState(Boolean(props.preferForeignEmployer || props.preferBoutiqueEmployer));
   const [boutiqueEmployer, setBoutiqueEmployer] = useState(Boolean(props.preferBoutiqueEmployer));
+  const [productOwnership, setProductOwnership] = useState(Boolean(props.preferProductOwnership));
   const [avoidStrictDegree, setAvoidStrictDegree] = useState(Boolean(props.avoidStrictDegree));
   const [hideStrictDegree, setHideStrictDegree] = useState(false);
   const [criteriaOpen, setCriteriaOpen] = useState(() => !role.trim() && !uniqueSkills(main).length);
@@ -107,7 +140,9 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
   const [searching, setSearching] = useState<"local" | "national" | "expanding">();
   const [collecting, setCollecting] = useState<string>();
   const [collected, setCollected] = useState<Record<string, string>>({});
-  const [collectedReceipts, setCollectedReceipts] = useState<Record<string, { jobId: string; snapshotId?: string }>>({});
+  // Receipts belong to the actual posting reviewed. A later search may keep the same URL but change its JD.
+  const [receipts, setReceipts] = useState<ReadonlyMap<OfficialJobDiscoveryCandidate, IndexReceipt>>(new Map());
+  const [lease] = useState(captureIdentityLease);
   const [enabledSources, setEnabledSources] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -117,11 +152,31 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
   const read = useRef<AbortController | null>(null);
   const write = useRef<AbortController | null>(null);
   const importKeys = useRef(new Map<string, string>());
+  const observed = useRef(new WeakMap<OfficialJobDiscoveryCandidate, string>());
   const client = createOfficialJobDiscoveryClient(props.endpoint, props.token);
   const result = useMemo(() => includeNational && nationalResult && localResult
     ? combineScopes(localResult, nationalResult) : localResult, [localResult, nationalResult, includeNational]);
+  const personal = useAtlasOpportunitySnapshot(Boolean(result && props.onOpenOpportunity));
   const leads = result?.candidates.filter(candidate => candidate.verification === "unverified-lead") ?? [];
   const groups = groupCandidates(result?.candidates.filter(candidate => !props.autoSearchOnOpen || candidate.verification === "official-detail") ?? []);
+  const priorities = useMemo(() => {
+    const weights = new Map<OfficialJobDiscoveryCandidate, { weight: number; stretch?: number; titleMatch: boolean }>();
+    for (const job of result?.candidates ?? []) {
+      if (job.verification !== "official-detail" || !job.description) continue;
+      const evidence = productOwnership ? productResponsibilityWeight(productResponsibilityEvidence(job.description)) : 0;
+      const minimum = props.resumeExperienceYears == null ? undefined : listedExperienceThreshold(job.description);
+      const stretch = minimum && minimum > (props.resumeExperienceYears ?? Infinity) ? minimum : undefined;
+      const titleMatch = !!role.trim() && job.title.toLowerCase().includes(role.trim().toLowerCase());
+      weights.set(job, { weight: (avoidStrictDegree && job.educationGate === "strict" ? -8 : 0)
+        + (stretch ? -4 : 0) + evidence, stretch, titleMatch });
+    }
+    return weights;
+  }, [result, productOwnership, avoidStrictDegree, role, props.resumeExperienceYears]);
+  function byPriority(a: OfficialJobDiscoveryCandidate, b: OfficialJobDiscoveryCandidate) {
+    const first = priorities.get(a), second = priorities.get(b);
+    return (second?.weight ?? -13) - (first?.weight ?? -13) || Number(!!second?.titleMatch) - Number(!!first?.titleMatch);
+  }
+  if (productOwnership) for (const jobs of groups.values()) jobs.sort(byPriority);
   const verifiedCount = result?.candidates.filter(c => c.verification === "official-detail").length ?? 0;
   const openCount = result?.candidates.filter(c => c.verification === "official-detail" && c.availability === "open").length ?? 0;
   const verifiedCompanies = [...groups.values()].filter(group => group.some(candidate => candidate.verification === "official-detail")).length;
@@ -131,14 +186,15 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
   const disclosedCompanies = [...groups.values()].filter(hasCompanyEvidence).length;
   const originalCompanies = groupCandidates(localResult?.candidates.filter(c => c.verification === "official-detail") ?? []);
   const additionalCompanies = [...groups].filter(([key, candidates]) => !originalCompanies.has(key) && candidates.some(c => c.verification === "official-detail")).length;
-  const showOwnershipFilter = props.autoSearchOnOpen && foreignEmployer && disclosedCompanies > 0 && disclosedCompanies < verifiedCompanies;
+  const showOwnershipFilter = foreignEmployer && disclosedCompanies > 0 && disclosedCompanies < verifiedCompanies;
   const strictDegreeCount = result?.candidates.filter(c => c.verification === "official-detail" && c.educationGate === "strict").length ?? 0;
   const visibleGroups = [...groups]
     .map(([key, candidates]) => [key, hideStrictDegree ? candidates.filter(c => c.educationGate !== "strict") : candidates] as const)
     .filter(([, candidates]) => candidates.length > 0 && (!showOwnershipFilter || !onlyDisclosedEmployers || hasCompanyEvidence(candidates)));
   const newlyDiscovered = (candidates: OfficialJobDiscoveryCandidate[]) => candidates.every(candidate => candidate.verification === "official-detail" && !!candidate.discoveryRound);
   const isBoutiqueGroup = (candidates: OfficialJobDiscoveryCandidate[]) => candidates.some(candidate => candidate.companyScale === "boutique");
-  if (foreignEmployer || boutiqueEmployer || result?.discovery) visibleGroups.sort(([, a], [, b]) =>
+  if (productOwnership || foreignEmployer || boutiqueEmployer || result?.discovery) visibleGroups.sort(([, a], [, b]) =>
+    (productOwnership ? byPriority(a[0]!, b[0]!) : 0) ||
     (boutiqueEmployer ? Number(isBoutiqueGroup(b)) - Number(isBoutiqueGroup(a)) : 0) ||
     (foreignEmployer ? Number(hasCompanyEvidence(b)) - Number(hasCompanyEvidence(a)) : 0) ||
     Number(newlyDiscovered(b)) - Number(newlyDiscovered(a)));
@@ -148,6 +204,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
       getChinaProvinces().some(p => area === p.name || area === p.name.replace(/[省市]$/u, "")));
   }, [region, localResult]);
   const mainTerms = new Set(uniqueSkills(main).map(term => term.toLowerCase()));
+  const alternativeSkills = discoverySkillAlternatives(main, secondary);
   const nextRetryAt = result?.discovery?.nextRetryAt ?? result?.crawl?.nextRetryAt;
   const retryRemainingMs = nextRetryAt !== undefined ? Math.max(0, nextRetryAt - cooldownNow) : 0;
   useEffect(() => {
@@ -157,7 +214,11 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
     const timer = setTimeout(() => setCooldownNow(Date.now()), delay + 60);
     return () => clearTimeout(timer);
   }, [nextRetryAt]);
-  useEffect(() => () => { read.current?.abort(); write.current?.abort(); }, []);
+  useLayoutEffect(() => {
+    const abort = () => { read.current?.abort(); write.current?.abort(); };
+    lease.signal.addEventListener("abort", abort);
+    return () => { lease.signal.removeEventListener("abort", abort); abort(); };
+  }, [lease]);
   useEffect(() => {
     if (!props.autoSearchOnOpen || !props.token.trim()) return;
     let active = true;
@@ -179,11 +240,12 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
   }
   function edit() {
     stopRead();
+    setReceipts(new Map());
     setError(""); setNotice(""); setLocalResult(undefined); setNationalResult(undefined); setIncludeNational(false); setOnlyDisclosedEmployers(false); setHideStrictDegree(false);
   }
   async function discover(national: boolean, continueSearch = false, blockedUrl?: string) {
     openingSearchHandled.current = true;
-    if (read.current || write.current || !props.token.trim()) return;
+    if (lease.signal.aborted || read.current || write.current || !props.token.trim()) return;
     const skills = uniqueSkills(main);
     const mainKeys = new Set(skills.map(s => s.toLowerCase()));
     const baseInput: DiscoverOfficialJobsInput = {
@@ -192,6 +254,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
       ...(national ? { region: "中国" } : region.trim() ? { region: region.trim() } : {}),
       preferForeignEmployer: foreignEmployer, preferLowTravel: lowTravel,
       ...(boutiqueEmployer ? { preferBoutiqueEmployer: true } : {}),
+      ...(productOwnership ? { preferProductOwnership: true } : {}),
       ...(avoidStrictDegree ? { avoidStrictDegree: true } : {}),
     };
     const checked = DiscoverOfficialJobsInputSchema.safeParse(baseInput);
@@ -230,6 +293,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
         if (continuation) setSearching("expanding");
         const next = await client.discover({ ...checked.data, ...(continuation ? { continueDiscovery: continuation.sessionId } : {}), ...(blockedUrl ? { resumeBlockedUrl: blockedUrl } : {}) }, controller.signal);
         if (controller.signal.aborted || read.current !== controller) return;
+        for (const posting of next.candidates) observed.current.set(posting, next.observedAt);
         accumulated = accumulated ? combineScopes(accumulated, next) : next;
         setCooldownNow(Date.now());
         if (national) { setNationalResult(accumulated); setIncludeNational(true); }
@@ -261,62 +325,77 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
     }
   }
 
-  async function collect(candidate: OfficialJobDiscoveryCandidate, openJdMatch = false) {
-    const id = candidate.candidateId;
-    const identity = jobIdentity(candidate);
-    const url = normalizeSourceUrl(candidate.url);
-    const priorReceipt = collectedReceipts[identity] ?? collectedReceipts[url];
-    if (openJdMatch && priorReceipt && props.onAnalyzeJob && candidate.description?.trim()) {
-      props.onAnalyzeJob({
-        id: priorReceipt.jobId,
-        sourceSnapshotId: priorReceipt.snapshotId,
-        title: candidate.title,
-        company: candidate.company ?? "",
-        description: candidate.description,
-        sourceUrl: candidate.url,
-        sourcePlatform: "企业官网",
-        location: candidate.location,
-      });
+  function viewOpportunity(opportunityId: string) {
+    if (lease.signal.aborted) return;
+    const { library, error } = peekOpportunityLibrary();
+    if (error || !library.jobs.some(job => job.id === opportunityId && !job.unstarredAt)) {
+      setError(error ?? t("收藏已变化，请重新核对。", "Saved jobs changed. Check the record again."));
+      emitShellEvent("betterme:opportunities-updated");
       return;
     }
-    if (!id || candidate.verification !== "official-detail" || read.current || write.current || (!openJdMatch && (collected[identity] || collected[url]))) return;
-    let key = importKeys.current.get(id);
-    if (!key) { key = crypto.randomUUID(); importKeys.current.set(id, key); }
+    props.onOpenOpportunity?.(opportunityId);
+  }
+
+  async function collect(candidate: OfficialJobDiscoveryCandidate, action: CollectionAction = "index") {
+    const id = candidate.candidateId;
+    if (!id || candidate.verification !== "official-detail" || !result || lease.signal.aborted || read.current || write.current) return;
+    const version = postingVersion(candidate);
+    if (action === "index" && collected[version]) return;
     const controller = new AbortController();
     write.current = controller; setCollecting(id); setError(""); setNotice("");
+    let indexed = receipts.get(candidate);
+    const reused = Boolean(indexed);
     try {
-      const receipt = await client.collect(id, key, controller.signal);
-      controller.signal.throwIfAborted();
-      const label = receipt.counts.newJobs > 0 ? t("已收录", "Collected") : t("已在索引中", "In index");
-      const savedRef = receipt.jobIds[0] ? { jobId: receipt.jobIds[0], snapshotId: receipt.snapshotIds[0] } : undefined;
-      setCollected(current => ({ ...current, [identity]: label, [url]: label }));
-      if (savedRef) setCollectedReceipts(current => ({ ...current, [identity]: savedRef, [url]: savedRef }));
-      setNotice(t(`${candidate.title} · ${label}`, `${candidate.title} · ${label}`));
-      props.onCollected?.();
-      if (openJdMatch && savedRef && props.onAnalyzeJob && candidate.description?.trim()) {
-        props.onAnalyzeJob({
-          id: savedRef.jobId,
-          sourceSnapshotId: savedRef.snapshotId,
-          title: candidate.title,
-          company: candidate.company ?? "",
-          description: candidate.description,
-          sourceUrl: candidate.url,
-          sourcePlatform: "企业官网",
-          location: candidate.location,
+      if (!indexed) {
+        let key = importKeys.current.get(id);
+        if (!key) { key = crypto.randomUUID(); importKeys.current.set(id, key); }
+        const receipt = await client.collect(id, key, controller.signal);
+        controller.signal.throwIfAborted();
+        lease.assert();
+        const source = officialOpportunitySource(candidate, receipt.jobIds);
+        if (!source || receipt.snapshotIds.length > 1) {
+          throw new Error(t("索引回执无法确定唯一岗位版本，请在地图核对。", "The receipt is ambiguous. Check the indexed job first."));
+        }
+        indexed = { jobId: source.sourceJobId, snapshotId: receipt.snapshotIds[0] };
+        const saved = indexed;
+        setReceipts(previous => new Map(previous).set(candidate, saved));
+        const label = receipt.counts.newJobs > 0 ? t("已收录", "Collected") : t("已在索引中", "In index");
+        setCollected(current => ({ ...current, [version]: label }));
+        if (action === "index") setNotice(candidate.title + " · " + label);
+      }
+      if (action === "bookmark") {
+        // A later page, region or continuation does not reverify an older candidate.
+        const observedAt = observed.current.get(candidate);
+        if (!observedAt) throw new Error(t("缺少原文核对时间，请重新搜索。", "Search again to verify the posting time."));
+        saveOfficialOpportunity(candidate, [indexed.jobId], observedAt);
+        emitShellEvent("betterme:opportunities-updated");
+        setNotice(candidate.title + " · " + t("已收藏到机会库", "Saved to opportunities"));
+      }
+      if (action === "match" && candidate.description?.trim()) {
+        props.onAnalyzeJob?.({
+          id: indexed.jobId, sourceSnapshotId: indexed.snapshotId,
+          title: candidate.title, company: candidate.company ?? "", description: candidate.description,
+          sourceUrl: candidate.url, sourcePlatform: "企业官网", location: candidate.location,
         });
       }
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || lease.signal.aborted) return;
       if (failure instanceof AtlasSourceServiceError && failure.code === "stale-version") {
         setError(t("本次岗位凭据已失效，请重新搜索并核对职位。", "This posting reference has expired. Search again to review the job."));
       } else {
-        setError(failure instanceof Error ? failure.message : t("收录结果未确认，请核对索引。", "Collection is unconfirmed. Check the index."));
+        const reason = failure instanceof Error ? failure.message : t("收录结果未确认，请核对索引。", "Collection is unconfirmed. Check the index.");
+        setError(action === "bookmark" && indexed ? t("已收录，收藏未完成。", "Indexed but not saved. ") + reason : reason);
       }
     } finally {
-      if (!controller.signal.aborted) setCollecting(undefined);
       write.current = null;
+      if (!controller.signal.aborted && !lease.signal.aborted) {
+        setCollecting(undefined);
+        if (!reused && indexed) props.onCollected?.();
+      }
     }
   }
+
+  if (lease.signal.aborted) return <p role="status">{t("账号已切换，请重新打开岗位发现。", "Account changed. Reopen job discovery.")}</p>;
 
   const criteria = (
     <fieldset disabled={Boolean(collecting)} onChange={edit}>
@@ -326,14 +405,27 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
         <label>{t("主技能", "Primary skills")}<input maxLength={500} value={main} onChange={e => setMain(e.target.value)} placeholder="C#, .NET" /></label>
         <label>{t("加分技能", "Additional skills")}<input maxLength={500} value={secondary} onChange={e => setSecondary(e.target.value)} placeholder="Python, Vue, React" /></label>
       </div>
-      <small>{t("主技能和加分技能都可以调整，多项用逗号分开。", "Edit primary and additional skills as needed. Separate terms with commas.")}</small>
+      <small>{t("多项用逗号分开。软件岗也会保留命中多项加分技能的机会。", "Separate skills with commas. Software roles matching several additional skills can also appear.")}</small>
+      {(alternativeSkills.length > 0 || role.trim() && mainTerms.size > 0) && <div className="ard-switch" role="group" aria-label={t("调整搜索方向", "Explore other directions")}>
+        <span>{t("换个方向", "Try a different focus")}</span>
+        {role.trim() && mainTerms.size > 0 && <button type="button" onClick={() => { edit(); setRole(""); }}>
+          {t("不限岗位名称", "Any role title")}</button>}
+        {alternativeSkills.map(({ skills, additional }) => <button key={skills[0]} type="button"
+          onClick={() => { edit(); setMain(skills.join(", ")); setSecondary(additional.join(", ")); }}>
+          {t("主搜 ", "Focus on ")}{skills.join(" / ")}</button>)}
+      </div>}
       <div className="ard-preferences">
+        <label><input type="checkbox" checked={productOwnership} onChange={e => setProductOwnership(e.target.checked)} />{t("优先长期产品研发", "Prioritize product ownership")}</label>
         <label><input type="checkbox" checked={foreignEmployer} onChange={e => setForeignEmployer(e.target.checked)} />{t("偏好外企", "Prefer foreign-owned employers")}</label>
         <label><input type="checkbox" checked={boutiqueEmployer} onChange={e => { setBoutiqueEmployer(e.target.checked); if (e.target.checked) setForeignEmployer(true); }} />{t("小而美外企", "Boutique foreign firms")}</label>
         <label><input type="checkbox" checked={avoidStrictDegree} onChange={e => setAvoidStrictDegree(e.target.checked)} />{t("优先学历友好", "Degree-friendly priority")}</label>
         <label><input type="checkbox" checked={lowTravel} onChange={e => setLowTravel(e.target.checked)} />{t("偏好少出差", "Prefer limited travel")}</label>
       </div>
-      {boutiqueEmployer && <p className="ard-boutique-hint">{t(
+      {productOwnership && <p className="ard-boutique-hint">{t(
+        "优先展示原文提到产品迭代、维护或工程改进的岗位，保留大型企业。实际负责多久、技术改进能否排期，需要与团队确认。",
+        "Prioritize roles mentioning product iteration, maintenance or engineering improvements, including at larger employers. Ask about ownership duration and time for improvements.",
+      )}</p>}
+      {boutiqueEmployer && !productOwnership && <p className="ard-boutique-hint">{t(
         "已开启小而美模式：自动跳过万人大厂渠道，优先检索 Greenhouse / Lever / Ashby / Personio / Workable 等欧美中小科技与工业隐形冠军招聘板。",
         "Boutique mode active: skips Fortune-500 boards and prioritizes Greenhouse, Lever, Ashby, Personio, and Workable employers.",
       )}</p>}
@@ -436,13 +528,13 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
             `${verifiedCount} verified employer postings and ${result.candidates.length - verifiedCount} unverified leads.`)}</p>
         {result.discovery && verifiedCount > 0 && <p className="ard-open-pill">{t(`其中 ${openCount} 个岗位的招聘来源显示在招。`, `${openCount} postings are currently shown as open by their source.`)}</p>}
       </div>}
-      {props.autoSearchOnOpen && (foreignEmployer || strictDegreeCount > 0) && verifiedCompanies > 0 && <div className="ard-ownership">
+      {(foreignEmployer || strictDegreeCount > 0) && verifiedCompanies > 0 && <div className="ard-ownership">
         {foreignEmployer && <span>{t(`${disclosedCompanies} 家有企业背景资料`, `${disclosedCompanies} employers with company background information`)}</span>}
         <div className="ard-ownership-toggles">
           {showOwnershipFilter && <label><input type="checkbox" disabled={Boolean(collecting || searching)} checked={onlyDisclosedEmployers} onChange={event => setOnlyDisclosedEmployers(event.target.checked)} />
             {t("只看有企业背景资料的公司", "Only employers with background information")}</label>}
           {strictDegreeCount > 0 && <label><input type="checkbox" disabled={Boolean(collecting || searching)} checked={hideStrictDegree} onChange={event => setHideStrictDegree(event.target.checked)} />
-            {t(`隐藏硬卡学历岗位（${strictDegreeCount}）`, `Hide strict-degree roles (${strictDegreeCount})`)}</label>}
+            {t(`隐藏列有学历要求的岗位（${strictDegreeCount}）`, `Hide jobs with degree requirements (${strictDegreeCount})`)}</label>}
         </div>
       </div>}
       {result.status === "provider-unavailable" ? <div className="ard-unavailable-callout" role="status">
@@ -472,6 +564,7 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
           {result.queries.length > 0 && <ul className="ard-query-chips">{result.queries.map(query => <li key={query}>{query}</li>)}</ul>}
         </div>
       </details>}
+      {groups.size > 0 && visibleGroups.length === 0 && <p className="ard-empty-hint" role="status">{t("当前筛选下没有岗位。取消上方的学历或企业背景筛选即可查看全部结果。", "No jobs match these filters. Clear the degree or employer filter to see all results.")}</p>}
       {visibleGroups.map(([key, candidates]) => {
         const company = candidates[0]?.company;
         const official = candidates.find(candidate => candidate.verification === "official-detail");
@@ -518,44 +611,62 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
           {candidates.map(candidate => {
             const isOfficial = candidate.verification === "official-detail";
             const id = candidate.candidateId;
-            const savedLabel = collected[jobIdentity(candidate)] ?? collected[normalizeSourceUrl(candidate.url)];
+            const savedLabel = collected[postingVersion(candidate)];
+            const indexed = receipts.get(candidate);
+            // Only reuse a saved record on the same page and original requisition, never its JD receipt.
+            const source = indexed ? officialOpportunitySource(candidate, [indexed.jobId])
+              : { sourceUrl: candidate.url, officialPostingId: candidate.jobId?.trim() };
+            const match = isOfficial && source && personal.ready && personal.snapshot && !personal.snapshot.error
+              ? findMatchingOpportunity(personal.snapshot.library.jobs, source) : undefined;
+            const record = indexed || match?.company === candidate.company && match?.title === candidate.title ? match : undefined;
+            const bookmarked = record && !record.unstarredAt;
+            const stretch = priorities.get(candidate)?.stretch;
             const mainMatches = candidate.matchedSkills.filter(s => mainTerms.has(s.toLowerCase()));
             const extraMatches = candidate.matchedSkills.filter(s => !mainMatches.includes(s));
-            return <article className="ard-job-item" key={candidate.url}>
+            return <article className="ard-job-item" key={jobIdentity(candidate)}>
               <div className="ard-job-head">
                 <h4><a href={candidate.url} target="_blank" rel="noopener noreferrer">{candidate.title}<ExternalLink size={12} className="ard-ext-icon" aria-hidden="true" /></a></h4>
                 {isOfficial && id && <div className="ard-job-actions">
-                  <button type="button" className={`ard-collect-btn${savedLabel ? " is-saved" : ""}`} disabled={Boolean(searching || collecting || savedLabel)} onClick={() => void collect(candidate)}>
-                    {savedLabel ? <Check size={13} aria-hidden="true" /> : collecting === id ? <Loader2 size={13} className="ard-spin" aria-hidden="true" /> : <BookmarkPlus size={13} aria-hidden="true" />}
+                  <button type="button" className={`ard-collect-btn${savedLabel ? " is-saved" : ""}`} disabled={Boolean(searching || collecting || savedLabel)} title={t("只收录进本机岗位索引", "Add to the local job index only")} onClick={() => void collect(candidate)}>
+                    {savedLabel ? <Check size={13} aria-hidden="true" /> : collecting === id ? <Loader2 size={13} className="ard-spin" aria-hidden="true" /> : <Database size={13} aria-hidden="true" />}
                     {savedLabel || (collecting === id ? t("正在收录…", "Collecting…") : t("收录这个岗位", "Collect this job"))}
                   </button>
+                  {props.onOpenOpportunity && candidate.company?.trim() && candidate.description?.trim() &&
+                    <button type="button" className="ard-match-btn ard-save-job" disabled={Boolean(searching || collecting || !personal.ready)}
+                      onClick={() => bookmarked ? viewOpportunity(record.id) : void collect(candidate, "bookmark")}>
+                      <Star size={13} fill={bookmarked ? "currentColor" : "none"} aria-hidden="true" />
+                      {bookmarked ? t("查看收藏", "View saved job") : record ? t("重新收藏", "Save again") : t("收藏到机会库", "Save to opportunities")}
+                    </button>}
                   {props.onAnalyzeJob && candidate.availability === "open" && Boolean(candidate.description?.trim()) && (
-                    <button type="button" className="ard-match-btn" disabled={Boolean(searching || collecting)} onClick={() => void collect(candidate, true)}>
+                    <button type="button" className="ard-match-btn" disabled={Boolean(searching || collecting)} onClick={() => void collect(candidate, "match")}>
                       <ArrowUpRight size={13} aria-hidden="true" />
-                      {t("保存并进入 JD 匹配", "Save & JD match")}
+                      {t("收录并匹配 JD", "Index & match JD")}
                     </button>
                   )}
                 </div>}
               </div>
-              <p className="ard-job-facts">{[candidate.location || t("地点待核实", "Location unverified"), !props.autoSearchOnOpen && candidate.jobId, isOfficial ? t("已核对职位原文", "Verified original posting") : t("搜索线索 · 官网待核实", "Search lead · official page unverified"),
+              {record && (record.description !== candidate.description || record.title !== candidate.title || record.company !== candidate.company) &&
+                <p className="ard-hint">{t("机会库保留了之前的岗位版本和跟进记录。", "Your saved posting and follow-up history have been preserved.")}</p>}
+              <p className="ard-job-facts">{[candidate.location || t("地点待核实", "Location unverified"), candidate.jobId && candidate.jobId.length <= 20 && candidate.jobId, isOfficial ? t("已核对职位原文", "Verified original posting") : t("搜索线索 · 官网待核实", "Search lead · official page unverified"),
                 isOfficial && (candidate.availability === "open" ? t("来源显示开放", "Listed as open") : t("在招状态待核实", "Availability unverified"))].filter(Boolean).join(" · ")}</p>
               {(mainMatches.length > 0 || extraMatches.length > 0 || Boolean(candidate.relatedSkills?.length)) && <div className="ard-skill-rows">
                 {!!mainMatches.length && <p className="ard-skill-tag is-primary">{t("命中主技能", "Primary matches")} · {mainMatches.join("、")}</p>}
                 {!!extraMatches.length && <p className="ard-skill-tag is-extra">{t("命中加分技能", "Additional matches")} · {extraMatches.join("、")}</p>}
                 {!!candidate.relatedSkills?.length && <p className="ard-skill-tag is-related">{t("官网提到的相关技术", "Related technologies in the posting")} · {candidate.relatedSkills.join("、")}</p>}
               </div>}
-              {isOfficial && candidate.educationGate && candidate.educationGate !== "unknown" && <div className="ard-education-row" data-gate={candidate.educationGate}>
+              {isOfficial && (avoidStrictDegree || candidate.educationGate && candidate.educationGate !== "unknown") && <div className="ard-education-row" data-gate={candidate.educationGate}>
                 <span className="ard-education-badge" data-gate={candidate.educationGate}>
-                  {({
-                    friendly: t("学历友好 · 等效经验可投", "Degree-friendly · equivalent experience"),
-                    "not-mentioned": t("未设学历硬门槛", "No degree gate stated"),
-                    flexible: t("学历弹性 · 本科优先非硬卡", "Flexible · degree preferred"),
-                    strict: t("硬卡学历门槛", "Strict degree requirement"),
-                  })[candidate.educationGate]}
+                  {officialEducationLabel(candidate.educationGate, t)}
                 </span>
                 {candidate.educationEvidence && <small className="ard-education-quote">{candidate.educationEvidence}</small>}
               </div>}
-              {(!props.autoSearchOnOpen || !isOfficial) && candidate.verificationEvidence && <p className="ard-hint">{candidate.verificationEvidence}</p>}
+              {(!candidate.description || !isOfficial) && candidate.verificationEvidence && <p className="ard-hint">{candidate.verificationEvidence}</p>}
+              {stretch && <p className="ard-stretch">{t("年限需核对", "Check experience")} · {t(
+                "原文提到 " + stretch + " 年，当前简历为 " + props.resumeExperienceYears + " 年。可确认是否接受等效经历。",
+                "Posting mentions " + stretch + " years. Your résumé lists " + props.resumeExperienceYears + ". Ask about equivalent experience.",
+              )}</p>}
+              {isOfficial && candidate.description && <PostingExcerpts description={candidate.description} />}
+              {isOfficial && candidate.description && <ProductResponsibility text={candidate.description} showIfUnknown={productOwnership} />}
               {candidate.travelEvidence ? <p className="ard-travel-evidence" data-travel={candidate.travel}>{({
                 "not-required": t("原文明确无需出差", "No travel stated"),
                 "low-frequency": t("原文列明少量出差", "Limited travel stated"),
@@ -571,8 +682,8 @@ function DiscoverySession(props: AtlasResumeDiscoveryProps) {
                 <div className="ard-job-detail-body">
                   <p className="ard-description">{candidate.description}</p>
                   {candidate.discoveryEvidenceUrl && <p className="ard-hint"><a href={candidate.discoveryEvidenceUrl} target="_blank" rel="noopener noreferrer">{t("查看发现线索", "View discovery lead")}</a></p>}
-                  {props.autoSearchOnOpen && candidate.jobId && <p className="ard-hint">{t("职位编号", "Job ID")} · {candidate.jobId}</p>}
-                  {props.autoSearchOnOpen && isOfficial && candidate.verificationEvidence && <p className="ard-hint">{candidate.verificationEvidence}</p>}
+                  {candidate.jobId && <p className="ard-hint">{t("职位编号", "Job ID")} · {candidate.jobId}</p>}
+                  {isOfficial && candidate.verificationEvidence && <p className="ard-hint">{candidate.verificationEvidence}</p>}
                 </div>
               </details>}
             </article>;

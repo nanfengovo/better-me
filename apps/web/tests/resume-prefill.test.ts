@@ -21,6 +21,24 @@ test("official search takes skills from the active resume version and reduces a 
   assert.ok(criteria.preferForeignEmployer && criteria.preferLowTravel);
 });
 
+test("product responsibility is taken from the stated preference, and experience stays local", () => {
+  const facts = structuredClone(fixtureResume);
+  facts.profile.constraints = ["长期负责自己的产品，有时间把技术做深"];
+  facts.profile.yearsOfExperience = 3;
+  const result = resumeDiscoveryCriteria(projectResume(facts, createDefaultResumeView(facts)), facts);
+  assert.equal(result.preferProductOwnership, true);
+  assert.equal(result.resumeExperienceYears, 3);
+  assert.ok(!result.skills.includes("3"));
+  for (const [description, enabled] of [
+    ["不希望长期维护遗留产品", false], ["不考虑自研产品", false], ["不要求长期负责产品", false],
+    ["不接受出差，优先长期产品责任", true], ["优先长期产品研发", true], ["长期负责自己的产品，有时间把技术做深", true],
+  ] as const) {
+    facts.profile.constraints = [description];
+    const criteria = resumeDiscoveryCriteria(projectResume(facts, createDefaultResumeView(facts)), facts);
+    assert.equal(Boolean(criteria.preferProductOwnership), enabled, description);
+  }
+});
+
 test("a skills-only upload exposes disclosed keywords and skips contact text and skills attributed to others", () => {
   const facts = structuredClone(fixtureResume);
   facts.experiences = [];
