@@ -1,5 +1,5 @@
 import {
-  classifyCompany, normalizeCompensation, salaryMetric, Wgs84CoordinateSchema,
+  classifyCompany, hasOfficePoint, normalizeCompensation, salaryMetric, Wgs84CoordinateSchema,
   type AtlasDataset, type CompensationReason, type FxSnapshot, type SalaryMetric, type Wgs84Coordinate,
 } from "@better-me/opportunities";
 
@@ -80,12 +80,12 @@ export function getAtlasDataCoverage(data: AtlasDataset | null | undefined, opti
     }
     for (const reason of jobReasons) reasons[reason] = (reasons[reason] ?? 0) + 1;
 
-    if (jobLocations.some((location) => location.coordinates)) mapJobs++;
-    const eligibleLocations = jobLocations.filter((location) => location.coordinates && location.kind !== "remote-region" && location.kind !== "unknown"
-      && (["address", "manual", "street"].includes(location.precision) || (location.precision === "city" && options.allowCityEstimate === true)));
+    if (job.workMode !== "remote" && jobLocations.some(hasOfficePoint)) mapJobs++;
+    const eligibleLocations = job.workMode === "remote" ? [] : jobLocations.filter((location) => hasOfficePoint(location)
+      || (options.allowCityEstimate && location.verification !== "conflicting" && location.precision === "city" && location.coordinates && location.kind !== "remote-region" && location.kind !== "unknown"));
     if (eligibleLocations.length) distanceJobs++;
-    if (eligibleLocations.some((location) => ["address", "manual"].includes(location.precision))) preciseJobs++;
-    if (eligibleLocations.some((location) => ["city", "street"].includes(location.precision))) estimatedDistanceJobs++;
+    if (eligibleLocations.some((location) => !location.officeResolution && ["address", "manual"].includes(location.precision))) preciseJobs++;
+    if (eligibleLocations.some((location) => location.officeResolution || ["city", "street"].includes(location.precision))) estimatedDistanceJobs++;
     const jobCountries = new Set(jobLocations.flatMap((location) => location.countryCode ? [location.countryCode] : []));
     if (jobCountries.size) countryJobs++;
     for (const country of jobCountries) countryValues.add(country);

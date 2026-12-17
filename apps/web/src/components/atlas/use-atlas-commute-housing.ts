@@ -52,7 +52,7 @@ export type MappableJobSummary = {
 };
 
 function usableCommuteOfficeLocation(location: JobLocation): location is JobLocation & { coordinates: Wgs84Coordinate } {
-  if (location.kind !== "office" || !location.coordinates || location.coordinates.coordinateSystem !== "WGS84") {
+  if (location.kind !== "office" || location.verification === "conflicting" || !location.coordinates || location.coordinates.coordinateSystem !== "WGS84") {
     return false;
   }
   const { latitude, longitude } = location.coordinates;

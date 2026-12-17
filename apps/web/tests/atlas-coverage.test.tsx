@@ -24,7 +24,7 @@ test("coverage is snapshot-wide, counts jobs once, respects actual classificatio
   data.sources.push({ ...data.sources[0]!, sourceId: "unused-source" });
   const coverage = getAtlasDataCoverage(data, { now: NOW });
   assert.equal(coverage.totalJobs, 22); assert.equal(coverage.salary.jobs, 22); assert.equal(coverage.salary.sortJobs, 22);
-  assert.equal(coverage.map.jobs, 22); assert.equal(coverage.distance.jobs, 0, "city estimates require opt-in");
+  assert.equal(coverage.map.jobs, 0, "city estimates cannot count as office points"); assert.equal(coverage.distance.jobs, 0, "city estimates require opt-in");
   assert.equal(coverage.country.jobs, 22); assert.equal(coverage.region.jobs, 22);
   assert.equal(coverage.ownership.jobs, 20); assert.equal(coverage.controller.jobs, 20);
   assert.equal(coverage.source.options.length, 1); assert.equal(coverage.source.options[0]!.jobs, 22);
