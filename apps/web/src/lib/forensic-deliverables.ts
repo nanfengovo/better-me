@@ -1,7 +1,8 @@
 import type { HarvestedProjectEvidence } from "@better-me/agent-contracts";
-import { projectResume, resolveResumeFactBase, type ProjectedResume } from "@better-me/core";
+import { getResumeSectionOrder, projectResume, resolveResumeFactBase, type ProjectedResume } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
 import type { ResumeRefactorPlanViewData } from "../services/agent-client";
+import { activeRefactorResumeView, selectRefactorResumeView } from "./refactor-resume-view";
 import {
   buildCareerDiagnosticSnapshot,
   type RefactorCompileGateReport,
@@ -44,12 +45,16 @@ export interface HtmlTextLayerVerification {
   passesAtsTextLayer: boolean;
 }
 
+const MIN_ATS_TEXT_CHARS = 80;
+
 /**
  * Verifies that generated HTML resume markup preserves a real extractable UTF-8 text layer
  * and clickable anchor links without SVG/canvas text-to-path outlining traps.
  */
 export function verifyHtmlDigitalTextLayer(html: string): HtmlTextLayerVerification {
-  const withoutStyleAndScript = html
+  // The preview passes the entire download. Only the printed sheet counts, just as in the export badge.
+  const sheet = html.match(/<main\b[^>]*\bid=["']resume-sheet["'][^>]*>[\s\S]*?<\/main>/i)?.[0] ?? html;
+  const withoutStyleAndScript = sheet
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<div[^>]*class="[^"]*no-print[^"]*"[\s\S]*?<\/div>/gi, " ");
@@ -58,14 +63,26 @@ export function verifyHtmlDigitalTextLayer(html: string): HtmlTextLayerVerificat
     .replace(/&[a-z#0-9]+;/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const links = html.match(/<a\s+[^>]*href="(?:https?:|mailto:|tel:)[^"]+"/gi) ?? [];
-  const hasVectorTextOutlineTrap = /<svg[\s\S]*?<path[\s\S]*?data-outlined-glyph/i.test(html);
+  const links = withoutStyleAndScript.match(/<a\s+[^>]*href="(?:https?:|mailto:|tel:)[^"]+"/gi) ?? [];
+  const hasVectorTextOutlineTrap = /<svg[\s\S]*?<path[\s\S]*?data-outlined-glyph/i.test(withoutStyleAndScript);
   return {
     extractableCharCount: plainText.length,
     clickableLinkCount: links.length,
     hasVectorTextOutlineTrap,
-    passesAtsTextLayer: plainText.length >= 80 && !hasVectorTextOutlineTrap,
+    passesAtsTextLayer: plainText.length >= MIN_ATS_TEXT_CHARS && !hasVectorTextOutlineTrap,
   };
+}
+
+export function textLayerBadge(check: HtmlTextLayerVerification, locale: "zh" | "en"): string {
+  const { extractableCharCount, clickableLinkCount, passesAtsTextLayer, hasVectorTextOutlineTrap } = check;
+  if (locale === "en") {
+    const reason = hasVectorTextOutlineTrap ? "outlined text" : `fewer than ${MIN_ATS_TEXT_CHARS} characters`;
+    const status = passesAtsTextLayer ? "✓ ATS text layer passed" : `ATS text layer failed (${reason})`;
+    return `${status} · ${extractableCharCount} characters · ${clickableLinkCount} links`;
+  }
+  const reason = hasVectorTextOutlineTrap ? "检测到文字转曲" : `正文不足 ${MIN_ATS_TEXT_CHARS} 字符`;
+  const status = passesAtsTextLayer ? "✓ ATS 文字层自检通过" : `ATS 文字层自检未通过（${reason}）`;
+  return `${status} · 可提取 ${extractableCharCount} 字符 · 可点击链接 ${clickableLinkCount} 个`;
 }
 
 /**
@@ -77,8 +94,9 @@ export function buildForensicDiagnosisReportMarkdown(params: {
   report: RefactorCompileGateReport;
   mountedProjects?: readonly HarvestedProjectEvidence[];
 }): string {
-  const { doc, plan, report, mountedProjects = [] } = params;
-  const activeView = doc.resumeViews.find((v) => v.id === doc.activeResumeId) ?? doc.resumeViews[0]!;
+  const { doc, plan, report } = params;
+  const mountedProjects = (params.mountedProjects ?? []).filter((project) => project.sourceVerified === true);
+  const activeView = activeRefactorResumeView(doc);
   const resolved = resolveResumeFactBase(doc.factBase, activeView);
   const projected = projectResume(resolved, activeView);
   const diag = buildCareerDiagnosticSnapshot(resolved, activeView, projected, undefined, mountedProjects);
@@ -183,7 +201,9 @@ export function buildLocalEvidenceIndexMarkdown(params: {
   plan: ResumeRefactorPlanViewData;
   mountedProjects?: readonly HarvestedProjectEvidence[];
 }): string {
-  const { doc, plan, mountedProjects = [] } = params;
+  const { doc, plan } = params;
+  const mountedProjects = (params.mountedProjects ?? []).filter((project) => project.sourceVerified === true);
+  const resolved = resolveResumeFactBase(doc.factBase, activeRefactorResumeView(doc));
   const lines: string[] = [
     `# 本地源码证据索引与技术面试防守手册`,
     `> 关联重构方案：${plan.title} · 仅本人本地备战使用（严禁直接随简历外发）`,
@@ -242,7 +262,7 @@ export function buildLocalEvidenceIndexMarkdown(params: {
   } else {
     lines.push(
       "## 一、本机仓库挂载状态",
-      "- 本轮尚未勾选本机项目目录扫描档案。可在初诊卡片展开「扫描本机项目仓库交叉取证」以自动生成源码路径与单测证据表。",
+      "- 本轮没有已核验且获授权的项目。可在初诊卡片展开「扫描本机项目仓库交叉取证」生成源码路径与单测证据表。",
       "",
     );
   }
@@ -266,7 +286,7 @@ export function buildLocalEvidenceIndexMarkdown(params: {
     lines.push("");
   }
 
-  const savedInterviewClaims = doc.factBase.experiences.flatMap((exp) =>
+  const savedInterviewClaims = resolved.experiences.flatMap((exp) =>
     exp.claims
       .filter((c) => c.kind === "interview" || c.kind === "pitfall")
       .map((c) => ({ org: exp.org.zh || exp.title.zh, textZh: c.text.zh, textEn: c.text.en })),
@@ -328,36 +348,11 @@ export function buildAtsSafePrintableResumeHtml(
   doc: BetterMeDocument,
   locale: "zh" | "en",
 ): string {
-  const view =
-    doc.resumeViews.find((v) => v.locale === locale) ??
-    doc.resumeViews.find((v) => v.id === doc.activeResumeId) ??
-    doc.resumeViews[0]!;
-  const effectiveView = {
-    ...view,
-    locale,
-    profileVisibility: {
-      ...view.profileVisibility,
-      ...(locale === "en" ? { photo: false } : {}),
-    },
-  };
-  const resolved = resolveResumeFactBase(doc.factBase, effectiveView);
-  const projected = projectResume(resolved, effectiveView);
-
-  const name =
-    (locale === "en" && resolved.profile.displayName.en?.trim()
-      ? resolved.profile.displayName.en
-      : projected.profile.displayName) || (locale === "en" ? "Candidate Resume" : "个人简历");
-  const headline =
-    (locale === "en" && resolved.profile.headline?.en?.trim()
-      ? resolved.profile.headline.en
-      : projected.profile.headline) ?? "";
-
-  const email = resolved.profile.email?.trim();
-  const phone = resolved.profile.phone?.trim();
-  const location =
-    locale === "en"
-      ? resolved.profile.location?.en?.trim() || projected.profile.location
-      : projected.profile.location;
+  const projected = projectResume(doc.factBase, selectRefactorResumeView(doc, locale));
+  const { displayName, headline, location, links } = projected.profile;
+  const name = displayName || (locale === "en" ? "Candidate Resume" : "个人简历");
+  const email = projected.profile.email?.trim();
+  const phone = projected.profile.phone?.trim();
 
   const contactParts: string[] = [];
   if (location) contactParts.push(`<span>${escapeHtml(location)}</span>`);
@@ -369,7 +364,7 @@ export function buildAtsSafePrintableResumeHtml(
     const mailHref = sanitizeSafeHref(`mailto:${email}`);
     contactParts.push(mailHref ? `<a href="${escapeHtml(mailHref)}">${escapeHtml(email)}</a>` : `<span>${escapeHtml(email)}</span>`);
   }
-  for (const link of resolved.profile.links ?? []) {
+  for (const link of links) {
     const href = sanitizeSafeHref(link.url);
     if (href) {
       contactParts.push(
@@ -383,33 +378,29 @@ export function buildAtsSafePrintableResumeHtml(
   const eduItems = projected.experiences.filter((e) => e.type === "education");
   const skills = projected.skills ?? [];
 
+  const paragraph = (text: string) => `<p class="skills">${escapeHtml(text)}</p>`;
+  const section = (zh: string, en: string, body: string) =>
+    body ? `<section><h2>${locale === "en" ? en : zh}</h2>${body}</section>` : "";
+  const sections = {
+    summary: section("个人概要", "SUMMARY", projected.profile.traits.map(paragraph).join("")),
+    skills: section("核心技术栈", "TECHNICAL SKILLS", skills.length ? paragraph(skills.join(" · ")) : ""),
+    experience: section("工作经历", "PROFESSIONAL EXPERIENCE", renderProjectedExperienceSection(workItems, locale)),
+    projects: section("代表项目与开源作品", "SELECTED PROJECTS & OPEN SOURCE", renderProjectedExperienceSection(projectItems, locale)),
+    education: section("教育背景", "EDUCATION", eduItems.length ? renderProjectedExperienceSection(eduItems, locale)
+      : projected.educationSummary ? paragraph(projected.educationSummary) : ""),
+    custom: "",
+  };
+  if (projected.profile.education && (eduItems.length || !projected.educationSummary)) {
+    contactParts.push(`<span>${escapeHtml(projected.profile.education)}</span>`);
+  }
   const bodyMarkup = `
-  <main class="sheet" id="resume-sheet" contenteditable="false">
+  <main class="sheet" id="resume-sheet" contenteditable="false" oninput="document.getElementById('ats-check').textContent='${locale === "en" ? "Edited since export. Recheck before sending." : "正文已修改，请重新核查文字层。"}';">
     <header class="resume-header">
       <h1>${escapeHtml(name)}</h1>
       ${headline ? `<p class="headline">${escapeHtml(headline)}</p>` : ""}
       ${contactParts.length > 0 ? `<div class="contacts">${contactParts.join(' <span class="sep">|</span> ')}</div>` : ""}
     </header>
-    ${
-      skills.length > 0
-        ? `<section><h2>${locale === "en" ? "TECHNICAL SKILLS" : "核心技术栈"}</h2><p class="skills">${escapeHtml(skills.join(" · "))}</p></section>`
-        : ""
-    }
-    ${
-      workItems.length > 0
-        ? `<section><h2>${locale === "en" ? "PROFESSIONAL EXPERIENCE" : "工作经历"}</h2>${renderProjectedExperienceSection(workItems, locale)}</section>`
-        : ""
-    }
-    ${
-      projectItems.length > 0
-        ? `<section><h2>${locale === "en" ? "SELECTED PROJECTS & OPEN SOURCE" : "代表项目与开源作品"}</h2>${renderProjectedExperienceSection(projectItems, locale)}</section>`
-        : ""
-    }
-    ${
-      eduItems.length > 0
-        ? `<section><h2>${locale === "en" ? "EDUCATION" : "教育背景"}</h2>${renderProjectedExperienceSection(eduItems, locale)}</section>`
-        : ""
-    }
+    ${getResumeSectionOrder(projected.sectionOrder).map(key => sections[key]).join("\n")}
   </main>`;
 
   const check = verifyHtmlDigitalTextLayer(bodyMarkup);
@@ -455,7 +446,7 @@ export function buildAtsSafePrintableResumeHtml(
       font-size: 12px;
     }
     .toolbar-badge {
-      color: #5eead4;
+      color: ${check.passesAtsTextLayer ? "#5eead4" : "#fcd34d"};
       font-weight: 600;
     }
     .toolbar-actions { display: flex; gap: 8px; }
@@ -576,7 +567,7 @@ export function buildAtsSafePrintableResumeHtml(
 <body>
   <div class="toolbar no-print">
     <div>
-      <span class="toolbar-badge">✓ ATS 文字层自检通过（可提取 ${check.extractableCharCount} 字符 · 可点击链接 ${check.clickableLinkCount} 个 · 0 矢量转曲陷阱）</span>
+      <span id="ats-check" class="toolbar-badge">${textLayerBadge(check, locale)}</span>
     </div>
     <div class="toolbar-actions">
       <button type="button" class="secondary" onclick="const s=document.getElementById('resume-sheet');const on=s.getAttribute('contenteditable')==='true';s.setAttribute('contenteditable',on?'false':'true');this.textContent=on?'开启页面微调编辑':'锁定微调编辑';">
