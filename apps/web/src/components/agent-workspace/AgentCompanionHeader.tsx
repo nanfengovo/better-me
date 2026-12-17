@@ -110,7 +110,7 @@ export const AgentCompanionHeader = memo(function AgentCompanionHeader({
           </details>
         )}
         <AgentCompanionProviderStatus
-          hidden={Boolean(account || routing?.enabled || routing?.blocked)}
+          hidden={Boolean(account || routing?.enabled || routing?.blocked || selection?.kind === "native" || selection?.kind === "antigravity")}
           llmConfig={llmConfig}
           providerCheck={providerCheck}
           providerMessage={providerMessage}

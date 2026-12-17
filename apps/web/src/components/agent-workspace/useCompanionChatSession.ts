@@ -205,7 +205,7 @@ export function useCompanionChatSession({
 
   useEffect(() => {
     setShareAgentMemory(false);
-  }, [llmConfig.provider, llmConfig.baseUrl, llmConfig.model, llmConfig.apiKey, selection?.kind, selection?.profileId, selection?.model]);
+  }, [llmConfig.provider, llmConfig.baseUrl, llmConfig.model, llmConfig.apiKey, selection?.kind, selection?.providerId, selection?.profileId, selection?.model, routing?.policy?.revision]);
 
   useEffect(
     () => () => {

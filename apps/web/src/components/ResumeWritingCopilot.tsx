@@ -484,7 +484,7 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, resumeLo
         return result; // Validate before the shared Agent records a successful result.
       };
       const taskId = crypto.randomUUID(); sharedTask.current = taskId;
-      const reply = agent ? await agent.run({ id: taskId, origin: "writing", label: `伴写 · ${note.source.label}`, destination: routing?.enabled ? agentBaseLabel(routing.policy) : agentKind === "chatgpt" ? `ChatGPT · ${chatGptChoice.model}` : `${config.provider} · ${config.model}`,
+      const reply = agent ? await agent.run({ id: taskId, origin: "writing", targetKey: writingProjectSourceKey(note.source.targetRef, isolatedResumeId), label: `伴写 · ${note.source.label}`, destination: routing?.enabled ? agentBaseLabel(routing.policy) : agentKind === "chatgpt" ? `ChatGPT · ${chatGptChoice.model}` : `${config.provider} · ${config.model}`,
         input: [writingOriginal(note.source), note.answer].filter(Boolean).join("\n补充："), shareMemories: shareAgentMemory },
         (signal, shared) => produce(AbortSignal.any([signal, controller.signal]), shared.text), value => [value.rationale, ...value.questions, value.proposedText].filter(Boolean).join("\n"))
         : await produce(controller.signal);

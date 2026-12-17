@@ -117,7 +117,7 @@ export function createExperienceRefineTaskClient(options: TaskClientOptions = {}
       task.conversation.messages.filter(message => message.role === "user").at(-1)?.content !== params.supplement
     ) {
       throw new AgentTaskClientError(
-        taskIssueText[task.error ?? ""] ?? `任务处于 ${task.status}，没有完整伴写回执；原始输出保留，未自动重试。`,
+        taskIssueText[task.error ?? ""] ?? "未收到可核对的完整伴写回执。原文、补充和已有记录保留，未自动重发。",
         task.error ?? "reply_not_ready",
         task.id,
       );
