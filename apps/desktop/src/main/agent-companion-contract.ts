@@ -27,6 +27,7 @@ export interface AgentCompanionSnapshot {
   showName: boolean;
   speedTheme?: SpeedTitleTheme;
   idleHide?: boolean;
+  toolbarDocked?: boolean;
   role: string;
   roles: { id: string; label: string }[];
   surface: CompanionSurface;

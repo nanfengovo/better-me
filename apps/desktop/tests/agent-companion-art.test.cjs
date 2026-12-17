@@ -159,20 +159,22 @@ test("native HUD preserves lifecycle poses (cheer, sleepy, greet) even under def
   }
 });
 
-test("native overlay idle-hide timer survives periodic telemetry polls and wakes on running or phone notice", async (t) => {
+test("native overlay handles idle-hide and temporary docking without recreating the window", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const ipcHandlers = new Map();
   const ipcListeners = new Map();
   let visible = false;
   let hideCount = 0;
   let showInactiveCount = 0;
+  let windowCount = 0;
+  let destroyCount = 0;
   let webContentsListeners = {};
   const fakeWin = {
     isDestroyed: () => false,
     isVisible: () => visible,
     hide: () => { visible = false; hideCount += 1; },
     showInactive: () => { visible = true; showInactiveCount += 1; },
-    destroy: () => {},
+    destroy: () => { destroyCount++; },
     setAlwaysOnTop: () => {},
     setVisibleOnAllWorkspaces: () => {},
     setIgnoreMouseEvents: () => {},
@@ -196,7 +198,7 @@ test("native overlay idle-hide timer survives periodic telemetry polls and wakes
   };
   const fakeElectron = {
     app: { getPath: () => "/tmp" },
-    BrowserWindow: function BrowserWindow() { return fakeWin; },
+    BrowserWindow: function BrowserWindow() { windowCount++; return fakeWin; },
     ipcMain: {
       handle: (channel, fn) => ipcHandlers.set(channel, fn),
       on: (channel, fn) => ipcListeners.set(channel, fn),
@@ -242,6 +244,10 @@ test("native overlay idle-hide timer survives periodic telemetry polls and wakes
   const mainEvent = { sender: fakeMain.webContents, senderFrame: fakeMain.webContents.mainFrame };
   const overlayEvent = { sender: fakeWin.webContents, senderFrame: fakeWin.webContents.mainFrame };
 
+  // Starting on Atlas must not create a separate, always-on-top window.
+  assert.equal(syncHandler(mainEvent, { ...snapshot, toolbarDocked: true }), false);
+  assert.equal(windowCount, 0);
+
   // Initial sync creates overlay; ready pushes first scene and starts 60s idle timer
   assert.equal(syncHandler(mainEvent, { ...snapshot, pack: "gpt", phase: "idle", idleHide: true, telemetry: { download: 100 } }), true);
   readyHandler(overlayEvent);
@@ -284,5 +290,16 @@ test("native overlay idle-hide timer survives periodic telemetry polls and wakes
   // Switching character/model while idle-hidden immediately reveals the updated companion
   syncHandler(mainEvent, { ...snapshot, pack: "claude", model: "claude-opus-5-5", phase: "idle", idleHide: true, telemetry: { download: 500 } });
   assert.equal(visible, true, "switching character/model wakes idle-hidden companion immediately");
+
+  const toolbar = { ...snapshot, pack: "claude", toolbarDocked: true, idleHide: true };
+  assert.equal(syncHandler(mainEvent, toolbar), false);
+  assert.equal(visible, false);
+  readyHandler(overlayEvent);
+  syncHandler(mainEvent, { ...toolbar, phase: "running", telemetry: { tokenRate: 42, rateKind: "live" } });
+  assert.equal(visible, false, "a delayed ready message or task update cannot reveal a docked companion");
+  assert.equal(syncHandler(mainEvent, { ...toolbar, toolbarDocked: false }), true);
+  assert.equal(visible, true);
+  assert.equal(windowCount, 1);
+  assert.equal(destroyCount, 0);
   controller.close();
 });

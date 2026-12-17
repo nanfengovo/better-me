@@ -140,6 +140,7 @@ export function sanitizeAgentCompanion(value: unknown): AgentCompanionSnapshot |
     showName: input.showName !== false,
     ...(isSpeedTitleTheme(input.speedTheme) ? { speedTheme: input.speedTheme } : {}),
     ...(typeof input.idleHide === "boolean" ? { idleHide: input.idleHide } : {}),
+    ...(input.toolbarDocked === true ? { toolbarDocked: true } : {}),
     role: typeof input.role === "string" && roleId.test(input.role) ? input.role : "follow-agent",
     roles,
   };
@@ -219,7 +220,7 @@ export function registerAgentCompanion(preload: string) {
       clearIdleHideTimer();
       if (hiddenByIdle) {
         hiddenByIdle = false;
-        if (!win.isVisible()) win.showInactive();
+        if (!snapshot.toolbarDocked && !win.isVisible()) win.showInactive();
       }
       return;
     }
@@ -295,7 +296,7 @@ export function registerAgentCompanion(preload: string) {
   }
 
   function pushScene() {
-    if (!win || win.isDestroyed() || !sceneReady || !snapshot || !origin) return;
+    if (!win || win.isDestroyed() || !sceneReady || !snapshot || snapshot.toolbarDocked || !origin) return;
     const nextScene = sceneOf(snapshot, origin, zoom);
     const nextJson = JSON.stringify(nextScene);
     if (nextJson !== lastPushedSceneJson) {
@@ -489,12 +490,20 @@ export function registerAgentCompanion(preload: string) {
     }
     snapshot = next;
     if (next.surface !== "desktop") { closeWindow(); return false; }
+    // Keep the existing placement, zoom and mouse-through setting across page changes.
+    if (next.toolbarDocked) {
+      pointerInside = false;
+      drag = undefined;
+      if (win && !win.isDestroyed() && win.isVisible()) win.hide();
+      updateIdleHideSchedule();
+      return false;
+    }
     if (!win || win.isDestroyed()) createWindow(origin); else pushScene();
     return true;
   }
 
-  function ownEvent(event: IpcMainEvent) {
-    return win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
+  function ownEvent(event: IpcMainEvent, allowDocked = false) {
+    return (allowDocked || !snapshot?.toolbarDocked) && win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;
   }
 
   ipcMain.handle("desktop:sync-agent-companion", (event, value: unknown) => {
@@ -503,7 +512,7 @@ export function registerAgentCompanion(preload: string) {
     return sync(value);
   });
   ipcMain.on("companion:ready", event => {
-    if (!ownEvent(event)) return;
+    if (!ownEvent(event, true)) return;
     sceneReady = true;
     lastPushedSceneJson = undefined;
     pushScene();
