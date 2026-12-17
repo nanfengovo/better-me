@@ -105,6 +105,7 @@ function taskPhase(task: AgentTask): Phase {
   if (task.kind === "free_chat" && task.responseContract) {
     switch (task.responseContract) {
       case "job_search_comparison_v1": return "job_search_comparison";
+      case "employer_discovery_v1": return "employer_discovery";
       case "resume_replacement_v1": return "resume_replacement";
       case "resume_candidate_v1": return "resume_candidate";
       default: return "resume_candidate_bound";

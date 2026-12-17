@@ -6,7 +6,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { jdExtractorPlugin } from "./server/jd-extractor";
 import { opportunitySourcesPlugin } from "./server/opportunity-sources";
-import { networkProxyPlugin } from "./server/network-proxy";
+import { isTrustedLocalRequest, networkProxyPlugin } from "./server/network-proxy";
 import { atlasAssetsPlugin } from "./server/atlas-assets";
 import { atlasDevIndexPlugin } from "./server/atlas-dev-index";
 import { agentHostDevPlugin } from "./server/agent-host-dev";
@@ -156,6 +156,11 @@ export default defineConfig({
           const isSameLoopbackHost = Boolean(
             host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host) && reqOrigin === `http://${host}`,
           );
+          proxyReq.removeHeader("x-betterme-local-employer");
+          if (isSameLoopbackHost && isTrustedLocalRequest(incomingReq)
+            && !Object.keys(incomingReq.headers).some(k => /^(?:forwarded|x-forwarded-.+|x-real-ip)$/i.test(k))) {
+            proxyReq.setHeader("x-betterme-local-employer", "dev");
+          }
           if (!reqOrigin || trustedDevProxyOrigins.has(reqOrigin) || isSameLoopbackHost) {
             proxyReq.setHeader("Origin", "http://127.0.0.1:5173");
           }

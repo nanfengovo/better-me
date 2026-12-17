@@ -1,4 +1,6 @@
 import { withLocalInferenceSlot } from "./local-inference-queue.js";
+import { acceptsEmployerOpenAIModel, requestEmployerOpenAI } from "./employer-openai.js";
+import type { EmployerConnection } from "./employer-connection.js";
 import { readChatResources } from "./local-resource-policy.js";
 import { resolveLocalTokenCounter } from "./local-token-counter.js";
 import { localOllamaNativeOrigin, readOllamaChatWindow, sendOllamaBudgetedChat } from "./local-chat-runtime.js";
@@ -6,7 +8,7 @@ import { createLocalOllamaClient } from "../privacy/local-ollama.js";
 import { createHash, randomUUID } from "node:crypto";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
-import { careerRuntimeBinding, resolveAntigravityModelSlug, type AgentMessageReasoningEffort, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
+import { careerRuntimeBinding, resolveAntigravityModelSlug, supportsEmployerDiscoveryRuntime, type AgentMessageReasoningEffort, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
 import { localDecisionBudget, LocalPracticeBudgetSchema, LocalJdBudgetSchema, LocalChatAnalysisSchema, LocalDecisionBudgetSchema, careerTaskProtocol, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
 import { buildModel, configuredModelRequestEffort, DeepSeekApiError } from "../model.js";
 import {CareerTaskError} from "./evidence.js";
@@ -66,6 +68,7 @@ function classifyModelProviderError(error: unknown): CareerTaskError | undefined
 /** One task, one explicitly chosen runtime. SDK retries and routing fallbacks are
  * disabled: every subsequent dispatch must pass the task's own budget gate. */
 export function createCareerTaskRuntimeResolver(deps: {
+  employerOpenAI?: EmployerConnection;
   nativeTools: NativeAccountTools; routing: AgentRouting; scan: () => Promise<void>;
   chatGpt?: ChatGptPlanService;
   antigravity?: AntigravityAcpService;
@@ -128,6 +131,7 @@ export function createCareerTaskRuntimeResolver(deps: {
     let nativeReleased = false;
     let nativeBindingCurrent: (()=>boolean) | undefined;
     let configuredBindingCurrent: (()=>boolean) | undefined;
+    let verifyEmployerConnection: (() => Promise<string>) | undefined;
     let preferred: string | undefined;
     let authorization: { id: string; fingerprint: string } | undefined;
     let chatGptAuthorization: string | undefined;
@@ -150,6 +154,9 @@ export function createCareerTaskRuntimeResolver(deps: {
     }
     const binding = careerRuntimeBinding(runtime, preferred);
     if (JSON.stringify(binding) !== JSON.stringify(task.runtimeBinding)) throw new NativeToolError("runtime_binding_changed", 409);
+    if ("responseContract" in task && task.responseContract === "employer_discovery_v1" && !supportsEmployerDiscoveryRuntime(binding)) {
+      throw new CareerTaskError("employer_discovery_text_only", 422);
+    }
     // The pinned digest belongs to this task, never to the shared adapter.
     // A compact text approval must not relax the stricter private file policy.
     let pinnedModel: ReturnType<typeof createLocalOllamaClient> | undefined;
@@ -248,6 +255,21 @@ export function createCareerTaskRuntimeResolver(deps: {
     } else if (runtime.kind === "model") {
       const settings = structuredClone(runtime.modelSettings);
       if (!settings.baseUrl) throw new NativeToolError("explicit_endpoint_required", 400);
+      const discovery = "responseContract" in task && task.responseContract === "employer_discovery_v1";
+      const openAI = discovery && settings.provider === "openai-compatible"
+        && /^https:\/\/api\.openai\.com\/v1(?:\/chat\/completions)?\/?$/u.test(settings.baseUrl)
+        && acceptsEmployerOpenAIModel(settings.model);
+      const { employerConnection } = settings;
+      if (employerConnection) {
+        const connected = deps.employerOpenAI;
+        if (!connected || !openAI || settings.baseUrl !== "https://api.openai.com/v1" || settings.apiKey !== ""
+            || !("kind" in task && task.kind === "free_chat") || deps.reasoner
+            || Object.keys(settings).some(k => !["model","provider","baseUrl","employerConnection","apiKey"].includes(k))) {
+          throw new CareerTaskError("employer_connection_unavailable", 403);
+        }
+        verifyEmployerConnection = () => connected.requireCurrent(lease.session, employerConnection, settings.model);
+        await verifyEmployerConnection();
+      }
       const nativeOrigin = binding.location === "local" && settings.provider === "ollama"
         ? localOllamaNativeOrigin(settings.baseUrl) : undefined;
       // An injected transport has no verified Ollama runner. Keep the
@@ -267,7 +289,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       }
       // Only an opaque digest survives in task state; runtime configuration and
       // credentials stay in this run's memory, never in the task JSON.
-      runtimeFingerprint = hash(["configured-model-v1", settings]);
+      runtimeFingerprint = hash([openAI ? "employer-openai-v1" : "configured-model-v1", settings]);
       const origin = new URL(settings.baseUrl).origin;
       usageProvider = settings.provider === "ollama" || settings.provider === "gemini" ? settings.provider
         : origin === "https://api.deepseek.com" ? "deepseek"
@@ -276,6 +298,19 @@ export function createCareerTaskRuntimeResolver(deps: {
       usageLabel = settings.model; usageKind = "model";
       const acquired = await adapter(runtimeFingerprint, lease.session, async () => {
         if (deps.reasoner) return deps.reasoner(structuredClone(runtime));
+        if (openAI) {
+          return async (prompt, signal, phase, images) => {
+            if (phase !== "employer_discovery" || images?.length) throw new CareerTaskError("employer_discovery_text_only", 422);
+            const started = performance.now();
+            const apiKey = verifyEmployerConnection ? await verifyEmployerConnection() : settings.apiKey;
+            signal.throwIfAborted();
+            if (employerConnection) deps.employerOpenAI!.admit();
+            const { text, finishReason, ...usage } = await requestEmployerOpenAI({ apiKey, model: settings.model, prompt, signal });
+            const out = { text, finishReason };
+            recordProviderObservation(out, { ...usage, wallMs: Math.round(performance.now() - started) });
+            return out;
+          };
+        }
         const model = buildModel(settings, { maxRetries: 0 });
         const effort = configuredModelRequestEffort(model);
         return async (prompt, signal, phase, images, candidateSource, analysisContract, reportAppliedEffort) => {
@@ -295,7 +330,7 @@ export function createCareerTaskRuntimeResolver(deps: {
           // The SDK's structured parse throws on "length" before returning
           // the response. These task phases need the actual partial text and
           // finish reason from this same authorized request.
-          const preserveLocalCompletion = phase === "jd_match" || phase === "free_chat" || phase === "decision"
+          const preserveLocalCompletion = phase === "jd_match" || phase === "free_chat" || phase === "decision" || phase === "employer_discovery"
             || (typeof content === "string" && ["project_understanding", "resume_text_plan", "resume_text_draft"].includes(phase));
           const budget = localFormat && phase === "free_chat" && analysisContract?.mode === "local_free_chat_budget"
             ? LocalChatAnalysisSchema.parse(analysisContract) : undefined;
@@ -307,7 +342,7 @@ export function createCareerTaskRuntimeResolver(deps: {
             ? LocalPracticeBudgetSchema.parse(analysisContract) : undefined;
           // An employer review may include multiple publications. Size the local window before
           // dispatch, and never let a short default context silently evict a source.
-          const structuredRead = nativeOrigin && ((phase === "project_understanding" && !practiceBudget))
+          const structuredRead = nativeOrigin && ((phase === "project_understanding" && !practiceBudget) || phase === "employer_discovery")
             ? localDecisionBudget(protocol.instructions+prompt,4096) : undefined;
           if (structuredRead && !structuredRead.fits) throw new CareerTaskError("local_chat_context_limit",422);
           const nativeBudget = budget ?? decisionBudget ?? jdBudget ?? practiceBudget ??
@@ -342,10 +377,11 @@ export function createCareerTaskRuntimeResolver(deps: {
               messages: [{role:"system",content:protocol.instructions},{role:"user",content}],
             }, { ...options, fetchOptions: { redirect: "error" } });
             const choice = wire.choices[0];
-            const text = (phase === "decision" || phase === "jd_match") && choice?.finish_reason === "length" && choice.message?.content == null
+            const text = (phase === "decision" || phase === "jd_match" || phase === "employer_discovery") && choice?.finish_reason === "length" && choice.message?.content == null
               ? "" : choice?.message?.content;
             if (!choice || typeof text !== "string" || !["length","stop"].includes(choice.finish_reason)) {
               const issue = phase === "free_chat" ? "invalid_local_chat_completion" : phase === "decision" ? "invalid_local_decision_completion"
+                : phase === "employer_discovery" ? "invalid_employer_discovery"
                 : phase === "project_understanding" ? "invalid_local_project_completion" : "invalid_local_writing_completion";
               throw new CareerTaskError(issue, 422);
             }
@@ -427,6 +463,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       if (nativeBindingCurrent && !nativeBindingCurrent()) throw new NativeToolError("native_task_binding_changed", 409);
       if (configuredBindingCurrent && !configuredBindingCurrent()) throw new NativeToolError("runtime_binding_changed", 409);
       await checkLease();
+      await verifyEmployerConnection?.();
       if (runtime.kind === "unified" && (await deps.routing.policy()).preferred !== preferred) {
         throw new NativeToolError("runtime_binding_changed", 409);
       }
@@ -455,6 +492,9 @@ export function createCareerTaskRuntimeResolver(deps: {
     return { runtimeFingerprint, release, accountClosingId, supportsChatPlanning: !deps.reasoner, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
+        if (phase === "employer_discovery" && !supportsEmployerDiscoveryRuntime(binding)) {
+          throw new CareerTaskError("employer_discovery_text_only", 422);
+        }
         signal.throwIfAborted(); await checkBinding();
         const invoke = async (bound: CareerTaskReasoner, dispatchSignal: AbortSignal) => {
           const send = async () => {

@@ -115,6 +115,7 @@ if (builtinHandle) {
 }
 
 const server = createAgentServer({
+  ...(host === "127.0.0.1" ? { localEmployerOpenAI: "dev" as const } : {}),
   port,
   host,
   allowedOrigins,

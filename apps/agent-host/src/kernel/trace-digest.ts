@@ -67,6 +67,7 @@ const phaseTitles: Partial<Record<NonNullable<Phase>, string>> = {
   free_chat: "自由对话",
   experience_refine: "打磨经历",
   job_search_comparison: "比较岗位",
+  employer_discovery: "发现雇主",
   resume_replacement: "生成简历替换建议",
   resume_candidate: "生成简历候选",
   resume_candidate_bound: "生成简历候选",

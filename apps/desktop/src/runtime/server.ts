@@ -179,6 +179,7 @@ async function startPackagedDesktopRuntime() {
     const agent = createAgentServer({ careerOperator, careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
       checkpointer: agentPrep.checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "auto", oidc: identity.oidc,
       chatGptCredentialEncryption: createIpcCredentialEncryption(),
+      ...(!smoke ? { localEmployerOpenAI: "desktop" as const } : {}),
       pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),
       pricingNetworkSettingsPath: resolve(data, "network-settings.json"),
       pricingSyncEnabled: !smoke,

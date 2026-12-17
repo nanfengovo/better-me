@@ -22,7 +22,11 @@ export * from "./studio-analysis.js";
 import { CAREER_TASK_DEFAULT_BUDGET, FREE_CHAT_DEFAULT_BUDGET, CareerTaskBudgetSchema, CareerTaskCreateSchema, CareerTaskRunSchema, CareerTaskSchema, CareerTaskEvidenceSchema, CareerTaskEventSchema, CareerTaskStatusSchema, CareerRuntimeBindingSchema, TaskRootLedgerSchema, type TaskLineage, type CareerTask } from "./career-task.js";
 
 const id=z.string().trim().min(1).max(300);
-const conversationResponseContract = z.union([ResumeCandidateResponseContractSchema, z.enum(["resume_replacement_v1", "job_search_comparison_v1"])]);
+const standaloneContract = z.enum(["resume_replacement_v1", "job_search_comparison_v1", "employer_discovery_v1"]);
+const conversationResponseContract = z.union([ResumeCandidateResponseContractSchema, standaloneContract]);
+export function isStandaloneTextContract(value?: string): value is z.infer<typeof standaloneContract> {
+  return value !== undefined && Object.hasOwn(standaloneContract.enum, value);
+}
 /** Free conversation has no job/resume placeholders and grants no tools or record writes. */
 export const FreeChatTaskCreateSchema=z.object({
   kind:z.literal("free_chat"),workspaceKey:id,objective:z.string().min(1).max(12000),
@@ -49,11 +53,15 @@ export const FreeChatTaskCreateSchema=z.object({
       ctx.addIssue({code:"custom",message:"model handoff requires one text-only user turn and an associated source"});
     }
   }
-  if(value.responseContract==="resume_replacement_v1" || value.responseContract==="job_search_comparison_v1"){
+  if(isStandaloneTextContract(value.responseContract)){
     const [first]=value.conversation.messages;
     if(value.conversation.context || value.conversation.messages.length!==1 || first?.role!=="user" || !first.content.trim()
       || first.attachments?.length || first.references?.length || first.actions?.length)
       ctx.addIssue({code:"custom",message:"single-turn response contract requires one standalone text request"});
+    if (value.responseContract === "employer_discovery_v1" && (value.parentTaskId || !first ||
+        Object.keys(first).some(key => !["id", "role", "content", "createdAt"].includes(key)))) {
+      ctx.addIssue({code:"custom",message:"employer discovery accepts a new, plain-text request only"});
+    }
   }
   validateResumeCandidateBinding(value,ctx);
 });

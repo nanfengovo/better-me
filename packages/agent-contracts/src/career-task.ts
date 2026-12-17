@@ -336,7 +336,7 @@ export const CareerTaskEventTraceSchema = z.object({
   parentSequence: traceSequence.optional(),
   phase: z.enum([
     "resume_text_plan", "resume_text_draft", "resume_sentence_target", "resume_sentence_polish", "decision", "tool_source", "tool", "verify",
-    "free_chat", "experience_refine", "job_search_comparison", "resume_replacement", "resume_candidate", "resume_candidate_bound",
+    "free_chat", "experience_refine", "job_search_comparison", "employer_discovery", "resume_replacement", "resume_candidate", "resume_candidate_bound",
     "project_understanding", "jd_match", "mock_interview", "career_coach", "jd_intake", "jd_ocr", "studio_analysis",
     "studio_committee", "career_inventory", "growth_practice",
   ]).optional(),

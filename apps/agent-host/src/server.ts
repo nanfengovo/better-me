@@ -64,6 +64,8 @@ import type { SemanticVerifier } from "./verification/semantic-verifier.js";
 export { HardwareLeaseError, HostHardwareLeaseManager, type AcquireHardwareLeaseInput, type HostHardwareLeaseSnapshot };
 
 export interface ServerOptions {
+  /** Only local clients can opt into owner-provisioned, purpose-specific GPT connections. */
+  localEmployerOpenAI?: import("./tasks/employer-connection.js").EmployerSurface;
   port: number;
   host: string;
   allowedOrigins: string[];

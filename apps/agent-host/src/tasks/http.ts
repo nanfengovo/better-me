@@ -15,10 +15,12 @@ import { answerA2uiFunctions } from "../kernel/a2ui-session.js";
 import { handleA2a } from "./a2a.js";
 import { readableTaskKinds } from "../kernel/task-definitions.js";
 import { taskTools } from "../kernel/tools.js";
+import { isLocalEmployerRequest, type EmployerConnection, type EmployerSurface } from "./employer-connection.js";
 import { DraftFeedback, CareerTaskForkSchema, CorrectionMemoryCommand, ProjectMemoryCommand, MemoryPreferencesCommand, MemoryReviewCommand, MemorySkillCommand,
   TaskMemoryScope, TaskRootScopeKeySchema, TaskScopeAssociationRequestSchema } from "@better-me/agent-contracts";
 
 type Dependencies={ownerId:string;service:CareerTaskService;readBody:(req:http.IncomingMessage)=>Promise<unknown>;
+  employerSurface?:EmployerSurface; employerOpenAI?:EmployerConnection;
   sendJson:(res:http.ServerResponse,status:number,value:unknown)=>void;
   executionStreams?:TaskExecutionStreamHub;
   serverOrigin?:()=>string;
@@ -66,6 +68,9 @@ export function createCareerTaskHandler(deps:Dependencies){
     const valid=async()=>{if(!await lease.valid())throw new CareerTaskError("interaction_lease_invalid",403);};
     async function dispatchTurn(id: string, op: "start" | "resume" | "answer", command: z.output<typeof runSchema>, resume?: ReturnType<typeof parseAgUiContinuation>["resume"]) {
       const { runtime, ...input } = command;
+      if (runtime.kind === "model" && runtime.modelSettings.employerConnection &&
+          (!deps.employerOpenAI || !isLocalEmployerRequest(req, deps.employerSurface)))
+        throw new CareerTaskError("employer_connection_unavailable", 403);
       const current = await service.readTask(id);
       if (resume) verifyAgUiContinuation(current, resume);
       if(current.kind==="project_understanding"&&input.projectTurn){const replay=await service.replayProjectTurn(id,input.projectTurn,lease);if (replay) return replay;}
@@ -81,6 +86,13 @@ export function createCareerTaskHandler(deps:Dependencies){
 
     try{
       await valid();
+      if (root === roots[0] && req.method === "POST" && pathname === root + "/employer-openai") {
+        const connection = deps.employerOpenAI && isLocalEmployerRequest(req, deps.employerSurface)
+          ? await deps.employerOpenAI.describe(lease.session) : null;
+        await valid();
+        deps.sendJson(res, 200, { ownerId: deps.ownerId, connection });
+        return true;
+      }
       if (root === roots[0] && req.method === "GET" && pathname === root + "/a2ui/capabilities") {
         deps.sendJson(res, 200, { "1.0": { ...A2UI_CAPABILITIES["1.0"], acceptsInlineCatalogs: false } });
         return true;

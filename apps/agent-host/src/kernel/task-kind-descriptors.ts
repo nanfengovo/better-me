@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { validA2uiSubmission, validChatMaterial, type AgentTask } from "@better-me/agent-contracts";
+import { isStandaloneTextContract, validA2uiSubmission, validChatMaterial, type AgentTask } from "@better-me/agent-contracts";
 import { digest, evidence } from "../tasks/evidence.js";
 import { countChatDeliveryGaps, MAX_CHAT_DELIVERY_GAPS } from "./chat-delivery.js";
 import { resolveRefinementProject } from "./conversation-executor.js";
@@ -294,7 +294,7 @@ export function buildTaskKindDescriptors(host: TaskKindDescriptorHost): TaskKind
             fail("chat_delivery_retry_exhausted", 422);
           }
           if (
-            ((t.responseContract === "resume_replacement_v1" || t.responseContract === "job_search_comparison_v1") &&
+            (isStandaloneTextContract(t.responseContract) &&
               (op === "answer" || data.message || data.answer)) ||
             (data.contextUpdate !== undefined && (op !== "answer" || Boolean(t.responseContract)))
           ) {

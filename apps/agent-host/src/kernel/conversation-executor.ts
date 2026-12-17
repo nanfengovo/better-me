@@ -1,6 +1,7 @@
 import { ResumeReplacementSelectionSchema } from "@better-me/core";
 import type { WritingReply } from "@better-me/core/experience-writing";
 import {
+  EmployerDiscoveryStepSchema,
   FreeChatReplyDecisionSchema,
   JobSearchComparisonProgramSchema,
   ResumeCandidateSchema,
@@ -124,6 +125,9 @@ export async function executeConversationTask(id: string, host: ConversationExec
       if (task.kind === "experience_refine") {
         refinementReply = experienceRefineReply(task, planned.refinement ? planned.refinement.decode(output) : output);
         decision = { kind: "reply", content: JSON.stringify(refinementReply) };
+      } else if (task.responseContract === "employer_discovery_v1") {
+        if (!EmployerDiscoveryStepSchema.safeParse(JSON.parse(output)).success) fail("invalid_employer_discovery", 422);
+        decision = { kind: "reply", content: output };
       } else if (task.responseContract === "job_search_comparison_v1") {
         if (!JobSearchComparisonProgramSchema.safeParse(JSON.parse(output)).success) fail("invalid_job_search_comparison", 422);
         decision = { kind: "reply", content: output };
@@ -302,6 +306,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
           task.kind === "free_chat" && !contract && rejected < 2 && !deliveryLimit ? { stage: "retry", reason: "invalid_reply",
             assessment: replan ? "replan" : delivery?.items ? "invalid_evidence" : undefined } : undefined);
       });
+      if (contract === "employer_discovery_v1") fail("invalid_employer_discovery", 422);
       if (contract === "job_search_comparison_v1") fail("invalid_job_search_comparison", 422);
       if (contract === "resume_replacement_v1") fail("invalid_resume_replacement", 422);
       if (deliveryLimit) fail("chat_delivery_retry_exhausted", 422);

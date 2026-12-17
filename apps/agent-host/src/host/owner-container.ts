@@ -51,6 +51,7 @@ import {
   meteredTranslationEngine,
 } from "../tasks/metered-adapters.js";
 import { createCareerTaskRuntimeResolver } from "../tasks/runtime.js";
+import { createEmployerConnection } from "../tasks/employer-connection.js";
 import { ModelUsageMeter } from "../tasks/usage-meter.js";
 import { EvidenceBroker } from "../understanding/evidence-broker.js";
 import { createUnderstandingHandler } from "../understanding/http.js";
@@ -224,7 +225,10 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     },
     broker: compositeBroker,
   });
+  const employerOpenAI = opts.localEmployerOpenAI && opts.host === "127.0.0.1"
+    ? createEmployerConnection(root, principal.id) : undefined;
   const taskRuntime = createCareerTaskRuntimeResolver({
+    employerOpenAI,
     nativeTools,
     routing,
     chatGpt: provider,
@@ -480,6 +484,8 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     modelUsage,
     accountBudget,
     handleCareerTasks: createCareerTaskHandler({
+      employerSurface: opts.localEmployerOpenAI,
+      employerOpenAI,
       ownerId: principal.id,
       serverOrigin: deps.serverOrigin,
       a2aDelegations: () => getStudioHttp().studio.store,

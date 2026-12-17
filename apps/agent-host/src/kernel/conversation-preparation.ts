@@ -132,6 +132,7 @@ export async function prepareConversationAttempt(
   const boundSource = task.kind === "free_chat" ? resumeCandidateSource(task) : undefined;
   const contract = task.kind === "free_chat" ? task.responseContract : undefined;
   const phase: CareerTaskModelPhase =
+    contract === "employer_discovery_v1" ? "employer_discovery" :
     contract === "job_search_comparison_v1"
       ? "job_search_comparison"
       : contract === "resume_replacement_v1"

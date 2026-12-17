@@ -14,6 +14,7 @@ import { AgentMessageReasoningEffortSchema } from "@better-me/agent-contracts";
 import { z } from "zod";
 
 export const ModelSettingsSchema = z.object({
+  employerConnection: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   provider: z.enum(["openai-compatible", "gemini", "ollama", "custom"]).optional(),
   baseUrl: z.string().url().optional(),
   model: z.string().min(1).max(100),
