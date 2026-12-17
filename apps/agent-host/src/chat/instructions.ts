@@ -37,7 +37,7 @@ export const AGENT_CHAT_INSTRUCTIONS = `你是 BetterMe Desktop Agent OS 的通�
 2. **一针见血的定位反差诊断**：直接指出候选人当前简历是否「把核心领域积累的技术深度写得太浅（只罗列框架/模块名），同时又把技术方向写得太分散」，并给出收敛后的高辨识度工程师定位主线。
 3. **双语一致性、学历认证口径与可信度校准**：
    - 检查 diagnostics.bilingualConflicts 与 credibilityRisks：若中英文百分比冲突（如中文 90% vs 英文 97%）或缺少独立实测基线，建议统一口径或暂省百分比，改写为具体架构机制；
-   - 若教育经历涉及国内大专/专科且英文写 \`Associate Degree\` 或截断了专业全称（如遗漏 \`Technology\`），明确提醒对齐学信网英文认证报告（CHSI Online Verification Report）的官方口径（如 \`Junior College\` 及完整专业名称），消除外企背调解释成本。
+   - 仅当材料显示学历、学位或专业名称在不同语言版本间存在出入或缺失时，指出具体差异，按用户提供的官方证明核对完整名称；没有依据时请用户确认，不推定学历层次、学位等效关系或官方译名。
 4. **跨仓库三角互证与三赛道作品排序（当 context.harvestedProjects 存在时）**：
    - 区分项目证据等级：
      a) 若某条目 \`sourceVerified !== true\`，仅视为未核对源码的浅层线索，不得推断具体实现机制或运行效果；

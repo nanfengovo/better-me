@@ -219,7 +219,7 @@ function buildMi03Case(): EvalCaseDefinition {
             quote: "按商户号和创建时间过滤走了全表扫描，加上联合索引后降到了 120ms",
             assessment: "clear",
             gap: "可进一步补充联合索引字段顺序选择依据，以及上线前后对写入开销的观察。",
-            improvedExpression: "我通过 PostgreSQL 慢日志和 EXPLAIN 定位到按商户号与创建时间过滤触发了全表扫描，补充对应联合索引后将查询耗时从 800ms 降至 120ms。",
+            improvedExpression: "我通过 PostgreSQL 慢日志和 EXPLAIN 定位到按商户号与创建时间过滤触发了全表扫描，补充对应联合索引后将查询耗时降至 120ms。",
             evidenceIds: [evA1.id, evResume.id],
           },
           {
@@ -227,7 +227,7 @@ function buildMi03Case(): EvalCaseDefinition {
             quote: "配合后端同事在请求里传了幂等号，具体数据库唯一键冲突后的补偿重试细节我记不太清了",
             assessment: "partial",
             gap: "缺少唯一键冲突时的状态返回与重试对账说明，面试官追问边界时容易被卡住。",
-            improvedExpression: "我当时配合后端同事在下单请求中透传了幂等号，但数据库唯一键冲突后的补偿重试实现并非我亲自负责，具体细节尚需回看代码确认。",
+            improvedExpression: "我当时配合后端同事在下单请求中透传了幂等号，具体数据库唯一键冲突后的补偿重试细节我记不太清了。",
             evidenceIds: [evA2.id],
           },
         ],
