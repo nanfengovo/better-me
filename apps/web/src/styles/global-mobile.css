@@ -21,6 +21,17 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  .agent-layout .os-desktop {
+    box-sizing: border-box;
+    min-height: 0;
+    padding-inline: env(safe-area-inset-left, 0px) env(safe-area-inset-right, 0px);
+  }
+
+  /* The OS already reserves space for the Dock, including on tablets. */
+  html body .os-desktop .studio-app.compact-chrome {
+    padding-bottom: 0 !important;
+  }
+
   /* Safe-area aware top menu bar */
   .os-desktop .os-menubar {
     padding-top: env(safe-area-inset-top, 0px);
@@ -101,7 +112,7 @@
     padding: 4px 10px !important;
   }
 
-  /* Prevent top menubar app title from colliding with Dynamic Island on 390px phones */
+  /* Reserve the center for the live status pill. */
   .os-desktop .os-menubar {
     gap: 6px !important;
     padding-left: 8px !important;
@@ -116,7 +127,12 @@
     white-space: nowrap;
   }
 
-  /* Floating 9-App iOS Dock: fits ALL 9 apps + Settings + Agent inside 390px/430px with zero edge clipping */
+  /* A full-screen window has no draggable edges. */
+  .os-desktop :is(.os-business-window, .os-settings-window) > .os-resize-handle {
+    display: none;
+  }
+
+  /* Keep the Dock available for horizontal touch scrolling. */
   .os-desktop .os-dock-system {
     left: 0;
     right: 0;
@@ -125,10 +141,9 @@
 
   /* Specificity note: desktop.css pins `.os-dock-system[data-position="bottom"] .os-dock`
    * (0,3,0) with !important gap/padding, so every phone Dock rule is anchored on
-   * `.os-dock-system .os-dock` (0,3,2). Slot size scales with the viewport so all
-   * 8 apps + Settings + Agent fit on 360–440px phones without horizontal clipping. */
+   * `.os-dock-system .os-dock` (0,3,2). Small phones can pan the strip without shrinking the hit targets. */
   html body .os-desktop .os-dock-system .os-dock {
-    --m-dock-slot: clamp(29px, calc((100vw - 102px) / 10), 36px);
+    --m-dock-slot: clamp(32px, calc((100vw - 76px) / 10), 40px);
     pointer-events: auto;
     left: 50% !important;
     right: auto !important;
@@ -163,7 +178,9 @@
   html body .os-desktop .os-dock-system .os-dock > button {
     flex: 0 0 auto !important;
     width: var(--m-dock-slot) !important;
-    height: calc(var(--m-dock-slot) + 4px) !important;
+    height: max(40px, calc(var(--m-dock-slot) + 4px)) !important;
+    align-items: center;
+    justify-content: center !important;
     min-width: var(--m-dock-slot) !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -196,8 +213,9 @@
   html body .os-desktop .os-dock-system .os-dock-companion {
     display: inline-flex !important;
     flex: 0 0 auto !important;
-    align-items: flex-start !important;
-    height: calc(var(--m-dock-slot) + 4px) !important;
+    align-items: center !important;
+    height: max(40px, calc(var(--m-dock-slot) + 4px)) !important;
+    justify-content: center !important;
     gap: 4px !important;
     margin-left: 2px !important;
     padding: 0 !important;
@@ -233,6 +251,13 @@
   /* The classic pet has a fixed corner. Agent characters can be moved clear of the mobile Dock. */
   .agent-pet-dock:not([data-agent-stage]) {
     display: none !important;
+  }
+
+  /* Keep the floating character from intercepting compact forms and task
+     controls. The same Agent remains reachable from the full-width Dock. */
+  .agent-layout:is([data-desktop-page="home"], [data-desktop-page="agent"], [data-desktop-page="growth"], [data-desktop-page="resources"], [data-desktop-page="autopilot"]) > .agent-pet-dock[data-agent-stage],
+  .agent-layout:has(.os-settings-window:not([data-hidden="true"])) > .agent-pet-dock[data-agent-stage] {
+    visibility: hidden;
   }
 
   /* Mobile-native STAR HUD sheet */
@@ -391,20 +416,20 @@
   }
 
   /* Sandboxed micro-app toolbar wraps cleanly on phone */
-  .os-desktop .os-window[data-layout-key^="microapp-"] {
+  html body .os-desktop .os-window.os-business-window[data-layout-key^="microapp-"] {
     inset: 0 0 auto 0 !important;
     width: 100% !important;
     height: calc(100% - 74px - env(safe-area-inset-bottom, 0px)) !important;
     border-radius: 0 !important;
   }
 
-  /* ── Studio frame: drop the legacy 82px bottom-rail padding (the Dock replaced the
-   * studio rail inside the OS shell) so no workspace ends in a blank band. ── */
   html body .os-desktop .studio-app.compact-chrome {
-    padding-bottom: 0 !important;
     min-height: 100% !important;
   }
 
+}
+
+@media screen and (max-width: 640px), screen and (max-width: 940px) and (max-height: 600px) {
   /* ── Resume Studio: one natural page scroll instead of a 364px nested editor cage.
    * The document header scrolls away; the 编辑/预览 switcher stays pinned. ── */
   html body .os-desktop .os-window-content:has(.resume-workspace-body:not([hidden])) {
@@ -472,6 +497,9 @@
     min-height: 460px !important;
   }
 
+}
+
+@media screen and (max-width: 640px) {
   /* Compact document header: fewer, denser rows above the editor. */
   html body .os-desktop .resume-workspace-body .studio-document-bar {
     padding: 8px 12px !important;
@@ -517,6 +545,7 @@
     font-size: 11px !important;
   }
 }
+
 
 /* Short landscape phones need the editor and the Dock, not a second floating surface. */
 @media screen and (max-width: 940px) and (max-height: 500px) {

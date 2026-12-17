@@ -21,6 +21,7 @@ export const isolatedBrowserTests = Object.freeze([
   "apps/web/tests/resume-responsive.test.ts",
   "apps/web/tests/resume-workspace-height.test.ts",
   "apps/web/tests/jd-browser-session-edge.test.tsx",
+  "apps/web/tests/mobile-shell-layout.test.ts",
 ]);
 
 export function discoverUnitTests(root) {
