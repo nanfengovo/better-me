@@ -45,7 +45,9 @@ COPY config/geography/china-administrative/catalog.json config/geography/china-a
 COPY docker/collect-licenses.mjs ./docker/collect-licenses.mjs
 COPY docker/license-overrides ./docker/license-overrides
 # The container is served at /; Pages has its own /better-me/ build in CI.
-RUN pnpm build \
+# Vite chunk rendering exceeds Node's default 2 GiB heap in the build image.
+RUN pnpm build --filter='!@better-me/web' \
+    && NODE_OPTIONS=--max-old-space-size=4096 pnpm --filter @better-me/web build \
     && test -s apps/web/dist/legal/geography/NOTICE.md \
     && test -s apps/web/dist/legal/geography/NATURAL-EARTH-LICENSE.md \
     && test -s apps/web/dist/legal/geography/manifest.json \

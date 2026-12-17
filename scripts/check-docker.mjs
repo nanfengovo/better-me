@@ -124,6 +124,14 @@ try {
   assert.match(home.response.headers.get("content-type") ?? "", /text\/html/);
   assert.match(html, /<div\s+id=["']root["']/);
   assertNotCached(home.response, "HTML");
+  const cove = await request("/agent-cove/index.html");
+  const coveHtml = cove.body.toString("utf8");
+  assert.match(cove.response.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(coveHtml, /<title>Agent Cove[^<]*<\/title>/);
+  assert.match(coveHtml, /<canvas\b/, "Agent Cove must not return the main SPA fallback");
+  assert.match(coveHtml, /<script\b[^>]*src=["']\/assets\/[^"']+\.js["']/);
+  assert.match(coveHtml, /<link\b[^>]*href=["']\/assets\/[^"']+\.css["']/);
+  assertNotCached(cove.response, "Agent Cove HTML");
   const entryPaths = [...html.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/g)].map((match) => match[1]);
   assert.ok(entryPaths.some((name) => name.endsWith(".js")), "HTML must reference a root-based JS entry");
   assert.ok(entryPaths.some((name) => name.endsWith(".css")), "HTML must reference a root-based CSS entry");
@@ -135,7 +143,8 @@ try {
   const webRoot = "/usr/share/nginx/html";
   const assetPaths = (await docker(["exec", containerId, "find", `${webRoot}/assets`, "-type", "f"]))
     .split(/\r?\n/).filter(Boolean).map((file) => file.slice(webRoot.length));
-  for (const entry of entryPaths) assert.ok(assetPaths.includes(entry), `Entry asset exists: ${entry}`);
+  const coveEntryPaths = [...coveHtml.matchAll(/(?:src|href)=["'](\/assets\/[^"']+)["']/g)].map((match) => match[1]);
+  for (const entry of [...entryPaths, ...coveEntryPaths]) assert.ok(assetPaths.includes(entry), `Entry asset exists: ${entry}`);
   const workerPaths = assetPaths.filter((file) => /pdf\.worker[^/]*\.mjs$/.test(file));
   assert.ok(workerPaths.length > 0, "Build must include the PDF worker");
   const mapWorkerPaths = assetPaths.filter((file) => /\/maplibre-gl-worker-[\w-]+\.mjs$/.test(file));
