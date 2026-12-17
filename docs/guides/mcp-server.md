@@ -17,16 +17,21 @@ BetterMe ships a local-first **Model Context Protocol (MCP)** stdio server that 
 
 ## 2. Configure Your MCP Client
 
-### Claude Desktop (`claude_desktop_config.json`)
+Use **System Settings → MCP Connector**. Fill in absolute paths to your local checkout and backup. The preview stays a template while either is missing. Leave optional paths blank to omit them. Merge the generated server entries into the client's existing `mcpServers` object.
+
+The client needs Node.js on its PATH and a checkout with workspace dependencies installed and packages built. The entry point resolves `tsx` from that checkout, independent of the client's working directory. In Antigravity, clear the optional Cua Driver checkbox to include only the career server. Desktop automation is a separate service with its own permissions.
+
+The launcher below uses explicit file arguments. It ignores the parent process's BetterMe file and contact-sharing variables. The standalone `pnpm mcp:start` CLI continues to support its existing environment variables.
+
+### Claude Desktop (`claude_desktop_config.json`), Cursor (`.cursor/mcp.json`) and Antigravity
 
 ```json
 {
   "mcpServers": {
     "betterme": {
-      "command": "pnpm",
+      "command": "node",
       "args": [
-        "--dir", "/path/to/better-me-agent-os",
-        "mcp:start", "--",
+        "/path/to/better-me-agent-os/apps/agent-host/scripts/local-mcp.mjs",
         "--resume", "/path/to/betterme-data/resume-backup.json",
         "--opportunities", "/path/to/betterme-data/opportunities.json",
         "--drafts-dir", "/path/to/betterme-data/drafts"
@@ -36,31 +41,11 @@ BetterMe ships a local-first **Model Context Protocol (MCP)** stdio server that 
 }
 ```
 
-### Cursor (`.cursor/mcp.json`) / Antigravity MCP Config
-
-```json
-{
-  "mcpServers": {
-    "betterme": {
-      "command": "node",
-      "args": [
-        "--import", "tsx",
-        "/path/to/better-me-agent-os/apps/agent-host/src/career-mcp/local-cli.ts"
-      ],
-      "env": {
-        "BETTERME_RESUME_FILE": "/path/to/betterme-data/resume-backup.json",
-        "BETTERME_OPPORTUNITIES_FILE": "/path/to/betterme-data/opportunities.json",
-        "BETTERME_DRAFTS_DIR": "/path/to/betterme-data/drafts"
-      }
-    }
-  }
-}
-```
-
 ## 3. Exposed MCP Tools & Resources
 
 | Tool / Resource | Mode | Purpose |
 | --- | --- | --- |
+| `search_available_tools` | Read-only | Search the local catalog of career tools |
 | `get_fact_base_summary` | Read-only | Anonymized profile headline, target roles, skills, and experience list |
 | `list_verified_claims` | Read-only | Structured experience claims (withholds unconfirmed metric values) |
 | `list_opportunities` | Read-only | Saved opportunities filtered by stage, market, or search (no private notes) |
