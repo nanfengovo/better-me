@@ -7,9 +7,11 @@ import {
   JobWatchConfigSchema, JobWatchHandleSchema,
   type JobWatchConfig, type JobWatchHandle, type JobWatchHit, type JobWatchStatus,
 } from "@better-me/source-adapters/browser-contracts";
+import { officialEducationLabel } from "../lib/official-education";
 import { captureIdentityLease, capturePrivateStorage } from "../lib/identity";
 import { resolveResumeJobConnection } from "../lib/resume-job-connection";
 import { primaryResumeSkills, resumeDiscoveryCriteria, uniqueSkills } from "../lib/resume-discovery-criteria";
+import { ProductResponsibility } from "./atlas/ProductResponsibility";
 import type { ResumeDiscoverySelection } from "./ResumeJobDiscoveryDialog";
 import { BACKGROUND_WATCH_KEY as storageKey, BACKGROUND_WATCH_CHANGED as changedEvent } from "../lib/background-watch-presence";
 import { invalidateResumeJobCandidates } from "../lib/resume-job-source";
@@ -33,7 +35,7 @@ type WatchEntry = { record: WatchRecord; status?: JobWatchStatus; error?: boolea
 export type BackgroundWatchTarget = {
   scopeKey: string; name: string;
   conversationRules?: NonNullable<JobWatchConfig["rules"]>;
-  defaults: { targetRole: string; skills: readonly string[]; location?: string; preferBoutiqueEmployer?: boolean; avoidStrictDegree?: boolean };
+  defaults: { targetRole: string; skills: readonly string[]; location?: string; preferBoutiqueEmployer?: boolean; preferProductOwnership?: boolean; avoidStrictDegree?: boolean };
 };
 export type BackgroundWatchRequest = BackgroundWatchTarget | {
   scopeKey: string; name: string;
@@ -89,6 +91,7 @@ function defaultsFor(target: BackgroundWatchTarget) {
     role: target.defaults.targetRole, skills: primary, secondarySkills: target.defaults.skills.filter(skill => !primary.includes(skill)),
     region: target.defaults.location ?? "中国", preferForeignEmployer: true, preferLowTravel: true,
     ...(target.defaults.preferBoutiqueEmployer ? { preferBoutiqueEmployer: true } : {}),
+    ...(target.defaults.preferProductOwnership ? { preferProductOwnership: true } : {}),
     ...(target.defaults.avoidStrictDegree ? { avoidStrictDegree: true } : {}),
   };
 }
@@ -266,6 +269,7 @@ function WatchDetail({ target, entry, onPage, onRecord, onChange, onOpenMap, onA
   const [region, setRegion] = useState(initial.criteria.region ?? "");
   const [foreign, setForeign] = useState(Boolean(initial.criteria.preferForeignEmployer));
   const [boutique, setBoutique] = useState(Boolean(initial.criteria.preferBoutiqueEmployer));
+  const [productOwnership, setProductOwnership] = useState(Boolean(initial.criteria.preferProductOwnership));
   const [avoidDegree, setAvoidDegree] = useState(Boolean(initial.criteria.avoidStrictDegree));
   const [lowTravel, setLowTravel] = useState(Boolean(initial.criteria.preferLowTravel));
   const [interval, setInterval] = useState<JobWatchConfig["intervalMinutes"]>(initial.intervalMinutes);
@@ -356,6 +360,7 @@ function WatchDetail({ target, entry, onPage, onRecord, onChange, onOpenMap, onA
       role: role.trim(), skills: uniqueSkills(primary), secondarySkills: uniqueSkills(secondary), ...(region.trim() ? { region: region.trim() } : {}),
       preferForeignEmployer: foreign, preferLowTravel: lowTravel,
       ...(boutique ? { preferBoutiqueEmployer: true } : {}),
+      ...(productOwnership ? { preferProductOwnership: true } : {}),
       ...(avoidDegree ? { avoidStrictDegree: true } : {}),
     }, intervalMinutes: interval, ...(rules ? { rules } : {}) });
     if (!parsed.success) { setError(t("请检查岗位方向、核心技能和地区格式。", "Check the role, main skills and region.")); return; }
@@ -420,7 +425,7 @@ function WatchDetail({ target, entry, onPage, onRecord, onChange, onOpenMap, onA
       <div className="job-watch-metrics">
         <div className="job-watch-metric"><strong>{status.companies}</strong><span>{t("相关公司", "Employers")}</span></div>
         <div className={`job-watch-metric${status.priority > 0 ? " is-accent" : ""}`}><strong>{status.priority}</strong><span>{t("优先匹配", "Priority")}</span></div>
-        <div className={`job-watch-metric${status.confirm > 0 ? " is-warn" : ""}`}><strong>{status.confirm}</strong><span>{rules?.length ? t("条件待核实", "Check conditions") : t("出差待确认", "Travel unclear")}</span></div>
+        <div className={`job-watch-metric${status.confirm > 0 ? " is-warn" : ""}`}><strong>{status.confirm}</strong><span>{t("条件待核实", "Check conditions")}</span></div>
         <div className={`job-watch-metric${status.unread > 0 ? " is-unread" : ""}`}><strong>{status.unread}</strong><span>{t("未读提醒", "Unread")}</span></div>
       </div>
       {!connection && entry?.error && <p className="job-watch-sync-warn" role="status">{t("暂时无法读取服务进度，恢复连接后会同步。", "Progress is temporarily unavailable; it will sync on reconnection.")}</p>}
@@ -445,7 +450,8 @@ function WatchDetail({ target, entry, onPage, onRecord, onChange, onOpenMap, onA
         <span>{[config?.criteria.role, config?.criteria.skills.join(" / "), config?.criteria.region || t("全部地区", "All regions"),
           config?.criteria.preferForeignEmployer && t("外企优先", "Foreign employers"),
           config?.criteria.preferBoutiqueEmployer && t("小而美外企", "Boutique firms"),
-          config?.criteria.avoidStrictDegree && t("过滤硬卡学历", "Degree-friendly"),
+          config?.criteria.preferProductOwnership && t("优先长期产品研发", "Prioritize product ownership"),
+          config?.criteria.avoidStrictDegree && t("优先学历友好", "Degree-friendly"),
           config?.criteria.preferLowTravel && t("少出差优先", "Minimal travel")].filter(Boolean).join(" · ")}</span>
       </div>
       <button type="button" disabled={busy} onClick={() => setEdit(true)}>{t("调整条件", "Edit criteria")}</button>
@@ -468,7 +474,8 @@ function WatchDetail({ target, entry, onPage, onRecord, onChange, onOpenMap, onA
       </div>
       <div className="job-watch-preferences"><label><input type="checkbox" disabled={!!rules} checked={foreign} onChange={event => setForeign(event.target.checked)} />{t("外企优先", "Prefer foreign employers")}</label>
         <label><input type="checkbox" disabled={!!rules} checked={boutique} onChange={event => { setBoutique(event.target.checked); if (event.target.checked) setForeign(true); }} />{t("小而美外企", "Boutique foreign firms")}</label>
-        <label><input type="checkbox" disabled={!!rules} checked={avoidDegree} onChange={event => setAvoidDegree(event.target.checked)} />{t("过滤硬卡学历", "Avoid strict degree gates")}</label>
+        <label><input type="checkbox" disabled={!!rules} checked={productOwnership} onChange={event => setProductOwnership(event.target.checked)} />{t("优先长期产品研发", "Prioritize product ownership")}</label>
+        <label><input type="checkbox" disabled={!!rules} checked={avoidDegree} onChange={event => setAvoidDegree(event.target.checked)} />{t("优先学历友好", "Degree-friendly priority")}</label>
         <label><input type="checkbox" disabled={!!rules} checked={lowTravel} onChange={event => setLowTravel(event.target.checked)} />{t("少出差优先", "Prefer minimal travel")}</label>
         <label className="job-watch-interval"><span>{t("官网重新查找间隔", "Refresh interval")}</span><select value={interval} onChange={event => setInterval(Number(event.target.value) as JobWatchConfig["intervalMinutes"])}>{[15,30,60].map(minutes => <option key={minutes} value={minutes}>{t(`${minutes} 分钟`, `${minutes} min`)}</option>)}</select></label>
       </div>
@@ -522,7 +529,7 @@ function WatchDetail({ target, entry, onPage, onRecord, onChange, onOpenMap, onA
 function WatchJob({ hit, now, savingDisabled, onImport }: { hit: JobWatchHit; now: number; savingDisabled: boolean; onImport?: () => void }) {
   const { t, locale } = useUiPreferences();
   const { job, match } = hit;
-  const tier = match.tier === "priority" ? t("优先匹配", "Priority match") : match.tier === "confirm" ? (match.ruleEvidence ? t("条件待核实", "Check conditions") : t("出差待确认", "Confirm travel")) : t("相关线索", "Related");
+  const tier = match.tier === "priority" ? t("优先匹配", "Priority match") : match.tier === "confirm" ? t("条件待核实", "Check conditions") : t("相关线索", "Related");
   const old = now - Date.parse(hit.lastObservedAt) >= 24 * 60 * 60_000;
   const travel = { "not-required": t("无需出差", "No travel required"), "low-frequency": t("低频出差", "Infrequent travel"), required: t("有较高或明确出差要求", "Travel required"), mentioned: t("提到出差", "Travel mentioned"), unknown: t("官网未说明", "Not disclosed") }[job.travel];
   return <div className="job-watch-job">
@@ -531,12 +538,9 @@ function WatchJob({ hit, now, savingDisabled, onImport }: { hit: JobWatchHit; no
     {job.employerGroup ? <p className="job-watch-meta-row"><strong>{t("外企集团依据", "Employer group evidence")}</strong> · {job.employerGroup.name} · {job.employerGroup.headquarters} <a href={job.employerGroup.evidenceUrl} target="_blank" rel="noreferrer">{t("出处", "Evidence")}</a></p>
       : job.employerNatureEvidence ? <p className="job-watch-meta-row"><strong>{t("企业披露", "Employer disclosure")}</strong> · {job.employerNatureEvidence}</p> : <p className="job-watch-muted">{t("外企背景待确认", "Employer background unconfirmed")}</p>}
     <p className="job-watch-meta-row"><strong>{t("出差", "Travel")}</strong> · {travel}{job.travelEvidence && <small className="job-watch-quote">{job.travelEvidence}</small>}</p>
-    {job.educationGate && job.educationGate !== "unknown" && <p className="job-watch-meta-row"><strong>{t("学历门槛", "Education gate")}</strong> · {({
-      friendly: t("友好（等效经验可投）", "Friendly (equivalent experience)"),
-      "not-mentioned": t("全文未设硬门槛", "No degree gate stated"),
-      flexible: t("弹性（本科优先，非硬卡）", "Flexible (degree preferred)"),
-      strict: t("硬卡本科/硕士", "Strict degree required"),
-    })[job.educationGate]}{job.educationEvidence && <small className="job-watch-quote">{job.educationEvidence}</small>}</p>}
+    <p className="job-watch-meta-row"><strong>{t("学历", "Education")}</strong> · {officialEducationLabel(job.educationGate, t)}
+      {job.educationEvidence && <small className="job-watch-quote">{job.educationEvidence}</small>}</p>
+    {job.description && <ProductResponsibility text={job.description} />}
     {!!match.ruleEvidence?.length && <details className="job-watch-details">
       <summary className="job-watch-disclosure-summary"><span>{t("意向规则原文", "Search rule evidence")}</span><ChevronRight size={14} className="job-watch-disclosure-chevron" aria-hidden="true" /></summary>
       <div className="job-watch-details-body">{match.ruleEvidence.map((item, index) => <p key={index}>{item.quote}</p>)}</div>
