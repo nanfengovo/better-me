@@ -152,7 +152,9 @@ async function mount(
       const answer=await (await policy(request,calls.length-1)).json();
       const data=JSON.parse(prompt.split("\n\n").at(-1)!),source=data.evidence.find((item:{sourceId:string})=>item.sourceId==="claim:claim-sample-1");
       assert.ok(source,"the actual Host mounted the original claim");
-      return JSON.stringify({kind:"match",proposals:data.requiredItems.map((jdItem:string)=>({jdItem,evidenceType:"claimed",profileEntryId:"claim-sample-1",suggestion:originalClaim,rationale:"合成自述，仍需本人核对。",evidenceIds:[source.id]})),report:JSON.parse(answer.choices[0].message.content)});
+      return JSON.stringify({kind:"match",proposals:data.requiredItems.map((jdItem:string)=>/Kubernetes|Kafka/.test(jdItem)
+        ? {jdItem,evidenceType:"gap",suggestion:"请补充实际经历。",rationale:"待核对",evidenceIds:[]}
+        : {jdItem,evidenceType:"claimed",profileEntryId:"claim-sample-1",suggestion:originalClaim,rationale:"合成自述，仍需本人核对。",evidenceIds:[source.id]}),report:JSON.parse(answer.choices[0].message.content)});
     }});
   await once(host,"listening");const address=host.address();assert.ok(address&&typeof address!=="string");const origin=`http://127.0.0.1:${address.port}`;
   const identity=await registerTestIdentity(origin,token);activatePrincipal(identity.principal);
@@ -298,6 +300,18 @@ test("示例阻挡个人分析期间仍能编辑和收藏 JD，切换简历不�
   await render(personalResume);
   assert.equal(jdField().value, edited);
   assert.equal(button("授权当前简历并生成报告").disabled, false);
+});
+
+test("高文本分数不能覆盖硬门槛缺口，复制时保留原句且不混入加分项", async () => {
+  const { copied } = await mount(personalResume, () => response(report("模型评分偏高", {matchScore:98,missingGaps:[]})));
+  await editJd("岗位职责：开发接口。任职要求：具备 Kubernetes 生产集群运维经验。加分项：使用 Kafka。");
+  await click("授权当前简历并生成报告");
+  await waitUntil(()=>text().includes("模型评分偏高"));
+  const warning = dom.document.querySelector('[aria-label="硬性要求待核对"]');
+  assert.match(warning?.textContent ?? "", /具备 Kubernetes 生产集群运维经验/);
+  assert.doesNotMatch(warning?.textContent ?? "", /Kafka/);
+  await click("复制诊断结果");
+  assert.match(copied[0]!, /硬性要求待核对[\s\S]*具备 Kubernetes 生产集群运维经验/);
 });
 
 test("一段本人材料和一个要点即可分析，默认姓名与 sample IDs 不会被误拦", async () => {

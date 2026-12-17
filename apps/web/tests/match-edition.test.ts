@@ -118,3 +118,15 @@ test("J05 reviewed match dialog checks the Host twice and submits exactly the ac
   assert.equal(commits, 1);
   assert.equal(reads.mock.callCount(), 2);
 });
+
+test("a passage is insufficient to replace the entire experience bullet",()=>{
+  const {doc,packet,task}=fixture();
+  task.evidence[0]!.excerpt=task.evidence[0]!.excerpt.slice(0,3);
+  assert.equal(inspectMatchEdition(doc,packet,task,"owner").patches.has("p0"),false);
+});
+test("staging deployment is not production and a distinct owned clause can stand alone",async()=>{
+  const {unsupportedResumeWording:reject}=await import("@better-me/core/writing-grounding");
+  assert.equal(reject("在生产环境部署 Redis。",["仅在预生产环境部署 Redis。"]),true);
+  assert.equal(reject("负责订单模块。",["协助开发库存模块，负责订单模块。"]),false);
+  assert.equal(reject("负责将 Redis P95 降到 100 ms。",["预发布压测中，负责将 Redis P95 降到 100 ms。"]),true);
+});

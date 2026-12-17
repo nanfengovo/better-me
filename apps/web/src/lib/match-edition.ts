@@ -1,5 +1,5 @@
-import { careerTaskSourceFingerprint, createCareerTaskResume, projectResume, resolveResumeFactBase, type CareerTaskResumePatch } from "@better-me/core";
-import { verifyGroundedRewrite } from "@better-me/core/writing-grounding";
+import { addsUnsupportedJobTool, careerTaskSourceFingerprint, createCareerTaskResume, projectResume, resolveResumeFactBase, type CareerTaskResumePatch } from "@better-me/core";
+import { unsupportedResumeWording, verifyGroundedRewrite } from "@better-me/core/writing-grounding";
 import { inventoryDigest, type JdMatchTask } from "@better-me/agent-contracts";
 import type { BetterMeDocument } from "@better-me/storage";
 import { reviewedResumeFingerprint, type ReviewedMatchPacket } from "./reviewed-match";
@@ -86,7 +86,12 @@ export function inspectMatchEdition(doc: BetterMeDocument, packet: ReviewedMatch
       continue;
     }
     const supported = citations.flatMap(source => source?.sourceId === "claim:" + id ? [source.excerpt] : []);
-    if (row.chosenText.trim() === row.originalText.trim() || !verifyGroundedRewrite(row.chosenText, [row.originalText], supported).ok) {
+    if (!supported.includes(row.originalText)) {
+      problem("当前引用仅包含原句片段，不能替换整条经历。");
+      continue;
+    }
+    if (row.chosenText.trim() === row.originalText.trim() || unsupportedResumeWording(row.chosenText, supported)
+      || addsUnsupportedJobTool(row.chosenText, supported) || !verifyGroundedRewrite(row.chosenText, [row.originalText], supported).ok) {
       problem("缺少有效改写，或新指标、职责和结果超出这条经历。");
       continue;
     }
