@@ -26,8 +26,8 @@
       "provider": "zhaopin",
       "url": "https://www.zhaopin.com/jobs/?jl=489&kw=",
       "basis": "official-form",
-      "checkedAt": "2026-11-25",
-      "note": "The official public search form links to /jobs/ with jl and kw. The public 489 view displayed jobs across multiple Chinese cities. City and district codes have not been verified."
+      "checkedAt": "2026-12-15",
+      "note": "The public 489 form covers multiple Chinese cities. The search link on https://www.zhaopin.com/shanghai/ leads to /jobs/?jl=538&kw= with a Shanghai results title. District codes have not been verified."
     },
     {
       "provider": "linkedin",
@@ -72,7 +72,7 @@
     {
       "id": "cn-shanghai", "name": "上海", "countryCode": "CN",
       "aliases": ["上海", "上海市", "Shanghai", "CN-SH", "cn-shanghai"],
-      "platforms": { "51job": "020000", "boss": "101020100", "liepin": "020", "linkedin": "Shanghai, China", "seek": "Shanghai", "indeed": "Shanghai", "gradconnection": "Shanghai" }
+      "platforms": { "51job": "020000", "boss": "101020100", "liepin": "020", "zhaopin": "538", "linkedin": "Shanghai, China", "seek": "Shanghai", "indeed": "Shanghai", "gradconnection": "Shanghai" }
     },
     {
       "id": "cn-guangzhou", "name": "广州", "countryCode": "CN",

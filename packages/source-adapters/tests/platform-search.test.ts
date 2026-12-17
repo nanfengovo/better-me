@@ -215,8 +215,11 @@ test("Zhaopin uses only the checked public region code and never drops a request
   assert.equal(url.origin, "https://www.zhaopin.com");
   assert.equal(url.pathname, "/jobs/");
   assert.deepEqual(Object.fromEntries(url.searchParams), { jl: "489", kw: "C# 合成示例" });
-  assert.deepEqual(listPlatformSearchRegions("zhaopin").map(region => region.id), ["cn"]);
-  assert.throws(() => buildPlatformSearchRequest(input("zhaopin")), hasCode("unsupported-region"));
+  assert.deepEqual(listPlatformSearchRegions("zhaopin").map(region => region.id), ["cn", "cn-shanghai"]);
+  const shanghai = buildPlatformSearchRequest(input("zhaopin"));
+  assert.deepEqual(Object.fromEntries(new URL(shanghai.url).searchParams), { jl: "538", kw: "C#" });
+  assert.throws(() => buildPlatformSearchRequest(input("zhaopin", "C#", "cn-beijing")), hasCode("unsupported-region"));
+  assert.throws(() => buildPlatformSearchRequest({ ...shanghai.input, districtCode: "310115" }), hasCode("unsupported-region"));
   assert.throws(() => buildPlatformSearchRequest({ ...request.input, districtCode: "310115" }), hasCode("unsupported-region"));
 });
 
