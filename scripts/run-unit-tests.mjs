@@ -17,6 +17,10 @@ export const unitTestPatterns = [
   "apps/web/tests/**/*.test.tsx",
 ];
 export const pdfParserTest = "apps/agent-host/tests/learning-pdf.test.ts";
+export const chromiumLayoutTests = Object.freeze([
+  "apps/web/tests/resume-responsive.test.ts",
+  "apps/web/tests/resume-workspace-height.test.ts",
+]);
 
 export function discoverUnitTests(root) {
   const files = unitTestPatterns.flatMap(pattern => {
@@ -40,14 +44,20 @@ function parseShard(value) {
 
 export function planUnitTests(files, shard) {
   if (!files.includes(pdfParserTest)) throw new Error("Missing bounded PDF parser regression");
+  if (chromiumLayoutTests.some(file => !files.includes(file))) throw new Error("Missing isolated Chromium layout regression");
   const { index, count } = parseShard(shard);
-  const remaining = files.filter(file => file !== pdfParserTest);
+  const isolated = new Set([pdfParserTest, ...chromiumLayoutTests]);
+  const remaining = files.filter(file => !isolated.has(file));
   const selected = remaining.filter((_, offset) => offset % count === index - 1);
   if (!selected.length) throw new Error("Selected unit-test shard has no files");
   // Exercise the real parser with its unchanged 20-second production limit,
   // before parallel UI/HTTP fixtures can starve worker startup on Windows.
   return [
-    ...(index === 1 ? [{ name: "bounded PDF parser (isolated)", concurrency: 1, files: [pdfParserTest] }] : []),
+    ...(index === 1 ? [
+      { name: "bounded PDF parser (isolated)", concurrency: 1, files: [pdfParserTest] },
+      // Preserve original timeouts and avoid contending with parallel fixtures for Vite and Chromium startup.
+      { name: "resume Chromium layout (isolated)", concurrency: 1, files: [...chromiumLayoutTests] },
+    ] : []),
     { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: count > 1 ? 2 : 4, files: selected },
   ];
 }

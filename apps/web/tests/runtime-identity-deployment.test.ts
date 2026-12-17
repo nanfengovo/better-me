@@ -6,7 +6,10 @@ import { join } from "node:path";
 import { createServer } from "node:net";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { socialIdp } from "../../agent-host/tests/fixtures/social-idp.js";
+
+const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
 async function freePorts() {
   const servers = [createServer(), createServer(), createServer()];
@@ -34,7 +37,7 @@ test("the actual packaged entry loads OIDC, preserves existing owners and data a
   const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("BETTER") && !key.startsWith("AGENT_")));
   const launch = async (extra: Record<string, string>) => {
     diagnostics = "";
-    child = spawn(process.execPath, ["--import", "tsx", "apps/web/server/runtime-server.ts"], { env: { ...baseEnv, BETTER_ME_DATA_DIR: directory,
+    child = spawn(process.execPath, ["--import", "tsx", "apps/web/server/runtime-server.ts"], { cwd: repoRoot, env: { ...baseEnv, BETTER_ME_DATA_DIR: directory,
       BETTER_ME_INTERNAL_PORT: String(webPort), BETTER_ME_PORT: String(webPort), BETTER_ME_JOB_PORT: String(jobPort), BETTER_ME_AGENT_PORT: String(agentPort), ...extra }, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout?.on("data", value => { diagnostics = (diagnostics + value).slice(-4000); });
     child.stderr?.on("data", value => { diagnostics = (diagnostics + value).slice(-4000); });
