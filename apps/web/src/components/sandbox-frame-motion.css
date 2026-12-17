@@ -1,0 +1,23 @@
+.sandbox-frame-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: var(--ui-text-muted, #687583);
+  font-size: var(--workspace-body-size, 14px);
+}
+
+.autopilot-sandbox-iframe[data-frame-loaded="false"] { visibility: hidden; }
+
+@keyframes sandbox-content-arrive {
+  from { opacity: .88; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .os-desktop:not([data-reduced-motion="true"])
+    .autopilot-sandbox-iframe[data-frame-loaded="true"] {
+    animation: sandbox-content-arrive 105ms cubic-bezier(.2, .75, .25, 1) both;
+  }
+}

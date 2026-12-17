@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, Database, Pin, PinOff, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { useUiPreferences } from "../lib/ui-preferences";
 import {
@@ -6,7 +6,9 @@ import {
   sandboxStarCardProjection,
 } from "../lib/sandbox-offer-projection";
 import { syncStarHudSession } from "../lib/star-hud-bridge";
-import { DesktopWindow } from "./desktop/DesktopWindow";
+import { offerPresentation, offerThemeKey } from "./autopilot/offer-presentation";
+import "./sandbox-frame-motion.css";
+import { DesktopWindow, type SnapMode } from "./desktop/DesktopWindow";
 import {
   revokeAndUninstallMicroApp,
   togglePinMicroApp,
@@ -34,13 +36,16 @@ interface PendingStarHudSync {
 
 export function SandboxedAppHost({
   app,
+  visible = true,
   offers,
   availableOffers,
   availableStarCards,
   onClose,
   onDecision,
+  onSnapModeChange,
 }: {
   app: InstalledMicroApp;
+  visible?: boolean;
   /** Direct pre-selected offers (kept for legacy callers/tests). */
   offers?: OfferBackcheckProjection[];
   /** Candidate offers from the user's OpportunityLibrary; filtered by explicit user selection. */
@@ -48,10 +53,19 @@ export function SandboxedAppHost({
   /** Candidate verified STAR cards from the user's FactBase; filtered by explicit user selection. */
   availableStarCards?: VerifiedStarCardProjection[];
   onClose: () => void;
+  onSnapModeChange?: (mode: SnapMode) => void;
   onDecision?: (decision: SandboxedAppDecisionEvent) => void;
 }) {
-  const { t, theme } = useUiPreferences();
+  const { t, theme, workspaceThemeId } = useUiPreferences();
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const frameDocument = useMemo(() => offerPresentation(app), [app]);
+  const isThemedOffer = frameDocument !== app.bundleHtml;
+  const stockTheme = isThemedOffer ? undefined : theme;
+  const bridgeTheme = isThemedOffer ? offerThemeKey(theme, workspaceThemeId) : theme;
+  const bridgeThemeRef = useRef(bridgeTheme);
+  useLayoutEffect(() => { bridgeThemeRef.current = bridgeTheme; }, [bridgeTheme]);
+  const [loadedDocument, setLoadedDocument] = useState<string | null>(null);
+  const frameLoaded = loadedDocument === frameDocument;
   const [pinned, setPinned] = useState(app.pinnedToDock);
   const [bridgeStatus, setBridgeStatus] = useState<"connecting" | "connected">("connecting");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -107,36 +121,53 @@ export function SandboxedAppHost({
     [candidatePool.starPool, selectedIds],
   );
 
-  const pushAuthorizedProjection = useCallback(() => {
+  const lastOfferProjection = useRef<{ document: string; key: string } | null>(null);
+  const pushAuthorizedProjection = useCallback((newDocument = false) => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     // Only send data projections that match BOTH the app's grantedScopes AND explicit record selection.
-    const allowedOffers = sandboxOfferProjection(app.grantedScopes, selectedOffers);
-    const allowedStarCards = sandboxStarCardProjection(app.grantedScopes, selectedStarCards);
+    const projection = {
+      appId: app.appId,
+      version: app.version,
+      codeHash: app.codeHash,
+      grantedScopes: app.grantedScopes,
+      offers: sandboxOfferProjection(app.grantedScopes, selectedOffers),
+      starCards: sandboxStarCardProjection(app.grantedScopes, selectedStarCards),
+    };
+    if (isThemedOffer) {
+      // Reopening can deliver a new registry object with identical data.
+      // Sending offers again would reset the sandbox's local calculations.
+      const key = JSON.stringify(projection);
+      if (!newDocument && lastOfferProjection.current?.document === frameDocument && lastOfferProjection.current.key === key) return;
+      lastOfferProjection.current = { document: frameDocument, key };
+    }
     win.postMessage(
       {
         jsonrpc: "2.0",
         method: "ui/initialize",
-        params: {
-          appId: app.appId,
-          version: app.version,
-          codeHash: app.codeHash,
-          grantedScopes: app.grantedScopes,
-          theme,
-          offers: allowedOffers,
-          starCards: allowedStarCards,
-        },
+        params: { ...projection, theme: stockTheme ?? bridgeThemeRef.current },
       },
       "*",
     );
     setBridgeStatus("connected");
-  }, [app.appId, app.codeHash, app.grantedScopes, app.version, selectedOffers, selectedStarCards, theme]);
+  }, [app.appId, app.codeHash, app.grantedScopes, app.version, frameDocument, isThemedOffer, selectedOffers, selectedStarCards, stockTheme]);
 
   useEffect(() => {
     if (bridgeStatus === "connected") {
       pushAuthorizedProjection();
     }
   }, [bridgeStatus, pushAuthorizedProjection]);
+
+  useEffect(() => {
+    if (!isThemedOffer || bridgeStatus !== "connected") return;
+    // The reviewed Offer accepts an initialize update with only a theme.
+    // Omitting the offers field preserves its in-memory comparison entries.
+    iframeRef.current?.contentWindow?.postMessage({
+      jsonrpc: "2.0",
+      method: "ui/initialize",
+      params: { theme: bridgeTheme },
+    }, "*");
+  }, [bridgeStatus, bridgeTheme, isThemedOffer]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -150,6 +181,8 @@ export function SandboxedAppHost({
         pushAuthorizedProjection();
         return;
       }
+
+      if (!visible) return;
 
       if (payload.method === "workspace/proposeDecision" && payload.params) {
         const { action, company, offerId, summary } = payload.params as {
@@ -195,7 +228,7 @@ export function SandboxedAppHost({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [app.appId, app.grantedScopes, pushAuthorizedProjection, selectedOffers, selectedStarCards]);
+  }, [app.appId, app.grantedScopes, pushAuthorizedProjection, selectedOffers, selectedStarCards, visible]);
 
   const selectableItems = useMemo(() => {
     const items: Array<{ id: string; label: string; meta: string }> = [];
@@ -240,9 +273,11 @@ export function SandboxedAppHost({
       title={`${app.icon} ${t(app.name, app.nameEn)} · ${t("Agent 微应用", "Agent Micro-App")}`}
       layoutKey={`microapp-${app.appId}`}
       defaultSnap="centered"
+      hidden={!visible}
       onHide={onClose}
+      onSnapModeChange={onSnapModeChange}
       actions={
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 relative">
+        <div className="autopilot-sandbox-toolbar flex flex-wrap items-center gap-1.5 sm:gap-2 relative">
           <span
             className="autopilot-sandbox-origin-tag hidden sm:inline-flex items-center gap-1 text-[11px] text-sky-400 whitespace-nowrap"
             title="sandbox='allow-scripts' (no allow-same-origin)"
@@ -293,13 +328,13 @@ export function SandboxedAppHost({
     >
       <div
         className="autopilot-sandbox-body"
-        style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", flex: 1, minHeight: 0, position: "relative" }}
+        style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0, overflowWrap: "anywhere", overflowY: "auto", position: "relative" }}
       >
         {pickerOpen && (
           <div
             role="region"
             aria-label={t("沙箱数据记录授权面板", "Sandbox record authorization panel")}
-            className={`px-4 py-2.5 border-b text-xs flex flex-col gap-2 shrink-0 ${
+            className={`autopilot-sandbox-picker min-w-0 max-h-[65%] overflow-y-auto px-4 py-2.5 border-b text-xs flex flex-col gap-2 shrink-0 ${
               theme === "light" ? "bg-slate-50 border-slate-200 text-slate-800" : "bg-[#0E1520] border-white/10 text-slate-200"
             }`}
           >
@@ -337,13 +372,13 @@ export function SandboxedAppHost({
               </div>
             </div>
             {selectableItems.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto shrink-0">
                 {selectableItems.map((item) => {
                   const checked = selectedIds.includes(item.id);
                   return (
                     <label
                       key={item.id}
-                      className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 cursor-pointer text-[11px] font-mono ${
+                      className={`min-w-0 max-w-full min-h-[40px] px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 cursor-pointer text-[11px] font-mono ${
                         checked
                           ? theme === "light"
                             ? "bg-cyan-50 border-cyan-300 text-cyan-900 font-bold"
@@ -383,7 +418,7 @@ export function SandboxedAppHost({
         {pendingDecision && (
           <div
             role="status"
-            className={`px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap text-xs shrink-0 ${
+            className={`min-w-0 max-h-[65%] overflow-y-auto px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap text-xs shrink-0 ${
               theme === "light"
                 ? "bg-amber-50 border-amber-200 text-amber-950"
                 : "bg-amber-950/35 border-amber-500/35 text-amber-100"
@@ -426,7 +461,7 @@ export function SandboxedAppHost({
           <div
             role="status"
             data-testid="sandbox-star-hud-confirm-bar"
-            className={`px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap text-xs shrink-0 ${
+            className={`min-w-0 max-h-[65%] overflow-y-auto px-4 py-2.5 border-b flex items-center justify-between gap-3 flex-wrap text-xs shrink-0 ${
               theme === "light"
                 ? "bg-cyan-50 border-cyan-200 text-cyan-950"
                 : "bg-cyan-950/35 border-cyan-500/35 text-cyan-100"
@@ -471,15 +506,24 @@ export function SandboxedAppHost({
           </div>
         )}
 
+        {!frameLoaded && (
+          <div className="sandbox-frame-loading" role="status">{t("正在准备沙箱…", "Preparing sandbox…")}</div>
+        )}
         <iframe
           ref={iframeRef}
+          inert={!frameLoaded}
+          aria-hidden={frameLoaded ? undefined : true}
+          data-frame-loaded={frameLoaded}
           data-testid="sandboxed-microapp-iframe"
           title={app.name}
           sandbox="allow-scripts"
-          srcDoc={app.bundleHtml}
-          onLoad={pushAuthorizedProjection}
+          srcDoc={frameDocument}
+          onLoad={() => {
+            setLoadedDocument(frameDocument);
+            pushAuthorizedProjection(true);
+          }}
           className="autopilot-sandbox-iframe"
-          style={{ width: "100%", height: "100%", border: "none", flex: 1, display: "block" }}
+          style={{ width: "100%", height: "100%", border: "none", minHeight: 120, minWidth: 0, flex: 1, display: "block", colorScheme: theme }}
         />
       </div>
     </DesktopWindow>
