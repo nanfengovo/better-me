@@ -83,7 +83,8 @@ import { PhoneJobReviewBadge, PhoneJobReviewEvidence, PhoneJobReviewFilter } fro
 import { compatiblePhoneStack, PhoneResumeStackControl, rankPhoneJobsForResume, type PhoneResumeStack } from "./PhoneResumeStackControl";
 import "./phone-use-collector.css";
 
-const TARGET_COUNTS = [15, 25, 30, 40] as const;
+const TARGET_COUNTS = [15, 25, 30, 40, 60, 100] as const;
+const DEFAULT_TARGET_COUNT = 25;
 const reviewOrder: Record<PhoneJobReviewStatus, number> = { matched: 0, pending: 1, excluded: 2 };
 const POLL_INTERVAL_MS = 1100;
 
@@ -191,6 +192,21 @@ function inferPhaseFromSession(session: PhoneCollectSessionState): PhoneCollectP
   }
 }
 
+function collectionEndReason(session: PhoneCollectSessionState, t: (zh: string, en: string) => string) {
+  if (session.status === "stopped") return t("已停止", "Stopped");
+  if (session.status !== "completed") return;
+  if (session.jobs.length >= session.maxJobs) return t("已达到本轮目标", "Target reached");
+  switch (session.trace?.slice().reverse().find(entry => entry.phase === "completed")?.action) {
+    case "review_limit_reached": return t("已达到候选核验上限", "Review limit reached");
+    case "max_scrolls_reached": return t("已达到翻页上限", "Scroll limit reached");
+    case "search_stalled": return t("连续多屏没有新岗位", "No new jobs across several screens");
+    case "search_low_yield": return t("新增岗位过少，已提前结束", "Stopped early after few new results");
+    case "reached_list_bottom": return t("当前列表已到底", "End of the current list");
+    case "all_apps_completed": return t("已完成本轮应用搜索", "App search finished");
+    default: return t("本轮结束，未达到目标", "Search ended below target");
+  }
+}
+
 function formatScreenChipLabel(
   screenState: PhoneScreenState | null,
   detectedPlatform: PhonePlatform | null,
@@ -265,7 +281,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
   })), [t]);
   const [roleMenuOpen, setRoleMenuOpen] = useState<boolean>(false);
   const [highlightedRoleIdx, setHighlightedRoleIdx] = useState<number>(-1);
-  const [maxJobs, setMaxJobs] = useState<number>(25);
+  const [maxJobs, setMaxJobs] = useState<number>(DEFAULT_TARGET_COUNT);
   const [openDetail, setOpenDetail] = useState<boolean>(false);
   const [visionCloudConsent, setVisionCloudConsent] = useState<boolean>(
     () => typeof window !== "undefined" && privateStorage.getItem(PHONE_USE_VISION_CLOUD_CONSENT_KEY) === "true",
@@ -483,8 +499,10 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         const existingIdx = indexByKey.get(key);
         if (existingIdx === undefined) {
           indexByKey.set(key, nextJobs.length);
-          nextJobs.push(candidate);
-          nextSelected.add(candidate.id);
+          // Manual captures can reuse a per-frame ID. Keep selection and
+          // inspection keyed to the same identity as the merged row.
+          nextJobs.push({ ...candidate, id: key });
+          nextSelected.add(key);
         } else {
           const prevJob = nextJobs[existingIdx]!;
           nextJobs[existingIdx] = {
@@ -555,6 +573,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         });
       } else {
         setShowTargetedReview(false);
+        setLastObserveStats(null);
         if (nextSession.jobs.length > 0) mergeIncomingJobs(nextSession.jobs);
       }
       if (nextSession.humanGate) {
@@ -613,6 +632,8 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
       acceptedSession.current = null;
       setSalaryEdit(null);
       setNewSalary("");
+      setLastObserveStats(null);
+      setMaxJobs(DEFAULT_TARGET_COUNT);
       setCity("");
       setKeyword("");
       setChangingCriteria(false);
@@ -1085,7 +1106,10 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
         setObserveGate(res.humanGate);
         if (res.screenState) setScreenState(res.screenState);
         if (res.detectedPlatform !== undefined) setDetectedPlatform(res.detectedPlatform);
-        if (res.cards.length > 0) mergeIncomingJobs(res.cards);
+        if (res.cards.length > 0) {
+          setShowTargetedReview(false);
+          mergeIncomingJobs(res.cards);
+        }
         if (!res.humanGate && actionPhase === "paused_for_human") {
           setActionPhase("completed");
         }
@@ -1401,6 +1425,9 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
     `符合 ${session.jobs.length} / ${session.maxJobs}`,
     `Matched ${session.jobs.length} / ${session.maxJobs}`,
   );
+  const endReason = session && collectionEndReason(session, t);
+  const manualStats = !canStop && !showTargetResults ? lastObserveStats : null;
+  const elapsedMs = manualStats ? manualStats.elapsedMs : session?.lastElapsedMs;
 
   if (!open) {
     const paused = session?.status === "paused_for_human";
@@ -1851,9 +1878,9 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
             </div>
           </div>
 
-          <div className="os-phone-collector-options">
+          <div className="os-phone-collector-options" style={{ flexWrap: "wrap" }}>
             <div className="os-phone-collector-target-group" role="group" aria-label={t("目标采集岗位数", "Target job count")}>
-              <span className="os-phone-collector-opt-label">{t("目标", "Max")}</span>
+              <span className="os-phone-collector-opt-label">{t("本轮上限", "Run limit")}</span>
               <div className="os-phone-collector-count-pills">
                 {TARGET_COUNTS.map((cnt) => (
                   <button
@@ -1896,9 +1923,16 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
             </label>
           </div>
 
-          {(session || lastObserveStats) && (
+          {maxJobs > 40 && !canStop && (
+            <span className="os-phone-collector-opt-label" role="note">
+              {t(`单个应用按关键词搜索最多翻页 ${maxJobs} 次，翻过 30 次后仅在近期仍有新增匹配时继续。其他模式每个应用最多 12 次。`,
+                `Up to ${maxJobs} scrolls for a keyword in one app. After 30, only recent new matches extend the search. Other modes allow up to 12 per app.`)}
+            </span>
+          )}
+
+          {(session || manualStats) && (
             <div className="os-phone-collector-telemetry" data-running={isRunning ? "true" : undefined} role="status">
-              {session ? (
+              {session && !manualStats ? (
                 <span>
                   {(session.keyword || session.city) && (
                     <span className="os-phone-collector-run-goal">
@@ -1913,6 +1947,7 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
                     ? t(` · 已翻 ${session.scrollCount} 次，最多 ${session.adaptiveScrollLimit} 次`,
                       ` · ${session.scrollCount} of up to ${session.adaptiveScrollLimit} scrolls`)
                     : t(` · 第 ${session.screenNumber} 屏`, ` · Screen ${session.screenNumber}`)}
+                  {endReason && <strong> · {endReason}</strong>}
                   {session.preferredStack && <span className="os-phone-collector-run-goal">
                     {t("简历偏好", "Résumé preference")} · {session.preferredStack.backend} + {session.preferredStack.frontend}
                   </span>}
@@ -1920,14 +1955,14 @@ export function PhoneUseCollectorDrawer(props: PhoneUseCollectorDrawerProps): JS
               ) : (
                 <span>
                   {t(
-                    `本屏检出 ${lastObserveStats!.cardCount} 个岗位卡片`,
-                    `Detected ${lastObserveStats!.cardCount} job cards`,
+                    `本屏检出 ${manualStats!.cardCount} 个岗位卡片`,
+                    `Detected ${manualStats!.cardCount} job cards`,
                   )}
                 </span>
               )}
-              {(lastObserveStats?.elapsedMs ?? session?.lastElapsedMs) !== undefined && (
+              {elapsedMs !== undefined && (
                 <span className="os-phone-collector-latency">
-                  {`${lastObserveStats?.elapsedMs ?? session?.lastElapsedMs ?? 0}ms`}
+                  {`${elapsedMs}ms`}
                 </span>
               )}
             </div>

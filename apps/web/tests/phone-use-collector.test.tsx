@@ -59,12 +59,15 @@ const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
 const { GLASS_TOAST_EVENT } = await import("../src/components/desktop/DesktopToastStack.tsx");
 const { STREAM_FLAG_CONFIG, STREAM_FLAG_KEYFRAME } = await import("../src/services/phone-stream-decoder.ts");
 const {
+  buildPhoneJobDedupKey,
   describeHumanGateReason,
   describePhoneCollectPhase,
   describePhoneScreenState,
   discoverPhoneApps,
   importReviewedPhoneSession,
   launchPhoneApp,
+  observePhoneScreen,
+  previewAndImportPhoneJobs,
   pressPhoneKey,
   searchPhoneJobs,
   swipePhoneScreen,
@@ -223,6 +226,91 @@ after(async () => {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);
   }
+});
+
+test("phone selection keeps same-title offers across cities and imports every 50-card batch", async () => {
+  const cities = ["上海", "杭州", "武汉", "苏州"];
+  const jobs = Array.from({ length: 120 }, (_, i) => ({
+    id: "phone-job-" + i.toString(16).padStart(16, "0"),
+    platform: "boss" as const, company: "合成公司" + Math.floor(i / cities.length), locationText: cities[i % cities.length]!,
+    title: "软件工程师", tags: [], cardText: "软件工程师", salaryText: "25-30K",
+    screenshotHash: "a".repeat(64), capturedAt: "2026-12-10T00:00:00.000Z",
+  }));
+  assert.equal(new Set(jobs.map(buildPhoneJobDedupKey)).size, 120);
+  const first = jobs[0]!;
+  assert.notEqual(buildPhoneJobDedupKey(first), buildPhoneJobDedupKey({ ...first, id: "phone-job-ffffffffffffffff" }));
+  assert.equal(buildPhoneJobDedupKey(first), buildPhoneJobDedupKey({ ...first, locationText: undefined }));
+  const batches: string[][] = [];
+  const result = await previewAndImportPhoneJobs("boss", jobs, {
+    endpoint: "http://127.0.0.1:5178", token: "test_job_token_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF", expectedRevision: 1,
+    fetcher: async (input, init) => {
+      const { expectedRevision, cards } = JSON.parse(String(init?.body));
+      assert.equal(expectedRevision, 1 + batches.length);
+      if (String(input).endsWith("/phone-cards/preview")) return Response.json({ ok: true, value: { expectedRevision, previewFingerprint: "d".repeat(64) } });
+      assert.ok(String(input).endsWith("/phone-cards/import"));
+      const ids = cards.map((card: { hostJobId: string }) => card.hostJobId);
+      batches.push(ids);
+      const last = batches.length === 3;
+      return Response.json({ ok: true, value: { jobIds: last ? ids.slice(2) : ids, revision: expectedRevision + 1,
+        ...(last ? { skippedStaleCards: [{}], conflicts: [{}] } : {}) } });
+    },
+  });
+  assert.deepEqual(batches.map(batch => batch.length), [50, 50, 20]);
+  assert.deepEqual(batches.flat(), jobs.map(job => job.id));
+  assert.deepEqual([result.importedCount, result.skippedStaleCount, result.conflictCount], [118, 1, 1]);
+});
+
+test("legacy phone OCR jobs use their city in the selection identity and ignore frame noise", async () => {
+  const card = { platform: "boss", title: "后端工程师", company: "合成公司", screenshotHash: "a".repeat(64) };
+  const scan = await observePhoneScreen({}, undefined, async () => Response.json({ ok: true, cards: [
+    { ...card, locationText: "上海·浦东" }, { ...card, locationText: "杭州" },
+    { ...card, id: "frame-9", locationText: "上 海 • 浦东", screenshotHash: "b".repeat(64) },
+  ] }));
+  const [sh, hz, repeat] = scan.cards;
+  assert.notEqual(sh!.id, hz!.id);
+  assert.notEqual(buildPhoneJobDedupKey(sh!), buildPhoneJobDedupKey(hz!));
+  assert.equal(buildPhoneJobDedupKey(sh!), buildPhoneJobDedupKey(repeat!));
+  assert.equal(toPhoneCapturedCardPayload(sh!, "boss").hostJobId, undefined);
+});
+
+test("phone card review keeps distinct offers and deselection when a second scan adds details", async () => {
+  const card = { platform: "boss", title: "后端工程师", company: "合成公司", locationText: "上海", salaryText: "30-40K" };
+  const first = { ...card, id: "phone-job-aaaaaaaaaaaaaaaa" };
+  const second = { ...card, id: "phone-job-bbbbbbbbbbbbbbbb", salaryText: "40-50K" };
+  const third = { ...card, id: "phone-job-cccccccccccccccc", locationText: "杭州" };
+  let scans = 0;
+  globalThis.fetch = async input => {
+    if (String(input).includes("/collect/status")) return Response.json({ ok: true, session: {
+      sessionId: "previous", platform: "boss", keyword: "后端", status: "completed", maxJobs: 25, jobs: [], reviewedJobs: [],
+    } });
+    if (String(input).endsWith("/observe")) return Response.json({ ok: true,
+      cards: ++scans === 1 ? [] : scans === 2 ? [first, second, third] : [{ ...first, jdText: "上海研发详情" }, third],
+      humanGate: scans === 1 ? { reason: "captcha" } : null });
+    return Response.json({ ok: true });
+  };
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  await flush(() => root!.render(<UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "dark" }}>
+    <PhoneUseCollectorDrawer open onClose={() => {}} onNavigate={() => {}} />
+  </UiPreferencesProvider>));
+  const checks = () => [...host.querySelectorAll<HTMLInputElement>(".os-phone-collector-card-check input")];
+  await flush(() => findButton("识别当前屏").click());
+  await flush(() => findButton("我已完成，继续采集").click());
+  assert.equal(checks().length, 3);
+  assert.match(host.querySelector(".os-phone-collector-telemetry")!.textContent!, /本屏检出 3 个岗位卡片/);
+  await flush(() => findButton("本轮采集").click());
+  assert.match(host.querySelector(".os-phone-collector-telemetry")!.textContent!, /符合 0 \/ 25/);
+  await flush(() => findButton("手动识屏").click());
+  await flush(() => checks()[0]!.click());
+  await flush(() => findButton("识别当前屏").click());
+  assert.deepEqual(checks().map(box => box.checked), [false, true, true]);
+  assert.ok(findButton("导入岗位库 (2)"));
+  const rows = checks().map(box => box.closest("li")?.textContent);
+  assert.match(rows[0]!, /详情摘录/);
+  assert.match(rows[1]!, /40-50K/);
+  assert.match(rows[2]!, /杭州/);
+  assert.doesNotMatch(rows[2]!, /详情摘录/);
 });
 
 test("a failed chat search with no jobs is actionable before the preview mounts and a stale receipt cannot open another run", async () => {
@@ -1356,7 +1444,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
             status: "completed",
             phase: "completed",
             screenState: "target_app_job_list",
-            maxJobs: 40,
+            maxJobs: 100,
             openDetail: false,
             maxScrolls: 12,
             scrollCount: 1,
@@ -1366,7 +1454,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
             trace: [
               { at: "2026-11-29T12:03:00.000Z", phase: "launching_app", action: "launch", detail: "已启动 BOSS直聘 并跳过开屏广告", ok: true },
               { at: "2026-11-29T12:03:04.000Z", phase: "searching", action: "search", detail: "已输入关键词「AI Agent」发起检索", ok: true },
-              { at: "2026-11-29T12:03:06.000Z", phase: "completed", action: "done", detail: "自主采集流程完成", ok: true },
+              { at: "2026-11-29T12:03:06.000Z", phase: "completed", action: "search_stalled", detail: "自主采集流程完成", ok: true },
             ],
           },
         }),
@@ -1428,6 +1516,9 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
   await flush();
   assert.match(wing.textContent!, /上一轮全栈岗位/);
   assert.match(wing.textContent!, /已采集 1 \/ 25 岗/);
+  const targets = wing.querySelector<HTMLElement>('[aria-label="目标采集岗位数"]')!;
+  assert.equal(targets.querySelector('[aria-pressed="true"]')?.textContent, "25");
+  assert.deepEqual([...targets.querySelectorAll("button")].map(btn => btn.textContent), ["15", "25", "30", "40", "60", "100"]);
 
   await flush(() => {
     const setNativeValue = Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!;
@@ -1436,7 +1527,9 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
   });
   await flush(() => citySelect.click());
   await flush(() => findButton("上海").click());
-  await flush(() => findButton("40").click());
+  await flush(() => findButton("100").click());
+  assert.match(wing.textContent!, /最多翻页 100 次/);
+  assert.match(wing.textContent!, /每个应用最多 12 次/);
 
   await flush(() => findButton("全自动采集").click());
 
@@ -1447,7 +1540,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
     keyword: "AI Agent",
     city: "上海",
     autoNavigate: true,
-    maxJobs: 40,
+    maxJobs: 100,
     openDetail: false,
     autoRun: true,
   });
@@ -1458,7 +1551,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
   assert.match(phasePill.textContent!, /搜索岗位/);
   assert.match(wing.textContent!, /已输入关键词「AI Agent」发起检索/);
   assert.match(wing.textContent!, /AI Agent · 上海/);
-  assert.match(wing.textContent!, /已采集 0 \/ 40 岗/);
+  assert.match(wing.textContent!, /已采集 0 \/ 100 岗/);
   assert.doesNotMatch(wing.textContent!, /上一轮全栈岗位/);
   const bossTab = findButton("BOSS直聘");
   assert.equal(bossTab.dataset.installState, "installed");
@@ -1472,6 +1565,7 @@ test("PhoneUseCollectorDrawer entering keyword + city and clicking 全自动采�
   await flush();
   assert.equal(wing.querySelector<HTMLElement>(".os-phone-collector-phase-pill")?.dataset.phase, "completed");
   assert.match(wing.textContent!, /自主采集流程完成/);
+  assert.match(wing.querySelector(".os-phone-collector-telemetry")!.textContent!, /连续多屏没有新岗位/);
 
   // Ensure direct helper exports work cleanly
   assert.equal(typeof discoverPhoneApps, "function");

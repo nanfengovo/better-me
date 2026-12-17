@@ -2,8 +2,9 @@ import { LlmConfigSchema } from "@better-me/core";
 import { PhoneSearchStackSchema, PhoneSearchPreferenceSnapshot, type PhoneSearchPreferences, type PhoneSearchStack, type TaskAgUiProjection } from "@better-me/agent-contracts";
 import { DEFAULT_ATLAS_ENDPOINT, readAtlasConnectionSession } from "../components/atlas/connection-session";
 import { ATLAS_DEV_JOB_INDEX_PATH, parseDevJobIndexBootstrap } from "../components/atlas/dev-index-bootstrap";
-import { atlasAuthHeaders, atlasPreviewOrigin, currentAtlasPageOrigin, isAtlasSessionAuth } from "../components/atlas/preview-origin";
-import { agentOrigin, captureIdentityLease, ownedFetch, privateStorage } from "../lib/identity";
+import { atlasPreviewOrigin, currentAtlasPageOrigin, isAtlasSessionAuth } from "../components/atlas/preview-origin";
+import { atlasReadHeaders, atlasReadScope } from "../components/atlas/read-identity";
+import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch, privateStorage } from "../lib/identity";
 import { upgradeGeminiDefault } from "../lib/llm-config";
 import { SESSION_AUTH_TOKEN, readRuntimeConnection } from "../lib/runtime-connection";
 import { AGENT_HOST_DEV_TOKEN } from "./vork-client";
@@ -371,6 +372,7 @@ export type PhoneCollectStartOptions = StartPhoneCollectionRequest;
 
 export interface PhoneCapturedCardPayload {
   platform: PhonePlatform;
+  hostJobId?: string;
   title: string;
   company: string;
   salaryText?: string;
@@ -933,11 +935,17 @@ function normalizeHex64(raw: string | undefined, fallbackSeed: string): string {
   return `${hexOnly}${padUnit.repeat(5)}`.slice(0, 64);
 }
 
+const HOST_JOB_ID = /^phone-job-[a-f0-9]{16}$/;
+
+/** Host identities distinguish same-role offers, including location and salary
+ * variants. Older captures may instead carry an ID scoped to one screenshot. */
 export function buildPhoneJobDedupKey(
-  job: Pick<PhoneCollectedJob, "platform" | "title" | "company">,
+  job: Pick<PhoneCollectedJob, "platform" | "title" | "company" | "locationText"> & { id?: string },
 ): string {
-  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
-  return `${job.platform}:${norm(job.title)}:${norm(job.company)}`;
+  if (job.id && HOST_JOB_ID.test(job.id)) return job.id;
+  const norm = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[\u200B-\u200D\uFEFF\s]/gu, "");
+  const place = norm(job.locationText ?? "").replace(/[·•]/gu, "");
+  return JSON.stringify([job.platform, norm(job.title), norm(job.company), place]);
 }
 
 function readReviewStatus(value: unknown): PhoneJobReviewStatus {
@@ -986,7 +994,8 @@ function normalizeCollectedJob(raw: unknown, fallbackPlatform: PhonePlatform = "
   const id =
     typeof obj.id === "string" && obj.id.trim()
       ? obj.id.trim()
-      : `${platform}-${screenshotHash.slice(0, 8)}-${title}-${company}`;
+      : buildPhoneJobDedupKey({ platform, title, company,
+          locationText: typeof obj.locationText === "string" ? obj.locationText : undefined });
   const tags = Array.isArray(obj.tags)
     ? obj.tags.filter((item): item is string => typeof item === "string" && Boolean(item.trim())).map((t) => t.trim())
     : [];
@@ -1977,12 +1986,14 @@ async function callJobServiceJson<T>(
 ): Promise<{ status: number; data: T }> {
   const base = new URL(endpoint);
   const trimmedToken = token.trim();
-  const sameOriginHttps = base.protocol === "https:" && base.origin === currentAtlasPageOrigin();
+  const sameOrigin = base.origin === currentAtlasPageOrigin();
+  const sameOriginHttps = base.protocol === "https:" && sameOrigin;
+  const scope = atlasReadScope({ signal: options.signal });
   const method = options.method ?? (options.body === undefined ? "GET" : "POST");
   const { fetcher } = options;
   const response = await fetcher(new URL(path, base).toString(), {
     method,
-    signal: options.signal,
+    signal: scope.signal,
     credentials:
       base.origin === atlasPreviewOrigin() || sameOriginHttps || isAtlasSessionAuth(base, trimmedToken)
         ? "same-origin"
@@ -1990,7 +2001,7 @@ async function callJobServiceJson<T>(
     redirect: "error",
     cache: "no-store",
     headers: {
-      ...atlasAuthHeaders(base, trimmedToken),
+      ...atlasReadHeaders(base, trimmedToken, sameOrigin ? scope.ownerId : undefined),
       ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(options.idempotencyKey ? { "Idempotency-Key": options.idempotencyKey } : {}),
     },
@@ -1998,7 +2009,11 @@ async function callJobServiceJson<T>(
   });
 
   const raw: unknown = await response.json().catch(() => ({}));
+  scope.signal.throwIfAborted();
   if (!response.ok) {
+    if (response.status === 409 && raw && typeof raw === "object" && "error" in raw && raw.error === "identity_changed") {
+      throw new IdentityBoundaryError();
+    }
     unwrapJobServiceEnvelope<T>(raw, response.status, options.label);
     throw new Error(`${options.label}返回 HTTP ${response.status}`);
   }
@@ -2014,11 +2029,12 @@ export async function readJobServiceRevision(
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
 ): Promise<number> {
+  const scope = atlasReadScope({ signal });
   // 1. Prefer lightweight authenticated metadata route (`enrichment/status`)
   try {
     const { data } = await callJobServiceJson<{ revision?: number }>(endpoint, token, "/api/v1/enrichment/status", {
       method: "GET",
-      signal,
+      signal: scope.signal,
       fetcher,
       label: "读取岗位索引版本",
     });
@@ -2026,7 +2042,7 @@ export async function readJobServiceRevision(
       return data.revision;
     }
   } catch (err: unknown) {
-    if (signal.aborted) throw err;
+    if (scope.signal.aborted || err instanceof IdentityBoundaryError) throw err;
     const msg = err instanceof Error ? err.message : "";
     if (/HTTP (401|403)/.test(msg)) throw err;
   }
@@ -2035,7 +2051,7 @@ export async function readJobServiceRevision(
   try {
     const { data } = await callJobServiceJson<{ revision?: number }>(endpoint, token, "/api/v1/dataset/export", {
       method: "GET",
-      signal,
+      signal: scope.signal,
       fetcher,
       label: "读取公开岗位快照版本",
     });
@@ -2043,7 +2059,7 @@ export async function readJobServiceRevision(
       return data.revision;
     }
   } catch (err: unknown) {
-    if (signal.aborted) throw err;
+    if (scope.signal.aborted || err instanceof IdentityBoundaryError) throw err;
     const msg = err instanceof Error ? err.message : "";
     if (/HTTP (401|403)/.test(msg)) throw err;
   }
@@ -2071,6 +2087,8 @@ export function toPhoneCapturedCardPayload(
 
   return {
     platform,
+    // Forward the stable Host identity, never a UI fallback or a per-frame ID.
+    ...(HOST_JOB_ID.test(job.id) ? { hostJobId: job.id } : {}),
     title,
     company,
     ...(job.salaryText?.trim() ? { salaryText: job.salaryText.trim() } : {}),
@@ -2106,7 +2124,8 @@ export async function previewAndImportPhoneJobs(
     throw new Error("请仅导入已符合条件的岗位。");
   }
   const fetcher = options.fetcher ?? fetch;
-  const combinedSignal = combineTimeout(30_000, options.signal);
+  // Keep a single login lifetime across revision reads, previews, receipts and all retries.
+  const combinedSignal = combineTimeout(30_000, atlasReadScope({ signal: options.signal }).signal);
   const { endpoint, token } = await resolveJobServiceIdentity(combinedSignal, fetcher, {
     endpoint: options.endpoint,
     token: options.token,
