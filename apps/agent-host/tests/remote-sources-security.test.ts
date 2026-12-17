@@ -364,31 +364,30 @@ test("P1: createLocalOllamaVerifier + createCareerTaskRuntimeResolver enforce OL
       }));
       return;
     }
-    if (req.url === "/v1/chat/completions" && req.method === "POST") {
+    if (req.url === "/api/chat" && req.method === "POST") {
+      const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      assert.equal(input.model, "local-coder:14b");
+      assert.equal(input.stream, false);
+      assert.equal(input.truncate, false);
+      assert.equal(input.shift, false);
       wireCompletions++;
-      if (mutateDuringWireCall) {
-        reportedDigest = "2".repeat(64);
-      }
+      if (mutateDuringWireCall) reportedDigest = "2".repeat(64);
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        id: "chatcmpl-local-1",
-        object: "chat.completion",
-        created: Math.floor(Date.now() / 1000),
         model: "local-coder:14b",
-        choices: [{
-          index: 0,
-          finish_reason: "stop",
-          message: {
-            role: "assistant",
-            content: JSON.stringify({
-              kind: "reply",
-              message: "本机已完成核对。",
-              understanding: { summary: "本机摘要", terms: [], boundaries: ["仅源码事实"], claims: [], unknowns: [] },
-              readyForConfirmation: true,
-            }),
-          },
-        }],
-        usage: { prompt_tokens: 32, completion_tokens: 24, total_tokens: 56 },
+        done: true,
+        done_reason: "stop",
+        message: {
+          role: "assistant",
+          content: JSON.stringify({
+            kind: "reply",
+            message: "本机已完成核对。",
+            understanding: { summary: "本机摘要", terms: [], boundaries: ["仅源码事实"], claims: [], unknowns: [] },
+            readyForConfirmation: true,
+          }),
+        },
+        prompt_eval_count: 32,
+        eval_count: 24,
       }));
       return;
     }
