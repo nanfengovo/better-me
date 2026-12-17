@@ -63,6 +63,27 @@ test("leaving the desktop tools category aborts a probe and ignores its late res
   assert.match(dom.document.querySelector(".agent-reader-tools")!.textContent!, /为本账号登录 Codex/);
 });
 
+test("returning to the narrow category list stops probing and restores keyboard focus", async () => {
+  const signals: AbortSignal[] = [];
+  const client: UnderstandingClient = { ...defaultUnderstandingClient, getCapabilities: async signal => {
+    assert.ok(signal);
+    signals.push(signal);
+    return [codex];
+  } };
+  await mount(client);
+  const content = dom.document.querySelector(".os-settings-content")!;
+  Object.defineProperty(content, "clientWidth", {
+    configurable: true, get: () => content.closest('.os-settings[data-detail="true"]') ? 390 : 0,
+  });
+  await click("工具与授权");
+  assert.equal(signals.length, 1);
+  await click("全部设置");
+  assert.ok(signals[0]?.aborted);
+  assert.equal(dom.document.activeElement?.textContent?.trim(), "工具与授权");
+  await click("工具与授权");
+  assert.equal(signals.length, 2);
+});
+
 test("empty capability results and connection errors remain explicit in desktop settings", async () => {
   let fail = false;
   const client: UnderstandingClient = { ...defaultUnderstandingClient, getCapabilities: async () => { if (fail) throw new Error("synthetic service unavailable"); return []; } };

@@ -72,6 +72,7 @@ export function useDesktopMicroAppsAndShortcuts({
     [installedMicroApps],
   );
   const [activeMicroApp, setActiveMicroApp] = useState<InstalledMicroApp | null>(null);
+  const [microAppForeground, setMicroAppForeground] = useState(false);
   const [opportunityTick, setOpportunityTick] = useState(0);
   const starHudSession = useStarHudSession();
   const factBaseRef = useRef(factBase);
@@ -144,12 +145,16 @@ export function useDesktopMicroAppsAndShortcuts({
   );
 
   useShellEvent("betterme:open-micro-app", (detail) => {
-    if (detail?.appId) setActiveMicroApp(detail);
+    if (!detail?.appId) return;
+    setActiveMicroApp(detail);
+    setMicroAppForeground(true);
+    setSettingsOpen(false);
   });
   useShellEvent("betterme:before-sign-out", () => {
     cancelGenieFlight();
     clearWindowTextureCache();
     setActiveMicroApp(null);
+    setMicroAppForeground(false);
     setSettingsOpen(false);
     setIphoneMirrorOpen(false);
     setIphoneRemoteControl(false);
@@ -157,6 +162,7 @@ export function useDesktopMicroAppsAndShortcuts({
   });
   useShellEvent("betterme:open-settings", (section) => {
     if (!VALID_SETTINGS_SECTIONS.includes(section)) return;
+    setMicroAppForeground(false);
     setSettingsRequest((previous) => ({ section, id: (previous?.id ?? 0) + 1 }));
     cancelGenieFlight();
     setSettingsOpen(true);
@@ -201,6 +207,8 @@ export function useDesktopMicroAppsAndShortcuts({
     pinnedMicroApps,
     activeMicroApp,
     setActiveMicroApp,
+    microAppForeground,
+    setMicroAppForeground,
     starHudSession,
     availableOffers,
     availableStarCards,

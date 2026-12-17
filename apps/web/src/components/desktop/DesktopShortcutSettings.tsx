@@ -20,7 +20,11 @@ const CATEGORIES: readonly { id: ShortcutCategory; zh: string; en: string }[] = 
   { id: "navigation", zh: "工作台切换", en: "Workspace navigation" },
 ];
 
-export function DesktopShortcutSettings() {
+function shortcutMatches(def: (typeof SHORTCUT_DEFINITIONS)[number], binding: string, query: string) {
+  return `${def.zh} ${def.en} ${def.descZh} ${def.descEn} ${binding}`.toLowerCase().includes(query);
+}
+
+export function DesktopShortcutSettings({ active = true }: { active?: boolean } = {}) {
   const { t, locale } = useUiPreferences();
   const { shortcuts, updateShortcut, resetShortcut, resetAll } = useShortcuts();
   const [recordingId, setRecordingId] = useState<ShortcutId | null>(null);
@@ -29,8 +33,13 @@ export function DesktopShortcutSettings() {
   const mac = isMacPlatform();
 
   useEffect(() => {
-    if (!recordingId) return;
+    if (!active || !recordingId) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Tab") {
+        setRecordingId(null);
+        setConflictMsg(null);
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       if (event.key === "Escape") {
@@ -59,7 +68,13 @@ export function DesktopShortcutSettings() {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [recordingId, shortcuts, mac, locale, t, updateShortcut, resetShortcut]);
+  }, [active, recordingId, shortcuts, mac, locale, t, updateShortcut, resetShortcut]);
+
+  useEffect(() => {
+    if (active) return;
+    setRecordingId(null);
+    setConflictMsg(null);
+  }, [active]);
 
   const hasCustom = SHORTCUT_DEFINITIONS.some((def) => shortcuts[def.id] !== def.defaultSpec);
   const normalizedFilter = filterQuery.trim().toLowerCase();
@@ -77,7 +92,7 @@ export function DesktopShortcutSettings() {
             aria-label={t("筛选快捷键", "Filter shortcuts")}
           />
         </label>
-        <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+        <div className="bm-shortcut-toolbar-actions">
           <small style={{ fontSize: 11, color: "var(--os-muted)" }}>
             {t("Esc 取消 · Backspace 恢复单项默认", "Esc to cancel · Backspace to reset item")}
           </small>
@@ -99,12 +114,13 @@ export function DesktopShortcutSettings() {
         </div>
       )}
 
+      {normalizedFilter && !SHORTCUT_DEFINITIONS.some(def => shortcutMatches(def, shortcuts[def.id], normalizedFilter)) && (
+        <p role="status" className="os-setting-note">{t("没有匹配的快捷键", "No matching shortcuts")}</p>
+      )}
       {CATEGORIES.map((category) => {
         const items = SHORTCUT_DEFINITIONS.filter((def) => {
           if (def.category !== category.id) return false;
-          if (!normalizedFilter) return true;
-          const haystack = `${def.zh} ${def.en} ${def.descZh} ${def.descEn} ${shortcuts[def.id]}`.toLowerCase();
-          return haystack.includes(normalizedFilter);
+          return shortcutMatches(def, shortcuts[def.id], normalizedFilter);
         });
         if (items.length === 0) return null;
         return (
@@ -141,6 +157,7 @@ export function DesktopShortcutSettings() {
                         title={t("点击后按下新组合键", "Click and press new shortcut")}
                         aria-label={t(`修改「${def.zh}」快捷键`, `Edit "${def.en}" shortcut`)}
                         onClick={() => { setRecordingId(isRecording ? null : def.id); setConflictMsg(null); }}
+                        onBlur={() => { if (isRecording) { setRecordingId(null); setConflictMsg(null); } }}
                       >
                         {isRecording ? (
                           <span className="bm-shortcut-prompt">{t("按下组合键…", "Press keys…")}</span>

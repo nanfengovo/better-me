@@ -69,7 +69,7 @@ function mockPointerCapture(element: HTMLElement) {
   });
   return captured;
 }
-async function mount() {
+async function mount(wrap?: (shell: React.ReactElement) => React.ReactElement) {
   // Navigation assertions require an idle shell, independent of a previous
   // mount's cached issues or timing of a real background status probe.
   const { SWRConfig } = await import("swr");
@@ -87,7 +87,7 @@ async function mount() {
   const host = dom.document.createElement("div"); dom.document.body.append(host); root = createRoot(host);
   await flush(() => root!.render(
     <SWRConfig value={{ provider: () => new Map(), revalidateOnMount: false }}>
-      <UiPreferencesProvider><Harness /></UiPreferencesProvider>
+      <UiPreferencesProvider>{wrap ? wrap(<Harness />) : <Harness />}</UiPreferencesProvider>
     </SWRConfig>,
   ));
 }
@@ -249,6 +249,22 @@ test("apps initially open maximized while settings use the centered nonmodal lay
   assert.equal(dom.document.activeElement, settings.querySelector(".os-traffic button"));
 });
 
+test("switching Tools on and off keeps focus on the activated category", async () => {
+  const { AgentSidebarProvider } = await import("../src/components/AgentSidebar");
+  const { defaultUnderstandingClient } = await import("../src/services/understanding-client");
+  const client = { ...defaultUnderstandingClient, getCapabilities: async () => [] };
+  await mount(shell => <AgentSidebarProvider hideLauncher understandingClient={client}>{shell}</AgentSidebarProvider>);
+  await click("打开系统设置");
+  for (const label of ["工具与授权", "外观"]) {
+    const category = [...dom.document.querySelectorAll("button")]
+      .find(item => item.closest(".os-settings-sidebar nav") && item.textContent?.trim() === label);
+    assert.ok(category);
+    await flush(() => { category.focus(); category.click(); });
+    assert.equal(category.getAttribute("aria-current"), "page");
+    assert.equal(dom.document.activeElement, category, `focus moved away from ${label}`);
+  }
+});
+
 test("synthetic resize events detach maximized Agent geometry without losing its draft", async () => {
   await mount(); await click("Agent");
   const win = dom.document.querySelector<HTMLElement>(".os-business-window")!;
@@ -282,6 +298,19 @@ test("task links open one settings window at the requested section without alter
   assert.equal(dom.document.querySelectorAll('.os-settings-window').length, 1);
   assert.equal(dom.document.querySelector('textarea'), editor);
   assert.equal(aiOpens, 0); assert.equal(networkOpens, 0);
+});
+
+test("a one-time Tools link is not replayed by a later ordinary settings launch", async () => {
+  await mount();
+  await flush(() => dom.dispatchEvent(new dom.CustomEvent("betterme:open-settings", { detail: "tools" as unknown as object })));
+  const current = () => dom.document.querySelector(".os-settings-content")?.getAttribute("data-section");
+  assert.equal(current(), "tools");
+  await click("外观");
+  await click("关闭系统设置窗口");
+  await act(async () => { await delay(300); });
+  assert.equal(current(), undefined);
+  await click("打开系统设置");
+  assert.equal(current(), "appearance");
 });
 
 test("desktop preferences reject invalid flags and resolve wallpaper tokens only as local assets", async () => {

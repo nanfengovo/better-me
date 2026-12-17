@@ -1,5 +1,7 @@
 import {
   ArrowUpRight,
+  ChevronRight,
+  Cpu,
   FileSearch,
   Globe,
   Keyboard,
@@ -8,9 +10,7 @@ import {
   Radar,
   Share2,
   ShieldCheck,
-  SlidersHorizontal,
 } from "lucide-react";
-import type { LlmConfig } from "@better-me/core";
 import type { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import type { AgentState } from "../../lib/betterme-agent/storage";
 import { ChatGptAgentControls } from "../ChatGptAgentControls";
@@ -97,7 +97,6 @@ export function DesktopSettingsAccessibilitySection({
 }
 
 export function DesktopSettingsConnectionsSection({
-  savedLlm,
   activeLlmBadge,
   activeAgentSourceBadge,
   agent,
@@ -108,7 +107,6 @@ export function DesktopSettingsConnectionsSection({
   onNetwork,
   onActivateTab,
 }: {
-  savedLlm: LlmConfig | undefined;
   activeLlmBadge: string;
   activeAgentSourceBadge: string;
   agent: BetterMeAgentController | null | undefined;
@@ -122,29 +120,29 @@ export function DesktopSettingsConnectionsSection({
   return (
     <>
       <div className="os-settings-card os-settings-links">
-        <button type="button" aria-label={t("模型与 AI 配置", "Models & AI configuration")} onClick={onAiConfig}>
-          <span className="os-settings-link-icon connections" aria-hidden="true"><SlidersHorizontal size={16} /></span>
+        <button type="button" aria-label={t("模型与 AI 配置", "Models & AI configuration")} aria-description={activeLlmBadge} onClick={onAiConfig}>
+          <span className="os-settings-link-icon connections" aria-hidden="true"><Cpu size={17} /></span>
           <span className="os-settings-link-copy">
             <strong>{t("模型与 AI 配置", "Models & AI configuration")}</strong>
-            <small>{t("配置 Gemini / DeepSeek / OpenAI / 本地 Ollama 接口与 Key", "Manage Gemini, DeepSeek, OpenAI, or local Ollama endpoints & keys")}</small>
+            <small>{t("设置模型、接口地址和 API 密钥", "Configure models, endpoints and API keys")}</small>
           </span>
-          <span className={`os-settings-link-meta ${savedLlm?.model?.trim() ? "is-ready" : ""}`}>{activeLlmBadge}</span>
+          <span className="os-settings-link-meta" title={activeLlmBadge}>{activeLlmBadge}</span>
           <ArrowUpRight size={15} className="os-settings-link-arrow" aria-hidden="true" />
         </button>
-        <button type="button" aria-label={t("选择 Agent 来源", "Choose Agent source")} onClick={() => onActivateTab("tools")}>
+        <button type="button" aria-label={t("选择 Agent 来源", "Choose Agent source")} aria-description={activeAgentSourceBadge} onClick={() => onActivateTab("tools")}>
           <span className="os-settings-link-icon tools" aria-hidden="true"><ShieldCheck size={16} /></span>
           <span className="os-settings-link-copy">
             <strong>{t("选择 Agent 来源", "Choose Agent source")}</strong>
-            <small>{t("切换统一 Agent 底座、模型路由与本机工具权限", "Configure unified Agent runtime routing & local tool permissions")}</small>
+            <small>{t("调整模型路由与本机工具权限", "Manage routing and local tool permissions")}</small>
           </span>
-          <span className="os-settings-link-meta">{activeAgentSourceBadge}</span>
-          <ArrowUpRight size={15} className="os-settings-link-arrow" aria-hidden="true" />
+          <span className="os-settings-link-meta" title={activeAgentSourceBadge}>{activeAgentSourceBadge}</span>
+          <ChevronRight size={16} className="os-settings-link-arrow" aria-hidden="true" />
         </button>
         <button type="button" aria-label={t("网络与代理", "Network & proxy")} onClick={onNetwork}>
           <span className="os-settings-link-icon research" aria-hidden="true"><Globe size={16} /></span>
           <span className="os-settings-link-copy">
             <strong>{t("网络与代理", "Network & proxy")}</strong>
-            <small>{t("设置本机代理地址与外部接口连通性", "Configure local HTTP/SOCKS proxy & API reachability")}</small>
+            <small>{t("配置代理并检查接口连通性", "Set a proxy and test connectivity")}</small>
           </span>
           <ArrowUpRight size={15} className="os-settings-link-arrow" aria-hidden="true" />
         </button>
@@ -153,7 +151,7 @@ export function DesktopSettingsConnectionsSection({
         <>
           <h2>{t("ChatGPT 订阅账号", "ChatGPT Subscription")}</h2>
           <ChatGptAgentControls
-            context="setup"
+            context="settings"
             active={active}
             value={selection.kind === "chatgpt" ? selection : { profileId: "", model: "" }}
             onChange={(choice) => {

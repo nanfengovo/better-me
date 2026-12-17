@@ -619,6 +619,7 @@ html[data-workspace-theme][data-theme] .os-settings select:not(.chatgpt-agent-fi
 }
 
 .os-palette-dot {
+  background: var(--os-palette-fill, var(--os-accent));
   width: 16px;
   height: 16px;
   padding: 0;
@@ -629,14 +630,68 @@ html[data-workspace-theme][data-theme] .os-settings select:not(.chatgpt-agent-fi
   transition: transform 140ms var(--os-set-ease), box-shadow 140ms var(--os-set-ease);
 }
 
-.os-palette-dot[data-palette="atelier"] { background: linear-gradient(135deg, #2d5a47, #6fa388); }
-.os-palette-dot[data-palette="navy"] { background: linear-gradient(135deg, #1d4ed8, #60a5fa); }
-.os-palette-dot[data-palette="plum"] { background: linear-gradient(135deg, #7e22ce, #c084fc); }
-.os-palette-dot[data-palette="graphite"] { background: linear-gradient(135deg, #334155, #94a3b8); }
+.os-palette-dot[data-palette="atelier"] { --os-palette-fill: linear-gradient(135deg, #2d5a47, #6fa388); }
+.os-palette-dot[data-palette="navy"] { --os-palette-fill: linear-gradient(135deg, #1d4ed8, #60a5fa); }
+.os-palette-dot[data-palette="plum"] { --os-palette-fill: linear-gradient(135deg, #7e22ce, #c084fc); }
+.os-palette-dot[data-palette="graphite"] { --os-palette-fill: linear-gradient(135deg, #334155, #94a3b8); }
 
 .os-palette-dot[aria-pressed="true"] {
   transform: scale(1.16);
   box-shadow: 0 0 0 2px var(--os-accent, #137cef);
+}
+
+/* Keep the Appearance form readable without pinning it to the left edge
+   in a maximized window. Use the pane width, not the monitor width. */
+.os-settings-content[data-section="appearance"] {
+  container: settings-appearance / inline-size;
+}
+
+.os-settings-content[data-section="appearance"] > * {
+  max-width: 880px;
+  margin-inline: auto;
+}
+
+@container settings-appearance (min-width: 700px) {
+  .os-appearance-preview { height: clamp(88px, 13cqi, 126px); }
+}
+
+@container settings-appearance (max-width: 540px) {
+  .os-settings-content[data-section="appearance"] .os-palette-control {
+    justify-content: flex-start;
+  }
+}
+
+@media (pointer: coarse) {
+  .os-settings-content[data-section="appearance"] .os-palette-swatches {
+    flex-wrap: wrap;
+    max-width: 100%;
+    gap: 4px;
+  }
+  .os-settings-content[data-section="appearance"] .os-palette-dot {
+    display: grid;
+    place-items: center;
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    background: transparent;
+    box-shadow: none;
+    border: none;
+    transform: none;
+  }
+  .os-settings-content[data-section="appearance"] .os-palette-dot::before {
+    content: "";
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid var(--ui-surface, #fff);
+    background: var(--os-palette-fill, var(--os-accent));
+  }
+  .os-settings-content[data-section="appearance"] .os-palette-dot[aria-pressed="true"]::before {
+    box-shadow: 0 0 0 2px var(--os-accent, #137cef);
+  }
+  .os-settings-content[data-section="appearance"] :is(.bm-select-trigger, .os-settings-back, .os-settings-quick-pills button) {
+    min-height: 44px;
+  }
 }
 
 /* ── 7. Tab 2: Desktop & Dock + Vork 2×2 Scene Grid ── */
@@ -763,7 +818,7 @@ html[data-workspace-theme][data-theme] .bm-shortcut-filter input,
   padding: 0 4px;
 }
 
-/* ── 9. Tab 4: MCP Connector — Aligned Form Grid & Tool Chips ── */
+/* ── 9. Evaluation command chips ── */
 .mcp-tool-chips {
   display: flex;
   flex-wrap: wrap;
@@ -781,33 +836,6 @@ html[data-workspace-theme][data-theme] .bm-shortcut-filter input,
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10.5px;
   color: var(--ui-text-secondary, var(--os-text));
-}
-
-.mcp-cua-grid {
-  display: grid;
-  grid-template-columns: minmax(194px, 1.18fr) minmax(146px, 0.91fr) minmax(154px, 0.95fr);
-  gap: 10px;
-  align-items: end;
-}
-
-html[data-workspace-theme][data-theme] .mcp-cua-grid input,
-.mcp-cua-grid input {
-  min-height: 35px !important;
-  height: 35px;
-  padding: 6px 9px !important;
-  font-size: 11.5px !important;
-  border-radius: 8px !important;
-}
-
-.mcp-field-label {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 5px;
-  font-size: 11.5px;
-  font-weight: 530;
-  color: var(--ui-text-secondary, var(--os-text));
-  min-width: 0;
 }
 
 /* ── 10. Tab 6: Models & Inference + Link Card Icons & Status Meta ── */
@@ -878,113 +906,16 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
   color: #34d399;
 }
 
-/* Make @siwc/react secondary recovery card compact inside Models & Inference */
-.os-settings-content .chatgpt-agent-controls.is-setup .siwc-recovery,
-.os-settings-content .chatgpt-agent-controls.is-setup [class*="siwc-recovery"] {
-  padding: 12px 15px !important;
-  border-radius: 12px !important;
-}
-
 /* ── 11. Tab 7: Tools & Permissions (`unified-agent-settings` + `AgentReaderTools` + `NativeToolConnections`) ── */
-.os-agent-settings .unified-agent-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 0 0 12px !important;
-}
-
-.os-agent-settings .unified-agent-settings > h3 {
-  margin: 14px 2px 2px !important;
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--ui-text-secondary, var(--os-muted));
-}
-
-.os-agent-settings .agent-sidebar-slot:empty,
-.unified-agent-settings > h3:has(+ .agent-sidebar-slot-writing-settings:empty) {
-  display: none !important;
-}
-
-.os-agent-settings .agent-sidebar-slot-companion-settings,
-.os-agent-settings .agent-sidebar-slot-tools {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.os-agent-settings .agent-companion-shared-settings {
-  border: 1px solid var(--os-set-border);
-  border-radius: 13px;
-  background: var(--os-set-card-bg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(15, 23, 42, 0.04);
-}
-
-:root[data-theme="dark"] .os-agent-settings .agent-companion-shared-settings {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 14px -6px rgba(0, 0, 0, 0.42);
-}
-
-.os-agent-settings .agent-companion-shared-settings-body,
-.os-agent-settings .writing-settings-body {
-  padding: 14px 16px !important;
-  border-radius: 13px !important;
-  border: 1px solid var(--os-set-border) !important;
-  background: var(--os-set-card-bg) !important;
-  gap: 12px !important;
-}
-
-.os-agent-settings .agent-companion-shared-settings .agent-companion-shared-settings-body {
-  border: 0 !important;
-  background: transparent !important;
-}
-
-.os-agent-settings .writing-settings-body > label:not(.writing-check):not(.betterme-agent-consent) {
-  display: flex !important;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--ui-text, var(--os-text));
-}
-
-.os-agent-settings .writing-settings-body > label:not(.writing-check):not(.betterme-agent-consent) select {
-  width: auto !important;
-  min-width: 196px;
-  max-width: 260px;
-}
-
-.os-agent-settings .betterme-agent-consent {
-  font-size: 12.5px !important;
-  font-weight: 530;
-  color: var(--ui-text, var(--os-text));
-  padding-top: 11px !important;
-  border-top: 1px solid var(--os-set-divider) !important;
-}
-
-.os-agent-settings .betterme-agent-consent > span {
-  display: block;
-  font-size: 11.5px;
-  font-weight: 450;
-  line-height: 1.5;
-  margin-top: 4px !important;
-}
-
-/* AgentReaderTools — Clean Sequoia Card (fixes 58px 2-line select & 0px glued buttons!) */
 .agent-reader-tools {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 15px 16px !important;
-  border-radius: 13px !important;
-  border: 1px solid var(--os-set-border) !important;
-  background: var(--os-set-card-bg) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 1px 3px rgba(15, 23, 42, 0.04);
+  padding: 15px var(--group-inset, 16px);
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 12.5px;
   line-height: 1.55;
-}
-
-:root[data-theme="dark"] .agent-reader-tools {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 14px -6px rgba(0, 0, 0, 0.42);
 }
 
 .agent-reader-head {
@@ -1014,31 +945,13 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
   margin: 0 !important;
   font-size: 11.5px;
   line-height: 1.5;
-  color: var(--ui-text-muted, var(--os-muted));
+  color: var(--ui-text-secondary, var(--os-muted));
 }
 
 .agent-reader-select-row {
-  display: flex !important;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px 14px;
-  margin: 0 !important;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--os-set-border);
-  background: var(--os-set-card-soft);
-  font-size: 12.5px;
-  font-weight: 560;
-  color: var(--ui-text, var(--os-text));
-}
-
-.agent-reader-select-row select {
-  display: inline-block !important;
-  width: auto !important;
-  min-width: 220px;
-  max-width: 100%;
-  margin: 0 !important;
+  margin: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--os-set-divider);
 }
 
 .agent-reader-bar {
@@ -1129,10 +1042,8 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
 
 /* Custom Sequoia Disclosure (`本账号工具授权与状态`) */
 .agent-reader-disclosure {
-  border: 1px solid var(--os-set-border);
-  border-radius: 11px;
-  background: var(--os-set-card-soft);
-  overflow: hidden;
+  border-top: 1px solid var(--os-set-divider);
+  min-width: 0;
 }
 
 .agent-reader-disclosure > summary {
@@ -1141,7 +1052,7 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 13px;
+  padding: 12px 0;
   font-size: 12.5px;
   font-weight: 600;
   color: var(--ui-text, var(--os-text));
@@ -1187,35 +1098,37 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
 }
 
 .agent-reader-disclosure > .native-tool-connections {
-  padding: 12px 13px 13px;
-  border-top: 1px solid var(--os-set-divider);
+  padding: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* NativeToolConnections — Brand Icons, Status Badges & Action Hierarchy */
-.native-tool-connections > p:first-child {
+.agent-reader-disclosure .native-tool-connections > p:first-child {
   font-size: 11.5px;
-  color: var(--ui-text-muted, var(--os-muted));
+  color: var(--ui-text-secondary, var(--os-muted));
   line-height: 1.5;
 }
 
-.native-tool-connections > ul {
-  gap: 8px !important;
+.agent-reader-disclosure .native-tool-connections > ul {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
 }
 
-.native-tool-connections > ul > li {
-  gap: 7px !important;
-  padding: 11px 13px !important;
-  border-radius: 10.5px !important;
-  border: 1px solid var(--os-set-border) !important;
-  background: var(--os-set-card-raised) !important;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+.agent-reader-disclosure .native-tool-connections > ul > li {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 13px 0;
+  border: 0;
+  border-top: 1px solid var(--os-set-divider);
+  border-radius: 0;
+  background: none;
+
+  &:last-child { padding-bottom: 0; }
 }
 
-.native-tool-connections > ul > li[data-state="not_installed"] {
-  padding: 8px 13px !important;
-  background: transparent !important;
-  box-shadow: none;
-  opacity: 0.78;
+@container settings-models (min-width: 460px) {
+  .agent-reader-disclosure .native-tool-connections > ul > li > :is(.native-tool-reason, .native-tool-actions, small) {
+    margin-inline-start: 32px;
+  }
 }
 
 .native-tool-heading {
@@ -1325,7 +1238,7 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
 
 .native-tool-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
   gap: 8px;
 }
 
@@ -1462,15 +1375,27 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
 }
 
 /* ── 14. Narrow Container & Reduced Motion Overrides ── */
-@container desktop-content (max-width: 560px) {
-  .os-settings .os-vork-scene-grid,
-  .mcp-cua-grid {
-    grid-template-columns: minmax(0, 1fr) !important;
+/* Keep category navigation full width when the detail pane is replaced. */
+@container desktop-content (max-width: 640px) {
+  .os-settings .os-settings-sidebar {
+    width: 100%;
+    border-right: 0;
+    padding: 14px;
   }
-  .agent-reader-select-row select,
-  .os-agent-settings .writing-settings-body > label:not(.writing-check):not(.betterme-agent-consent) select {
-    width: 100% !important;
-    min-width: 0;
+  .os-settings .os-settings-sidebar nav button,
+  .os-settings .os-settings-back,
+  .os-settings .os-settings-quick-pills button {
+    min-height: 44px;
+    height: auto;
+  }
+  .os-settings .os-settings-content {
+    padding: 12px 14px 24px;
+  }
+}
+
+@container desktop-content (max-width: 560px) {
+  .os-settings .os-vork-scene-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
   }
   .os-capability-row {
     flex-wrap: wrap;
@@ -1483,4 +1408,56 @@ html[data-workspace-theme][data-theme] .mcp-cua-grid input,
   .os-settings *::after {
     transition-duration: 0.01ms !important;
   }
+}
+
+/* The same settings canvas is used by the dock, keyboard and snapped window. */
+.os-settings .os-settings-content {
+  --os-settings-pane-background: var(--ui-canvas, #f4f6fb);
+  --settings-readable-width: 880px;
+  scroll-behavior: auto;
+  overscroll-behavior-y: contain;
+}
+
+.os-settings .os-settings-content:is([data-section="desktop"], [data-section="mcp"]) {
+  --settings-readable-width: 1080px;
+}
+
+.os-settings .os-settings-content > * {
+  width: min(100%, var(--settings-readable-width));
+  max-width: 100%;
+  margin-inline: auto;
+  box-sizing: border-box;
+}
+
+.os-settings-section-pending {
+  min-height: 96px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ui-text-muted, var(--os-muted));
+}
+
+.bm-shortcut-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bm-shortcut-filter:focus-within {
+  outline: 2px solid var(--ui-focus, var(--os-accent));
+  outline-offset: 2px;
+}
+
+@container desktop-content (max-width: 640px) {
+  .os-settings .os-settings-content { scroll-padding-block-start: 110px; }
+  .os-settings .os-settings-narrow-nav {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--os-settings-pane-background);
+  }
+  .os-settings .bm-shortcut-toolbar { align-items: stretch; }
+  .os-settings .bm-shortcut-filter { max-width: none; min-height: 44px; }
+  .os-settings .bm-shortcut-recorder { min-height: 44px; }
 }

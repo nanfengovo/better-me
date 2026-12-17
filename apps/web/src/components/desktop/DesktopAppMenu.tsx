@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type AnimationEvent } from "react";
+import { useCallback, useEffect, useRef, type AnimationEvent, type ReactNode } from "react";
 import { ChevronDown, Check } from "lucide-react";
 import { APP_MENU_MANIFESTS, type DesktopPage } from "./desktop-app-registry";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
@@ -22,7 +22,9 @@ export function DesktopAppMenu({
   page,
   title,
   onNavigate,
+  tools,
 }: {
+  tools?: ReactNode;
   page: DesktopPage;
   title: string;
   onNavigate: (page: DesktopPage) => void;
@@ -64,7 +66,7 @@ export function DesktopAppMenu({
       const el = ref.current;
       if (!el || !el.open) return;
       if (options?.restoreFocus) {
-        el.querySelector("summary")?.focus();
+        el.querySelector("summary")?.focus({ preventScroll: true });
       }
       if (options?.immediate || shouldSkipExitAnimation(reduceMotion)) {
         finishClose();
@@ -72,7 +74,7 @@ export function DesktopAppMenu({
       }
       if (el.dataset.closing === "true") return;
       el.dataset.closing = "true";
-      closeTimerRef.current = setTimeout(finishClose, 185);
+      closeTimerRef.current = setTimeout(finishClose, 145);
     },
     [reduceMotion, finishClose],
   );
@@ -125,11 +127,10 @@ export function DesktopAppMenu({
       ref={ref}
       className="os-app-menu"
       onToggle={() => {
-        if (ref.current?.open) {
-          cancelClosing();
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(new window.Event(CLOSE_MENUBAR_DROPDOWNS_EVENT));
-          }
+        // The native toggle notification can arrive after Escape already
+        // started closing this opening. Only an explicit reopen cancels it.
+        if (ref.current?.open && ref.current.dataset.closing !== "true" && typeof window !== "undefined") {
+          window.dispatchEvent(new window.Event(CLOSE_MENUBAR_DROPDOWNS_EVENT));
         }
       }}
       onKeyDown={(event) => {
@@ -180,8 +181,10 @@ export function DesktopAppMenu({
             onPointerEnter={() => preloadWorkspacePage(app.id)}
             onPointerDown={() => preloadWorkspacePage(app.id)}
             onFocus={() => preloadWorkspacePage(app.id)}
-            onClick={() => {
-              close({ immediate: true, restoreFocus: true });
+            onClick={(event) => {
+              // Keyboard activation returns to the menu anchor. Pointer
+              // selection doesn't force focus/layout before navigating.
+              close({ immediate: true, restoreFocus: event.detail === 0 });
               onNavigate(app.id);
             }}
           >
@@ -190,6 +193,11 @@ export function DesktopAppMenu({
             {page === app.id && <Check size={14} aria-hidden="true" />}
           </button>
         ))}
+        {tools && (
+          <div className="os-app-menu-tools" onClick={() => close({ immediate: true, restoreFocus: true })}>
+            {tools}
+          </div>
+        )}
       </nav>
     </details>
   );

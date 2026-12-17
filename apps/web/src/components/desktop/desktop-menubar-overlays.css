@@ -54,7 +54,7 @@ body[data-island-expanded="true"] .os-menubar-system,
 .os-menubar > .os-menubar-status { margin-left: auto; flex-shrink: 0; }
 .os-menubar-glass > :is(button, time), .os-menubar-glass > .os-app-menu > summary, .os-menubar-glass > .os-menu-shortcuts > button { text-shadow: 0 1px 2px #0009; }
 .os-menubar-glass > .os-system-brand { padding-block: 2px; flex: none; white-space: nowrap; }
-.os-menubar-glass > .os-app-menu { flex-shrink: 0; max-width: 168px; overflow: hidden; }
+.os-menubar-glass > .os-app-menu { flex-shrink: 0; max-width: 168px; }
 .os-menubar-glass > .os-app-menu > summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .os-menubar-glass > .os-menu-shortcuts { margin-left: 0; }
 @media (max-width: 1120px) {

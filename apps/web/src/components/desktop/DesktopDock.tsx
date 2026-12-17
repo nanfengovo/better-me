@@ -297,7 +297,7 @@ export function DesktopDock({
       }
       return;
     }
-    if (!settingsOpen && page === id && !mainHidden) {
+    if (!settingsOpen && !activeMicroAppId && page === id && !mainHidden) {
       onMinimize({ shiftKey });
       return;
     }
@@ -367,7 +367,7 @@ export function DesktopDock({
               data-minimized={isMinimized ? "true" : undefined}
               data-restoring-launch={restoringLaunch === item.id ? "true" : undefined}
               aria-label={label}
-              aria-pressed={item.id === "settings" ? settingsOpen : page === item.id && !mainHidden}
+              aria-pressed={item.id === "settings" ? settingsOpen : page === item.id && !mainHidden && !activeMicroAppId && !settingsOpen}
               onPointerEnter={() => preloadDesktopTarget(item.id)}
               onPointerDown={() => preloadDesktopTarget(item.id)}
               onFocus={() => preloadDesktopTarget(item.id)}
@@ -393,8 +393,11 @@ export function DesktopDock({
             data-launching={launching === microApp.appId}
             aria-label={microApp.name}
             aria-pressed={activeMicroAppId === microApp.appId}
+            onPointerEnter={() => preloadDesktopTarget("microapp")}
+            onPointerDown={() => preloadDesktopTarget("microapp")}
+            onFocus={() => preloadDesktopTarget("microapp")}
             onClick={() => {
-              triggerColdLaunch(microApp.appId);
+              if (activeMicroAppId !== microApp.appId) triggerColdLaunch(microApp.appId);
               onOpenMicroApp?.(microApp);
             }}
             style={{ width: dockSize, height: dockSize + 4 }}

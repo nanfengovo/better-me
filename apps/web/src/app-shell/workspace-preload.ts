@@ -3,6 +3,7 @@ import type { WorkspacePage } from "../lib/workspace-navigation";
 export type PreloadableDesktopTarget =
   | WorkspacePage
   | "settings"
+  | "microapp"
   | "launchpad"
   | "mirror"
   | "resume-design"
@@ -56,6 +57,9 @@ export const loadAutopilotStudioWorkspace = memoizeImport(() =>
 export const loadResumeDesignPanel = memoizeImport(() =>
   import("../components/ResumeDesignPanel").then((m) => ({ default: m.ResumeDesignPanel })),
 );
+export const loadSandboxedAppHost = memoizeImport(() =>
+  import("../components/SandboxedAppHost").then((m) => ({ default: m.SandboxedAppHost })),
+);
 export const loadDesktopSettings = memoizeImport(() =>
   import("../components/desktop/DesktopSettings").then((m) => ({ default: m.DesktopSettings })),
 );
@@ -105,6 +109,9 @@ export function preloadWorkspacePage(page: WorkspacePage): void {
 
 export function preloadDesktopTarget(target: PreloadableDesktopTarget): void {
   switch (target) {
+    case "microapp":
+      safePreload(loadSandboxedAppHost);
+      break;
     case "settings":
       safePreload(loadDesktopSettings);
       break;

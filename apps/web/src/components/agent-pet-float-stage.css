@@ -366,11 +366,43 @@ html:is([data-reduced-motion="true"], [data-reduce-motion="true"]) .agent-pet-sp
 @media (prefers-reduced-motion: reduce) {
   .agent-pet-speed-ring i { animation: none !important; }
 }
+/* On short screens, leave idle statistics available on hover and keyboard
+   focus without covering the last rows of the editor or opportunity list. */
+@media screen and (min-width: 641px) and (max-height: 800px) and (hover: hover) {
+  .agent-layout:is([data-desktop-page="resume"], [data-desktop-page="opportunities"])
+    > .agent-pet-dock[data-pet-telemetry]:not(:hover, :focus-within, .is-working, [data-agent-phase="running"], [data-agent-phase="attention"], :has(.agent-pet-phone-status))
+    > .agent-pet-telemetry {
+    visibility: hidden;
+  }
+}
+/* On phones the Dock already opens Agent. Keep the floating surface for
+   collection notices and its own controls, clear of the full-screen chat. */
+@media screen and (max-width: 640px) {
+  .agent-layout:has(.os-dock-companion-pill) > .agent-pet-dock[data-agent-stage]:not(.is-studio-open, :has(.agent-pet-phone-status)) {
+    display: none !important;
+  }
+}
 @media (max-width: 940px), (max-height: 500px) {
+  .agent-pet-dock[data-agent-stage][data-pet-sidebar-open]:not(.is-studio-open, :has(.agent-pet-phone-status)) {
+    display: none !important;
+  }
   .agent-pet-dock.is-media-pet[data-pet-sidebar-open]:not(.is-studio-open) {
     z-index: 73;
     transform: translate3d(8px, max(65px, min(var(--pet-float-y, 100px), calc(100dvh - var(--pet-float-height, 222px) - 130px))), 0)
       scale(.72) !important;
     transform-origin: left top;
+  }
+}
+
+/* The bottom Dock already owns the Agent entry here. Don't cover the
+   workshop controls or the Offer confirmation with a second floating copy. */
+:root:not([data-dock-position="left"], [data-dock-position="right"])
+  .agent-layout[data-workspace-companion-clearance] > .agent-pet-dock {
+  display: none !important;
+}
+/* The Dock is always bottom-aligned in compact windows. */
+@media (max-width: 640px) {
+  .agent-layout[data-workspace-companion-clearance] > .agent-pet-dock {
+    display: none !important;
   }
 }

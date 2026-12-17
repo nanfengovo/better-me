@@ -36,10 +36,25 @@ export function AgentReaderTools({ client = defaultUnderstandingClient, active =
   }, [active, hasSidebar]);
   useEffect(() => {
     if (!active || !hasSidebar) return;
-    const controller = new AbortController(); setLoading(true);
-    void client.getCapabilities(controller.signal).then(result => { if (!controller.signal.aborted) { setItems(result); setNotice(result.length ? "checked" : "none"); } }).catch(() => {
-      if (!controller.signal.aborted) { setItems([]); setNotice("offline"); }
-    }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    // A tab may mount and be discarded in the same commit. Only probe a surviving panel.
+    queueMicrotask(async () => {
+      if (signal.aborted) return;
+      try {
+        const result = await client.getCapabilities(signal);
+        if (signal.aborted) return;
+        setItems(result);
+        setNotice(result.length ? "checked" : "none");
+      } catch {
+        if (signal.aborted) return;
+        setItems([]);
+        setNotice("offline");
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    });
     return () => controller.abort();
   }, [active, client, hasSidebar, version]);
   if (!sidebar) return null;
@@ -56,11 +71,11 @@ export function AgentReaderTools({ client = defaultUnderstandingClient, active =
     <section tabIndex={-1} className="agent-reader-tools" data-agent-guide="agent-reader" aria-label={t("项目阅读工具", "Project reading tools")}>
       <div className="agent-reader-head">
         <div className="agent-reader-head-copy">
-          <strong>{t("已安装底座 · 本账号独立授权", "Installed bases · authorized per account")}</strong>
+          <strong>{t("项目阅读与工具授权", "Project reading and tool access")}</strong>
           <p>
             {routing?.enabled
-              ? t(`项目理解跟随 ${agentBaseLabel(routing.policy)}；各业务入口仍使用自己的资料授权，不共享目录权限。`, `Project understanding follows ${agentBaseLabel(routing.policy, t)}; each workflow keeps its own material authorization and shares no folder access.`)
-              : t("在上方统一底座中可选择原生工具或自动备援。尚未启用时保留原有项目阅读选择，不改动旧记录。", "Choose a native tool or automatic fallback in the unified base above. Until it is enabled, your existing project reading choice is kept and old records are untouched.")}
+              ? t(`项目阅读使用 ${agentBaseLabel(routing.policy)}。目录访问需单独授权。`, `Project reading uses ${agentBaseLabel(routing.policy, t)}. Folder access requires separate permission.`)
+              : t("可单独选择项目阅读工具，已有记录保持不变。", "Choose a separate reader without changing earlier records.")}
           </p>
         </div>
         <div className="agent-reader-actions">

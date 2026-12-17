@@ -188,21 +188,18 @@ export function useDesktopStageSwapFlip({
     recentPagesRef.current = nextRecent;
     if (stageRailOpen) setRecentPages(nextRecent);
 
+    // DOM geometry reads here flush the just-swapped workspace. Only measure
+    // when Stage Manager will actually draw a transition.
+    if (!stageRailOpen || reduceMotion || mainHidden || typeof window === "undefined") {
+      setSwapGhost((prev) => (prev === null ? prev : null));
+      return;
+    }
     const stageEl = shellRef.current?.querySelector<HTMLElement>(".os-stage");
-    const stageWidth = stageEl?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0);
-    if (
-      !stageRailOpen ||
-      reduceMotion ||
-      mainHidden ||
-      typeof window === "undefined" ||
-      stageWidth < 760 ||
-      window.innerHeight < 420
-    ) {
+    if (!stageEl || (stageEl.clientWidth || window.innerWidth) < 760 || window.innerHeight < 420) {
       setSwapGhost((prev) => (prev === null ? prev : null));
       return;
     }
     const winEl = shellRef.current?.querySelector<HTMLElement>(".os-business-window");
-    if (!stageEl) return;
     const stageRect = stageEl.getBoundingClientRect();
     const curWinRect = winEl?.getBoundingClientRect();
     const fromRect =

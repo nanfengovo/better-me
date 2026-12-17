@@ -136,8 +136,8 @@ export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?:
         {/* ====================================================================
             1. 分类切换标签栏 (Category Selector)
            ==================================================================== */}
-        <div className="os-wallpaper-cat-bar" role="tablist" aria-label="壁纸分类">
-          {WALLPAPER_CATEGORIES.map((cat) => {
+        <div className="os-wallpaper-cat-bar" role="tablist" aria-label={t("壁纸分类", "Wallpaper categories")}>
+          {WALLPAPER_CATEGORIES.map((cat, index) => {
             const count =
               cat.id === "all"
                 ? PRESET_WALLPAPERS.length
@@ -148,6 +148,17 @@ export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?:
                 type="button"
                 role="tab"
                 aria-selected={activeCategory === cat.id}
+                tabIndex={activeCategory === cat.id ? 0 : -1}
+                onKeyDown={(event) => {
+                  const count = WALLPAPER_CATEGORIES.length;
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? count - 1
+                    : event.key === "ArrowRight" ? (index + 1) % count
+                      : event.key === "ArrowLeft" ? (index + count - 1) % count : undefined;
+                  if (next === undefined) return;
+                  event.preventDefault();
+                  setActiveCategory(WALLPAPER_CATEGORIES[next]!.id);
+                  event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>("button")[next]?.focus({ preventScroll: true });
+                }}
                 className={`os-wallpaper-cat-btn ${activeCategory === cat.id ? "active" : ""}`}
                 onClick={() => setActiveCategory(cat.id)}
               >
@@ -171,7 +182,7 @@ export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?:
         <div className="os-wallpaper-grid" role="group" aria-label={t("预设壁纸", "Built-in wallpapers")}>
           {filteredWallpapers.map((item, index) => {
             const active = isWallpaperActive(item);
-            const imgLoading = index < 9 ? "eager" : "lazy";
+            const imgLoading = index < 3 ? "eager" : "lazy";
             return (
               <button
                 key={item.id}

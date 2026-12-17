@@ -154,6 +154,10 @@ function DesktopShellImpl({
   const [ccOpen, setCcOpen] = useState(false);
   const [windowSnapMode, setWindowSnapMode] = useState<SnapMode>("maximized");
   const [windowFloating, setWindowFloating] = useState(false);
+  const [microAppSnap, setMicroAppSnap] = useState<{ id: string; mode: SnapMode } | null>(null);
+  const handleMicroAppSnap = useCallback((id: string, mode: SnapMode) => {
+    setMicroAppSnap((previous) => previous?.id === id && previous.mode === mode ? previous : { id, mode });
+  }, []);
   const [shellLaunchpadOpen, setShellLaunchpadOpen] = useState(false);
   const [windowedLaunchpadOpen, setWindowedLaunchpadOpen] = useState(false);
   const [iphoneMirrorOpen, setIphoneMirrorOpen] = useState(false);
@@ -175,6 +179,16 @@ function DesktopShellImpl({
 
   const ccTriggerRef = useRef<HTMLButtonElement>(null);
   const shell = useRef<HTMLDivElement>(null);
+  // Move the same launchers into the app menu before they collide with the status pill.
+  const [compactTools, setCompactTools] = useState(false);
+  useLayoutEffect(() => {
+    const media = window.matchMedia?.("(max-width: 540px)");
+    if (!media) return;
+    const sync = () => setCompactTools(media.matches);
+    sync();
+    media.addEventListener?.("change", sync);
+    return () => media.removeEventListener?.("change", sync);
+  }, []);
 
   useEffect(() => {
     return subscribeIdentityChange(() => {
@@ -198,9 +212,9 @@ function DesktopShellImpl({
     setSwapGhost,
     cancelGenieFlight,
     minimizeMain,
-    openSettings,
+    openSettings: openSettingsWindow,
     closeSettings,
-    navigate,
+    navigate: navigateWorkspace,
     minimizeIphoneMirror,
     handleGenieComplete,
   } = useDesktopGenieChoreography({
@@ -249,6 +263,8 @@ function DesktopShellImpl({
     pinnedMicroApps,
     activeMicroApp,
     setActiveMicroApp,
+    microAppForeground,
+    setMicroAppForeground,
     starHudSession,
     availableOffers,
     availableStarCards,
@@ -264,6 +280,34 @@ function DesktopShellImpl({
     toggleDesktopWidgets,
     t,
   });
+
+  const foregroundMicroApp = microAppForeground && !settingsOpen ? activeMicroApp : null;
+  const mainFillsStage = !mainHidden && windowSnapMode === "maximized" && cloakedTarget !== "main";
+  const microAppFillsStage = foregroundMicroApp != null &&
+    foregroundMicroApp.appId === microAppSnap?.id && microAppSnap.mode === "maximized";
+  const reserveCompanionClearance = (page === "autopilot" && mainFillsStage) ||
+    (foregroundMicroApp?.appId === "offer-backcheck-radar" && microAppFillsStage);
+  useLayoutEffect(() => {
+    if (!reserveCompanionClearance) return;
+    // Only the floating duplicate is hidden; the Dock still has the Agent.
+    const layout = shell.current?.closest(".agent-layout");
+    layout?.setAttribute("data-workspace-companion-clearance", "");
+    return () => layout?.removeAttribute("data-workspace-companion-clearance");
+  }, [reserveCompanionClearance]);
+  const navigate = useCallback((...args: Parameters<typeof navigateWorkspace>) => {
+    setMicroAppForeground(false);
+    navigateWorkspace(...args);
+  }, [navigateWorkspace, setMicroAppForeground]);
+  const openSettings = useCallback((...args: Parameters<typeof openSettingsWindow>) => {
+    setMicroAppForeground(false);
+    openSettingsWindow(...args);
+  }, [openSettingsWindow, setMicroAppForeground]);
+
+  // This also covers navigation from browser history and workspace links that
+  // do not pass through the desktop menu. The sandbox stays mounted.
+  useLayoutEffect(() => {
+    setMicroAppForeground(false);
+  }, [page, setMicroAppForeground]);
 
   const desktopWidgetsVisible =
     desktopWidgetsOpen &&
@@ -295,19 +339,27 @@ function DesktopShellImpl({
     };
   }, [settingsOpen]);
   useEffect(() => {
+    if (!settingsOpen) {
+      // A deep link is a one-time request. It must not override a later launch from the toolbar.
+      setSettingsRequest(undefined);
+      return;
+    }
+    // Portal registration and category changes must not move focus back to the window controls.
+    shell.current?.querySelector<HTMLButtonElement>(".os-settings-window .os-traffic button")?.focus({ preventScroll: true });
+  }, [settingsOpen, settingsRequest?.id]);
+  useEffect(() => {
     if (settingsOpen) {
       setSettingsMounted(true);
       if (sidebar?.open && typeof window !== "undefined" && window.matchMedia?.("(max-width: 940px), (max-height: 500px)").matches) {
         sidebar.hide();
       }
-      shell.current?.querySelector<HTMLButtonElement>(".os-settings-window .os-traffic button")?.focus({ preventScroll: true });
       return;
     }
     if (!settingsMounted) return;
     if (genieJob?.page === "settings" || cloakedTarget === "settings") return;
     const timer = setTimeout(() => setSettingsMounted(false), 260);
     return () => clearTimeout(timer);
-  }, [settingsOpen, settingsMounted, settingsRequest?.id, sidebar, genieJob?.page, cloakedTarget]);
+  }, [settingsOpen, settingsMounted, sidebar, genieJob?.page, cloakedTarget]);
 
   const selectWindowSnap = useCallback((mode: SnapMode) => {
     cancelGenieFlight();
@@ -418,6 +470,13 @@ function DesktopShellImpl({
   const canPlayWallpaperVideo = shouldPlayVideo && !isWallpaperOccluded;
   syncCanPlay(canPlayWallpaperVideo);
 
+  const tools = <>
+    <RunLauncher placement="menu"/>
+    <CoveLauncher placement="menu"/>
+    <MemoryNebulaLauncher placement="menu"/>
+    <PhoneTaskMenuAction />
+  </>;
+
   return (
     <div
       ref={shell}
@@ -425,6 +484,7 @@ function DesktopShellImpl({
       data-page={page}
       data-studio={page === "resume"}
       data-main-snap={mainHidden ? undefined : windowSnapMode}
+      data-workspace-filled={!stageRailOpen && (mainFillsStage || microAppFillsStage) ? "true" : undefined}
       data-settings-open={settingsOpen || undefined}
       data-cc-open={ccOpen ? "true" : undefined}
       data-dock-pinned={!dockAutoHide ? "true" : undefined}
@@ -508,7 +568,7 @@ function DesktopShellImpl({
             <ProductMark size={16} />
             BetterMe
           </button>
-          <DesktopAppMenu page={page} title={settingsOpen ? t("系统设置", "System settings") : titles[page]} onNavigate={navigate} />
+          <DesktopAppMenu page={page} title={settingsOpen ? t("系统设置", "System settings") : foregroundMicroApp ? t(foregroundMicroApp.name, foregroundMicroApp.nameEn) : titles[page]} onNavigate={navigate} tools={compactTools ? tools : null} />
           <MemoMenuDropdowns
             page={page}
             onNavigate={navigate}
@@ -528,10 +588,7 @@ function DesktopShellImpl({
             onToggleWindowedLaunchpad={() => setWindowedLaunchpadOpen((v) => !v)}
             onOpenSettings={() => openSettings()}
           />
-          <RunLauncher placement="menu"/>
-          <CoveLauncher placement="menu"/>
-          <MemoryNebulaLauncher placement="menu"/>
-          <PhoneTaskMenuAction />
+          {!compactTools && tools}
         </div>
         <DynamicIsland />
         <DesktopMenuBarStatusCluster
@@ -611,7 +668,9 @@ function DesktopShellImpl({
         widgetResetToken={widgetResetToken}
         toggleDesktopWidgetsPinTop={toggleDesktopWidgetsPinTop}
         activeMicroApp={activeMicroApp}
+        microAppForeground={Boolean(foregroundMicroApp)}
         setActiveMicroApp={setActiveMicroApp}
+        onMicroAppSnap={handleMicroAppSnap}
         availableOffers={availableOffers}
         availableStarCards={availableStarCards}
         handleMicroAppDecision={handleMicroAppDecision}
@@ -641,8 +700,16 @@ function DesktopShellImpl({
         onSettings={(options) => openSettings({ ...options, fromDock: true })}
         onCloseSettings={closeSettings}
         pinnedMicroApps={pinnedMicroApps}
-        activeMicroAppId={activeMicroApp?.appId ?? null}
-        onOpenMicroApp={(app) => setActiveMicroApp((current) => (current?.appId === app.appId ? null : app))}
+        activeMicroAppId={foregroundMicroApp?.appId ?? null}
+        onOpenMicroApp={(app) => {
+          if (foregroundMicroApp?.appId === app.appId) {
+            setMicroAppForeground(false);
+            return;
+          }
+          if (activeMicroApp?.appId !== app.appId) setActiveMicroApp(app);
+          setSettingsOpen(false);
+          setMicroAppForeground(true);
+        }}
       />
 
       <CommandPalette

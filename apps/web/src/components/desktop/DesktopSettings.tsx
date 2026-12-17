@@ -1,5 +1,5 @@
 import { canUseDesktopAgentCompanion } from "../../lib/agent-companion-bridge";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { LlmConfigSchema, type LlmConfig } from "@better-me/core";
 import { AgentSettingsPanel } from "../AgentSidebar";
 import {
@@ -21,11 +21,6 @@ import { isAgentCompanionSurface, isAgentPetAccessory, isAgentPetId, useUiPrefer
 import { AGENT_PET_CHARACTERS, isAgentPetCharacter } from "../../lib/agent-pet-characters";
 import { AGENT_PET_ACCESSORY_CATALOG, AGENT_PET_CATALOG } from "../AgentPetLauncher";
 import { WORKSPACE_THEMES } from "../../themes/workspace-theme";
-import { DesktopWallpaperSettings } from "./DesktopWallpaperSettings";
-import { DesktopShortcutSettings } from "./DesktopShortcutSettings";
-import { DesktopMcpSettings } from "./DesktopMcpSettings";
-import { DesktopEvalSettings } from "./DesktopEvalSettings";
-import { DesktopSourcesSettings } from "./DesktopSourcesSettings";
 import { ProductMark } from "../ProductMark";
 import { SelectMenu } from "../../design-system";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
@@ -33,6 +28,7 @@ import { agentBaseLabel, useAgentRouting } from "../../lib/agent-routing";
 import { formatAntigravitySelectionLabel, formatNativeSelectionLabel } from "../../lib/agent-task-runtime";
 import { useMinimizeEffect, type MinimizeEffectKind } from "../../lib/desktop-minimize-effect";
 import { KeepAliveSlot } from "../../app-shell/KeepAliveSlot";
+import { useDesktopWindowModule } from "../../app-shell/useDesktopWindowModule";
 import {
   DesktopSettingsAccessibilitySection,
   DesktopSettingsConnectionsSection,
@@ -52,9 +48,34 @@ import {
   restoreStandardPerfMode,
 } from "../../lib/perf-remediation";
 import "./desktop-settings-polish.css";
+import "./desktop-settings-connections.css";
+import "./desktop-settings-tools.css";
 import "./desktop-settings-mcp.css";
 
 const LLM_CONFIG_KEY = "better-me:llm-config";
+
+const loadWallpaper = () => import("./DesktopWallpaperSettings").then(m => ({ default: m.DesktopWallpaperSettings }));
+const loadShortcuts = () => import("./DesktopShortcutSettings").then(m => ({ default: m.DesktopShortcutSettings }));
+const loadMcp = () => import("./DesktopMcpSettings").then(m => ({ default: m.DesktopMcpSettings }));
+const loadSources = () => import("./DesktopSourcesSettings").then(m => ({ default: m.DesktopSourcesSettings }));
+const loadEvals = () => import("./DesktopEvalSettings").then(m => ({ default: m.DesktopEvalSettings }));
+
+function SettingsModule<P extends object>({ active, load, props }: {
+  active: boolean;
+  load: () => Promise<{ default: ComponentType<P> }>;
+  props: P;
+}) {
+  const { t } = useUiPreferences();
+  const { status, component: Panel, retry } = useDesktopWindowModule(active, load);
+  if (Panel) return <Panel {...props} />;
+  return (
+    <div className="os-settings-section-pending" aria-busy={status === "loading"}>
+      <span role="status">{status === "error" ? t("此设置暂时无法加载", "This panel could not load") : t("正在加载此设置…", "Loading this settings panel…")}</span>
+      {status === "error" && <button type="button" className="os-toolbar-icon-btn" onClick={retry}>{t("重试", "Retry")}</button>}
+    </div>
+  );
+}
+
 
 function readSavedLlmSummary(): LlmConfig | undefined {
   if (typeof window === "undefined") return undefined;
@@ -118,6 +139,12 @@ export function DesktopSettings({
   const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ appearance: true });
   const [query, setQuery] = useState("");
   const [mobileDetail, setMobileDetail] = useState(false);
+  const [detailBesideList, setDetailBesideList] = useState(false);
+  const detailPane = useRef<HTMLDivElement>(null);
+  const previousDetail = useRef(false);
+  const scrollByTab = useRef<Record<string, number>>({});
+  const detailActive = open && (mobileDetail || detailBesideList);
+  const quickTabs = useRef<HTMLDivElement>(null);
   const [savedLlm, setSavedLlm] = useState<LlmConfig | undefined>(() => readSavedLlmSummary());
   const [liveWallpaperOn, setLiveWallpaperOn] = useState(() => readWallpaperLivePlay(true));
   const [perfLiteActive, setPerfLiteActive] = useState(() => getPerfRemediationState().tier === "lite");
@@ -136,22 +163,77 @@ export function DesktopSettings({
     };
   }, []);
 
-  const activateTab = (nextTab: string, openMobileDetail = false) => {
+  const activateTab = useCallback((nextTab: string, openMobileDetail = false) => {
+    const panel = detailPane.current;
+    if (nextTab !== tab && detailActive && panel) scrollByTab.current[tab] = panel.scrollTop;
     setVisitedTabs(prev => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
     setTab(nextTab);
     if (openMobileDetail) setMobileDetail(true);
-  };
+  }, [tab, detailActive]);
+  const handledRequest = useRef<typeof request>(undefined);
   useEffect(() => {
-    if (request) { activateTab(request.section, true); }
-  }, [request]);
+    if (handledRequest.current === request) return;
+    handledRequest.current = request;
+    if (request) activateTab(request.section, true);
+  }, [request, activateTab]);
+
+  useLayoutEffect(() => {
+    const panel = detailPane.current;
+    if (open && panel) panel.scrollTop = scrollByTab.current[tab] ?? 0;
+  }, [open, tab, mobileDetail, detailBesideList]);
+
+  useLayoutEffect(() => {
+    const panel = detailPane.current;
+    const changed = previousDetail.current !== mobileDetail;
+    previousDetail.current = mobileDetail;
+    if (!open || !panel || !changed) return;
+    if (mobileDetail) {
+      const back = panel.querySelector<HTMLButtonElement>(".os-settings-back");
+      if (back?.clientWidth) back.focus({ preventScroll: true });
+    } else {
+      const sidebar = panel.parentElement?.querySelector(".os-settings-sidebar");
+      const selected = sidebar?.querySelector<HTMLButtonElement>('button[aria-current="page"]');
+      (selected ?? sidebar?.querySelector("input"))?.focus({ preventScroll: true });
+    }
+  }, [open, mobileDetail]);
+  useEffect(() => {
+    // A desktop browser can also have a narrow snapped settings window.
+    const panel = detailPane.current;
+    if (!panel || !open || mobileDetail) return;
+    const sync = () => setDetailBesideList(panel.clientWidth > 0);
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [open, mobileDetail]);
+  useEffect(() => {
+    const strip = quickTabs.current;
+    if (!strip || !open || !mobileDetail) return;
+    // Only move the horizontal tab strip. scrollIntoView would also scroll the settings page.
+    const revealTab = () => {
+      const current = strip.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (!current || !strip.clientWidth) return;
+      const bounds = strip.getBoundingClientRect();
+      const item = current.getBoundingClientRect();
+      if (item.left < bounds.left || item.right > bounds.right - 16) {
+        strip.scrollLeft += item.left - bounds.left + (item.width - strip.clientWidth) / 2;
+      }
+    };
+    revealTab();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(revealTab);
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [tab, open, mobileDetail, locale]);
   const tabs = [
     { id: "appearance", name: t("外观", "Appearance"), intro: t("让工作空间，成为你喜欢的样子。", "Make this space feel like yours."), keywords: "深色 浅色 主题 语言 萌宠 配色 dark light theme locale pet", icon: Palette, groupStart: false },
     { id: "desktop", name: t("桌面与 Dock", "Desktop & Dock"), intro: t("留出空间，专注眼前。", "More space for what matters."), keywords: "壁纸 dock 透明度 菜单栏 最小化 神奇 缩放 wallpaper opacity blur minimize genie scale", icon: Monitor, groupStart: false },
     { id: "shortcuts", name: t("快捷键", "Keyboard shortcuts"), intro: t("点击任意键帽即可重新录制，全局实时生效。", "Click any keycap to record a new combination globally."), keywords: "hotkey keybinding 快捷键 组合键", icon: Keyboard, groupStart: false },
     { id: "accessibility", name: t("辅助功能", "Accessibility"), intro: t("按你的节奏与视觉舒适度使用。", "Move at your own pace and visual comfort."), keywords: "motion contrast lite 动效 减弱 无障碍 降级", icon: Accessibility, groupStart: false },
-    { id: "connections", name: t("模型与推理", "Models & inference"), intro: t("统一管理 API 接口、本地 Ollama 或 ChatGPT 订阅套餐。", "Configure API endpoints, local Ollama, or sign in with your ChatGPT plan."), keywords: "ai key api 模型 chatgpt openai claude gemini 推理", icon: SlidersHorizontal, groupStart: true },
-    { id: "tools", name: t("工具与授权", "Tools & permissions"), intro: t("选择任务执行方式与推理模型。资料按每轮授权使用。", "Choose an execution source and model. Material access is granted per turn."), keywords: "agent tools permission 授权 路由", icon: ShieldCheck, groupStart: false },
-    { id: "mcp", name: t("MCP 本地连接", "MCP Connector"), intro: t("通过本地 stdio MCP 安全开放事实库与机会库，或连接后台桌面自动化。", "Expose FactBase & Opportunities over local stdio MCP, or connect Cua background automation."), keywords: "mcp server stdio ide claude cursor 本地连接", icon: Plug, groupStart: false },
+    { id: "connections", name: t("模型与推理", "Models & inference"), intro: t("管理 API、本地模型与 ChatGPT 订阅，选择 Agent 的推理来源。", "Manage API connections, local models and your ChatGPT plan."), keywords: "ai key api 模型 chatgpt openai claude gemini 推理", icon: SlidersHorizontal, groupStart: true },
+    { id: "tools", name: t("工具与授权", "Tools & permissions"), intro: t("选择 Agent 和推理模型，管理工具与资料授权。", "Choose an Agent and a model. Manage access to tools and shared context."), keywords: "agent tools permission 授权 路由", icon: ShieldCheck, groupStart: false },
+    { id: "mcp", name: t("MCP 本地连接", "MCP Connector"), intro: t("填写本机路径，生成可粘贴到 AI 客户端的配置。", "Enter local paths to generate a configuration for your AI client."), keywords: "mcp server stdio ide claude cursor antigravity cua gemini 本地连接 桌面控制 后台任务", icon: Plug, groupStart: false },
     { id: "sources", name: t("外部来源与凭据", "Remote sources & tokens"), intro: t("只读凭据仅在本机系统钥匙串加密保存，绝不进入日志或模型上下文。", "Read-only tokens are encrypted in OS storage and never logged or sent to models."), keywords: "github gitlab token 凭据 来源", icon: Link2, groupStart: true },
     { id: "evals", name: t("领域基准评测", "Domain Evals"), intro: t("基于 100% 合成材料执行多通道评测与回归对比，零真实简历外发。", "Run multi-channel domain benchmarks on synthetic data with zero private PII exposure."), keywords: "benchmark eval 评测 基准", icon: FlaskConical, groupStart: false },
     { id: "research", name: t("联网与外部协作", "Research & handoff"), intro: t("推理不等于检索，来源与时效需要单独核对。", "Inference is not retrieval. Verify sources and freshness separately."), keywords: "网络 代理 联网 协作 高德 proxy network amap", icon: Globe, groupStart: false },
@@ -164,8 +246,14 @@ export function DesktopSettings({
   const title = activeTabItem.name;
   const ActiveIcon = activeTabItem.icon;
 
+  const providerNames = {
+    "openai-compatible": t("OpenAI 兼容", "OpenAI compatible"),
+    gemini: "Gemini",
+    ollama: "Ollama",
+    custom: t("自定义", "Custom"),
+  };
   const activeLlmBadge = savedLlm?.model?.trim()
-    ? `${savedLlm.provider === "ollama" ? "Ollama" : savedLlm.provider.toUpperCase()} · ${savedLlm.model.trim()}`
+    ? `${providerNames[savedLlm.provider]} · ${savedLlm.model.trim()}`
     : t("待配置", "Not set");
   const activeAgentSourceBadge = routing?.enabled
     ? agentBaseLabel(routing.policy, t)
@@ -210,19 +298,34 @@ export function DesktopSettings({
       </nav>
       {normalizedQuery && filteredTabs.length === 0 && <p className="os-setting-note">{t("没有匹配的设置分类", "No matching settings")}</p>}
     </aside>
-    <div className="os-settings-content">
+    <div ref={detailPane} className="os-settings-content" data-section={tab}>
       <div className="os-settings-narrow-nav">
-        <button type="button" className="os-settings-back" onClick={() => setMobileDetail(false)}>
+        <button type="button" className="os-settings-back" onClick={() => {
+          if (detailPane.current) scrollByTab.current[tab] = detailPane.current.scrollTop;
+          setDetailBesideList(false);
+          setMobileDetail(false);
+        }}>
           <ChevronLeft size={16} aria-hidden="true" />
           <span>{t("全部设置", "Settings")}</span>
         </button>
-        <div className="os-settings-quick-pills" role="tablist" aria-label={t("快速切换设置分类", "Quick settings categories")}>
-          {tabs.map(item => (
+        <div className="os-settings-quick-pills" ref={quickTabs} role="tablist" aria-label={t("快速切换设置分类", "Quick settings categories")}>
+          {tabs.map((item, index) => (
             <button
               key={item.id}
               type="button"
               role="tab"
               aria-selected={tab === item.id}
+              tabIndex={tab === item.id ? 0 : -1}
+              onKeyDown={event => {
+                if (event.metaKey || event.ctrlKey || event.altKey) return;
+                const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+                  : event.key === "ArrowRight" ? (index + 1) % tabs.length
+                  : event.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : undefined;
+                if (next === undefined) return;
+                event.preventDefault();
+                quickTabs.current?.querySelectorAll("button")[next]?.focus({ preventScroll: true });
+                activateTab(tabs[next]!.id, true);
+              }}
               className={tab === item.id ? "is-active" : undefined}
               onClick={() => activateTab(item.id, true)}
             >
@@ -335,7 +438,7 @@ export function DesktopSettings({
       </>}
       {(visitedTabs.desktop || tab === "desktop") && <KeepAliveSlot active={tab === "desktop"}>
         <h2>{t("桌面壁纸", "Wallpaper")}</h2>
-        <DesktopWallpaperSettings panelActive={open && tab === "desktop"} />
+        <SettingsModule active={detailActive && tab === "desktop"} load={loadWallpaper} props={{ panelActive: detailActive && tab === "desktop" }} />
         <h2>Dock &amp; {t("菜单栏", "Menu Bar")}</h2>
         <div className="os-settings-card" style={{ overflow: "visible" }}>
           <div className="os-setting-row">
@@ -528,12 +631,12 @@ export function DesktopSettings({
       </KeepAliveSlot>}
       {(visitedTabs.shortcuts || tab === "shortcuts") && (
         <KeepAliveSlot active={tab === "shortcuts"}>
-          <DesktopShortcutSettings />
+          <SettingsModule active={detailActive && tab === "shortcuts"} load={loadShortcuts} props={{ active: detailActive && tab === "shortcuts" }} />
         </KeepAliveSlot>
       )}
       {(visitedTabs.mcp || tab === "mcp") && (
         <KeepAliveSlot active={tab === "mcp"}>
-          <DesktopMcpSettings />
+          <SettingsModule active={detailActive && tab === "mcp"} load={loadMcp} props={{ active: detailActive && tab === "mcp" }} />
         </KeepAliveSlot>
       )}
       {tab === "accessibility" && (
@@ -561,27 +664,30 @@ export function DesktopSettings({
       )}
       {tab === "connections" && (
         <DesktopSettingsConnectionsSection
-          savedLlm={savedLlm}
           activeLlmBadge={activeLlmBadge}
           activeAgentSourceBadge={activeAgentSourceBadge}
           agent={agent}
           selection={snapshot?.data.selection}
-          active={open && tab === "connections"}
+          active={detailActive && tab === "connections"}
           t={t}
           onAiConfig={onAiConfig}
           onNetwork={onNetwork}
           onActivateTab={(next) => activateTab(next, true)}
         />
       )}
-      <section className="os-agent-settings" hidden={tab !== "tools"}><AgentSettingsPanel active={open && tab === "tools"} /></section>
+      {(visitedTabs.tools || tab === "tools") && (
+        <section className="os-agent-settings" hidden={tab !== "tools"}>
+          <AgentSettingsPanel active={detailActive && tab === "tools"} />
+        </section>
+      )}
       {(visitedTabs.sources || tab === "sources") && (
         <KeepAliveSlot active={tab === "sources"}>
-          <DesktopSourcesSettings />
+          <SettingsModule active={detailActive && tab === "sources"} load={loadSources} props={{ active: detailActive && tab === "sources" }} />
         </KeepAliveSlot>
       )}
       {(visitedTabs.evals || tab === "evals") && (
         <KeepAliveSlot active={tab === "evals"}>
-          <DesktopEvalSettings onAiConfig={onAiConfig} />
+          <SettingsModule active={detailActive && tab === "evals"} load={loadEvals} props={{ onAiConfig }} />
         </KeepAliveSlot>
       )}
       {tab === "research" && (

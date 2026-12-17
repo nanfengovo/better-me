@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, BookOpen, KeyRound, Lock, Plus, RefreshCw, Server, ShieldCheck, Trash2 } from "lucide-react";
 import type {
   AccountSourceLibraryItem,
@@ -20,12 +20,14 @@ const DEFAULT_ORIGINS: Record<CredentialPlatform, string> = {
   feishu: "https://open.feishu.cn",
 };
 
-export function DesktopSourcesSettings() {
+export function DesktopSourcesSettings({ active = true }: { active?: boolean } = {}) {
   const { t } = useUiPreferences();
   const [library, setLibrary] = useState<AccountSourceLibraryItem[]>([]);
   const [credentials, setCredentials] = useState<SourceCredentialSummary[]>([]);
   const [instances, setInstances] = useState<TrustedIntranetInstance[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState({ library: false, credentials: false, instances: false });
+  const loadController = useRef<AbortController | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -44,25 +46,42 @@ export function DesktopSourcesSettings() {
   const [savingInst, setSavingInst] = useState(false);
 
   const loadAll = useCallback(async () => {
+    loadController.current?.abort();
+    const controller = new AbortController();
+    loadController.current = controller;
+    const timeout = AbortSignal.timeout(8_000);
+    const signal = AbortSignal.any([controller.signal, timeout]);
     setLoading(true);
     setError("");
-    try {
-      const [lib, creds, insts] = await Promise.all([
-        sourcesClient.listLibrary(),
-        sourcesClient.listCredentials(),
-        sourcesClient.listInstances(),
-      ]);
-      setLibrary(lib);
-      setCredentials(creds);
-      setInstances(insts);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t("读取外部来源配置失败。", "Failed to load remote source configuration."));
-    } finally {
-      setLoading(false);
+    const result = await Promise.allSettled([
+      sourcesClient.listLibrary(signal),
+      sourcesClient.listCredentials(signal),
+      sourcesClient.listInstances(signal),
+    ] as const);
+    if (controller.signal.aborted) return;
+    const [lib, creds, insts] = result;
+    if (lib.status === "fulfilled") setLibrary(lib.value);
+    if (creds.status === "fulfilled") setCredentials(creds.value);
+    if (insts.status === "fulfilled") setInstances(insts.value);
+    setLoaded(old => ({
+      library: old.library || lib.status === "fulfilled",
+      credentials: old.credentials || creds.status === "fulfilled",
+      instances: old.instances || insts.status === "fulfilled",
+    }));
+    if (result.some(item => item.status === "rejected")) {
+      setError(timeout.aborted
+        ? t("部分数据读取超时，已保留可用结果。请刷新重试。", "Some lists timed out. Available data was retained. Refresh to try again.")
+        : t("部分数据未能读取，已保留可用结果。请刷新重试。", "Some lists could not load. Available data was retained. Refresh to try again."));
     }
+    setLoading(false);
   }, [t]);
 
-  useEffect(() => { void loadAll(); }, [loadAll]);
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) void loadAll(); });
+    return () => { cancelled = true; loadController.current?.abort(); };
+  }, [active, loadAll]);
 
   const handleSaveCredential = async () => {
     if (!credLabel.trim() || !credOrigin.trim() || !credLogin.trim() || !credToken.trim()) return;
@@ -111,6 +130,8 @@ export function DesktopSourcesSettings() {
     }
   };
 
+  const count = (ready: boolean, size: number) => ready ? size : "—";
+
   return (
     <div className="sources-settings">
       {error && <div className="sources-banner is-error" role="alert"><AlertCircle size={15} /><span>{error}</span></div>}
@@ -118,11 +139,11 @@ export function DesktopSourcesSettings() {
 
       {/* 1. Account Source Library */}
       <div className="os-settings-section-head">
-        <h2><BookOpen size={15} /> {t(`我的外部来源库 (${library.length})`, `Account source library (${library.length})`)}</h2>
+        <h2><BookOpen size={15} /> {t(`我的外部来源库 (${count(loaded.library, library.length)})`, `Account source library (${count(loaded.library, library.length)})`)}</h2>
         <div className="sources-toolbar">
           <button type="button" disabled={loading} onClick={() => void loadAll()}>
             <RefreshCw size={12} />
-            {t("刷新状态", "Refresh")}
+            {loading ? t("读取中…", "Loading…") : t("刷新状态", "Refresh")}
           </button>
         </div>
       </div>
@@ -133,7 +154,9 @@ export function DesktopSourcesSettings() {
             "Save once and select per task across project understanding, refinement, and JD matching. Personal contributions still require explicit confirmation before entering FactBase.",
           )}
         </p>
-        {library.length === 0 ? (
+        {!loaded.library ? (
+          <div className="sources-empty-box" role="status">{loading ? t("正在读取来源库…", "Loading sources…") : t("来源库暂不可用。", "Source library is unavailable.")}</div>
+        ) : library.length === 0 ? (
           <div className="sources-empty-box">
             <BookOpen size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
             <span>{t("尚未保存外部来源。在项目理解的「资料范围 → 远程链接」中预览授权时可一键加入来源库。", "No saved sources yet. Preview and attach any remote URL in Project Understanding to save it here.")}</span>
@@ -199,7 +222,7 @@ export function DesktopSourcesSettings() {
       </div>
 
       {/* 2. Read-only PAT Vault */}
-      <h2><KeyRound size={15} /> {t(`只读平台凭据库 (${credentials.length})`, `Read-only PAT vault (${credentials.length})`)}</h2>
+      <h2><KeyRound size={15} /> {t(`只读平台凭据库 (${count(loaded.credentials, credentials.length)})`, `Read-only PAT vault (${count(loaded.credentials, credentials.length)})`)}</h2>
       <div className="os-settings-card sources-card">
         <p className="sources-note">
           {t(
@@ -229,26 +252,26 @@ export function DesktopSourcesSettings() {
           </label>
           <label>
             <span>{t("备注名称", "Label")}</span>
-            <input value={credLabel} onChange={e => setCredLabel(e.target.value)} placeholder={t("如：GitHub 个人只读 PAT", "e.g. Personal GitHub read-only PAT")} />
+            <input autoComplete="off" name="betterme-pat-label" value={credLabel} onChange={e => setCredLabel(e.target.value)} placeholder={t("如：GitHub 个人只读 PAT", "e.g. Personal GitHub read-only PAT")} />
           </label>
           <label>
             <span>{t("绑定实例 Origin", "Instance origin")}</span>
-            <input value={credOrigin} onChange={e => setCredOrigin(e.target.value)} placeholder="https://github.com" />
+            <input autoComplete="off" autoCapitalize="off" spellCheck={false} name="betterme-pat-origin" value={credOrigin} onChange={e => setCredOrigin(e.target.value)} placeholder="https://github.com" />
           </label>
           <label>
             <span>{t("平台登录名 / 账号标识", "Platform account login")}</span>
-            <input value={credLogin} onChange={e => setCredLogin(e.target.value)} placeholder={t("如：octocat", "e.g. octocat")} />
+            <input autoComplete="off" autoCapitalize="off" spellCheck={false} name="betterme-pat-account-id" value={credLogin} onChange={e => setCredLogin(e.target.value)} placeholder={t("如：octocat", "e.g. octocat")} />
           </label>
           <label className="sources-span-2">
             <span>{t("只读 Token / PAT（仅写入加密存储，不回显明文）", "Read-only token / PAT (encrypted at rest, never displayed again)")}</span>
-            <input type="password" value={credToken} onChange={e => setCredToken(e.target.value)} placeholder="github_pat_... / glpat-... / secret_..." autoComplete="off" />
+            <input type="password" name="betterme-readonly-api-token" spellCheck={false} value={credToken} onChange={e => setCredToken(e.target.value)} placeholder="github_pat_... / glpat-... / secret_..." autoComplete="new-password" />
           </label>
         </div>
         <div className="sources-form-footer">
           <button
             type="button"
             className="sources-primary-btn"
-            disabled={savingCred || !credLabel.trim() || !credOrigin.trim() || !credLogin.trim() || !credToken.trim()}
+            disabled={loading || savingCred || !credLabel.trim() || !credOrigin.trim() || !credLogin.trim() || !credToken.trim()}
             onClick={() => void handleSaveCredential()}
           >
             <Plus size={13} />
@@ -289,7 +312,7 @@ export function DesktopSourcesSettings() {
       </div>
 
       {/* 3. Trusted Enterprise Intranet Instances */}
-      <h2><Server size={15} /> {t(`受信企业内网实例 (${instances.length})`, `Trusted intranet instances (${instances.length})`)}</h2>
+      <h2><Server size={15} /> {t(`受信企业内网实例 (${count(loaded.instances, instances.length)})`, `Trusted intranet instances (${count(loaded.instances, instances.length)})`)}</h2>
       <div className="os-settings-card sources-card">
         <p className="sources-note">
           {t(
@@ -319,7 +342,7 @@ export function DesktopSourcesSettings() {
           </label>
         </div>
         <div className="sources-form-footer">
-          <button type="button" className="sources-primary-btn" disabled={savingInst || !instLabel.trim() || !instOrigin.trim()} onClick={() => void handleRegisterInstance()}>
+          <button type="button" className="sources-primary-btn" disabled={loading || savingInst || !instLabel.trim() || !instOrigin.trim()} onClick={() => void handleRegisterInstance()}>
             <Plus size={13} />
             {savingInst ? t("登记中…", "Registering…") : t("登记受信内网实例", "Register intranet instance")}
           </button>

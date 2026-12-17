@@ -247,3 +247,30 @@
     justify-content: flex-end;
   }
 }
+
+.sources-form-grid > label,
+.sources-form-grid :is(input, select),
+.sources-banner > span,
+.sources-item-main > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sources-form-grid :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.sources-toolbar button {
+  white-space: nowrap;
+}
+
+@container desktop-content (max-width: 560px) {
+  .sources-settings > .os-settings-section-head {
+    flex-wrap: wrap;
+    column-gap: 8px;
+  }
+  .sources-settings .sources-toolbar button {
+    min-height: 44px;
+  }
+}

@@ -3,6 +3,9 @@ import {
   lazy,
   memo,
   Suspense,
+  useCallback,
+  useEffect,
+  useRef,
   type CSSProperties,
   type Dispatch,
   type ReactNode,
@@ -20,16 +23,16 @@ import type { SandboxedAppDecisionEvent } from "../SandboxedAppHost";
 import {
   loadDesktopSettings,
   loadIPhoneMirrorWindow,
+  loadSandboxedAppHost,
   loadWindowedLaunchpad,
   preloadDesktopTarget,
 } from "../../app-shell/workspace-preload";
+import { useDesktopWindowModule } from "../../app-shell/useDesktopWindowModule";
 import type { DesktopPage } from "./desktop-app-registry";
 import { DesktopWindow, type SnapMode } from "./DesktopWindow";
 import { DesktopStageRail, StageWindowMiniPreview } from "./DesktopStageRail";
 import type { StageSwapGhostState } from "./DesktopShell-stage-flip";
 
-const DesktopSettings = lazy(loadDesktopSettings);
-const SandboxedAppHost = lazy(() => import("../SandboxedAppHost").then((m) => ({ default: m.SandboxedAppHost })));
 const DesktopWidgetLayer = lazy(() => import("./DesktopWidgetLayer").then((m) => ({ default: m.DesktopWidgetLayer })));
 const IPhoneMirrorWindow = lazy(loadIPhoneMirrorWindow);
 const WindowedLaunchpad = lazy(loadWindowedLaunchpad);
@@ -37,6 +40,20 @@ const StarPrompterHudOverlay = lazy(() =>
   import("../StarPrompterHudOverlay").then((m) => ({ default: m.StarPrompterHudOverlay })),
 );
 const MemoStageRail = memo(DesktopStageRail);
+
+function LoadingWindowContent({ label, failed, onRetry, t }: {
+  label: string;
+  failed: boolean;
+  onRetry: () => void;
+  t: (zh: string, en: string) => string;
+}) {
+  return (
+    <div className="studio-loading">
+      <span role="status">{failed ? t("无法加载窗口内容", "Window content could not load") : label}</span>
+      {failed && <button className="os-toolbar-icon-btn" type="button" onClick={onRetry}>{t("重试", "Retry")}</button>}
+    </div>
+  );
+}
 
 export function DesktopShellStage({
   page,
@@ -73,7 +90,9 @@ export function DesktopShellStage({
   widgetResetToken,
   toggleDesktopWidgetsPinTop,
   activeMicroApp,
+  microAppForeground,
   setActiveMicroApp,
+  onMicroAppSnap,
   availableOffers,
   availableStarCards,
   handleMicroAppDecision,
@@ -123,7 +142,9 @@ export function DesktopShellStage({
   widgetResetToken: number;
   toggleDesktopWidgetsPinTop: () => void;
   activeMicroApp: InstalledMicroApp | null;
+  microAppForeground: boolean;
   setActiveMicroApp: Dispatch<SetStateAction<InstalledMicroApp | null>>;
+  onMicroAppSnap: (id: string, mode: SnapMode) => void;
   availableOffers: ReturnType<typeof projectOffersFromOpportunityLibrary>;
   availableStarCards: ReturnType<typeof projectStarCardsFromFactBase>;
   handleMicroAppDecision: (decision: SandboxedAppDecisionEvent) => void;
@@ -140,6 +161,25 @@ export function DesktopShellStage({
   t: (zh: string, en: string) => string;
 }) {
   const sidebar = useAgentSidebar();
+  const settingsModule = useDesktopWindowModule(settingsOpen, loadDesktopSettings);
+  const sandboxModule = useDesktopWindowModule(microAppForeground, loadSandboxedAppHost);
+  const DesktopSettings = settingsModule.component;
+  const SandboxedAppHost = sandboxModule.component;
+  const retainedMicroAppId = useRef<string | null>(null);
+  const microAppId = activeMicroApp?.appId ?? null;
+  const reportMainSnap = useCallback((mode: SnapMode) => {
+    setWindowSnapMode(mode);
+    setWindowFloating(mode !== "maximized");
+  }, [setWindowSnapMode, setWindowFloating]);
+  const reportMicroAppSnap = useCallback((mode: SnapMode) => {
+    if (microAppId) onMicroAppSnap(microAppId, mode);
+  }, [microAppId, onMicroAppSnap]);
+  useEffect(() => {
+    if (!microAppId || (SandboxedAppHost && microAppForeground)) {
+      retainedMicroAppId.current = microAppId;
+    }
+  }, [microAppId, microAppForeground, SandboxedAppHost]);
+  const pendingSettings = <LoadingWindowContent label={t("正在打开设置…", "Opening settings…")} failed={settingsModule.status === "error"} onRetry={settingsModule.retry} t={t} />;
 
   return (
     <div className="os-stage">
@@ -196,10 +236,7 @@ export function DesktopShellStage({
         genieCloaked={cloakedTarget === "main"}
         genieSettled={settledTarget === "main"}
         onHide={minimizeMain}
-        onSnapModeChange={(mode) => {
-          setWindowSnapMode(mode);
-          setWindowFloating(mode !== "maximized");
-        }}
+        onSnapModeChange={reportMainSnap}
         actions={
           <>
             {page === "resume" ? (
@@ -244,17 +281,27 @@ export function DesktopShellStage({
         genieSettled={settledTarget === "settings"}
         onHide={closeSettings}
       >
-        {(settingsOpen || settingsMounted) && (
-          <Suspense fallback={null}>
+        {DesktopSettings && (settingsOpen || settingsMounted) ? (
+          <Suspense fallback={pendingSettings}>
             <DesktopSettings open={settingsOpen} request={settingsRequest} onAiConfig={onAiConfig} onNetwork={onNetwork} />
           </Suspense>
-        )}
+        ) : settingsOpen ? pendingSettings : null}
       </DesktopWindow>
 
       {activeMicroApp && (
-        <Suspense fallback={null}>
-          <SandboxedAppHost app={activeMicroApp} availableOffers={availableOffers} availableStarCards={availableStarCards} onDecision={handleMicroAppDecision} onClose={() => setActiveMicroApp(null)} />
-        </Suspense>
+        SandboxedAppHost && (microAppForeground || retainedMicroAppId.current === activeMicroApp.appId) ? (
+          <SandboxedAppHost key={activeMicroApp.appId} app={activeMicroApp} visible={microAppForeground} availableOffers={availableOffers} availableStarCards={availableStarCards} onDecision={handleMicroAppDecision} onSnapModeChange={reportMicroAppSnap} onClose={() => setActiveMicroApp(null)} />
+        ) : microAppForeground ? (
+          <DesktopWindow
+            layoutKey={`microapp-${activeMicroApp.appId}`}
+            title={`${activeMicroApp.icon} ${t(activeMicroApp.name, activeMicroApp.nameEn)} · ${t("Agent 微应用", "Agent Micro-App")}`}
+            defaultSnap="centered"
+            onSnapModeChange={reportMicroAppSnap}
+            onHide={() => setActiveMicroApp(null)}
+          >
+            <LoadingWindowContent label={t("正在打开微应用…", "Opening micro-app…")} failed={sandboxModule.status === "error"} onRetry={sandboxModule.retry} t={t} />
+          </DesktopWindow>
+        ) : null
       )}
 
       {starHudOpen && (
