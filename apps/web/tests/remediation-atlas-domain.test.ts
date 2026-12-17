@@ -363,7 +363,11 @@ test("A2: confirmReversedOfficeCandidate retries Step 2 on stale-version after S
     revision,
     sources: [],
     companies: [],
-    jobs: [],
+    jobs: [{
+      id: "job-1", companyId: "company-1", workMode: "on-site", employmentType: "social", status: "open",
+      description: "", title: { value: "Synthetic engineer", method: "manual", verification: "unverified", evidence: [], revision: 0 },
+      locationIds: ["loc-1"], listingIds: [], compensationIds: [], remoteEligibleRegions: [], revision, updatedAt: "2026-11-26T10:00:00.000Z",
+    }],
     locations: [structuredClone(locationState)],
     compensations: [],
     listings: [],
