@@ -1,4 +1,4 @@
-import { jobServiceRuntimeDefaults } from "../../job-service/src/runtime-defaults.js";
+import { jobServiceRuntimeDefaults, localEmployerSignals } from "../../job-service/src/runtime-defaults.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
@@ -35,7 +35,7 @@ export function defaultJobAtlasDataDirectory(home = homedir()): string {
   return resolveJobAtlasDataDirectory({ home });
 }
 
-export function jobServiceLaunchArgs(spec: { dataDirectory: string; port: string; origins: readonly string[]; cliPath: string; tsxLoader: string; officeGeocoder?: string; proxy?: string; dns?: string }): string[] {
+export function jobServiceLaunchArgs(spec: { dataDirectory: string; port: string; origins: readonly string[]; cliPath: string; tsxLoader: string; officeGeocoder?: string; proxy?: string; dns?: string; employerSignals?: "bing-rss" }): string[] {
   return [
     "--import", spec.tsxLoader, spec.cliPath,
     "--data-dir", spec.dataDirectory, "--host", "127.0.0.1", "--port", spec.port,
@@ -43,6 +43,7 @@ export function jobServiceLaunchArgs(spec: { dataDirectory: string; port: string
     ...(spec.dns ? ["--dns", spec.dns] : []),
     ...(spec.proxy ? ["--proxy", spec.proxy] : []),
     ...(spec.officeGeocoder ? ["--office-geocoder", spec.officeGeocoder] : []),
+    ...(spec.employerSignals ? ["--employer-signals", spec.employerSignals] : []),
   ];
 }
 
@@ -101,6 +102,7 @@ function launchJobService(spec: JobServiceStartSpec): StartedJobService {
     dns: defaults.dns,
     proxy: defaults.proxy,
     officeGeocoder: defaults.officeGeocoder?.provider,
+    employerSignals: localEmployerSignals(),
   }), { cwd: directory, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   let exitMessage: string | undefined;

@@ -1,4 +1,4 @@
-import { jobServiceRuntimeDefaults } from "../../../job-service/src/runtime-defaults.js";
+import { jobServiceRuntimeDefaults, localEmployerSignals } from "../../../job-service/src/runtime-defaults.js";
 import { loadOptionalCareerOperatorConfig } from "../../../agent-host/src/career-studio/operator-config.js";
 import { createLoopbackVerifiedJobResolver } from "../../../agent-host/src/career-studio/verified-jobs.js";
 import { randomBytes } from "node:crypto";
@@ -160,7 +160,8 @@ async function startPackagedDesktopRuntime() {
         return { agentToken: parsedAgentToken, identity: loadedIdentity, checkpointer: cp };
       })(),
       (async () => {
-        const svc = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirectory), dataDirectory: jobDirectory, host: "127.0.0.1", port: jobPort!, allowedOrigins: [origin] });
+        const svc = await startLocalJobService({ ...jobServiceRuntimeDefaults(jobDirectory), employerSignals: localEmployerSignals(),
+          dataDirectory: jobDirectory, host: "127.0.0.1", port: jobPort!, allowedOrigins: [origin] });
         if (stopping) {
           await svc.close().catch(() => {});
           throw new Error("Desktop runtime shutdown during startup.");

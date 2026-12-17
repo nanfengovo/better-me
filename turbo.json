@@ -16,6 +16,7 @@
     },
     "dev": {
       "dependsOn": ["^build"],
+      "passThroughEnv": ["BETTER_ME_EMPLOYER_SIGNALS"],
       "cache": false,
       "persistent": true
     },

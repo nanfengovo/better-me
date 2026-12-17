@@ -50,6 +50,13 @@ test("development bootstrap stays on the fixed loopback index and outside the re
   assert.equal(typeof plugin.configureServer, "function");
 });
 
+test("local interactive employer search never opts into background web discovery", () => {
+  const args = jobServiceLaunchArgs({ dataDirectory: directory, port: "5178", origins,
+    cliPath: "/opt/job-service/src/cli.ts", tsxLoader: "/opt/tsx/dist/loader.mjs", employerSignals: "bing-rss" });
+  assert.deepEqual(args.slice(-2), ["--employer-signals", "bing-rss"]);
+  assert.ok(!args.includes("--career-search"));
+});
+
 test("Vite dev starts the local job service eagerly and stops its owned process with the server", async () => {
   let ensureCalls = 0;
   let closeCalls = 0;
