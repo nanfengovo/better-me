@@ -1,0 +1,101 @@
+/* Keep the title, alerts and save actions outside the scrolling fields. */
+.opportunity-dialog[data-editing][open],
+.opportunity-dialog > .opportunity-form {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.opportunity-dialog[data-editing] > .opportunity-dialog-header,
+.opportunity-form > .opportunity-form-footer {
+  flex: none;
+  padding: 14px 24px;
+}
+
+.opportunity-dialog[data-editing] > :is(.opportunity-form-error, .opportunity-dialog-status) {
+  flex: none;
+  max-height: 20dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.opportunity-dialog > .opportunity-form {
+  min-height: 0;
+  padding: 0;
+}
+
+.opportunity-form-fields {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px 24px 0;
+  scroll-padding-block: 12px;
+}
+
+.opportunity-form > .opportunity-form-footer {
+  flex-wrap: wrap;
+  background: var(--ui-surface-raised);
+}
+
+.opportunity-field {
+  min-width: 0;
+  margin-bottom: 14px;
+}
+
+.opportunity-form .opportunity-field > label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  margin: 0;
+}
+
+.opportunity-field :is(input, textarea) {
+  grid-column: 1 / -1;
+  scroll-margin-block: 20px;
+}
+
+.opportunity-field-required {
+  color: var(--ui-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.opportunity-field-error {
+  display: block;
+  margin-top: 5px;
+  font-size: 12px;
+  color: var(--ui-danger);
+}
+
+.opportunity-field [aria-invalid="true"] {
+  --ui-border: var(--ui-danger);
+  --ui-focus: var(--ui-danger);
+}
+
+@media (max-width: 640px), (max-height: 600px) {
+  .opportunity-dialog[data-editing] > .opportunity-dialog-header,
+  .opportunity-form > .opportunity-form-footer {
+    padding: 10px 16px;
+    gap: 8px;
+  }
+
+  .opportunity-form-fields {
+    padding: 14px 16px 0;
+  }
+
+  .opportunity-form .opportunity-form-footer .studio-button {
+    height: auto;
+    padding: 7px 11px;
+    white-space: normal;
+  }
+}
+
+@media (max-height: 480px) {
+  .opportunity-dialog[data-editing] > .opportunity-dialog-header small {
+    display: none;
+  }
+
+  .opportunity-form .opportunity-field textarea {
+    max-height: 30dvh;
+  }
+}

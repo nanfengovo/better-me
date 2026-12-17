@@ -73,6 +73,7 @@
 
 /* ── 1. Workspace Canvas & Header Alignment ── */
 .opportunity-workspace {
+  container: opportunities / inline-size;
   flex: 1 1 auto;
   height: 100%;
   min-height: 0;
@@ -98,8 +99,30 @@
 }
 
 .opportunity-workspace > :not(dialog):not(input[type="file"]) {
-  max-width: 1400px;
+  width: 100%;
+  min-width: 0;
   margin-inline: auto;
+}
+
+/* Let the first-job prompt take the remaining height without shrinking the source form. */
+.opportunity-workspace[data-empty] {
+  display: flex;
+  flex-direction: column;
+}
+
+.opportunity-workspace[data-empty] > * {
+  flex-shrink: 0;
+}
+
+.opportunity-workspace[data-empty] > .opportunity-content {
+  flex-grow: 1;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.opportunity-workspace[data-empty] .opportunity-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .opportunity-heading,
