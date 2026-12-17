@@ -8,20 +8,24 @@ import { macBuildID, maintainBackups } from "./app-backups.mjs";
 import { withDistributionLock } from "./distribute.mjs";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
-const output = path.join(root, process.argv.includes("--local-agent-art") ? "output/agent-speed/desktop" : "release", `${process.platform}-${process.arch}`);
+const qaEdition = process.argv.includes("--qa-edition");
+const product = qaEdition ? "BetterMe QA" : "BetterMe";
+const output = path.join(root, qaEdition ? "output/desktop/qa/standard"
+  : process.argv.includes("--local-agent-art") ? "output/agent-speed/desktop" : "release", `${process.platform}-${process.arch}`);
 const macApp = process.argv.includes("--installed") ? path.resolve(root, "../BetterMe.app")
-  : path.join(output, process.arch === "arm64" ? "mac-arm64" : "mac", "BetterMe.app");
-const executable = process.platform === "darwin" ? path.join(macApp, "Contents/MacOS/BetterMe")
-  : process.platform === "win32" ? path.join(output, "win-unpacked/BetterMe.exe") : path.join(output, "linux-unpacked/betterme");
+  : path.join(output, process.arch === "arm64" ? "mac-arm64" : "mac", product + ".app");
+const executable = process.platform === "darwin" ? path.join(macApp, "Contents/MacOS", product)
+  : process.platform === "win32" ? path.join(output, "win-unpacked", product + ".exe") : path.join(output, "linux-unpacked/betterme");
 await stat(executable);
-const archive = process.platform === "darwin" && !process.env.CI &&
-  !["--mirror-preflight", "--qa", "--dev"].some(flag => process.argv.includes(flag));
+const archive = process.platform === "darwin" && !process.env.CI && !qaEdition &&
+  !["--mirror-preflight", "--qa", "--dev", "--background"].some(flag => process.argv.includes(flag));
 const buildID = archive ? macBuildID(macApp) : undefined;
 const profile = await realpath(await mkdtemp(path.join(tmpdir(), "betterme-desktop-smoke-")));
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH"].includes(key.toUpperCase())) delete env[key];
 const smokeArgs = ["--betterme-smoke-test", `--betterme-smoke-profile=${profile}`];
 if (process.argv.includes("--mirror-preflight")) smokeArgs.push("--mirror-preflight");
+if (process.argv.includes("--background")) smokeArgs.push("--betterme-smoke-background");
 const child = spawn(executable, smokeArgs, { cwd: profile, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
 let outputText = "";
 async function diagnostics() {
@@ -43,6 +47,7 @@ catch {
 }
 assert.equal(result.code, 0, outputText); assert.equal(result.signal, null);
 assert.equal(report.rendererMounted, true); assert.equal(report.recruitmentReady, true); assert.equal(report.platform, process.platform); assert.equal(report.arch, process.arch);
+if (process.argv.includes("--background")) assert.equal(report.backgroundRoundTrip, true);
 assert.ok(Number(report.node.split(".")[0]) >= 24, "The bundled runtime must support node:sqlite.");
 assert.throws(() => process.kill(report.runtimePid, 0), "Owned runtime must exit with its application.");
 await assert.rejects(fetch(report.origin + "/healthz", { signal: AbortSignal.timeout(1000) }), "No owned HTTP listener may survive exit.");

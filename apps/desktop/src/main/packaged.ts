@@ -1,4 +1,5 @@
-import { Notification, app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
+import { Menu, Notification, Tray, app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, nativeImage, nativeTheme, safeStorage, session, shell } from "electron";
+import { once } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -61,6 +62,8 @@ export function startPackagedApp() {
   const recruitmentWindowToken = randomBytes(32).toString("hex");
   let ready: { origin: string; endpoint: string; token: string; port: number; runtimePid: number; node: string } | undefined;
   let opening: Promise<void> | undefined, quitting = false, stopped = false;
+  let backgroundRequested = false;
+  let backgroundTray: Tray | undefined;
   const resources = path.join(process.resourcesPath, "runtime");
   const preloadPath = path.resolve(__dirname, "../preload/index.cjs");
   const hudPreloadPath = path.resolve(__dirname, "../preload/hud.cjs");
@@ -84,7 +87,7 @@ export function startPackagedApp() {
     desktopCapturer,
     getWindow: () => window,
   });
-  const openOrToggleHud = () => { toggleStarHud(hudPreloadPath); };
+  const openOrToggleHud = () => { if (!backgroundRequested && !quitting) toggleStarHud(hudPreloadPath); };
   let lastJobWatchNotice = 0;
   ipcMain.handle("desktop:notify-job-watch", event => {
     if (!trusted(event) || !Notification.isSupported() || Date.now() - lastJobWatchNotice < 10_000) return;
@@ -178,7 +181,7 @@ export function startPackagedApp() {
       child!.once("error", fail); child!.once("exit", fail);
       child!.on("message", onReady);
     });
-    child!.once("exit", () => { ready = undefined; if (!quitting) { dialog.showErrorBox("本机服务已停止", "已保存的资料仍保留。请重新打开 BetterMe；不会接管其他进程或重置资料。"); app.quit(); } });
+    child!.once("exit", () => { ready = undefined; if (!quitting) { dialog.showErrorBox("本机服务已停止", "请重新打开 BetterMe，在 Agent 透视查看任务恢复状态。已保存的资料不受影响。"); app.quit(); } });
   }
   let runtimeStarting: Promise<void> | undefined;
   const ensureRuntime = () => (runtimeStarting ??= runtime().catch(err => {
@@ -189,8 +192,54 @@ export function startPackagedApp() {
   let initialRuntimeBoot: Promise<void> | undefined = ensureRuntime();
   initialRuntimeBoot.catch(() => { /* Surfaced deterministically in bootstrap() once app is ready. */ });
 
-  async function open() {
+  // Keep the original owner process and authenticated IPC alive. This does
+  // not detach the runtime, adopt a loopback port, or register a login item.
+  function continueInBackground() {
+    if (quitting || backgroundRequested || !window || !ready) return false;
+    const current = window;
+    if (process.platform !== "darwin" && !backgroundTray) {
+      try {
+        const icon = nativeImage.createFromPath(path.join(resources, "icon.png"));
+        if (icon.isEmpty()) return false;
+        const tray = new Tray(icon.resize({ width: 20 }));
+        try {
+          tray.setToolTip("BetterMe · 正在后台运行");
+          tray.setContextMenu(Menu.buildFromTemplate([
+            { label: "打开 BetterMe", click: () => { if (!quitting) void bootstrap(); } },
+            { label: "退出 BetterMe 并停止本机服务", click: () => app.quit() },
+          ]));
+          tray.on("double-click", () => { if (!quitting) void bootstrap(); });
+          backgroundTray = tray;
+        } catch (error) { tray.destroy(); throw error; }
+      } catch {
+        dialog.showErrorBox("无法保留后台入口", "工作台没有关闭，本机服务仍在运行。");
+        return false;
+      }
+    }
+    backgroundRequested = true;
+    const closed = () => {
+      clearStarHud();
+      closeStarHudWindow();
+      companion.close();
+    };
+    current.once("closed", closed);
+    current.webContents.once("will-prevent-unload", () => {
+      // A renderer with unsaved user changes can veto a native close. Do
+      // not override it or leave a stale tray entry claiming background.
+      current.off("closed", closed);
+      backgroundRequested = false;
+      backgroundTray?.destroy();
+      backgroundTray = undefined;
+    });
+    current.close();
+    return true;
+  }
+
+  async function open(verifySmoke = true) {
     if (window) { window.show(); window.focus(); return; }
+    backgroundRequested = false;
+    backgroundTray?.destroy();
+    backgroundTray = undefined;
     if (!ready) {
       const pending = initialRuntimeBoot ?? ensureRuntime();
       initialRuntimeBoot = undefined;
@@ -199,7 +248,7 @@ export function startPackagedApp() {
       initialRuntimeBoot = undefined;
     }
     trace("window-create");
-    setupNativeMenu(openOrToggleHud, () => { companion.reveal(); if (!window) void bootstrap(); });
+    setupNativeMenu(openOrToggleHud, () => { companion.reveal(); if (!window) void bootstrap(); }, continueInBackground);
     const workspaceUrl = ready!.origin + "/?workspace=resume";
     window = createMainWindow({
       preloadPath,
@@ -210,7 +259,7 @@ export function startPackagedApp() {
     });
     companion.attach(window, workspaceUrl);
     window.on("closed", () => { iphoneMirror.stopRemoteControl(); closeStarHudWindow(); window = null; });
-    if (smoke) {
+    if (smoke && verifySmoke) {
       const current = window;
       await new Promise<void>((accept, reject) => { current.webContents.once("did-finish-load", () => accept()); current.webContents.once("did-fail-load", (_event, _code, message) => reject(new Error(message))); });
       trace("renderer-loaded");
@@ -244,11 +293,37 @@ export function startPackagedApp() {
       })()`);
       if (!recruitmentReady) throw new Error("The workspace could not access its embedded recruitment account overview.");
       trace("recruitment-ready");
+      let backgroundRoundTrip: true | undefined;
+      if (app.commandLine.hasSwitch("betterme-smoke-background")) {
+        const runtimePid = ready!.runtimePid;
+        const closed = once(current, "closed");
+        if (!continueInBackground()) throw new Error("Could not enter background mode.");
+        await closed;
+        if (!backgroundRequested || window !== null) throw new Error("Workspace did not close in background mode.");
+        const backgroundHealth = await fetch(ready!.origin + "/healthz");
+        await backgroundHealth.body?.cancel();
+        if (!backgroundHealth.ok || ready?.runtimePid !== runtimePid) throw new Error("The owned runtime did not remain healthy in background mode.");
+        // Use the same open path as Dock activation and the tray action.
+        await open(false);
+        const reopened = window as BrowserWindow | null;
+        if (!reopened || reopened.isDestroyed() || ready?.runtimePid !== runtimePid) throw new Error("Reopen replaced the runtime or did not create a window.");
+        let mounted = false;
+        for (let attempt = 0; attempt < 250; attempt++) {
+          if (!reopened.webContents.isLoadingMainFrame()) {
+            mounted = await reopened.webContents.executeJavaScript("Boolean(document.querySelector('#root')?.childElementCount)");
+            if (mounted) break;
+          }
+          await new Promise(accept => setTimeout(accept, 40));
+        }
+        if (!mounted) throw new Error("The reopened workspace did not mount.");
+        trace("background-reopened");
+        backgroundRoundTrip = true;
+      }
       const mirror = process.platform === "darwin" && app.commandLine.hasSwitch("mirror-preflight")
         ? await iphoneMirror.getStatus() : undefined;
       const state = {
         version: app.getVersion(), platform: process.platform, arch: process.arch, rendererMounted: rendered,
-        recruitmentReady, node: ready!.node, runtimePid: ready!.runtimePid, origin: ready!.origin,
+        recruitmentReady, ...(backgroundRoundTrip ? { backgroundRoundTrip } : {}), node: ready!.node, runtimePid: ready!.runtimePid, origin: ready!.origin,
         ...(mirror ? { mirror: {
           helperReady: mirror.helperReady, permissions: mirror.permissions, windowFound: mirror.iphoneMirroringWindowFound,
         } } : {}),
@@ -293,12 +368,18 @@ export function startPackagedApp() {
   });
   app.on("activate", () => { if (!quitting) void bootstrap(); });
   app.on("second-instance", () => { if (!quitting) void bootstrap(); });
-  app.on("window-all-closed", () => { iphoneMirror.stopRemoteControl(); closeStarHudWindow(); if (process.platform !== "darwin" || smoke) app.quit(); });
+  app.on("window-all-closed", () => {
+    iphoneMirror.stopRemoteControl();
+    closeStarHudWindow();
+    if (!backgroundRequested && (process.platform !== "darwin" || smoke)) app.quit();
+  });
   app.on("before-quit", event => {
     try { globalShortcut?.unregisterAll?.(); } catch { /* ignore */ }
     iphoneMirror.stopRemoteControl();
     clearStarHud();
     companion.close();
+    backgroundTray?.destroy();
+    backgroundTray = undefined;
     if (stopped) return;
     event.preventDefault(); if (quitting) return; quitting = true;
     trace("runtime-shutdown");

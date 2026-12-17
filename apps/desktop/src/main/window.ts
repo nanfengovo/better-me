@@ -116,7 +116,11 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   return win;
 }
 
-export function setupNativeMenu(onToggleHud: () => void, onShowAgentCompanion?: () => void): void {
+export function setupNativeMenu(
+  onToggleHud: () => void,
+  onShowAgentCompanion?: () => void,
+  onContinueInBackground?: () => void,
+): void {
   const isMac = process.platform === "darwin";
 
   const macAppMenu: Electron.MenuItemConstructorOptions[] = isMac
@@ -138,6 +142,11 @@ export function setupNativeMenu(onToggleHud: () => void, onShowAgentCompanion?: 
             { role: "hideOthers" },
             { role: "unhide" },
             { type: "separator" },
+            ...(onContinueInBackground ? [{
+              label: "关闭界面，在后台继续",
+              accelerator: "CommandOrControl+Shift+W",
+              click: onContinueInBackground,
+            }, { type: "separator" as const }] : []),
             { role: "quit" },
           ],
         },
@@ -190,6 +199,11 @@ export function setupNativeMenu(onToggleHud: () => void, onShowAgentCompanion?: 
           label: "显示 Agent 悬浮窗",
           accelerator: "CommandOrControl+Shift+J",
           click: onShowAgentCompanion,
+        }] : []),
+        ...(!isMac && onContinueInBackground ? [{
+          label: "关闭界面，在后台继续",
+          accelerator: "CommandOrControl+Shift+W",
+          click: onContinueInBackground,
         }] : []),
         ...windowTail,
       ],
