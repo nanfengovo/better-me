@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createDemoFactBase, type PersonalStatement } from "@better-me/core";
 import { createLocalCareerMcpServer } from "../src/career-mcp/local-stdio-server.js";
@@ -13,6 +14,47 @@ function parseToolJson(result: Awaited<ReturnType<Client["callTool"]>>): Record<
   assert.equal(first?.type, "text");
   return JSON.parse(first!.text!) as Record<string, unknown>;
 }
+
+test("the local MCP launcher resolves dependencies from the repository even when a client starts elsewhere", async t => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), "betterme-client-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const file = path.join(cwd, "示例 backup.json");
+  await writeFile(file, JSON.stringify({ factBase: createDemoFactBase() }));
+  const entry = path.resolve(import.meta.dirname, "../scripts/local-mcp.mjs");
+  const jobs = path.join(cwd, "jobs.json");
+  await writeFile(jobs, JSON.stringify([{ id: "j1", title: "Demo", company: "Example" }]));
+  for (const withJobs of [false, true]) {
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [entry, "--resume", file, ...(withJobs ? ["--opportunities", jobs] : [])],
+      env: {
+        BETTERME_RESUME_FILE: path.join(cwd, "missing.json"),
+        BETTERME_OPPORTUNITIES_FILE: jobs,
+        BETTERME_DRAFTS_DIR: cwd,
+        BETTERME_MCP_INCLUDE_CONTACT: "true",
+      },
+      cwd,
+    });
+    const client = new Client({ name: "synthetic-client", version: "1" });
+    try {
+      await client.connect(transport);
+      const tools = await client.listTools();
+      assert.ok(tools.tools.some(tool => tool.name === "search_available_tools"));
+      const result = await client.callTool({ name: "get_fact_base_summary", arguments: {} });
+      assert.ok(!result.isError);
+      assert.match(JSON.stringify(parseToolJson(result)), /\[redacted\]/);
+      assert.equal(parseToolJson(await client.callTool({ name: "list_opportunities", arguments: {} })).total, withJobs ? 1 : 0);
+      const draft = await client.callTool({
+        name: "save_tailored_draft",
+        arguments: { targetCompany: "Example", targetRole: "Test", bullets: [{ sourceText: "demo", proposedText: "demo" }] },
+      });
+      assert.equal(draft.isError, true);
+      assert.match(JSON.stringify(draft.content), /Draft saving is disabled/);
+    } finally {
+      await client.close();
+    }
+  }
+});
 
 test("BetterMe local MCP server redacts PII by default, withholds unconfirmed metrics, audits rewrites, and saves isolated drafts", async () => {
   const demo = createDemoFactBase();
