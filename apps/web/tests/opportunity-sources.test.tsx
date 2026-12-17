@@ -9,6 +9,19 @@ const AT = "2026-10-17T06:00:00.000Z";
 const PUBLISHED = "2026-10-01T08:00:00.000Z";
 const UPDATED = "2026-10-16T09:00:00.000Z";
 const options = { now: () => new Date(AT) };
+
+test("Greenhouse publishes one explicit China city to the map without inferring among offices", async () => {
+  for (const [name, city] of [["Shanghai, China", "上海"], ["Suzhou, Jiangsu, China", "苏州"], ["Shanghai, United States", ""],
+    ["上海/苏州", ""], ["Shanghai or Suzhou, China", ""], ["Shanghai, China or Singapore", ""], ["上海或苏州", ""], ["", ""]] as const) {
+    const result = await fetchOpportunitySource({ provider: "greenhouse", company: "example", jobId: "42" }, async () => json({
+      ...greenhouse, absolute_url: "https://job-boards.greenhouse.io/example/jobs/42", location: { name },
+    }), options);
+    assert.equal(result.jobs[0]!.location?.city, city, name);
+    assert.equal(result.jobs[0]!.location?.country, city ? "中国" : "");
+    assert.equal(result.jobs[0]!.market, city ? "domestic" : "unknown");
+    if (name) assert.ok(result.jobs[0]!.description?.includes(name));
+  }
+});
 const greenhouse = {
   id: 42, title: "Backend Engineer", company_name: "Example Corp",
   absolute_url: "https://careers.example.com/jobs/42",
@@ -59,6 +72,72 @@ test("机会主源仅使用固定官方 HTTPS API，不向用户给定 URL 发�
     await assert.rejects(() => fetchOpportunitySource(value, request, options));
   }
   assert.equal(calls, 1);
+});
+
+test("Greenhouse 单岗只读取固定详情接口一次，保留原文，清除追踪信息并保持在招状态待核对", async () => {
+  const card = "https://job-boards.greenhouse.io/example-board/jobs/42";
+  const detail = "https://boards-api.greenhouse.io/v1/boards/example-board/jobs/42";
+  const calls: string[] = [];
+  const result = await fetchOpportunitySource({ provider: "greenhouse", company: "Example-Board", jobId: "42" }, async (url, init) => {
+    calls.push(String(url));
+    assert.equal(init?.redirect, "manual");
+    assert.ok(init?.signal);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.has("Authorization") || headers.has("Cookie"), false);
+    return json({ ...greenhouse, absolute_url: card + "?gh_src=tracker#apply" });
+  }, options);
+  assert.deepEqual(calls, [detail]);
+  assert.equal(result.sourceUrl, detail);
+  assert.equal(result.truncated, false);
+  assert.equal(result.jobs.length, 1);
+  const [posting] = result.jobs;
+  assert.equal(posting!.company, "Example Corp");
+  assert.equal(posting!.sourceJobId, "42");
+  assert.equal(posting!.sourceUrl, card);
+  assert.equal(posting!.applicationUrl, card);
+  assert.equal(posting!.discoveryUrl, detail);
+  assert.equal(posting!.status, "unknown");
+  assert.equal(posting!.lastVerifiedAt, AT);
+  assert.match(posting!.description!, /Build C# & SQL systems/);
+  assert.match(posting!.description!, /Remote, United States/);
+  assert.doesNotMatch(JSON.stringify(result), /tracker|discard/);
+  assert.equal(createOpportunity(posting!, AT).application.submittedAt, undefined);
+});
+
+test("非法岗位编号或其他来源的单岗参数在访问网络前拒绝", async () => {
+  let calls = 0;
+  const request: typeof fetch = async () => { calls++; return json({ jobs: [] }); };
+  const target = { provider: "greenhouse", company: "example", jobId: "42" };
+  for (const jobId of [null, 42, {}, ["42"], "", " ", "0", " 42", "42 ", "٤٢", "42e3", "42?x=1", "42#abc", "42/../", "9".repeat(21)]) {
+    await assert.rejects(fetchOpportunitySource({ ...target, jobId }, request, options));
+  }
+  for (const patch of [{ provider: "tencent", company: "tencent" }, { provider: "lever" }, { company: "x/../example" }, { company: "a".repeat(65) }]) {
+    await assert.rejects(fetchOpportunitySource({ ...target, ...patch }, request, options));
+  }
+  assert.equal(calls, 0);
+});
+
+test("Greenhouse 单岗拒绝错误回执、异岗链接、重定向与失效详情，绝不回退到整家公司", async () => {
+  const target = { provider: "greenhouse", company: "example", jobId: "42" };
+  const original = "https://boards.greenhouse.io/example/jobs/42";
+  const row = { ...greenhouse, absolute_url: original };
+  const urls = [
+    original + "/application", original + "3", original.replace("example", "another"),
+    original.replace("https:", "http:"), original.replace("boards.", "other."),
+    original.replace(".io/", ".io.evil.invalid/"), original.replace(".io/", ".io:9988/"),
+  ];
+  for (const response of [
+    json(null), json([row]), json({ jobs: [row] }), json({ ...row, id: 43 }), json({ ...row, id: undefined }),
+    json({ ...row, content: "" }), json({ ...row, id: 42.1 }), json({ ...row, jobs: [row] }),
+    ...urls.map(absolute_url => json({ ...row, absolute_url })),
+    new Response(null, { status: 302, headers: { Location: original } }), new Response(null, { status: 404 }),
+  ]) {
+    const calls: string[] = [];
+    await assert.rejects(fetchOpportunitySource(target, async url => { calls.push(String(url)); return response; }, options));
+    assert.deepEqual(calls, ["https://boards-api.greenhouse.io/v1/boards/example/jobs/42"]);
+  }
+  const retry = await fetchOpportunitySource(target, async () => json(row), options);
+  assert.equal(retry.jobs[0]?.sourceUrl, original);
 });
 
 test("Greenhouse 采集保持原文、发布/更新/观察时间独立且不推断市场和远程资格", async () => {

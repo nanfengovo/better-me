@@ -21,6 +21,7 @@ type ProviderId = "greenhouse" | "lever" | "tencent";
 type Result = {
   provider: ProviderId;
   company: string;
+  requestedJobId?: string;
   sourceUrl: string;
   observedAt: string;
   jobs: OpportunityInput[];
@@ -32,7 +33,9 @@ type Props = {
   onOpenNetworkSettings: () => void;
 };
 
-function boardSlug(value: string, provider: ProviderId, t: UiTranslator) {
+type BoardTarget = { company: string; jobId?: string };
+
+function boardTarget(value: string, provider: ProviderId, t: UiTranslator): BoardTarget {
   const trimmed = value.trim();
   if (!trimmed) {
     throw new Error(
@@ -42,7 +45,20 @@ function boardSlug(value: string, provider: ProviderId, t: UiTranslator) {
       ),
     );
   }
-  if (!trimmed.includes("://")) return trimmed;
+  if (provider === "greenhouse") {
+    // Match the original path before URL normalization. An invalid job path must not become a board query.
+    const slug = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
+    if (slug.test(trimmed)) return { company: trimmed.toLowerCase() };
+    const target = /^https:\/\/(?:job-)?boards\.greenhouse\.io\/([^/?#]+)(?:\/jobs\/([1-9]\d{0,19}))?\/?(?:[?#].*)?$/i.exec(trimmed);
+    if (!target?.[1] || !slug.test(target[1])) {
+      throw new Error(t(
+        "请使用 Greenhouse 官方 HTTPS 招聘页、公司标识或以 /jobs/数字编号 结尾的职位链接。",
+        "Use a Greenhouse HTTPS board URL, company slug, or a job link ending in /jobs/ followed by its numeric ID.",
+      ));
+    }
+    return { company: target[1].toLowerCase(), jobId: target[2] };
+  }
+  if (!trimmed.includes("://")) return { company: trimmed };
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -54,13 +70,9 @@ function boardSlug(value: string, provider: ProviderId, t: UiTranslator) {
       ),
     );
   }
-  const hosts =
-    provider === "greenhouse"
-      ? ["boards.greenhouse.io", "job-boards.greenhouse.io"]
-      : ["jobs.lever.co"];
   if (
     url.protocol !== "https:" ||
-    !hosts.includes(url.hostname) ||
+    url.hostname !== "jobs.lever.co" ||
     url.port ||
     url.username ||
     url.password
@@ -78,7 +90,7 @@ function boardSlug(value: string, provider: ProviderId, t: UiTranslator) {
       t("招聘页链接中缺少公司标识。", "The career page URL has no company identifier."),
     );
   }
-  return slug;
+  return { company: slug };
 }
 
 function formatJobPlace(job: OpportunityInput, provider: ProviderId, t: UiTranslator): string {
@@ -157,13 +169,13 @@ export function OpportunitySourcePanel({ onImport, disabled, onOpenNetworkSettin
     setBusy(true);
     const timer = setTimeout(() => request.abort(), 25_000);
     try {
-      const slug = provider === "tencent" ? "tencent" : boardSlug(company, provider, t);
+      const target: BoardTarget = provider === "tencent" ? { company: "tencent" } : boardTarget(company, provider, t);
       const response = await fetch("/api/opportunities/source", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider,
-          company: slug,
+          ...target,
           ...(provider === "tencent" ? { keyword } : {}),
         }),
         signal: request.signal,
@@ -189,7 +201,15 @@ export function OpportunitySourcePanel({ onImport, disabled, onOpenNetworkSettin
           t("招聘源返回格式异常，本次没有导入。", "The job source returned an invalid format. Nothing was imported."),
         );
       }
-      setResult(body);
+      if (target.jobId && (body.provider !== "greenhouse" || body.company !== target.company ||
+        body.truncated || body.jobs.length !== 1 || body.jobs[0]?.sourceJobId !== target.jobId ||
+        body.sourceUrl !== "https://boards-api.greenhouse.io/v1/boards/" + target.company + "/jobs/" + target.jobId)) {
+        throw new Error(t(
+          "返回内容与指定职位不符，请核对链接后重试。本次没有收藏。",
+          "The response did not match the requested job. Check the link and retry. Nothing was saved.",
+        ));
+      }
+      setResult({ ...body, requestedJobId: target.jobId });
     } catch (err) {
       if (id === operation.current) {
         setError(
@@ -222,8 +242,8 @@ export function OpportunitySourcePanel({ onImport, disabled, onOpenNetworkSettin
         )
       : provider === "greenhouse"
         ? t(
-            "浏览公司公开招聘页并勾选保存到岗位库 · 支持粘贴 boards.greenhouse.io / job-boards.greenhouse.io 链接或直接输入公司标识。",
-            "Browse public career pages and save matching roles · Supports boards.greenhouse.io / job-boards.greenhouse.io URLs or company slug.",
+            "粘贴 Greenhouse 职位链接只读取该岗位。输入公司标识或招聘页可浏览岗位列表。勾选后点「收藏所选」加入机会库。",
+            "Paste a Greenhouse job link for one role, or a company slug or board URL for the list. Select roles and click Save selected to add them to opportunities.",
           )
         : t(
             "浏览公司公开招聘页并勾选保存到岗位库 · 支持粘贴 jobs.lever.co 官方招聘页链接或直接输入公司标识。",
@@ -305,8 +325,8 @@ export function OpportunitySourcePanel({ onImport, disabled, onOpenNetworkSettin
                 placeholder={
                   provider === "greenhouse"
                     ? t(
-                        "https://job-boards.greenhouse.io/公司标识 或直接输入标识",
-                        "https://job-boards.greenhouse.io/company or slug",
+                        "Greenhouse 职位链接、公司招聘页或公司标识",
+                        "Greenhouse job link, board URL or company slug",
                       )
                     : t(
                         "https://jobs.lever.co/公司标识 或直接输入标识",
@@ -374,7 +394,7 @@ export function OpportunitySourcePanel({ onImport, disabled, onOpenNetworkSettin
           <div className="opportunity-source-results">
             <div className="opportunity-source-toolbar">
               <div className="opportunity-source-toolbar-meta">
-                {result.jobs.length > 0 && (
+                {result.jobs.length > 0 && !result.requestedJobId && (
                   <>
                     <label className="opportunity-source-check-all">
                       <input
@@ -390,7 +410,9 @@ export function OpportunitySourcePanel({ onImport, disabled, onOpenNetworkSettin
                   </>
                 )}
                 <strong className="opportunity-source-result-count">
-                  {t("返回", "Returned")} {result.jobs.length} {t("个岗位", "jobs")}
+                  {result.requestedJobId
+                    ? t("单个职位 #" + result.requestedJobId + " · 在招状态待核对", "Job #" + result.requestedJobId + " · Availability unconfirmed")
+                    : t("返回", "Returned") + " " + result.jobs.length + " " + t("个岗位", "jobs")}
                 </strong>
                 {checked.length > 0 && (
                   <span className="opportunity-source-selected-pill">

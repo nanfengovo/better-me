@@ -1,4 +1,4 @@
-import { greenhousePosting, leverDescription, leverLocations, leverSalary, sourcePlainText, sourceTimeValue, sourceWorkMode, tencentSearchPosting } from "@better-me/source-adapters";
+import { greenhousePosting, leverDescription, leverLocations, leverSalary, sourcePlaces, sourcePlainText, sourceTimeValue, sourceWorkMode, tencentSearchPosting } from "@better-me/source-adapters";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import type { PostingInput as OpportunityInput, WorkMode } from "../src/lib/opportunity-posting";
@@ -15,7 +15,7 @@ const TENCENT_PAGE_SIZE = 100;
 const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/i;
 
 export type OpportunitySourceProvider = "greenhouse" | "lever" | "tencent";
-export type OpportunitySourceRequest = { provider: OpportunitySourceProvider; company: string; keyword?: string };
+export type OpportunitySourceRequest = { provider: OpportunitySourceProvider; company: string; keyword?: string; jobId?: string };
 export type OpportunitySourceResult = {
   provider: OpportunitySourceProvider;
   company: string;
@@ -30,6 +30,9 @@ function validateRequest(value: unknown): OpportunitySourceRequest {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("机会来源请求格式不正确。");
   const body = value as Record<string, unknown>;
   if (body.provider !== "greenhouse" && body.provider !== "lever" && body.provider !== "tencent") throw new Error("仅支持 Greenhouse、Lever 或腾讯招聘官网来源。");
+  if (body.jobId !== undefined && (body.provider !== "greenhouse" || typeof body.jobId !== "string" || !/^[1-9]\d{0,19}$/.test(body.jobId))) {
+    throw new Error("单个职位仅支持 Greenhouse 的数字岗位编号，请检查原始链接。");
+  }
   if (body.provider === "tencent") {
     if (body.company !== "tencent") throw new Error("腾讯招聘来源仅允许固定公司 tencent。");
     if (body.keyword !== undefined && (typeof body.keyword !== "string" || body.keyword.trim().length > 80 || Array.from(body.keyword).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127))) throw new Error("腾讯岗位关键词应为 80 字以内的普通文本。");
@@ -38,7 +41,7 @@ function validateRequest(value: unknown): OpportunitySourceRequest {
   if (typeof body.company !== "string" || !SLUG_PATTERN.test(body.company.trim())) {
     throw new Error("公司 board slug 只能包含字母、数字和连字符。");
   }
-  return { provider: body.provider, company: body.company.trim().toLowerCase() };
+  return { provider: body.provider, company: body.company.trim().toLowerCase(), jobId: body.jobId };
 }
 
 function endpoint(input: OpportunitySourceRequest): string {
@@ -47,9 +50,11 @@ function endpoint(input: OpportunitySourceRequest): string {
     return `https://${TENCENT_HOST}/tencentcareer/api/post/Query?${params}`;
   }
   const encoded = encodeURIComponent(input.company);
-  return input.provider === "greenhouse"
-    ? `https://${GREENHOUSE_HOST}/v1/boards/${encoded}/jobs?content=true`
-    : `https://${LEVER_HOST}/v0/postings/${encoded}?mode=json&limit=${MAX_JOBS + 1}`;
+  if (input.provider === "greenhouse") {
+    const board = `https://${GREENHOUSE_HOST}/v1/boards/${encoded}/jobs`;
+    return input.jobId ? `${board}/${input.jobId}` : `${board}?content=true`;
+  }
+  return `https://${LEVER_HOST}/v0/postings/${encoded}?mode=json&limit=${MAX_JOBS + 1}`;
 }
 
 function text(value: unknown): string {
@@ -134,16 +139,42 @@ function newestRawSlice(rows: readonly unknown[], getTime: (row: Record<string, 
     .map(({ row }) => row);
 }
 
-function greenhouseJobs(input: OpportunitySourceRequest, payload: unknown, observedAt: string): OpportunityInput[] {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray((payload as Record<string, unknown>).jobs)) throw new Error("Greenhouse 返回格式不正确。");
+function greenhouseRows(input: OpportunitySourceRequest, payload: unknown): unknown[] {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("Greenhouse 返回格式不正确。");
+  const row = payload as Record<string, unknown>;
+  if (input.jobId === undefined) {
+    if (!Array.isArray(row.jobs)) throw new Error("Greenhouse 返回格式不正确。");
+    return row.jobs;
+  }
+  // A single-job request must never degrade into a board preview, even after an error.
+  const id = Number.isSafeInteger(row.id) ? String(row.id) : row.id;
+  if (id !== input.jobId || "jobs" in row) throw new Error("Greenhouse 返回的岗位编号不一致，请核对职位链接后重试。");
+  const url = new URL(publicLink(row.absolute_url));
+  const path = "/" + input.company + "/jobs/" + input.jobId;
+  if (!["boards.greenhouse.io", "job-boards.greenhouse.io"].includes(url.hostname) || url.pathname.replace(/\/$/, "").toLowerCase() !== path) {
+    throw new Error("Greenhouse 原岗位链接与请求的公司或职位不一致，请核对链接后重试。");
+  }
+  return [{ ...row, absolute_url: url.origin + path }];
+}
+
+function greenhouseJobs(input: OpportunitySourceRequest, rows: unknown[], observedAt: string): OpportunityInput[] {
   const discoveryUrl = endpoint(input);
-  return newestRawSlice((payload as { jobs: unknown[] }).jobs, job => job.updated_at ?? job.first_published).map((job, index) => {
+  return newestRawSlice(rows, job => job.updated_at ?? job.first_published).map((job, index) => {
     const normalized = greenhousePosting(job, discoveryUrl, index, input.company, text);
+    if (input.jobId && !normalized.description?.trim()) throw new Error("Greenhouse 未返回岗位正文，请检查原始职位或重试。");
     const departments = Array.isArray(job.departments) ? job.departments.map(locationText).filter(Boolean).join(", ") : "";
     const description = [departments, normalized.description].filter(Boolean).join("\n\n");
     const opportunity = baseJob(input, observedAt, { id: normalized.sourceRecordId, title: normalized.title,
       company: normalized.companyName, description, sourceUrl: job.absolute_url, applicationUrl: job.absolute_url,
       sourcePublishedAt: job.first_published, sourceUpdatedAt: normalized.sourceUpdatedAt, locationText: locationText(job.location), discoveryUrl });
+    // The map needs a structured city. Never silently pick one of several offices or infer it from the employer.
+    const rawLocation = locationText(job.location);
+    const places = /(?:\b(?:or|and)\b|或|以及|、|[&／/;；|])/iu.test(rawLocation) ? [] : sourcePlaces(rawLocation);
+    const place = places.length === 1 ? places[0] : undefined;
+    if (place?.countryCode === "CN" && place.city) {
+      opportunity.location = { country: "中国", region: place.region ?? "", city: place.city };
+      opportunity.market = "domestic";
+    }
     opportunity.salaryText = normalized.compensations.map(item => item.raw).join("；").slice(0, 1000);
     return opportunity;
   });
@@ -235,7 +266,11 @@ export async function fetchOpportunitySource(inputValue: unknown, request: typeo
   try {
     const response = await request(sourceUrl, { redirect: "manual", signal: controller.signal, headers: { Accept: "application/json", "User-Agent": "BetterMe/0.1 (user-requested public opportunity source)" } });
     if (response.status >= 300 && response.status < 400) { await response.body?.cancel(); throw new Error("招聘来源发生了跳转，已拒绝读取非固定官方接口。"); }
-    if (!response.ok) { await response.body?.cancel(); throw new Error(`招聘来源返回 HTTP ${response.status}。请核对公司 board slug。`); }
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (input.jobId) throw new Error(`Greenhouse 职位读取失败（HTTP ${response.status}），请核对原职位链接或稍后重试。`);
+      throw new Error(`招聘来源返回 HTTP ${response.status}。请核对公司 board slug。`);
+    }
     if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") { await response.body?.cancel(); throw new Error("招聘来源返回的不是 JSON。"); }
     const payload = await readJson(response, controller.signal);
     if (input.provider === "tencent") {
@@ -243,8 +278,8 @@ export async function fetchOpportunitySource(inputValue: unknown, request: typeo
       const jobs = tencentJobs(input, data.Posts, observedAt);
       return { provider: input.provider, company: input.company, sourceUrl, observedAt, jobs, truncated: data.Count > jobs.length || data.Posts.length > TENCENT_PAGE_SIZE };
     }
-    const rawJobs = input.provider === "greenhouse" ? (payload && typeof payload === "object" && !Array.isArray(payload) && Array.isArray((payload as Record<string, unknown>).jobs) ? (payload as { jobs: unknown[] }).jobs : []) : Array.isArray(payload) ? payload : [];
-    const jobs = input.provider === "greenhouse" ? greenhouseJobs(input, payload, observedAt) : leverJobs(input, payload, observedAt);
+    const rawJobs = input.provider === "greenhouse" ? greenhouseRows(input, payload) : Array.isArray(payload) ? payload : [];
+    const jobs = input.provider === "greenhouse" ? greenhouseJobs(input, rawJobs, observedAt) : leverJobs(input, payload, observedAt);
     return { provider: input.provider, company: input.company, sourceUrl, observedAt, jobs, truncated: rawJobs.length > MAX_JOBS };
   } catch (error) {
     if (controller.signal.aborted) throw new Error(`招聘来源读取超时（${timeoutMs / 1_000} 秒），请稍后重试。`, { cause: error });
