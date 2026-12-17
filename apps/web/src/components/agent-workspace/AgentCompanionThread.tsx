@@ -662,8 +662,17 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
           {liveExecutionState && (liveExecutionState.previewHasText ?? Boolean(liveExecutionState.streamingPreviewText.trim())) && (
             <div className="agent-companion-chat-message is-assistant is-streaming-preview" data-testid="agent-companion-live-stream">
               <p className="agent-companion-chat-typewriter">
-                <CompletedPreviewBlocks blocks={liveExecutionState.previewBlocks} />
-                {liveExecutionState.previewTail ?? liveExecutionState.streamingPreviewText}
+                {liveExecutionState.provisionalProse ? (
+                  <>
+                    <span className="block text-xs opacity-70">{t("回复生成中 · 待校验", "Generating · not yet verified")}</span>
+                    <span className="whitespace-pre-wrap break-words">{liveExecutionState.streamingPreviewText}</span>
+                  </>
+                ) : (
+                  <>
+                    <CompletedPreviewBlocks blocks={liveExecutionState.previewBlocks} />
+                    {liveExecutionState.previewTail ?? liveExecutionState.streamingPreviewText}
+                  </>
+                )}
                 <span className="agent-companion-typewriter-caret" aria-hidden="true" />
               </p>
             </div>

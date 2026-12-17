@@ -439,11 +439,11 @@ export class ChatGptPlanService {
    * Exactly one inference dispatch. Kernel owns repair, continuation and
    * budgets; incomplete text is returned intact for its private audit.
    */
-  async respondTask(input: AccountRequest, signal: AbortSignal, expectedAuthorization: string): Promise<AccountOutput> {
-    return this.perform(input, signal, expectedAuthorization);
+  async respondTask(input: AccountRequest, signal: AbortSignal, expectedAuthorization: string, onReplyDelta?: (delta: string) => void): Promise<AccountOutput> {
+    return this.perform(input, signal, expectedAuthorization, onReplyDelta);
   }
 
-  private async perform(input: AccountRequest, signal: AbortSignal, expectedAuthorization?: string): Promise<AccountOutput> {
+  private async perform(input: AccountRequest, signal: AbortSignal, expectedAuthorization?: string, onReplyDelta?: (delta: string) => void): Promise<AccountOutput> {
     const existingIssue = this.issues.get(input.profileId);
     if (existingIssue && ["limit", "eligibility", "permission"].includes(existingIssue.kind)) {
       throw new ChatGptError(existingIssue);
@@ -476,7 +476,10 @@ export class ChatGptPlanService {
         ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
         input: input.input,
         signal: combined,
-        onDelta: (delta) => { partialText += delta; },
+        onDelta: (delta) => {
+          partialText += delta;
+          if (!combined.aborted) onReplyDelta?.(delta);
+        },
       });
 
       combined.throwIfAborted();

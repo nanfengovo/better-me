@@ -275,7 +275,7 @@ export class TaskExecutionRunRecorder {
     });
   }
 
-  textDelta(delta: string): void {
+  textDelta(delta: string, provisionalProse = false): void {
     if (this.finalized || !delta) return;
     this.closeActiveThoughtWindow();
     if (this.currentPhase !== "drafting") {
@@ -285,6 +285,7 @@ export class TaskExecutionRunRecorder {
     this.hub.publish(this.taskId, {
       type: "text_delta",
       text: delta.slice(0, 64_000),
+      ...(provisionalProse ? { provisionalProse: true } : {}),
     });
   }
 

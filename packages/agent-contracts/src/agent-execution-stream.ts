@@ -240,6 +240,7 @@ export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
     ...eventEnvelope,
     type: z.literal("text_delta"),
     text: z.string().max(64_000),
+    provisionalProse: z.literal(true).optional(),
   }).strict(),
   z.object({
     ...eventEnvelope,

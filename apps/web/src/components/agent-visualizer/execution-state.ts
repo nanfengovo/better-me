@@ -49,6 +49,7 @@ export interface AgentExecutionState {
   textLength: number;
   rawOutputText: string;
   streamingPreviewText: string;
+  provisionalProse?: boolean;
   // Next unread UTF-16 index in a JSON reply string, or -1 once its closing quote arrived.
   previewContentOffset?: number;
   previewEscapeRemainder?: string;
@@ -387,6 +388,14 @@ function mergeToolCalls(
   return Array.from(byId.values());
 }
 
+function clearProvisionalDraft(state: AgentExecutionState) {
+  return state.provisionalProse ? {
+    provisionalProse: false, streamingPreviewText: "", previewHasText: false,
+    previewBlocks: [], previewTail: "", previewContentOffset: undefined,
+    previewEscapeRemainder: undefined, previewIsPlain: undefined, rawOutputText: "",
+  } : {};
+}
+
 export function applyExecutionEvent(
   state: AgentExecutionState,
   event: AgentExecutionEvent,
@@ -422,6 +431,7 @@ export function applyExecutionEvent(
         const thoughtStartedAtMs = base.thoughtStartedAtMs ?? eventMs;
         return {
           ...base,
+          ...clearProvisionalDraft(base),
           phase: "thinking",
           ...(event.detail !== undefined ? { phaseDetail: event.detail } : {}),
           isThinkingActive: !base.hasStartedOutput,
@@ -611,6 +621,11 @@ export function applyExecutionEvent(
     case "text_delta": {
       if (!event.text) return base;
       const closedThinking = finalizeThinkingWindow(base, eventMs);
+      if (event.provisionalProse) return {
+        ...base, ...closedThinking, hasStartedOutput: true, phase: "drafting",
+        textLength: base.textLength + event.text.length, rawOutputText: "", provisionalProse: true,
+        ...appendPreviewText(base.provisionalProse ? base : undefined, event.text),
+      };
       const rawOutputText = base.rawOutputText + event.text;
       return {
         ...base,
@@ -630,6 +645,7 @@ export function applyExecutionEvent(
         ...base, ...finalizeThinkingWindow(base, eventMs), phase: "executing",
         hasStartedOutput: false, rawOutputText: "", previewContentOffset: undefined,
         previewEscapeRemainder: undefined, previewIsPlain: undefined,
+        ...(!event.ok ? clearProvisionalDraft(base) : {}),
       };
 
     case "completed": {
@@ -705,6 +721,7 @@ export function applyExecutionEvent(
       return {
         ...base,
         ...closedThinking,
+        ...clearProvisionalDraft(base),
         phase: isCancelled ? "cancelled" : "failed",
         phaseDetail: event.message,
         ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),

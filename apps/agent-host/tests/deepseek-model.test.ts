@@ -4,7 +4,7 @@ import test from "node:test";
 import { once } from "node:events";
 import { MemorySaver } from "@langchain/langgraph";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
-import { buildModel, ModelSettingsSchema, DeepSeekApiError } from "../src/model.js";
+import { buildModel, ModelSettingsSchema, DeepSeekApiError, streamConfiguredTaskReply } from "../src/model.js";
 import { ChatRequestBodySchema } from "../src/chat/types.js";
 import { createAgentServer } from "../src/server.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -127,4 +127,33 @@ test("authenticated task chat honors DeepSeek controls and persists only safe pr
     const retired=await request("/chat",{modelSettings:settings,messages:[{id:"old",role:"user",content:"no inference"}]});assert.equal(retired.status,410);
     assert.equal(calls, 3);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
+});
+
+
+test("DeepSeek reply streaming preserves model controls and never exposes reasoning deltas", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    calls++;
+    assert.equal(String(url), "https://api.deepseek.com/chat/completions");
+    const body = JSON.parse(String(init?.body));
+    assert.equal(body.stream, true);
+    assert.deepEqual(body.stream_options, { include_usage: true });
+    assert.equal(body.model, settings.model);
+    assert.equal(body.reasoning_effort, "max");
+    assert.deepEqual(body.thinking, { type: "enabled" });
+    assert.equal(body.max_tokens, 32768);
+    const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+    return new Response(
+      frame({ choices: [{ index: 0, delta: { reasoning_content: "hidden", content: "Hello" } }] }) +
+      frame({ choices: [{ index: 0, delta: { content: "." }, finish_reason: "stop" }] }) +
+      "data: [DONE]\n\n",
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
+  });
+  const chunks: string[] = [];
+  const result = await streamConfiguredTaskReply(buildModel(settings), "System", "User", new AbortController().signal,
+    delta => chunks.push(delta));
+  assert.equal(calls, 1);
+  assert.deepEqual(chunks, ["Hello", "."]);
+  assert.deepEqual(result, { text: "Hello.", finishReason: "stop" });
 });

@@ -167,3 +167,17 @@ test("ChatGPT Direct forwards explicit reasoningEffort through Responses API and
   assert.equal(wire.model, "fixture-gpt");
   assert.deepEqual(wire.reasoning, { effort: "high" });
 });
+
+test("ChatGPT task account can forward live response bytes through its already-authorized SDK stream", async t => {
+  const f = await fixture(t);
+  const grant = await f.account.authorizationFingerprint(f.profileId);
+  const modelText = '{"kind":"reply","content":"合成回复。"}';
+  f.provider.settings.responseText = modelText;
+  const deltas: string[] = [];
+  const result = await f.account.respondTask({
+    profileId: f.profileId, model: "fixture-gpt", input: [{ role: "user", content: "fixture" }],
+  }, new AbortController().signal, grant, delta => deltas.push(delta));
+  assert.equal(deltas.join(""), modelText);
+  assert.equal(result.text, modelText);
+  assert.equal(f.provider.calls.filter(call => call.url.endsWith("/responses")).length, 1);
+});

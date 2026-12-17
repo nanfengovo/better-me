@@ -38,6 +38,8 @@ export type CareerTaskReasoner = (
   analysisContract?: Record<string, unknown>,
   reportAppliedEffort?: ReportAppliedEffort,
   beforeDispatch?: () => Promise<void>,
+  onReplyDelta?: (delta: string) => void,
+  allowProvisionalReply?: boolean,
 ) => Promise<CareerTaskModelOutput>;
 export const modelOutputText=(output:CareerTaskModelOutput)=>typeof output==="string"?output:output.text;
 export const modelFinishReason=(output:CareerTaskModelOutput)=>typeof output==="string"?undefined:output.finishReason?.toLowerCase();

@@ -9,7 +9,9 @@
 
 import { ChatOpenAI, ChatOpenAICompletions, convertMessagesToCompletionsMessageParams, convertCompletionsMessageToBaseMessage } from "@langchain/openai";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { isAIMessage } from "@langchain/core/messages";
+import { HumanMessage, isAIMessage, SystemMessage, type MessageContent } from "@langchain/core/messages";
+import type { ChatCompletionCreateParamsStreaming } from "openai/resources/chat/completions";
+import { readOpenAiTaskStream } from "./tasks/task-reply-stream.js";
 import { AgentMessageReasoningEffortSchema } from "@better-me/agent-contracts";
 import { z } from "zod";
 
@@ -129,4 +131,32 @@ export function buildModel(settings: ModelSettings, options: { maxRetries?: numb
     // retry consume unreported requests outside their shared task budget.
     ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
   });
+}
+
+
+/** Preserve the configured client, model and authorization. When a compatible
+ * endpoint sends one JSON object instead of SSE, consume that same response. */
+export function streamConfiguredTaskReply(
+  model: BaseChatModel, instructions: string, content: MessageContent,
+  signal: AbortSignal, onDelta: (delta: string) => void,
+  overrides: Partial<ChatCompletionCreateParamsStreaming> = {},
+) {
+  if (!(model instanceof ChatOpenAI) && !(model instanceof DeepSeekChatModel)) return undefined;
+  const messages = convertMessagesToCompletionsMessageParams({
+    messages: [new SystemMessage(instructions), new HumanMessage(content)], model: model.model,
+  });
+  // This adapter only sends a text Chat Completions request; do not forward
+  // Responses-only knobs from the generic model's union return type.
+  const { temperature, max_tokens, max_completion_tokens, reasoning_effort } =
+    model.invocationParams() as Partial<ChatCompletionCreateParamsStreaming>;
+  const options = model._getClientOptions({ signal, maxRetries: 0 });
+  const origin = new URL(model.client.baseURL).origin;
+  const includeUsage = origin === "https://api.openai.com" || origin === "https://api.deepseek.com";
+  return model.client.chat.completions.create({
+    temperature, max_tokens, max_completion_tokens, reasoning_effort,
+    ...(model instanceof DeepSeekChatModel ? model.modelKwargs : {}),
+    ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+    ...overrides, model: model.model, messages, stream: true,
+  }, { ...options, maxRetries: 0, fetchOptions: { redirect: "error" } })
+    .asResponse().then(response => readOpenAiTaskStream(response, signal, onDelta));
 }

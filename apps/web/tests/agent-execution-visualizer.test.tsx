@@ -935,3 +935,17 @@ test("extractStreamingReplyPreview incrementally decodes free_chat JSON replies 
   );
   assert.equal(extractStreamingReplyPreview("普通流式文本预览"), "普通流式文本预览");
 });
+
+test("provisional prose never becomes JSON preview and clears on retry or rejected model attempt", () => {
+  const at = new Date().toISOString();
+  let state = createInitialExecutionState();
+  state = applyExecutionEvent(state, { seq: 1, timestamp: at, taskId: "task", type: "text_delta", text: "{可见草稿}", provisionalProse: true });
+  assert.equal(state.streamingPreviewText, "{可见草稿}");
+  assert.equal(state.rawOutputText, "");
+  state = applyExecutionEvent(state, { seq: 2, timestamp: at, taskId: "task", type: "model_finished", ok: false });
+  assert.equal(state.streamingPreviewText, "");
+  state = applyExecutionEvent(state, { seq: 3, timestamp: at, taskId: "task", type: "text_delta", text: "第二段", provisionalProse: true });
+  state = applyExecutionEvent(state, { seq: 4, timestamp: at, taskId: "task", type: "phase", phase: "thinking" });
+  assert.equal(state.streamingPreviewText, "");
+  assert.equal(state.previewHasText, false);
+});

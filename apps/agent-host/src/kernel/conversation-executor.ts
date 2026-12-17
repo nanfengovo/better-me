@@ -82,7 +82,15 @@ export async function executeConversationTask(id: string, host: ConversationExec
     const { state, task, planned, localPlan, prompt, boundSource, contract, phase, step, delivery, analysisContract } =
       await prepareConversationAttempt(host, postSendChecks, windowTokens, policy, count);
     const started = performance.now();
-    const response: CareerTaskModelOutput = await host.reasoner(prompt, host.signal, phase, freeChatImages(task), boundSource, analysisContract);
+    // Decide from the current turn after context updates, not the snapshot used
+    // earlier to bind the runtime. Evidence-bearing replies are never previewed.
+    const context = task.conversation.context;
+    const allowProvisionalReply = task.kind === "free_chat" && phase === "free_chat"
+      && !context?.investigation && !context?.resumeSummary && !context?.resumeEditContext
+      && !context?.selectedText && !context?.harvestedProjects?.length
+      && !task.conversation.messages.at(-1)?.references?.length;
+    const response: CareerTaskModelOutput = await host.reasoner(prompt, host.signal, phase, freeChatImages(task),
+      boundSource, analysisContract, undefined, undefined, undefined, allowProvisionalReply);
     const elapsedMs = Math.ceil(performance.now() - started);
     const output = modelOutputText(response);
     const finishReason = modelFinishReason(response);

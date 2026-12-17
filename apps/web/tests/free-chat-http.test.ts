@@ -260,3 +260,109 @@ test("execution SSE reconnects from the last frame without redispatching a runni
   assert.equal(dispatches, 1);
   assert.equal(modelCalls, 1);
 });
+
+for (const local of [false, true]) {
+  test(`real HTTP task previews ${local ? "Ollama NDJSON" : "compatible SSE"} before the provider returns a final answer`, { timeout: 20_000 }, async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-live-model-reply-"));
+    const release = Promise.withResolvers<void>();
+    const preview = Promise.withResolvers<string>();
+    let dispatches = 0, streamingDispatches = 0;
+    const first = '{"kind":"reply","content":"收到';
+    const last = '，继续。"}';
+    const intent = JSON.stringify({ operation: "对话交互", action: "text", skills: [], count: 0,
+      languages: [], criteria: [], topics: [], layout: "without_headings", question: "" });
+    const provider = http.createServer(async (req, res) => {
+      if (req.method === "GET") {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify(req.url === "/api/ps" ? { models: [{ name: "fixture", context_length: 4096 }] } : { data: [{ id: "fixture" }] }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      dispatches++;
+      const native = req.url === "/api/chat";
+      if (input.stream !== true) {
+        res.setHeader("Content-Type", "application/json");
+        const planning = input.messages?.[0]?.content?.includes("只判断用户本轮需要做什么");
+        const content = planning ? intent : '{"kind":"reply","content":"材料仅在校验后呈现。"}';
+        res.end(JSON.stringify(native ? { done: true, done_reason: "stop", message: { content } }
+          : { id: "fixture", model: "fixture", choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }] }));
+        return;
+      }
+      streamingDispatches++;
+      res.setHeader("Content-Type", native ? "application/x-ndjson" : "text/event-stream");
+      const send = (value: unknown) => res.write(`${native ? "" : "data: "}${JSON.stringify(value)}${native ? "\n" : "\n\n"}`);
+      send(native ? { done: false, message: { content: first, thinking: "PRIVATE_THOUGHT" } }
+        : { choices: [{ index: 0, delta: { content: first, reasoning_content: "PRIVATE_THOUGHT" } }] });
+      await release.promise;
+      if (res.destroyed) return;
+      send(native ? { done: true, done_reason: "stop", message: { content: last }, prompt_eval_count: 6, eval_count: 8 }
+        : { choices: [{ index: 0, delta: { content: last }, finish_reason: "stop" }], usage: { prompt_tokens: 6, completion_tokens: 8 } });
+      res.end(native ? undefined : "data: [DONE]\n\n");
+    });
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const providerAddress = provider.address();
+    assert.ok(providerAddress && typeof providerAddress !== "string");
+    const token = "synthetic-live-model-token";
+    const host = createAgentServer({
+      host: "127.0.0.1", port: 0, authToken: token, allowedOrigins: [], runtimeDefinitions: [],
+      identityDirectory: path.join(dir, "identity"), runsDirectory: path.join(dir, "runs"),
+      understandingDirectory: path.join(dir, "understanding"), checkpointer: new MemorySaver() as never,
+    });
+    t.after(async () => {
+      release.resolve();
+      activatePrincipal(undefined);
+      host.closeAllConnections(); provider.closeAllConnections();
+      await Promise.all([host, provider].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+      await rm(dir, { recursive: true, force: true });
+    });
+    await once(host, "listening");
+    const address = host.address();
+    assert.ok(address && typeof address !== "string");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    const identity = await registerTestIdentity(baseUrl, token, "stream-owner");
+    activatePrincipal(identity.principal);
+    const client = createFreeChatTaskClient({ baseUrl, pollMs: 8, fetch: async (input, init) => {
+      const headers = new Headers(init?.headers);
+      for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value);
+      headers.set("Authorization", `Bearer ${token}`);
+      return fetch(input, { ...init, headers });
+    } });
+    let visible = "";
+    const user = { id: "live-chat", role: "user" as const, content: "你好。" };
+    const workspaceKey = "advisor:stream-proof";
+    const result = client.send({
+      workspaceKey, messages: [user],
+      runtime: { kind: "model", modelSettings: {
+        provider: local ? "ollama" : "custom", model: "fixture", baseUrl: `http://127.0.0.1:${providerAddress.port}/v1`,
+      } },
+      onExecutionEvent: event => {
+        if (event.type === "text_delta") {
+          assert.equal(event.provisionalProse, true);
+          visible += event.text;
+          preview.resolve(visible);
+        }
+      },
+    });
+    assert.equal(await Promise.race([preview.promise, result.then(() => assert.fail("must render before final reply"))]), "收到");
+    release.resolve();
+    const reply = await result;
+    assert.equal(reply.content, "收到，继续。");
+    assert.equal(visible, reply.content);
+    assert.doesNotMatch(visible, /PRIVATE_THOUGHT|\{"kind"/);
+    assert.equal(dispatches, 2, "one intent call and one reply; observation does not redispatch");
+    if (!local) {
+      const privateReply = await client.send({
+        workspaceKey: "advisor:stream-proof-private", messages: [{ id: "private-context", role: "user", content: "收到。" }],
+        runtime: { kind: "model", modelSettings: { provider: "custom", model: "fixture", baseUrl: `http://127.0.0.1:${providerAddress.port}/v1` } },
+        context: { resumeSummary: { headline: "合成私有资料" } },
+        onExecutionEvent: event => { if (event.type === "text_delta") assert.fail("The updated turn contains private résumé context"); },
+      });
+      assert.equal(privateReply.content, "材料仅在校验后呈现。");
+      assert.notEqual(privateReply.meta?.taskId, reply.meta?.taskId);
+      assert.equal(streamingDispatches, 1);
+    }
+  });
+}

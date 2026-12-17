@@ -4,6 +4,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -104,10 +106,18 @@ function createStaticAndProxyGateway(distDir, agentOrigin) {
         });
         const setCookie = upstream.headers.getSetCookie?.() ?? [];
         if (setCookie.length) responseHeaders["set-cookie"] = setCookie;
+        if (upstream.body && upstream.headers.get("content-type")?.includes("text/event-stream")) {
+          res.writeHead(upstream.status, responseHeaders);
+          res.flushHeaders();
+          await pipeline(Readable.fromWeb(upstream.body), res);
+          return;
+        }
         const payload = Buffer.from(await upstream.arrayBuffer());
         res.writeHead(upstream.status, responseHeaders);
         res.end(payload);
       } catch (err) {
+        if (res.destroyed) return;
+        if (res.headersSent) { res.destroy(); return; }
         res.writeHead(502, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
       }
@@ -131,7 +141,7 @@ function createStaticAndProxyGateway(distDir, agentOrigin) {
   });
 }
 
-function createMockOpenAiServer() {
+function createMockOpenAiServer(replyGate) {
   return http.createServer(async (req, res) => {
     const reqUrl = req.url || "/";
     if (req.method === "GET" && reqUrl.endsWith("/models")) {
@@ -146,14 +156,16 @@ function createMockOpenAiServer() {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       let response;
+      let streamReply = false;
       try {
-        const { response_format, messages } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const { response_format, messages, stream } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         const contract = response_format?.json_schema?.name;
         if (contract === "chat_intent") {
           response = { operation: "对话交互", action: "text", skills: [], count: 0, languages: [],
             criteria: [], topics: [], layout: "without_headings", question: "" };
         } else if (contract === "agent_free_chat_reply") {
           response = { kind: "reply", content: "Golden Flow 模型已就绪" };
+          streamReply = stream === true && Boolean(replyGate);
         } else if (contract === "agent_jd_match") {
           const prompt = messages.findLast(message => message.role === "user").content;
           const { requiredItems, reportRequested } = JSON.parse(prompt.trim().split("\n\n").at(-1));
@@ -179,6 +191,17 @@ function createMockOpenAiServer() {
         return;
       }
       const replyJson = JSON.stringify(response);
+      if (streamReply) {
+        const cut = replyJson.indexOf("Flow") + 4;
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        const send = value => res.write(`data: ${JSON.stringify(value)}\n\n`);
+        send({ choices: [{ index: 0, delta: { content: replyJson.slice(0, cut), reasoning_content: "PRIVATE_FIXTURE" } }] });
+        await replyGate.promise;
+        if (res.destroyed) return;
+        send({ choices: [{ index: 0, delta: { content: replyJson.slice(cut) }, finish_reason: "stop" }] });
+        res.end("data: [DONE]\n\n");
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         id: "chatcmpl-golden-flow",
@@ -246,7 +269,8 @@ async function main() {
     gateway.listen(gatewayPort, "127.0.0.1", resolve);
   });
 
-  const mockModelServer = createMockOpenAiServer();
+  const replyGate = Promise.withResolvers();
+  const mockModelServer = createMockOpenAiServer(replyGate);
   await new Promise((resolve, reject) => {
     mockModelServer.once("error", reject);
     mockModelServer.listen(mockModelPort, "127.0.0.1", resolve);
@@ -359,6 +383,12 @@ async function main() {
     await chatInput.fill("你好，打个招呼，不需要查看任何材料。");
     await chatInput.press("Enter");
 
+    const preview = page.getByTestId("advisor-live-reply");
+    await page.waitForFunction(() => document.querySelector('[data-testid="advisor-live-reply"]')?.textContent?.includes("Golden Flow"),
+      undefined, { timeout: 15_000 });
+    assert.doesNotMatch(await preview.innerText(), /PRIVATE_FIXTURE|["']kind["']/);
+    assert.equal(await page.evaluate(() => window.__goldenSpoken.length), 0, "Draft must not be spoken");
+    replyGate.resolve();
     await page.locator(".cs-advisor-slot .advisor-chat-msg-row.items-start")
       .getByText("Golden Flow 模型已就绪", { exact: true })
       .waitFor({ state: "visible", timeout: 15_000 });
@@ -367,6 +397,7 @@ async function main() {
       undefined,
       { timeout: 5_000 },
     );
+    await preview.waitFor({ state: "hidden", timeout: 5_000 });
     const spokenTexts = await page.evaluate(() => window.__goldenSpoken);
     assert.match(spokenTexts[0] ?? "", /Golden Flow 模型已就绪/);
 
@@ -406,6 +437,7 @@ async function main() {
     console.error("Agent Host logs:\n" + agentLogs.join(""));
     throw error;
   } finally {
+    replyGate.resolve();
     await browser?.close().catch(() => {});
     mockModelServer.closeAllConnections?.();
     await new Promise((resolve) => mockModelServer.close(() => resolve()));

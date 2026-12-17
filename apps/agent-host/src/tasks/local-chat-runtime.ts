@@ -2,6 +2,7 @@ import { z } from "zod";
 import { LOCAL_CHAT_WINDOW } from "@better-me/agent-contracts";
 import { isLoopbackHost, readBoundedJson } from "../privacy/http-cloud.js";
 import { CareerTaskError } from "./evidence.js";
+import { readTaskStream } from "./task-reply-stream.js";
 
 export function localOllamaNativeOrigin(endpoint: string): string | undefined {
   const url = new URL(endpoint);
@@ -69,12 +70,13 @@ export async function sendOllamaBudgetedChat(params: {
   schema: object;
   signal: AbortSignal;
   decision?: boolean;
+  onReplyDelta?: (delta: string) => void;
 }) {
   const response = await fetch(new URL("/api/chat", params.origin), {
     method: "POST", redirect: "error", signal: params.signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: params.model, stream: false, think: params.think, truncate: false, shift: false,
+      model: params.model, stream: Boolean(params.onReplyDelta), think: params.think, truncate: false, shift: false,
       format: params.schema, messages: params.messages,
       options: { temperature: params.temperature, num_ctx: params.window, num_predict: params.reply },
     }),
@@ -94,6 +96,24 @@ export async function sendOllamaBudgetedChat(params: {
     }
     await response.body?.cancel();
     throw new CareerTaskError(`model_provider_${response.status}`, response.status);
+  }
+  if (params.onReplyDelta && response.headers.get("content-type")?.toLowerCase().includes("ndjson")) {
+    const frame = z.object({ done: z.boolean(), message: z.object({ content: z.string() }).optional(), error: z.unknown().optional() });
+    let text = "";
+    let terminal: z.infer<typeof completion> | undefined;
+    await readTaskStream(response, params.signal, "ndjson", raw => {
+      const parsed = frame.safeParse(raw);
+      if (terminal || !parsed.success || parsed.data.error != null) throw new CareerTaskError("invalid_local_chat_completion", 422);
+      const content = parsed.data.message?.content;
+      if (content) { text += content; params.onReplyDelta?.(content); }
+      if (parsed.data.done) {
+        const end = completion.safeParse({ ...(raw as object), message: { content: text } });
+        if (!end.success) throw new CareerTaskError("invalid_local_chat_completion", 422);
+        terminal = end.data;
+      }
+    });
+    if (!terminal && !text) throw new CareerTaskError("empty_model_stream", 502);
+    return terminal ?? { done: true as const, done_reason: "length" as const, message: { content: text } };
   }
   const raw = await readBoundedJson(response, 1_000_000, params.signal).catch(error => {
     params.signal.throwIfAborted();
