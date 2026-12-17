@@ -19,15 +19,23 @@ const unique = (values: string[], max: number) => [...new Map(values.filter(s =>
 const has = (text: string, term: string) => getSearchTermMatchQuality(text, normalizeSearchText(term), false) > 0;
 const spellingsByName = new Map(technologies.flatMap(group => group.map(alias => [normalizeSearchText(alias), group] as const)));
 const spellings = (label: string): readonly string[] => spellingsByName.get(normalizeSearchText(label)) ?? [label];
-const hasSkill = (text: string, label: string) => spellings(label).some(alias => has(text, alias));
+/** Exact dictionary values only. Never forward an arbitrary skill label as a public query. */
+export function knownRecommendationSkill(label: string): string | undefined {
+  return spellingsByName.get(normalizeSearchText(label))?.[0];
+}
 const skillTerms = technologies.map(group => ({ label: group[0]!, terms: [...new Set(group.map(normalizeSearchText))] }));
 const recognizedSkills = (text: string) => skillTerms.filter(group => group.terms.some(term => getSearchTermMatchQuality(text, term, false))).map(group => group.label);
 
 /** Skills-only headers from imported resumes live in profile.traits. Keep the matched names, never the free text. */
-export function skillsFromResumeTraits(traits: readonly string[]): string[] {
+export function skillsFromResumeTraits(traits: readonly string[], restrictedNames?: Set<string>): string[] {
   return [...new Set(traits.flatMap(line => {
     const kind = classifyRecommendationClaim({ kind: "action", text: { zh: line } });
-    if (["negative", "planned", "practice", "team"].includes(kind)) return [];
+    if (["negative", "planned", "practice", "team"].includes(kind)) {
+      if (restrictedNames) {
+        for (const name of recognizedSkills(normalizeSearchText(line))) restrictedNames.add(normalizeSearchText(name));
+      }
+      return [];
+    }
     return line.split(/[,，、;；\n]/u).flatMap(term => recognizedSkills(normalizeSearchText(term)));
   }))];
 }
@@ -42,8 +50,14 @@ const roleGroups = [
 export type RecommendationProfile = {
   roles: string[]; skills: string[]; tags: string[]; location: string; locationAliases: string[]; countryCode?: string; targetRole?: string;
 };
-export function extractRecommendationProfile(factBase: FactBase): RecommendationProfile {
-  const experiences = factBase.experiences.filter(exp => exp.type !== "education");
+type TermExperience = Pick<FactBase["experiences"][number], "type" | "title" | "techStack" | "claims">;
+export function recommendationTerms(targetRoles: FactBase["profile"]["targetRoles"], rows: TermExperience[], traits: readonly string[] = []) {
+  const experiences = rows.filter(exp => exp.type !== "education");
+  // A global disclaimer also applies to unqualified project stacks and tags.
+  // A technology named in a separate personal action remains independent evidence.
+  const traitRestrictions = new Set<string>();
+  const traitSkills = skillsFromResumeTraits(traits, traitRestrictions);
+  const restrictedNames = new Set(traitRestrictions);
   const skillsFromClaims: string[] = [], declaredSkills: string[] = [], eligibleTags: string[] = [];
   for (const experience of experiences) {
     const restricted = new Set<string>();
@@ -58,15 +72,25 @@ export function extractRecommendationProfile(factBase: FactBase): Recommendation
         for (const skill of [...recognized, ...claim.tags]) restricted.add(normalizeSearchText(spellings(skill)[0]!));
       }
     }
+    for (const term of restricted) restrictedNames.add(term);
     for (const skill of experience.techStack.flatMap(skill => skill.split(/[,，;；、|]/))) {
       const name = spellings(skill.trim())[0]!;
-      if (!restricted.has(normalizeSearchText(name))) declaredSkills.push(name);
+      const key = normalizeSearchText(name);
+      if (!restricted.has(key) && !traitRestrictions.has(key)) declaredSkills.push(name);
     }
   }
   const skills = unique([...declaredSkills, ...skillsFromClaims], 24);
   const skillNames = new Set(skills.map(normalizeSearchText));
-  const tags = unique(eligibleTags.filter(tag => !skillNames.has(normalizeSearchText(spellings(tag)[0]!))), 16);
-  const roles = unique((factBase.profile.targetRoles.length ? factBase.profile.targetRoles : experiences.slice(0, 2).map(exp => exp.title)).map(textOf), 4);
+  const tags = unique(eligibleTags.filter(tag => {
+    const key = normalizeSearchText(spellings(tag)[0]!);
+    return !skillNames.has(key) && !traitRestrictions.has(key);
+  }), 16);
+  const roles = unique((targetRoles.length ? targetRoles : experiences.slice(0, 2).map(exp => exp.title)).map(textOf), 4);
+  return { roles, skills, tags, restrictedNames, traitSkills };
+}
+
+export function extractRecommendationProfile(factBase: FactBase): RecommendationProfile {
+  const { roles, skills, tags } = recommendationTerms(factBase.profile.targetRoles, factBase.experiences, factBase.profile.traits);
   const location = textOf(factBase.profile.location);
   const city = matchDisclosedChinaCities({ countryCode: "CN", raw: location })[0];
   const filter = city ? buildChinaRegionFilter({ provinceCode: city.province.code, cityCode: city.city.code }) : undefined;
@@ -75,6 +99,23 @@ export function extractRecommendationProfile(factBase: FactBase): Recommendation
   // details. Until a locality is recognized, omit the external area filter.
   const locationAliases = filter?.workRegionGroups.at(-1) ?? [];
   return { roles, skills, tags, location, locationAliases, ...(city ? { countryCode: "CN" } : {}) };
+}
+
+/** Compile the same title synonyms and literal skill evidence for the atlas and resume list. */
+export function createRecommendationTextMatcher({ roles, skills, tags }: Pick<RecommendationProfile, "roles" | "skills" | "tags">) {
+  const roleText = normalizeSearchText(roles.join(" "));
+  const directions = roleGroups.filter(group => group.some(term => has(roleText, term)));
+  const roleTerms = [...directions.flat(), ...roles.flatMap(role => role.split(" / "))].map(normalizeSearchText);
+  const skillAliases = skills.map(label => spellings(label).map(normalizeSearchText));
+  const tagTerms = tags.map(normalizeSearchText);
+  return (title: string, description: string) => {
+    const titleText = normalizeSearchText(title);
+    const fullText = description ? normalizeSearchText(`${title} ${description}`) : titleText;
+    const matchedSkills = skills.filter((_, i) => skillAliases[i]!.some(alias => getSearchTermMatchQuality(fullText, alias, false)));
+    const matchedTags = tags.filter((_, i) => getSearchTermMatchQuality(fullText, tagTerms[i]!, false));
+    const roleMatched = roleTerms.some(term => getSearchTermMatchQuality(titleText, term, false));
+    return { fullText, matchedSkills, matchedTags, roleMatched };
+  };
 }
 
 export type RecommendedJob = {
@@ -149,9 +190,7 @@ async function rankRecommendationPool(dataset: RecommendationPool, profile: Reco
   const snapshots = new Map(dataset.snapshots.map(snapshot => [snapshot.id, snapshot]));
   const compensations = new Map(dataset.compensations.map(salary => [salary.id, salary.raw]));
   const targetRole = profile.targetRole?.trim();
-  const roles = targetRole ? [targetRole] : profile.roles;
-  const roleText = normalizeSearchText(roles.join(" "));
-  const directions = roleGroups.filter(group => group.some(term => has(roleText, term)));
+  const matchText = createRecommendationTextMatcher(targetRole ? { ...profile, roles: [targetRole] } : profile);
   const rankedByIdentity = new Map<string, RecommendedJob>();
   const seen = scores ? new Set<string>() : undefined;
   function include(candidate: RecommendedJob | null) {
@@ -197,12 +236,7 @@ async function rankRecommendationPool(dataset: RecommendationPool, profile: Reco
       scores?.set(job.id, { signature, candidate });
       include(candidate);
     };
-    const titleText = normalizeSearchText(job.title.value);
-    const fullText = normalizeSearchText(`${job.title.value} ${job.description}`);
-    const matchedSkills = profile.skills.filter(skill => hasSkill(fullText, skill));
-    const matchedTags = profile.tags.filter(tag => has(fullText, tag));
-    const roleMatched = directions.some(group => group.some(term => has(titleText, term)))
-      || roles.some(role => role.split(" / ").some(term => has(titleText, term)));
+    const { fullText, matchedSkills, matchedTags, roleMatched } = matchText(job.title.value, job.description);
     const relevantByText = matchedTags.length || matchedSkills.length || (roleMatched && (targetRole || !profile.skills.length));
     if (!relevantByText && !options.requirementReview) { remember(null); continue; }
     // Unknown free-form home locations are never sent to search. An exact
