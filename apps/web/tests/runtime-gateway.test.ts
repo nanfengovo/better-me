@@ -20,6 +20,28 @@ async function listen(server: Server) {
 }
 const close = (server: Server) => new Promise<void>((resolve, reject) => { server.closeAllConnections(); server.close(error => error ? reject(error) : resolve()); });
 
+test("an OIDC cross-site redirect may land only on the two top-level return documents", async () => {
+  const root = await mkdtemp(join(tmpdir(), "better-me-oidc-landing-"));
+  await writeFile(join(root, "index.html"), "<html><head></head><body>fixture</body></html>");
+  const origins: string[] = [];
+  const gateway = createRuntimeGateway({ root, origins, oidcEnabled: true, agentEndpoint: "http://127.0.0.1:1",
+    jobEndpoint: "http://127.0.0.1:1", agentToken: "a".repeat(43), jobToken: "j".repeat(43), health: async () => true });
+  const url = await listen(gateway); origins.push(url);
+  const visit = (path: string, extra: Record<string, string> = {}) => new Promise<number | undefined>((resolve, reject) => {
+    const req = httpRequest(url + path, { headers: { "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", ...extra } },
+      res => { res.resume(); resolve(res.statusCode); });
+    req.on("error", reject); req.end();
+  });
+  try {
+    for (const path of ["/", "/?identity=linked"]) assert.equal(await visit(path), 200);
+    for (const path of ["/?identity=linked&extra=1", "/resume", "/__better-me/runtime.js", "/api/v1/agent/identity/session"])
+      assert.equal(await visit(path), 403);
+    assert.equal(await visit("/", { "Sec-Fetch-Dest": "iframe" }), 403);
+    assert.equal(await visit("/", { "Sec-Fetch-Mode": "cors" }), 403);
+    assert.equal(await visit("/", { Origin: "https://foreign.invalid" }), 403);
+  } finally { await close(gateway); await rm(root, { recursive: true, force: true }); }
+});
+
 test("Docker gateway serves real static assets, scoped connections and truthful API boundaries", async () => {
   const root = await mkdtemp(join(tmpdir(), "better-me-gateway-"));
   await mkdir(join(root, "assets")); await writeFile(join(root, "index.html"), "<html><head></head><body>synthetic app</body></html>");

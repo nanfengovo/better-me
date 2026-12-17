@@ -72,12 +72,17 @@ test("the actual packaged entry loads OIDC, preserves existing owners and data a
   const signedIn = await call("sign-in", credentials); assert.equal(signedIn.status, 200); assert.deepEqual((await signedIn.json()).principal, original);
   const cookie = signedIn.headers.getSetCookie()[0]!.split(";")[0]!;
   assert.equal((await fetch(origin + "/api/network/settings", { headers: { Cookie: cookie } })).status, 200, "authenticated session can reach /api/network/settings");
+  assert.equal((await call("oidc/start", { intent: "link", provider: "qq", password: credentials.password }, cookie)).status, 409);
+  const stale = await call("oidc/start", { intent: "link", provider: "qq", password: credentials.password }, cookie, "other-page-owner");
+  assert.equal(stale.status, 409, "the gateway must not replace a stale page owner with the cookie owner for a link");
+  assert.equal(stale.headers.getSetCookie().length, 0);
   const start = await call("oidc/start", { intent: "link", provider: "github", password: credentials.password }, cookie, original.id);
   assert.equal(start.status, 200);
   const auth = new URL((await start.json()).url), browserCookie = start.headers.getSetCookie()[0]!.split(";")[0]!;
   const done = await fetch(callback + "?" + idp.issue(auth), { headers: { Cookie: browserCookie, "Sec-Fetch-Site": "cross-site" }, redirect: "manual" });
   assert.equal(done.status, 303); assert.equal(done.headers.get("location"), origin + "/?identity=linked");
   assert.deepEqual(await (await call("account", undefined, cookie, original.id)).json(), { localPassword: true, unifiedLinked: true });
+  assert.equal((await call("oidc/start", { intent: "manage" }, cookie, "other-page-owner")).status, 409);
   idp.controls.offline = true;
   assert.equal((await (await call("providers?refresh=1")).json()).service, "offline");
   assert.equal((await call("sign-in", credentials)).status, 200, "offline IdP must not block local sign-in");

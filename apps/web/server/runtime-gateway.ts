@@ -155,6 +155,10 @@ export function containerModelBody(body: Buffer, endpoint?: string): Buffer {
     return Buffer.from(JSON.stringify(data));
   } catch { return body; }
 }
+
+const LOCAL_JOB_INDEX_PATH = "/__better-me/dev/local-job-index";
+const HOST_SESSION_PATH = /;\s*Path=\/api\/v1\/agent(?=;|$)/i;
+
 async function proxy(
   req: IncomingMessage,
   res: ServerResponse,
@@ -162,6 +166,7 @@ async function proxy(
   expectedOrigin: string,
   token: string,
   expectedAuth: Buffer,
+  cookiePolicy: "omit" | ((cookie: string) => string[]),
   ollama?: string,
   bypassBearerCheck = false,
   ownerOverride?: string,
@@ -186,7 +191,7 @@ async function proxy(
   const upstream = httpRequest(target, { agent, method: req.method, headers: {
     authorization: "Bearer " + token,
     ...(req.headers.origin ? { origin: req.headers.origin } : {}),
-    ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}),
+    ...(cookiePolicy !== "omit" && req.headers.cookie ? { cookie: req.headers.cookie } : {}),
     ...(req.headers["accept-encoding"] ? { "accept-encoding": req.headers["accept-encoding"] } : {}),
     ...(req.headers["user-agent"] ? { "user-agent": req.headers["user-agent"] } : {}),
     ...(ownerHeader ? { "x-betterme-owner": ownerHeader } : {}),
@@ -204,6 +209,11 @@ async function proxy(
       "x-content-type-options": "nosniff",
       ...(upstreamServerTiming !== undefined ? { "server-timing": upstreamServerTiming } : {}),
     };
+    if (cookiePolicy === "omit") {
+      delete outHeaders["set-cookie"];
+    } else if (target.pathname.startsWith("/api/v1/agent/identity/") && response.headers["set-cookie"]) {
+      outHeaders["set-cookie"] = response.headers["set-cookie"].flatMap(cookiePolicy);
+    }
     if (upstreamServerTiming !== undefined) {
       const existingExpose = response.headers["access-control-expose-headers"];
       const exposeText = Array.isArray(existingExpose) ? existingExpose.join(", ") : existingExpose;
@@ -541,6 +551,24 @@ export function createRuntimeGateway(options: GatewayOptions) {
 
   const sessionCache = new Map<string, { expiresAt: number; value: VerifiedGatewaySession | null }>();
   const sessionInflight = new Map<string, Promise<VerifiedGatewaySession | null>>();
+  // Session gateways authenticate both API and bootstrap requests. Desktop
+  // bearer mode needs only the Host path. Expire the other mode's cookies
+  // on each issue or deletion so Host never receives duplicate sessions.
+  function sessionCookies(cookie: string, sessionGatedMode: boolean): string[] {
+    if (!cookie.startsWith("betterme_session=") || !HOST_SESSION_PATH.test(cookie)) return [cookie];
+    const secure = /;\s*Secure(?:;|$)/i.test(cookie) ? "; Secure" : "";
+    const expire = (path: string) => `betterme_session=; Path=${path}; HttpOnly; SameSite=Strict; Max-Age=0${secure}`;
+    if (!sessionGatedMode) return [cookie, expire("/api"), expire(LOCAL_JOB_INDEX_PATH)];
+    // Sign-out authenticates the outgoing session before Host revokes it.
+    // Discard that result and any outstanding lookups before replying.
+    sessionCache.clear();
+    sessionInflight.clear();
+    return [
+      cookie.replace(HOST_SESSION_PATH, "; Path=/api"),
+      cookie.replace(HOST_SESSION_PATH, `; Path=${LOCAL_JOB_INDEX_PATH}`),
+      expire("/api/v1/agent"),
+    ];
+  }
   const checkGatewaySession = (cookieHeader: string | undefined): Promise<VerifiedGatewaySession | null> => {
     if (!cookieHeader || !cookieHeader.includes("betterme_session=")) return Promise.resolve(null);
     const key = createHash("sha256").update(cookieHeader).digest("hex");
@@ -549,13 +577,14 @@ export function createRuntimeGateway(options: GatewayOptions) {
     if (cached && cached.expiresAt > now) return Promise.resolve(cached.value);
     const existing = sessionInflight.get(key);
     if (existing) return existing;
-    const pending = validateGatewaySession(options.agentEndpoint, options.agentToken, cookieHeader)
+    const pending: Promise<VerifiedGatewaySession | null> = validateGatewaySession(options.agentEndpoint, options.agentToken, cookieHeader)
       .then((value) => {
+        if (sessionInflight.get(key) !== pending) return checkGatewaySession(cookieHeader);
         if (sessionCache.size >= 256) sessionCache.clear();
         sessionCache.set(key, { expiresAt: Date.now() + GATEWAY_SESSION_CACHE_TTL_MS, value });
         return value;
       })
-      .finally(() => { sessionInflight.delete(key); });
+      .finally(() => { if (sessionInflight.get(key) === pending) sessionInflight.delete(key); });
     sessionInflight.set(key, pending);
     return pending;
   };
@@ -587,8 +616,14 @@ export function createRuntimeGateway(options: GatewayOptions) {
       if (!handled) return sendRuntimeJson(res, 404, { error: "not_found" });
       return;
     }
-    // This route still requires one-use OIDC state + browser cookie + signed tokens at Agent Host.
-    if (!oidcCallback && !trustedRuntimeRequest(req, options.origins, { requireLoopbackSocket: isDesktop && !hasNonLoopbackOrigin })) {
+    // Chromium keeps Sec-Fetch-Site: cross-site across the broker's entire redirect chain.
+    // Permit only the two static, top-level return documents. Scripts and APIs keep their original checks.
+    const oidcLanding = options.oidcEnabled && configured && req.method === "GET" &&
+      (req.url === "/" || req.url === "/?identity=linked") && !req.headers.origin &&
+      req.headers["sec-fetch-site"] === "cross-site" && req.headers["sec-fetch-mode"] === "navigate" &&
+      req.headers["sec-fetch-dest"] === "document" && (!isLoopbackOrigin(configured) || isLoopbackRemoteAddress(req.socket.remoteAddress));
+    // The callback itself requires one-use OIDC state + browser cookie + signed tokens at Agent Host.
+    if (!oidcCallback && !oidcLanding && !trustedRuntimeRequest(req, options.origins, { requireLoopbackSocket: isDesktop && !hasNonLoopbackOrigin })) {
       return sendRuntimeJson(res, 403, { error: "local_origin_required" });
     }
     if (url.pathname === "/healthz") {
@@ -606,7 +641,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
       res.end("window.__BETTER_ME_RUNTIME__=" + JSON.stringify({ mode: options.mode ?? "desktop", origin: configured, agentToken: options.agentToken, jobToken: options.jobToken }) + ";");
       return;
     }
-    if (url.pathname === "/__better-me/dev/local-job-index") {
+    if (url.pathname === LOCAL_JOB_INDEX_PATH) {
       if (req.method !== "GET") return sendRuntimeJson(res, 405, { error: "method_not_allowed" });
       if (sessionGatedMode) {
         const session = await checkGatewaySession(req.headers.cookie);
@@ -666,12 +701,18 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     if (url.pathname.startsWith("/api/v1/")) {
       const agent = url.pathname.startsWith("/api/v1/agent/");
+      const cookiePolicy = agent ? (cookie: string) => sessionCookies(cookie, sessionGatedMode) : "omit";
       if (agent && url.pathname.startsWith("/api/v1/agent/identity/") && req.method !== "GET" && req.method !== "HEAD") {
         sessionCache.clear();
       }
       if (sessionGatedMode) {
         if (oidcCallback || (agent && isPublicIdentityBootstrap(req.method, url.pathname))) {
           const existingSession = req.headers.cookie ? await checkGatewaySession(req.headers.cookie) : null;
+          // The page owner is a race guard. Compare it before injecting the authenticated cookie owner.
+          if (url.pathname === "/api/v1/agent/identity/oidc/start" && existingSession &&
+              req.headers["x-betterme-owner"] !== existingSession.principal.id) {
+            return sendRuntimeJson(res, 409, { error: "identity_changed" });
+          }
           return proxy(
             req,
             res,
@@ -679,6 +720,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
             agentOrigin,
             options.agentToken,
             expectedAgentAuth,
+            cookiePolicy,
             options.ollamaEndpoint,
             true,
             existingSession ? existingSession.principal.id : "",
@@ -689,8 +731,9 @@ export function createRuntimeGateway(options: GatewayOptions) {
         if (session) {
           // Another tab may have changed the cookie since this Atlas page
           // captured its user. Never send that page the new owner's data.
-          const expectedOwner = req.headers["x-betterme-expected-owner"];
-          if (!agent && expectedOwner !== undefined && expectedOwner !== session.principal.id) {
+          const mutatingTask = agent && req.method === "POST" && /^\/api\/v1\/agent\/(?:tasks|career-tasks)(?:\/|$)/u.test(url.pathname);
+          const expectedOwner = mutatingTask ? req.headers["x-betterme-owner"] : req.headers["x-betterme-expected-owner"];
+          if ((!agent || mutatingTask) && expectedOwner !== undefined && expectedOwner !== session.principal.id) {
             return sendRuntimeJson(res, 409, { error: "identity_changed" });
           }
           // Validated session cookie: inject internal Bearer token server-side so raw tokens never touch the browser,
@@ -703,6 +746,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
             agent ? agentOrigin : jobOrigin,
             agent ? options.agentToken : options.jobToken,
             agent ? expectedAgentAuth : expectedJobAuth,
+            cookiePolicy,
             agent ? options.ollamaEndpoint : undefined,
             true,
             session.principal.id,
@@ -711,12 +755,12 @@ export function createRuntimeGateway(options: GatewayOptions) {
         }
         // Only allow explicit internal Bearer auth for non-OIDC loopback health/service calls; reject all unauthenticated requests.
         if (!options.oidcEnabled && !hasNonLoopbackOrigin && tokenMatches(req, agent ? expectedAgentAuth : expectedJobAuth)) {
-          return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, false, undefined, upstreamAgent);
+          return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, cookiePolicy, agent ? options.ollamaEndpoint : undefined, false, undefined, upstreamAgent);
         }
         return sendRuntimeJson(res, 401, { error: "identity_required" });
       }
       const allowLocalPerfRead = agent && req.method === "GET" && url.pathname === "/api/v1/agent/perf" && !req.headers.authorization;
-      return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, agent ? options.ollamaEndpoint : undefined, oidcCallback || allowLocalPerfRead, undefined, upstreamAgent);
+      return proxy(req, res, agent ? options.agentEndpoint : options.jobEndpoint, agent ? agentOrigin : jobOrigin, agent ? options.agentToken : options.jobToken, agent ? expectedAgentAuth : expectedJobAuth, cookiePolicy, agent ? options.ollamaEndpoint : undefined, oidcCallback || allowLocalPerfRead, undefined, upstreamAgent);
     }
     if (url.pathname.startsWith("/api/") || url.pathname === "/api") return sendRuntimeJson(res, 501, { error: "host_browser_required", message: "此操作需要宿主机可交互的招聘浏览器。请使用本机 pnpm dev，或粘贴岗位原文；容器不会接管你的个人浏览器。" });
     if (!["GET", "HEAD"].includes(req.method ?? "")) return sendRuntimeJson(res, 405, { error: "method_not_allowed" });

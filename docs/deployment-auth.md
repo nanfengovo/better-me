@@ -18,6 +18,8 @@
 
 Web 开发入口和正式 Node/Docker runtime 使用同一配置加载器。静态 Pages 不含认证后端；临时预览域名也不自动获得平台授权。真实授权使用固定开发域名或正式 HTTPS 域名，不使用通配回调、共享 AppID 或公共扫码中转。
 
+正常启动时，缺少 OIDC 配置会保留本机密码入口，QQ、微信等渠道显示「待开通」。旧版本内置的模拟身份只用于隔离测试。若某个历史账号只有模拟身份，当前版本无法凭真实 QQ、微信或同名本机账号进入它的工作区。保留原浏览器配置、旧身份文件和工作区，按原身份核验归属后再单独处理恢复。切勿用新账号覆盖或按昵称合并。
+
 ### 接入已经存在的身份中心（推荐）
 
 继续使用原 Casdoor issuer、账号库与签名密钥；为每个 BetterMe 部署登记自己的客户端和精确回调。当前渠道目录适配 Casdoor v4.25.0 的公开应用目录，不宣称可直接替换任意 OIDC 产品。
@@ -56,6 +58,8 @@ docker compose --env-file /absolute/private/deployment.env -f compose.yaml -f co
 
 非秘密 public origin 必须与代理保留的 Host 一致；网关拒绝陌生 Host/Origin 和任意跨站 API 请求，仅精确 GET OIDC 回调进入既有一次性 state/浏览器 Cookie/PKCE/签名验证。不要暴露开发 token 或直接使用 Vite 作为公网认证后端。
 
+使用会话鉴权的运行时网关会将登录凭据限定到 `/api` 和岗位连接入口 `/__better-me/dev/local-job-index`，岗位服务只接收网关注入的内部认证与账号标识。反向代理需分别保留每条 `Set-Cookie` 响应头。若升级前已经登录，工作台可用但岗位服务仍提示鉴权失败，可退出后重新登录一次，浏览器会换掉原本只适用于 Agent 的旧 Cookie。无需清除站点数据或重建账号。
+
 ### 脱敏就绪检查
 
 ```sh
@@ -80,6 +84,20 @@ pnpm auth:check --config /absolute/private/oidc.json
    ```
 
    命令仅创建该新目录（0700）和私有文件（0600）；拒绝已有目录、仓库内目录和 HTTP 公网地址。不下载程序、不启动服务、不打开原数据。生成随机管理员密码和不同客户端密钥，具体值只保存在私有文件，不打印；签名证书由 Casdoor 首次插入时独立生成，不使用共享私钥。若写入中断，保留该新目录供管理员检查，不自动覆盖重试。
+
+   仅在新部署需要预置 QQ 或微信 PC 网站应用时，才在上述命令末尾追加 `--social-config /absolute/private/social.json`。可只写一家，或同时写两家。使用仓库外受保护的目录和普通文件，Unix 下分别设置为 0700 和 0600，由执行命令的用户持有。文件不能是符号链接或硬链接。以下占位符必须由管理员在本机私有文件中替换。
+
+   ```json
+   {
+     "qq": { "clientId": "<QQ App ID>", "clientSecret": "<QQ App Key>", "canSignIn": false, "canSignUp": false },
+     "wechat": { "clientId": "<微信 AppID>", "clientSecret": "<微信 AppSecret>", "canSignIn": false, "canSignUp": false }
+   }
+   ```
+
+   登录与注册默认分别关闭。仅开启 `canSignIn` 时只允许已有身份登录，要开放新用户注册需同时开启 `canSignUp`。不允许只开注册。初始化仅写入业务应用，管理员应用不挂载社交渠道。平台凭据进入私有 `init_data.json`，不要将这个文件交给 Web、桌面端或模型。身份中心使用 HTTPS 域名，包含 QQ 时不带端口。命令仅校验格式与本地权限，域名归属、解析、平台审批和授权仍需另行验收。
+
+   已有安装继续使用原身份中心、客户端和账号目录。在原 `app-betterme` 中按[渠道配置](casdoor.md)添加应用，禁止对原安装重新运行初始化命令。
+
 3. 管理员按上文处理 UID/ACL，使 Casdoor UID 1000 只读访问 `conf/app.conf` 与 `init_data.json`，并妥善保管 `bootstrap.private.json`。不要把整个个人配置目录挂载进容器。
 4. 独立部署身份中心：
 
@@ -89,7 +107,7 @@ pnpm auth:check --config /absolute/private/oidc.json
    ```
 
    固定 Casdoor v4.25.0；仅发布 loopback 18000，SQLite/WAL 与日志在独立命名卷 `/logs`，初始化 `NewOnly` 不覆盖已有对象。保持该 project/卷不变，不执行 `down -v`。正式供应链部署应再固定经验证的镜像摘要，升级须备份与回归。
-5. 在发布域名之前核对管理员密码、专用证书及恢复策略；用自己拥有的应用配置各平台 provider，最小 scope、空 `Binding rule`，逐家完成回调、审核和真实授权。新生成实例没有预装任何可用社交 provider。
+5. 在发布域名之前核对管理员密码、专用证书及恢复策略；用自己拥有的应用配置各平台 provider，最小 scope、空 `Binding rule`，逐家完成回调、审核和真实授权。不传私有配置时，新实例没有预装社交渠道。
 6. 按上节把 BetterMe 接到这个身份中心，运行脱敏检查，再使用专用测试账号验首次登录、原账号显式关联、重复登录、取消、重放、离线和跨账号拒绝。两个后端都要能通过所配置的 HTTPS issuer 访问同一身份服务；不要把 issuer 改成 Docker 内部别名来解决网络问题。
 
 身份平台不能免除供应商开通。平台回调是 `https://identity.example.com/callback`；BetterMe 回调是 `https://betterme.example.com/api/v1/agent/identity/oidc/callback`，两层不能混填。配置要求和真实开通状态分别见 [Casdoor 操作](casdoor.md)、[平台研究](research/social-login-platforms-2026-11-04.md)。部署借鉴 [Casdoor 固定版本配置](https://github.com/casdoor/casdoor/blob/v4.25.0/conf/app.conf)、[证书初始化](https://github.com/casdoor/casdoor/blob/v4.25.0/object/cert.go) 和 [官方容器部署](https://casdoor.ai/docs/deployment/docker/)，没有重新实现 OAuth。
