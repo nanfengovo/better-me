@@ -715,8 +715,7 @@ export function freeChatActions(task:FreeChatTask,decision:z.infer<typeof FreeCh
       if(matching.length!==1||card.originalText!==matching[0]!.text)throw new CareerTaskError("resume_proposal_source_not_granted",422);
     }
     if(card.type==="resume_refactor_plan"){
-      const grantedProjectIds = new Set((task.conversation.context?.harvestedProjects ?? []).map(p => p.id));
-      const grantedExpIds = new Set((context?.experiences ?? []).map(e => e.id));
+      const sharedProjects = task.conversation.context?.harvestedProjects ?? [];
       return {
         ...card,
         modules: card.modules.map((mod): (typeof card.modules)[number] => {
@@ -730,11 +729,15 @@ export function freeChatActions(task:FreeChatTask,decision:z.infer<typeof FreeCh
             return { ...boundMod, originalText: matching[0]!.text };
           }
           if (mod.newAddition) {
-            const validProject = Boolean(context) && grantedProjectIds.has(mod.newAddition.sourceProjectId);
-            const validTarget =
-              mod.newAddition.kind === "new_project" ||
-              Boolean(mod.newAddition.experienceId && grantedExpIds.has(mod.newAddition.experienceId));
-            if (!validProject || !validTarget) {
+            const { kind, sourceProjectId, experienceId } = mod.newAddition;
+            // Resolve the ID before checking verification. Filtering first could
+            // make a verified and an unverified project with the same ID look unique.
+            const projects = sharedProjects.filter(project => project.id === sourceProjectId);
+            const validProject = projects.length === 1 && projects[0]?.sourceVerified === true;
+            const validTarget = kind === "new_project"
+              ? experienceId === undefined
+              : context?.experiences.filter(exp => exp.id === experienceId).length === 1;
+            if (!context || !validProject || !validTarget) {
               const { newAddition: _droppedAdd, ...readOnlyMod } = mod;
               return readOnlyMod;
             }

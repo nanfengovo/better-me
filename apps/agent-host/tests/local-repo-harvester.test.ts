@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import type { HarvestedProjectEvidence, ResumeRefactorNewAddition } from "@better-me/agent-contracts";
 import {
   checkPublicResumeLinks,
   isPrivateOrReservedIp,
@@ -10,7 +11,7 @@ import {
   scanLocalProjectDirectory,
 } from "../src/local-repo-harvester/service.js";
 
-test("scanLocalProjectDirectory extracts read-only .NET/Avalonia and TS metadata, scrubs NDA terms & PII, and never reads source files", async () => {
+test("scanLocalProjectDirectory extracts read-only .NET/Avalonia and TS metadata, scrubs NDA terms & PII, and never returns source contents", async () => {
   const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "bm-harvester-home-"));
   try {
     const codeDir = path.join(tempHome, "Code");
@@ -54,6 +55,191 @@ test("scanLocalProjectDirectory extracts read-only .NET/Avalonia and TS metadata
     assert.ok(!JSON.stringify(scanned).includes("DO_NOT_READ"));
   } finally {
     await fs.rm(tempHome, { recursive: true, force: true });
+  }
+});
+
+test("project grants distinguish common prefixes, stay stable across scan roots, and never encode a redacted path", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-project-grants-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const client = "ProjectDepartment01";
+  const scan = (directoryPath: string) => scanLocalProjectDirectory({ directoryPath, allowedRootOverride: root, redactTerms: [client] });
+  for (const sub of ["alpha", "beta"]) {
+    const repo = path.join(root, client, sub);
+    await fs.mkdir(repo, { recursive: true });
+    await fs.writeFile(path.join(repo, "package.json"), JSON.stringify({ name: "warehouse" }));
+    await fs.writeFile(path.join(repo, "OrderService.ts"), "export const checkDuplicate = (isDuplicate: boolean) => isDuplicate;");
+  }
+  const parent = await scan(root);
+  assert.equal(parent.projects.length, 2);
+  assert.equal(new Set(parent.projects.map(p => p.id)).size, 2);
+  for (const sub of ["alpha", "beta"]) {
+    const candidate = parent.projects.find(p => p.relativePath.endsWith("/" + sub))!;
+    assert.equal(candidate.sourceVerified, true);
+    assert.ok(candidate.engineeringSignals?.some(s => s.category === "idempotency_conflict"));
+    const direct = await scan(path.join(root, client, sub));
+    assert.equal(direct.projects[0]?.id, candidate.id);
+    assert.ok(!JSON.stringify(direct).includes(client));
+    assert.ok(!candidate.id.includes(Buffer.from(client).toString("base64url").slice(0, 24)));
+  }
+});
+
+test("manifest, empty, unreadable and test-only sources remain leads without a verified source badge", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-unverified-leads-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ dependencies: { react: "*" } }));
+  const scan = async () => (await scanLocalProjectDirectory({ directoryPath: root, allowedRootOverride: root })).projects[0]!;
+  const manifest = await scan();
+  assert.ok(manifest.detectedStack.includes("React"));
+  assert.equal(manifest.sourceFileCount, 0);
+  assert.equal(manifest.sourceVerified, false);
+  await fs.writeFile(path.join(root, "index.ts"), "   \n");
+  await fs.writeFile(path.join(root, "pending.ts"), "// TODO implement stock debit\n/* not implemented yet */");
+  await fs.writeFile(path.join(root, "broken.js"), "binary\0text");
+  await fs.writeFile(path.join(root, "index.test.ts"), "test('works', () => {});");
+  const incomplete = await scan();
+  assert.equal(incomplete.testEvidence?.testCaseCount, 1);
+  assert.equal(incomplete.sourceVerified, false);
+  await fs.writeFile(path.join(root, "index.ts"), "export function debit() { return true; }");
+  assert.equal((await scan()).sourceVerified, true);
+});
+
+test("directives, commented-out tests and strings do not qualify a project as implemented or tested", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-disabled-tests-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "package.json"), "{}");
+  await fs.writeFile(path.join(root, "index.js"), "'use strict'; // TODO");
+  const testFile = path.join(root, "index.test.js");
+  await fs.writeFile(testFile, "// test('x', run);\n// test('y', run);\n// test('z', run);");
+  const scan = async () => (await scanLocalProjectDirectory({ directoryPath: root, allowedRootOverride: root })).projects[0]!;
+  const inactive = await scan();
+  assert.deepEqual([inactive.sourceVerified, inactive.testEvidence?.testCaseCount], [false, 0]);
+  await fs.appendFile(testFile, `
+    /* it("ignored", run); */
+    const example = "test('ignore', run)";
+    test("live", () => /condition/.test(example));
+  `);
+  assert.equal((await scan()).testEvidence?.testCaseCount, 1);
+});
+
+test("batch validation and duplicate guards yield separate implementation leads without claiming end-to-end guarantees", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-batch-leads-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "package.json"), "{}");
+  await fs.writeFile(path.join(root, "Client_A-import.js"), `
+    export function importRows(rows, seen = new Set()) {
+      const errors = [];
+      for (const [i, row] of rows.entries()) {
+        const ref = JSON.stringify([row.account, row.transaction]);
+        if (!Number.isSafeInteger(row.total) || row.total <= 0) {
+          errors.push({line: i + 2, code: "PRIVATE_ERROR_987"}); continue;
+        }
+        if (seen.has(ref)) { errors.push({line: i + 2, code: "DUPLICATE"}); continue; }
+        seen.add(ref);
+      }
+      return errors;
+    }
+  `);
+  await fs.writeFile(path.join(root, "import.test.js"), 'test("duplicate", () => {});');
+  const [project] = (await scanLocalProjectDirectory({ directoryPath: root, allowedRootOverride: root, redactTerms: ["Client_A"] })).projects;
+  assert.equal(project?.testEvidence?.testCaseCount, 1);
+  const signals = project?.engineeringSignals ?? [];
+  assert.match(signals.find(s => s.category === "idempotency_conflict")?.label ?? "", /批内去重/);
+  assert.match(signals.find(s => s.category === "field_tooling_simulation")?.label ?? "", /校验.*错误行/);
+  for (const signal of signals) assert.deepEqual(signal.evidenceFiles, ["[客户已脱敏]-import.js"]);
+  assert.doesNotMatch(JSON.stringify(project), /Client_A|PRIVATE_ERROR_987|row\.account|幂等|生产|本人成果|测试通过|Excel|仿真/);
+});
+
+test("batch guards are scoped to the collection, key and validation branch in implementation code", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-batch-boundaries-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "package.json"), "{}");
+  const scan = async (source: string) => {
+    await fs.writeFile(path.join(root, "ingest.ts"), source);
+    const result = await scanLocalProjectDirectory({ directoryPath: root, allowedRootOverride: root });
+    return result.projects[0]?.engineeringSignals ?? [];
+  };
+  const importer = `const keys = new Set<string>(); for (const record of records) {
+    if (keys.has(record.id)) continue;
+    keys.add(record.id);
+  }`;
+  await fs.writeFile(path.join(root, "ingest.test.ts"), importer + '\ntest("duplicate conflict", () => {});');
+  for (const source of [
+    "const choices = new Set<string>(); choices.add(value);",
+    importer.replace("keys.add", "other.add"),
+    importer.replace("add(record.id)", "add(record.type)"),
+    importer.replace("continue", "count++"),
+    importer.replace("if (keys", "const keys = new Set(); if (keys"),
+    importer.replace("if (keys", "keys.clear(); if (keys"),
+    "for (const row of rows) { if (row.visible === true) { visible.push({line: row.line}); continue; } }",
+    importer.replace("record of records", "item of menu.entries()").replaceAll("record.id", "item.id"),
+    "for (const row of rows) { if (row.count > 5) { selected.push({line: row.id}); } }",
+    "export const sample = 1; // duplicate conflict\n/* " + importer + " */",
+    "export const demo = `duplicate conflict " + importer + "`;",
+    "for (const row of rows) { if (selected.has(row.id)) continue; log.push({line: 3}); }",
+  ]) {
+    assert.deepEqual(await scan(source), [], source);
+  }
+  assert.deepEqual((await scan('const url = "https://example.test"; ' + importer)).map(s => s.label), ["批内去重"]);
+  const check = `for (const [index, entry] of records.entries()) {
+    if (entry.quantity < 0) { issues.push({rowNumber: index + 1}); continue; }
+  }`;
+  assert.deepEqual((await scan(check)).map(s => s.category), ["field_tooling_simulation"]);
+});
+
+test("repo URLs discard queries and fragments and never expose sensitive path terms through metadata", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-public-links-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const scan = async (repository: string) => {
+    await fs.writeFile(path.join(root, "package.json"), JSON.stringify({ name: "Client_A-order", repository }));
+    await fs.writeFile(path.join(root, "README.md"), "The Client_A warehouse order processing system.");
+    return (await scanLocalProjectDirectory({ directoryPath: root, allowedRootOverride: root, redactTerms: ["Client_A"] })).projects[0]!;
+  };
+  const safe = await scan("git+https://github.com/demo/orders.git?access_token=synthetic-secret#private");
+  assert.equal(safe.publicRepoUrl, "https://github.com/demo/orders");
+  assert.doesNotMatch(JSON.stringify(safe), /Client[ _]A|synthetic-secret|private/i);
+  assert.equal((await scan("https://gitlab.com/group/%43LIENT_A/repo.git")).publicRepoUrl, undefined);
+  assert.equal((await scan("git@github.com:client_a/demo.git")).publicRepoUrl, undefined);
+  assert.equal((await scan("git@github.com:public/demo.git")).publicRepoUrl, "https://github.com/public/demo");
+  const external = await fs.mkdtemp(path.join(os.tmpdir(), "bm-outside-selected-project-"));
+  t.after(() => fs.rm(external, { recursive: true, force: true }));
+  await fs.writeFile(path.join(external, "config"), '[remote "origin"]\nurl = https://github.com/outside/unrelated.git');
+  await fs.symlink(external, path.join(root, ".git"), process.platform === "win32" ? "junction" : "dir");
+  assert.equal((await scan("")).publicRepoUrl, undefined);
+});
+
+test("README summaries skip code fences before paragraph and length limits, even when unclosed", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-readme-fences-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "package.json"), "{}");
+  const safe = "Warehouse inventory import.";
+  const code = "const rawCustomer = 'synthetic-value';";
+  const cases = [
+    ["```ts\n" + code + "\n\n```", undefined],
+    ["~~~js\n" + code.repeat(12) + "\n~~~\n\n" + safe, safe],
+    ["   ````ts\n```\n" + code + "\n`````\n" + safe, safe],
+    ["```ts\n- ```\n" + code + "\n```\n" + safe, safe],
+    ["```ts\n    ```\n" + code + "\n```\n" + safe, safe],
+    ["~~~\n" + code + "\n\n" + safe, undefined],
+    [safe + "\n```ts\n" + code, safe],
+  ] as const;
+  for (const [markdown, expected] of cases) {
+    await fs.writeFile(path.join(root, "README.md"), "# Demo\n\n" + markdown);
+    const result = await scanLocalProjectDirectory({ directoryPath: root, allowedRootOverride: root });
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-value|rawCustomer/);
+    assert.equal(result.projects[0]?.readmeSummary, expected);
+  }
+});
+
+test("the README excerpt omits credentials before stripping Markdown", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "bm-readme-guard-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "package.json"), "{}");
+  for (const line of ["OPENAI_API_KEY=synthetic-value", "Authorization: Bearer synthetic-value", "密码：synthetic-value",
+    "postgresql://user:synthetic-value@localhost/warehouse", "client_secret: synthetic-value", "password = 'synthetic-value'",
+    "-----BEGIN PRIVATE KEY-----\nsynthetic-value\n-----END PRIVATE KEY-----"]) {
+    await fs.writeFile(path.join(root, "README.md"), "# Demo\n\nWarehouse API.\n" + line);
+    const result = await scanLocalProjectDirectory({ directoryPath: root, allowedRootOverride: root });
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-value/);
   }
 });
 
@@ -252,7 +438,7 @@ test("scanLocalProjectDirectory v2 extracts languageBreakdown, Git timeline & di
   }
 });
 
-test("Host freeChatActions and readCardDraft allow newAddition only when sourceProjectId is explicitly granted in harvestedProjects", async () => {
+test("Host freeChatActions and readCardDraft require a unique verified project and an unambiguous target for newAddition", async () => {
   const { freeChatActions } = await import("../src/kernel/free-chat.js");
   const { readCardDraft } = await import("../src/kernel/chat-decision.js");
   const { readDeliveryPlan } = await import("../src/kernel/chat-delivery.js");
@@ -324,6 +510,9 @@ test("Host freeChatActions and readCardDraft allow newAddition only when sourceP
           kind: "new_project" as const,
           sourceProjectId: "repo-fms-granted",
           projectTitleZh: "FMS 车队调度仿真平台",
+          roleTitleZh: "开发者",
+          periodStart: "2025-03",
+          periodEnd: "present",
         },
         proposedZh: "在合成地图场景中通过自动化测试验证多车调度与避让机制。",
         rationale: "增补高价值遗漏项目。",
@@ -334,24 +523,38 @@ test("Host freeChatActions and readCardDraft allow newAddition only when sourceP
   const drafted = readCardDraft(typeTask, plan, authorizedCard);
   assert.equal(drafted.proposedReply.actions?.[0]?.type, "resume_refactor_plan");
 
-  const unauthorizedCard = {
-    ...authorizedCard,
-    modules: [
-      {
-        ...authorizedCard.modules[0]!,
-        newAddition: {
-          kind: "new_project" as const,
-          sourceProjectId: "repo-NOT-granted",
-        },
-      },
-    ],
-  };
+  const context = typeTask.conversation.context;
+  const project = context.harvestedProjects[0]!;
+  const { sourceVerified: _verified, ...missingFlag } = project;
+  const addition = authorizedCard.modules[0]!.newAddition;
+  const claim = { kind: "new_claim" as const, sourceProjectId: project.id, experienceId: "exp-1" };
+  const cardFor = (newAddition: ResumeRefactorNewAddition) => ({
+    ...authorizedCard, modules: [{ ...authorizedCard.modules[0]!, newAddition }],
+  });
+  assert.doesNotThrow(() => readCardDraft(typeTask, plan, cardFor(claim)));
 
-  const sanitizedActions = freeChatActions(typeTask, { kind: "reply", content: "ok", actions: [unauthorizedCard] });
-  const modAfterHost = sanitizedActions?.[0]?.type === "resume_refactor_plan" ? sanitizedActions[0].modules[0] : undefined;
-  assert.equal(modAfterHost?.newAddition, undefined, "Host must strip ungranted newAddition");
-  assert.throws(
-    () => readCardDraft(typeTask, plan, unauthorizedCard),
-    /unverified_delivery_evidence/,
-  );
+  function rejectAddition(harvestedProjects: HarvestedProjectEvidence[], proposed: ResumeRefactorNewAddition, experiences = context.resumeEditContext.experiences) {
+    const task = {
+      ...typeTask,
+      conversation: { ...typeTask.conversation, context: {
+        harvestedProjects, resumeEditContext: { ...context.resumeEditContext, experiences },
+      } },
+    };
+    const card = cardFor(proposed);
+    const [action] = freeChatActions(task, { kind: "reply", content: "ok", actions: [card] })!;
+    assert.ok(action?.type === "resume_refactor_plan");
+    assert.equal(action.modules[0]?.newAddition, undefined, "unbound additions must become read-only");
+    assert.throws(() => readCardDraft(task, plan, card), /unverified_delivery_evidence/);
+  }
+
+  for (const proposed of [addition, claim]) {
+    rejectAddition([{ ...project, id: "other" }], proposed);
+    rejectAddition([{ ...project, sourceVerified: false }], proposed);
+    rejectAddition([missingFlag], proposed);
+    rejectAddition([project, missingFlag], proposed);
+    rejectAddition([project, { ...project, relativePath: "other" }], proposed);
+  }
+  rejectAddition([project], { ...addition, experienceId: "exp-1" });
+  rejectAddition([project], { ...claim, experienceId: "unshared" });
+  rejectAddition([project], claim, [...context.resumeEditContext.experiences, ...context.resumeEditContext.experiences]);
 });

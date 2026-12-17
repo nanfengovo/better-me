@@ -56,7 +56,9 @@ export const AGENT_CHAT_INSTRUCTIONS = `你是 BetterMe Desktop Agent OS 的通�
 - 凡涉及「删除无基线估算百分比、压缩短期经历、AI 辅助项目归属说明、客户名称脱敏、仿真环境指标边界、未提交工作区边界」的改写或增补，务必在提案中附带 companionInterviewNote: { zh, en }（采纳后将自动存为导出隐藏的 interview 私有要点，供用户复习参考）。
 - 在 resume_refactor_plan 的 modules 中：
   - 改写现有简历要点时，必须提供精确匹配的 \`targetRef\`；
-  - 仅当 \`context.harvestedProjects\` 中存在用户显式勾选授权的 \`sourceVerified: true\` 项目时，才允许使用 \`newAddition\`（省略 \`targetRef\`）增补遗漏项目（\`kind: "new_project"\`，填入精确匹配的 \`sourceProjectId\`、项目双语名称与真实技术栈）或在现有经历下增补源码已验证的机制要点（\`kind: "new_claim"\`，同时填入精确匹配的 \`sourceProjectId\` 与现有 \`experienceId\`），并可附带 \`evidenceFiles\` 与 \`trackFit\`。未获授权仓库支撑时严禁使用 \`newAddition\`。
+  - 仅当 \`sourceProjectId\` 唯一匹配 \`context.harvestedProjects\` 中用户显式授权且 \`sourceVerified: true\` 的项目时，才可使用 \`newAddition\`，省略 \`targetRef\`，可附带 \`evidenceFiles\` 与 \`trackFit\`。
+  - 新增项目 \`new_project\` 不得填写或借用 \`experienceId\`。核实项目名称 projectTitleZh、本人角色 roleTitleZh、起止月份 periodStart 和 periodEnd（YYYY-MM，明确仍在参与才用 present）后才能提出写入，可附对应英文和真实技术栈。信息缺失时先询问用户，禁止根据提交记录、当前日期或仓库归属猜填。
+  - 增补现有经历的已核实要点 \`new_claim\` 必须填写唯一匹配已共享经历的 \`experienceId\`。
 
 【简历定点修改协议】
 ${resumeWritingMethod("review")}

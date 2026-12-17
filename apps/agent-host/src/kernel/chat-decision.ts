@@ -107,7 +107,7 @@ function cardText(value: unknown): string[] {
 function cardEvidence(card: AgentActionCard) {
   if (card.type === "visual_artifact") return [...card.chart.axes.map(axis => axis.label), card.title];
   if (card.type === "resume_refactor_plan" && card.modules.some(row => !row.targetRef && !row.newAddition)) {
-    throw new DeliveryGap("unverified_delivery_evidence", "Each proposed edit requires an authorized source field and exact targetRef.");
+    throw new DeliveryGap("unverified_delivery_evidence", "Use an exact shared targetRef for edits. Additions require a unique, shared sourceVerified project ID. Include a shared experienceId only for new_claim.");
   }
   const items = cardText(card);
   if (!items.length) throw new DeliveryGap("invalid_delivery_item", "The card must contain usable content.");

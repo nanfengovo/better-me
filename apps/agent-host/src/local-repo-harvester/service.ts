@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import dns from "node:dns/promises";
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -122,11 +123,14 @@ const PACKAGE_STACK_RULES: Array<{ re: RegExp; label: string }> = [
   { re: /^redis$|^ioredis$|^stackexchange\.redis/i, label: "Redis" },
 ];
 
-interface MechanismRule {
+interface Mechanism {
   category: HarvestedEngineeringSignalCategory;
   label: string;
   summary: string;
   domainTag: string;
+}
+
+interface MechanismRule extends Mechanism {
   pathPattern: RegExp;
   contentPattern: RegExp;
   minMatches: number;
@@ -211,26 +215,74 @@ const MECHANISM_RULES: readonly MechanismRule[] = [
   },
 ];
 
+const BATCH_DEDUP: Mechanism = {
+  category: "idempotency_conflict", domainTag: "backend-reliability",
+  label: "批内去重", summary: "逐条处理时检查已见键，跳过重复项并记录新键。请核对键的组成和去重范围。",
+};
+const BATCH_VALIDATION: Mechanism = {
+  category: "field_tooling_simulation", domainTag: "backend-reliability",
+  label: "导入校验与错误行定位", summary: "发现逐行校验及记录错误行号的分支。请核对校验条件、行号偏移和失败后的处理。",
+};
+
+/** Only inspect executable-looking tokens. Comments, messages and example
+ * strings frequently describe features which were never implemented. */
+function implementationTokens(content: string): string {
+  return content.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|\/\/[^\n\r]*|<!--[\s\S]*?-->|^[ \t]*(?:#(?!\[test\])|--).*$/gm, " ");
+}
+
+/** Conservative JS/TS loop patterns, bounded to one block. A Set by itself
+ * is not evidence of duplicate suppression, let alone durable idempotency. */
+function batchMechanisms(code: string): Mechanism[] {
+  const found = new Set<Mechanism>();
+  for (const loop of code.matchAll(/\bfor\s*\(\s*(?:const|let|var)\s+[\w$,\s[\]]{1,100}\s+of\s+[\w$.]{1,120}(?:\(\))?\s*\)\s*\{/g)) {
+    if (!/(?:row|record|batch|line)s?\b/i.test(loop[0])) continue;
+    const start = loop.index + loop[0].length;
+    let end = start, depth = 1;
+    for (; end < Math.min(start + 3000, code.length); end++) {
+      if (code[end] === "{") depth++;
+      if (code[end] === "}" && --depth === 0) break;
+    }
+    if (depth !== 0) continue;
+    const block = code.slice(start, end);
+    // Ignore simple object arguments (e.g. an error detail) inside duplicate guards.
+    const flow = block.replace(/\(\s*\{[^{}]{0,160}\}\s*\)/g, "()");
+    const guard = /\bif\s*\(\s*(\w+)\.has\(\s*([\w.]+)\s*\)\s*\)\s*(?:\{[^{}]{0,320})?\bcontinue\b\s*;?\s*\}?\s*\1\.add\(\s*\2\s*\)/.exec(flow);
+    // A collection cleared or rebound inside this loop cannot reliably remember previous rows.
+    if (guard && !new RegExp("\\b" + guard[1] + "\\s*(?:=(?!=)|\\.clear\\s*\\(|:[^;{}]{1,80}=)").test(flow)) {
+      found.add(BATCH_DEDUP);
+    }
+    const rejections = /\bif\s*\(([^{};]{1,300})\)\s*\{\s*([\w.]+)\.push\(\s*\{([^{}]{1,240})\}\s*\)\s*;?\s*continue\b/g;
+    for (const [, condition = "", target = "", detail = ""] of block.matchAll(rejections)) {
+      if (!/error|issue|reject|invalid|failure|violation|problem|badRow/i.test(target)) continue;
+      if (!/is(?:SafeInteger|Integer|Finite|NaN|Valid)|[<>]|[!=]==?/i.test(condition)) continue;
+      if (/\b(?:line|row|rowNumber|lineNumber|rowIndex)\s*:\s*\w+/i.test(detail)) found.add(BATCH_VALIDATION);
+    }
+  }
+  return [...found];
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function redactSensitiveTerms(raw: string, redactTerms: readonly string[] = []): string {
-  let text = raw
+  const text = raw
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[redacted-email]")
     .replace(/(?:\+?\d{1,3}[\s-]?)?(?:1[3-9]\d{9}|\d{3}[\s.-]\d{4}[\s.-]\d{4})/g, "[redacted-phone]");
-  for (const term of redactTerms) {
-    const clean = term.trim();
-    if (clean.length >= 2) {
-      text = text.replace(new RegExp(escapeRegExp(clean), "gi"), "[客户已脱敏]");
-    }
-  }
-  return text;
+  // Prefer longer overlapping terms and never run another rule on the replacement.
+  const terms = redactTerms.map(term => term.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
+  return terms.length ? text.replace(new RegExp(terms.map(escapeRegExp).join("|"), "gi"), "[客户已脱敏]") : text;
 }
 
+const CREDENTIAL_MARKER =
+  /(?:api[ _-]?key|token|password|passwd|secret|authorization|密码|密钥|令牌)["'`*\s]*[:：=]|\bBearer\s+\S+|:\/\/[^/\s]+:[^/\s]+@|BEGIN [A-Z ]*PRIVATE KEY|\b(?:sk-|gh[pousr]_|github_pat_|glpat-)[\w-]{12,}/i;
+
 function sanitizeSummaryText(raw: string, redactTerms: readonly string[] = []): string {
+  // Omit the entire paragraph if it contains a credential. Markdown removal can
+  // split field names, while masking just one word can expose multiline values.
+  if (CREDENTIAL_MARKER.test(raw)) return "";
   const text = redactSensitiveTerms(
-    raw
+    redactSensitiveTerms(raw, redactTerms)
       .replace(/```[\s\S]*?```/g, " ")
       .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
       .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
@@ -250,8 +302,24 @@ function sanitizeEvidenceRelativePath(relPath: string, redactTerms: readonly str
 function extractFirstReadmeParagraph(markdown: string, redactTerms: readonly string[]): string | undefined {
   const lines = markdown.split(/\r?\n/);
   const paragraphLines: string[] = [];
+  let fence: string | undefined;
   for (const line of lines) {
     const trimmed = line.trim();
+    // Exclude fenced blocks before blank lines or the length cap can split them.
+    // An unclosed fence consumes the rest of the file, including any blank lines.
+    if (fence) {
+      const closing = line.match(/^ {0,3}(\x60{3,}|~{3,})[ \t]*$/)?.[1];
+      if (closing?.startsWith(fence)) fence = undefined;
+      continue;
+    }
+    const marker = trimmed.match(/^(?:>\s*)*(?:(?:[-+*]|\d+[.)])\s+)?(\x60{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (paragraphLines.length) break;
+      fence = marker;
+      continue;
+    }
+    if (/^(?: {4}|\t)/.test(line)) continue;
+    if (CREDENTIAL_MARKER.test(trimmed)) return undefined;
     if (!trimmed) {
       if (paragraphLines.length > 0) break;
       continue;
@@ -266,18 +334,26 @@ function extractFirstReadmeParagraph(markdown: string, redactTerms: readonly str
   return summary.length >= 8 ? summary : undefined;
 }
 
-function sanitizePublicRepoUrl(rawUrl: string | undefined): string | undefined {
-  if (!rawUrl) return undefined;
-  const cleaned = rawUrl.trim().replace(/^git\+/, "").replace(/\.git$/i, "");
+function sanitizePublicRepoUrl(rawUrl: string | undefined, redactTerms: readonly string[]): string | undefined {
+  if (typeof rawUrl !== "string" || !rawUrl) return undefined;
+  const cleaned = rawUrl.trim().replace(/^git\+/, "");
   const sshMatch = cleaned.match(/^git@(github\.com|gitlab\.com):([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/i);
   const candidate = sshMatch ? `https://${sshMatch[1]}/${sshMatch[2]}` : cleaned;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "https:") return undefined;
-    if (parsed.username || parsed.password) return undefined;
+    if (parsed.username || parsed.password || parsed.port) return undefined;
     const host = parsed.hostname.toLowerCase();
     if (host !== "github.com" && host !== "gitlab.com" && host !== "gitee.com") return undefined;
-    return parsed.toString();
+    // Only expose repository coordinates. A remote can include access tokens,
+    // private referrals and fragments or encode a redacted customer in its path.
+    const slug = decodeURIComponent(parsed.pathname).replace(/\/$/, "").replace(/\.git$/i, "");
+    const segments = slug.slice(1).split("/");
+    if (segments.length < 2 || (host !== "gitlab.com" && segments.length !== 2)) return undefined;
+    if (segments.some(segment => !/^[\p{L}\p{N}_.-]+$/u.test(segment) || /^\.+$/.test(segment))) return undefined;
+    const url = parsed.origin + slug;
+    if (CREDENTIAL_MARKER.test(url) || redactSensitiveTerms(url, redactTerms) !== url) return undefined;
+    return new URL(url).href;
   } catch {
     return undefined;
   }
@@ -409,7 +485,7 @@ async function runGitReadOnly(folderPath: string, args: readonly string[]): Prom
 
 async function inspectGitActivity(folderPath: string): Promise<HarvestedGitActivity | undefined> {
   try {
-    await fs.lstat(path.join(folderPath, ".git"));
+    if ((await fs.lstat(path.join(folderPath, ".git"))).isSymbolicLink()) return undefined;
   } catch {
     return undefined;
   }
@@ -452,6 +528,7 @@ async function analyzeTestsAndMechanisms(
   detectedStack: Set<string>,
   redactTerms: readonly string[],
 ): Promise<{
+  sourceVerified: boolean;
   testEvidence?: HarvestedTestEvidence;
   engineeringSignals: HarvestedEngineeringSignal[];
   domainTags: string[];
@@ -467,6 +544,8 @@ async function analyzeTestsAndMechanisms(
   for (const testFile of inventory.candidateTestFiles.slice(0, 36)) {
     const content = await readSafeSmallText(testFile.absPath, 48_000);
     if (!content) continue;
+    const code = implementationTokens(content);
+    if (!code.trim()) continue;
     if (/\bxunit\b|\[(?:Fact|Theory)\b/.test(content)) frameworks.add("xUnit");
     if (/\bNUnit\.Framework\b|\[TestCase\b/.test(content)) frameworks.add("NUnit");
     if (/\bMicrosoft\.VisualStudio\.TestTools\.UnitTesting\b|\[TestMethod\b/.test(content)) frameworks.add("MSTest");
@@ -475,10 +554,10 @@ async function analyzeTestsAndMechanisms(
     if (/\bfrom\s+["']@playwright\/test["']/.test(content)) frameworks.add("Playwright");
     if (/\bimport\s+pytest\b/.test(content)) frameworks.add("Pytest");
 
-    const csharpCases = content.match(/\[(?:Fact|Theory|Test|TestMethod)\b/g)?.length ?? 0;
-    const jsCases = content.match(/\b(?:test|it)\s*\(/g)?.length ?? 0;
-    const pyCases = content.match(/\bdef\s+test_[A-Za-z0-9_]+/g)?.length ?? 0;
-    const goRustCases = (content.match(/\bfunc\s+Test[A-Z]/g)?.length ?? 0) + (content.match(/#\[test\]/g)?.length ?? 0);
+    const csharpCases = code.match(/\[(?:Fact|Theory|Test|TestMethod)\b/g)?.length ?? 0;
+    const jsCases = code.match(/(?<![\w$.])(?:test|it)\s*\(/g)?.length ?? 0;
+    const pyCases = code.match(/\bdef\s+test_[A-Za-z0-9_]+/g)?.length ?? 0;
+    const goRustCases = (code.match(/\bfunc\s+Test[A-Z]/g)?.length ?? 0) + (code.match(/#\[test\]/g)?.length ?? 0);
     testCaseCount += csharpCases + jsCases + pyCases + goRustCases;
 
     if (/\bp95\b|\bp99\b|<\s*\d+\s*ms\b|elapsed\w*\s*[<≤]/i.test(content)) {
@@ -494,17 +573,18 @@ async function analyzeTestsAndMechanisms(
 
   const signalBuckets = new Map<
     HarvestedEngineeringSignalCategory,
-    { rule: MechanismRule; files: string[]; score: number }
+    { rule: Mechanism; files: string[]; score: number }
   >();
 
-  const filesToInspect = [
-    ...inventory.candidateSourceFiles.slice(0, 52),
-    ...inventory.candidateTestFiles.slice(0, 12).map((f) => ({ ...f, priority: 1 })),
-  ];
+  let sourceVerified = false;
 
-  for (const file of filesToInspect) {
-    const content = await readSafeSmallText(file.absPath, 48_000);
-    if (!content) continue;
+  for (const file of inventory.candidateSourceFiles.slice(0, 52)) {
+    const raw = await readSafeSmallText(file.absPath, 48_000);
+    const content = raw && implementationTokens(raw);
+    if (!content || !/[\p{L}\d_$]/u.test(content)) continue;
+    // Verify readable implementation structure only. Tests and manifests still
+    // provide discovery leads, but cannot establish a project or its authorship.
+    sourceVerified = true;
 
     if (/\bnavigator\.storage\.getDirectory\b|\bopfs\b/i.test(content)) {
       detectedStack.add("OPFS");
@@ -513,19 +593,26 @@ async function analyzeTestsAndMechanisms(
       detectedStack.add("SQLite WASM");
     }
 
+    const safeRel = sanitizeEvidenceRelativePath(file.relPosix, redactTerms);
+    const addSignal = (rule: Mechanism, score: number) => {
+      const existing = signalBuckets.get(rule.category);
+      // Keep the more specific structural signal and only the files behind it.
+      if (existing && existing.rule !== rule && "contentPattern" in rule) return;
+      const bucket = existing?.rule === rule ? existing : { rule, files: [] as string[], score: 0 };
+      bucket.score += score;
+      if (bucket.files.length < 4 && !bucket.files.includes(safeRel)) bucket.files.push(safeRel);
+      signalBuckets.set(rule.category, bucket);
+    };
+    if (/\.[cm]?[jt]sx?$/i.test(file.relPosix)) {
+      for (const signal of batchMechanisms(content)) addSignal(signal, 3);
+    }
     for (const rule of MECHANISM_RULES) {
       const pathHit = rule.pathPattern.test(file.relPosix) ? 1 : 0;
       rule.contentPattern.lastIndex = 0;
       const contentHits = content.match(rule.contentPattern)?.length ?? 0;
       if (contentHits + pathHit < rule.minMatches || contentHits === 0) continue;
 
-      const existing = signalBuckets.get(rule.category) ?? { rule, files: [], score: 0 };
-      existing.score += contentHits + pathHit * 2;
-      const safeRel = sanitizeEvidenceRelativePath(file.relPosix, redactTerms);
-      if (!existing.files.includes(safeRel) && existing.files.length < 4) {
-        existing.files.push(safeRel);
-      }
-      signalBuckets.set(rule.category, existing);
+      addSignal(rule, contentHits + pathHit * 2);
     }
   }
 
@@ -552,7 +639,7 @@ async function analyzeTestsAndMechanisms(
         }
       : undefined;
 
-  return { testEvidence, engineeringSignals, domainTags };
+  return { sourceVerified, testEvidence, engineeringSignals, domainTags };
 }
 
 function computeEngineeringDepthScore(params: {
@@ -674,7 +761,7 @@ async function inspectProjectFolder(
           projectName = pkg.name.trim();
         }
         const repoRaw = typeof pkg.repository === "string" ? pkg.repository : pkg.repository?.url;
-        publicRepoUrl = sanitizePublicRepoUrl(repoRaw);
+        publicRepoUrl = sanitizePublicRepoUrl(repoRaw, redactTerms);
         const deps = [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})];
         for (const dep of deps) {
           if (/^typescript$/i.test(dep)) {
@@ -706,10 +793,10 @@ async function inspectProjectFolder(
   if (hasCargo || (inventory.languageBreakdown["Rust"] ?? 0) > 0) stack.add("Rust");
   if (hasGoMod || (inventory.languageBreakdown["Go"] ?? 0) > 0) stack.add("Go");
 
-  if (!publicRepoUrl) {
+  if (!publicRepoUrl && entries.some(entry => entry.name === ".git" && entry.isDirectory())) {
     const gitConfig = await readSafeSmallText(path.join(folderPath, ".git", "config"), 16_000);
     const originUrl = gitConfig?.match(/\[remote\s+"origin"\][\s\S]*?url\s*=\s*([^\r\n]+)/i)?.[1];
-    publicRepoUrl = sanitizePublicRepoUrl(originUrl);
+    publicRepoUrl = sanitizePublicRepoUrl(originUrl, redactTerms);
   }
 
   const [gitActivity, analysis] = await Promise.all([
@@ -737,13 +824,15 @@ async function inspectProjectFolder(
 
   const rel = path.relative(rootRealPath, folderPath) || ".";
   return {
-    id: `repo-${Buffer.from(rel === "." ? projectName : rel).toString("base64url").slice(0, 24)}`,
-    name: sanitizeSummaryText(projectName, redactTerms) || "Local Project",
+    // Use the canonical project directory across scan roots. Legacy truncated
+    // path IDs are ambiguous and must never silently grant a new selection.
+    id: `repo-v2-${createHash("sha256").update(folderPath).digest("hex")}`,
+    name: sanitizeSummaryText(projectName, redactTerms).slice(0, 160) || "Local Project",
     relativePath: sanitizeEvidenceRelativePath(rel, redactTerms) || ".",
     detectedStack: [...stack].slice(0, 18),
     ...(readmeSummary ? { readmeSummary } : {}),
     ...(publicRepoUrl ? { publicRepoUrl } : {}),
-    sourceVerified: true,
+    sourceVerified: analysis.sourceVerified,
     sourceFileCount: inventory.sourceFileCount,
     ...(Object.keys(inventory.languageBreakdown).length > 0 ? { languageBreakdown: inventory.languageBreakdown } : {}),
     ...(gitActivity ? { gitActivity } : {}),
@@ -874,7 +963,7 @@ export async function scanLocalProjectDirectory(params: {
     .slice(0, 24);
 
   return {
-    rootPath: `~/${relToHome}`,
+    rootPath: `~/${redactSensitiveTerms(relToHome, redactTerms)}`,
     projects,
   };
 }
