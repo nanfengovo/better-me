@@ -4,10 +4,30 @@ import { canRestoreCareerTask, careerAnswerKey } from "../../lib/career-task-ses
 import { careerRunCommand } from "../../lib/career-task-run";
 import { dispatchWithCareerCheckpoint } from "../../lib/career-task-checkpoint";
 import { assertTaskScope, taskCreatePayload } from "../../services/agent-task-scope";
+import { CareerTaskError } from "../../services/career-task-client";
 import type { TaskSessionProps } from "./types";
 import type { TaskSession } from "./useTaskSession";
 import type { TaskSetup } from "./useTaskSetup";
 import type { TaskAuthorization } from "./useTaskAuthorization";
+
+// These Host errors are raised before admitting a career task. A generic
+// 4xx is not sufficient: interaction_lease_invalid can also follow a save
+// when the HTTP route rechecks the lease before sending its acknowledgement.
+function careerCreateRejected(error: unknown): boolean {
+  if (!(error instanceof CareerTaskError)) return false;
+  switch (error.code) {
+    case "invalid_task_request":
+      return error.status === 400;
+    case "request_body_too_large":
+      return error.status === 413;
+    case "writing_text_only_no_directory":
+    case "writing_text_only_no_tools":
+    case "career_investigation_questions_invalid":
+      return error.status === 422;
+    default:
+      return false;
+  }
+}
 
 /** Dispatch only the command covered by the current grant, including after a delayed checkpoint. */
 export function taskExecution(props: TaskSessionProps, session: TaskSession, setup: TaskSetup, access: TaskAuthorization, t: UiTranslator) {
@@ -33,8 +53,11 @@ export function taskExecution(props: TaskSessionProps, session: TaskSession, set
   const { model, allowed, localStart, localModelDigest, localAnswer, runtimeMatches, scopeToken, isCurrent } = access;
 
   return (confirmedAnswer?: string) =>
-    act(t("提交", "submitting"), async () => {
+    act(t("提交", "submitting"), async (requireReconciliation) => {
       let current = taskRef.current;
+      // No first create has been sent yet. Keep a prior uncertain attempt
+      // conservative even if this attempt fails before dispatch.
+      requireReconciliation(Boolean(current || candidate.current));
       if (!isCurrent() || !!current !== !!task) throw Error("任务或授权内容已变化，请重新核对。");
       const fingerprint = current?.sharedWorkspace ? current.resume.sourceFingerprint : sourceFingerprint;
       if (!allowed || !model.runtime || !model.binding || !fingerprint) throw Error("请先核对本次资料与模型并授权。");
@@ -86,10 +109,13 @@ export function taskExecution(props: TaskSessionProps, session: TaskSession, set
           },
           dispatch: (request) => {
             candidate.current = { token: scopeToken, key };
+            requireReconciliation(true);
             return client.create(request);
           },
+          isDefinitiveRejection: careerCreateRejected,
           onRejected: () => {
             candidate.current = undefined;
+            requireReconciliation(false);
           },
         });
         if (!created) return;

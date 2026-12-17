@@ -186,19 +186,20 @@ export function useTaskSession(props: TaskSessionProps) {
     };
   }, [scope, client, t]);
 
-  async function act(label: string, action: () => Promise<void>, mutates = true) {
+  async function act(label: string, action: (requireReconciliation: (required: boolean) => void) => Promise<void>, mutates = true) {
     if (lock.current) return;
     lock.current = true;
+    let reconcileOnFailure = mutates;
     setWorking(label);
     setError("");
     setNotice("");
     try {
       scope.lease.assert();
-      await action();
+      await action((required) => { reconcileOnFailure = required; });
     } catch (e) {
       if (alive.current) {
         setError(reason(e, t));
-        if (mutates) setUncertain(true);
+        if (reconcileOnFailure) setUncertain(true);
       }
     } finally {
       lock.current = false;

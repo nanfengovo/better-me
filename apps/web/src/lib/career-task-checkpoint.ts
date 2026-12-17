@@ -12,6 +12,7 @@ export type CareerCheckpointCommand<Request, Result> = {
   retain?: (reference: string, registerRollback: (release: ReleaseCheckpoint) => void) => Promise<string | undefined>;
   prepare: (historyId?: string) => Request;
   dispatch: (request: Request) => Promise<Result>;
+  isDefinitiveRejection?: (error: unknown) => boolean;
   onRejected: () => void;
 };
 
@@ -41,7 +42,7 @@ export async function dispatchWithCareerCheckpoint<Request, Result>(
     try {
       return await command.dispatch(request);
     } catch (error) {
-      if (!command.retry && checkpointRejected(error)) {
+      if (!command.retry && (command.isDefinitiveRejection ?? checkpointRejected)(error)) {
         keep = false;
         command.onRejected();
       }

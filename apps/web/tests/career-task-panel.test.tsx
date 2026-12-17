@@ -1333,14 +1333,17 @@ test("semantic review unavailable and partial states render clear warnings in Ch
   assert.match(win.document.body.textContent!, /did not cover 1 sentence\(s\) \(the task tool quota ran out\)/);
 });
 
-for (const mode of ["invalid", "rejected", "uncertain"] as const) {
+for (const mode of ["invalid", "rejected", "uncertain", "conflict", "lease", "malformed"] as const) {
   test(`task checkpoint retention when creation is ${mode}`, async () => {
     let retained = 0, released = 0, submitted = 0;
     await mount({
       list: async () => [],
       create: async () => {
         submitted++;
-        if (mode === "rejected") throw new CareerTaskError("invalid", 422, "invalid_task_request");
+        if (mode === "rejected") throw new CareerTaskError("invalid", 400, "invalid_task_request");
+        if (mode === "conflict") throw new CareerTaskError("duplicate", 409, "idempotency_conflict");
+        if (mode === "lease") throw new CareerTaskError("expired", 403, "interaction_lease_invalid");
+        if (mode === "malformed") throw new CareerTaskError("unreadable", 201, "invalid_response");
         throw new CareerTaskError("offline", undefined, "outcome_unknown");
       },
     }, {
@@ -1357,8 +1360,91 @@ for (const mode of ["invalid", "rejected", "uncertain"] as const) {
     assert.equal(submitted, mode === "invalid" ? 0 : 1);
     assert.equal(retained, mode === "invalid" ? 0 : 1);
     assert.equal(released, mode === "rejected" ? 1 : 0);
+    assert.equal(button(/授权并启动/).disabled, mode !== "invalid" && mode !== "rejected");
   });
 }
+
+test("a refused first creation permits a manually corrected retry under a new command key", async () => {
+  const keys: string[] = [];
+  let created: CareerTask | undefined, runs = 0;
+  await mount({
+    list: async () => [],
+    create: async input => {
+      keys.push(input.idempotencyKey);
+      if (keys.length === 1) throw new CareerTaskError("invalid", 400, "invalid_task_request");
+      const agreement = resumeFixtureInput(input as CareerTaskInput);
+      created = {
+        ...reviewFixture({ status: "ready", draft: undefined, evidence: [], facts: [] }),
+        ...agreement,
+        directories: [],
+      };
+      return created;
+    },
+    run: async () => {
+      assert.ok(created);
+      runs++;
+      return { ...created, status: "paused", revision: created.revision + 1 };
+    },
+  });
+  await check(/合成标题/);
+  await check(/允许本任务/);
+  await click(/授权并启动/);
+  assert.equal(keys.length, 1);
+  assert.equal(runs, 0);
+  await fill(/交付目标/, "只改合成标题，保留其他字段");
+  await check(/允许本任务/);
+  await click(/授权并启动/);
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1]);
+  assert.equal(runs, 1);
+});
+
+test("a rejected retry of an uncertain creation keeps the same command key and stays locked", async () => {
+  const keys: string[] = [];
+  await mount({
+    list: async () => [],
+    create: async input => {
+      keys.push(input.idempotencyKey);
+      if (keys.length === 1) throw new CareerTaskError("offline", undefined, "outcome_unknown");
+      throw new CareerTaskError("invalid", 400, "invalid_task_request");
+    },
+  });
+  await check(/合成标题/);
+  await check(/允许本任务/);
+  await click(/授权并启动/);
+  assert.equal(button(/授权并启动/).disabled, true);
+  await click(/刷新状态/);
+  await click(/授权并启动/);
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(button(/授权并启动/).disabled, true);
+});
+
+test("a rejected start after a confirmed create never unlocks the existing task as a pre-create rejection", async () => {
+  let created: CareerTask | undefined, runs = 0;
+  await mount({
+    list: async () => [],
+    create: async input => {
+      const agreement = resumeFixtureInput(input as CareerTaskInput);
+      created = {
+        ...reviewFixture({ status: "ready", draft: undefined, evidence: [], facts: [] }),
+        ...agreement,
+        directories: [],
+      };
+      return created;
+    },
+    run: async () => {
+      runs++;
+      throw new CareerTaskError("invalid", 400, "invalid_task_request");
+    },
+  });
+  await check(/合成标题/);
+  await check(/允许本任务/);
+  await click(/授权并启动/);
+  assert.equal(runs, 1);
+  await check(/允许本任务/);
+  assert.equal(button(/确认资料与底座并继续/).disabled, true);
+});
 
 for (const pinnedElsewhere of [false, true]) test(`denied pin reconciles its reference with another client (pinned=${pinnedElsewhere})`, async () => {
   const current = reviewFixture({
