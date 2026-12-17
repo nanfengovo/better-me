@@ -18,6 +18,7 @@ import { useTaskAuthorization } from "./career-task/useTaskAuthorization";
 import { taskExecution } from "./career-task/taskExecution";
 import { useTaskBranches } from "./career-task/useTaskBranches";
 import { taskReview } from "./career-task/taskReview";
+import { JobPicker } from "./career-task/JobPicker";
 import { TaskAgreement } from "./career-task/TaskAgreement";
 import { ResumeFieldPicker, TaskFocus, TaskMaterials } from "./career-task/TaskSources";
 import { ContinueTask, LaunchTask, ModelActions, SetupBudget } from "./career-task/TaskRuntime";
@@ -40,6 +41,7 @@ export { CareerTaskPanel };
 function JobSession(props: CareerTaskPanelProps) {
   const { t } = useUiPreferences();
   const editionReceiver = useRef<EditionReceiver | undefined>(undefined);
+  const pickerFocusPending = useRef(false);
   const [scope] = useState(() => ({ lease: captureIdentityLease(), storage: capturePrivateStorage() }));
   const pickerKey = careerTaskSlot({ workspaceKey: props.workspaceKey, sourceResumeId: props.sourceResumeId }) + ":picker";
   const [localJob, updateLocalJob] = useState<CareerTaskPanelProps["job"]>(() => {
@@ -71,6 +73,7 @@ function JobSession(props: CareerTaskPanelProps) {
     if (pasted.success) return pasted.data;
   });
   function setLocalJob(next: CareerTaskPanelProps["job"]) {
+    pickerFocusPending.current = true;
     updateLocalJob(next);
     if (!scope.lease.ownerId || scope.lease.signal.aborted) return;
     try {
@@ -125,6 +128,7 @@ function JobSession(props: CareerTaskPanelProps) {
       job={suppliedJob}
       invalidJob={suppliedIssue && !job ? props.job : undefined}
       editionReceiver={editionReceiver}
+      pickerFocusPending={pickerFocusPending}
       client={props.client ?? defaultCareerTaskClient}
       slot={slot}
       localJob={localJob}
@@ -144,18 +148,31 @@ function TaskSession(props: TaskSessionProps) {
   const review = taskReview(props, session, access, t);
   const { task, list, busy, loading, working, notice, error, choose, refresh, sourceMatches, uncertain, client } = session;
   const { draftError } = session.drafts;
+  const scroll = useRef<HTMLDivElement>(null);
+  function focusStep(step: "job" | "materials") {
+    const target = scroll.current?.querySelector<HTMLElement>(
+      step === "job" ? "[data-ct-job-entry]" : ".ct-fields-heading",
+    );
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "nearest" });
+  }
+  useEffect(() => {
+    if (task || !props.pickerFocusPending.current) return;
+    props.pickerFocusPending.current = false;
+    focusStep(setup.hasJob ? "materials" : "job");
+  }, [props.pickerFocusPending, setup.hasJob, task]);
   const modelActions = <ModelActions activeJob={session.activeJob} onOpenAiConfig={props.onOpenAiConfig} onEditJobResume={props.onEditJobResume} />;
 
   return (
     <section className="career-task-panel" aria-label={t("职业任务", "Career task")} aria-busy={busy}>
-      <div className="ct-scroll">
+      <div ref={scroll} className="ct-scroll">
         <header className="ct-header">
           <div className="ct-header-title">
             <span className="ct-kicker">
               <ShieldCheck size={13} aria-hidden="true" />
               {t("职业任务", "Career task")}
             </span>
-            <h2>{task ? task.job.title : t("为所选岗位准备简历", "Prepare a resume for the selected job")}</h2>
+            <h2>{task ? task.job.title : t("准备岗位简历", "Prepare a tailored resume")}</h2>
           </div>
           <button
             type="button"
@@ -199,10 +216,21 @@ function TaskSession(props: TaskSessionProps) {
         <TaskFocus setup={setup} session={session} />
         {!task && (
           <>
-            <TaskAgreement panel={props} session={session} setup={setup} />
-            <ResumeFieldPicker setup={setup} sourceResumeName={props.sourceResumeName} resumeFields={props.resumeFields} />
-            <TaskMaterials setup={setup} model={access.model} busy={busy} setConsent={session.setConsent} />
-            <SetupBudget session={session} setup={setup} access={access} modelActions={modelActions} />
+            <section className="ct-card ct-job-stage">
+              <div className="ct-card-head">
+                <span className="ct-step-badge" aria-hidden="true">1</span>
+                <h3>{t("目标岗位", "Target job")}</h3>
+              </div>
+              <JobPicker picker={setup.picker} job={props.job} localJob={props.localJob} />
+            </section>
+            {setup.hasJob && (
+              <>
+                <ResumeFieldPicker setup={setup} sourceResumeName={props.sourceResumeName} resumeFields={props.resumeFields} onSelectionChange={() => session.setConsent("")} />
+                <TaskMaterials setup={setup} model={access.model} busy={busy} setConsent={session.setConsent} />
+                <TaskAgreement panel={props} session={session} setup={setup} />
+                <SetupBudget session={session} setup={setup} access={access} modelActions={modelActions} />
+              </>
+            )}
           </>
         )}
         {task && (
@@ -269,7 +297,7 @@ function TaskSession(props: TaskSessionProps) {
         )}
         <InstalledTools session={session} setup={setup} />
       </div>
-      {!task && <LaunchTask session={session} setup={setup} access={access} execute={execute} />}
+      {!task && <LaunchTask session={session} setup={setup} access={access} execute={execute} focusStep={focusStep} />}
     </section>
   );
 }

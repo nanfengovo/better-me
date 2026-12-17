@@ -152,7 +152,7 @@ test("groupCareerFields groups headline and experiences cleanly with localized t
   assert.equal(groups[1]?.items.length, 2);
 });
 
-test("in-place JD paste, select-all/group-select buttons, readiness checklist, and consent dock work end-to-end", async () => {
+test("in-place JD paste, grouped selection, scope revocation, and consent work end-to-end", async () => {
   let createdInput: CareerTaskInput | undefined;
   let started = 0;
   const client: Partial<CareerTaskClient> = {
@@ -198,8 +198,7 @@ test("in-place JD paste, select-all/group-select buttons, readiness checklist, a
   // Without a job prop or selected fields, readiness strip explicitly states what is missing.
   const readiness = () => win.document.querySelector(".ct-readiness-strip")?.textContent ?? "";
   assert.match(readiness(), /目标岗位/);
-  assert.match(readiness(), /至少勾选 1 条经历/);
-  assert.match(win.document.querySelector(".ct-runtime-name")?.textContent ?? "", /Gemini API · gemini-4-hydrogen/);
+  assert.equal(win.document.querySelector(".ct-runtime-name"), null);
 
   // Paste a JD directly in-place
   const pasteBtn = [...win.document.querySelectorAll("button")].find(b => b.textContent?.includes("粘贴 JD 原文"))!;
@@ -223,52 +222,67 @@ test("in-place JD paste, select-all/group-select buttons, readiness checklist, a
   assert.doesNotMatch(readiness(), /目标岗位/);
   assert.match(win.document.querySelector(".ct-job-card")?.textContent ?? "", /Senior Full-Stack Engineer/);
 
-  // Select all fields with 1 click (and verify no extra checkboxes were introduced beyond fields + consent + sandbox)
-  const selectAllBtn = [...win.document.querySelectorAll("button")].find(b => b.textContent?.trim() === "全选")!;
-  await settle(() => selectAllBtn.click());
-  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 4 \/ 4/);
+  assert.match(readiness(), /至少选择一条/);
+  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 0 \/ 4/);
+  const group = [...win.document.querySelectorAll<HTMLButtonElement>(".ct-group-toggle")].find(b => b.textContent?.includes("测试公司 A"))!;
+  assert.equal(group.getAttribute("aria-expanded"), "false");
+  await settle(() => group.click());
+  const field = group.closest(".ct-field-group")!.querySelector<HTMLInputElement>("input")!;
+  await settle(() => field.click());
+  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 1 \/ 4/);
+  assert.match(win.document.querySelector(".ct-consent-summary")?.textContent ?? "", /Gemini API · gemini-4-hydrogen.*1 条/);
   assert.match(readiness(), /勾选授权确认/);
 
   // Authorize and launch
   const consentLabel = [...win.document.querySelectorAll("label")].find(l => /允许本任务/.test(l.textContent ?? ""))!;
   await settle(() => consentLabel.querySelector("input")!.click());
-  assert.match(readiness(), /就绪 · 将读取 4 条简历字段/);
+  assert.match(readiness(), /就绪 · 将读取 1 条简历字段/);
+  const second = group.closest(".ct-field-group")!.querySelectorAll<HTMLInputElement>("input")[1]!;
+  await settle(() => second.click());
+  assert.equal(consentLabel.querySelector("input")?.checked, false, "changing sources requires a new explicit authorization");
+  await settle(() => second.click());
+  await settle(() => consentLabel.querySelector("input")!.click());
 
-  const launchBtn = [...win.document.querySelectorAll("button")].find(b => b.textContent?.includes("授权并启动任务"))!;
+  const launchBtn = [...win.document.querySelectorAll("button")].find(b => b.textContent?.includes("授权并开始草拟"))!;
   assert.equal(launchBtn.disabled, false);
   await settle(() => launchBtn.click());
 
   assert.equal(started, 1);
   assert.equal(createdInput?.job.title, "Senior Full-Stack Engineer");
   assert.equal(createdInput?.job.company, "Contoso Global");
-  assert.equal(createdInput?.resume.fields.length, 4);
+  assert.equal(createdInput?.resume.fields.length, 1);
 });
 
-test("selecting resume fields before pasting a JD preserves selected fields", async () => {
-  const client: Partial<CareerTaskClient> = { list: async () => [] };
-  await mount(client);
+test("preview selection is version scoped, additive, and never constitutes model consent", async () => {
+  const job = { id: "job-preview", version: "jd-1", title: "调度开发", description: "调度平台，维护权限认证" };
+  await mount({ list: async () => [] }, { job });
+  const { emitShellEvent } = await import("../src/lib/shell-bus");
+  const { writingTargetKey } = await import("../src/lib/resume-copilot");
+  const field = multiExpContext.experiences[0]!.claims[0]!;
+  const pick = { resumeId: "cv-1", fingerprint: "fp-1", key: writingTargetKey(field.targetRef) };
+  await settle(() => emitShellEvent("betterme:resume-preview-field", { ...pick, fingerprint: "old-version" }));
+  assert.equal(win.document.querySelector(".ct-preview-pick"), null);
+  await settle(() => emitShellEvent("betterme:resume-preview-field", pick));
+  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 0 \/ 4/);
+  const add = win.document.querySelector<HTMLButtonElement>(".ct-preview-pick button")!;
+  await settle(() => add.click());
+  assert.equal(add.disabled, true);
+  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 1 \/ 4/);
+  assert.equal(win.document.querySelector<HTMLInputElement>(".ct-consent-check input")?.checked, false);
+  await settle(() => emitShellEvent("betterme:resume-preview-field", { ...pick, key: writingTargetKey(multiExpContext.experiences[0]!.claims[1]!.targetRef) }));
+  await settle(() => win.document.querySelector<HTMLButtonElement>(".ct-preview-pick button")!.click());
+  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 2 \/ 4/);
+});
 
-  // Select fields first in Step 2 before setting a job in Step 1
-  const selectAllBtn = [...win.document.querySelectorAll("button")].find(b => b.textContent?.trim() === "全选")!;
-  await settle(() => selectAllBtn.click());
-  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 4 \/ 4/);
-
-  // Now paste a JD in Step 1
-  const pasteBtn = [...win.document.querySelectorAll("button")].find(b => b.textContent?.includes("粘贴 JD 原文"))!;
-  await settle(() => pasteBtn.click());
-  const setInput = (labelRe: RegExp, value: string) => {
-    const label = [...win.document.querySelectorAll("label")].find(el => labelRe.test(el.textContent ?? ""))!;
-    const control = label.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")!;
-    const proto = control.tagName === "TEXTAREA" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(control, value);
-    control.dispatchEvent(new win.Event("input", { bubbles: true }));
-  };
-  await settle(() => {
-    setInput(/岗位名称/, "Staff Platform Engineer");
-    setInput(/岗位原文 JD/, "Own distributed backend systems.");
-  });
-  const useJobBtn = [...win.document.querySelectorAll("button")].find(b => b.textContent?.includes("使用此岗位"))!;
-  await settle(() => useJobBtn.click());
-
-  assert.match(win.document.querySelector(".ct-selected-count")?.textContent ?? "", /已选 4 \/ 4/);
+test("job-first setup keeps resume and execution controls out of the initial screen", async () => {
+  let dispatches = 0;
+  await mount({ list: async () => [], create: async () => { dispatches++; throw Error("unexpected dispatch"); } });
+  const nextButton = win.document.querySelector<HTMLButtonElement>(".ct-next-action");
+  assert.equal(nextButton?.textContent?.trim(), "选择岗位");
+  assert.equal(win.document.querySelector(".ct-fields-card"), null);
+  assert.equal(win.document.querySelector(".ct-runtime-card"), null);
+  assert.equal(win.document.querySelector(".ct-consent-check"), null);
+  await settle(() => nextButton?.click());
+  assert.equal(win.document.activeElement?.textContent?.trim(), "粘贴 JD 原文");
+  assert.equal(dispatches, 0);
 });

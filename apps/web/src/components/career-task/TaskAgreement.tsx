@@ -10,7 +10,6 @@ import { ProjectMemoryPanel } from "../ProjectMemoryPanel";
 import type { TaskSessionProps } from "./types";
 import type { TaskSession } from "./useTaskSession";
 import type { TaskSetup } from "./useTaskSetup";
-import { JobPicker } from "./JobPicker";
 import { reason } from "./messages";
 
 type WritingMemory = z.infer<typeof WritingMemoryOption>;
@@ -108,14 +107,12 @@ export function TaskAgreement({
     | "sourceResumeName"
     | "onSwitchJobLanguage"
     | "resumeFields"
-    | "job"
-    | "localJob"
   >;
   session: Pick<TaskSession, "busy" | "client" | "activeJob" | "setConsent" | "setError" | "openOriginalDraft">;
   setup: TaskSetup;
 }) {
   const { t } = useUiPreferences();
-  const { workspaceKey, sourceResumeId, sourceFingerprint, sourceProjection, sourceResumeName, onSwitchJobLanguage, resumeFields, job, localJob } =
+  const { workspaceKey, sourceResumeId, sourceFingerprint, sourceProjection, sourceResumeName, onSwitchJobLanguage, resumeFields } =
     panel;
   const { busy, client, activeJob, setConsent, setError, openOriginalDraft } = session;
   const {
@@ -136,16 +133,11 @@ export function TaskAgreement({
     objective,
     setObjective,
     objectivePresets,
-    picker,
   } = setup;
   return (
-    <div className="ct-card ct-step-card">
-      <div className="ct-card-head">
-        <span className="ct-step-badge" aria-hidden="true">
-          1
-        </span>
-        <h3>{t("任务约定", "Task agreement")}</h3>
-      </div>
+    <details className="ct-card ct-disclosure ct-task-preferences" open={activeFollowUp ? true : undefined}>
+      <summary>{t("交付目标与执行方式", "Delivery objective and execution")}</summary>
+      <div className="ct-disclosure-body">
       {sourceProjection && (
         <div className="ct-delivery-target">
           <strong>{sourceResumeName}</strong>
@@ -336,7 +328,7 @@ export function TaskAgreement({
           </button>
         ))}
       </div>
-      <JobPicker picker={picker} job={job} localJob={localJob} />
-    </div>
+      </div>
+    </details>
   );
 }

@@ -569,7 +569,7 @@ test("CareerTaskPanel accepts antigravity and native multi-account runtime bindi
       };
       await checkLabel(/Engineer headline/);
       await checkLabel(/允许本任务/);
-      const startBtn = [...win.document.querySelectorAll("button")].find((b) => /授权并启动/.test(b.textContent ?? ""));
+      const startBtn = [...win.document.querySelectorAll("button")].find((b) => /授权并开始(?:草拟|取证)/.test(b.textContent ?? ""));
       assert.ok(startBtn);
       assert.equal(startBtn.disabled, false, `Start button must be enabled for selection kind=${selection.kind}`);
       await settle(() => startBtn.click());

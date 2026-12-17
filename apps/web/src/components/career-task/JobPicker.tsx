@@ -120,6 +120,7 @@ export function JobPicker({
 }) {
   const { t } = useUiPreferences();
   const activeJob = job ?? localJob;
+  const [showSaved, setShowSaved] = useState(false);
   const {
     pickerIssue,
     setPickerIssue,
@@ -148,7 +149,9 @@ export function JobPicker({
               {activeJob.company && <span>{activeJob.company}</span>}
             </div>
             <span className="ct-pill-muted">
-              {t(`JD · ${activeJob.description.trim().length} 字`, `JD · ${activeJob.description.trim().length} chars`)}
+              {activeJob.id?.startsWith("manual-") || !activeJob.id
+                ? t("粘贴原文", "Pasted description")
+                : activeJob.version ? t("收藏快照", "Saved snapshot") : t("岗位来源", "Job source")}
             </span>
             {!job && localJob && (
               <button type="button" className="ct-inline-btn" onClick={clearJob}>
@@ -158,17 +161,30 @@ export function JobPicker({
           </div>
           <details className="ct-job-snapshot">
             <summary>
-              {t("岗位快照", "Job snapshot")} · {activeJob.title} {activeJob.company}
+              {t("查看岗位原文", "View job description")}
             </summary>
             <blockquote>{activeJob.description}</blockquote>
           </details>
         </div>
       ) : (
         <div className="ct-job-empty">
-          <div className="ct-job-empty-head">
-            <Briefcase size={14} aria-hidden="true" />
-            <p>{t("请选择已收藏岗位，或粘贴岗位原文。", "Choose a saved job or paste the job description.")}</p>
+          <div className="ct-job-entry-actions">
+            <button type="button" className="ct-job-entry" aria-expanded={showSaved && !manualJobOpen} onClick={() => {
+              setManualJobOpen(false);
+              setShowSaved(!showSaved || manualJobOpen);
+            }} data-ct-job-entry={savedJobs.length > 0 ? "" : undefined}>
+              <Briefcase size={18} aria-hidden="true" />
+              <span>{t("选择已收藏岗位", "Choose a saved job")}</span>
+            </button>
+            <button type="button" className="ct-job-entry" aria-expanded={manualJobOpen} onClick={() => setManualJobOpen(!manualJobOpen)}
+              data-ct-job-entry={savedJobs.length === 0 ? "" : undefined}>
+              <FileText size={18} aria-hidden="true" />
+              <span>{t("粘贴 JD 原文", "Paste JD text")}</span>
+            </button>
           </div>
+          {showSaved && !manualJobOpen && !savedJobs.length && (
+            <p className="ct-empty-hint" role="status">{t("还没有收藏岗位，可以先粘贴岗位原文。", "No saved jobs yet. You can paste a job description instead.")}</p>
+          )}
           {pickerIssue?.id && (
             <div className="ct-alert" role="alert">
               <p>
@@ -177,7 +193,7 @@ export function JobPicker({
               <EditSavedJob jobId={pickerIssue.id} tooLong={pickerIssue.description.length > JD_LIMIT} />
             </div>
           )}
-          {savedJobs.length > 0 && (
+          {(showSaved || Boolean(pickerIssue)) && !manualJobOpen && savedJobs.length > 0 && (
             <label className="ct-job-select-label">
               <span className="ct-sr-label">{t("从机会库选择岗位", "Pick a saved job")}</span>
               <select
@@ -198,12 +214,6 @@ export function JobPicker({
               </select>
             </label>
           )}
-          <div className="ct-job-empty-actions">
-            <button type="button" className="ct-secondary-btn" onClick={() => setManualJobOpen((open) => !open)}>
-              <FileText size={13} aria-hidden="true" />
-              <span>{manualJobOpen ? t("收起 JD 输入", "Hide JD input") : t("粘贴 JD 原文", "Paste JD text")}</span>
-            </button>
-          </div>
           {manualJobOpen && (
             <div className="ct-manual-job-form">
               <div className="ct-manual-job-row">

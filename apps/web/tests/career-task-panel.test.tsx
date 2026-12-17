@@ -114,9 +114,9 @@ test("project memory requires a matching selected field and fresh consent to han
   await click(/核对并读取原文/);
   await check(/允许本任务/);
   await check(/本次用来核对本人贡献/);
-  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
   await check(/允许本任务/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.deepEqual(created?.memoryReference, record.reference);
   assert.equal(created?.resume.fields.length, 1);
   assert.ok(!JSON.stringify(created).includes(source.excerpt));
@@ -125,9 +125,10 @@ test("project memory requires a matching selected field and fresh consent to han
 test("English locale covers the career task setup and service states", async () => {
   await mount({ list: async () => [] }, {}, "en");
   assert.match(win.document.body.textContent!, /Career task/);
-  assert.match(win.document.body.textContent!, /Task agreement/);
+  assert.match(win.document.body.textContent!, /Target job/);
+  await check(/合成标题/);
   assert.match(win.document.body.textContent!, /Execution and budget/);
-  assert.match(win.document.body.textContent!, /Authorize and start task/);
+  assert.match(win.document.body.textContent!, /Authorize and begin drafting/);
   assert.doesNotMatch(win.document.body.textContent!, /职业任务|任务约定|执行与预算|授权并启动任务/);
 });
 
@@ -138,9 +139,9 @@ test("opening a task never starts a model: only the individually selected fields
     task={...resumeFixtureInput(input),revision:1,status:"ready",id:"fixture-task",ownerId:owner,createdAt:"2026-01-01T00:00:00Z",updatedAt:"2026-01-01T00:00:00Z",
       directories:[],usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],evidence:[],facts:[]};return task;
   },run:async()=>{ran++;return {...task,status:"paused",revision:2};} };
-  await mount(client); assert.equal(input,undefined); assert.equal(ran,0); assert.equal(button(/授权并启动/).disabled,true);
-  await check(/合成标题/); assert.equal(button(/授权并启动/).disabled,true);
-  await check(/允许本任务/); await click(/授权并启动/);
+  await mount(client); assert.equal(input,undefined); assert.equal(ran,0); assert.equal(button(/^选择简历材料$/).disabled,false);
+  await check(/合成标题/); assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,true);
+  await check(/允许本任务/); await click(/授权并开始(?:草拟|取证)/);
   assert.equal(ran,1); assert.equal(input!.resume.fields.length,1); assert.equal(input!.resume.fields[0]!.originalText,"合成标题");
   assert.equal(input!.workflow,"text_v1");
   assert.deepEqual(input!.toolPolicy,{allowBuild:false,installedVersionIds:[]},"building and installed versions are not implicitly granted");
@@ -166,7 +167,7 @@ test("text workflow reviews the full inventory and sends only confirmed field-sp
   await check(/合成标题/);
   await check(/不勾选的保密合成文本/);
   await check(/允许本任务/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(input?.workflow,"text_v1");
   assert.ok(win.document.querySelector(".ct-writing-plan"));
   assert.equal(win.document.querySelector("[data-writing-answer='q1']"),null);
@@ -185,9 +186,9 @@ test("writing handoff prepares exactly one anchored field and attributed stateme
   let input:CareerTaskInput|undefined,runs=0;let server:CareerTask;
   const client:Partial<CareerTaskClient>={list:async()=>[],create:async body=>{input=body as CareerTaskInput;server={...resumeFixtureInput(input),id:"ct_writing",ownerId:owner,revision:1,status:"ready",createdAt:"now",updatedAt:"now",directories:[],usage:{modelCalls:0,toolCalls:0,activeMs:0},events:[],evidence:[],facts:[]};return server;},run:async()=>{runs++;return {...server,status:"paused",revision:2};}};
   await mount(client,{initialFocus:{id:"synthetic-focus",sourceResumeId:props.sourceResumeId!,sourceFingerprint:props.sourceFingerprint!,targetRef:context.profile.headline!.targetRef,originalText:"合成标题",label:"合成标题",userStatement:"我只负责接口测试，未负责上线。"}});
-  assert.equal(input,undefined);assert.equal(runs,0);assert.equal(button(/授权并启动/).disabled,true);
+  assert.equal(input,undefined);assert.equal(runs,0);assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,true);
   assert.equal([...win.document.querySelectorAll('input[type=checkbox]')].filter(i=>(i as unknown as {checked:boolean}).checked).length,1,"only the requested field is selected, not the authorization");
-  await check(/允许本任务将以上资料/);await click(/授权并启动/);
+  await check(/允许本任务将以上资料/);await click(/授权并开始(?:草拟|取证)/);
   assert.equal(runs,1);assert.equal(input!.resume.fields.length,1);assert.equal(input!.materials.length,1);
   assert.equal(input!.materials[0]!.kind,"user_statement");assert.equal(input!.materials[0]!.text,"我只负责接口测试，未负责上线。");
   assert.ok(!JSON.stringify(input).includes("不勾选的保密合成文本"));assert.deepEqual(input!.toolPolicy,{allowBuild:false,installedVersionIds:[]});
@@ -196,16 +197,16 @@ test("writing handoff prepares exactly one anchored field and attributed stateme
 test("stale writing anchors do not select a replacement field or authorize a request",async()=>{
   let calls=0;await mount({list:async()=>[],create:async()=>{calls++;throw Error("must not send");}},{initialFocus:{id:"stale-focus",sourceResumeId:props.sourceResumeId!,sourceFingerprint:"old-fingerprint",targetRef:context.profile.headline!.targetRef,originalText:"旧标题",label:"旧原句"}});
   assert.match(win.document.body.textContent!,/旁写原稿已变化/);await check(/合成标题/);await check(/允许本任务将以上资料/);
-  assert.equal(button(/授权并启动/).disabled,true);assert.equal(calls,0);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,true);assert.equal(calls,0);
 });
 
 test("opting into task-local tool building invalidates prior consent without dispatching anything",async()=>{
   let runs=0;
   await mount({list:async()=>[],run:async()=>{runs++;throw Error("must not run");}});
   await chooseMode(/Agent 取证/);
-  await check(/合成标题/);await check(/允许本任务将以上资料/);assert.equal(button(/授权并启动/).disabled,false);
+  await check(/合成标题/);await check(/允许本任务将以上资料/);assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,false);
   await check(/允许在本任务内构建纯 JSON 工具/);
-  assert.equal(button(/授权并启动/).disabled,true,"tool policy is part of the immutable consent snapshot");assert.equal(runs,0);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,true,"tool policy is part of the immutable consent snapshot");assert.equal(runs,0);
 });
 
 for (const startAgent of [false, true]) {
@@ -228,18 +229,18 @@ for (const startAgent of [false, true]) {
     await check(/合成标题/);
     await check(/允许本任务/);
     await chooseMode(/Agent 取证/);
-    assert.equal(button(/授权并启动/).disabled, true);
+    assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
     await fill(/授权的项目目录/, "/synthetic-project");
     await check(/允许在本任务内构建纯 JSON 工具/);
     await check(/允许本任务/);
     if (!startAgent) {
       await chooseMode(/定制工作流/);
-      assert.equal(button(/授权并启动/).disabled, true);
+      assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
       assert.doesNotMatch(win.document.body.textContent!, /授权的项目目录|允许在本任务内构建纯 JSON 工具/);
       await check(/允许本任务/);
     }
     assert.equal(runs, 0);
-    await click(/授权并启动/);
+    await click(/授权并开始(?:草拟|取证)/);
     assert.equal(runs, 1);
     assert.equal(input?.workflow, startAgent ? undefined : "text_v1");
     assert.deepEqual(input?.directories.map(item => item.path), startAgent ? ["/synthetic-project"] : []);
@@ -319,6 +320,7 @@ function textValue(pattern: RegExp) {
 const anotherJob = { ...props.job!, company: "测试公司", id: "job-b", title: "物流工程师", description: "虚构的物流岗位" };
 
 async function selectSavedJob(jobId: string) {
+  if (!win.document.querySelector(".ct-job-select-label select")) await click(/选择已收藏岗位/);
   const select = win.document.querySelector('select[aria-label="从机会库选择岗位"]');
   assert.ok(select);
   await settle(() => { select.value = jobId; select.dispatchEvent(new win.Event("change", { bubbles: true })); });
@@ -551,7 +553,7 @@ test("the saved-job picker freezes one JD and the sidebar reopens exactly that l
   assert.equal(snapshot?.sourceJobId, "upstream-number");
   await check(/合成标题/);
   await check(/允许本任务将以上资料/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(created?.job.id, synthetic.job.id);
   assert.equal(created?.job.version, snapshot!.id);
   await unmount();
@@ -581,7 +583,7 @@ test("a missing model offers configuration and manual editing while keeping the 
     assert.equal(settings, "connections");
     await click(/^手动编辑岗位版$/);
     assert.deepEqual(edits, ["demo-job"]);
-    assert.equal(button(/授权并启动/).disabled, true);
+    assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
     await mount(client);
     assert.equal(checkedChoice(/合成标题/), true);
     assert.equal(checkedChoice(/允许本任务/), false);
@@ -601,7 +603,7 @@ test("empty and oversized saved JDs route to the exact opportunity before a task
     await click(/回岗位补充 JD/);
     await selectSavedJob(long.job.id);
     await click(/回岗位选择 JD 范围/);
-    assert.equal(button(/授权并启动/).disabled, true);
+    assert.equal(win.document.querySelector(".ct-consent-check"), null);
     assert.deepEqual(destinations, [empty.job.id, long.job.id]);
     assert.equal(readOpportunityLibrary().library.revision, saved.revision);
   } finally { win.removeEventListener("betterme:open-opportunity", receive); }
@@ -668,10 +670,10 @@ test("A → B → A and restart restore selected fields, goal and unsent materia
   await fill(/授权的项目目录/, "/private/synthetic-dir");
   await check(/允许在本任务内构建纯 JSON 工具/);
   await check(/允许本任务将以上资料/);
-  assert.equal(button(/授权并启动/).disabled, false);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, false);
   await mount(client, { job: anotherJob });
   assert.equal(checkedChoice(/合成标题/), false);
-  assert.equal(checkedChoice(/允许本任务将以上资料/), false);
+  assert.equal(win.document.querySelector(".ct-consent-check"), null);
   assert.equal(win.document.querySelector(".ct-material-item textarea"), null);
   await check(/不勾选的保密合成文本/);
   await click(/添加项目材料/);
@@ -684,7 +686,7 @@ test("A → B → A and restart restore selected fields, goal and unsent materia
   assert.equal(textValue(/授权的项目目录/), "");
   assert.equal(checkedChoice(/允许在本任务内构建纯 JSON 工具/), false);
   assert.equal(checkedChoice(/允许本任务将以上资料/), false);
-  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
   const stored = Array.from({ length: win.localStorage.length }, (_, i) => win.localStorage.getItem(win.localStorage.key(i)!));
   assert.doesNotMatch(JSON.stringify(stored), /private\/synthetic-dir|allowBuild|toolPolicy|apiKey|consent|不勾选的保密合成文本/);
   await unmount();
@@ -775,7 +777,7 @@ test("a late A creation only restores A’s ready agreement, it cannot spend its
   await mount(client);
   await check(/合成标题/);
   await check(/允许本任务将以上资料/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(created, 1);
   await mount(client, { job: anotherJob });
   await fill(/交付目标/, "物流岗的目标");
@@ -790,13 +792,13 @@ test("a late A creation only restores A’s ready agreement, it cannot spend its
 test("a pasted JD owns its first selection and survives reopening the picker without leaking into a second role", async () => {
   const client = { list: async () => [] };
   await mount(client, { job: undefined });
-  await check(/合成标题/);
-  await click(/添加项目材料/);
-  await fill(/材料内容/, "仅给支付岗");
   await click(/粘贴 JD 原文/);
   await fill(/岗位名称/, "支付岗");
   await fill(/岗位原文 JD/, "支付业务的合成 JD");
   await click(/使用此岗位/);
+  await check(/合成标题/);
+  await click(/添加项目材料/);
+  await fill(/材料内容/, "仅给支付岗");
   assert.equal(checkedChoice(/合成标题/), true);
   assert.equal(textValue(/材料内容/), "仅给支付岗");
   await unmount();
@@ -824,7 +826,7 @@ test("selecting a job with the wrong base hides its source material and offers a
   await click(/切换到适用底稿/);
   assert.deepEqual(switches, ["job-b", ""]);
   await mount(client, { job: anotherJob, sourceOpportunityId: "job-b" });
-  assert.ok(button(/授权并启动/).disabled);
+  assert.equal(win.document.querySelector(".ct-consent-check"), null);
   assert.equal(reads, 1);
 });
 test("correction memory is prepared, approved, recalled, and revoked as separate actions", async () => {
@@ -961,16 +963,16 @@ test("workflow handoff binds selected unverified items and can reopen the exact 
   await click(/为待核实项新建 Agent 取证/);
   const agent = [...win.document.querySelectorAll(".ct-mode-options label")].find(node => /Agent 取证/.test(node.textContent ?? ""));
   assert.equal(agent?.querySelector("input")?.checked, true);
-  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
   assert.equal(win.document.querySelectorAll(".ct-field-row[data-selected=true]").length, 1);
   assert.doesNotMatch(win.document.body.textContent!, /前一项任务的合成材料/);
   await check(/允许本任务/);
-  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
   await check(/本人投入范围未知/);
-  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
   assert.equal(created,undefined);
   await check(/允许本任务/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.deepEqual((created as CareerTaskInput|undefined)?.investigation, {workflowTaskId:workflow.id,draftHash:workflow.draft!.hash,unverifiedIndexes:[1]});
   assert.deepEqual((created as CareerTaskInput|undefined)?.materials,[]);
   assert.doesNotMatch(win.document.body.textContent!,/是否上线仍未知/);
@@ -1021,10 +1023,10 @@ test("saving just the checked proposal requires a business receipt; independent 
 
 test("a new instruction changes the form, and changing the model clears its earlier grant",async()=>{
   const client={list:async()=>[]};await mount(client,{initialObjective:"合成新的交付目标"});assert.equal(win.document.querySelector("textarea")!.value,"合成新的交付目标");
-  await check(/合成标题/);await check(/允许本任务/);assert.equal(button(/授权并启动/).disabled,false);
+  await check(/合成标题/);await check(/允许本任务/);assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,false);
   await mount(client,{llmConfig:{...props.llmConfig!,model:"second-model"}});
-  assert.equal(button(/授权并启动/).disabled,true);assert.match(win.document.body.textContent!,/second-model/);
-  await mount(client,{llmConfig:undefined});assert.equal(button(/授权并启动/).disabled,true);assert.match(win.document.body.textContent!,/没有明确选择/);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,true);assert.match(win.document.body.textContent!,/second-model/);
+  await mount(client,{llmConfig:undefined});assert.equal(button(/授权并开始(?:草拟|取证)/).disabled,true);assert.match(win.document.body.textContent!,/没有明确选择/);
 });
 test("word review preserves punctuation and isolates edits in mixed-language and long fields", () => {
   for (const [before, after] of [
@@ -1356,11 +1358,11 @@ for (const mode of ["invalid", "rejected", "uncertain", "conflict", "lease", "ma
     });
     await check(/合成标题/);
     await check(/允许本任务/);
-    await click(/授权并启动/);
+    await click(/授权并开始(?:草拟|取证)/);
     assert.equal(submitted, mode === "invalid" ? 0 : 1);
     assert.equal(retained, mode === "invalid" ? 0 : 1);
     assert.equal(released, mode === "rejected" ? 1 : 0);
-    assert.equal(button(/授权并启动/).disabled, mode !== "invalid" && mode !== "rejected");
+    assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, mode !== "invalid" && mode !== "rejected");
   });
 }
 
@@ -1388,12 +1390,12 @@ test("a refused first creation permits a manually corrected retry under a new co
   });
   await check(/合成标题/);
   await check(/允许本任务/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(keys.length, 1);
   assert.equal(runs, 0);
   await fill(/交付目标/, "只改合成标题，保留其他字段");
   await check(/允许本任务/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(keys.length, 2);
   assert.notEqual(keys[0], keys[1]);
   assert.equal(runs, 1);
@@ -1411,13 +1413,13 @@ test("a rejected retry of an uncertain creation keeps the same command key and s
   });
   await check(/合成标题/);
   await check(/允许本任务/);
-  await click(/授权并启动/);
-  assert.equal(button(/授权并启动/).disabled, true);
+  await click(/授权并开始(?:草拟|取证)/);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
   await click(/刷新状态/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(keys.length, 2);
   assert.equal(keys[0], keys[1]);
-  assert.equal(button(/授权并启动/).disabled, true);
+  assert.equal(button(/授权并开始(?:草拟|取证)/).disabled, true);
 });
 
 test("a rejected start after a confirmed create never unlocks the existing task as a pre-create rejection", async () => {
@@ -1440,7 +1442,7 @@ test("a rejected start after a confirmed create never unlocks the existing task 
   });
   await check(/合成标题/);
   await check(/允许本任务/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(runs, 1);
   await check(/允许本任务/);
   assert.equal(button(/确认资料与底座并继续/).disabled, true);
@@ -1485,7 +1487,7 @@ test("owner changes during checkpoint capture cancel creation and release only t
   });
   await check(/合成标题/);
   await check(/允许本任务/);
-  await click(/授权并启动/);
+  await click(/授权并开始(?:草拟|取证)/);
   assert.equal(submitted, 0);
   assert.equal(released, 1);
 });
@@ -1569,16 +1571,16 @@ test("review save and a concurrent fact decision share one command lock", async 
   assert.equal(win.document.querySelector(".career-task-panel")?.getAttribute("aria-busy"), "false");
 });
 
-test("opening a history record preserves the unsubmitted manual job but drops its model grant", async () => {
+test("opening a history record preserves an unsubmitted manual JD and cannot grant model access", async () => {
   const task = reviewFixture();
   await mount({ list: async () => [task] }, { job: undefined });
   await click(/粘贴 JD/);
   await fill(/岗位原文 JD/, "合成岗位待修改，尚未确认使用。");
-  await check(/允许本任务/);
+  assert.equal(win.document.querySelector(".ct-consent-check"), null);
   await click(/演示岗位 · 等待逐条审阅/);
   await click(/打开新任务配置/);
   assert.equal(textValue(/岗位原文 JD/), "合成岗位待修改，尚未确认使用。");
-  assert.equal(checkedChoice(/允许本任务/), false);
+  assert.equal(win.document.querySelector(".ct-consent-check"), null);
 });
 
 test("scope comparisons honor every source identity and exclude revoked shared history", async () => {

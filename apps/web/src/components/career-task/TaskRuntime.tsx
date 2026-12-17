@@ -96,7 +96,7 @@ export function SetupBudget({ session, setup, access, modelActions }: Omit<Runti
   const { textWorkflow, allowBuild, setAllowBuild, installed, toolVersions, setToolVersions, hasValidBudget: validBudget } = setup;
   const compactRuntime = model.binding ? formatCompactRuntimeLabel(model.binding.label, model.endpoint) : undefined;
   return (
-    <div className="ct-card ct-step-card ct-runtime-card">
+    <div className="ct-card ct-step-card ct-runtime-card" tabIndex={-1}>
       <div className="ct-card-head">
         <span className="ct-step-badge" aria-hidden="true">
           3
@@ -231,7 +231,7 @@ export function SetupBudget({ session, setup, access, modelActions }: Omit<Runti
   );
 }
 
-export function LaunchTask({ session, setup, access, execute }: RuntimeProps) {
+export function LaunchTask({ session, setup, access, execute, focusStep }: RuntimeProps & { focusStep: (step: "job" | "materials") => void }) {
   const { t, locale } = useUiPreferences();
   const { model, localStart, allowed, scopeToken } = access;
   const { busy, consent } = session;
@@ -263,8 +263,34 @@ export function LaunchTask({ session, setup, access, execute }: RuntimeProps) {
   if (investigation && !investigation.unverifiedIndexes.length) missingSteps.push(t("选择待核实项", "Select a question to investigate"));
   if (!followUpMatches)
     missingSteps.push(t("原岗位或简历已变化，请从待审稿重新选择", "The source changed. Open the original draft and review the scope again."));
+  if (!hasJob || selectedFields.length === 0) {
+    return (
+      <footer className="ct-footer-dock">
+        <div className="ct-start-row">
+          <span className="ct-readiness-strip" role="status">
+            {!hasJob ? t("先选这份简历的目标岗位。", "Choose the target job first.")
+              : t("至少选择一条 Agent 可以读取的简历材料。", "Choose at least one resume entry the agent may read.")}
+          </span>
+          <button className="ct-primary ct-launch-btn ct-next-action" type="button" onClick={() => focusStep(hasJob ? "materials" : "job")}>
+            {hasJob ? t("选择简历材料", "Choose resume material") : t("选择岗位", "Choose a job")}
+          </button>
+        </div>
+      </footer>
+    );
+  }
+  const destination = model.binding && formatCompactRuntimeLabel(model.binding.label, model.endpoint);
+  const extraSourceCount = setup.materials.length + setup.directories.length + setup.activeRemoteSources.length + Number(Boolean(setup.memoryReference));
   return (
     <footer className="ct-footer-dock">
+      {destination && model.binding && (
+        <div className="ct-consent-summary">
+          <strong>{destination.primary}</strong>
+          <span className="ct-loc-badge" data-location={model.binding.location}>{locationLabels(t)[model.binding.location]}</span>
+          <span>{t(`${selectedFields.length} 条简历材料`, `${selectedFields.length} resume entries`)}</span>
+          {extraSourceCount > 0 && <span>{t(`另含 ${extraSourceCount} 项补充来源`, `${extraSourceCount} additional sources`)}</span>}
+          {setup.textWorkflow && autoMemory && session.client.listCorrections && <span>{t("启用相关记忆", "Related memory enabled")}</span>}
+        </div>
+      )}
       {localStart ? (
         <p className="ct-local-grant">
           {t(
@@ -287,7 +313,9 @@ export function LaunchTask({ session, setup, access, execute }: RuntimeProps) {
           )}
         </div>
         <button className="ct-primary ct-launch-btn" type="button" disabled={busy || !allowed || !validSetup} onClick={() => void execute()}>
-          {t("授权并启动任务", "Authorize and start task")}
+          {setup.textWorkflow
+            ? t("授权并开始草拟", "Authorize and begin drafting")
+            : t("授权并开始取证", "Authorize and begin investigation")}
         </button>
       </div>
     </footer>

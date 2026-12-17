@@ -33,6 +33,7 @@ import { AgentContinuityButton, AgentMemoryConsent } from "./BetterMeAgentCenter
 import { AgentSurface, useAgentSidebar } from "./AgentSidebar";
 import { openSystemSettings } from "../lib/settings-navigation";
 import { OPEN_PROJECT_EVENT, showResumePreview } from "../lib/agent-navigation";
+import { emitShellEvent } from "../lib/shell-bus";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { agentBaseLabel, useAgentRouting } from "../lib/agent-routing";
 import { AgentRoutingClientError } from "../services/agent-routing-client";
@@ -602,7 +603,20 @@ function WritingCopilotSession({ sessionKey, isolatedResumeId, sources, resumeLo
     revealPreview(note);
   }
 
-  return <div ref={shell} data-writing-annotations={geometry?.annotations.length ? "true" : undefined} className={`writing-shell ${sidebar ? "is-docked" : showAgentPane ? "has-agent-pane" : ""} ${compactHint ? "is-agent-idle" : ""}`} onMouseUpCapture={event => { if (shell.current) { const next = readWritingPreviewSelection(shell.current, sources, event.target); if (next) setActivity(next); } }} onKeyUpCapture={event => { if (shell.current) { const next = readWritingPreviewSelection(shell.current, sources, event.target); if (next) setActivity(next); } }}>
+  function capturePreviewField(target: EventTarget | null) {
+    if (!shell.current) return;
+    const next = readWritingPreviewSelection(shell.current, sources, target);
+    if (next) setActivity(next);
+    if (careerTask?.sourceFingerprint && target instanceof Element && target.closest(".resume-preview-scale")) {
+      emitShellEvent("betterme:resume-preview-field", {
+        resumeId: careerTask.sourceResumeId,
+        fingerprint: careerTask.sourceFingerprint,
+        key: next?.key,
+      });
+    }
+  }
+
+  return <div ref={shell} data-writing-annotations={geometry?.annotations.length ? "true" : undefined} className={`writing-shell ${sidebar ? "is-docked" : showAgentPane ? "has-agent-pane" : ""} ${compactHint ? "is-agent-idle" : ""}`} onMouseUpCapture={event => capturePreviewField(event.target)} onKeyUpCapture={event => capturePreviewField(event.target)}>
     <AgentSurface name="writing"><div className="writing-toolbar no-print">
       <span className="writing-brand"><Bot size={15} /> {t("简历伴写", "Writing copilot")}</span>
       {!sidebar && <AgentContinuityButton compact />}

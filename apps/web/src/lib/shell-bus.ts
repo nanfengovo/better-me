@@ -20,6 +20,7 @@ export interface BetterMeShellEventMap {
   "betterme:native-tools-changed": undefined;
   "betterme:llm-config-changed": undefined;
   "betterme:opportunities-updated": undefined;
+  "betterme:resume-preview-field": { resumeId: string; fingerprint: string; key?: string };
   "betterme:open-opportunity": { jobId: string };
   "betterme:inventory-profile": undefined;
   "betterme:before-sign-out": Array<Promise<unknown>>;

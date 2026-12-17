@@ -15,6 +15,7 @@ import type { TaskSessionProps } from "./types";
 import type { TaskSession } from "./useTaskSession";
 import { reason } from "./messages";
 import { jdIssue, matchesTaskSource, selectedMemory, type MemorySelection } from "./sources";
+import { useShellEvent } from "../../lib/shell-bus";
 import { useJobPicker } from "./JobPicker";
 
 type Material = CareerTaskInput["materials"][number];
@@ -25,7 +26,6 @@ export function useTaskSetup(props: TaskSessionProps, session: TaskSession) {
     initialObjective,
     initialFocus,
     initialTextWorkflow = true,
-    job,
     sourceProjection,
     sourceResumeId,
     sourceFingerprint,
@@ -40,7 +40,7 @@ export function useTaskSetup(props: TaskSessionProps, session: TaskSession) {
   const picker = useJobPicker(props, session);
   const defaultObjective =
     initialObjective?.trim() ||
-    (resumeFields?.locale === "en" && job?.version ? getObjectivePresets(locale).find((preset) => preset.id === "ats")!.value : undefined) ||
+    (resumeFields?.locale === "en" && activeJob?.version ? getObjectivePresets(locale).find((preset) => preset.id === "ats")!.value : undefined) ||
     t(
       "核对岗位要求与我的经历，生成逐条有依据的定制简历草稿，列出仍缺少的事实。",
       "Review the job requirements against my experience, draft an evidence-backed tailored resume item by item, and list the facts still missing.",
@@ -57,12 +57,20 @@ export function useTaskSetup(props: TaskSessionProps, session: TaskSession) {
   const objectivePresets = useMemo(() => getObjectivePresets(locale), [locale]);
   const recommended = useMemo(
     () =>
-      sourceProjection && job?.version && !initialFocus && !initialObjective ? recommendCareerFields(fields, job.title + " " + job.description) : [],
-    [fields, sourceProjection, job, initialFocus, initialObjective],
+      sourceProjection && activeJob && !initialFocus && !initialObjective ? recommendCareerFields(fields, activeJob.title + " " + activeJob.description) : [],
+    [fields, sourceProjection, activeJob, initialFocus, initialObjective],
   );
   const restoreSelection = (draft?: CareerSetupDraft) =>
-    !draft ? recommended : fields.filter((field) => draft?.fieldKeys.includes(writingTargetKey(field.targetRef))).map((field) => field.id);
+    !draft ? [] : fields.filter((field) => draft?.fieldKeys.includes(writingTargetKey(field.targetRef))).map((field) => field.id);
   const [selected, setSelected] = useState<string[]>(() => restoreSelection(setup));
+  const [previewPick, setPreviewPick] = useState<{ key: string; resumeId: string; fingerprint: string }>();
+  useShellEvent("betterme:resume-preview-field", (selection) => {
+    if (selection?.resumeId !== sourceResumeId || selection?.fingerprint !== sourceFingerprint) return;
+    setPreviewPick(selection?.key ? { key: selection.key, resumeId: selection.resumeId, fingerprint: selection.fingerprint } : undefined);
+  });
+  const previewField = previewPick?.resumeId === sourceResumeId && previewPick?.fingerprint === sourceFingerprint
+    ? fields.find((field) => writingTargetKey(field.targetRef) === previewPick?.key)
+    : undefined;
   const [materials, setMaterials] = useState<Material[]>(setup?.materials ?? []);
   const [directoryLines, setDirectoryLines] = useState("");
   const [remoteSources, setRemoteSources] = useState<RemoteGrantRequest[]>([]);
@@ -127,9 +135,7 @@ export function useTaskSetup(props: TaskSessionProps, session: TaskSession) {
   const carryFieldId = memory?.carryFieldId;
   useEffect(() => {
     if (loading || task || activeFollowUp || !scope.lease.ownerId || scope.lease.signal.aborted) return;
-    // A recommendation is not an unsent edit. Writing it here would mask the
-    // incoming approval receipt when saving switches to the new edition.
-    const defaultSelection = selected.length === recommended.length && recommended.every((id) => selected.includes(id));
+    const defaultSelection = selected.length === 0;
     const pristine = !materials.length && defaultSelection && objective === defaultObjective && autoMemory && textWorkflow === initialTextWorkflow;
     const draft: CareerSetupDraft = {
       objective,
@@ -156,7 +162,6 @@ export function useTaskSetup(props: TaskSessionProps, session: TaskSession) {
     activeFollowUp,
     fields,
     selected,
-    recommended,
     objective,
     defaultObjective,
     materials,
@@ -275,6 +280,7 @@ export function useTaskSetup(props: TaskSessionProps, session: TaskSession) {
     objectivePresets,
     atsBlocked,
     fields,
+    previewField,
     fieldGroups,
     recommended,
     selected,

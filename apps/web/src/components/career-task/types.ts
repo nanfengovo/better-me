@@ -55,5 +55,6 @@ export interface TaskSessionProps extends CareerTaskPanelProps {
   setLocalJob: (job: CareerTaskPanelProps["job"]) => void;
   invalidJob?: CareerTaskPanelProps["job"];
   editionReceiver: RefObject<EditionReceiver | undefined>;
+  pickerFocusPending: RefObject<boolean>;
   client: CareerTaskClient;
 }

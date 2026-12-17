@@ -259,3 +259,58 @@ html[data-reduce-motion=true] .career-task-panel details > summary::before { tra
 .ct-writing-steps li[aria-current="step"] { color:var(--ui-text); font-weight:650; border-bottom:2px solid currentColor; }
 .ct-writing-plan textarea { min-height:100px; }
 .ct-writing-plan .ct-diff { overflow-wrap:anywhere; }
+
+/* Setup only: a quiet surface, with one action per decision. */
+.career-task-panel:has(.ct-job-stage) { container: career-setup / inline-size; }
+.career-task-panel:has(.ct-job-stage) .ct-scroll { gap:14px; padding:clamp(12px, 3cqi, 24px); }
+.career-task-panel:has(.ct-job-stage) .ct-scroll > *,
+.career-task-panel:has(.ct-job-stage) .ct-footer-dock > * { width:min(100%, 720px); }
+.career-task-panel:has(.ct-job-stage) h2 { font-size:clamp(19px, 3.2cqi, 24px); }
+.career-task-panel :is(.ct-job-stage, .ct-fields-card, .ct-task-preferences, .ct-runtime-card) {
+  padding:14px; box-shadow:none; border-radius:12px;
+}
+.ct-job-stage { gap:12px; }
+.ct-job-stage .ct-job-empty, .ct-job-stage .ct-job-card { padding:0; border:0; background:none; }
+.ct-job-stage .ct-job-meta { display:grid; gap:0; line-height:1.45; }
+.ct-job-stage .ct-job-meta strong { font-size:16px; }
+.ct-job-stage .ct-job-snapshot blockquote { white-space:pre-wrap; padding:8px 12px; border-inline-start:2px solid var(--color-line-strong); }
+.ct-job-entry-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.career-task-panel button.ct-job-entry { display:flex; align-items:center; text-align:start; gap:9px; width:100%; min-height:50px; padding:10px 12px; font-weight:650; }
+.ct-job-entry svg { flex:none; color:var(--color-accent); }
+.ct-job-entry[aria-expanded="true"] { background:var(--color-accent-soft); border-color:var(--color-accent); }
+.ct-fields-heading { gap:8px; padding-inline:4px; }
+.ct-resume-caption { color:var(--color-ink-muted); }
+.ct-fields-card .ct-fields-toolbar { padding:0 2px 4px; border:0; border-bottom:1px solid var(--color-line); border-radius:0; background:none; }
+.ct-fields-card .ct-fields-scroll { max-height:none; overflow:visible; gap:0; padding:0; }
+.ct-fields-card .ct-field-group { border-bottom:1px solid var(--color-line); gap:0; }
+.ct-fields-card .ct-field-group:last-child { border-bottom:0; }
+.ct-fields-card .ct-field-group-items { gap:0; padding:2px 0 8px; }
+.career-task-panel .ct-fields-card .ct-group-toggle { min-height:42px; padding:5px 3px; font-size:13px; }
+.ct-fields-card .ct-group-count { margin-inline-start:auto; }
+.career-task-panel .ct-fields-card .ct-field-row {
+  border:0; border-radius:6px; padding:8px 6px; background:none; align-items:flex-start;
+}
+.career-task-panel .ct-fields-card .ct-field-row:is(:hover,[data-selected="true"]) { background:var(--color-accent-soft); }
+.ct-fields-card .ct-field-excerpt { display:block; overflow:visible; white-space:pre-wrap; font-size:12px; }
+.ct-fields-card .ct-field-label small { color:var(--color-ink-muted); font-weight:500; }
+.ct-fields-card .ct-field-label > span { white-space:normal; }
+.ct-consent-summary { display:flex; align-items:center; flex-wrap:wrap; column-gap:8px; row-gap:4px; }
+.ct-consent-summary > span:last-child { color:var(--color-ink-muted); }
+.ct-consent-summary strong { overflow-wrap:anywhere; }
+.career-task-panel:has(.ct-job-stage) .ct-footer-dock { padding:10px clamp(12px, 3cqi, 24px); box-shadow:none; background:var(--color-panel); }
+.career-task-panel .ct-launch-btn.ct-next-action { min-height:38px; }
+.career-task-panel .ct-field-group-header [hidden] { display:none; }
+.ct-preview-pick { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px; padding:6px 8px; background:var(--color-accent-soft); border-radius:7px; }
+.ct-preview-pick .ct-field-excerpt { flex:1 1 130px; display:-webkit-box; overflow:hidden; }
+@container career-setup (max-width: 355px) {
+  .ct-job-entry-actions { grid-template-columns:1fr; }
+  .career-task-panel .ct-start-row .ct-launch-btn { width:100%; }
+}
+.career-task-panel .ct-job-entry-actions > .ct-job-entry {
+  border:1px solid var(--color-line);
+  background:var(--color-canvas,var(--color-panel));
+}
+.career-task-panel .ct-job-entry-actions > .ct-job-entry[aria-expanded="true"] {
+  border-color:var(--color-accent);
+  background:var(--color-accent-soft);
+}

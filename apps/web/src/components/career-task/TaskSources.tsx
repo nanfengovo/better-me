@@ -96,49 +96,51 @@ export function TaskFocus({ setup, session }: { setup: TaskSetup; session: Pick<
 
 export function ResumeFieldPicker({
   setup,
+  onSelectionChange,
   sourceResumeName,
   resumeFields,
-}: Pick<TaskSessionProps, "sourceResumeName" | "resumeFields"> & { setup: TaskSetup }) {
+}: Pick<TaskSessionProps, "sourceResumeName" | "resumeFields"> & { setup: TaskSetup; onSelectionChange: () => void }) {
   const { t, locale } = useUiPreferences();
-  const { fields, selected, setSelected, recommended, fieldGroups, collapsedGroups, setCollapsedGroups } = setup;
-  const allFieldsSelected = fields.length > 0 && selected.length === fields.length;
+  const { fields, selected, setSelected, recommended, previewField, fieldGroups, collapsedGroups, setCollapsedGroups } = setup;
+
+  function changeSelection(next: Parameters<typeof setSelected>[0]) {
+    onSelectionChange();
+    setSelected(next);
+  }
   return (
     <fieldset className="ct-card ct-step-card ct-fields-card">
-      <div className="ct-card-head">
-        <span className="ct-step-badge" aria-hidden="true">
-          2
-        </span>
-        <legend className="ct-fields-legend">
-          <span>
-            {t("允许读取的简历字段", "Resume fields allowed for reading")} · {sourceResumeName ?? t("尚未选择简历", "No resume selected")}
-          </span>
-          {resumeFields && (
-            <b className="ct-lang-pill" data-lang={resumeFields.locale}>
-              {resumeFields.locale === "en" ? "EN" : t("中文", "ZH")}
-            </b>
-          )}
-        </legend>
-      </div>
+      <legend className="ct-fields-legend ct-fields-heading" tabIndex={-1}>
+        <span className="ct-step-badge" aria-hidden="true">2</span>
+        {t("选择简历材料", "Choose resume material")}
+      </legend>
+      <p className="ct-resume-caption">{sourceResumeName ?? t("尚未选择简历", "No resume selected")}{resumeFields ? ` · ${resumeFields.locale === "en" ? "EN" : t("中文", "ZH")}` : ""}</p>
       {fields.length > 0 && (
         <div className="ct-fields-toolbar">
           <span className="ct-selected-count" data-empty={selected.length === 0 ? "true" : undefined}>
             {t(`已选 ${selected.length} / ${fields.length}`, `${selected.length} / ${fields.length} selected`)}
           </span>
           <div className="ct-fields-toolbar-actions">
-            <button type="button" className="ct-inline-btn" disabled={allFieldsSelected} onClick={() => setSelected(fields.map((f) => f.id))}>
-              {t("全选", "Select all")}
-            </button>
-            <button type="button" className="ct-inline-btn" disabled={selected.length === 0} onClick={() => setSelected([])}>
+            <button type="button" className="ct-inline-btn" disabled={selected.length === 0} onClick={() => changeSelection([])}>
               {t("清空", "Clear")}
             </button>
           </div>
         </div>
       )}
+      {previewField && (
+        <div className="ct-preview-pick">
+          <span className="ct-field-excerpt">{previewField.text}</span>
+          <button type="button" className="ct-secondary-btn" disabled={selected.includes(previewField.id)} onClick={() => {
+            changeSelection((old) => old.includes(previewField.id) ? old : [...old, previewField.id]);
+          }}>
+            {selected.includes(previewField.id) ? t("已加入本次材料", "Added to this task") : t("加入预览中的这条", "Add this preview entry")}
+          </button>
+        </div>
+      )}
       {recommended.length > 0 && (
         <p className="ct-muted">
           {t(
-            "已按岗位推荐相关经历。勾选用于改写，成稿收录可在审阅时调整。",
-            "Review the suggested sources for rewriting. Choose what to include at review.",
+            "相关条目会标记「推荐」，不会自动勾选。",
+            "Suggested entries are marked, not preselected.",
           )}
         </p>
       )}
@@ -147,16 +149,15 @@ export function ResumeFieldPicker({
           const groupIds = group.items.map((item) => item.id);
           const selectedInGroup = groupIds.filter((id) => selected.includes(id)).length;
           const allGroupSelected = selectedInGroup === groupIds.length;
-          const isCollapsed = Boolean(collapsedGroups[group.key]);
+          const isCollapsed = collapsedGroups[group.key] ?? fieldGroups.length > 1;
           return (
             <div className="ct-field-group" key={group.key}>
-              {fieldGroups.length > 1 && (
-                <div className="ct-field-group-header">
+              <div className="ct-field-group-header">
                   <button
                     type="button"
                     className="ct-group-toggle"
                     aria-expanded={!isCollapsed}
-                    onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))}
+                    onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.key]: !(prev[group.key] ?? fieldGroups.length > 1) }))}
                   >
                     {isCollapsed ? <ChevronRight size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
                     <span className="ct-group-title">{group.title}</span>
@@ -166,32 +167,30 @@ export function ResumeFieldPicker({
                   </button>
                   <button
                     type="button"
+                    hidden={isCollapsed}
                     className="ct-inline-btn"
                     onClick={() =>
-                      setSelected((old) => (allGroupSelected ? old.filter((id) => !groupIds.includes(id)) : [...new Set([...old, ...groupIds])]))
+                      changeSelection((old) => (allGroupSelected ? old.filter((id) => !groupIds.includes(id)) : [...new Set([...old, ...groupIds])]))
                     }
                   >
                     {allGroupSelected ? t("取消本段", "Clear group") : t("全选本段", "Select group")}
                   </button>
-                </div>
-              )}
+              </div>
               <div className="ct-field-group-items" hidden={isCollapsed}>
                 {group.items.map((field) => {
                   const isChecked = selected.includes(field.id);
                   const formattedLabel = formatWritingSourceLabel(field.label, locale);
                   return (
-                    <label className="ct-check ct-field-row" data-selected={isChecked ? "true" : undefined} key={field.id} title={field.text}>
+                    <label className="ct-check ct-field-row" data-selected={isChecked ? "true" : undefined} key={field.id} >
                       <input
                         type="checkbox"
                         checked={isChecked}
-                        onChange={(e) => setSelected((old) => (e.target.checked ? [...old, field.id] : old.filter((v) => v !== field.id)))}
+                        onChange={(e) => changeSelection((old) => (e.target.checked ? [...old, field.id] : old.filter((v) => v !== field.id)))}
                       />
                       <span className="ct-field-copy">
                         <strong className="ct-field-label">
-                          <b className="ct-lang-pill is-xs" data-lang={field.targetRef.locale}>
-                            {field.targetRef.locale === "en" ? "EN" : t("中", "ZH")}
-                          </b>
                           <span>{formattedLabel}</span>
+                          {recommended.includes(field.id) && <small>{t("推荐", "Suggested")}</small>}
                         </strong>
                         <span className="ct-field-excerpt">{field.text}</span>
                       </span>
