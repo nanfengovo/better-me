@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { careerTaskSourceFingerprint, createCareerTaskResume, projectResume } from "@better-me/core";
-import { isEnglishAtsObjective, missingEnglishParts, previewCareerDelivery, recommendCareerFields } from "../src/lib/career-delivery";
+import { deliveryChecks, isEnglishAtsObjective, matchingRequirement, missingEnglishParts, previewCareerDelivery, recommendCareerFields } from "../src/lib/career-delivery";
 import { getObjectivePresets } from "../src/lib/career-task-ui";
 import { createInitialDocument } from "@better-me/storage";
 import type { CareerTask } from "@better-me/agent-contracts";
@@ -47,10 +47,52 @@ test("an English delivery identifies remaining untranslated content, and exclusi
   assert.equal((await inspectCareerTaskWorkspace(document,task,{kind:"resume"})).state, "conflict");
 });
 
-test("local recommendations rank relevant fields without selecting unrelated work", () => {
-  const fields = ["Validated transaction retries", "Maintained CSV exports", "使用唯一约束防止重复入账"].map((text,index) =>
+function careerFields(texts: string[]) {
+  return texts.map((text,index) =>
     ({id:String(index),label:"role",text,targetRef:{kind:"claim_text" as const, locale:"zh" as const, claimId:String(index),experienceId:"project"}}));
+}
+
+test("local recommendations rank relevant fields without selecting unrelated work", () => {
+  const fields = careerFields(["Validated transaction retries", "Maintained CSV exports", "使用唯一约束防止重复入账"]);
   assert.deepEqual(new Set(recommendCareerFields(fields,"Payment transaction retries · 回调重复入账")), new Set(["0","2"]));
+});
+
+test("generic duties cannot crowd out concrete evidence or attach an unrelated JD quote", () => {
+  const jd = "岗位职责：负责订单开发与维护。\n任职要求：Kafka、PostgreSQL。";
+  const fields = careerFields(["负责公众号运营", "负责翻译说明文档", "负责招聘面试安排", "负责开发票", "维护部门通讯录",
+    "开发报表", "负责核对账单", "负责沟通工作", "调试 Kafka 消费者", "为 PostgreSQL 编写索引。", "修复订单导出异常"]);
+  assert.deepEqual(new Set(recommendCareerFields(fields, jd)), new Set(["8", "9", "10"]));
+  assert.equal(matchingRequirement(jd, "负责招聘面试安排。"), "");
+  assert.equal(matchingRequirement(jd, "维护 PostgreSQL 查询索引。"), "任职要求：Kafka、PostgreSQL。");
+  assert.equal(matchingRequirement("Responsible for maintenance of payment services.", "Responsible for maintenance of email services."), "");
+});
+
+test("recommendations reserve space for distinct JD topics within the same eight visible claims", () => {
+  const fields = careerFields([...Array.from({length: 9}, (_, i) => "排查 Kafka 消费异常 " + i),
+    "修复库存扣减重复投递问题", "为 PostgreSQL 编写索引。"]);
+  const ids = recommendCareerFields(fields, "负责 Kafka 消费异常排查。\n实现库存扣减。\n熟悉 PostgreSQL。");
+  assert.equal(ids.length, 8);
+  assert.ok(ids.slice(0, 3).includes("9") && ids.slice(0, 3).includes("10"));
+  assert.equal(new Set(ids).size, 8);
+});
+
+test("short domain terms and punctuation-heavy technology names remain distinct", () => {
+  const fields = careerFields(["处理支付回调幂等", "维护 .NET 服务", "维护 C++ 模块", "排查网络 NET 配置"]);
+  const headline = {id:"header",label:"profile",text:"C++ 和 .NET",targetRef:{kind:"profile_headline" as const,locale:"zh" as const}};
+  assert.deepEqual(new Set(recommendCareerFields([headline, ...fields], "熟悉幂等、.NET、C++。")), new Set(["0","1","2"]));
+});
+
+test("delivery checks only use included affirmative bullets, without skills-only, planned or denied work", () => {
+  const doc = createInitialDocument();
+  const resume = projectResume(doc.factBase, doc.resumeViews[0]!);
+  const experience = resume.experiences[0]!;
+  const texts = ["负责开发与维护。", "使用 C# 开发接口，未使用 Kafka。", "计划学习 Redis。", "Never used Kubernetes."];
+  resume.experiences = [{...experience, claims: texts.map((text,i) => ({...experience.claims[0]!, id: String(i), text}))}];
+  resume.skills = ["PostgreSQL"];
+  const jd = "岗位职责：负责订单开发与维护。\n任职要求：C#、Kafka、PostgreSQL、Redis、Kubernetes。";
+  assert.deepEqual(deliveryChecks(resume, jd).covered, ["c#"]);
+  assert.deepEqual(recommendCareerFields(careerFields(texts), jd), ["1"]);
+  assert.equal(matchingRequirement(jd, "尚未参与 Kafka 相关工作。"), "");
 });
 
 test("receipt recovery without a pointer or the source matches only the durable, exact approved edition and never creates a view", async () => {
