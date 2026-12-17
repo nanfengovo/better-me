@@ -95,6 +95,18 @@ test("actual scene controller owns one renderer, requires explicit Google key, u
   loaded.loadProgress.emit(0,0);assert.equal(statuses.at(-1).phase,"error","tile progress cannot overwrite a fatal renderer error");
   handle.dispose();handle.dispose();assert.equal(viewer.destroyed,1);assert.equal(viewer.camera.moveStart.handlers.size,0);assert.equal(viewer.camera.moveEnd.handlers.size,0);assert.equal(viewer.scene.renderError.handlers.size,0);assert.equal(observersDisconnected,1);assert.ok(snapshots>0);
 });
+test("an explicit distribution request takes precedence during a camera transition", () => {
+  const handle = createCesiumAtlas(dom.document.createElement("div") as unknown as HTMLElement, props, { status() {}, pick() {}, camera() {} });
+  const viewer = viewers.at(-1)!;
+  try {
+    const before = viewer.fits;
+    viewer.camera.moveStart.emit();
+    handle.update({ ...props, framingKey: "distribution", reframeRequest: 1 });
+    viewer.camera.moveEnd.emit();
+    assert.equal(viewer.fits, before + 1);
+  } finally { handle.dispose(); }
+});
+
 test("late tiles after unmount are destroyed and reduced-motion never starts a rotation loop",async()=>{
   reduced=true;
   const handle=createCesiumAtlas(dom.document.createElement("div") as unknown as HTMLElement,{...props,visual:{autoRotate:true}},{status(){},pick(){},camera(){}});

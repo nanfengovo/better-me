@@ -50,6 +50,7 @@ import "./atlas/atlas-nearby-radar.css";
 import "./atlas/atlas-desktop-layout.css";
 import "./atlas/atlas-precision.css";
 import "./atlas/atlas-spatial-craft.css";
+import "./atlas/atlas-map-focus.css";
 
 const loadAtlasMap = () => import("./atlas/AtlasMapViewport");
 const AtlasMap = memo(function AtlasMap(props: AtlasPrototypeProps) {

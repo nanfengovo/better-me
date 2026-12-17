@@ -33,7 +33,7 @@ function sameCameraView(previous: AtlasCamera | undefined, next: AtlasCamera) {
 }
 
 /** Both real renderers share the query/selection interface. Configuration stays tab-memory only. */
-function AtlasMapViewport(props: AtlasPrototypeProps) {
+function AtlasMapViewport({ viewControls, ...props }: AtlasPrototypeProps & { viewControls?: ReactNode }) {
   const latestPropsRef = useRef(props);
   latestPropsRef.current = props;
   const [WorkMap, setWorkMap] = useState(() => lazy(loadWork));
@@ -156,9 +156,10 @@ function AtlasMapViewport(props: AtlasPrototypeProps) {
     <div className="atlas-scene-sourcebar" aria-label="地图渲染来源">
       <div role="group" aria-label="选择地图模式">
         <button type="button" aria-pressed={showWork} onClick={() => selectEngine("work")}>工作地图</button>
-        <button type="button" aria-pressed={!flat && engine === "globe"} disabled={flat} title={flat ? "先切换上方 3D 视角" : "Cesium 地球与本地概略边界，不请求实景数据"} onClick={() => selectEngine("globe")}>三维地球</button>
-        <button type="button" aria-pressed={!flat && engine === "real"} data-configuring={settings && configReason === "real-setup" ? "true" : undefined} disabled={flat} title={flat ? "先切换上方 3D 视角" : source.kind === "globe" ? "点击配置 3D Tiles 数据源后启用实景 3D" : "切换至实景 3D 建筑场景"} onClick={() => selectEngine("real")}>实景 3D</button>
+        <button type="button" aria-pressed={!flat && engine === "globe"} disabled={flat} title={flat ? "请在“视角”中切换到 3D" : "Cesium 地球与本地概略边界，不请求实景数据"} onClick={() => selectEngine("globe")}>三维地球</button>
+        <button type="button" aria-pressed={!flat && engine === "real"} data-configuring={settings && configReason === "real-setup" ? "true" : undefined} disabled={flat} title={flat ? "请在“视角”中切换到 3D" : source.kind === "globe" ? "点击配置 3D Tiles 数据源后启用实景 3D" : "切换至实景 3D 建筑场景"} onClick={() => selectEngine("real")}>实景 3D</button>
       </div>
+      {viewControls}
       <button type="button" ref={settingsTrigger} className="atlas-scene-config-trigger" onClick={() => { if (settings) closeSettings(); else { setConfigReason("general"); setSettings(true); } }} aria-expanded={settings}>数据与画质</button>
     </div>
     {settingsPresence.mounted && <section className="atlas-scene-config" data-presence={settingsPresence.phase} onAnimationEnd={settingsPresence.onAnimationEnd} aria-label="三维地图配置" ref={settingsPanel} tabIndex={-1} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSettings(); } }}>

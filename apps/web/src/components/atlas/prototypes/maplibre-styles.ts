@@ -8,12 +8,12 @@ export const ZOOM_PRESET_SPECS = [
 ] as const;
 
 export function resolveZoomTelemetry(zoom: number, minZoom: number, maxZoom: number) {
-  const tier = zoom >= 16 ? "楼宇" : zoom >= 14.2 ? "街道" : zoom >= 11.5 ? "街区" : zoom >= 8 ? "城市" : zoom >= 4 ? "省域" : "全球";
+  const tier = zoom >= 16 ? "楼宇" : zoom >= 14.2 ? "街道" : zoom >= 12 ? "街区" : zoom >= 8 ? "城市" : zoom >= 4 ? "省域" : "全球";
   const hint = zoom >= 16
     ? "3D 建筑与门牌"
     : zoom >= 14.2
       ? "街巷路名与门店"
-      : zoom >= 11.5
+      : zoom >= 12
         ? "地铁站点与校区"
         : zoom >= 8
           ? "城区干道与水域"
@@ -140,7 +140,7 @@ export function applyCameraLightAndSky(ownedMap: Map, mode: MapLayerMode, scopeM
           "fog-ground-blend": fogGroundExpr(0.32),
           "horizon-fog-blend": horizonFogExpr(0.46),
           "sky-horizon-blend": 0.52,
-          "atmosphere-blend": atmosphereExpr(0.72, 0.16),
+          "atmosphere-blend": atmosphereExpr(0.10, 0.16),
         }
       : showSat
         ? {

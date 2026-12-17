@@ -1,12 +1,14 @@
 import type { CSSProperties, Dispatch, FormEvent, MutableRefObject, RefObject, SetStateAction } from "react";
 import { Compass, LoaderCircle, LocateFixed, MapPinned, Moon, Satellite, Sun, X } from "lucide-react";
 import { formatAtlasAddress, splitAtlasAddressDisplay } from "../../address-format";
+import { mapBucketGrade } from "../../map-frame";
 import type { activeMapFocus } from "../../map-focus";
 import { mapFocusCompactPrecisionLabel } from "../../map-focus";
 import { errorStyle, type AtlasPrototypeProps } from "../types";
 import { mapBucketPrecisionLabel } from "../map-performance";
 import { ZOOM_PRESET_SPECS, type MapLayerMode } from "../maplibre-styles";
 import {
+  distanceToMapFocusMeters,
   formatDistanceLabel,
   formatFixPrecisionLabel,
   haversineDistanceMeters,
@@ -14,6 +16,7 @@ import {
   type StreetSearchHit,
   type UserLocationState,
 } from "../user-location";
+import type { BasemapStatus } from "./local-overview";
 import type { MapBucketItem, MapHoverCardState, MapHoverNearbyCardState, MapPickMenuState } from "./wheel-and-picking";
 
 export interface AtlasMapOverlaysProps {
@@ -26,8 +29,9 @@ export interface AtlasMapOverlaysProps {
   supportsRealImagery: boolean;
   layerMode: MapLayerMode;
   switchLayerMode: (mode: MapLayerMode) => void;
-  officeBuckets: MapBucketItem[];
-  visibleOfficeBuckets: MapBucketItem[];
+  locations: MapBucketItem[];
+  cityCount: number;
+  visibleLocations: MapBucketItem[];
   locationBrowserOpen: boolean;
   setLocationBrowserOpen: Dispatch<SetStateAction<boolean>>;
   locationSearch: string;
@@ -38,14 +42,15 @@ export interface AtlasMapOverlaysProps {
   locationSearchRef: RefObject<HTMLInputElement | null>;
   locationListRef: RefObject<HTMLDivElement | null>;
   focusLocationOption: (index: number) => void;
-  chooseOfficeBucket: (bucket: MapBucketItem) => void;
+  chooseLocation: (bucket: MapBucketItem) => void;
   hoverCard: MapHoverCardState | null;
   hoverNearbyCard: MapHoverNearbyCardState | null;
   pickMenu: MapPickMenuState | null;
   setPickMenu: Dispatch<SetStateAction<MapPickMenuState | null>>;
   firstPickRef: RefObject<HTMLButtonElement | null>;
   visibleFocus: ReturnType<typeof activeMapFocus>;
-  basemapWarning: string;
+  basemapWarning: BasemapStatus;
+  retryBasemap: () => void;
   failure: string | null;
   userLocation: UserLocationState;
   ipRefineNoticeDismissed: boolean;
@@ -77,6 +82,7 @@ export interface AtlasMapOverlaysProps {
   zoomTierRef: RefObject<HTMLElement | null>;
   zoomValueRef: RefObject<HTMLElement | null>;
   zoomDetailRef: RefObject<HTMLSpanElement | null>;
+  bindOverviewCenter: (node: HTMLDivElement | null) => void;
   zoomPitchBtnRef: RefObject<HTMLButtonElement | null>;
   zoomSliderRef: RefObject<HTMLInputElement | null>;
   zoomPresetsRef: RefObject<HTMLDivElement | null>;
@@ -97,8 +103,9 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
     supportsRealImagery,
     layerMode,
     switchLayerMode,
-    officeBuckets,
-    visibleOfficeBuckets,
+    locations,
+    cityCount,
+    visibleLocations,
     locationBrowserOpen,
     setLocationBrowserOpen,
     locationSearch,
@@ -109,7 +116,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
     locationSearchRef,
     locationListRef,
     focusLocationOption,
-    chooseOfficeBucket,
+    chooseLocation,
     hoverCard,
     hoverNearbyCard,
     pickMenu,
@@ -117,6 +124,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
     firstPickRef,
     visibleFocus,
     basemapWarning,
+    retryBasemap,
     failure,
     userLocation,
     ipRefineNoticeDismissed,
@@ -209,15 +217,17 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
     ? props.nearbyCompanies?.find((item) => item.id === props.selectedNearbyCompanyId)
     : undefined;
 
+  const locationLabel = !cityCount ? "办公地址" : cityCount === locations.length ? "城市参考" : "地图地点";
+  const locationPrecision = (bucket: MapBucketItem) => mapBucketGrade(bucket) === "city" ? "城市参考 · 非办公地址" : mapBucketPrecisionLabel(bucket);
+  const pickingCity = pickMenu && mapBucketGrade(pickMenu.candidates[0]!) === "city";
+  const cityFocus = visibleFocus?.precision === "city" || visibleFocus?.positionBasis === "city-reference";
   const activeGeoLabel = userLocation.phase === "locating"
     ? "定位中…"
     : userLocation.phase === "picking"
       ? "点选地图中…"
       : userLocation.phase === "active"
         ? (() => {
-            const dist = visibleFocus
-              ? haversineDistanceMeters(userLocation.fix, { longitude: visibleFocus.longitude, latitude: visibleFocus.latitude })
-              : null;
+            const dist = distanceToMapFocusMeters(userLocation.fix, visibleFocus);
             const acc = formatFixPrecisionLabel(userLocation.fix);
             return dist !== null ? `我的位置 · 距此 ${formatDistanceLabel(dist)}` : `我的位置 · ${acc}`;
           })()
@@ -225,7 +235,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
 
   return (
     <>
-      {officeBuckets.length > 0 && (
+      {locations.length > 0 && (
         <>
           <button
             ref={locationTriggerRef}
@@ -233,69 +243,69 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
             className={`atlas-map-location-trigger${surfaceLight ? " light" : ""}`}
             aria-expanded={locationBrowserOpen}
             aria-controls="atlas-map-location-browser"
-            aria-label={`查看可点办公地址，共 ${officeBuckets.length} 个地点`}
-            title="即使地图标签碰撞，也可以从这里选择真实来源地址"
+            aria-label={`查看可点${locationLabel}，共 ${locations.length} 个地点`}
+            title={cityCount ? "搜索城市参考或办公地址" : "搜索办公地址"}
             onClick={() => setLocationBrowserOpen((open) => !open)}
           >
             <MapPinned aria-hidden="true" size={15} strokeWidth={1.8} />
-            <span>办公地址</span>
-            <strong>{officeBuckets.length}</strong>
+            <span>{locationLabel}</span>
+            <strong>{locations.length}</strong>
           </button>
           {locationBrowserOpen && (
-            <div id="atlas-map-location-browser" className={`atlas-map-location-browser${surfaceLight ? " light" : ""}`} role="dialog" aria-label="选择可点办公地址" onWheel={(event) => event.stopPropagation()}>
+            <div id="atlas-map-location-browser" className={`atlas-map-location-browser${surfaceLight ? " light" : ""}`} role="dialog" aria-label={`选择可点${locationLabel}`} onWheel={(event) => event.stopPropagation()}>
               <div className="atlas-map-location-heading">
                 <div>
-                  <strong>可点办公地址</strong>
-                  <small>{visibleOfficeBuckets.length} / {officeBuckets.length} 个地点 · 来源坐标</small>
+                  <strong>{locationLabel}</strong>
+                  <small>{visibleLocations.length} / {locations.length} 个地点</small>
                 </div>
-                <button type="button" aria-label="关闭办公地址列表" onClick={() => setLocationBrowserOpen(false)}><X aria-hidden="true" size={15} /></button>
+                <button type="button" aria-label={`关闭${locationLabel}列表`} onClick={() => setLocationBrowserOpen(false)}><X aria-hidden="true" size={15} /></button>
               </div>
               <label className="atlas-map-location-search">
-                <span>筛选地址</span>
+                <span>筛选地点</span>
                 <input
                   ref={locationSearchRef}
                   value={locationSearch}
                   onChange={(event) => { setLocationSearch(event.target.value); setLocationCursor(0); }}
-                  placeholder="输入街道、楼宇或园区"
-                  aria-label="筛选办公地址"
+                  placeholder={cityCount ? "输入城市或地址" : "输入街道、楼宇或园区"}
+                  aria-label={`筛选${locationLabel}`}
                   onKeyDown={(event) => {
                     if (event.key === "Escape") { event.preventDefault(); setLocationBrowserOpen(false); }
-                    if (event.key === "ArrowDown" && visibleOfficeBuckets.length > 0) { event.preventDefault(); focusLocationOption(0); }
+                    if (event.key === "ArrowDown" && visibleLocations.length > 0) { event.preventDefault(); focusLocationOption(0); }
                   }}
                 />
               </label>
-              <div ref={locationListRef} className="atlas-map-location-list" role="listbox" aria-label="来源办公地址列表" aria-activedescendant={visibleOfficeBuckets[locationCursor] ? `atlas-map-location-${visibleOfficeBuckets[locationCursor]!.id}` : undefined}>
-                {visibleOfficeBuckets.length > 0 ? visibleOfficeBuckets.map((candidate, index) => {
-                  const addrParts = splitAtlasAddressDisplay(candidate.label);
+              <div ref={locationListRef} className="atlas-map-location-list" role="listbox" aria-label={`${locationLabel}列表`} aria-activedescendant={visibleLocations[locationCursor] ? `atlas-map-location-${locationCursor}` : undefined}>
+                {visibleLocations.length > 0 ? visibleLocations.map((candidate, index) => {
+                  const addrParts = mapBucketGrade(candidate) === "city" ? { primary: candidate.label, secondary: undefined } : splitAtlasAddressDisplay(candidate.label);
                   return (
                     <button
                       key={candidate.id}
                       type="button"
                       role="option"
                       aria-selected={candidate.id === props.selectedBucketId}
-                      id={`atlas-map-location-${candidate.id}`}
+                      id={`atlas-map-location-${index}`}
                       data-location-index={index}
                       className={candidate.id === props.selectedBucketId ? "is-selected" : ""}
                       title={candidate.label}
-                      aria-label={`${candidate.label}，${candidate.jobCount.toLocaleString()} 个岗位，${mapBucketPrecisionLabel(candidate)}`}
+                      aria-label={`${candidate.label}，${candidate.jobCount.toLocaleString()} 个岗位，${locationPrecision(candidate)}`}
                       onFocus={() => setLocationCursor(index)}
-                      onClick={() => chooseOfficeBucket(candidate)}
+                      onClick={() => chooseLocation(candidate)}
                       onKeyDown={(event) => {
                         if (event.key === "ArrowDown") { event.preventDefault(); focusLocationOption(index + 1); }
                         else if (event.key === "ArrowUp") { event.preventDefault(); focusLocationOption(index - 1); }
                         else if (event.key === "Home") { event.preventDefault(); focusLocationOption(0); }
-                        else if (event.key === "End") { event.preventDefault(); focusLocationOption(visibleOfficeBuckets.length - 1); }
+                        else if (event.key === "End") { event.preventDefault(); focusLocationOption(visibleLocations.length - 1); }
                         else if (event.key === "Escape") { event.preventDefault(); setLocationBrowserOpen(false); }
                       }}
                     >
                       <span className="atlas-map-location-main"><strong>{addrParts.primary}</strong><small>{candidate.jobCount.toLocaleString()} 个岗位</small></span>
                       {addrParts.secondary && <span className="atlas-map-location-sub">{addrParts.secondary}</span>}
-                      <span className="atlas-map-location-precision">{mapBucketPrecisionLabel(candidate)}</span>
+                      <span className="atlas-map-location-precision">{locationPrecision(candidate)}</span>
                     </button>
                   );
-                }) : <p className="atlas-map-location-empty">没有匹配的来源地址。试试街道名或楼宇名。</p>}
+                }) : <p className="atlas-map-location-empty">没有匹配的地点。</p>}
               </div>
-              <p className="atlas-map-location-note">仅列出来源披露或本人核对的建筑、街道、地址坐标；城市级估算不会绘制成办公点。</p>
+              <p className="atlas-map-location-note">{cityCount ? "城市参考只用于筛选岗位，不代表办公地址。" : "地址来自招聘来源或本机记录。"}</p>
             </div>
           )}
         </>
@@ -356,17 +366,17 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
         </div>
       )}
       {pickMenu && (
-        <div className={`atlas-map-pick-menu${surfaceLight ? " light" : ""}`} role="dialog" aria-label="选择附近地点" style={{ left: pickMenu.left, top: pickMenu.top }} onWheel={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setPickMenu(null); } }}>
-          <div className="atlas-map-pick-menu-heading"><div><strong>附近有 {pickMenu.candidates.length} 个地点</strong><small>选择要查看的岗位位置</small></div><button type="button" aria-label="关闭地点选择" onClick={() => setPickMenu(null)}><X aria-hidden="true" size={14} /></button></div>
+        <div className={`atlas-map-pick-menu${surfaceLight ? " light" : ""}`} role="dialog" aria-label={pickingCity ? "选择城市参考" : "选择附近地点"} style={{ left: pickMenu.left, top: pickMenu.top }} onWheel={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setPickMenu(null); } }}>
+          <div className="atlas-map-pick-menu-heading"><div><strong>{pickingCity ? `共 ${pickMenu.candidates.length} 个城市参考点` : `附近有 ${pickMenu.candidates.length} 个地点`}</strong><small>{pickingCity ? "选择城市筛选岗位" : "选择要查看的岗位位置"}</small></div><button type="button" aria-label="关闭地点选择" onClick={() => setPickMenu(null)}><X aria-hidden="true" size={14} /></button></div>
           <div className="atlas-map-pick-menu-list">
             {pickMenu.candidates.map((candidate, index) => (
-              <button key={candidate.id} ref={index === 0 ? firstPickRef : undefined} type="button" title={candidate.label} aria-label={`${candidate.label}，${candidate.jobCount.toLocaleString()} 个岗位，${mapBucketPrecisionLabel(candidate)}`} onClick={() => { setPickMenu(null); latest.current.onPick?.(candidate); latest.current.onActivateBucket?.(candidate); }}>
+              <button key={candidate.id} ref={index === 0 ? firstPickRef : undefined} type="button" title={candidate.label} aria-label={`${candidate.label}，${candidate.jobCount.toLocaleString()} 个岗位，${locationPrecision(candidate)}`} onClick={() => chooseLocation(candidate)}>
                 <span className="atlas-map-pick-main"><strong>{candidate.label}</strong><small>{candidate.jobCount.toLocaleString()} 个岗位</small></span>
-                <span className="atlas-map-pick-precision">{mapBucketPrecisionLabel(candidate)}</span>
+                <span className="atlas-map-pick-precision">{locationPrecision(candidate)}</span>
               </button>
             ))}
           </div>
-          <p>按来源地址区分位置；“本人核对”不代表招聘方或企业认证。</p>
+          <p>{pickingCity ? "城市参考不代表办公地址。" : "本机记录未经招聘方或企业认证。"}</p>
         </div>
       )}
       {props.adminBoundary && (
@@ -390,7 +400,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
         const focusSubject = visibleFocus.label ? formatAtlasAddress(visibleFocus.label).conciseLabel || visibleFocus.label : "";
         const focusPlace = visibleFocus.locationLabel ? formatAtlasAddress(visibleFocus.locationLabel).conciseLabel : "";
         const placeSegment = focusPlace && focusPlace !== focusSubject ? ` · ${focusPlace}` : "";
-        return <div className={`atlas-focus-status${surfaceLight ? " light" : ""}${basemapWarning ? " has-warning" : ""}`} role="status" aria-live="polite">已定位{focusSubject ? `：${focusSubject}${placeSegment} · ` : focusPlace ? `：${focusPlace} · ` : " · "}{mapFocusCompactPrecisionLabel(visibleFocus)}</div>;
+        return <div className={`atlas-focus-status${surfaceLight ? " light" : ""}${basemapWarning ? " has-warning" : ""}`} role="status" aria-live="polite">{cityFocus ? "查看城市" : "已定位"}{focusSubject ? `：${focusSubject}${placeSegment} · ` : focusPlace ? `：${focusPlace} · ` : " · "}{mapFocusCompactPrecisionLabel(visibleFocus)}</div>;
       })()}
       {props.commuteOverlay?.pickingMode && (
         <div
@@ -555,6 +565,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
                 key={preset.key}
                 type="button"
                 className={initialTelemetry.presetIndex === index ? "is-active" : ""}
+                aria-pressed={initialTelemetry.presetIndex === index}
                 onClick={() => flyToZoomPreset(mode === "domestic" ? preset.domesticZoom : preset.globalZoom, preset.pitch, visibleFocus)}
               >
                 {preset.label}
@@ -564,8 +575,22 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
         </div>
       </div>
       {basemapWarning && (
-        <div className="atlas-map-basemap-warning" role="status" style={{ position: "absolute", left: "var(--atlas-warning-left, 14px)", top: "var(--atlas-warning-top, 14px)", right: "var(--atlas-warning-right, 58px)", bottom: "var(--atlas-warning-bottom, auto)", zIndex: 3, color: light ? "#725719" : "#ddcf9d", background: light ? "#fff9e9eb" : "#14232ae8", border: "1px solid #8b80504d", borderRadius: 8, padding: "9px 12px", font: "var(--atlas-warning-font, 11px/1.6 system-ui)" }}>
-          {basemapWarning}
+        <div className="atlas-map-basemap-warning" role="status"
+          title="本地概览仅供参考，虚线表示经纬网。在线街道与楼宇可能暂时缺失。"
+          style={{ position: "absolute", left: 10, top: props.adminBoundary ? 54 : 10, zIndex: 3,
+            display: "flex", alignItems: "center", gap: 6, maxWidth: "calc(100% - 160px)",
+            color: surfaceLight ? "#73530b" : "#ffdf96", background: surfaceLight ? "#fffbebf5" : "#14232af2",
+            border: "1px solid #8b80504d", borderRadius: 8, padding: "2px 8px", font: "500 12px/1.5 system-ui" }}>
+          <div className="atlas-map-status-copy" ref={p.bindOverviewCenter}>
+            <svg aria-hidden="true" viewBox="0 0 48 48" className="atlas-map-locator">
+              <path fill="currentColor" fillOpacity=".12" fillRule="evenodd" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+              <circle r="3.2" fill="currentColor" stroke="var(--journey-paper, white)" strokeWidth="1.5" />
+            </svg>
+            <span>{basemapWarning === "failed" ? "底图未加载" : basemapWarning === "loading" ? "底图加载中" : "本地概览"}</span>
+            <span aria-live="off" title="视野中心 · 本地概略位置" className="atlas-map-center-label" />
+          </div>
+          {basemapWarning !== "offline" && <button type="button" aria-label="重试加载在线底图" onClick={retryBasemap}
+            style={{ minHeight: 28, color: "inherit", whiteSpace: "nowrap", padding: "0 3px", font: "inherit", fontWeight: 700, background: "none", border: 0, cursor: "pointer", textDecoration: "underline" }}>重试</button>}
         </div>
       )}
       {failure && <div role="alert" style={errorStyle}>{failure}</div>}

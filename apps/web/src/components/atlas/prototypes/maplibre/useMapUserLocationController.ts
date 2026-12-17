@@ -7,6 +7,7 @@ import {
   buildUserLocationGeoJson,
   createUserLocationMarker,
   describeGeolocationError,
+  distanceToMapFocusMeters,
   haversineDistanceMeters,
   isValidLngLat,
   normalizeGeolocationPosition,
@@ -58,10 +59,16 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
   const viewportScanCenterRef = useRef(viewportScanCenter);
   viewportScanCenterRef.current = viewportScanCenter;
   const [scanningViewportArea, setScanningViewportArea] = useState(false);
+  const viewportScanAbortRef = useRef<AbortController | null>(null);
+  const scanTarget = latest.current.onScanViewportArea;
+  useEffect(() => () => {
+    viewportScanAbortRef.current?.abort();
+  }, [scanTarget]);
 
   const userFixRef = useRef<UserGeolocationFix | null>(null);
   const userLocationMarkerRef = useRef<Marker | null>(null);
   const geoWatchIdRef = useRef<number | null>(null);
+  const watchGeneration = useRef(0);
   const geoCancelRef = useRef<(() => void) | null>(null);
   const revGeocodeSeqRef = useRef(0);
   const revGeocodeAbortRef = useRef<AbortController | null>(null);
@@ -86,9 +93,7 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
     userLocationMarkerRef.current = null;
     if (!fix) return;
     const isLightSurface = supportsRealImagery ? layerModeRef.current === "street" : light;
-    const distanceMeters = targetFocus
-      ? haversineDistanceMeters(fix, { longitude: targetFocus.longitude, latitude: targetFocus.latitude })
-      : null;
+    const distanceMeters = distanceToMapFocusMeters(fix, targetFocus);
     userLocationMarkerRef.current = new Marker({
       element: createUserLocationMarker(document, fix, isLightSurface, distanceMeters),
       anchor: "center",
@@ -116,6 +121,7 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
   };
 
   const cancelStreetAssist = () => {
+    viewportScanAbortRef.current?.abort();
     revGeocodeSeqRef.current += 1;
     revGeocodeAbortRef.current?.abort();
     revGeocodeAbortRef.current = null;
@@ -135,11 +141,13 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
   };
 
   const stopGeolocationTracking = () => {
+    watchGeneration.current += 1;
     geoCancelRef.current?.();
     geoCancelRef.current = null;
-    if (geoWatchIdRef.current !== null && typeof navigator !== "undefined" && navigator.geolocation?.clearWatch) {
-      navigator.geolocation.clearWatch(geoWatchIdRef.current);
-      geoWatchIdRef.current = null;
+    const watchId = geoWatchIdRef.current;
+    geoWatchIdRef.current = null;
+    if (watchId !== null && typeof navigator !== "undefined" && navigator.geolocation?.clearWatch) {
+      navigator.geolocation.clearWatch(watchId);
     }
   };
 
@@ -227,24 +235,25 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
 
   const beginBrowserWatch = (geo: Geolocation) => {
     if (geoWatchIdRef.current !== null || typeof geo.watchPosition !== "function") return;
-    geoWatchIdRef.current = geo.watchPosition(
+    const generation = ++watchGeneration.current;
+    const watchId = geo.watchPosition(
       (position) => {
+        if (watchGeneration.current !== generation) return;
         const fix = normalizeGeolocationPosition(position);
         if (fix && userFixRef.current?.source !== "manual") {
           applyUserLocationFix(fix, false);
         }
       },
       (error) => {
-        if (error.code === 1) {
-          flyOnNextFixRef.current = false;
-          stopGeolocationTracking();
-          userFixRef.current = null;
-          syncUserLocationOnMap(mapInstanceRef.current, null, undefined);
+        if (error.code === 1 && watchGeneration.current === generation) {
+          clearUserLocation();
           setUserLocation({ phase: "error", ...describeGeolocationError(error) });
         }
       },
       { enableHighAccuracy: false, timeout: 20_000, maximumAge: 60_000 },
     );
+    if (watchGeneration.current === generation) geoWatchIdRef.current = watchId;
+    else geo.clearWatch?.(watchId);
   };
 
   const runNetworkFallback = (
@@ -297,16 +306,12 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
       },
       (error) => {
         geoCancelRef.current = null;
-        stopGeolocationTracking();
         if (error.code === 1) {
-          flyOnNextFixRef.current = false;
-          userFixRef.current = null;
-          syncUserLocationOnMap(mapInstanceRef.current, null, undefined);
-          latest.current.onUserLocationChange?.(null);
+          clearUserLocation();
           if (interactive) setUserLocation({ phase: "error", ...describeGeolocationError(error) });
-          else if (!userFixRef.current) setUserLocation({ phase: "idle" });
           return;
         }
+        stopGeolocationTracking();
         const described = describeGeolocationError(error);
         if (interactive && (!userFixRef.current || userFixRef.current.source === "ip") && (described.code === "unavailable" || described.code === "timeout")) {
           runNetworkFallback(described.code, described.message, flyToFix);
@@ -444,6 +449,7 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
   };
 
   const handleScanViewportArea = async () => {
+    if (!scanTarget || latest.current.onScanViewportArea !== scanTarget) return;
     const ownedMap = mapInstanceRef.current;
     const rawCenter = ownedMap?.getCenter?.();
     const lng = rawCenter && isValidLngLat(rawCenter.lng, rawCenter.lat)
@@ -453,10 +459,14 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
       ? Number(rawCenter.lat.toFixed(6))
       : viewportScanCenter?.latitude;
     if (lng === undefined || lat === undefined || !isValidLngLat(lng, lat)) return;
+    viewportScanAbortRef.current?.abort();
+    const controller = new AbortController();
+    viewportScanAbortRef.current = controller;
     setScanningViewportArea(true);
     try {
-      const resolved = await requestReverseGeocode(lng, lat, undefined, undefined, 2_500).catch(() => null);
-      latest.current.onScanViewportArea?.({
+      const resolved = await requestReverseGeocode(lng, lat, undefined, controller.signal, 2_500).catch(() => null);
+      if (controller.signal.aborted || mapInstanceRef.current !== ownedMap || latest.current.onScanViewportArea !== scanTarget) return;
+      scanTarget({
         longitude: lng,
         latitude: lat,
         ...(resolved?.cityLabel ? { placeLabel: resolved.cityLabel } : {}),
@@ -466,7 +476,10 @@ export function useMapUserLocationController(options: UseMapUserLocationOptions)
         ...(resolved?.subdistrict ? { subdistrict: resolved.subdistrict } : {}),
       });
     } finally {
-      setScanningViewportArea(false);
+      if (viewportScanAbortRef.current === controller) {
+        viewportScanAbortRef.current = null;
+        setScanningViewportArea(false);
+      }
     }
   };
 

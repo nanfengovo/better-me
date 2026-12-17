@@ -616,6 +616,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   }
   function update(next: AtlasPrototypeProps) {
     if (disposed) return;
+    const requested = next.reframeRequest !== props.reframeRequest;
     const oldBasemap = props.basemap;
     props = next;
     if (oldBasemap?.id !== next.basemap?.id || (oldBasemap === null) !== (next.basemap === null)) {
@@ -633,7 +634,12 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     const identity = focus ? `${focus.requestId ?? ""}:${focus.jobId ?? ""}:${focus.longitude}:${focus.latitude}:${focus.zoom}` : undefined;
     if (focus && identity !== focusId) { focusId = identity; restored = false; hasFramed = true; framed = next.framingKey; look(focus.longitude, focus.latitude, focus.zoom ?? 14, next.visual?.animateViewChange); cameraChanged = true; }
     else if (!focus) focusId = undefined;
-    if (!focus && !moving && next.bounds && (!hasFramed || next.framingKey !== framed)) {
+    if (next.bounds && (requested || (!focus && !moving && (!hasFramed || next.framingKey !== framed)))) {
+      if (requested) {
+        restored = false;
+        orbit = undefined;
+        camera.cancelFlight?.();
+      }
       hasFramed = true; framed = next.framingKey;
       if (restored) { restored = false; syncMarkers(); return; }
       const [west, south, east, north] = next.bounds;

@@ -56,7 +56,8 @@ test("a reviewed office point takes priority over a city, retains its address an
   const target = createJobMapFocus(input, "reviewed-office-request")!;
   assert.equal(target.locationId, location.id); assert.equal(target.locationLabel, location.officeResolution.formattedAddress);
   assert.equal(target.zoom, 16.5); assert.equal(target.positionBasis, "office-confirmation"); assert.equal(target.estimated, true);
-  assert.match(mapFocusPrecisionLabel(target), /办公楼.*本人核对的办公位置.*地址级坐标.*待核实/);
+  assert.match(mapFocusPrecisionLabel(target), /本机记录.*办公位置.*地址级坐标.*待核实/);
+  assert.equal(mapFocusCompactPrecisionLabel(target), "本机记录 · 地址坐标 · 待核实");
   assert.equal(mapFocusCameraOptions(target, 22, false)!.zoom, 16.5);
   const distance = evaluateLocationDistance({ latitude: 31, longitude: 121, coordinateSystem: "WGS84" }, location);
   assert.equal(distance.reason, "available"); assert.equal(distance.distance?.estimated, true);

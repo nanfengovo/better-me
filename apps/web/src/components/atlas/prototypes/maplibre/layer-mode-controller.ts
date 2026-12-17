@@ -13,6 +13,9 @@ import {
   buildStreetBackgroundPaint,
   type MapLayerMode,
 } from "../maplibre-styles";
+import { localOverviewLayers } from "./local-overview";
+import { cityReferenceLayers } from "./city-clusters";
+import { officeOverviewLayers } from "./office-clusters";
 import { DARK_BASEMAP_PAINT } from "./basemap-layer-refiner";
 
 export const WETLAND_HATCH_LIGHT_ID = "atlas:wetland-hatch-light";
@@ -214,6 +217,13 @@ export function applyMapLayerMode(
   setVis("basemap:hillshade-layer", !terrainBlocked && showSat);
   setPaint("ocean", "background-color", buildStreetBackgroundPaint(showSat ? "satellite" : street ? "street" : "dark"));
   setVis("overview-land", !showSat);
+  const localLayers = localOverviewLayers(street);
+  for (const layer of localLayers) setVis(layer.id, !showSat);
+  for (const layer of [...localLayers, ...officeOverviewLayers(street), ...cityReferenceLayers(street)]) {
+    for (const [name, value] of Object.entries(layer.paint ?? {})) {
+      if (name.endsWith("-color")) setPaint(layer.id, name, value);
+    }
+  }
   if (!showSat) {
     setPaint("overview-land", "fill-color", street ? "#f2efe8" : scopeMode === "global" ? "#3a5b6e" : "#173a50");
     setPaint("overview-land", "fill-opacity", street ? 0.94 : scopeMode === "global" ? 0.24 : 0.85);

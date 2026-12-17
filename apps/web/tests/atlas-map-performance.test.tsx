@@ -101,9 +101,9 @@ test("overlapping marker hit tests are deduplicated, distance-ranked, and keep h
     y: 0,
   }));
   assert.deepEqual(ranked.map(item => item.id), ["overlapping", "near"], "a confirmed text hit remains selectable outside the marker radius and is offered first");
-  assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "building", coordinateMeaning: "building" }), "本人核对 · 楼宇坐标");
-  assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "building", coordinateMeaning: "entrance" }), "本人核对 · 入口坐标");
-  assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "building", coordinateMeaning: "site" }), "本人核对 · 园区位置");
+  assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "building", coordinateMeaning: "building" }), "本机记录 · 楼宇坐标");
+  assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "building", coordinateMeaning: "entrance" }), "本机记录 · 入口坐标");
+  assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "building", coordinateMeaning: "site" }), "本机记录 · 园区位置");
   assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "address" }), "地址级来源坐标");
   assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: "city" }), "城市级估算 · 非办公地址");
   assert.equal(mapBucketPrecisionLabel({ ...near, displayGrade: undefined }), "来源坐标 · 精度未标明");
@@ -260,4 +260,26 @@ test("scale control redraws once the camera settles instead of on every move fra
   dispose();
   assert.equal(listeners.get("moveend")?.size ?? 0, 0);
   assert.doesNotThrow(() => settleScaleControlUpdates(map, {})());
+});
+
+test("the scale stays current during a long zoom while redraws are bounded", () => {
+  const listeners = new Map<string, Set<() => void>>();
+  let zoom = 2;
+  const map = {
+    getZoom: () => zoom,
+    on: (type: string, fn: () => void) => { (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(fn); },
+    off: (type: string, fn: () => void) => { listeners.get(type)?.delete(fn); },
+  };
+  const drawn: number[] = [];
+  const dispose = settleScaleControlUpdates(map, { _onMove: () => drawn.push(zoom) });
+  for (let i = 1; i <= 120; i++) {
+    zoom = 2 + i / 20;
+    listeners.get("zoom")?.forEach(fn => fn());
+  }
+  assert.ok(drawn.length > 0 && drawn.length <= 8, "do not show a continental scale through street zoom");
+  assert.ok(Math.abs(drawn.at(-1)! - zoom) < 1);
+  listeners.get("moveend")?.forEach(fn => fn());
+  assert.equal(drawn.at(-1), zoom);
+  dispose();
+  assert.equal(listeners.get("zoom")?.size ?? 0, 0);
 });

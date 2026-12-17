@@ -1,12 +1,14 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
-import type { Map } from "maplibre-gl";
+import { CITY_HIT_LAYERS } from "./city-clusters";
+import { OFFICE_DETAIL_ZOOM, OFFICE_HIT_LAYERS, OFFICE_OVERVIEW, officeOverviewHit } from "./office-clusters";
+import type { GeoJSONSource, Map } from "maplibre-gl";
 import type { Building3DController } from "../building-3d-scene";
 import { createAtlasHover, createAtlasProjectionIndex, positionMapPickMenu } from "../map-performance";
 import { regionSelection, type AtlasPrototypeProps, type BoundaryCollection } from "../types";
 import { isValidLngLat, requestReverseGeocode, type UserGeolocationFix } from "../user-location";
 import {
   MAP_HIT_RADIUS_PX,
-  attachWheelAndNavZoomPipeline,
+  attachWheelZoomPipeline,
   featureBounds,
   smoothZoomEase,
   type MapBucketItem,
@@ -18,7 +20,7 @@ import {
 
 export {
   MAP_HIT_RADIUS_PX,
-  attachWheelAndNavZoomPipeline,
+  attachWheelZoomPipeline,
   featureBounds,
   globeFillZoom,
   smoothZoomEase,
@@ -46,7 +48,6 @@ export interface AttachMapInteractionsOptions {
   activeOverlayRef: MutableRefObject<{ pick: boolean; hover: boolean; hoverNearby: boolean }>;
   scrubbingRef: MutableRefObject<boolean>;
   nudgeTargetRef: MutableRefObject<{ zoom: number; expiresAt: number } | null>;
-  nudgeZoomRef: MutableRefObject<(delta: number) => void>;
   userForcedOverheadRef: MutableRefObject<boolean>;
   building3dRef: MutableRefObject<Building3DController | null>;
   isRotationActive: () => boolean;
@@ -79,7 +80,6 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     activeOverlayRef,
     scrubbingRef,
     nudgeTargetRef,
-    nudgeZoomRef,
     userForcedOverheadRef,
     building3dRef,
     isRotationActive,
@@ -95,10 +95,12 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     setHoverNearbyCard,
   } = options;
 
-  const detachWheelPipeline = attachWheelAndNavZoomPipeline(element, ownedMap, (delta) => nudgeZoomRef.current(delta));
+  const detachWheelPipeline = attachWheelZoomPipeline(element, ownedMap);
   const motionMap = ownedMap as unknown as { isMoving?: () => boolean; isZooming?: () => boolean };
   const projectionIndex = createAtlasProjectionIndex();
   const projectLngLat = (coords: [number, number]) => ownedMap.project(coords);
+  const usingOverview = () => ownedMap.getZoom() < OFFICE_DETAIL_ZOOM
+    && typeof (ownedMap.getSource(OFFICE_OVERVIEW) as GeoJSONSource | undefined)?.getClusterExpansionZoom === "function";
   const buildCameraProjectionKey = () => {
     const c = ownedMap.getCenter?.();
     const synthProj = (ownedMap as unknown as { projectedPoint?: { x: number; y: number } | null }).projectedPoint;
@@ -158,6 +160,14 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     const { x, y } = event.point;
     const radius = MAP_HIT_RADIUS_PX;
     const box: [[number, number], [number, number]] = [[x - radius, y - radius], [x + radius, y + radius]];
+    const showChoices = (candidates: MapBucketItem[]) => {
+      const canvas = ownedMap.getCanvas();
+      if (canvas.tabIndex < 0) canvas.tabIndex = 0;
+      pickReturnFocusRef.current = canvas;
+      const position = positionMapPickMenu(event.point, { width: runtime.hostWidth, height: runtime.hostHeight });
+      activeOverlayRef.current.pick = true;
+      setPickMenu({ ...position, candidates });
+    };
     const housingLayers = [
       ...(ownedMap.getLayer?.("housing-candidate-points") ? ["housing-candidate-points"] : []),
       ...(ownedMap.getLayer?.("housing-candidate-halos") ? ["housing-candidate-halos"] : []),
@@ -180,7 +190,9 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
         return;
       }
     }
+    const overview = usingOverview();
     const hitLayers = [
+      ...(overview ? OFFICE_HIT_LAYERS : []),
       "bucket-cores",
       "bucket-rings",
       ...(ownedMap.getLayer("bucket-stack-markers") ? ["bucket-stack-markers"] : []),
@@ -188,8 +200,24 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       ...(ownedMap.getLayer("bucket-detail-labels") ? ["bucket-detail-labels"] : []),
       ...(ownedMap.getLayer("bucket-stack-labels") ? ["bucket-stack-labels"] : []),
     ];
-    const points = ownedMap.queryRenderedFeatures(box, { layers: hitLayers });
-    const candidates = projectionIndex.rankHits(points, officeBucketsRef.current, buildCameraProjectionKey(), event.point, projectLngLat, MAP_HIT_RADIUS_PX);
+    // The minimum city badge diameter is 30 px. Add touch slop without grabbing
+    // an unrelated office from the much larger proximity search.
+    const direct: typeof box = [[x - 7, y - 7], [x + 7, y + 7]];
+    const cityHits = ownedMap.getZoom() < OFFICE_DETAIL_ZOOM && runtime.cityGroups?.size
+      ? ownedMap.queryRenderedFeatures(direct, { layers: CITY_HIT_LAYERS }) : [];
+    const points = ownedMap.queryRenderedFeatures(cityHits.length ? direct : box, { layers: hitLayers });
+    const summary = overview ? officeOverviewHit(points, event.point, projectLngLat, radius) : undefined;
+    if (summary?.group) {
+      setPickMenu(null);
+      stopRotation();
+      ownedMap.easeTo({
+        center: summary.group.center, zoom: Math.min(OFFICE_DETAIL_ZOOM + 0.75, ownedMap.getZoom() + 2.4),
+        duration: motion.matches ? 0 : 380,
+      });
+      return;
+    }
+    const candidates = projectionIndex.rankHits(points, officeBucketsRef.current, buildCameraProjectionKey(), event.point, projectLngLat, MAP_HIT_RADIUS_PX)
+      .filter(bucket => !summary || summary.visible.has(`${bucket.longitude},${bucket.latitude}`));
     if (candidates.length === 1) {
       setPickMenu(null);
       latest.current.onPick?.(candidates[0]!);
@@ -197,12 +225,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       return;
     }
     if (candidates.length > 1) {
-      const canvas = ownedMap.getCanvas();
-      if (canvas.tabIndex < 0) canvas.tabIndex = 0;
-      pickReturnFocusRef.current = canvas;
-      const position = positionMapPickMenu(event.point, { width: runtime.hostWidth, height: runtime.hostHeight });
-      activeOverlayRef.current.pick = true;
-      setPickMenu({ ...position, candidates });
+      showChoices(candidates);
       return;
     }
     const nearbyLayers = [
@@ -221,13 +244,29 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     }
     latest.current.onSelectNearbyCompany?.(null);
     setPickMenu(null);
-    if (ownedMap.getZoom() < 11 && (latest.current.cityReferences?.length ?? 0) > 0 && ownedMap.getLayer?.("city-reference-halos")) {
-      const cityHits = ownedMap.queryRenderedFeatures(box, { layers: ["city-reference-halos"] });
-      const cityId = String((cityHits[0]?.properties as { cityId?: unknown } | undefined)?.cityId ?? "");
-      if (cityId) {
-        latest.current.onSelectCityReference?.(cityId);
-        return;
+    if (cityHits.length) {
+      const groups = new Set<MapBucketItem[]>();
+      for (const hit of cityHits) {
+        const group = runtime.cityGroups?.get(hit.properties?.groupId);
+        if (group) groups.add(group);
       }
+      const cities = [...groups].flat();
+      const anchor = cities[0];
+      if (!anchor) return;
+      stopRotation();
+      if (cities.length === 1) {
+        latest.current.onSelectCityReference?.(anchor.id);
+      } else if (groups.size > 1 || ownedMap.getZoom() >= OFFICE_DETAIL_ZOOM - 0.5
+          || cities.every(city => city.longitude === anchor.longitude && city.latitude === anchor.latitude)) {
+        showChoices(cities);
+      } else {
+        ownedMap.easeTo({
+          center: [anchor.longitude, anchor.latitude],
+          zoom: Math.min(OFFICE_DETAIL_ZOOM - 0.5, ownedMap.getZoom() + 2),
+          duration: motion.matches ? 0 : 380,
+        });
+      }
+      return;
     }
     if (ownedMap.getZoom() > 6.5) return;
     const region = ownedMap.queryRenderedFeatures(event.point, { layers: ["regions", "overview-land"] })[0];
@@ -273,8 +312,10 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       const hasNearby = (latest.current.nearbyCompanies?.length ?? 0) > 0;
       const hasHousing = (latest.current.commuteOverlay?.housingCandidates?.length ?? 0) > 0;
       const hasSweetSpots = (latest.current.commuteOverlay?.sweetSpots?.length ?? 0) > 0;
-      const hasCityRefs = currentZoom < 11 && (latest.current.cityReferences?.length ?? 0) > 0;
+      const hasCityRefs = currentZoom < OFFICE_DETAIL_ZOOM && runtime.cityGroups?.size;
+      const overview = usingOverview();
       const hoverQueryLayers: string[] = [
+        ...(overview ? OFFICE_HIT_LAYERS : []),
         ...(ownedMap.getLayer("bucket-labels") ? ["bucket-labels"] : []),
         ...(currentZoom >= 11 && ownedMap.getLayer("bucket-detail-labels") ? ["bucket-detail-labels"] : []),
         ...(currentZoom < 15 && ownedMap.getLayer("bucket-stack-labels") ? ["bucket-stack-labels"] : []),
@@ -284,7 +325,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
         ...(hasHousing && ownedMap.getLayer?.("housing-candidate-points") ? ["housing-candidate-points"] : []),
         ...(hasHousing && ownedMap.getLayer?.("housing-candidate-halos") ? ["housing-candidate-halos"] : []),
         ...(hasSweetSpots && ownedMap.getLayer?.("housing-sweet-spot-points") ? ["housing-sweet-spot-points"] : []),
-        ...(hasCityRefs && ownedMap.getLayer?.("city-reference-halos") ? ["city-reference-halos"] : []),
+        ...(hasCityRefs ? CITY_HIT_LAYERS : []),
         ...(currentZoom <= 6.5 && ownedMap.getLayer?.("regions") ? ["regions"] : []),
       ];
       const hits = hoverQueryLayers.length > 0
@@ -292,7 +333,9 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
         : [];
       const camKey = buildCameraProjectionKey();
       const activeOfficeBuckets = officeBucketsRef.current;
-      const target = projectionIndex.rankHits(hits, activeOfficeBuckets, camKey, { x, y }, projectLngLat, MAP_HIT_RADIUS_PX)[0];
+      const summary = overview ? officeOverviewHit(hits, { x, y }, projectLngLat, MAP_HIT_RADIUS_PX) : undefined;
+      const target = summary?.group ? undefined : projectionIndex.rankHits(hits, activeOfficeBuckets, camKey, { x, y }, projectLngLat, MAP_HIT_RADIUS_PX)
+        .find(bucket => !summary || summary.visible.has(`${bucket.longitude},${bucket.latitude}`));
 
       const individualLabelHit = Boolean(
         target
@@ -329,7 +372,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
             housingHoverHit = true;
           } else if (layerId === "housing-sweet-spot-points") {
             sweetSpotHoverHit = true;
-          } else if (layerId === "city-reference-halos") {
+          } else if (CITY_HIT_LAYERS.includes(layerId)) {
             cityRefHit = true;
           }
         }
@@ -337,7 +380,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       const nearbyTarget = !target && nearbyCompanyId
         ? latest.current.nearbyCompanies?.find((item) => item.id === nearbyCompanyId) ?? null
         : null;
-      const cursor = target || nearbyTarget || housingHoverHit || sweetSpotHoverHit || cityRefHit || regionHit ? "pointer" : "grab";
+      const cursor = summary?.group ? "zoom-in" : target || nearbyTarget || housingHoverHit || sweetSpotHoverHit || cityRefHit || regionHit ? "pointer" : "grab";
       if (ownedMap.getCanvas().style.cursor !== cursor) ownedMap.getCanvas().style.cursor = cursor;
       activeOverlayRef.current.hover = Boolean(target);
       setHoverCard((current) => {

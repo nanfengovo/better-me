@@ -45,7 +45,7 @@ type FocusOptions = {
 export function createJobMapFocus(item: FocusJob, requestId: string, options: FocusOptions = {}): AtlasMapFocus | null {
   if (item.job.workMode === "remote") return null;
   const selectedLocationId = options.locationId ?? options.cityCandidate?.locationId;
-  const locations = item.locations.filter((location) => location.kind !== "remote-region"
+  const locations = item.locations.filter((location) => location.kind !== "remote-region" && location.verification !== "conflicting"
     && (!selectedLocationId || location.id === selectedLocationId));
   const location = locations.filter((entry) => entry.kind === "office" && entry.coordinates?.coordinateSystem === "WGS84"
     && entry.precision !== "unknown" && validMapFocus(entry.coordinates))
@@ -89,7 +89,7 @@ export function mapFocusPrecisionLabel(target: AtlasMapFocus): string {
     country: "国家级概略位置", region: "地区级概略位置", city: "城市估算 · 非办公地址",
     street: "街道 · 非精确办公地址", address: "地址级坐标", manual: "手动设置位置", unknown: "位置精度未说明",
   };
-  const label = `${target.positionBasis === "city-reference" ? "城市分布参考 · " : target.positionBasis === "office-confirmation" ? "办公楼 · 本人核对的办公位置 · " : ""}${precision[target.precision ?? "unknown"]}`;
+  const label = `${target.positionBasis === "city-reference" ? "城市分布参考 · " : target.positionBasis === "office-confirmation" ? "本机记录 · 办公位置 · " : ""}${precision[target.precision ?? "unknown"]}`;
   if (target.verification === "conflicting") return `${label} · 来源有冲突`;
   if (target.verification !== "verified") return `${label} · 待核实`;
   return label;
@@ -101,7 +101,7 @@ export function mapFocusCompactPrecisionLabel(target: AtlasMapFocus): string {
     street: "街道坐标", address: "地址坐标", manual: "手动定位", unknown: "精度未明",
   };
   const parts = [
-    target.positionBasis === "city-reference" ? "城市参考" : target.positionBasis === "office-confirmation" ? "本人核对" : "",
+    target.positionBasis === "city-reference" ? "城市参考" : target.positionBasis === "office-confirmation" ? "本机记录" : "",
     precision[target.precision ?? "unknown"],
     target.verification === "conflicting" ? "来源冲突" : target.verification !== "verified" ? "待核实" : "已核验",
   ].filter(Boolean);

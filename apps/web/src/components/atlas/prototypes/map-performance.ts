@@ -8,9 +8,9 @@ export type AtlasMapGeometry = { data: BucketGeoJSON; signature: string; officeB
 export function mapBucketPrecisionLabel(bucket: MapBucket): string {
   if (bucket.displayGrade === "building") {
     const meaning = bucket.coordinateMeaning;
-    if (meaning === "building") return "本人核对 · 楼宇坐标";
-    if (meaning === "entrance") return "本人核对 · 入口坐标";
-    if (meaning === "site") return "本人核对 · 园区位置";
+    if (meaning === "building") return "本机记录 · 楼宇坐标";
+    if (meaning === "entrance") return "本机记录 · 入口坐标";
+    if (meaning === "site") return "本机记录 · 园区位置";
     return "办公楼级来源坐标";
   }
   if (bucket.displayGrade === "street") return "街道级来源坐标";
@@ -57,19 +57,44 @@ export function writeFrameText(element: HTMLElement | null | undefined, text: st
 }
 
 type ScaleControlLike = { _onMove?: () => void };
-type ScaleControlMap = { on: (type: string, listener: () => void) => unknown; off: (type: string, listener: () => void) => unknown };
+type ScaleControlMap = { getZoom?: () => number; on: (type: string, listener: () => void) => unknown; off: (type: string, listener: () => void) => unknown };
 
 /**
  * MapLibre's ScaleControl rewrites its width (and label) on every `move` frame.
  * That per-frame layout/`:has()` churn is the main source of 30–50 ms layout
- * passes while panning the globe, so refresh the scale once the camera settles.
+ * passes while panning. Sample large zoom changes and settle at the exact scale.
  */
 export function settleScaleControlUpdates(map: ScaleControlMap, control: unknown): () => void {
   const onMove = (control as ScaleControlLike | null)?._onMove;
   if (typeof onMove !== "function") return () => {};
+  let lastZoom = map.getZoom?.();
+  let tail: ReturnType<typeof setTimeout> | undefined;
+  const redraw = () => {
+    if (tail !== undefined) clearTimeout(tail);
+    tail = undefined;
+    lastZoom = map.getZoom?.();
+    onMove();
+  };
+  const sample = () => {
+    const zoom = map.getZoom?.();
+    if (zoom !== undefined && lastZoom !== undefined && Math.abs(zoom - lastZoom) >= 0.8) redraw();
+  };
+  const finish = (event?: { atlasScrub?: boolean }) => {
+    if (!event?.atlasScrub) { redraw(); return; }
+    if (tail !== undefined) clearTimeout(tail);
+    tail = setTimeout(redraw, 160);
+  };
   map.off("move", onMove);
-  map.on("moveend", onMove);
-  return () => { map.off("moveend", onMove); };
+  map.on("zoom", sample);
+  map.on("moveend", finish);
+  const dispose = () => {
+    if (tail !== undefined) clearTimeout(tail);
+    map.off("zoom", sample);
+    map.off("moveend", finish);
+    map.off("remove", dispose);
+  };
+  map.on("remove", dispose);
+  return dispose;
 }
 
 function stacksFromSortedBuckets(buckets: readonly MapBucket[]): AtlasCoordinateStack[] {

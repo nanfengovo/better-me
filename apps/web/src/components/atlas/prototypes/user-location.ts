@@ -1,3 +1,5 @@
+import type { AtlasMapFocus } from "../map-focus";
+
 export type UserLocationPolygonFeature = {
   type: "Feature";
   properties: {
@@ -188,6 +190,12 @@ export function haversineDistanceMeters(
   const sinDLng = Math.sin(dLng / 2);
   const a = sinDLat * sinDLat + Math.cos(lat1) * Math.cos(lat2) * sinDLng * sinDLng;
   return 2 * EARTH_RADIUS_METERS * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export function distanceToMapFocusMeters(fix: UserGeolocationFix, focus?: AtlasMapFocus): number | null {
+  if (!focus || fix.source === "ip" || focus.positionBasis === "city-reference" || focus.verification === "conflicting") return null;
+  if (focus.precision && !["street", "address", "manual"].includes(focus.precision)) return null;
+  return haversineDistanceMeters(fix, focus);
 }
 
 export function formatDistanceLabel(distanceMeters: number): string {
@@ -395,7 +403,7 @@ async function fetchLocalLocationJson(
   fetchImpl: FallbackGeolocationFetch | undefined,
   signal: AbortSignal | undefined,
   timeoutMs: number,
-): Promise<{ ok: boolean; payload: unknown } | null> {
+): Promise<{ ok: boolean; payload: unknown; failure?: "timeout" | "format" | "request" } | null> {
   if (typeof fetchImpl !== "function" || signal?.aborted) {
     return null;
   }
@@ -403,20 +411,26 @@ async function fetchLocalLocationJson(
   const onExternalAbort = () => controller.abort();
   signal?.addEventListener("abort", onExternalAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
+  let parsing = false;
+  const read = async () => {
     const response = await fetchImpl(url, {
       method: "GET",
       headers: { Accept: "application/json" },
       cache: "no-store",
       signal: controller.signal,
     });
-    if (!response) {
-      return null;
-    }
+    if (!response?.ok) return { ok: false, payload: null, failure: "request" as const };
+    parsing = true;
     const payload = await response.json();
-    return { ok: Boolean(response.ok), payload };
+    return { ok: true, payload };
+  };
+  try {
+    const aborted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
+    });
+    return await Promise.race([read(), aborted]);
   } catch {
-    return null;
+    return { ok: false, payload: null, failure: controller.signal.aborted ? "timeout" : parsing ? "format" : "request" };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onExternalAbort);
@@ -598,7 +612,7 @@ export async function requestSearchLocation(
 /**
  * Fetches real surrounding companies, R&D centers, and office parks near a coordinate.
  */
-export async function requestNearbyCompanies(
+export async function requestNearbyCompanyReport(
   longitude: number,
   latitude: number,
   radiusMeters = 2_500,
@@ -606,12 +620,14 @@ export async function requestNearbyCompanies(
   signal?: AbortSignal,
   timeoutMs = 9_500,
   streetHints?: { road?: string; district?: string; city?: string; suburb?: string },
-): Promise<NearbyCompanyHit[]> {
+  refresh = false,
+): Promise<{ companies: NearbyCompanyHit[]; coverage: "complete" | "partial" | "unavailable" }> {
   if (!isValidLngLat(longitude, latitude) || (Math.abs(longitude) < 1e-6 && Math.abs(latitude) < 1e-6)) {
-    return [];
+    throw new Error("当前位置无效，请重新选择探测点。");
   }
   const safeRadius = Math.max(500, Math.min(5_000, Math.round(radiusMeters)));
   const extraParts: string[] = [];
+  if (refresh) extraParts.push("refresh=1");
   if (streetHints?.road?.trim()) extraParts.push(`road=${encodeURIComponent(streetHints.road.trim())}`);
   if (streetHints?.district?.trim()) extraParts.push(`district=${encodeURIComponent(streetHints.district.trim())}`);
   if (streetHints?.city?.trim()) extraParts.push(`city=${encodeURIComponent(streetHints.city.trim())}`);
@@ -621,24 +637,34 @@ export async function requestNearbyCompanies(
     `&lat=${encodeURIComponent(String(latitude))}&radius=${safeRadius}` +
     (extraParts.length > 0 ? `&${extraParts.join("&")}` : "");
   const result = await fetchLocalLocationJson(url, fetchImpl, signal, timeoutMs);
-  if (!result || !result.ok || !result.payload || typeof result.payload !== "object") {
-    return [];
+  signal?.throwIfAborted();
+  const invalid = "周边企业数据格式异常，请刷新重试。";
+  const failed = "周边企业查询失败，请刷新重试。";
+  const timeout = "周边企业查询超时，请刷新重试。";
+  if (result?.failure === "timeout") throw new Error(timeout);
+  if (result?.failure === "format") throw new Error(invalid);
+  if (!result?.ok) throw new Error(failed);
+  const payload = result.payload as { ok?: unknown; companies?: unknown; coverage?: unknown; failure?: unknown } | null;
+  if (payload?.ok === false) {
+    throw new Error(payload.failure === "timeout" ? timeout : payload.failure === "format" ? invalid : failed);
   }
-  const payload = result.payload as { ok?: unknown; companies?: unknown };
-  if (payload.ok !== true || !Array.isArray(payload.companies)) {
-    return [];
-  }
+  if (payload?.ok !== true || !Array.isArray(payload.companies)) throw new Error(invalid);
+  const coverage = payload.coverage ?? "complete";
+  if (coverage !== "complete" && coverage !== "partial" && coverage !== "unavailable") throw new Error(invalid);
   const hits: NearbyCompanyHit[] = [];
   for (const raw of payload.companies) {
     if (!raw || typeof raw !== "object") continue;
     const rec = raw as Record<string, unknown>;
-    const lng = Number(rec.longitude);
-    const lat = Number(rec.latitude);
+    const lng = rec.longitude;
+    const lat = rec.latitude;
+    if (typeof lng !== "number" || typeof lat !== "number") continue;
     const name = typeof rec.name === "string" ? rec.name.trim() : "";
     if (!name || !isValidLngLat(lng, lat) || (Math.abs(lng) < 1e-6 && Math.abs(lat) < 1e-6)) continue;
     const kind: NearbyCompanyKind = rec.kind === "research" ? "research" : rec.kind === "park" ? "park" : "company";
-    const rawDist = Number(rec.distanceMeters);
-    const distanceMeters = Number.isFinite(rawDist) && rawDist >= 0 ? Math.round(rawDist) : 0;
+    const rawDist = rec.distanceMeters;
+    const distanceMeters = typeof rawDist === "number" && Number.isFinite(rawDist) && rawDist >= 0
+      ? Math.round(rawDist)
+      : Math.round(haversineDistanceMeters({ longitude, latitude }, { longitude: lng, latitude: lat })!);
     hits.push({
       id: typeof rec.id === "string" && rec.id ? rec.id : `${lng},${lat}:${name}`,
       name,
@@ -663,7 +689,18 @@ export async function requestNearbyCompanies(
         : {}),
     });
   }
-  return hits;
+  if (payload.companies.length && !hits.length) throw new Error(invalid);
+  if (coverage === "unavailable" && (!hits.length || hits.some(hit => hit.sourceTag !== "atlas-index"))) {
+    throw new Error(failed);
+  }
+  return { companies: hits, coverage: coverage === "complete" && hits.length < payload.companies.length ? "partial" : coverage };
+}
+
+/** Preserve the array API for consumers that only need successful hits. */
+export async function requestNearbyCompanies(...args: Parameters<typeof requestNearbyCompanyReport>): Promise<NearbyCompanyHit[]> {
+  const { companies, coverage } = await requestNearbyCompanyReport(...args);
+  if (!companies.length && coverage !== "complete") throw new Error("周边企业仅部分来源返回，暂无法确认结果。");
+  return companies;
 }
 
 export function buildNearbyCompaniesGeoJson(
@@ -720,7 +757,7 @@ export function createUserLocationMarker(
   root.className = `atlas-user-location-marker${light ? " light" : ""}${fix.source === "ip" ? " is-approximate" : ""}`;
   root.setAttribute("role", "status");
 
-  const distanceText = distanceToTargetMeters !== undefined && distanceToTargetMeters !== null
+  const distanceText = fix.source !== "ip" && distanceToTargetMeters != null && Number.isFinite(distanceToTargetMeters) && distanceToTargetMeters >= 0
     ? ` · 距选中 ${formatDistanceLabel(distanceToTargetMeters)}`
     : "";
   const precisionText = formatFixPrecisionLabel(fix);

@@ -1,12 +1,16 @@
-import { useEffect, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import { useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import { AttributionControl, Map, type Marker, NavigationControl, ScaleControl } from "maplibre-gl";
 import { activeMapFocus } from "../../map-focus";
 import { attributionHtml, parseAtlasBasemap } from "../basemaps";
 import { createBuilding3DController, type Building3DController } from "../building-3d-scene";
 import { settleScaleControlUpdates } from "../map-performance";
 import { applyCameraLightAndSky, type MapLayerMode } from "../maplibre-styles";
-import type { AtlasPrototypeProps, PrototypeHandle } from "../types";
+import type { AtlasCamera, AtlasPrototypeProps, PrototypeHandle } from "../types";
 import { applyMapLayerMode, ensureWetlandHatchPatterns, syncNative3dExtrusionLayers, syncTerrainForLayerState } from "./layer-mode-controller";
+import { watchCamera } from "./camera-sampling";
+import { createStreetTileFailures, VECTOR_OVERSCALE_LEVELS } from "./street-tile-failures";
+import { createZoomTileGate } from "./zoom-tiles";
+import { createLocalOverview, type BasemapStatus } from "./local-overview";
 import { mountMapLibreHandleAndInitialFrame } from "./map-handle-updater";
 import { compileMapLibreStyleAndSources } from "./style-compiler";
 import type { useMapUserLocationController } from "./useMapUserLocationController";
@@ -38,8 +42,8 @@ export interface UseMapLibreEngineOptions {
   coordinateStackByBucket: MutableRefObject<globalThis.Map<string, { locationCount: number; jobCount: number }>>;
   pickReturnFocusRef: MutableRefObject<HTMLElement | null>;
   activeOverlayRef: MutableRefObject<{ pick: boolean; hover: boolean; hoverNearby: boolean }>;
-  basemapWarningRef: MutableRefObject<string>;
-  setBasemapWarning: Dispatch<SetStateAction<string>>;
+  retryCamera?: AtlasCamera;
+  setBasemapWarning: Dispatch<SetStateAction<BasemapStatus>>;
   setFailure: Dispatch<SetStateAction<string | null>>;
   setPickMenu: Dispatch<SetStateAction<MapPickMenuState | null>>;
   setHoverCard: Dispatch<SetStateAction<MapHoverCardState | null>>;
@@ -71,7 +75,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
     coordinateStackByBucket,
     pickReturnFocusRef,
     activeOverlayRef,
-    basemapWarningRef,
+    retryCamera,
     setBasemapWarning,
     setFailure,
     setPickMenu,
@@ -87,12 +91,15 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
     userLoc,
   } = options;
 
+  const lastRetry = useRef<AtlasCamera | undefined>(undefined);
   useEffect(() => {
     const element = host.current;
     if (!element) return;
     const openingFocus = latest.current.focus;
     const openingFramingKey = latest.current.framingKey;
-    const restoreOpeningView = latest.current.restoreInitialView;
+    const retry = retryCamera !== lastRetry.current ? retryCamera : undefined;
+    lastRetry.current = retryCamera;
+    const restoreOpeningView = Boolean(retry) || latest.current.restoreInitialView;
     const provider = basemapKey === "null" ? null : parseAtlasBasemap(JSON.parse(basemapKey));
     let map: Map | undefined;
     let observer: ResizeObserver | undefined;
@@ -120,8 +127,14 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       setFailure("三维地图暂不可用，仍可通过岗位列表浏览与选择。");
       latest.current.onError?.(error instanceof Error ? error : new Error("Map renderer unavailable."));
     };
+    let failed = false;
+    let slow = false;
+    let slowTimer: ReturnType<typeof setTimeout> | undefined;
+    let updateOverview: (stateOnly?: boolean) => void = () => {};
     const warnTiles = () => {
-      if (!runtime.stopped) setBasemapWarning("在线底图未完整加载，概略轮廓和岗位列表仍可使用。可切换底图或稍后重试。");
+      if (runtime.stopped || failed) return;
+      failed = true;
+      updateOverview();
     };
     const stopRotation = () => {
       if (rotationFrame) cancelAnimationFrame(rotationFrame);
@@ -167,7 +180,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       if (runtime.stopped) return;
       const { boundary, initialBuckets, initialGeometry, initialBucketData, initialCommuteOverlay, sources, remote, remoteLayers, layers, reliefLayers } = compiled;
 
-      const savedView = latest.current.initialView;
+      const savedView = retry ?? latest.current.initialView;
       const flatView = () => latest.current.visual?.viewMode === "flat";
       const projection = () => ({ type: mode === "global" && !flatView() ? ("globe" as const) : ("mercator" as const) });
       const perspective = (detail = false) => {
@@ -181,7 +194,9 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       const basePixelRatio = Math.min(window.devicePixelRatio || 1, maxDprRef.current);
       runtime.hostWidth = element.clientWidth;
       runtime.hostHeight = element.clientHeight;
+      const zoomTiles = createZoomTileGate(abort.signal);
       map = new Map({
+        transformRequest: zoomTiles.transform,
         container: element,
         center: mode === "global" ? [104, 26] : [104, 35],
         zoom: mode === "global" ? 1.65 : 3.1,
@@ -196,6 +211,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         canvasContextAttributes: { antialias: !lowPowerRender, powerPreference: "high-performance" },
         fadeDuration: 1,
         crossSourceCollisions: false,
+        zoomLevelsToOverscale: VECTOR_OVERSCALE_LEVELS,
         maxTileCacheSize: 96,
         maxTileCacheZoomLevels: 12,
         refreshExpiredTiles: false,
@@ -205,7 +221,74 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         style: { version: 8, ...remote, projection: projection(), sources, layers },
       });
       const ownedMap = map;
+      const takeOverCamera = () => {
+        zoomHud.finishZoomScrub();
+        zoomHud.nudgeTargetRef.current = null;
+      };
+      ownedMap.on("wheel", takeOverCamera);
+      ownedMap.on("dragstart", takeOverCamera);
+      ownedMap.on("touchstart", takeOverCamera);
+      ownedMap.on("dblclick", takeOverCamera);
       mapInstanceRef.current = ownedMap;
+      const localOverview = createLocalOverview(ownedMap, abort.signal, boundary, zoomHud.showOverviewCenter);
+      const streetSources = Object.keys(sources).filter(id => id.startsWith("basemap:") &&
+        !["basemap:satellite", "basemap:terrain", "basemap:hillshade-dem"].includes(id));
+      const tileFailures = createStreetTileFailures(ownedMap);
+      const waitingForTiles = () => streetSources.some(id => ownedMap.isSourceLoaded?.(id) === false);
+      let previousStatus: BasemapStatus | undefined;
+      let previewVisible = false;
+      updateOverview = (stateOnly = false) => {
+        if (!mapLoadedRef.current || runtime.stopped) return;
+        const status = failed || tileFailures.active ? "failed" : !provider ? "offline" : slow ? "loading" : "";
+        const visible = Boolean(status) || waitingForTiles();
+        if (stateOnly && previewVisible === visible && status === previousStatus) return;
+        previewVisible = visible;
+        if (status !== previousStatus) {
+          previousStatus = status;
+          setBasemapWarning(status);
+        }
+        // Paint a local preview immediately, but only surface the loading
+        // message for a slow connection. Clear it on real tile recovery.
+        localOverview(visible);
+      };
+      watchCamera(ownedMap, updateOverview, 100, () =>
+        mapLoadedRef.current && !runtime.stopped && ownedMap.getZoom() >= 5 &&
+        (Boolean(previousStatus) || Boolean(slowTimer)));
+      const checkLoading = () => {
+        if (failed || tileFailures.active || slow || slowTimer || runtime.stopped || !streetSources.length) return;
+        updateOverview();
+        slowTimer = setTimeout(() => {
+          slowTimer = undefined;
+          if (!runtime.stopped && !failed) {
+            slow = waitingForTiles();
+            updateOverview();
+          }
+        }, 1500);
+      };
+      const settleTiles = () => {
+        if (runtime.stopped || !mapLoadedRef.current || (!slowTimer && !slow && !tileFailures.active && !previousStatus)) return;
+        tileFailures.prune();
+        if (!waitingForTiles()) {
+          if (slowTimer) clearTimeout(slowTimer);
+          slowTimer = undefined;
+          slow = false;
+        }
+        updateOverview(true);
+      };
+      ownedMap.on("idle", settleTiles);
+      // Tile managers update on render, after moveend. Also handle an old
+      // request being aborted when the new view is entirely cache hits.
+      let pendingCheck = false;
+      const checkAfterRender = () => {
+        if (pendingCheck || (!slow && !slowTimer && !tileFailures.active)) return;
+        pendingCheck = true;
+        ownedMap.once("render", () => { pendingCheck = false; settleTiles(); });
+      };
+      ownedMap.on("moveend", checkAfterRender);
+      ownedMap.on("dataabort", checkAfterRender);
+      ownedMap.on("sourcedataloading", event => {
+        if (streetSources.includes(event.sourceId)) checkLoading();
+      });
 
       let lastFocusLabelBelow: boolean | null = null;
       let lastFocusProjKey = "";
@@ -248,6 +331,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
 
       ownedMap.on("move", () => { if (!zoomHud.scrubbingRef.current) updateFocusLabelPlacement(false); });
       ownedMap.on("zoom", () => {
+        zoomTiles.noteZoom();
         const z = ownedMap.getZoom();
         const activelyZooming = Boolean(zoomHud.scrubbingRef.current || runtime.wheelSettleTimer || motionMap.isZooming?.()) || Math.abs(z - zoomHud.zoomStateRef.current.zoom) >= 0.02;
         syncZoomHud(activelyZooming);
@@ -265,7 +349,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       ownedMap.on("pitch", () => syncZoomHud(false));
       ownedMap.on("pitchend", () => { syncZoomHud(false); scheduleSatelliteTerrainSync(); });
 
-      ownedMap.addControl(new NavigationControl({ visualizePitch: true }), "top-right");
+      ownedMap.addControl(new NavigationControl({ visualizePitch: true, showZoom: false }), "top-right");
       const scaleControl = new ScaleControl({ maxWidth: 82, unit: "metric" });
       ownedMap.addControl(scaleControl, "bottom-left");
       settleScaleControlUpdates(ownedMap, scaleControl);
@@ -321,13 +405,18 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         }
         const errName = event.error && "name" in event.error ? String((event.error as { name?: unknown }).name) : "";
         if (errName === "AbortError" || /\babort(?:ed)?\b/i.test(event.error?.message ?? "")) return;
+        if (sourceId && streetSources.includes(sourceId) && tileFailures.track(sourceId, (event as { tile?: unknown }).tile, true)) {
+          updateOverview();
+          checkAfterRender();
+          return;
+        }
         if (sourceId?.startsWith("basemap:") || /(?:tile|glyph|sprite|fetch|network|status|AJAX|HTTP)/i.test(event.error.message)) warnTiles();
         else report(event.error);
       });
 
       ownedMap.on("sourcedata", (event) => {
         if (runtime.stopped) return;
-        const ev = event as { sourceId?: string; isSourceLoaded?: boolean; dataType?: string; tile?: unknown };
+        const ev = event as { sourceId?: string; isSourceLoaded?: boolean; dataType?: string; sourceDataType?: string; tile?: unknown };
         const sourceId = ev.sourceId;
         const loaded = ev.isSourceLoaded === true;
         if (sourceId && sourceId.startsWith("basemap:") && sourceId !== "basemap:satellite" && sourceId !== "basemap:terrain" && sourceId !== "basemap:hillshade-dem") {
@@ -336,12 +425,22 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
             const cameraIdle = !zoomHud.scrubbingRef.current && !runtime.wheelSettleTimer && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.();
             if (cameraIdle && ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
           }
-          if (loaded && basemapWarningRef.current) setBasemapWarning("");
+          if (ev.tile && ev.dataType !== "metadata" && (!ev.sourceDataType || ev.sourceDataType === "content")) {
+            tileFailures.track(sourceId, ev.tile, false);
+          }
+          // Metadata and idle events can report isSourceLoaded even after a tile failed.
+          if (loaded && (!ev.sourceDataType || (ev.sourceDataType === "content" && ev.tile)) && ev.dataType !== "metadata" && !waitingForTiles()) {
+            if (slowTimer) clearTimeout(slowTimer);
+            slowTimer = undefined;
+            failed = slow = false;
+            updateOverview();
+          }
         }
       });
 
       const viewChanged = () => {
         if (!mapLoadedRef.current) return;
+        if (waitingForTiles()) checkLoading();
         updateFocusLabelPlacement(true);
         settleBuildingInteraction();
         if (ownedMap.getZoom() >= 13.1 && !runtime.wheelSettleTimer) building3dRef.current?.scheduleSync();
@@ -359,6 +458,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       const onMapReady = () => {
         if (runtime.stopped || mapLoadedRef.current) return;
         mapLoadedRef.current = true;
+        updateOverview();
         const nextProjection = projection();
         if (ownedMap.getProjection?.().type !== nextProjection.type) ownedMap.setProjection(nextProjection);
         applyCameraLightAndSky(ownedMap, layerModeRef.current, mode);
@@ -412,6 +512,8 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
           projection,
           perspective,
           stopRotation,
+          takeOverCamera,
+          isRotationActive: () => Boolean(rotationFrame),
           rotate,
           onFocusMarkerChanged: (marker) => { focusMarker = marker; },
           updateFocusLabelPlacement,
@@ -434,7 +536,8 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
             if (width <= 0 || height <= 0 || (!sizeChanged && !initialContainerFrame)) return;
             initialContainerFrame = false;
             if (sizeChanged) ownedMap.resize();
-            if (runtime.userMoved || mode !== "global") return;
+            // An empty result scope has no bounds. A retry must still keep the saved street camera.
+            if (runtime.userMoved || mode !== "global" || ownedMap.getZoom() >= 3.5) return;
             const target = latest.current.bounds;
             if (target && !wideGlobeBounds([target[0], target[1], target[2], target[3]])) return;
             const zoom = globeFillZoom(runtime.hostWidth, runtime.hostHeight);
@@ -465,7 +568,6 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         activeOverlayRef,
         scrubbingRef: zoomHud.scrubbingRef,
         nudgeTargetRef: zoomHud.nudgeTargetRef,
-        nudgeZoomRef: zoomHud.nudgeZoomRef,
         userForcedOverheadRef: zoomHud.userForcedOverheadRef,
         building3dRef,
         isRotationActive: () => Boolean(rotationFrame),
@@ -489,6 +591,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       if (resizeFrame) cancelAnimationFrame(resizeFrame);
       if (runtime.rotationResume) clearTimeout(runtime.rotationResume);
       if (terrainSyncTimer) clearTimeout(terrainSyncTimer);
+      if (slowTimer) clearTimeout(slowTimer);
       zoomHud.cleanupZoomScrub();
       cancelHover();
       observer?.disconnect();
@@ -504,5 +607,5 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       map?.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- map instance lifecycle intentionally depends only on renderer/basemap/theme identity; refs and state setters are stable.
-  }, [mode, background, entrance, basemapKey, light, supportsRealImagery]);
+  }, [mode, background, entrance, basemapKey, light, supportsRealImagery, retryCamera]);
 }

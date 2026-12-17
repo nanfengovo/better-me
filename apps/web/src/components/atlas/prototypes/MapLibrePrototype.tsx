@@ -3,6 +3,7 @@ import { prewarm, setWorkerCount, setWorkerUrl, type Map } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "../map-focus.css";
+import { mapBucketGrade } from "../map-frame";
 import { activeMapFocus } from "../map-focus";
 import "../map-interactions.css";
 import { ATLAS_BASEMAPS, DEFAULT_ATLAS_BASEMAP, parseAtlasBasemap } from "./basemaps";
@@ -10,12 +11,14 @@ import type { Building3DController } from "./building-3d-scene";
 import { atlasCoordinateStacks, mappableOfficeBuckets } from "./map-performance";
 import { resolveZoomTelemetry, type MapLayerMode } from "./maplibre-styles";
 import { AtlasMapOverlays } from "./maplibre/AtlasMapOverlays";
+import { mappableCities } from "./maplibre/city-clusters";
 import { applyMapLayerMode } from "./maplibre/layer-mode-controller";
+import type { BasemapStatus } from "./maplibre/local-overview";
 import { useMapLibreEngine } from "./maplibre/useMapLibreEngine";
 import { useMapUserLocationController } from "./maplibre/useMapUserLocationController";
 import { useMapZoomHudController } from "./maplibre/useMapZoomHudController";
 import type { MapBucketItem, MapHoverCardState, MapHoverNearbyCardState, MapPickMenuState } from "./maplibre/wheel-and-picking";
-import { canvasHostStyle, NATURAL_EARTH_CREDIT, prototypeFrameStyle, type AtlasPrototypeProps, type PrototypeHandle } from "./types";
+import { canvasHostStyle, NATURAL_EARTH_CREDIT, prototypeFrameStyle, type AtlasCamera, type AtlasPrototypeProps, type PrototypeHandle } from "./types";
 
 // Vite's optimized module URL does not preserve the upstream worker's sibling path.
 setWorkerUrl(maplibreWorkerUrl);
@@ -29,7 +32,8 @@ if (typeof window !== "undefined") prewarm?.();
 export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const host = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
-  latest.current = props;
+  const cities = useMemo(() => mappableCities(props.cityReferences), [props.cityReferences]);
+  latest.current = { ...props, cityReferences: cities };
   const handle = useRef<PrototypeHandle | null>(null);
   const firstPickRef = useRef<HTMLButtonElement>(null);
   const pickReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -38,9 +42,8 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const locationListRef = useRef<HTMLDivElement>(null);
   const locationWasOpen = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const [basemapWarning, setBasemapWarning] = useState("");
-  const basemapWarningRef = useRef(basemapWarning);
-  basemapWarningRef.current = basemapWarning;
+  const [basemapWarning, setBasemapWarning] = useState<BasemapStatus>("");
+  const [retryCamera, setRetryCamera] = useState<AtlasCamera>();
   const [pickMenu, setPickMenu] = useState<MapPickMenuState | null>(null);
   const [hoverCard, setHoverCard] = useState<MapHoverCardState | null>(null);
   const [hoverNearbyCard, setHoverNearbyCard] = useState<MapHoverNearbyCardState | null>(null);
@@ -147,19 +150,25 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const coordinateStackByBucket = useRef(new globalThis.Map<string, { locationCount: number; jobCount: number }>());
   const stackIndex = useMemo(() => new globalThis.Map(coordinateStacks.flatMap((stack) => stack.bucketIds.map((id) => [id, stack] as const))), [coordinateStacks]);
   coordinateStackByBucket.current = stackIndex;
-  const visibleOfficeBuckets = useMemo(() => {
+  const locations = useMemo(() => cities.length ? [...cities, ...officeBuckets] : officeBuckets, [cities, officeBuckets]);
+  const visibleLocations = useMemo(() => {
     const query = locationSearch.trim().toLocaleLowerCase("zh-CN");
-    if (!query) return officeBuckets;
-    return officeBuckets.filter((bucket) => bucket.label.toLocaleLowerCase("zh-CN").includes(query));
-  }, [locationSearch, officeBuckets]);
-  const chooseOfficeBucket = (bucket: MapBucketItem) => {
+    if (!query) return locations;
+    return locations.filter((bucket) => bucket.label.toLocaleLowerCase("zh-CN").includes(query));
+  }, [locationSearch, locations]);
+  const chooseLocation = (bucket: MapBucketItem) => {
+    setPickMenu(null);
     setLocationBrowserOpen(false);
     setLocationSearch("");
+    if (mapBucketGrade(bucket) === "city") {
+      latest.current.onSelectCityReference?.(bucket.id);
+      return;
+    }
     latest.current.onPick?.(bucket);
     latest.current.onActivateBucket?.(bucket);
   };
   const focusLocationOption = (index: number) => {
-    const next = Math.max(0, Math.min(visibleOfficeBuckets.length - 1, index));
+    const next = Math.max(0, Math.min(visibleLocations.length - 1, index));
     setLocationCursor(next);
     requestAnimationFrame(() => locationListRef.current?.querySelector<HTMLButtonElement>(`[data-location-index="${next}"]`)?.focus());
   };
@@ -180,7 +189,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     coordinateStackByBucket,
     pickReturnFocusRef,
     activeOverlayRef,
-    basemapWarningRef,
+    retryCamera,
     setBasemapWarning,
     setFailure,
     setPickMenu,
@@ -208,9 +217,9 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     if (userFixRef.current && mapInstanceRef.current && mapLoadedRef.current) {
       syncUserLocationRef.current(mapInstanceRef.current, userFixRef.current, activeMapFocus(props.focus, props.selectedJobId));
     }
-  }, [props.buckets, props.geometry, props.cityReferences, props.selectedBucketId, props.selectedRegionId, props.focus, props.selectedJobId, props.visual?.autoRotate, props.visual?.viewMode, props.visual?.animateViewChange, props.adminBoundary, props.nearbyCompanies, props.selectedNearbyCompanyId, props.commuteOverlay, userFixRef, syncUserLocationRef]);
+  }, [props.buckets, props.geometry, props.cityReferences, props.selectedBucketId, props.selectedRegionId, props.focus, props.selectedJobId, props.visual?.autoRotate, props.visual?.viewMode, props.visual?.animateViewChange, props.adminBoundary, props.radarCenter, props.nearbyCompanies, props.selectedNearbyCompanyId, props.commuteOverlay, userFixRef, syncUserLocationRef]);
 
-  useEffect(() => { handle.current?.fit(props.bounds); }, [props.bounds, props.boundsMaxZoom, props.framingKey]);
+  useEffect(() => { handle.current?.fit(props.bounds); }, [props.bounds, props.boundsMaxZoom, props.framingKey, props.reframeRequest]);
   useEffect(() => { if (props.focus) handle.current?.focus?.(props.focus); }, [props.focus]);
   useEffect(() => {
     const target = props.focusNearbyCompany;
@@ -243,9 +252,9 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     }
   }, [locationBrowserOpen]);
 
-  useEffect(() => { setLocationCursor((current) => Math.max(0, Math.min(current, visibleOfficeBuckets.length - 1))); }, [visibleOfficeBuckets.length]);
-  useEffect(() => { if (!officeBuckets.length) setLocationBrowserOpen(false); }, [officeBuckets.length]);
-  useEffect(() => { setPickMenu(null); setHoverCard(null); }, [props.buckets, props.selectedBucketId]);
+  useEffect(() => { setLocationCursor((current) => Math.max(0, Math.min(current, visibleLocations.length - 1))); }, [visibleLocations.length]);
+  useEffect(() => { if (!locations.length) setLocationBrowserOpen(false); }, [locations.length]);
+  useEffect(() => { setPickMenu(null); setHoverCard(null); }, [props.buckets, props.cityReferences, props.selectedBucketId]);
   useEffect(() => {
     if (!props.selectedNearbyCompanyId || typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -270,7 +279,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       data-atlas-view={props.visual?.viewMode ?? "spatial"}
       data-atlas-basemap={basemap?.id ?? "offline"}
       data-surface-theme={surfaceLight ? "light" : "dark"}
-      data-atlas-office-controls={officeBuckets.length > 0}
+      data-atlas-office-controls={locations.length > 0}
       style={{ ...prototypeFrameStyle, background, ...props.style }}
     >
       <div
@@ -297,8 +306,9 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         supportsRealImagery={supportsRealImagery}
         layerMode={layerMode}
         switchLayerMode={switchLayerMode}
-        officeBuckets={officeBuckets}
-        visibleOfficeBuckets={visibleOfficeBuckets}
+        locations={locations}
+        cityCount={cities.length}
+        visibleLocations={visibleLocations}
         locationBrowserOpen={locationBrowserOpen}
         setLocationBrowserOpen={setLocationBrowserOpen}
         locationSearch={locationSearch}
@@ -309,14 +319,20 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         locationSearchRef={locationSearchRef}
         locationListRef={locationListRef}
         focusLocationOption={focusLocationOption}
-        chooseOfficeBucket={chooseOfficeBucket}
+        chooseLocation={chooseLocation}
         hoverCard={hoverCard}
         hoverNearbyCard={hoverNearbyCard}
         pickMenu={pickMenu}
         setPickMenu={setPickMenu}
         firstPickRef={firstPickRef}
         visibleFocus={visibleFocus}
-        basemapWarning={basemapWarning}
+        basemapWarning={layerMode === "satellite" && !satelliteBlockedRef.current ? "" : basemapWarning}
+        retryBasemap={() => {
+          const map = mapInstanceRef.current;
+          if (!map) return;
+          const { lng, lat } = map.getCenter();
+          setRetryCamera({ center: [lng, lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() });
+        }}
         failure={failure}
         userLocation={userLoc.userLocation}
         ipRefineNoticeDismissed={userLoc.ipRefineNoticeDismissed}
@@ -348,6 +364,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         zoomTierRef={zoomHud.zoomTierRef}
         zoomValueRef={zoomHud.zoomValueRef}
         zoomDetailRef={zoomHud.zoomDetailRef}
+        bindOverviewCenter={zoomHud.bindOverviewCenter}
         zoomPitchBtnRef={zoomHud.zoomPitchBtnRef}
         zoomSliderRef={zoomHud.zoomSliderRef}
         zoomPresetsRef={zoomHud.zoomPresetsRef}

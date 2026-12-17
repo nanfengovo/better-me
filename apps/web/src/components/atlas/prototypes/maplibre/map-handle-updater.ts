@@ -9,11 +9,13 @@ import {
   buildPersonalAnchorsGeoJson,
   buildSweetSpotsGeoJson,
 } from "../commute-housing-layers";
+import { OFFICE_OVERVIEW, overviewPositions } from "./office-clusters";
 import { createAtlasMapUpdates } from "../map-performance";
 import type { MapLayerMode } from "../maplibre-styles";
 import type { AtlasPrototypeProps, PrototypeHandle } from "../types";
+import { radarArea } from "../radar-area";
 import { buildNearbyCompaniesGeoJson, type UserGeolocationFix } from "../user-location";
-import { buildCityReferencesGeoJson } from "./basemap-layer-refiner";
+import { createCityReferenceUpdater } from "./city-clusters";
 import { applyMapLayerMode } from "./layer-mode-controller";
 import { globeFillZoom, wideGlobeBounds, type MapInteractionRuntimeState } from "./wheel-and-picking";
 import type { MutableRefObject } from "react";
@@ -48,6 +50,8 @@ export interface CreateMapLibreHandleOptions {
   flatView: () => boolean;
   projection: () => { type: "globe" | "mercator" };
   perspective: (detail?: boolean) => { pitch: number; bearing: number };
+  takeOverCamera: () => void;
+  isRotationActive: () => boolean;
   stopRotation: () => void;
   rotate: () => void;
   onFocusMarkerChanged: (marker: Marker | undefined) => void;
@@ -109,16 +113,24 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   const keepInitialFrame = Boolean(savedView && restoreOpeningView && latest.current.framingKey === openingFramingKey);
   let framedSearch: string | undefined = keepInitialFrame ? openingFramingKey : undefined;
   let lastFitSignature = "";
+  let lastRequest = latest.current.reframeRequest;
   const fit = (bounds = latest.current.bounds) => {
     const search = latest.current.framingKey;
     const searchToken = search ?? "__default__";
     if (runtime.userMovedForSearch !== undefined && runtime.userMovedForSearch !== searchToken) {
       runtime.userMovedForSearch = undefined;
     }
-    if (runtime.gestureActive || runtime.userMovedForSearch === searchToken) return;
-    if (search !== undefined && framedSearch === search) return;
+    const requested = bounds && latest.current.reframeRequest !== lastRequest;
+    if (requested) {
+      lastRequest = latest.current.reframeRequest;
+      stopRotation();
+      options.takeOverCamera();
+      runtime.userMovedForSearch = undefined;
+    } else if (runtime.gestureActive || runtime.userMovedForSearch === searchToken || (search !== undefined && framedSearch === search)) {
+      return;
+    }
     const fitSignature = `${searchToken}|${bounds ? `${bounds[0]},${bounds[1]},${bounds[2]},${bounds[3]}` : "none"}|${latest.current.boundsMaxZoom ?? ""}`;
-    if (fitSignature === lastFitSignature) return;
+    if (!requested && fitSignature === lastFitSignature) return;
     lastFitSignature = fitSignature;
     if (bounds) framedSearch = search;
     if (!bounds) {
@@ -173,7 +185,10 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
     if (target) updateFocusLabelPlacement();
   };
   const updateFacts = createAtlasMapUpdates(initialBuckets, initialBucketData, {
-    buckets: (data) => (ownedMap.getSource("buckets") as GeoJSONSource).setData(data),
+    buckets: (data) => {
+      (ownedMap.getSource("buckets") as GeoJSONSource).setData(data);
+      (ownedMap.getSource(OFFICE_OVERVIEW) as GeoJSONSource).setData(overviewPositions(data));
+    },
     bucketSelection: (id) => {
       ownedMap.setFilter("bucket-selection", ["all", ["==", ["get", "kind"], "core"], ["==", ["get", "bucketId"], id]]);
       if (ownedMap.getLayer("bucket-labels")) ownedMap.setFilter("bucket-labels", ["all", ["==", ["get", "kind"], "core"], ["any", ["==", ["get", "labelVisible"], true], ["==", ["get", "bucketId"], id]]]);
@@ -188,9 +203,10 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   let viewMode = latest.current.visual?.viewMode ?? "spatial";
   let boundaryFilterSignature: string | null = null;
   let boundaryGeometry: unknown;
+  let lastRadarCenter: AtlasPrototypeProps["radarCenter"];
   let lastNearbyCompaniesRef: AtlasPrototypeProps["nearbyCompanies"];
   let lastSelectedNearbyId: string | undefined;
-  let lastCityReferencesRef: AtlasPrototypeProps["cityReferences"];
+  const updateCityReferences = createCityReferenceUpdater(ownedMap, runtime, options.isRotationActive);
   let lastIsochronesRef = initialCommuteOverlay?.isochrones;
   let lastActiveRouteRef = initialCommuteOverlay?.activeRoute;
   let lastSweetSpotsRef = initialCommuteOverlay?.sweetSpots;
@@ -204,9 +220,10 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   const update = (current: AtlasPrototypeProps) => {
     updateFacts(current);
     highlight(current);
-    if (current.cityReferences !== lastCityReferencesRef) {
-      lastCityReferencesRef = current.cityReferences;
-      (ownedMap.getSource?.("city-references") as GeoJSONSource | undefined)?.setData(buildCityReferencesGeoJson(current.cityReferences ?? []) as Parameters<GeoJSONSource["setData"]>[0]);
+    if (current.radarCenter !== lastRadarCenter) {
+      lastRadarCenter = current.radarCenter;
+      const source = ownedMap.getSource?.("radar-area") as GeoJSONSource | undefined;
+      source?.setData(radarArea(current.radarCenter)?.data ?? { type: "FeatureCollection", features: [] });
     }
     if (current.nearbyCompanies !== lastNearbyCompaniesRef || current.selectedNearbyCompanyId !== lastSelectedNearbyId) {
       lastNearbyCompaniesRef = current.nearbyCompanies;
@@ -256,6 +273,7 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
       if (supportsRealImagery) applyMapLayerMode(ownedMap, layerModeRef.current, mode, flatView(), terrainBlockedRef.current, satelliteBlockedRef.current, building3dRef.current?.isRenderingCustom() ?? false);
       ownedMap.easeTo({ ...perspective(), duration: motion.matches || current.visual?.animateViewChange !== true ? 0 : 240 });
     }
+    updateCityReferences(current.cityReferences);
     const highlightSource = ownedMap.getSource("admin-highlight") as GeoJSONSource | undefined;
     const nextBoundaryGeometry = current.adminBoundary?.geoJson ?? null;
     if (highlightSource && boundaryGeometry !== nextBoundaryGeometry) {
@@ -292,7 +310,7 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
       const current = latest.current;
       const cityRefs = current.cityReferences;
       if (cityRefs && cityRefs.length > 50) {
-        update({ ...current, cityReferences: lastCityReferencesRef });
+        update({ ...current, cityReferences: undefined });
         initialCityTimer = setTimeout(() => { initialCityTimer = undefined; if (!runtime.stopped) update(latest.current); }, 16);
       } else update(current);
       initialFitTimer = setTimeout(() => { initialFitTimer = undefined; runInitialFit(); }, 32);

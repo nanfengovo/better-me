@@ -5,6 +5,7 @@ import type { Building3DController } from "../building-3d-scene";
 import { writeFrameText } from "../map-performance";
 import { resolveZoomTelemetry, type MapLayerMode } from "../maplibre-styles";
 import type { AtlasPrototypeProps } from "../types";
+import type { OverviewLocator } from "./local-overview";
 import { syncTerrainForLayerState } from "./layer-mode-controller";
 import { smoothZoomEase } from "./wheel-and-picking";
 
@@ -44,6 +45,30 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
   const zoomTierRef = useRef<HTMLElement>(null);
   const zoomValueRef = useRef<HTMLElement>(null);
   const zoomDetailRef = useRef<HTMLSpanElement>(null);
+  const localContext = useRef<{ text: string; place?: OverviewLocator; node?: HTMLDivElement | null }>({ text: "" });
+  const showOverviewCenter = (text: string, place?: OverviewLocator) => {
+    const context = localContext.current;
+    const { node } = context;
+    if (node) {
+      if (context.text !== text) writeFrameText(node.querySelector<HTMLElement>(".atlas-map-center-label"), text);
+      if (place?.outline !== context.place?.outline) {
+        node.classList.toggle("has-locator", Boolean(place?.outline));
+        node.querySelector("path")?.setAttribute("d", place?.outline ?? "");
+      }
+      if (place && (context.place?.x !== place.x || context.place.y !== place.y)) {
+        const point = node.querySelector("circle");
+        point?.setAttribute("cx", String(place.x));
+        point?.setAttribute("cy", String(place.y));
+      }
+    }
+    context.text = text;
+    context.place = place;
+  };
+  const bindOverviewCenter = (node: HTMLDivElement | null) => {
+    const { text, place } = localContext.current;
+    localContext.current = { node, text: "" };
+    showOverviewCenter(text, place);
+  };
   const zoomPitchBtnRef = useRef<HTMLButtonElement>(null);
   const zoomSliderRef = useRef<HTMLInputElement>(null);
   const zoomPresetsRef = useRef<HTMLDivElement>(null);
@@ -52,7 +77,6 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
   const scrubFrameRef = useRef(0);
   const scrubSettleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const nudgeTargetRef = useRef<{ zoom: number; expiresAt: number } | null>(null);
-  const nudgeZoomRef = useRef<(delta: number) => void>(() => {});
   const userForcedOverheadRef = useRef(false);
   const lastHudCacheRef = useRef({
     zooming: false,
@@ -118,13 +142,29 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     if (zoomPresetsRef.current && cache.presetIndex !== presetIndex) {
       cache.presetIndex = presetIndex;
       const buttons = zoomPresetsRef.current.children;
-      for (let i = 0; i < buttons.length; i++) buttons[i]?.classList.toggle("is-active", i === presetIndex);
+      for (let i = 0; i < buttons.length; i++) {
+        buttons[i]?.classList.toggle("is-active", i === presetIndex);
+        buttons[i]?.setAttribute("aria-pressed", String(i === presetIndex));
+      }
     }
   };
 
   useEffect(() => {
     syncZoomHudDomRef.current(zoomStateRef.current.zoom, flatViewMode ? 0 : zoomStateRef.current.pitch, zoomStateRef.current.zooming);
   }, [flatViewMode]);
+
+  const cleanupZoomScrub = () => {
+    if (scrubFrameRef.current) {
+      cancelAnimationFrame(scrubFrameRef.current);
+      scrubFrameRef.current = 0;
+    }
+    if (scrubSettleTimerRef.current) {
+      clearTimeout(scrubSettleTimerRef.current);
+      scrubSettleTimerRef.current = undefined;
+    }
+    scrubbingRef.current = false;
+    scrubTargetRef.current = null;
+  };
 
   const flyToZoomPreset = (
     targetZoom: number,
@@ -134,6 +174,8 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap) return;
     const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    cleanupZoomScrub();
+    nudgeTargetRef.current = null;
     const maxZoom = basemapMaxZoom ?? 22;
     const clampedTargetZoom = Math.min(maxZoom, targetZoom);
     const zoomSpan = Math.abs(clampedTargetZoom - ownedMap.getZoom());
@@ -165,10 +207,33 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     }
   };
 
+  const finishZoomScrub = () => {
+    if (!scrubbingRef.current) return;
+    cleanupZoomScrub();
+    const ownedMap = mapInstanceRef.current;
+    if (!ownedMap) return;
+    building3dRef.current?.setInteracting?.(false);
+    if (ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
+    syncZoomHudDomRef.current(ownedMap.getZoom(), ownedMap.getPitch(), false);
+    const center = ownedMap.getCenter();
+    const bounds = ownedMap.getBounds();
+    latest.current.onViewChange?.({
+      zoom: ownedMap.getZoom(),
+      center: [center.lng, center.lat],
+      pitch: ownedMap.getPitch(),
+      bearing: ownedMap.getBearing(),
+      bounds: [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()],
+    });
+    if (supportsRealImagery && layerModeRef.current === "satellite" && !flatViewMode && !terrainBlockedRef.current) {
+      syncTerrainForLayerState(ownedMap, layerModeRef.current, flatViewMode, terrainBlockedRef.current);
+    }
+  };
+
   const scrubZoom = (nextZoom: number) => {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap) return;
     const targetZoom = Math.max(minSliderZoom, Math.min(maxSliderZoom, nextZoom));
+    nudgeTargetRef.current = null;
     const wasScrubbing = scrubbingRef.current;
     scrubbingRef.current = true;
     building3dRef.current?.setInteracting?.(true);
@@ -180,7 +245,7 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
       const queuedZoom = scrubTargetRef.current;
       scrubTargetRef.current = null;
       if (queuedZoom === null || mapInstanceRef.current !== ownedMap) return;
-      ownedMap.jumpTo({ zoom: queuedZoom });
+      ownedMap.jumpTo({ zoom: queuedZoom }, { atlasScrub: true });
     };
     if (!scrubFrameRef.current) {
       if (typeof requestAnimationFrame === "function") scrubFrameRef.current = requestAnimationFrame(applyScrub);
@@ -188,24 +253,12 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     }
     if (scrubSettleTimerRef.current) clearTimeout(scrubSettleTimerRef.current);
     scrubSettleTimerRef.current = setTimeout(() => {
-      scrubSettleTimerRef.current = undefined;
-      scrubbingRef.current = false;
       if (mapInstanceRef.current !== ownedMap) return;
-      building3dRef.current?.setInteracting?.(false);
-      if (ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
-      syncZoomHudDomRef.current(ownedMap.getZoom(), ownedMap.getPitch(), false);
-      const center = ownedMap.getCenter();
-      const bounds = ownedMap.getBounds();
-      latest.current.onViewChange?.({
-        zoom: ownedMap.getZoom(),
-        center: [center.lng, center.lat],
-        pitch: ownedMap.getPitch(),
-        bearing: ownedMap.getBearing(),
-        bounds: [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()],
-      });
-      if (supportsRealImagery && layerModeRef.current === "satellite" && !flatViewMode && !terrainBlockedRef.current) {
-        syncTerrainForLayerState(ownedMap, layerModeRef.current, flatViewMode, terrainBlockedRef.current);
+      if (scrubFrameRef.current) {
+        cancelAnimationFrame(scrubFrameRef.current);
+        applyScrub();
       }
+      finishZoomScrub();
     }, 160);
   };
 
@@ -214,9 +267,11 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     if (!ownedMap) return;
     const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const now = performance.now();
+    const sliderZoom = scrubTargetRef.current;
+    cleanupZoomScrub();
     const baseZoom = nudgeTargetRef.current && nudgeTargetRef.current.expiresAt > now
       ? nudgeTargetRef.current.zoom
-      : ownedMap.getZoom();
+      : sliderZoom ?? ownedMap.getZoom();
     const targetZoom = Math.max(minSliderZoom, Math.min(maxSliderZoom, baseZoom + delta));
     const duration = reduced ? 0 : 140;
     nudgeTargetRef.current = duration > 0 ? { zoom: targetZoom, expiresAt: now + duration + 60 } : null;
@@ -224,30 +279,18 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     syncZoomHudDomRef.current(targetZoom, zoomStateRef.current.pitch, true);
     ownedMap.easeTo({ zoom: targetZoom, duration, easing: smoothZoomEase });
   };
-  nudgeZoomRef.current = nudgeZoom;
 
   const togglePitch = () => {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap || flatViewMode) return;
     const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    cleanupZoomScrub();
+    nudgeTargetRef.current = null;
     const tilted = ownedMap.getPitch() > 12;
     userForcedOverheadRef.current = tilted;
     const nextPitch = tilted ? 0 : ownedMap.getZoom() >= 14.5 ? 46 : 38;
     ownedMap.stop();
     ownedMap.easeTo({ pitch: nextPitch, bearing: tilted ? 0 : -12, duration: reduced ? 0 : 320 });
-  };
-
-  const cleanupZoomScrub = () => {
-    if (scrubFrameRef.current) {
-      cancelAnimationFrame(scrubFrameRef.current);
-      scrubFrameRef.current = 0;
-    }
-    if (scrubSettleTimerRef.current) {
-      clearTimeout(scrubSettleTimerRef.current);
-      scrubSettleTimerRef.current = undefined;
-    }
-    scrubbingRef.current = false;
-    scrubTargetRef.current = null;
   };
 
   return {
@@ -256,12 +299,13 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     zoomTierRef,
     zoomValueRef,
     zoomDetailRef,
+    showOverviewCenter,
+    bindOverviewCenter,
     zoomPitchBtnRef,
     zoomSliderRef,
     zoomPresetsRef,
     scrubbingRef,
     nudgeTargetRef,
-    nudgeZoomRef,
     userForcedOverheadRef,
     syncZoomHudDomRef,
     flyToZoomPreset,
@@ -269,5 +313,6 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     nudgeZoom,
     togglePitch,
     cleanupZoomScrub,
+    finishZoomScrub,
   };
 }

@@ -47,6 +47,8 @@ export type AtlasPrototypeProps = {
   boundsMaxZoom?: number;
   /** Auto-frame at most once per search, so background batches never move a reading user's camera. */
   framingKey?: string;
+  /** Explicit request for job bounds, even when another camera animation is running. */
+  reframeRequest?: number;
   /** Explicit user reset, independent of incremental data and renderer lifetime. */
   resetRevision?: number;
   /** Undefined uses the registered default. Null explicitly selects local overview geometry only. */
@@ -58,6 +60,7 @@ export type AtlasPrototypeProps = {
   nearbyCompanies?: readonly NearbyCompanyHit[];
   selectedNearbyCompanyId?: string;
   radarCenter?: {
+    radiusMeters?: number;
     longitude: number;
     latitude: number;
     label?: string;

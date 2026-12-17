@@ -70,14 +70,14 @@ export interface MapInteractionRuntimeState {
   wheelSettleTimer: ReturnType<typeof setTimeout> | undefined;
   rotationResume: ReturnType<typeof setTimeout> | undefined;
   focusedFeatureIds: string[];
+  cityGroups?: globalThis.Map<string, MapBucketItem[]>;
   hostWidth: number;
   hostHeight: number;
 }
 
-export function attachWheelAndNavZoomPipeline(
+export function attachWheelZoomPipeline(
   element: HTMLElement,
   ownedMap: Map,
-  onNudgeZoom: (delta: number) => void,
 ) {
   const scrollZoomCtrl = (ownedMap as unknown as {
     scrollZoom?: {
@@ -151,29 +151,10 @@ export function attachWheelAndNavZoomPipeline(
       scrollZoomCtrl._lastWheelEventTime = Math.max(1, scrollZoomCtrl._lastWheelEventTime - 68);
     }
   };
-  const interceptNavControlZoom = (event: MouseEvent) => {
-    const target = event.target;
-    if (!target || typeof (target as Element).closest !== "function") return;
-    const zoomInBtn = (target as Element).closest(".maplibregl-ctrl-zoom-in");
-    if (zoomInBtn) {
-      event.preventDefault();
-      event.stopPropagation();
-      onNudgeZoom(1);
-      return;
-    }
-    const zoomOutBtn = (target as Element).closest(".maplibregl-ctrl-zoom-out");
-    if (zoomOutBtn) {
-      event.preventDefault();
-      event.stopPropagation();
-      onNudgeZoom(-1);
-    }
-  };
   element.addEventListener("wheel", preclassifyWheel, { capture: true, passive: true });
   element.addEventListener("wheel", postWheelLeadIn, { passive: true });
-  element.addEventListener("click", interceptNavControlZoom, true);
   return () => {
     element.removeEventListener("wheel", preclassifyWheel, true);
     element.removeEventListener("wheel", postWheelLeadIn);
-    element.removeEventListener("click", interceptNavControlZoom, true);
   };
 }

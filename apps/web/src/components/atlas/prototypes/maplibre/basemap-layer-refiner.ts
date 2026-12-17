@@ -1,6 +1,5 @@
 import type { ExpressionSpecification, LayerSpecification } from "maplibre-gl";
-import { isValidLngLat } from "../user-location";
-import type { AtlasPrototypeProps, BoundaryFeature } from "../types";
+import type { BoundaryFeature } from "../types";
 import { WATERWAY_WIDTH_EXPR } from "../maplibre-styles";
 
 export const MAP_HIT_RADIUS_PX = 28;
@@ -238,44 +237,6 @@ export function refineBasemapLayer(
     return { ...base, paint: nextPaint } as LayerSpecification;
   }
   return base;
-}
-
-export const EMPTY_CITY_REFERENCES_GEOJSON = {
-  type: "FeatureCollection" as const,
-  features: [] as Array<{
-    type: "Feature";
-    geometry: { type: "Point"; coordinates: [number, number] };
-    properties: {
-      cityId: string;
-      label: string;
-      countText: string;
-      radius: number;
-      jobCount: number;
-    };
-  }>,
-};
-
-export function buildCityReferencesGeoJson(cityReferences: readonly NonNullable<AtlasPrototypeProps["cityReferences"]>[number][]) {
-  if (!cityReferences.length) return EMPTY_CITY_REFERENCES_GEOJSON;
-  return {
-    type: "FeatureCollection" as const,
-    features: cityReferences
-      .filter((city) => isValidLngLat(city.longitude, city.latitude) && city.jobCount > 0)
-      .slice()
-      .sort((a, b) => b.jobCount - a.jobCount || a.id.localeCompare(b.id))
-      .map((city) => ({
-        type: "Feature" as const,
-        geometry: { type: "Point" as const, coordinates: [city.longitude, city.latitude] as [number, number] },
-        properties: {
-          cityId: city.id,
-          label: `${city.label} · 城市参考`,
-          countText: String(city.jobCount),
-          radius: Math.min(32, 14 + Math.sqrt(city.jobCount) * 1.4),
-          jobCount: city.jobCount,
-          sortKey: -city.jobCount,
-        },
-      })),
-  };
 }
 
 export function smoothZoomEase(t: number): number {

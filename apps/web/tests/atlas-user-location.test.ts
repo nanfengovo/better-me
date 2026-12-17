@@ -226,10 +226,11 @@ test("IP fallback fixes format city-level labels with accuracy ring and validate
 
   const dom = new Window({ url: "http://user-location.invalid" });
   try {
-    const marker = createUserLocationMarker(dom.document as unknown as Document, ipFix, false);
+    const marker = createUserLocationMarker(dom.document as unknown as Document, ipFix, false, 33);
     assert.equal(marker.classList.contains("is-approximate"), true);
     assert.equal(marker.querySelector(".atlas-user-location-tag")?.textContent, "我的位置 · 网络定位 · 上海 · ±5.0km");
     assert.match(marker.getAttribute("aria-label") ?? "", /网络定位 上海 ±5\.0km/);
+    assert.doesNotMatch(marker.getAttribute("aria-label") ?? "", /距选中/);
   } finally {
     await dom.happyDOM.close();
   }
@@ -611,7 +612,23 @@ test("nearby company helpers fetch real employers, match open jobs only by emplo
   );
   assert.equal(offlineFallbackCompanies.length, 1);
   assert.equal(offlineFallbackCompanies[0]?.name, "精密制造股份有限公司");
+  assert.equal(offlineFallbackCompanies[0]?.sourceTag, "atlas-index");
   assert.deepEqual(offlineFallbackCompanies[0]?.officeJobs?.jobIds, ["j-mfg"]);
+
+  const target = { longitude: 121.459, latitude: 31.021 };
+  const stalePin = offlineFallbackCompanies[0]!;
+  const publicPin = { ...stalePin, id: "public", sourceTag: "osm-map" as const };
+  const staleBucket = recoveredBuckets[0]!.bucket;
+  for (const projected of [
+    { ...unfilteredDataset, jobs: [{ ...unfilteredDataset.jobs[0], workMode: "remote" }] },
+    { ...unfilteredDataset, locations: [{ ...unfilteredDataset.locations[0], kind: "residential" }] },
+    { ...unfilteredDataset, locations: [{ ...unfilteredDataset.locations[0], precision: "city", coordinates: undefined }] },
+    { ...unfilteredDataset, locations: [] },
+  ]) {
+    const refreshed = enrichNearbyCompaniesWithIndex([stalePin, publicPin], projected, target, 2500);
+    assert.deepEqual(refreshed.map(row => [row.id, row.officeJobs]), [["public", undefined]]);
+    assert.deepEqual(findNearbyIndexedOfficeBuckets([staleBucket], target, 2500, projected), []);
+  }
 
   await requestNearbyCompanies(
     121.4585,
