@@ -76,7 +76,32 @@
     letter-spacing: -0.018em;
     border-radius: 9px;
   }
-  html .os-desktop[data-studio=true] .document-badge { display: none; }
+  html .os-desktop[data-studio=true] .document-title-row .document-badge {
+    display: inline-flex;
+    font-size: 11px;
+    color: var(--ui-text-secondary);
+    background: var(--ui-surface-soft);
+    border-color: var(--ui-border);
+  }
+  html .os-desktop[data-studio=true] .document-title-row .studio-import-btn {
+    flex: none;
+    border-radius: var(--bm-radius-pill, 9999px);
+    white-space: nowrap;
+  }
+  @container (max-width: 520px) {
+    html .os-desktop[data-studio=true] .document-heading .document-title-row {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      row-gap: 6px;
+    }
+    html .os-desktop[data-studio=true] .document-title-row .resume-view-picker {
+      width: auto;
+    }
+    html .os-desktop[data-studio=true] .document-title-row .studio-import-btn {
+      margin-inline-start: auto;
+      min-height: 34px;
+    }
+  }
   html .os-desktop[data-studio=true] .save-indicator { font-size: 12px; }
   html .os-desktop[data-studio=true] .document-actions { margin-left: auto; display: flex; flex-wrap: nowrap; flex-shrink: 0; overflow: visible; gap: 6px; align-items: center; }
   html .os-desktop[data-studio=true] .document-actions .bm-btn {

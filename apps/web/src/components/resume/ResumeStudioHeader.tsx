@@ -135,8 +135,22 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
   const sourceResume = sourceResumeId && sourceResumeId !== activeResume.id
     ? doc.resumeViews.find(view => view.id === sourceResumeId)
     : undefined;
+  // Manual job drafts have no signed source. Offer a shortcut only when the general view is unambiguous.
+  const generalViews = activeResume.targetJdId && !activeResume.careerTaskReceipt
+    ? doc.resumeViews.filter(view => !view.targetJdId && !view.careerTaskReceipt)
+    : [];
+  const returnView = sourceResume ?? (generalViews.length === 1 ? generalViews[0] : undefined);
   const menuRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
+  const moreButtonRef = useRef<HTMLButtonElement>(null);
+  const hasSampleContent = matchReadinessReason === "demo" || matchReadinessReason === "mixed-demo";
+
+  function openImport(trigger: HTMLButtonElement | null) {
+    // The menu item unmounts while the dialog is open. Restore focus to a stable control.
+    trigger?.focus({ preventScroll: true });
+    setIsMenuOpen(false);
+    onOpenImportModal();
+  }
 
   const isSavedClean = status.kind === "saved" && !status.hasPendingChanges;
   const compactSaveLabel = isSavedClean
@@ -217,10 +231,10 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
               onChange={onSelectResumeView}
             />
           </div>
-          {sourceResume && (
-            <Button variant="ghost" size="xs" onClick={() => onSelectResumeView(sourceResume.id)}>
+          {returnView && (
+            <Button variant="ghost" size="xs" onClick={() => onSelectResumeView(returnView.id)}>
               <ArrowLeft size={14} aria-hidden="true" />
-              {t("返回原稿", "Back to source resume")}
+              {sourceResume ? t("返回原稿", "Back to source resume") : t("切回通用版", "General resume")}
             </Button>
           )}
           <div data-onboarding="save">
@@ -246,8 +260,21 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
               statusDetail={<DocumentSaveStatus status={status} autoSaveEnabled={autoSaveSettings.enabled} />}
             />
           </div>
-          {(matchReadinessReason === "demo" || matchReadinessReason === "mixed-demo") && (
-            <span className="document-badge">{t("含示例内容", "Includes demo content")}</span>
+          {hasSampleContent && (
+            <span className="document-badge">{t("含示例内容", "Includes samples")}</span>
+          )}
+          {!activeResume.targetJdId && !activeResume.careerTaskReceipt && (
+            <Button
+              variant={hasSampleContent ? "tinted" : "secondary"}
+              size="sm"
+              className="studio-import-btn"
+              aria-haspopup="dialog"
+              title={t("选择文件或粘贴简历文本，核对后再替换", "Choose a file or paste your resume. Review before replacing.")}
+              onClick={event => openImport(event.currentTarget)}
+            >
+              <Upload size={14} aria-hidden="true" />
+              {t("导入简历", "Import resume")}
+            </Button>
           )}
         </div>
       </div>
@@ -376,6 +403,7 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
             variant="ghost"
             size="sm"
             iconOnly
+            ref={moreButtonRef}
             aria-label={t("更多简历操作", "More resume actions")}
             aria-expanded={isMenuOpen}
             onClick={() => setIsMenuOpen(!isMenuOpen)}
@@ -419,7 +447,7 @@ export function ResumeStudioHeader(props: ResumeStudioHeaderProps) {
                   onOpenAiConfig={() => { openSystemSettings("connections"); setIsMenuOpen(false); }}
                 />
               </Suspense>
-              <button type="button" role="menuitem" onClick={() => { onOpenImportModal(); setIsMenuOpen(false); }}>
+              <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => openImport(moreButtonRef.current)}>
                 <Upload size={14} />
                 {t("导入简历", "Import resume")}
               </button>

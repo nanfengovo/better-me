@@ -113,6 +113,7 @@ html .os-desktop[data-studio="true"] .formatted-field .format-selection-hint {
 .bm-page-header[data-compact="true"] .bm-page-header-desc {
   margin: 0; font-size: 11.5px; color: var(--ui-text-muted);}
 .bm-page-header-actions {
+  min-width: 0; max-width: 100%;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;}
 .bm-empty-state {
   display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; min-height: 240px; padding: 32px 24px; border-radius: var(--bm-radius-panel); background: var(--ui-surface); border: 1px dashed var(--ui-border-strong, var(--ui-border)); color: var(--ui-text);}

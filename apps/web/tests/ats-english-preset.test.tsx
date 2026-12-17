@@ -162,6 +162,73 @@ test("toggleAtsEnglishPreset sets en-ats mode and restores previous locale, temp
   assert.equal(restoredUnkeyed.profileVisibility, undefined);
 });
 
+test("ResumeStudioHeader exposes import and labels only views with sample content", async () => {
+  const doc = createInitialDocument();
+  const host = dom.document.createElement("main");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  const triggers: string[] = [];
+  function Harness({ reason }: { reason: string | null }) {
+    const [menu, setMenu] = React.useState(false);
+    return h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, h(ResumeStudioHeader, {
+      ...headerProps(doc, doc.resumeViews[0]!),
+      matchReadinessReason: reason,
+      isMenuOpen: menu,
+      setIsMenuOpen: setMenu,
+      onOpenImportModal: () => {
+        const trigger = dom.document.activeElement;
+        triggers.push(trigger?.getAttribute("aria-label") ?? trigger?.textContent?.trim() ?? "");
+      },
+    }));
+  }
+  const render = (reason: string | null) => flush(() => root!.render(h(Harness, { reason })));
+  await render("demo");
+  const direct = [...host.querySelectorAll<HTMLButtonElement>('.document-title-row [aria-haspopup="dialog"]')]
+    .find(button => button.textContent?.trim() === "导入简历");
+  assert.equal(direct?.textContent?.trim(), "导入简历");
+  assert.match(host.textContent!, /含示例内容/);
+  await flush(() => direct!.click());
+  assert.deepEqual(triggers, ["导入简历"]);
+  await render("mixed-demo");
+  assert.match(host.textContent!, /含示例内容/);
+  await render(null);
+  assert.doesNotMatch(host.textContent!, /含示例内容/);
+  const more = host.querySelector<HTMLButtonElement>('[aria-label="更多简历操作"]')!;
+  await flush(() => more.click());
+  const item = [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    .find(button => button.textContent?.trim() === "导入简历")!;
+  await flush(() => { item.focus(); item.click(); });
+  assert.deepEqual(triggers, ["导入简历", "更多简历操作"], "the dialog must remember a permanent trigger");
+  assert.equal(more.getAttribute("aria-expanded"), "false");
+});
+
+test("a manual job edition offers the sole general resume without guessing its source", async () => {
+  const { openJobDraft, addResumeView } = await import("../src/lib/resume-views");
+  const general = createInitialDocument();
+  const job = { id: "sample-job", company: "示例工坊", title: "测试岗" };
+  const doc = openJobDraft(general, job);
+  const host = dom.document.createElement("main");
+  dom.document.body.append(host);
+  root = createRoot(host);
+  let selected = "";
+  const render = (current: BetterMeDocument) => flush(() => root!.render(h(
+    UiPreferencesProvider,
+    { initialPreferences: { locale: "zh", theme: "light" } },
+    h(ResumeStudioHeader, {
+      ...headerProps(current, current.resumeViews.find(view => view.id === current.activeResumeId)!),
+      onSelectResumeView: id => { selected = id; },
+    }),
+  )));
+  await render(doc);
+  const back = [...host.querySelectorAll("button")].find(button => button.textContent?.trim() === "切回通用版");
+  assert.ok(back);
+  assert.doesNotMatch(host.textContent!, /返回原稿|导入简历/);
+  await flush(() => back.click());
+  assert.equal(selected, general.activeResumeId);
+  await render(openJobDraft(addResumeView(general), job));
+  assert.doesNotMatch(host.textContent!, /切回通用版|返回原稿/);
+});
+
 test("ResumeStudioHeader and ResumeDesignPanel share one-click EN ATS preset toggle and restore", async () => {
   const doc = createInitialDocument();
   doc.resumeViews[0] = {
