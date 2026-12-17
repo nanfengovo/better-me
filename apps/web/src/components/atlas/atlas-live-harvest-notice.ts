@@ -1,4 +1,5 @@
 import type { LivePlatformImportSummary } from "./live-platform-auto-import";
+import { finishedProviderRead } from "./harvest-checkpoint";
 import { liveHarvestStopReasonLabel } from "./live-harvest-view";
 
 export function formatLivePlatformNotice(summary: LivePlatformImportSummary | undefined, embeddedRecruitment = false): string {
@@ -12,13 +13,14 @@ export function formatLivePlatformNotice(summary: LivePlatformImportSummary | un
   if (summary.platformCoverage.length > 0) {
     parts.push(`实时采集覆盖：${summary.platformCoverage.map((entry) => {
       const { coverage } = entry;
-      const progress = entry.provider === "boss"
+      const progress = !coverage.pageLimit && !coverage.scrollLimit ? `${entry.platform} 未返回读取进度`
+        : entry.provider === "boss" && coverage.scrollLimit > 0
         ? `${entry.platform} ${entry.cardsCollected}条 / 虚拟列表滚动${coverage.scrollSteps}/${coverage.scrollLimit}步`
         : `${entry.platform} ${entry.cardsCollected}条 / ${coverage.pagesVisited}页（预算${coverage.pageLimit}页）`;
       if (entry.status === "error") return `${progress} · 失败${entry.error ? `：${entry.error}` : ""}`;
       if (entry.status === "empty" && !coverage.partial) return `${progress} · 平台返回空列表`;
       const stopLabel = liveHarvestStopReasonLabel(entry.status, coverage.stopReason, coverage.failureKind);
-      return coverage.partial ? `${progress} · 未完成：${stopLabel}` : `${progress} · ${stopLabel}`;
+      return coverage.partial && !finishedProviderRead(entry) ? `${progress} · 未完成：${stopLabel}` : `${progress} · ${stopLabel}`;
     }).join("；")}。`);
   }
   if (summary.failedQueryTerms) parts.push(`${summary.failedQueryTerms} 个检索词未收到完整回执，已保留收到的岗位和平台回执。`);

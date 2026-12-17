@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createAtlasDemo } from "../src/components/atlas/demo";
 import { HARVEST_PROVIDERS, type HarvestCapturedBatch, type HarvestCheckpoint, type HarvestCheckpointSnapshot, type HarvestImportReceipt, type HarvestProvider } from "../src/components/atlas/harvest-checkpoint";
-import { OpportunityHarvestChainedClientPipeline } from "../src/components/atlas/harvest-pipeline";
+import { OpportunityHarvestChainedClientPipeline, type ClientPipelineProgress } from "../src/components/atlas/harvest-pipeline";
+import { buildLiveHarvestView, type LiveHarvestView } from "../src/components/atlas/live-harvest-view";
 import type { createAtlasSourceClient } from "../src/components/atlas/service-client";
 import type { LiveBatchProviderResultClient } from "../src/lib/platform-search-client";
 import { createHarvestJournalAdapter, type JournalStorage, type JournalTable } from "../src/components/atlas/harvest-journal-store";
@@ -104,6 +105,75 @@ test("new JavaScript and company searches submit only the approved scope and nev
       assert.ok(queries.every(query => query.districtCode === "310115"));
     }
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("when every platform is gated, skipped terms never count as searched or trigger an index download", async () => {
+  const stored = memoryCheckpoint(["Rust", "Rust developer", "Rust engineer"]);
+  const originalFetch = globalThis.fetch;
+  let reads = 0, downloads = 0;
+  let warnings: string[] = [];
+  const progress: ClientPipelineProgress[] = [];
+  const service = client().service;
+  service.snapshot = async () => { downloads++; return createAtlasDemo(); };
+  globalThis.fetch = async () => {
+    reads++;
+    return response(HARVEST_PROVIDERS.map(provider => {
+      const value = result(provider);
+      return { ...value, status: "verification_required", coverage: {
+        ...value.coverage, pagesVisited: 0, stopReason: "gate", partial: true, failureKind: "verification",
+      } };
+    }), true);
+  };
+  try {
+    const summary = await new OpportunityHarvestChainedClientPipeline({
+      client: service, checkpoint: stored.checkpoint, keyword: "Rust", onLiveProgress() {},
+      onLiveResults(value) { warnings = value.results.flatMap(entry => entry.warnings); },
+    }).onProgress(event => progress.push(event)).execute();
+    assert.equal(reads, 1);
+    assert.equal(summary.totalCardsFetched, 0);
+    assert.equal(stored.state.batches.length, 0);
+    assert.equal(stored.state.run.state, "needs-attention");
+    const platform = progress.filter(item => item.stage === "platform-harvest").at(-1)!;
+    assert.equal(platform.stats?.completedQueryTerms, 1);
+    assert.equal(platform.stats?.skippedQueryTerms, 2);
+    assert.doesNotMatch(warnings.join(" "), /3 个技术词|Rust developer|Rust engineer/);
+    assert.equal(downloads, 0);
+    assert.doesNotMatch(progress.at(-1)!.message, /后台补全/);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a fully read, explicitly empty page budget remains partial but is not replayed on recovery", async () => {
+  const stored = memoryCheckpoint();
+  stored.state.providers = HARVEST_PROVIDERS.map(provider => ({ term: "Rust", capturedAt, result: result(provider) }));
+  const linkedin = stored.state.providers.find(entry => entry.result.provider === "linkedin")!;
+  linkedin.result.coverage = { ...linkedin.result.coverage, pagesVisited: 5, pageLimit: 5, stopReason: "page_limit", partial: true };
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; return response([linkedin.result], true); };
+  try {
+    const summary = await new OpportunityHarvestChainedClientPipeline({ client: client().service, checkpoint: stored.checkpoint, keyword: "Rust" }).execute();
+    assert.equal(requests, 0);
+    assert.equal(summary.platformCoverage.find(entry => entry.provider === "linkedin")?.coverage.partial, true);
+    assert.equal(stored.state.run.state, "completed");
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test("a receipt-confirmed company conflict stays visible without offering an endless replay", async () => {
+  const stored = memoryCheckpoint();
+  stored.state.providers = HARVEST_PROVIDERS.map(provider => ({ term: "Rust", capturedAt, result: result(provider, provider === "liepin") }));
+  const item = stored.state.providers[0]!.result.cards[0]!;
+  const service = client().service;
+  service.importReviewedCards = async () => ({
+    ok: true, revision: 2, jobIds: [], snapshotIds: [],
+    counts: { newJobs: 0, updatedJobs: 0, unchangedJobs: 0, newListings: 0, newObservations: 0, newSnapshots: 0 },
+    conflicts: [{ reason: "company-ownership-conflict", sourceId: "source", sourceRecordId: "100001", jobId: "job", listingId: "listing",
+      url: item.url, title: item.title, company: item.company, existingCompanyId: "existing", existingCompanyNames: ["Other company"],
+      pageUrl: item.evidence.pageUrl, capturedAt }],
+  });
+  const summary = await new OpportunityHarvestChainedClientPipeline({ client: service, checkpoint: stored.checkpoint, keyword: "Rust" }).execute();
+  assert.equal(summary.importFailures[0]?.conflict?.company, item.company);
+  assert.equal(stored.state.batches[0]?.receipt?.conflicts?.length, 1);
+  assert.equal(stored.state.run.state, "completed");
 });
 
 for (const failure of ["login", "verification", "platform_limit"] as const) {
@@ -377,6 +447,42 @@ test("captured pages without a provider-result are restored visibly but never tr
     assert.equal(service.imports(), 1);
   } finally { globalThis.fetch = originalFetch; }
 });
+
+for (const previousTimeout of [false, true]) {
+  test(`a resumed keyword losing its receipt replaces stale coverage but keeps durable cards (timeout=${previousTimeout})`, async () => {
+    const stored = memoryCheckpoint();
+    const old = result("liepin", true);
+    stored.state.run.providers = ["liepin"];
+    stored.state.batches = [{ id: "recovered-card", provider: "liepin", platform: "猎聘", capturedAt, pageUrl: old.pageUrl, cards: old.cards }];
+    if (previousTimeout) stored.state.providers.push({ term: "Rust", capturedAt, result: {
+      ...old, coverage: { ...old.coverage, failureKind: "timeout", stopReason: "no_progress" },
+    } });
+    const originalFetch = globalThis.fetch;
+    const progress = { type: "provider-progress", provider: "liepin", platform: "猎聘", pagesVisited: 2, pageLimit: 5,
+      scrollSteps: 0, scrollLimit: 0, cardsCaptured: 0, cardLimit: 500 };
+    globalThis.fetch = async () => new Response(`data: ${JSON.stringify(progress)}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+    const views: LiveHarvestView[] = [];
+    const service = client();
+    try {
+      const run = new OpportunityHarvestChainedClientPipeline({
+        client: service.service, checkpoint: stored.checkpoint, providers: ["liepin"], keyword: "Rust",
+        onLiveProgress() {}, onLiveResults(receipt, query) { views.push(buildLiveHarvestView(receipt, query)); },
+      }).execute();
+      await run.catch(error => assert.match(error.message, /检索全部失败/));
+      const latest = views.at(-1)!;
+      assert.equal(latest.totalCards, 1);
+      assert.equal(latest.providers.length, 1);
+      const source = latest.providers[0]!;
+      assert.equal(source.coverage.pagesVisited, 2);
+      assert.equal(source.coverage.pageLimit, 5);
+      assert.equal(source.coverage.failureKind, undefined);
+      assert.equal(source.coverage.stopReason, "error");
+      assert.equal(source.missingReceipt, true);
+      assert.equal(stored.state.providers.length, Number(previousTimeout), "no invented terminal receipt");
+      assert.equal(service.imports(), 1);
+    } finally { globalThis.fetch = originalFetch; }
+  });
+}
 
 test("an unreadable checkpoint fails closed without querying platforms or the index", async () => {
   const stored = memoryCheckpoint();

@@ -1,10 +1,35 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAtlasDemo } from "../src/components/atlas/demo";
-import { enrichSnapshotCompaniesAndOffices } from "../src/components/atlas/live-platform-auto-import";
+import { enrichSnapshotCompaniesAndOffices, importAndConfirmLivePlatformResults } from "../src/components/atlas/live-platform-auto-import";
 import type { createAtlasSourceClient } from "../src/components/atlas/service-client";
 
 type SourceClient = ReturnType<typeof createAtlasSourceClient>;
+
+test("partial BOSS results remain importable while reporting login required", async () => {
+  const pageUrl = "https://www.zhipin.com/web/geek/jobs?query=C%23&city=101020100";
+  const url = "https://www.zhipin.com/job_detail/boss_1.html";
+  const data = createAtlasDemo();
+  const client = {
+    snapshot: async () => data,
+    previewReviewedCards: async () => ({ expectedRevision: data.revision, previewFingerprint: "synthetic" }),
+    importReviewedCards: async () => ({ revision: ++data.revision, counts: { newJobs: 1, updatedJobs: 0 } }),
+  } as unknown as SourceClient;
+  const summary = await importAndConfirmLivePlatformResults({ client, batchReceipt: {
+    capturedAt: new Date().toISOString(), results: [{
+      provider: "boss", platform: "BOSS直聘", pageUrl, status: "ready", rawCardCount: 1, warnings: [],
+      coverage: { pagesVisited: 1, pageLimit: 1, scrollSteps: 0, scrollLimit: 20, cardLimit: 500, partial: true, stopReason: "gate", failureKind: "login" },
+      cards: [{ platform: "BOSS直聘", title: "C# 工程师", company: "合成公司", cardText: "C# 工程师 合成公司", url,
+        evidence: { pageUrl, cardSelector: ".job-card-box", fields: [
+          { field: "title", selector: ".job-name", text: "C# 工程师" }, { field: "company", selector: ".boss-name", text: "合成公司" },
+          { field: "url", selector: "a", text: url },
+        ] } }],
+    }],
+  } });
+  assert.deepEqual(summary.loginRequiredPlatforms, ["BOSS直聘"]);
+  assert.equal(summary.totalCardsFetched, 1);
+  assert.equal(summary.totalAdded, 1);
+});
 
 function sourceSnapshot(raw: string, companyName = "合成科技有限公司") {
   const data = createAtlasDemo();

@@ -185,6 +185,48 @@ test("stream event adapter does not rebuild cumulative receipt cards for numeric
   assert.equal(next.providers.find(provider => provider.provider === "boss")?.progressCardsCaptured, 12);
 });
 
+test("a definitive empty result clears queued coverage, while a real limit stays partial", () => {
+  const batch = receipt();
+  const query = { keyword: "Java" };
+  const first = batch.results[0]!;
+  const queued = applyLiveBatchStreamEvent(null, batch, query, {
+    type: "provider-queued", provider: "51job", platform: "51JOB", pageLimit: 15, scrollLimit: 0, cardLimit: 1500,
+  });
+  const empty = { ...first, status: "empty" as const, cards: [], rawCardCount: 0,
+    coverage: { ...first.coverage, partial: false, stopReason: "exhausted" as const, pagesVisited: 1 } };
+  const done = applyLiveBatchStreamEvent(queued, { ...batch, results: [empty] }, query, { type: "provider-result", result: empty });
+  assert.equal(done.providers[0]?.coverage.partial, false);
+  assert.match(renderToStaticMarkup(createElement(AtlasLiveHarvestResults, { view: done })), /明确返回空列表/);
+  const limited = applyLiveBatchStreamEvent(queued, batch, query, { type: "provider-result", result: first });
+  assert.equal(limited.providers[0]?.coverage.partial, true);
+});
+
+test("a cumulative receipt replaces a prior failure without clearing another provider still in progress", () => {
+  const batch = receipt();
+  const query = { keyword: "Java" };
+  const previous = buildLiveHarvestView(batch, query);
+  const current = applyLiveBatchStreamEvent(previous, batch, query, {
+    type: "provider-start", provider: "boss", platform: "BOSS直聘", pageLimit: 1, scrollLimit: 80, cardLimit: 500,
+  });
+  const old = batch.results[2]!;
+  const recovered = { ...old, status: "empty" as const, error: undefined,
+    coverage: { ...old.coverage, pagesVisited: 1, stopReason: "exhausted" as const, partial: false } };
+  batch.results[2] = recovered;
+  const result = applyLiveBatchStreamEvent(current, batch, query, { type: "provider-result", result: recovered });
+  const provider = result.providers.find(item => item.provider === "liepin")!;
+  assert.equal(provider.error, undefined);
+  assert.equal(provider.coverage.partial, false);
+  assert.equal(provider.coverage.pagesVisited, 1);
+  assert.equal(result.providers.find(item => item.provider === "boss")?.status, "running");
+  assert.equal(result.totalCards, 2);
+});
+
+test("a provider's specific diagnosis distinguishes a slow page from an unrecognized list", () => {
+  assert.match(liveHarvestStopReasonLabel("unknown_layout", "no_progress", "timeout"), /^页面加载超时$/);
+  assert.match(liveHarvestStopReasonLabel("unknown_layout", "no_progress", "layout"), /列表结构未识别/);
+  assert.match(liveHarvestStopReasonLabel("error", "error", "network"), /连接失败/);
+});
+
 test("provider completion uses cumulative multi-keyword receipt coverage rather than the last keyword only", () => {
   const batch = receipt();
   const previous = buildLiveHarvestView(batch, { keyword: "Java" });
@@ -323,6 +365,27 @@ test("source summaries distinguish rate limits from login and verification witho
   assert.doesNotMatch(markup, /登录或安全验证阻断/);
   assert.equal(liveHarvestStopReasonLabel("ready", "gate"), "登录或安全验证阻断", "old receipts without a failure kind remain explicitly unspecific");
   assert.equal(liveHarvestStopReasonLabel("cancelled", "cancelled", "platform_limit"), "已取消", "a historic failure kind must not override cancellation");
+});
+
+test("cancelling a later keyword retains earlier pages without counting repeated progress twice", () => {
+  const batch = receipt();
+  const first = batch.results[0]!;
+  first.coverage = { ...first.coverage, stopReason: "exhausted", partial: false, pagesVisited: 3 };
+  const query = { keyword: "Java" };
+  const previous = buildLiveHarvestView(batch, query);
+  const budget = { provider: first.provider, platform: first.platform, pageLimit: 5, scrollLimit: 0, cardLimit: 500 };
+  const queued = applyLiveBatchStreamEvent(previous, batch, query, { type: "provider-queued", ...budget });
+  const stopped = settleLiveHarvestView(queued, { outcome: "cancelled" })!.providers[0]!;
+  assert.equal(stopped.coverage.pagesVisited, 3);
+  assert.equal(stopped.coverage.pageLimit, first.coverage.pageLimit + 5);
+  assert.match(stopped.error!, /当前检索词/);
+  assert.doesNotMatch(stopped.error!, /此平台尚未开始读取/);
+  const event = { type: "provider-progress" as const, ...budget, pagesVisited: 2, scrollSteps: 0, cardsCaptured: 0 };
+  const progress = applyLiveBatchStreamEvent(queued, batch, query, event);
+  const again = applyLiveBatchStreamEvent(progress, batch, query, event);
+  assert.equal(again.providers[0]?.coverage.pagesVisited, 5);
+  assert.equal(again.providers[0]?.pagesVisited, 5);
+  assert.equal(again.cards, previous.cards);
 });
 
 test("source coverage is collapsed and labels page limits as budgets, not website totals", () => {

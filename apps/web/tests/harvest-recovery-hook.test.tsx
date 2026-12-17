@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach } from "node:test";
+import { IDBFactory } from "fake-indexeddb";
 import { Window } from "happy-dom";
 import type { HarvestCheckpoint, HarvestCheckpointSnapshot, HarvestJournal, HarvestLease, HarvestRunInput } from "../src/components/atlas/harvest-checkpoint";
+import { openJournalStorage } from "../src/components/atlas/harvest-journal-idb";
+import { createHarvestJournalAdapter } from "../src/components/atlas/harvest-journal-store";
 
 // Exercise the actual React hook and recovery controller. Only browser storage
 // and the cross-tab lock are replaced at their external IO seam.
@@ -97,6 +100,37 @@ async function clean() {
 }
 afterEach(clean);
 after(() => { hooks.deregister(); dom.happyDOM.abort(); for (const [key, descriptor] of descriptors) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); } });
+
+test("continue only resumes the displayed recovery, even when another tab replaces it", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
+  Object.defineProperty(globalThis, "indexedDB", { value: new IDBFactory(), configurable: true });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "indexedDB", previous); else Reflect.deleteProperty(globalThis, "indexedDB"); });
+  const scope = "a".repeat(64), leases = leaseFixture();
+  const otherTab = createHarvestJournalAdapter(await openJournalStorage(), scope);
+  t.after(() => otherTab.close());
+  openJournal = async () => createHarvestJournalAdapter(await openJournalStorage(), scope);
+  const input: HarvestRunInput = { keyword: "Rust", depth: "quick", view: { mode: "global", country: "", region: "", regionText: "" } };
+  const first = await otherTab.create(input);
+  await first.settle("needs-attention");
+  const resumed: string[] = [];
+  await render(connection("a", async (saved, checkpoint) => { resumed.push(saved.keyword); await checkpoint.settle("completed"); }));
+  await flushUntil(() => state.state.recoveryId === first.id, "the first stopped run should be displayed");
+  const staleClick = state.continuePrevious;
+  const replacement = await otherTab.create({ ...input, keyword: "Other" });
+  await replacement.settle("cancelled");
+  await act(async () => { await staleClick(); });
+  assert.deepEqual(resumed, []);
+  assert.equal((await replacement.read()).run.state, "cancelled");
+  assert.equal(state.state.phase, "ready");
+  assert.equal(state.state.recoveryId, replacement.id);
+  assert.match(state.state.message ?? "", /变更|已更新|已更换/);
+  await act(async () => { await staleClick(); });
+  assert.deepEqual(resumed, [], "a stale handler cannot consent to the updated recovery");
+  await act(async () => { await state.continuePrevious(); });
+  assert.deepEqual(resumed, ["Other"]);
+  assert.equal(state.state.canResume, false);
+  assert.equal(leases.held.size, 0);
+});
 
 test("a deferred old-connection read never invokes the new connection callback even during an uncommitted render", async () => {
   const old = journalFixture("a"), next = journalFixture("b"), leases = leaseFixture();

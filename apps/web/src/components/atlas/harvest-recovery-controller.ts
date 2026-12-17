@@ -1,4 +1,4 @@
-import { isGatedHarvestProvider, type HarvestCheckpoint, type HarvestJournal, type HarvestLease, type HarvestRunInput } from "./harvest-checkpoint";
+import { isGatedHarvestProvider, type HarvestCheckpoint, type HarvestCheckpointSnapshot, type HarvestJournal, type HarvestLease, type HarvestRunInput } from "./harvest-checkpoint";
 
 export type HarvestRecoveryState = {
   phase: "idle" | "checking" | "ready" | "running" | "recovering" | "stopping" | "elsewhere" | "error";
@@ -11,17 +11,28 @@ type Dependencies = {
   open: (connection: Connection) => Promise<HarvestJournal>;
   acquire: (scope: string, options: { signal: AbortSignal }) => Promise<HarvestLease | undefined>;
 };
-type Operation = { abort: AbortController; checkpoint?: HarvestCheckpoint; cancelled: boolean; finished?: Promise<unknown> };
+type Operation = { abort: AbortController; externalSignal?: AbortSignal; checkpoint?: HarvestCheckpoint; cancelled: boolean; finished?: Promise<unknown> };
 type Resume = (input: HarvestRunInput, checkpoint: HarvestCheckpoint, signal: AbortSignal) => Promise<unknown>;
 const defaults: Dependencies = {
   open: async connection => (await import("./harvest-journal")).openHarvestJournal(connection),
   acquire: async (scope, options) => (await import("./harvest-journal")).acquireHarvestLease(scope, options),
 };
 
+const hasPendingCommand = (saved: HarvestCheckpointSnapshot) => saved.batches.some(batch => batch.command && !batch.receipt);
+const isGated = (saved: HarvestCheckpointSnapshot) => saved.providers.some(entry => isGatedHarvestProvider(entry.result));
+
+function readyToContinue(saved: HarvestCheckpointSnapshot): HarvestRecoveryState {
+  const message = hasPendingCommand(saved) ? "有入库结果待确认，继续时会先核对回执。"
+    : isGated(saved) ? "请先完成平台登录、验证或等待限制解除，再继续采集。"
+      : "可从上次保存的断点继续采集。";
+  return { phase: "ready", canResume: true, recoveryId: saved.run.id, message };
+}
+
 /** Owns one browser-side capture. Disposal is an interruption, explicit cancel is terminal. */
 export class HarvestRecoveryController {
   private journal?: Promise<HarvestJournal>;
   private operation?: Operation;
+  private offeredRecoveryId?: string;
   private disposed = false;
   private closing?: Promise<void>;
 
@@ -31,7 +42,11 @@ export class HarvestRecoveryController {
     private readonly onState: (state: HarvestRecoveryState) => void = () => {},
   ) {}
 
-  private publish(state: HarvestRecoveryState) { if (!this.disposed) this.onState(state); }
+  private publish(state: HarvestRecoveryState) {
+    if (this.disposed) return;
+    this.offeredRecoveryId = state.recoveryId;
+    this.onState(state);
+  }
   private open() {
     if (!this.journal) {
       const pending = this.dependencies.open(this.connection).catch(error => {
@@ -47,12 +62,12 @@ export class HarvestRecoveryController {
     input: HarvestRunInput | undefined,
     execute: (input: HarvestRunInput, checkpoint: HarvestCheckpoint, signal: AbortSignal) => Promise<T>,
     externalSignal?: AbortSignal,
-    explicitContinuation = false,
+    continuation?: { recoveryId?: string },
   ): Promise<T | undefined> {
-    if (this.operation?.cancelled) await this.operation.finished?.catch(() => {});
+    if (this.operation?.cancelled || this.operation?.externalSignal?.aborted) await this.operation.finished?.catch(() => {});
     if (this.disposed) throw new Error("采集页面已关闭，尚未确认的进度保留供下次恢复。");
     if (this.operation) throw new Error("本轮采集尚未结束，请等待本轮收尾。");
-    const operation: Operation = { abort: new AbortController(), cancelled: false };
+    const operation: Operation = { abort: new AbortController(), externalSignal, cancelled: false };
     this.operation = operation;
     const signal = externalSignal ? AbortSignal.any([externalSignal, operation.abort.signal]) : operation.abort.signal;
     const finished = (async () => {
@@ -70,34 +85,37 @@ export class HarvestRecoveryController {
           return;
         }
         const checkpoint = input ? await journal.create(input)
-          : explicitContinuation ? await journal.findRecoverable() : await journal.findResumable();
+          : continuation ? await journal.findRecoverable() : await journal.findResumable();
+        // The button refers to a specific run. Another tab may have replaced it before we got the lease.
+        if (continuation?.recoveryId !== undefined && checkpoint?.id !== continuation.recoveryId) {
+          this.publish({ phase: "ready", canResume: Boolean(checkpoint), recoveryId: checkpoint?.id, message: checkpoint
+            ? `可恢复的采集已变更为「${(await checkpoint.read()).run.input.keyword}」，请确认后再继续。`
+            : "采集记录已更新，暂无可继续的采集。" });
+          return;
+        }
         if (!checkpoint) {
-          const recoverable = await journal.findRecoverable();
-          this.publish({ phase: "ready", ...(recoverable ? { canResume: true, recoveryId: recoverable.id,
-            message: "有尚未完成的采集，可先核对原提交回执，再继续。" } : {}) });
+          const recoverable = continuation ? undefined : await journal.findRecoverable();
+          this.publish(recoverable ? readyToContinue(await recoverable.read()) : { phase: "ready", canResume: false });
           return;
         }
         operation.checkpoint = checkpoint;
         if (signal.aborted) return;
-        if (explicitContinuation) await checkpoint.resume();
+        if (continuation) await checkpoint.resume();
         const saved = await checkpoint.read();
         if (signal.aborted) return;
-        if (!input && !explicitContinuation && saved.providers.some(entry => isGatedHarvestProvider(entry.result))) {
+        if (!input && !continuation && isGated(saved)) {
           await checkpoint.settle("needs-attention");
-          this.publish({ phase: "ready", canResume: true, recoveryId: checkpoint.id, message: "上次平台采集正在等待登录、验证或解除限制，请处理后继续。" });
+          this.publish(readyToContinue(saved));
           return;
         }
         this.publish(input
-          ? { phase: "running", message: "采集断点自动保存；刷新后将核对入库回执并继续未完成的平台。" }
-          : { phase: "recovering", message: "正在恢复上次采集：先核对入库回执，再继续未完成的平台。" });
+          ? { phase: "running", message: "采集中，断点会自动保存。" }
+          : { phase: "recovering", message: hasPendingCommand(saved) ? "正在核对入库回执，随后继续采集。" : "正在从上次断点继续采集。" });
         const result = await execute(saved.run.input, checkpoint, signal);
         if (!signal.aborted) {
-          const saved = await checkpoint.read();
-          const recoverable = saved.run.state === "needs-attention" || saved.run.state === "cancelled"
-            ? checkpoint : await journal.findRecoverable();
-          this.publish({ phase: "ready", canResume: Boolean(recoverable), recoveryId: recoverable?.id, message: recoverable
-            ? "有尚未完成的采集，可先核对原提交回执，再继续。"
-            : "本轮断点已保存；已入库岗位的后台补全会独立继续。" });
+          const recoverable = await journal.findRecoverable();
+          this.publish(recoverable ? readyToContinue(await recoverable.read())
+            : { phase: "ready", canResume: false, message: "本轮采集已结束。" });
         }
         return result;
       } catch (error) {
@@ -110,19 +128,18 @@ export class HarvestRecoveryController {
             if (saved.run.state === "running") await operation.checkpoint.settle("needs-attention");
           } catch { /* Never report a failed journal write as a confirmed settlement. */ }
         }
-        const recoverable = operation.checkpoint ?? await this.journal?.then(journal => journal.findRecoverable()).catch(() => undefined);
+        const recoverable = await this.journal?.then(journal => journal.findRecoverable()).catch(() => undefined);
         this.publish({ phase: "error", canResume: Boolean(recoverable), recoveryId: recoverable?.id,
           message: error instanceof Error ? error.message : "无法保存或恢复采集断点，请检查浏览器存储空间。" });
         throw error;
       } finally {
         let stopped: HarvestRecoveryState | undefined;
-        if (operation.cancelled) {
+        if (operation.cancelled || (externalSignal?.aborted && !this.disposed)) {
           const checkpoint = operation.checkpoint;
           try {
             if (checkpoint && (await checkpoint.read()).run.state === "running") await checkpoint.settle("cancelled");
             const recoverable = await this.journal?.then(journal => journal.findRecoverable());
-            stopped = { phase: "ready", canResume: Boolean(recoverable), recoveryId: recoverable?.id,
-              message: "本轮已停止。已确认入库和后台补全保留。" };
+            stopped = { phase: "ready", canResume: Boolean(recoverable), recoveryId: recoverable?.id, message: "本轮已停止。" };
           } catch {
             stopped = { phase: "error", message: "本轮已退出，但停止状态未能保存，请重新核对采集断点。" };
           }
@@ -143,7 +160,9 @@ export class HarvestRecoveryController {
   }
 
   /** Login/errors/cancellation require this explicit action, never an automatic retry loop. */
-  async continue(execute: Resume): Promise<void> { await this.run(undefined, execute, undefined, true); }
+  async continue(execute: Resume, recoveryId = this.offeredRecoveryId): Promise<void> {
+    await this.run(undefined, execute, undefined, { recoveryId });
+  }
 
   async start<T>(input: HarvestRunInput, execute: (checkpoint: HarvestCheckpoint, signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
     return this.run(input, (_input, checkpoint, combined) => execute(checkpoint, combined), signal);
@@ -153,7 +172,7 @@ export class HarvestRecoveryController {
     const operation = this.operation;
     if (!operation) return;
     operation.cancelled = true;
-    this.publish({ phase: "stopping", message: "正在结束平台读取并核对已发送的提交…" });
+    this.publish({ phase: "stopping", message: "正在停止采集，等待本轮操作结束…" });
     operation.abort.abort();
     await operation.finished?.catch(() => {});
   }
@@ -177,8 +196,10 @@ export class HarvestRecoveryController {
   /** Keep the lock and database alive until every already-accepted write drains. */
   dispose(): Promise<void> {
     if (this.closing) return this.closing;
-    this.disposed = true;
     const operation = this.operation;
+    // Retain a prior stop while the writer drains. Aborts from cleanup alone remain resumable.
+    if (operation?.externalSignal?.aborted) operation.cancelled = true;
+    this.disposed = true;
     operation?.abort.abort();
     this.closing = (async () => {
       await operation?.finished?.catch(() => {});

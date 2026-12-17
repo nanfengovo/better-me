@@ -9,7 +9,7 @@ import type { HarvestBatchCheckpoint, HarvestCheckpoint, HarvestImportReceipt, H
 type Client = ReturnType<typeof createAtlasSourceClient>;
 type Provider = LiveBatchProviderResultClient["provider"];
 type Card = LiveBatchProviderResultClient["cards"][number];
-type Batch = HarvestBatchCheckpoint & { bytes: number; released?: boolean; checkReceipt?: boolean };
+type Batch = HarvestBatchCheckpoint & { bytes: number; released?: boolean; checkReceipt?: boolean; possiblySubmitted: boolean };
 
 function isStaleIndex(error: unknown): boolean {
   return error !== null && typeof error === "object" && "code" in error && error.code === "stale-version";
@@ -34,6 +34,8 @@ export type LiveCommitStats = {
   skippedStaleCards?: number;
   /** Accepted cards cancelled without a confirmed receipt, including admission waiters. */
   cancelledCards: number;
+  /** Subset of cancellations known to have stopped before sending an import. */
+  cancelledBeforeSubmit?: number;
   pendingBatches: number;
   pendingCards: number;
 };
@@ -179,7 +181,7 @@ export class LiveCardCommitQueue {
       return;
     }
     await this.reserveCapacity(bytes, batch.cards.length);
-    this.queue.push({ ...batch, bytes, checkReceipt: Boolean(batch.command) });
+    this.queue.push({ ...batch, bytes, checkReceipt: Boolean(batch.command), possiblySubmitted: Boolean(batch.command) });
     this.notify();
     this.startWorker();
   }
@@ -245,11 +247,16 @@ export class LiveCardCommitQueue {
       }
     } catch (error) {
       if (this.options.signal?.aborted && !this.checkpointFailure) {
-        this.counts.cancelledCards += chunks.slice(index).reduce((sum, chunk) => sum + chunk.cards.length, 0);
+        this.recordCancellation(chunks.slice(index).reduce((sum, chunk) => sum + chunk.cards.length, 0), false);
         this.notify();
       }
       throw error;
     }
+  }
+
+  private recordCancellation(cards: number, possiblySubmitted: boolean): void {
+    this.counts.cancelledCards += cards;
+    if (!possiblySubmitted) this.counts.cancelledBeforeSubmit = (this.counts.cancelledBeforeSubmit ?? 0) + cards;
   }
 
   private recordFailure(platform: Batch["platform"], pageUrl: string, cards: number, error: unknown): void {
@@ -357,6 +364,7 @@ export class LiveCardCommitQueue {
         let receipt = recovered;
         if (!receipt) {
           const options = { signal: this.options.signal, idempotencyKey: batch.command.idempotencyKey };
+          batch.possiblySubmitted = true;
           try { receipt = await this.options.client.importReviewedCards(batch.command.input, options); }
           catch (error) {
             if (!isStaleIndex(error) || !this.options.client.lookupReviewedCardsReceipt) throw error;
@@ -387,6 +395,7 @@ export class LiveCardCommitQueue {
         // committed. Only a definitive import rejection may authorize new CAS.
         if (checkingReceipt || !isStaleIndex(error) || attempt === 2) throw error;
         batch.command = undefined;
+        batch.possiblySubmitted = false;
         await this.readCommitRevision();
       }
     }
@@ -400,7 +409,7 @@ export class LiveCardCommitQueue {
         await this.commit(batch);
       } catch (error) {
         if (this.options.signal?.aborted && !this.checkpointFailure) {
-          if (!batch.released) this.counts.cancelledCards += batch.cards.length;
+          if (!batch.released) this.recordCancellation(batch.cards.length, batch.possiblySubmitted);
         } else this.recordFailure(batch.platform, batch.pageUrl, batch.cards.length, error);
       } finally {
         this.release(batch);

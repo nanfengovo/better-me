@@ -5,6 +5,8 @@ import { resolvePlatformSearchRegion } from "@better-me/source-adapters/browser-
 
 export type LiveHarvestQuery = {
   keyword: string;
+  /** An explicit selection, independent of which providers sent a receipt. */
+  requestedProviders?: readonly LiveBatchProviderResultClient["provider"][];
   region?: string;
   districtCode?: string;
   market?: "domestic" | "global";
@@ -22,6 +24,7 @@ export type LiveHarvestProvider = {
   provider: LiveBatchProviderResultClient["provider"];
   platform: LiveBatchProviderResultClient["platform"];
   status: LiveBatchProviderResultClient["status"] | "running" | "queued" | "cancelled";
+  missingReceipt?: boolean;
   cardCount: number;
   progressCardsCaptured?: number;
   coverage: LiveBatchProviderResultClient["coverage"];
@@ -30,6 +33,50 @@ export type LiveHarvestProvider = {
   pagesVisited: number;
   scrollSteps: number;
 };
+
+type ReportedSource = Pick<LiveBatchProviderResultClient, "provider" | "platform" | "status" | "coverage" | "cards" | "warnings" | "error">
+  & { missingReceipt?: boolean };
+
+/** Interrupted requests are presentation state, never validated source receipts. */
+export type LiveHarvestReport = LiveBatchSearchReceipt & {
+  interrupted?: Array<ReportedSource & { status: "error"; missingReceipt: true }>;
+};
+
+function addProgress(base: ReportedSource["coverage"], extra: ReportedSource["coverage"]) {
+  return {
+    ...base,
+    pagesVisited: base.pagesVisited + extra.pagesVisited, pageLimit: base.pageLimit + extra.pageLimit,
+    scrollSteps: base.scrollSteps + extra.scrollSteps, scrollLimit: base.scrollLimit + extra.scrollLimit,
+    cardLimit: Math.max(base.cardLimit, extra.cardLimit),
+  };
+}
+
+/** Sum only the last absolute progress for each term without a terminal
+ * receipt. Display and totals share this view. The writer only sees results. */
+export function reportedHarvestSources(report: LiveHarvestReport): ReportedSource[] {
+  const sources = report.results.map(source => source.status === "ready" || !source.cards.length ? source : { ...source, cards: [] });
+  if (!report.interrupted?.length) return sources;
+  const byProvider = new Map<ReportedSource["provider"], ReportedSource>(sources.map(source => [source.provider, source]));
+  for (const lost of report.interrupted) {
+    const current = byProvider.get(lost.provider);
+    if (!current) {
+      byProvider.set(lost.provider, lost);
+      continue;
+    }
+    const coverage = addProgress(current.coverage, lost.coverage);
+    const unique = new Map(current.cards.map(card => [liveCardIdentity(card.url, current.provider), card]));
+    for (const card of lost.cards) {
+      const key = liveCardIdentity(card.url, lost.provider);
+      const previous = unique.get(key);
+      unique.set(key, previous ? preferLiveCardEvidence(previous, card) : card);
+    }
+    byProvider.set(lost.provider, {
+      ...current, coverage, cards: [...unique.values()].slice(0, coverage.cardLimit || unique.size),
+      error: current.error ?? lost.error,
+    });
+  }
+  return [...byProvider.values()];
+}
 
 export type LiveHarvestView = {
   capturedAt: string;
@@ -75,6 +122,13 @@ export function liveHarvestStopReasonLabel(
     if (failureKind === "login" || status === "login_required") return "需要登录";
     if (failureKind === "verification" || status === "verification_required") return "需要安全验证";
   }
+  if (stopReason === "no_progress" || stopReason === "error") {
+    if (failureKind === "timeout") return "页面加载超时";
+    if (failureKind === "layout") return "列表结构未识别";
+    if (failureKind === "network") return "页面连接失败";
+    if (failureKind === "http") return "原站请求失败";
+    if (failureKind === "pagination") return "翻页未确认";
+  }
   if (stopReason === "no_progress") {
     if (status === "unknown_layout") return "页面未识别或加载超时";
     if (status === "ready") return "页码或列表未确认变化";
@@ -100,15 +154,14 @@ export function getLiveHarvestPage<T>(items: readonly T[], requestedPage: number
 }
 
 export function buildLiveHarvestView(
-  receipt: LiveBatchSearchReceipt,
+  receipt: LiveHarvestReport,
   query: LiveHarvestQuery,
 ): LiveHarvestView {
   const cards: LiveHarvestCard[] = [];
   const seen = new Set<string>();
-  const providers = receipt.results.map((result) => {
-    const readyCards = result.status === "ready" ? result.cards : [];
+  const providers = reportedHarvestSources(receipt).map((result) => {
     let cardCount = 0;
-    for (const card of readyCards) {
+    for (const card of result.cards) {
       const identity = liveCardIdentity(card.url, result.provider);
       if (seen.has(identity)) continue;
       seen.add(identity);
@@ -119,6 +172,7 @@ export function buildLiveHarvestView(
       provider: result.provider,
       platform: result.platform,
       status: result.status,
+      ...(result.missingReceipt ? { missingReceipt: true } : {}),
       cardCount,
       coverage: result.coverage,
       warnings: result.warnings,
@@ -142,7 +196,7 @@ export function buildLiveHarvestView(
   };
 }
 
-/** Keep verified stream cards when a later keyword receipt arrives. */
+/** Receipts already aggregate keywords. Keep streamed cards and any providers still awaiting a receipt. */
 export function mergeLiveHarvestViews(
   previous: LiveHarvestView | null,
   next: LiveHarvestView,
@@ -159,30 +213,9 @@ export function mergeLiveHarvestViews(
   }
 
   const providersById = new Map(previous.providers.map((provider) => [provider.provider, provider]));
-  for (const provider of next.providers) {
-    const earlier = providersById.get(provider.provider);
-    if (!earlier) {
-      providersById.set(provider.provider, provider);
-      continue;
-    }
-    const earlierFailure = earlier.coverage.stopReason === "error" || earlier.status === "error";
-    const progressCardCount = provider.status === "running" ? earlier.progressCardsCaptured : undefined;
-    providersById.set(provider.provider, {
-      ...provider,
-      coverage: {
-        ...provider.coverage,
-        pagesVisited: Math.max(provider.coverage.pagesVisited, earlier.pagesVisited),
-        scrollSteps: Math.max(provider.coverage.scrollSteps, earlier.scrollSteps),
-        stopReason: earlierFailure && provider.coverage.stopReason === "exhausted"
-          ? "error"
-          : provider.coverage.stopReason,
-        partial: provider.coverage.partial || earlier.coverage.partial || earlierFailure,
-      },
-      warnings: [...new Set([...earlier.warnings, ...provider.warnings])],
-      ...((provider.error ?? earlier.error) ? { error: [earlier.error, provider.error].filter((value, index, all): value is string => Boolean(value) && all.indexOf(value) === index).join("；") } : {}),
-      ...(progressCardCount === undefined ? {} : { progressCardsCaptured: progressCardCount }),
-    });
-  }
+  // Pending coverage is provisional. A final result supersedes it, including
+  // diagnostics from a previous attempt that has since succeeded.
+  for (const provider of next.providers) providersById.set(provider.provider, provider);
 
   const cards = [...cardsByIdentity.values()];
   const providers = [...providersById.values()].map((provider) => ({
@@ -229,7 +262,7 @@ export function buildLiveHarvestProgressView(
         scrollSteps: progress.scrollSteps,
         scrollLimit: progress.scrollLimit,
         cardLimit: progress.cardLimit,
-        stopReason: current?.coverage.stopReason ?? "page_limit",
+        stopReason: "page_limit",
         partial: true,
       },
       warnings: current?.warnings ?? [],
@@ -278,28 +311,35 @@ export function buildLiveHarvestProgressView(
 /** Apply cheap stream metadata separately from the cumulative provider receipt. */
 export function applyLiveBatchStreamEvent(
   previous: LiveHarvestView | null,
-  receipt: LiveBatchSearchReceipt,
+  receipt: LiveHarvestReport,
   query: LiveHarvestQuery,
   event: LiveBatchSearchStreamEvent,
 ): LiveHarvestView {
   if (event.type === "provider-result") {
     // The pipeline receipt includes all completed keywords. Replacing its
     // coverage with event.result would reduce it to the last keyword only.
-    const cumulative = receipt.results.some((result) => result.provider === event.result.provider)
-      ? receipt
-      : { ...receipt, results: [...receipt.results, event.result] };
-    return mergeLiveHarvestViews(previous, buildLiveHarvestView(cumulative, query));
+    // Other providers in this receipt may still be reading a later keyword.
+    // Only settle the provider that actually sent this event.
+    const result = receipt.results.find(entry => entry.provider === event.result.provider) ?? event.result;
+    const others = receipt.results.filter(entry => entry.provider !== result.provider
+      && !previous?.providers.some(item => item.provider === entry.provider));
+    const interrupted = receipt.interrupted?.filter(entry => entry.provider === result.provider);
+    return mergeLiveHarvestViews(previous, buildLiveHarvestView({ ...receipt, results: [...others, result], interrupted }, query));
   }
 
+  let prior = receipt.results.find(entry => entry.provider === event.provider)?.coverage;
+  for (const pending of receipt.interrupted ?? []) {
+    if (pending.provider === event.provider) prior = prior ? addProgress(prior, pending.coverage) : pending.coverage;
+  }
   return buildLiveHarvestProgressView(previous, query, {
     provider: event.provider,
     platform: event.platform,
     status: event.type === "provider-queued" ? "queued" : "running",
     cardsCaptured: event.type === "provider-progress" ? event.cardsCaptured : 0,
-    pagesVisited: event.type === "provider-progress" ? event.pagesVisited : 0,
-    scrollSteps: event.type === "provider-progress" ? event.scrollSteps : 0,
-    pageLimit: event.pageLimit,
-    scrollLimit: event.scrollLimit,
+    pagesVisited: (prior?.pagesVisited ?? 0) + (event.type === "provider-progress" ? event.pagesVisited : 0),
+    scrollSteps: (prior?.scrollSteps ?? 0) + (event.type === "provider-progress" ? event.scrollSteps : 0),
+    pageLimit: (prior?.pageLimit ?? 0) + event.pageLimit,
+    scrollLimit: (prior?.scrollLimit ?? 0) + event.scrollLimit,
     cardLimit: event.cardLimit,
     ...(event.type === "provider-progress" && event.cards?.length
       ? { cards: event.cards.map((card) => ({ provider: event.provider, platform: event.platform, card })) }
@@ -317,13 +357,14 @@ export function settleLiveHarvestView(
   const providers = view.providers.map((provider) => {
     if (provider.status !== "queued" && provider.status !== "running") return provider;
     const wasQueued = provider.status === "queued";
+    const alreadyRead = provider.pagesVisited > 0 || provider.scrollSteps > 0 || provider.cardCount > 0;
     const reason = cancelled ? "cancelled" as const : "error" as const;
     const message = cancelled
       ? wasQueued
-        ? "本轮已请求停止，此平台尚未开始读取，没有最终回执。"
+        ? alreadyRead ? "已停止，当前检索词尚未开始读取。保留此前的页面和卡片。" : "本轮已请求停止，此平台尚未开始读取，没有最终回执。"
         : "本轮已请求停止，此平台未返回最终回执；已验证卡片仍保留。"
       : wasQueued
-        ? "实时搜索在此平台开始前中断，未收到该平台最终回执。"
+        ? alreadyRead ? "当前检索词开始前搜索中断。保留此前的页面和卡片。" : "实时搜索在此平台开始前中断，未收到该平台最终回执。"
         : `${settlement.message}；未收到该平台最终回执，已验证卡片仍保留。`;
     return {
       ...provider,

@@ -44,14 +44,15 @@ export function useHarvestRecovery(input: {
   }, []);
   const cancel = useCallback(() => owner.current?.controller.cancel() ?? Promise.resolve(), []);
   const continuePrevious = useCallback(async () => {
+    if (!state.recoveryId) return;
     const bound = owner.current;
     await draining.current;
     if (!bound || owner.current !== bound || !latest.current.enabled || bound.endpoint !== latest.current.endpoint || bound.token !== latest.current.token) return;
     await bound.controller.continue((saved, checkpoint, signal) => {
       if (owner.current !== bound || !latest.current.enabled || bound.endpoint !== latest.current.endpoint || bound.token !== latest.current.token || signal.aborted) return Promise.resolve();
       return latest.current.onResume(saved, checkpoint, signal);
-    });
-  }, []);
+    }, state.recoveryId);
+  }, [state.recoveryId]);
   const discardPrevious = useCallback(async (runId: string) => {
     const bound = owner.current;
     await draining.current;

@@ -2,6 +2,7 @@ import type { AtlasDataset } from "@better-me/opportunities";
 import type { ReviewedCardCompanyConflict } from "@better-me/source-adapters/browser-contracts";
 import type { LiveBatchSearchReceipt } from "../../lib/platform-search-client";
 import type { ChinaRegionSelection } from "./china-regions";
+import { harvestProviderIntervention } from "./harvest-checkpoint";
 import { groupLiveCardsForReviewedImport } from "./live-platform-import-utils";
 import type { createAtlasSourceClient } from "./service-client";
 
@@ -78,8 +79,9 @@ export async function importAndConfirmLivePlatformResults(options: {
   let skippedStaleCards = 0;
 
   for (const res of batchReceipt.results) {
-    if (res.status === "login_required") loginRequiredPlatforms.push(res.platform);
-    else if (res.status === "verification_required") verificationRequiredPlatforms.push(res.platform);
+    const intervention = harvestProviderIntervention(res);
+    if (intervention === "login_required") loginRequiredPlatforms.push(res.platform);
+    else if (intervention === "verification_required") verificationRequiredPlatforms.push(res.platform);
     if (res.status === "ready" && res.cards.length > 0) {
       totalCardsFetched += res.cards.length;
     }

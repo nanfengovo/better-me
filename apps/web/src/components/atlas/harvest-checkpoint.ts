@@ -4,14 +4,25 @@ import type { ChinaRegionSelection } from "./china-regions";
 import type { createAtlasSourceClient } from "./service-client";
 
 export type HarvestProvider = LiveBatchProviderResultClient["provider"];
+type ProviderOutcome = Pick<LiveBatchProviderResultClient, "status" | "coverage">;
 export const HARVEST_PROVIDERS: readonly HarvestProvider[] = ["liepin", "51job", "boss", "linkedin"];
-export function harvestProviderIntervention(result: LiveBatchProviderResultClient): "login_required" | "verification_required" | undefined {
+export function harvestProviderIntervention(result: ProviderOutcome): "login_required" | "verification_required" | undefined {
   if (result.status === "verification_required" || result.coverage.failureKind === "verification") return "verification_required";
   if (result.status === "login_required" || result.coverage.failureKind === "login") return "login_required";
 }
-export function isGatedHarvestProvider(result: LiveBatchProviderResultClient): boolean {
+export function isGatedHarvestProvider(result: ProviderOutcome): boolean {
   return harvestProviderIntervention(result) !== undefined || result.coverage.stopReason === "gate"
     || result.coverage.failureKind === "platform_limit";
+}
+
+/** A completed budget can be resumed only by a new search with a different scope. */
+export function finishedProviderRead(result: ProviderOutcome | undefined): boolean {
+  if (!result || isGatedHarvestProvider(result) || result.coverage.failureKind) return false;
+  const { status, coverage } = result;
+  if (status === "ready") return ["exhausted", "page_limit", "scroll_limit", "card_limit"].includes(coverage.stopReason);
+  if (status !== "empty") return false;
+  return coverage.stopReason === "exhausted" && !coverage.partial
+    || coverage.stopReason === "page_limit" && coverage.pageLimit > 0 && coverage.pagesVisited === coverage.pageLimit;
 }
 export type HarvestImportReceipt = Awaited<ReturnType<ReturnType<typeof createAtlasSourceClient>["importReviewedCards"]>>;
 export type HarvestRunState = "running" | "completed" | "needs-attention" | "cancelled" | "superseded";

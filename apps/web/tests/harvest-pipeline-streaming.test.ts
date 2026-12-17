@@ -14,7 +14,7 @@ type Client = ReturnType<typeof createAtlasSourceClient>;
 test("domestic stream keeps raw evidence but only matching disclosed locations reach import", async () => {
   const originalFetch = globalThis.fetch;
   const data = createAtlasDemo();
-  const locations = ["上海市浦东新区", "United States, Ohio", undefined];
+  const locations = ["上海市浦东新区", "United States, Ohio", undefined, "上海市松江区公司", "上海-松江区"];
   const cards = locations.map((locationText, index) => ({ ...card(index + 1), locationText }));
   const imported: string[] = [];
   const client = {
@@ -35,8 +35,8 @@ test("domestic stream keeps raw evidence but only matching disclosed locations r
         assert.equal(query.market, "domestic");
       },
     }).execute();
-    assert.equal(rawCount, 3, "raw outside/unknown evidence must not be silently discarded");
-    assert.deepEqual(imported, [cards[0]!.url]);
+    assert.equal(rawCount, locations.length, "raw outside/unknown evidence must not be silently discarded");
+    assert.deepEqual(imported, [cards[0]!.url, cards[4]!.url]);
   } finally { globalThis.fetch = originalFetch; }
 });
 
@@ -100,6 +100,44 @@ function stream(cards: LiveBatchProviderResultClient["cards"]): Response {
     { type: "provider-result", result },
     { type: "complete", capturedAt: "2026-10-27T00:00:00.000Z", providers: ["liepin"] },
   ].map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+}
+
+for (const started of [false, true]) {
+  test(`a missing terminal provider is reported without inventing an empty receipt (progress=${started})`, async () => {
+    const originalFetch = globalThis.fetch;
+    const partial = (await stream([]).text()).split('data: {"type":"complete"')[0];
+    const info = { provider: "boss", platform: "BOSS直聘", pageLimit: 1, scrollLimit: 20, cardLimit: 500 };
+    const events = started ? [
+      { ...info, type: "provider-queued" }, { ...info, type: "provider-start" },
+      { ...info, type: "provider-progress", pagesVisited: 1, scrollSteps: 3, cardsCaptured: 0 },
+    ] : [];
+    globalThis.fetch = async () => new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join("") + partial);
+    let view: LiveHarvestView | null = null;
+    const actualReceipts = new Set<string>();
+    const progress: ClientPipelineProgress[] = [];
+    try {
+      const result = await new OpportunityHarvestChainedClientPipeline({
+        client: {} as Client, keyword: "Rust", depth: "quick", providers: ["liepin", "boss"],
+        onLiveProgress(event, receipt, query) { view = applyLiveBatchStreamEvent(view, receipt, query, event); },
+        onLiveResults(receipt, query) {
+          for (const row of receipt.results) actualReceipts.add(row.provider);
+          view = mergeLiveHarvestViews(view, buildLiveHarvestView(receipt, query));
+        },
+      }).onProgress(event => progress.push(event)).execute();
+      const boss = result.platformCoverage.find(r => r.provider === "boss");
+      assert.deepEqual([...actualReceipts], ["liepin"]);
+      assert.equal(boss?.status, "error");
+      assert.equal(boss?.coverage.scrollSteps, started ? 3 : 0);
+      assert.equal(boss?.coverage.partial, true);
+      assert.equal(result.platformCoverage.find(r => r.provider === "liepin")?.status, "empty");
+      assert.equal(result.totalCardsFetched, 0);
+      assert.equal(result.failedQueryTerms, 1);
+      const state = (view as LiveHarvestView | null)?.providers.find(r => r.provider === "boss");
+      assert.equal(state?.status, "error");
+      assert.match(state?.error ?? "", /未收到最终回执/);
+      assert.equal(progress.findLast(event => event.stage === "platform-harvest")?.stats?.failedPlatforms, 1);
+    } finally { globalThis.fetch = originalFetch; }
+  });
 }
 
 test("commits the first SSE card batch while a later keyword is still harvesting", async () => {
@@ -254,7 +292,31 @@ test("cancelled admission and writer settle without starting pending imports", a
   assert.equal(imports, 1, "cancelled queued batches never reach import");
   assert.equal(progress.at(-1)?.committedCards, 1);
   assert.equal(progress.at(-1)?.cancelledCards, 2, "both queued and capacity-waiting cards remain accounted for");
+  assert.equal(progress.at(-1)?.cancelledBeforeSubmit, 2);
   assert.equal(progress.at(-1)?.pendingCards, 0);
+});
+
+test("cancellation during a sent import retains receipt ambiguity for that batch only", async () => {
+  const abort = new AbortController();
+  const submitted = deferred();
+  const stats: LiveCommitStats[] = [];
+  const client = {
+    snapshot: async () => createAtlasDemo(),
+    previewReviewedCards: async () => ({ expectedRevision: 1, previewFingerprint: "synthetic" }),
+    importReviewedCards: async () => {
+      submitted.resolve();
+      return new Promise((_, reject) => abort.signal.addEventListener("abort", () => reject(abort.signal.reason), { once: true }));
+    },
+  } as unknown as Client;
+  const queue = new LiveCardCommitQueue({ client, signal: abort.signal, onStats: next => stats.push(next) });
+  await queue.enqueue(capture(1));
+  await submitted.promise;
+  await queue.enqueue(capture(2));
+  abort.abort(new Error("stop during import"));
+  await assert.rejects(queue.finish(), /stop during import/);
+  assert.equal(stats.at(-1)?.pendingCards, 0);
+  assert.equal(stats.at(-1)?.cancelledCards, 2);
+  assert.equal(stats.at(-1)?.cancelledBeforeSubmit, 1);
 });
 
 test("an in-flight publication does not block the writer or move CAS revision backwards", async () => {
@@ -358,6 +420,56 @@ test("a broken SSE tail preserves committed page cards and still reports incompl
     assert.deepEqual(published, [1, 2], "failure terminal drains already accepted pages and publishes their final authoritative view");
   } finally { globalThis.fetch = originalFetch; }
 });
+
+for (const interruptedTerm of [1, 2]) {
+  test(`a page validated before term ${interruptedTerm} disconnects stays in deduplicated counts and displayed coverage`, async () => {
+    const originalFetch = globalThis.fetch;
+    const data = createAtlasDemo();
+    const imports: string[] = [];
+    const pages: number[] = [];
+    let reads = 0;
+    let view: LiveHarvestView | null = null;
+    const client = {
+      snapshot: async () => ({ ...data, revision: data.revision + imports.length }),
+      previewReviewedCards: async (input: { expectedRevision: number }) => ({ expectedRevision: input.expectedRevision, previewFingerprint: "synthetic" }),
+      importReviewedCards: async ({ cards }: { cards: LiveBatchProviderResultClient["cards"] }) => {
+        imports.push(...cards.map(item => item.url));
+        return { revision: data.revision + imports.length, jobIds: [], counts: { newJobs: cards.length, updatedJobs: 0, unchangedJobs: 0 } };
+      },
+    } as unknown as Client;
+    globalThis.fetch = async () => {
+      const response = stream(++reads === 1 ? [card(1)] : [card(1), card(2)]);
+      if (reads !== interruptedTerm) return response;
+      const body = (await response.text()).split('data: {"type":"provider-result"')[0];
+      return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+    };
+    try {
+      const result = await new OpportunityHarvestChainedClientPipeline({
+        client, keyword: "C#", depth: "quick", providers: ["liepin"],
+        onLiveProgress(event, receipt, query) {
+          view = applyLiveBatchStreamEvent(view, receipt, query, event);
+          pages.push(view.providers[0]!.pagesVisited);
+        },
+        onLiveResults(receipt, query) {
+          view = mergeLiveHarvestViews(view, buildLiveHarvestView(receipt, query));
+          pages.push(view.providers[0]!.pagesVisited);
+        },
+      }).execute();
+      assert.deepEqual(imports, [card(1).url, card(2).url]);
+      assert.equal(result.totalAdded, 2);
+      assert.equal(result.totalCardsFetched, 2);
+      assert.deepEqual(result.importedPlatforms, ["猎聘(2岗)"]);
+      assert.equal(result.failedQueryTerms, 1);
+      assert.equal(result.platformCoverage[0]?.coverage.pagesVisited, 2);
+      assert.equal(result.platformCoverage[0]?.coverage.pageLimit, 10);
+      assert.equal(result.platformCoverage[0]?.coverage.stopReason, "error");
+      assert.equal(result.platformCoverage[0]?.coverage.partial, true);
+      assert.equal(pages.at(-1), 2);
+      assert.deepEqual(pages, [...pages].sort((a, b) => a - b));
+      assert.equal((view as LiveHarvestView | null)?.totalCards, 2);
+    } finally { globalThis.fetch = originalFetch; }
+  });
+}
 
 for (const failure of ["provider receipt", "run receipt"] as const) {
   test(`a later keyword stream failure preserves evidence when the ${failure} is missing`, async () => {

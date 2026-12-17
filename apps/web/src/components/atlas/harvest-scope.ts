@@ -1,4 +1,4 @@
-import { resolveLegacyCountryCode, type AtlasDataset } from "@better-me/opportunities";
+import { hasConflictingChinaPlaces, resolveLegacyCountryCode, standaloneDistrictScopeTerms, type AtlasDataset } from "@better-me/opportunities";
 import { resolvePlatformSearchRegion, splitDisclosedLocationText } from "@better-me/source-adapters/browser-contracts";
 import countryCatalog from "../../../../../config/geography/countries.json";
 import { getChinaProvinces, matchDisclosedChinaCities } from "./china-regions";
@@ -35,6 +35,9 @@ export function classifyHarvestLocation(location: string | undefined, query: Liv
 }
 
 function classifyDisclosedPlace(raw: string, query: LiveHarvestQuery): "matching" | "outside" | "unknown" {
+  // A list parser can pick up an adjacent employer label. Check each office
+  // separately so a genuine location alongside it can still match.
+  if (/(?:公司|集团|合伙企业|[\s,](?:inc(?:orporated)?|corp(?:oration)?|ltd|llc|gmbh)\.?)\s*(?:\([^()]*\))?$/iu.test(raw)) return "unknown";
   // Inner Mongolia and Mongol autonomous administrative names are not Mongolia.
   // Strip only these names from country detection, never from the source evidence.
   const countryText = raw.replace(/内蒙古|inner mongolia|蒙古(?:族)?自治/giu, " ");
@@ -53,19 +56,23 @@ function classifyDisclosedPlace(raw: string, query: LiveHarvestQuery): "matching
   if (/\b(?:usa|united states|u\.s\.)\b/iu.test(raw)) codes.add("US");
   if (/\b(?:uk|united kingdom)\b/iu.test(raw)) codes.add("GB");
   // Do not derive China from a city when an explicit different country is present.
-  if (!codes.size && (mainlandProvinceNames.some(name => contains(raw, name)) || /内蒙古|\binner mongolia\b/iu.test(raw)
+  const districtTerms = !codes.size ? standaloneDistrictScopeTerms(raw) : undefined;
+  if (!codes.size && (districtTerms || mainlandProvinceNames.some(name => contains(raw, name)) || /内蒙古|\binner mongolia\b/iu.test(raw)
     || matchDisclosedChinaCities({ countryCode: "CN", raw }).length)) codes.add("CN");
-  if (query.countryCodes?.length) {
-    if (!codes.size) return "unknown";
-    if (!query.countryCodes.some(code => codes.has(code))) return "outside";
-    if ([...codes].some(code => !query.countryCodes!.includes(code))) return "unknown";
-  }
   const configured = query.region ? resolvePlatformSearchRegion(query.region) : undefined;
   const regionIsCountry = query.region && (resolveLegacyCountryCode(query.region)
     || names.find(entry => entry.names.some(name => normalized(name) === normalized(query.region!)))?.code);
+  const countryCodes = query.countryCodes?.length ? query.countryCodes : regionIsCountry ? [regionIsCountry] : [];
+  if (countryCodes.length) {
+    if (!codes.size) return "unknown";
+    if (!countryCodes.some(code => codes.has(code))) return "outside";
+    if ([...codes].some(code => !countryCodes.includes(code))) return "unknown";
+  }
   const groups = query.regionGroups?.length ? query.regionGroups
     : query.region && !regionIsCountry ? [[query.region, ...(configured ? [configured.name, ...configured.aliases] : [])]] : [];
-  return groups.every(group => group.some(term => contains(raw, term))) ? "matching" : "outside";
+  if (groups.length && codes.has("CN") && hasConflictingChinaPlaces(raw)) return "unknown";
+  return groups.every(group => group.some(term => districtTerms
+    ? districtTerms.includes(normalized(term)) : contains(raw, term))) ? "matching" : "outside";
 }
 
 export function scopeLiveHarvestCards(cards: readonly LiveHarvestCard[], query: LiveHarvestQuery) {
@@ -73,7 +80,9 @@ export function scopeLiveHarvestCards(cards: readonly LiveHarvestCard[], query: 
   const cache = new Map<string | undefined, ReturnType<typeof classifyHarvestLocation>>();
   for (const entry of cards) {
     const card = attachDisclosedLocation(entry.card);
-    const raw = card.locationText;
+    // Treat a duplicated company field as missing evidence before caching.
+    const raw = card.locationText && card.company && normalized(card.locationText) === normalized(card.company)
+      ? undefined : card.locationText;
     const classification = cache.get(raw) ?? classifyHarvestLocation(raw, query);
     cache.set(raw, classification);
     (classification === "matching" ? matching : classification === "outside" ? outside : unknown).push(card === entry.card ? entry : { ...entry, card });

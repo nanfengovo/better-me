@@ -1,5 +1,7 @@
 import { jobSearchSynonyms } from "../../lib/job-search-synonyms";
+import { liveBatchPageBudget } from "../../lib/live-search-budgets";
 import type { AtlasDataset } from "@better-me/opportunities";
+import { PLATFORM_SEARCH_PROVIDERS } from "@better-me/source-adapters/browser-contracts";
 import {
   runLivePlatformBatchSearch,
   releaseLivePlatformSearchTabs,
@@ -14,22 +16,28 @@ import {
 import { scopeLiveHarvestCards } from "./harvest-scope";
 import { liveCardIdentity } from "./live-card-identity";
 import { preferLiveCardEvidence } from "./live-platform-import-utils";
-import type { LiveHarvestQuery } from "./live-harvest-view";
+import { reportedHarvestSources, type LiveHarvestQuery, type LiveHarvestReport } from "./live-harvest-view";
 import type { LivePlatformImportSummary } from "./live-platform-auto-import";
 import { HarvestCheckpointError, LiveCardCommitQueue } from "./live-card-commit-queue";
-import { HARVEST_PROVIDERS, harvestProviderIntervention, isGatedHarvestProvider, type HarvestCheckpoint, type HarvestCheckpointSnapshot, type HarvestProvider } from "./harvest-checkpoint";
+import { HARVEST_PROVIDERS, finishedProviderRead, harvestProviderIntervention, isGatedHarvestProvider, type HarvestCheckpoint, type HarvestCheckpointSnapshot, type HarvestProvider } from "./harvest-checkpoint";
 import type { createAtlasSourceClient } from "./service-client";
 
 const mergedStopReasonPriority: Record<LiveBatchProviderResultClient["coverage"]["stopReason"], number> = {
-  error: 8,
-  gate: 7,
+  gate: 8,
+  error: 7,
   cancelled: 6,
-  card_limit: 5,
-  no_progress: 4,
+  no_progress: 5,
+  card_limit: 4,
   scroll_limit: 3,
   page_limit: 2,
   exhausted: 1,
 };
+
+function outcomePriority(entry: LiveBatchProviderResultClient) {
+  if (harvestProviderIntervention(entry)) return 10;
+  if (entry.coverage.failureKind === "platform_limit") return 9;
+  return mergedStopReasonPriority[entry.coverage.stopReason];
+}
 
 type FailedLiveQuery = {
   term: string;
@@ -81,26 +89,23 @@ export function mergeLiveBatchSearchReceipts(
     const scrollSteps = entries.reduce((total, entry) => total + entry.coverage.scrollSteps, 0);
     const scrollLimit = entries.reduce((total, entry) => total + entry.coverage.scrollLimit, 0);
     const capReached = uniqueCardCount > cardLimit;
-    const intervention = entries.map(harvestProviderIntervention).filter(Boolean).at(-1);
-    const stopReason = intervention
-      ? "gate" : providerFailures.length > 0
-      ? "error" : capReached
-      ? "card_limit"
-      : entries.every((entry) => entry.coverage.stopReason === "exhausted")
-        ? "exhausted"
-        : entries.reduce((best, entry) => (
-          mergedStopReasonPriority[entry.coverage.stopReason] > mergedStopReasonPriority[best]
-            ? entry.coverage.stopReason
-            : best
-        ), "exhausted" as LiveBatchProviderResultClient["coverage"]["stopReason"]);
+    // Keep status, diagnostic and stop reason from the same outcome. A later
+    // empty page cannot clear a gate or make an interrupted search conclusive.
+    const primary = entries.reduce((best, entry) => outcomePriority(entry) >= outcomePriority(best) ? entry : best);
+    const intervention = harvestProviderIntervention(primary);
+    const failedStream = providerFailures.length > 0 && outcomePriority(primary) < mergedStopReasonPriority.error;
+    const stopReason = isGatedHarvestProvider(primary) ? "gate"
+      : failedStream ? "error"
+      : capReached && outcomePriority(primary) < mergedStopReasonPriority.card_limit ? "card_limit"
+      : primary.coverage.stopReason;
+    const failureKind = intervention === "verification_required" ? "verification"
+      : intervention === "login_required" ? "login"
+      : failedStream ? undefined : primary.coverage.failureKind;
     const warnings = [...new Set(entries.flatMap((entry) => entry.warnings))];
-    const diagnosedCoverage = entries
-      .filter(entry => entry.coverage.failureKind)
-      .reduce<LiveBatchProviderResultClient["coverage"] | undefined>((best, entry) => (
-        !best || mergedStopReasonPriority[entry.coverage.stopReason] > mergedStopReasonPriority[best.stopReason]
-          ? entry.coverage : best
-      ), undefined);
-    if (queryTerms.length > 1) {
+    for (const entry of entries) {
+      if (entry !== primary && entry.error && !warnings.includes(entry.error)) warnings.push(entry.error);
+    }
+    if (queryTerms.length > 1 && entries.length + providerFailures.length === queryTerms.length) {
       warnings.push(`本平台串行检索 ${queryTerms.length} 个技术词并合并去重：${queryTerms.join("、")}`);
     }
     if (providerFailures.length > 0) {
@@ -108,20 +113,20 @@ export function mergeLiveBatchSearchReceipts(
     }
 
     results.push({
-      ...first,
-      status: cards.length > 0 ? "ready" : intervention ?? first.status,
+      ...primary,
+      status: cards.length > 0 ? "ready" : failedStream ? "error" : intervention ?? primary.status,
+      ...(failedStream ? { error: providerFailures.at(-1)!.error } : {}),
       cards,
       rawCardCount,
       warnings: [...new Set(warnings)],
       coverage: {
-        ...first.coverage,
+        cardLimit,
         pagesVisited,
         pageLimit,
         scrollSteps,
         scrollLimit,
         stopReason,
-        ...(intervention ? { failureKind: intervention === "login_required" ? "login" as const : "verification" as const }
-          : diagnosedCoverage ? { failureKind: diagnosedCoverage.failureKind } : {}),
+        ...(failureKind ? { failureKind } : {}),
         partial: stopReason !== "exhausted",
       },
     });
@@ -169,8 +174,8 @@ export type OpportunityHarvestClientPipelineOptions = {
   maxPages?: number;
   providers?: readonly HarvestProvider[];
   signal?: AbortSignal;
-  onLiveResults?: (receipt: LiveBatchSearchReceipt, query: LiveHarvestQuery) => void;
-  onLiveProgress?: (event: LiveBatchSearchStreamEvent, receipt: LiveBatchSearchReceipt, query: LiveHarvestQuery) => void;
+  onLiveResults?: (receipt: LiveHarvestReport, query: LiveHarvestQuery) => void;
+  onLiveProgress?: (event: LiveBatchSearchStreamEvent, receipt: LiveHarvestReport, query: LiveHarvestQuery) => void;
   /** Opt in to SSE streaming commits even when `onLiveProgress` is omitted. */
   streamCommits?: boolean;
   onCardsCommitted?: (snapshot: AtlasDataset, stats: { totalAdded: number; totalUpdated: number }, jobIds: readonly string[]) => void;
@@ -208,7 +213,7 @@ export class OpportunityHarvestChainedClientPipeline {
 
   private listeners: Array<(p: ClientPipelineProgress) => void> = [];
   private domainSynonyms: string[] = [];
-  private batchReceipt?: LiveBatchSearchReceipt;
+  private batchReceipt?: LiveHarvestReport;
   private currentSnapshot?: AtlasDataset;
   private summary?: LivePlatformImportSummary;
   // Keep the CAS commit counts across stages. Stage 4 builds the user-facing
@@ -216,6 +221,7 @@ export class OpportunityHarvestChainedClientPipeline {
   // report zero even when stage 3 already committed new or updated jobs.
   private committedAdded = 0;
   private committedUpdated = 0;
+  private committedCards = 0;
   private confirmedJobIds: readonly string[] = [];
   private importFailures: LivePlatformImportSummary["importFailures"] = [];
   private skippedStaleByPlatform: ReadonlyMap<string, number> = new Map();
@@ -344,18 +350,15 @@ export class OpportunityHarvestChainedClientPipeline {
     })();
   }
 
-  private providerReadComplete(result: LiveBatchProviderResultClient | undefined): boolean {
-    if (!result) return false;
-    if (result.status === "empty") return result.coverage.stopReason === "exhausted" && !result.coverage.partial;
-    return result.status === "ready" && !["error", "cancelled", "gate", "no_progress"].includes(result.coverage.stopReason);
-  }
-
   /** Captured pages can outlive their stream's terminal provider message. */
-  private includeRecoveredCards(receipt: LiveBatchSearchReceipt): LiveBatchSearchReceipt {
+  private includeRecoveredCards(receipt: LiveBatchSearchReceipt, interrupted?: LiveHarvestReport["interrupted"]): LiveBatchSearchReceipt {
     if (!this.checkpointSnapshot?.batches.length) return receipt;
     const results = new Map(receipt.results.map(result => [result.provider, result]));
     for (const batch of this.checkpointSnapshot.batches) {
       const previous = results.get(batch.provider);
+      // The latest attempt already carries the saved cards. Do not add the
+      // startup placeholder (or its guessed budget) to a fresh interruption.
+      if (!previous && interrupted?.some(source => source.provider === batch.provider)) continue;
       const byIdentity = new Map(previous?.cards.map(card => [liveCardIdentity(card.url, batch.provider), card]));
       let changed = false;
       for (const card of batch.cards) {
@@ -460,6 +463,7 @@ export class OpportunityHarvestChainedClientPipeline {
     const receipts: LiveBatchSearchReceipt[] = [];
     const receiptIndexes = new Map<string, number>();
     const completedTerms = new Set<string>();
+    let skippedQueryTerms = 0;
     const upsertReceipt = (term: string, receipt: LiveBatchSearchReceipt) => {
       const index = receiptIndexes.get(term);
       if (index === undefined) { receiptIndexes.set(term, receipts.length); receipts.push(receipt); }
@@ -471,6 +475,15 @@ export class OpportunityHarvestChainedClientPipeline {
       upsertReceipt(provider.term, { capturedAt: provider.capturedAt, results: [...(previous?.results ?? []), provider.result] });
     }
     const failedQueries: FailedLiveQuery[] = [];
+    // Keep failures without a terminal message out of the validated receipts,
+    // the import queue and the journal. They still belong in the UI and totals.
+    const interrupted: NonNullable<LiveHarvestReport["interrupted"]> = [];
+    const includeInterrupted = (receipt: LiveBatchSearchReceipt): LiveHarvestReport =>
+      interrupted.length ? { ...receipt, interrupted: [...interrupted] } : receipt;
+    const aggregateReport = (): LiveHarvestReport => {
+      const report = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries), interrupted);
+      return includeInterrupted(report);
+    };
     // A gate belongs to a platform session, not to a keyword. Keep this set
     // invocation-local: only an explicit continuation may try that platform
     // again. Never manufacture receipts for terms that were not visited.
@@ -483,11 +496,7 @@ export class OpportunityHarvestChainedClientPipeline {
     };
 
     const providerOutcomeStats = () => {
-      const providers = mergeLiveBatchSearchReceipts(
-        receipts,
-        queryTerms,
-        failedQueries,
-      ).results;
+      const providers = reportedHarvestSources(includeInterrupted(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries)));
       return {
         failedPlatforms: providers.filter((result) => result.status === "error" || result.coverage.stopReason === "error").length,
         blockedPlatforms: providers.filter((result) => harvestProviderIntervention(result) !== undefined).length,
@@ -501,7 +510,7 @@ export class OpportunityHarvestChainedClientPipeline {
     const queryTermStats = (
       index: number,
       queryTerm: string,
-      status: "queued" | "running" | "completed" | "failed" | "cancelled",
+      status: "queued" | "running" | "completed" | "failed" | "cancelled" | "skipped",
       extra: Record<string, number | string> = {},
     ): Record<string, number | string> => ({
       queryTermIndex: index,
@@ -509,6 +518,7 @@ export class OpportunityHarvestChainedClientPipeline {
       queryTerm,
       queryTermStatus: status,
       completedQueryTerms: completedTerms.size + failedQueries.length,
+      skippedQueryTerms,
       failedQueryTerms: failedQueries.length,
       ...providerOutcomeStats(),
       ...extra,
@@ -527,13 +537,16 @@ export class OpportunityHarvestChainedClientPipeline {
       const priorReceipt = receipts[receiptIndexes.get(queryTerm) ?? -1];
       const currentQueryResults = new Map(priorReceipt?.results.map(result => [result.provider, result]));
       const providers = this.providers.filter(provider => !suspendedProviders.has(provider)
-        && (!this.checkpoint || !this.providerReadComplete(currentQueryResults.get(provider))));
+        && (!this.checkpoint || !finishedProviderRead(currentQueryResults.get(provider))));
       if (!providers.length) {
-        completedTerms.add(queryTerm);
+        // Restored receipts count as visited. A term skipped entirely due to
+        // an earlier gate has no receipt and must not inflate that count.
+        if (currentQueryResults.size) completedTerms.add(queryTerm);
+        else skippedQueryTerms++;
         this.emit("platform-harvest", 2, suspendedProviders.size
           ? `技术词 ${index + 1}/${queryTermTotal} 暂不重复访问受限平台：${queryTerm}；其余已读回执保留，未读部分不计作覆盖。`
           : `已恢复技术词 ${index + 1}/${queryTermTotal} 的已读平台回执：${queryTerm}（保留原有覆盖限制）。`,
-          queryTermStats(index + 1, queryTerm, "completed"));
+          queryTermStats(index + 1, queryTerm, currentQueryResults.size ? "completed" : "skipped"));
         continue;
       }
       this.emit(
@@ -543,10 +556,25 @@ export class OpportunityHarvestChainedClientPipeline {
         queryTermStats(index + 1, queryTerm, "running"),
       );
       const terminalProviders = new Set<LiveBatchProviderResultClient["provider"]>();
+      const observed = new Map<HarvestProvider, LiveBatchProviderResultClient["coverage"]>();
+      const streamed = new Map<HarvestProvider, Map<string, LiveBatchProviderResultClient["cards"][number]>>();
+      const rememberCards = (provider: HarvestProvider, incoming: LiveBatchProviderResultClient["cards"], limit: number) => {
+        const cards = streamed.get(provider) ?? new Map<string, LiveBatchProviderResultClient["cards"][number]>();
+        for (const card of incoming) {
+          const id = liveCardIdentity(card.url, provider);
+          const prior = cards.get(id);
+          if (prior || cards.size < limit) cards.set(id, prior ? preferLiveCardEvidence(prior, card) : card);
+        }
+        streamed.set(provider, cards);
+      };
       try {
         const capturedAt = new Date().toISOString();
-        let accumulatedReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
+        // Progress counts are absolute for the current term. On recovery its
+        // previous incomplete receipt must not be counted a second time.
+        const priorTerms = priorReceipt ? receipts.filter(receipt => receipt !== priorReceipt) : receipts;
+        const priorCoverage = mergeLiveBatchSearchReceipts(priorTerms, queryTerms, failedQueries);
         const publishStreamProgress = async (event: LiveBatchSearchStreamEvent) => {
+          let accumulatedReceipt = priorCoverage;
           this.commitQueue?.assertHealthy();
           // Numeric page/scroll progress must not re-merge every previously
           // captured card. Page cards travel separately on the progress event.
@@ -554,13 +582,24 @@ export class OpportunityHarvestChainedClientPipeline {
             await this.persistProvider(queryTerm, event.result, capturedAt);
             suspendGatedProvider(event.result);
             terminalProviders.add(event.result.provider);
+            streamed.delete(event.result.provider);
             currentQueryResults.set(event.result.provider, event.result);
             upsertReceipt(queryTerm, { capturedAt, results: [...currentQueryResults.values()] });
-            accumulatedReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
+            accumulatedReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries), interrupted);
+          } else {
+            if (event.type === "provider-progress" && event.cards?.length) {
+              rememberCards(event.provider, event.cards, event.cardLimit);
+            }
+            observed.set(event.provider, {
+              pageLimit: event.pageLimit, scrollLimit: event.scrollLimit, cardLimit: event.cardLimit,
+              pagesVisited: event.type === "provider-progress" ? event.pagesVisited : 0,
+              scrollSteps: event.type === "provider-progress" ? event.scrollSteps : 0,
+              stopReason: "error", partial: true,
+            });
           }
           const query = this.liveQuery();
           try {
-            this.onLiveProgressCallback?.(event, accumulatedReceipt, query);
+            this.onLiveProgressCallback?.(event, includeInterrupted(accumulatedReceipt), query);
           } catch (error) {
             console.error("[pipeline] onLiveProgress callback error:", error);
           }
@@ -578,7 +617,7 @@ export class OpportunityHarvestChainedClientPipeline {
             ...(this.region ? { regionId: this.region } : {}),
             ...(this.chinaSelection?.districtCode ? { districtCode: this.chinaSelection.districtCode } : {}),
             depth: this.depth ?? "standard",
-            maxPages: this.maxPages ?? (this.depth === "deep" ? 50 : this.depth === "standard" ? 20 : 5),
+            maxPages: liveBatchPageBudget(this.depth ?? "quick", this.maxPages),
           },
           this.signal,
           this.onLiveProgressCallback || this.streamCommits ? { onEvent: publishStreamProgress } : undefined,
@@ -591,12 +630,12 @@ export class OpportunityHarvestChainedClientPipeline {
         }
         upsertReceipt(queryTerm, { capturedAt: receipt.capturedAt, results: [...currentQueryResults.values()] });
         completedTerms.add(queryTerm);
-        if (this.checkpoint && providers.some(provider => !this.providerReadComplete(currentQueryResults.get(provider)))) this.harvestHasErrors = true;
+        if (this.checkpoint && providers.some(provider => !finishedProviderRead(currentQueryResults.get(provider)))) this.harvestHasErrors = true;
         // Publish completed keyword captures immediately. Later synonym reads
         // can take minutes; their wait must not hide cards already captured.
-        this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
+        this.batchReceipt = aggregateReport();
         this.publishLiveResults();
-        const cardsFetched = this.batchReceipt.results.reduce((total, result) => total + result.cards.length, 0);
+        const cardsFetched = reportedHarvestSources(this.batchReceipt).reduce((total, result) => total + result.cards.length, 0);
         this.emit(
           "platform-harvest",
           2,
@@ -608,15 +647,39 @@ export class OpportunityHarvestChainedClientPipeline {
         if (error instanceof HarvestCheckpointError) throw error;
         this.harvestHasErrors = true;
         const errorMessage = (error instanceof Error ? error.message : "实时读取失败，未返回明确错误信息。").slice(0, 1_000);
-        failedQueries.push({ term: queryTerm, error: errorMessage, providers: providers.filter(provider => !terminalProviders.has(provider)) });
+        const missing = providers.filter(provider => !terminalProviders.has(provider));
+        failedQueries.push({ term: queryTerm, error: errorMessage, providers: missing });
+        for (const provider of missing) {
+          const platform = PLATFORM_SEARCH_PROVIDERS.find(entry => entry.id === provider)?.name;
+          if (!platform) continue;
+          const coverage = observed.get(provider) ?? {
+            pageLimit: 0, scrollLimit: 0, cardLimit: 0, pagesVisited: 0, scrollSteps: 0, stopReason: "error", partial: true,
+          };
+          // A retry replaces this term's old outcome in memory. Its saved
+          // evidence remains usable, but its counters and cause are stale.
+          const previous = currentQueryResults.get(provider);
+          if (previous) {
+            rememberCards(provider, previous.cards, previous.coverage.cardLimit);
+            currentQueryResults.delete(provider);
+          }
+          for (const batch of this.checkpointSnapshot?.batches ?? []) {
+            if (batch.provider === provider) rememberCards(provider, batch.cards, Infinity);
+          }
+          interrupted.push({
+            provider, platform, status: "error", missingReceipt: true, warnings: [],
+            coverage, cards: [...(streamed.get(provider)?.values() ?? [])],
+            error: `未收到最终回执。${errorMessage}`,
+          });
+        }
+        if (priorReceipt && missing.length) upsertReceipt(queryTerm, { capturedAt: priorReceipt.capturedAt, results: [...currentQueryResults.values()] });
 
         // Do not wait for all synonym searches before exposing the cards and
         // failure reason already known. The merged receipt carries the
         // warning for providers with cards; the progress stats carry it even
         // when this was the first/all failed query and no provider exists yet.
-        this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
+        this.batchReceipt = aggregateReport();
         this.publishLiveResults();
-        const cardsFetched = this.batchReceipt.results.reduce((total, result) => total + result.cards.length, 0);
+        const cardsFetched = reportedHarvestSources(this.batchReceipt).reduce((total, result) => total + result.cards.length, 0);
         this.emit(
           "platform-harvest",
           2,
@@ -640,27 +703,25 @@ export class OpportunityHarvestChainedClientPipeline {
         : "实时技术词检索未返回结果。");
     }
     this.failedQueryTerms = failedQueries.length;
-    this.batchReceipt = this.includeRecoveredCards(mergeLiveBatchSearchReceipts(receipts, queryTerms, failedQueries));
+    this.batchReceipt = aggregateReport();
     console.log(`[pipeline] Stage 2 HarvestLivePlatforms took ${Date.now() - t0}ms`);
     this.publishLiveResults();
 
-    const readyProviders = (this.batchReceipt?.results ?? []).filter(
-      (r) => r.status === "ready" && r.cards.length > 0,
-    );
+    const providerResults = reportedHarvestSources(this.batchReceipt);
+    const readyProviders = providerResults.filter(r => r.cards.length > 0);
     const totalFound = readyProviders.reduce((acc, r) => acc + r.cards.length, 0);
-    const providerResults = this.batchReceipt?.results ?? [];
     const coverageMessage = providerResults.map((r) =>
       `${r.platform} ${r.cards.length}岗 / ${r.coverage.pagesVisited}页${r.coverage.scrollSteps ? `·滚${r.coverage.scrollSteps}步` : ""} / ${r.coverage.stopReason}${r.coverage.partial ? "(部分)" : ""}`,
     ).join("；");
-    const failedPlatforms = providerResults.filter((result) => result.status === "error" || result.coverage.stopReason === "error").length;
-    const blockedPlatforms = providerResults.filter((result) => harvestProviderIntervention(result) !== undefined).length;
-    const partialPlatforms = providerResults.filter((result) => result.coverage.partial).length;
+    const { failedPlatforms, blockedPlatforms, partialPlatforms } = providerOutcomeStats();
     const queryFailures = failedQueries.length > 0 ? `、${failedQueries.length} 个检索词未收到完整回执` : "";
     const coverageOutcome = failedPlatforms > 0 || blockedPlatforms > 0 || partialPlatforms > 0 || failedQueries.length > 0
-      ? `本轮平台读取已结束（部分覆盖：${failedPlatforms} 个失败、${blockedPlatforms} 个需登录/验证、${partialPlatforms} 个未完整覆盖${queryFailures}）`
+      ? `本轮平台读取已结束（部分覆盖 ${partialPlatforms} 个平台，其中 ${failedPlatforms} 个失败、${blockedPlatforms} 个需登录/验证${queryFailures}）`
       : "本轮平台读取已结束";
 
-    this.emit("platform-harvest", 2, `${coverageOutcome}：${queryTermTotal} 个检索词已处理；${readyProviders.length} 个平台返回 ${totalFound} 张岗位卡片。${coverageMessage}`, {
+    const searched = queryTermTotal - skippedQueryTerms;
+    const skipped = skippedQueryTerms ? `，跳过 ${skippedQueryTerms} 个` : "";
+    this.emit("platform-harvest", 2, `${coverageOutcome}。已处理 ${searched} 个检索词${skipped}。${readyProviders.length} 个平台返回 ${totalFound} 张岗位卡片。${coverageMessage}`, {
       platforms: readyProviders.map((r) => `${r.platform}(${r.cards.length})`).join(", "),
       totalCards: totalFound,
       failedPlatforms,
@@ -690,6 +751,7 @@ export class OpportunityHarvestChainedClientPipeline {
     this.skippedStaleByPlatform = committed.skippedStaleByPlatform;
     this.committedAdded = committed.stats.totalAdded;
     this.committedUpdated = committed.stats.totalUpdated;
+    this.committedCards = committed.stats.committedCards;
     this.emit("cas-ingestion", 3, `流式提交已排空：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗。`, {
       ...committed.stats,
       ...(this.currentSnapshot ? { revision: this.currentSnapshot.revision } : {}),
@@ -701,14 +763,13 @@ export class OpportunityHarvestChainedClientPipeline {
    * Stage 4 & 5: Source Area Alignment, Company Classification & Location Status
    */
   async stage4_and_5_EnrichAndGeocode(): Promise<LivePlatformImportSummary> {
-    if (!this.currentSnapshot) {
+    if (!this.currentSnapshot && this.committedCards > 0) {
       this.currentSnapshot = await this.client.snapshot({ signal: this.signal });
     }
 
-    const readyProviders = (this.batchReceipt?.results ?? []).filter(
-      (r) => r.status === "ready" && r.cards.length > 0,
-    );
-    const platformCoverage = (this.batchReceipt?.results ?? []).map((result) => ({
+    const results = this.batchReceipt ? reportedHarvestSources(this.batchReceipt) : [];
+    const readyProviders = results.filter(r => r.cards.length > 0);
+    const platformCoverage = results.map((result) => ({
       provider: result.provider, platform: result.platform, status: result.status,
       cardsCollected: result.cards.length, coverage: result.coverage,
       ...(result.error ? { error: result.error } : {}),
@@ -719,7 +780,6 @@ export class OpportunityHarvestChainedClientPipeline {
       return confirmed ? [`${r.platform}(${confirmed}岗)`] : [];
     });
 
-    const results = this.batchReceipt?.results ?? [];
     this.summary = {
       snapshot: this.currentSnapshot,
       confirmedJobIds: this.confirmedJobIds,
@@ -738,8 +798,13 @@ export class OpportunityHarvestChainedClientPipeline {
       platformCoverage,
     };
     const incomplete = this.failedQueryTerms > 0 ? ` ${this.failedQueryTerms} 个检索词未收到完整回执。` : "";
-    this.emit("completed", 5, `本轮卡片处理结束：新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗。${incomplete}企业与地区由岗位服务在后台补全。`, {
+    const outcome = this.committedCards
+      ? `新增 ${this.committedAdded} 岗，更新 ${this.committedUpdated} 岗。企业与地区由岗位服务在后台补全。`
+      : "本轮没有确认入库的卡片。";
+    this.emit("completed", 5, outcome + incomplete, {
       enrichmentSkipped: 1,
+      enrichmentBackground: this.committedCards ? 1 : 0,
+      committedCards: this.committedCards,
       ...(this.failedQueryTerms > 0 ? { failedQueryTerms: this.failedQueryTerms } : {}),
     });
     return this.summary;
@@ -757,7 +822,10 @@ export class OpportunityHarvestChainedClientPipeline {
       await this.stage3_CommitReviewedCards();
       const summary = await this.stage4_and_5_EnrichAndGeocode();
       this.signal?.throwIfAborted();
-      if (this.checkpoint) await this.persistCheckpoint(() => this.checkpoint!.settle(this.harvestHasErrors || this.importFailures.length ? "needs-attention" : "completed"));
+      // A company conflict is a confirmed rejection. Replaying the same
+      // command cannot resolve it, so retain the warning without offering replay.
+      const needsRecovery = this.harvestHasErrors || this.importFailures.some(failure => !failure.conflict);
+      if (this.checkpoint) await this.persistCheckpoint(() => this.checkpoint!.settle(needsRecovery ? "needs-attention" : "completed"));
       return summary;
     } catch (error) {
       // Accepted SSE batches may already be writing even when a later stream

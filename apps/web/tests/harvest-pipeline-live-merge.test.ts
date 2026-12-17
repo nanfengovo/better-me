@@ -49,6 +49,39 @@ function card(id: string) {
   };
 }
 
+test("a genuine empty keyword cannot hide a timeout, an interrupted stream or a later platform limit", () => {
+  const empty = receipt("C#", []);
+  empty.results[0]!.status = "empty";
+  const timeout = receipt(".NET", []);
+  const missed = timeout.results[0]!;
+  missed.status = "unknown_layout";
+  missed.error = "synthetic timeout";
+  missed.coverage = { ...missed.coverage, stopReason: "no_progress", partial: true, failureKind: "timeout" };
+  const first = mergeLiveBatchSearchReceipts([empty, timeout], ["C#", ".NET"]).results[0]!;
+  assert.equal(first.status, "unknown_layout");
+  assert.equal(first.error, "synthetic timeout");
+  assert.equal(first.coverage.failureKind, "timeout");
+  const lost = mergeLiveBatchSearchReceipts([empty], ["C#", ".NET"], [{ term: ".NET", providers: ["51job"], error: "lost stream" }]).results[0]!;
+  assert.equal(lost.status, "error");
+  assert.equal(lost.coverage.stopReason, "error");
+  const limited = receipt("CSharp", []);
+  limited.results[0]!.status = "error";
+  limited.results[0]!.error = "synthetic limit";
+  limited.results[0]!.coverage = { ...missed.coverage, stopReason: "gate", failureKind: "platform_limit" };
+  missed.status = "error";
+  missed.coverage = { ...missed.coverage, stopReason: "error", failureKind: "network" };
+  for (const receipts of [[empty, limited], [timeout, limited], [limited, timeout]]) {
+    const merged = mergeLiveBatchSearchReceipts(receipts, ["C#", "CSharp"]).results[0]!;
+    assert.equal(merged.status, "error");
+    assert.equal(merged.error, "synthetic limit");
+    assert.equal(merged.coverage.stopReason, "gate");
+    assert.equal(merged.coverage.failureKind, "platform_limit");
+  }
+  const both = mergeLiveBatchSearchReceipts([empty, empty], ["C#", "CSharp"]).results[0]!;
+  assert.equal(both.status, "empty");
+  assert.equal(both.coverage.partial, false);
+});
+
 test("later keyword failures retain their own structured reason in cumulative coverage", () => {
   const first = receipt("C#", [card("1")]);
   const later = receipt(".NET", [card("2")]);

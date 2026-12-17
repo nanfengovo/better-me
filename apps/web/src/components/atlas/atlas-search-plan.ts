@@ -3,6 +3,7 @@ import {
   PLATFORM_SEARCH_PROVIDERS, PlatformSearchError, buildPlatformSearchRequest, resolvePlatformSearchRegion,
 } from "@better-me/source-adapters/browser-contracts";
 import codes from "../../../../../config/geography/countries.json";
+import { liveBatchPageBudget } from "../../lib/live-search-budgets";
 import { countryName } from "./atlas-filter-presets";
 import { buildChinaRegionFilter, type ChinaRegionSelection } from "./china-regions";
 import type { HarvestRunInput } from "./harvest-checkpoint";
@@ -53,7 +54,7 @@ export function createAtlasSearchPlan(input: SearchLocation & {
     region: platformCity || (countryCode ? countryName(countryCode) : ""),
     ...(domestic ? { chinaSelection: Object.freeze({ ...input.chinaSelection }) } : {}),
     depth,
-    maxPages: depth === "deep" ? 50 : depth === "standard" ? 20 : 5,
+    maxPages: liveBatchPageBudget(depth),
     view: Object.freeze({ mode, country, region, regionText }),
   });
   return Object.freeze({ keyword, companyName, sourceId: input.sourceId, scope, harvestInput,

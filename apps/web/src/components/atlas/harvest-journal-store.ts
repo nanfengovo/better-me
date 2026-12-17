@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { reviewedCompanyConflictsMatchCapture, reviewedStaleCardsMatchCapture } from "@better-me/source-adapters/browser-contracts";
 import type { HarvestBatchCheckpoint, HarvestCapturedBatch, HarvestCheckpoint, HarvestCheckpointSnapshot, HarvestJournal, HarvestPreparedImport, HarvestRunRecord } from "./harvest-checkpoint";
+import { finishedProviderRead } from "./harvest-checkpoint";
 import {
   JournalBatchRowSchema, JournalCapturedBatchSchema, JournalCommandSchema, JournalLiveCardSchema, JournalProviderCheckpointSchema, JournalProviderRowSchema,
   JournalQuotaRowSchema, JournalReceiptSchema, JournalRunInputSchema, JournalRunRowSchema, JournalScopeSchema,
@@ -46,11 +47,6 @@ function matchingReceipt(capture: HarvestCapturedBatch, receipt: NonNullable<Har
 }
 const hasUnconfirmedWrite = (data: HarvestCheckpointSnapshot) => data.batches.some(batch => batch.command && !batch.receipt);
 const newestFirst = (a: RunRow, b: RunRow) => b.record.createdAt.localeCompare(a.record.createdAt) || b.id.localeCompare(a.id);
-function terminalProvider(checkpoint: ProviderCheckpoint) {
-  const { status, coverage } = checkpoint.result;
-  return status === "ready" && ["exhausted", "page_limit", "scroll_limit", "card_limit"].includes(coverage.stopReason)
-    || status === "empty" && coverage.stopReason === "exhausted" && !coverage.partial;
-}
 
 export function createHarvestJournalAdapter(storage: JournalStorage, scope: string, limits: Limits = {}): HarvestJournal {
   parsed(JournalScopeSchema, scope);
@@ -254,7 +250,7 @@ export function createHarvestJournalAdapter(storage: JournalStorage, scope: stri
           const batches = data.result.cards.length || stored && "cardStorage" in stored.data ? await loadBatches(tx, id) : [];
           const byId = new Map(batches.map(batch => [batch.data.id, batch.data]));
           const previous = stored === undefined ? undefined : loadProvider(stored, id, byId);
-          if (previous && terminalProvider(previous.data) && !same(previous.data, data)) throw conflict("已保存的平台终态检查点不能被另一份回执覆盖。");
+          if (previous && finishedProviderRead(previous.data.result) && !same(previous.data, data)) throw conflict("已保存的平台终态检查点不能被另一份回执覆盖。");
           const next = compactProvider(data, byId);
           if (stored && same(stored.data, next)) return;
           const row = { id: key, runId: id, bytes: bytes(next), data: next };
