@@ -145,10 +145,40 @@ function createMockOpenAiServer() {
     if (req.method === "POST" && reqUrl.endsWith("/chat/completions")) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const replyJson = JSON.stringify({
-        kind: "reply",
-        content: "Golden Flow 模型已就绪，你的姓名与简历亮点均已核对。",
-      });
+      let response;
+      try {
+        const { response_format, messages } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const contract = response_format?.json_schema?.name;
+        if (contract === "chat_intent") {
+          response = { operation: "对话交互", action: "text", skills: [], count: 0, languages: [],
+            criteria: [], topics: [], layout: "without_headings", question: "" };
+        } else if (contract === "agent_free_chat_reply") {
+          response = { kind: "reply", content: "Golden Flow 模型已就绪" };
+        } else if (contract === "agent_jd_match") {
+          const prompt = messages.findLast(message => message.role === "user").content;
+          const { requiredItems, reportRequested } = JSON.parse(prompt.trim().split("\n\n").at(-1));
+          assert.ok(Array.isArray(requiredItems) && requiredItems.length > 0);
+          response = {
+            kind: "match",
+            proposals: requiredItems.map(jdItem => ({
+              jdItem, evidenceType: "gap", evidenceIds: [],
+              suggestion: "请补充可核对的项目实例。", rationale: "这条要求尚无可核对的个人证据。",
+            })),
+            ...(reportRequested ? { report: {
+              matchScore: 0, scoreSummary: "当前证据不足，不能作能力判断。",
+              matchingStrengths: [], missingGaps: requiredItems, tailoredSuggestions: [], interviewDefenseTips: [],
+            } } : {}),
+          };
+        } else {
+          throw new Error(`Unexpected Golden Flow model contract: ${String(contract)}`);
+        }
+      } catch (error) {
+        console.error(error);
+        res.writeHead(422, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Golden Flow model fixture contract mismatch" } }));
+        return;
+      }
+      const replyJson = JSON.stringify(response);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         id: "chatcmpl-golden-flow",
@@ -315,6 +345,8 @@ async function main() {
     const jdDesc = page.locator('.cs-advisor-slot textarea[placeholder*="请在此粘贴招聘 JD"]').first();
     await jdDesc.fill("1. Lead fullstack TypeScript, React, and Node.js systems.\n2. Own automated testing and performance tuning.");
     await page.locator('.cs-advisor-slot button:has-text("授权当前简历并开始拆解")').click();
+    await page.locator(".cs-advisor-slot").getByText("请补充可核对的项目实例。", { exact: true })
+      .first().waitFor({ state: "visible", timeout: 15_000 });
 
     const toggle = page.locator('.cs-advisor-slot [data-testid="agent-auto-speech-toggle"]');
     await toggle.waitFor({ state: "visible", timeout: 10_000 });
@@ -323,14 +355,13 @@ async function main() {
     assert.equal(await toggle.getAttribute("aria-pressed"), "true");
 
     const chatInput = page.locator(".cs-advisor-slot textarea.agent-chat-textarea");
-    await chatInput.fill("请用一句话评价我刚才保存的测试简历");
+    // This smoke exercises delivery and speech, not claims about unshared résumé fields.
+    await chatInput.fill("你好，打个招呼，不需要查看任何材料。");
     await chatInput.press("Enter");
 
-    await page.waitForFunction(
-      () => (document.querySelector(".cs-advisor-slot")?.textContent ?? "").includes("Golden Flow 模型已就绪"),
-      undefined,
-      { timeout: 15_000 },
-    );
+    await page.locator(".cs-advisor-slot .advisor-chat-msg-row.items-start")
+      .getByText("Golden Flow 模型已就绪", { exact: true })
+      .waitFor({ state: "visible", timeout: 15_000 });
     await page.waitForFunction(
       () => Array.isArray(window.__goldenSpoken) && window.__goldenSpoken.length >= 1,
       undefined,
