@@ -73,6 +73,57 @@ test("missing credentials, disabled channels, default automatic binding and inco
   assert.equal(await module.resolve("wechat", "MicroMessenger"), "fixture-WeChat");
 });
 
+test("one Casdoor WeChat record can serve PC and MicroMessenger, with separate credentials and no cross-context fallback", async () => {
+  const app = { clientId: options.clientId, providers: [provider("WeChat", { subType: "Web", clientId2: "mobile", clientSecret2: "***" })] };
+  const module = new SocialLoginCatalogModule(options, async () => Response.json({ status: "ok", data: app }));
+  const mobile = "Mozilla/5.0 MicroMessenger/8.0.0";
+  assert.equal(await module.resolve("wechat"), "fixture-WeChat");
+  assert.equal(await module.resolve("wechat", mobile), "fixture-WeChat");
+  app.providers = [provider("WeChat", { clientId2: "mobile", clientSecret2: "" })];
+  await assert.rejects(module.resolve("wechat", mobile), /social_provider_unavailable/);
+  const partial = await module.list(mobile);
+  assert.equal(partial.channels[0]?.state, "not_configured");
+  assert.equal(partial.unifiedLoginAvailable, false);
+  await assert.rejects(module.resolve(undefined, mobile), /social_provider_unavailable/);
+  assert.equal((await module.list()).unifiedLoginAvailable, true);
+  assert.equal(await module.resolve("wechat"), "fixture-WeChat");
+  app.providers = [provider("WeChat", { clientId: "", clientSecret: "", clientId2: "mobile", clientSecret2: "***" })];
+  assert.equal(await module.resolve("wechat", mobile), "fixture-WeChat");
+  assert.equal((await module.list()).channels[0]?.state, "unsupported_context");
+  await assert.rejects(module.resolve("wechat"), /social_provider_unavailable/);
+});
+
+test("WeChat chooses the compatible provider hint and QQ stays independent of the browser", async () => {
+  const app = { clientId: options.clientId, providers: [
+    provider("WeChat", { name: "pc", subType: "Web" }, { name: "pc" }),
+    provider("WeChat", { name: "mobile", subType: "Mobile", clientId2: "mobile", clientSecret2: "***" }, { name: "mobile" }),
+    provider("QQ", { clientSecret: "***" }),
+  ] };
+  const module = new SocialLoginCatalogModule(options, async () => Response.json({ status: "ok", data: app }));
+  assert.equal(await module.resolve("wechat"), "pc");
+  assert.equal(await module.resolve("wechat", "MicroMessenger"), "mobile");
+  for (const browser of ["", "MicroMessenger"]) assert.equal(await module.resolve("qq", browser), "fixture-QQ");
+  app.providers = [provider("WeChat", { clientId: " " }), provider("QQ", { clientSecret: "\t" })];
+  for (const id of ["wechat", "qq"] as const) await assert.rejects(module.resolve(id), /social_provider_unavailable/);
+  const catalog = await module.list();
+  assert.ok(catalog.channels.every(channel => channel.state === "not_configured" && !channel.canSignUp));
+  assert.equal(catalog.unifiedLoginAvailable, false);
+});
+
+test("a WeChat official-account flow is not a website QR flow, and sign-up follows the application policy", async () => {
+  const app = { clientId: options.clientId, enableSignUp: false, providers: [
+    provider("WeChat", { clientId2: "mobile", clientSecret2: "***", disableSsl: true, signName: "media" }),
+    provider("QQ", { clientId: "***" }),
+  ] };
+  const module = new SocialLoginCatalogModule(options, async () => Response.json({ status: "ok", data: app }));
+  await assert.rejects(module.resolve("wechat"), /social_provider_unavailable/);
+  await assert.rejects(module.resolve("qq"), /social_provider_unavailable/);
+  assert.equal(await module.resolve("wechat", "MicroMessenger"), "fixture-WeChat");
+  const catalog = await module.list("MicroMessenger");
+  assert.equal(catalog.channels[0]?.canSignUp, false);
+  assert.equal(catalog.channels[1]?.state, "not_configured");
+});
+
 test("unsafe providers outside the allow-listed shortcuts also block broker fallback until fixed or disabled", async () => {
   const app = application();
   app.providers.push(provider("Gitee", {}, { bindingRule: ["Phone"] }));
@@ -80,6 +131,9 @@ test("unsafe providers outside the allow-listed shortcuts also block broker fall
   assert.ok((await module.list()).channels.every(channel => channel.state === "unsafe_binding"));
   await assert.rejects(module.resolve("google"), /social_provider_unavailable/);
   app.providers.at(-1)!.canSignIn = false;
+  await assert.rejects(module.resolve("qq"), /social_provider_unavailable/, "a sign-up-only source can still merge accounts");
+  await assert.rejects(module.resolve(undefined), /social_provider_unavailable/);
+  app.providers.at(-1)!.canSignUp = false;
   assert.equal(await module.resolve("google"), "fixture-Google");
 });
 

@@ -895,8 +895,8 @@ async function isExternalOidcReachable(oidc: OidcOptions): Promise<boolean> {
  * Resolves OIDC configuration safely:
  * - When an external OIDC IdP is explicitly configured, NEVER auto-failover to the builtin
  *   passwordless IdP (fails closed with ConfiguredOidcUnavailableError if unreachable).
- * - Only starts the local-only builtin IdP when no external OIDC provider is configured
- *   and authMode is not "local".
+ * - Missing configuration means local accounts only. The synthetic broker is opt-in
+ *   for isolated test harnesses and cannot be switched on by a deployment setting.
  */
 export async function ensureBuiltinOrConfiguredOidc(params: {
   storageDir: string;
@@ -904,6 +904,7 @@ export async function ensureBuiltinOrConfiguredOidc(params: {
   configuredOidc?: OidcOptions;
   authMode?: string;
   hasExplicitIssue?: boolean;
+  enableBuiltinFixture?: true;
 }): Promise<{ oidc?: OidcOptions; builtinHandle?: BuiltinIdentityProviderHandle }> {
   if (params.authMode === "local" || params.hasExplicitIssue) {
     return { oidc: params.configuredOidc };
@@ -919,11 +920,13 @@ export async function ensureBuiltinOrConfiguredOidc(params: {
     );
   }
 
+  if (params.enableBuiltinFixture !== true) return {};
   const callbackUrl = `${params.primaryOrigin.replace(/\/$/, "")}${OIDC_CALLBACK_PATH}`;
   const handle = await startBuiltinIdentityProvider({
     storageDir: params.storageDir,
     callbackUrl,
     host: "127.0.0.1",
+    port: 0,
   });
   return { oidc: handle.options, builtinHandle: handle };
 }

@@ -5,15 +5,39 @@ import { IdentityError } from "./service.js";
 
 const Provider = z.object({ name: z.string().min(1).max(100), category: z.string(), type: z.string(),
   subType: z.string().optional(), clientId: z.string().optional(), clientSecret: z.string().optional(),
-  clientId2: z.string().optional(), clientSecret2: z.string().optional() });
-const Application = z.object({ clientId: z.string(), disableSignin: z.boolean().optional(),
+  clientId2: z.string().optional(), clientSecret2: z.string().optional(),
+  disableSsl: z.boolean().optional(), signName: z.string().optional() });
+const Application = z.object({ clientId: z.string(), disableSignin: z.boolean().optional(), enableSignUp: z.boolean().optional(),
   organizationObj: z.object({ disableSignin: z.boolean().optional() }).nullish(),
   signinMethods: z.array(z.object({ name: z.string() })).nullish(),
   providers: z.array(z.object({ name: z.string(), canSignIn: z.boolean(), canSignUp: z.boolean(),
     bindingRule: z.array(z.string()).nullish(), provider: Provider.nullish() })).max(200).nullish(),
 });
 type Entry = { id: SocialProviderId; name: string; state: SocialChannel["state"]; message: string; canSignUp: boolean; context: "browser" | "wechat" | "any" };
-type Snapshot = { ready: boolean; entries: Entry[]; unifiedLoginAvailable: boolean };
+type Snapshot = { ready: boolean; entries: Entry[]; nonSocialLoginAvailable: boolean };
+type LoginTarget = { context: Entry["context"]; configured: boolean };
+// Casdoor masks populated secrets as "***" in get-app-login. Only presence is observable.
+const configured = (id?: string, secret?: string) => Boolean(id?.trim() && !/^\*+$/.test(id.trim()) && secret?.trim());
+function loginTargets(provider: z.infer<typeof Provider>): LoginTarget[] {
+  const primary = configured(provider.clientId, provider.clientSecret);
+  if (provider.type !== "WeChat") return [{ context: "any", configured: primary }];
+  // Casdoor v4.25.0 ProviderHintRedirect.js uses clientId2 inside MicroMessenger.
+  // A single record can carry both pairs. A Mobile-only or official-account record
+  // does not supply the website QR flow.
+  const targets: LoginTarget[] = [];
+  if (provider.subType === "Mobile" || provider.clientId2 || provider.clientSecret2) {
+    targets.push({ context: "wechat", configured: configured(provider.clientId2, provider.clientSecret2) });
+  }
+  const officialAccount = provider.clientId2 && provider.disableSsl && provider.signName === "media";
+  if (provider.subType !== "Mobile" && !officialAccount && (!targets.length || provider.clientId || provider.clientSecret)) {
+    targets.push({ context: "browser", configured: primary });
+  }
+  return targets;
+}
+const matchesContext = (entry: Entry, userAgent: string) => entry.context === "any"
+  || entry.context === (/MicroMessenger/i.test(userAgent) ? "wechat" : "browser");
+const unifiedAvailable = (snapshot: Snapshot, userAgent: string) => snapshot.nonSocialLoginAvailable
+  || snapshot.entries.some(entry => entry.state === "available" && matchesContext(entry, userAgent));
 export type SocialLoginOptions = { issuer: string; clientId: string; callbackUrl: string };
 const unavailable = (configured: boolean): SocialLoginCatalog => ({ casdoor: configured,
   service: configured ? "offline" : "not_configured", unifiedLoginAvailable: false,
@@ -56,28 +80,28 @@ export class SocialLoginCatalogModule {
     const disabled = app.disableSignin || app.organizationObj?.disableSignin;
     // provider_hint is a UI hint, not an authenticated restriction. The broker may offer other
     // providers, so every enabled OAuth source must disable contact/name-based auto-binding.
-    const unsafe = (app.providers ?? []).some(item => item.canSignIn && item.provider?.category === "OAuth"
+    const unsafe = (app.providers ?? []).some(item => (item.canSignIn || item.canSignUp) && item.provider?.category === "OAuth"
       && (!Array.isArray(item.bindingRule) || item.bindingRule.length > 0));
     const entries: Entry[] = [];
     for (const item of app.providers ?? []) {
       const provider = item.provider;
       const definition = SOCIAL_PROVIDERS.find(value => value.type === provider?.type);
       if (!provider || provider.category !== "OAuth" || !definition || item.name !== provider.name) continue;
-      let state: Entry["state"] = "available", message = "已配置，将前往官方授权页面";
-      if (!item.canSignIn || disabled) { state = "disabled"; message = "管理员尚未启用此渠道登录"; }
-      else if (!Array.isArray(item.bindingRule) || item.bindingRule.length) {
-        state = "unsafe_binding"; message = "需关闭按邮箱、手机号或同名自动合并后再启用";
-      } else if (provider.type === "WeChat" && provider.subType === "Mobile"
-        ? !provider.clientId2 || !provider.clientSecret2 : !provider.clientId || !provider.clientSecret) {
-        state = "not_configured"; message = "尚未配置完整的平台应用凭据";
-      } else if (unsafe) {
-        state = "unsafe_binding"; message = "需关闭此应用所有启用渠道的自动合并后再启用";
+      for (const target of loginTargets(provider)) {
+        let state: Entry["state"] = "available", message = "已配置，将前往官方授权页面";
+        if (!item.canSignIn || disabled) { state = "disabled"; message = "管理员尚未启用此渠道登录"; }
+        else if (!Array.isArray(item.bindingRule) || item.bindingRule.length) {
+          state = "unsafe_binding"; message = "需关闭按邮箱、手机号或同名自动合并后再启用";
+        } else if (!target.configured) {
+          state = "not_configured"; message = "尚未配置完整的平台应用凭据";
+        } else if (unsafe) {
+          state = "unsafe_binding"; message = "需关闭此应用所有启用渠道的自动合并后再启用";
+        }
+        entries.push({ id: definition.id, name: provider.name, state, message, context: target.context,
+          canSignUp: state === "available" && app.enableSignUp !== false && item.canSignUp });
       }
-      entries.push({ id: definition.id, name: provider.name, state, message, canSignUp: item.canSignUp,
-        context: provider.type === "WeChat" ? provider.subType === "Mobile" ? "wechat" : "browser" : "any" });
     }
-    return { ready: true, entries, unifiedLoginAvailable: !disabled && !unsafe &&
-      (Boolean(app.signinMethods?.length) || entries.some(entry => entry.state === "available")) };
+    return { ready: true, entries, nonSocialLoginAvailable: !disabled && !unsafe && Boolean(app.signinMethods?.length) };
   }
 
   private snapshot(fresh: boolean): Promise<Snapshot> {
@@ -95,7 +119,7 @@ export class SocialLoginCatalogModule {
   }
   private load(): Promise<Snapshot> {
     const sequence = ++this.loadSequence;
-    return this.discover().catch((): Snapshot => ({ ready: false, entries: [], unifiedLoginAvailable: false }))
+    return this.discover().catch((): Snapshot => ({ ready: false, entries: [], nonSocialLoginAvailable: false }))
       .then(snapshot => {
         // A slower background refresh must not overwrite a newer flow-start reread.
         if (sequence > this.cachedSequence) {
@@ -106,15 +130,14 @@ export class SocialLoginCatalogModule {
       });
   }
   private select(snapshot: Snapshot, id: SocialProviderId, userAgent: string): Entry | undefined {
-    const context = /MicroMessenger/i.test(userAgent) ? "wechat" : "browser";
-    const entries = snapshot.entries.filter(entry => entry.id === id && (entry.context === "any" || entry.context === context));
+    const entries = snapshot.entries.filter(entry => entry.id === id && matchesContext(entry, userAgent));
     return entries.find(entry => entry.state === "available") ?? entries[0];
   }
   async list(userAgent = "", fresh = false): Promise<SocialLoginCatalog> {
     const snapshot = await this.snapshot(fresh);
     if (!snapshot.ready) return { ...unavailable(true), authorizeOrigin: new URL(this.options.issuer).origin };
     return { casdoor: true, service: "ready", authorizeOrigin: new URL(this.options.issuer).origin,
-      unifiedLoginAvailable: snapshot.unifiedLoginAvailable,
+      unifiedLoginAvailable: unifiedAvailable(snapshot, userAgent),
       message: "首次登录需在官方页面授权；已有资料请先登录原账号，再关联登录方式。",
       // Optional providers appear only when actually attached to this application. Installing
       // another adapter must not manufacture more unconfigured login buttons for everyone.
@@ -131,7 +154,7 @@ export class SocialLoginCatalogModule {
     const snapshot = await this.snapshot(true);
     if (!snapshot.ready) throw new IdentityError(503, "oidc_service_unavailable");
     if (!id) {
-      if (!snapshot.unifiedLoginAvailable) throw new IdentityError(409, "social_provider_unavailable");
+      if (!unifiedAvailable(snapshot, userAgent)) throw new IdentityError(409, "social_provider_unavailable");
       return undefined;
     }
     const entry = this.select(snapshot, id, userAgent);

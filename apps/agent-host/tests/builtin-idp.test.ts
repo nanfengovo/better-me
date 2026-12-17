@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { MemorySaver } from "@langchain/langgraph";
@@ -9,12 +9,29 @@ import { SocialLoginCatalogSchema } from "@better-me/agent-contracts";
 import { createAgentServer } from "../src/server.js";
 import { ensureBuiltinOrConfiguredOidc, startBuiltinIdentityProvider } from "../src/identity/builtin-idp.js";
 
-test("built-in zero-install OIDC broker enables WeChat, QQ, GitHub, Google and unified login without external Casdoor", async (t) => {
+test("absent OIDC configuration stays local and does not create simulated providers or identity state", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-no-oidc-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const authMode of [undefined, "auto", "local", "unified"]) {
+    const result = await ensureBuiltinOrConfiguredOidc({
+      storageDir: path.join(directory, "builtin-idp"),
+      primaryOrigin: "http://localhost:5173",
+      authMode,
+    });
+    await result.builtinHandle?.close();
+    assert.equal(Boolean(result.oidc), false);
+    assert.equal(Boolean(result.builtinHandle), false);
+  }
+  assert.deepEqual(await readdir(directory), []);
+});
+
+test("explicit isolated OIDC fixture can exercise four synthetic social sign-ins without external Casdoor", async (t) => {
   const frontend = "http://localhost:5173";
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-builtin-idp-"));
   const { oidc, builtinHandle } = await ensureBuiltinOrConfiguredOidc({
     storageDir: path.join(directory, "builtin-idp"),
     primaryOrigin: frontend,
+    enableBuiltinFixture: true,
   });
   assert.ok(oidc);
   assert.ok(builtinHandle);

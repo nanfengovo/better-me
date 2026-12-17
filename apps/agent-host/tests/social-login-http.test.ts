@@ -68,6 +68,33 @@ test("primary social entry points reuse one bound owner; management reauth canno
     assert.equal((await call("oidc/start", { intent: "login", provider: "https://attacker.invalid" })).status, 400);
 });
 
+test("PC WeChat and QQ respect browser context, cancellation and explicit local-account linking", async t => {
+  const { origin, frontend, call, begin, finish } = await createHarness(t);
+  const inWechat = { "User-Agent": "Mozilla/5.0 MicroMessenger/8.0.0" };
+  const catalog = SocialLoginCatalogSchema.parse(await (await call("providers", undefined, inWechat)).json());
+  assert.equal(catalog.channels.find(channel => channel.id === "wechat")?.state, "unsupported_context");
+  assert.equal(catalog.channels.find(channel => channel.id === "qq")?.state, "available");
+  assert.equal((await call("oidc/start", { intent: "login", provider: "wechat" }, inWechat)).status, 409);
+  const local = await registerTestIdentity(origin, "fixture", "synthetic-user", frontend);
+  const link = { intent: "link", password: "synthetic-only-password-2026" };
+  const pending = await begin({ ...link, provider: "qq" }, local.headers);
+  const cancel = new URLSearchParams({ error: "access_denied", state: pending.auth.searchParams.get("state")! });
+  const rejected = await call("oidc/callback?" + cancel, undefined, { Cookie: pending.browser });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.headers.getSetCookie().length, 0);
+  assert.equal((await finish(pending)).status, 400, "a cancelled flow cannot be replayed");
+  assert.deepEqual(await (await call("account", undefined, local.headers)).json(), { localPassword: true, unifiedLinked: false });
+  const linked = await begin({ ...link, provider: "wechat" }, local.headers);
+  assert.equal(linked.auth.searchParams.get("provider_hint"), "fixture-wechat");
+  assert.equal((await finish(linked)).status, 303);
+  const qq = await begin({ intent: "login", provider: "qq" }, inWechat);
+  assert.equal(qq.auth.searchParams.get("provider_hint"), "fixture-qq");
+  const response = await finish(qq);
+  assert.equal(response.status, 303);
+  const cookie = response.headers.getSetCookie().find(value => value.startsWith("betterme_session="))!.split(";")[0]!;
+  assert.equal((await (await call("session", undefined, { Cookie: cookie })).json()).principal.id, local.principal.id);
+});
+
 test("configured international entry points pass the real HTTP schema and preserve one verified owner", async t => {
   const { call, begin, finish } = await createHarness(t);
   let owner: string | undefined;
