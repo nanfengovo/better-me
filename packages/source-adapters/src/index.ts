@@ -18,6 +18,8 @@ export * from "./adapters/discovery-policy.js";
 export * from "./career-discovery.js";
 export * from "./career-web-search.js";
 export * from "./career-discovery-contracts.js";
+export * from "./employer-signal-contracts.js";
+export * from "./employer-signals.js";
 export * from "./platform-search.js";
 export * from "./local-match.js";
 export * from "./reviewed-cards.js";
