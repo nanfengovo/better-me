@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
+import { isIP, type TcpNetConnectOpts } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { isPublicAddress } from "@better-me/source-adapters";
@@ -98,6 +98,8 @@ function defaultPinnedSender(): RawRemoteSender {
         else resolve(value!);
       };
 
+      // Socket options are forwarded by HTTP(S) Agent to net.connect.
+      const socketPolicy: Pick<TcpNetConnectOpts, "family" | "autoSelectFamily"> = { family: address.family, autoSelectFamily: false };
       const req = reqFn({
         protocol: url.protocol,
         hostname: url.hostname,
@@ -110,6 +112,9 @@ function defaultPinnedSender(): RawRemoteSender {
           ...headers,
         },
         ...(isHttps ? { servername: url.hostname } : {}),
+        // The DNS policy already selected a single validated address. Do not
+        // let Node's family auto-selection request an alternate address list.
+        ...socketPolicy,
         lookup: (_host, _options, callback) => callback(null, address.address, address.family),
       }, res => {
         const resHeaders = normalizeHeaders(res.headers);
