@@ -29,7 +29,7 @@ test("rebind only targets a confirmed denial for the installed BetterMe bundle",
 });
 
 test("local upgrade compares the installed requirements for the app and its mirror helper independently", async () => {
-  const { compareMacMirrorIdentity } = await import("../scripts/distribute.mjs");
+  const { compareMacMirrorIdentity, mirrorHelper } = await import("../scripts/distribute.mjs");
   const installed = "/installed/BetterMe.app";
   const candidate = "/staged/BetterMe.app";
   const expected = 'identifier "io.github.nanfengovo.betterme" and anchor apple generic';
@@ -37,13 +37,13 @@ test("local upgrade compares the installed requirements for the app and its mirr
     assert.equal(binary, "/usr/bin/codesign");
     const target = args.at(-1);
     if (args.includes("-r-")) {
-      assert.ok(target.startsWith(installed));
+      assert.ok([path.join(installed), path.join(installed, mirrorHelper)].includes(target));
       const req = target.endsWith(".app") ? 'cdhash H"1234"' : expected;
       return { status: 0, stdout: "", stderr: "Executable=fixture\n# designated => " + req + "\n" };
     }
     const rule = args.find(arg => arg.startsWith("-R="));
     if (!rule) return { status: 0 };
-    assert.ok(target.startsWith(candidate));
+    assert.ok([path.join(candidate), path.join(candidate, mirrorHelper)].includes(target));
     return { status: rule === "-R=" + expected ? 0 : 3 };
   };
   assert.deepEqual(compareMacMirrorIdentity(installed, candidate, run), { app: "changed", helper: "compatible" });

@@ -13,7 +13,7 @@
     "desktop:dist": "node apps/desktop/scripts/distribute.mjs",
     "desktop:permissions": "node apps/desktop/scripts/mirror-permissions.mjs",
     "desktop:smoke": "node apps/desktop/scripts/smoke.mjs",
-    "test:desktop": "node --import tsx --test apps/desktop/tests/*.test.ts apps/desktop/tests/*.test.cjs",
+    "test:desktop": "turbo run build --filter=./packages/* --filter=./extensions/* && node --import tsx --test apps/desktop/tests/*.test.ts apps/desktop/tests/*.test.cjs",
     "dev:isolated": "pnpm exec turbo run build --filter=@better-me/web^... && pnpm --filter @better-me/web exec node dev-server.mjs --config tests/ui-lab/career-coach-live.config.ts",
     "dev:capabilities": "node scripts/capability-lab.mjs",
     "dev:capabilities:m2": "node scripts/capability-lab.mjs --m2",

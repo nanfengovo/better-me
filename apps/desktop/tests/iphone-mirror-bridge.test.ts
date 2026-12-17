@@ -460,36 +460,19 @@ test("electron-builder.json and package.json package/unpack iphone-mirror-helper
   assert.doesNotMatch(swiftText, /func writeDataAtomically/);
   assert.match(swiftText, /resolveSandboxedTempPngPath/);
 
-  // Verify precompiled helper candidates cover app.asar.unpacked and dist/native
-  const precompiledCandidates = resolveDefaultPrecompiledHelperCandidates({
-    resourcesPath: "/Applications/BetterMe.app/Contents/Resources",
-    appPath: "/Applications/BetterMe.app/Contents/Resources/app.asar",
-    dirname: path.join(desktopRoot, "dist/main"),
-  });
-  assert.ok(
-    precompiledCandidates.includes(
-      "/Applications/BetterMe.app/Contents/Resources/app.asar.unpacked/dist/native/iphone-mirror-helper",
-    ),
-  );
-  assert.ok(precompiledCandidates.includes(path.join(desktopRoot, "dist/native/iphone-mirror-helper")));
+  const resourcesPath = path.join("/Applications", "BetterMe.app", "Contents", "Resources");
+  const appPath = path.join(resourcesPath, "app.asar");
+  const dirname = path.join(desktopRoot, "dist", "main");
 
-  // Verify resolveDefaultSwiftCandidates covers app.asar.unpacked, app.asar, and dist/main paths
-  const candidates = resolveDefaultSwiftCandidates({
-    resourcesPath: "/Applications/BetterMe.app/Contents/Resources",
-    appPath: "/Applications/BetterMe.app/Contents/Resources/app.asar",
-    dirname: path.join(desktopRoot, "dist/main"),
-  });
-  assert.ok(
-    candidates.includes(
-      "/Applications/BetterMe.app/Contents/Resources/app.asar.unpacked/src/native/iphone-mirror-helper.swift",
-    ),
-  );
-  assert.ok(
-    candidates.includes(
-      "/Applications/BetterMe.app/Contents/Resources/app.asar/src/native/iphone-mirror-helper.swift",
-    ),
-  );
-  assert.ok(candidates.includes(path.join(desktopRoot, "src/native/iphone-mirror-helper.swift")));
+  // Verify packaged and dev candidate paths with the runner's separator.
+  const precompiledCandidates = resolveDefaultPrecompiledHelperCandidates({ resourcesPath, appPath, dirname });
+  assert.ok(precompiledCandidates.includes(path.join(resourcesPath, "app.asar.unpacked", "dist", "native", "iphone-mirror-helper")));
+  assert.ok(precompiledCandidates.includes(path.join(desktopRoot, "dist", "native", "iphone-mirror-helper")));
+
+  const candidates = resolveDefaultSwiftCandidates({ resourcesPath, appPath, dirname });
+  assert.ok(candidates.includes(path.join(resourcesPath, "app.asar.unpacked", "src", "native", "iphone-mirror-helper.swift")));
+  assert.ok(candidates.includes(path.join(appPath, "src", "native", "iphone-mirror-helper.swift")));
+  assert.ok(candidates.includes(path.join(desktopRoot, "src", "native", "iphone-mirror-helper.swift")));
 });
 
 test("createHelperBinaryManager prefers precompiled helper, blocks swiftc in packaged builds, and preserves stable canonicalBin in dev", async () => {

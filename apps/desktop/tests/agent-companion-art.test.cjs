@@ -217,7 +217,8 @@ test("native overlay handles idle-hide and temporary docking without recreating 
   vm.runInNewContext(source, {
     module: mod,
     require: (id) => (id === "electron" ? fakeElectron : require(id)),
-    process,
+    // Exercise a supported native overlay even when the unit suite runs on Linux.
+    process: { platform: "darwin" },
     URL,
     setTimeout,
     clearTimeout,
