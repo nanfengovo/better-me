@@ -29,6 +29,7 @@ export type UnderstandingRuntime =
   | {
       kind: "model";
       modelSettings: {
+        employerConnection?: string;
         provider: LlmConfig["provider"];
         model: string;
         baseUrl: string;

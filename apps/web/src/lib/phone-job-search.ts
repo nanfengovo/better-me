@@ -3,6 +3,7 @@ import type { ChatMessage } from "../services/agent-client";
 import type { PhoneCollectSessionState, StartPhoneCollectionRequest } from "../services/phone-use-client";
 import { captureIdentityLease } from "./identity";
 import { interpretJobSearchTurn, isJobSearchRequest } from "./job-search-intent";
+import { isEmployerDiscoveryRequest } from "./employer-request";
 import { revealPhoneCollection, trackPhoneCollection } from "./phone-collection-notice";
 
 type Translate = (zh: string, en: string) => string;
@@ -32,7 +33,7 @@ export function routeJobSearch(text: string, direct: boolean, history: ChatMessa
     return { action: "review" };
   }
   if (!channel.test(clean) || /官网|官方网站|网页端|浏览器/u.test(clean)) {
-    return isJobSearchRequest(text) ? "website" : undefined;
+    return (direct && isEmployerDiscoveryRequest(text)) || isJobSearchRequest(text) ? "website" : undefined;
   }
   const discussion = /[?“”「」『』"`>\n]|怎么|如何|为什么|可否|能否|是否|能不能|教程|技巧|方法|解释|讨论|举例|示例|帮我写|简历|面试|求职信|假如|如果|吗$|呢$/u;
   const outOfScope = /不要|别|禁止|先不|不想|不需要|不用|暂时不|已经|之前|投递|沟通|私信|发消息|联系|导入|安卓|Android|猎聘|智联|51job|LinkedIn/iu;

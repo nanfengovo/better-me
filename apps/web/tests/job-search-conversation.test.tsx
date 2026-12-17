@@ -409,7 +409,13 @@ test("canceling a model comparison ignores its late result and the next search u
   const { searches } = transport(result, false, () => { compared = true; throw Error("cancelled comparison reached host"); });
   await mount("帮我找上海的后端工程师，排除驻场", { provider: "ollama", model: "fixture", baseUrl: "http://localhost:11434/v1", temperature: 0.3, apiKey: "" });
   await waitForSearch();
-  await say("临时比较：按职责排序"); assert.ok(complete);
+  // The explicit compare command is consent. Wait for its async dispatch
+  // boundary rather than assuming React's click flush has reached the mock.
+  await say("临时比较：按职责排序");
+  for (let i = 0; i < 100 && !complete; i++) {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  }
+  assert.ok(complete, "the comparison must actually reach the model mock before canceling");
   await click("停止"); await say("换成北京");
   await act(async () => complete!());
   assert.equal(compared, false); assert.doesNotMatch(body(), /本轮临时排序/);
@@ -444,4 +450,162 @@ test("an explicit request to see opportunities starts one read from the new goal
   await unmount();
   await mount("帮我找上海的后端岗位，先不要搜索");
   assert.equal(searches.length, 1);
+});
+
+const revision = "bbe833d9-bcd1-4256-af5d-1b567ae6ad60";
+const discoveryFixture: LlmConfig = { provider: "ollama", model: "fixture", baseUrl: "http://localhost:11434/v1", temperature: 0.3, apiKey: "" };
+async function fillDiscovery(index: number, value: string) {
+  const field = dom.document.querySelectorAll(".ed-panel textarea")[index]!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new dom.Event("input", { bubbles: true }));
+  });
+}
+const quote = "山谷软件在港口设立小型技术中心。";
+const employer = { sourceId: "S1", name: "山谷软件", quote, preference: 0, preferenceQuote: "", question: "团队有多大？" };
+const discoveryMessage = (queries: string[], leads: unknown[]) => ({ content: JSON.stringify({ queries, leads }) });
+
+test("finding an employer starts with an unsent draft, with per-owner preferences and explicit bookmarking only", async () => {
+  const writes: string[] = [];
+  mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
+    if (init.method === "POST") writes.push(String(init.body));
+    return reply({ provider: "Fixture", revision });
+  });
+  const model = mock.method(defaultFreeChatTaskClient, "send", async () => discoveryMessage(["malicious lookup"], [employer]));
+  const { readEmployerShortlist, EMPLOYER_LIST_KEY } = await import("../src/lib/employer-shortlist");
+  const own = capturePrivateStorage(), before = own.getItem(OPPORTUNITY_STORAGE_KEY);
+  await mount("帮我找在港口有研发团队的企业", discoveryFixture);
+  assert.ok(dom.document.querySelector(".ed-panel"));
+  assert.equal(model.mock.callCount(), 0);
+  await click("粘贴原文");
+  await fillDiscovery(1, quote + "\n额外材料");
+  await fillDiscovery(2, "小型技术中心\n派驻支持");
+  assert.equal(own.getItem(EMPLOYER_LIST_KEY), null);
+  await click("分析摘录"); await waitForTask("逐条核对");
+  assert.equal(model.mock.callCount(), 1); assert.deepEqual(writes, []);
+  assert.equal(model.mock.calls[0]!.arguments[0]!.responseContract, "employer_discovery_v1");
+  assert.equal(own.getItem(EMPLOYER_LIST_KEY), null);
+  assert.match(body(), /偏好 1/);
+  await fillDiscovery(2, "派驻支持\n小型技术中心");
+  assert.match(body(), /偏好 2/);
+  await fillDiscovery(2, "");
+  assert.doesNotMatch(body(), /偏好 [12]/);
+  assert.match(body(), /山谷软件/);
+  await fillDiscovery(2, "小型技术中心\n派驻支持");
+  assert.match(body(), /偏好 1/);
+  assert.equal(model.mock.callCount(), 1);
+  assert.equal(own.getItem(EMPLOYER_LIST_KEY), null);
+  await click("保存到本机"); await click("关注雇主");
+  assert.deepEqual(readEmployerShortlist(own).priorities, ["小型技术中心", "派驻支持"]);
+  assert.equal(readEmployerShortlist(own).companies.length, 1);
+  assert.ok(!own.getItem(EMPLOYER_LIST_KEY)!.includes("额外材料"));
+  assert.equal(own.getItem(OPPORTUNITY_STORAGE_KEY), before);
+  await click("按岗位找"); await click("发现雇主");
+  assert.match(body(), /已关注的雇主/);
+  await act(async () => activatePrincipal(second));
+  assert.ok(!dom.document.querySelector(".ed-panel"));
+  await unmount(); await mount(undefined, discoveryFixture); await click("发现雇主");
+  assert.doesNotMatch(body(), /山谷软件|小型技术中心|派驻支持/);
+  assert.deepEqual(readEmployerShortlist(capturePrivateStorage()), { priorities: [], companies: [] });
+  await unmount(); activatePrincipal(identity); await mount(undefined, discoveryFixture); await click("发现雇主");
+  assert.match(body(), /山谷软件/);
+  await click("取消关注"); assert.equal(readEmployerShortlist(own).companies.length, 0);
+  await fillDiscovery(1, ""); await click("清除本机偏好");
+  assert.deepEqual(readEmployerShortlist(own).priorities, []);
+});
+
+test("the network action sends only public queries and the lookup requires a second click", async () => {
+  const { saveSensitiveTermRules } = await import("../src/lib/local-privacy-guard");
+  saveSensitiveTermRules([{ id: "1", term: "敏感简称", policy: "redact_all" }]);
+  const sent: unknown[] = [], prompts: string[] = [];
+  mock.method(globalThis, "fetch", async (target: string, init: RequestInit) => {
+    assert.ok(String(target).endsWith("/companies/employer-signals"), String(target));
+    if (init.method !== "POST") return reply({ provider: "Fixture", revision });
+    sent.push(JSON.parse(String(init.body)));
+    return reply({ provider: "Fixture", observedAt: "2026-12-12T02:00:00Z",
+      results: [{ url: "https://example.org/report", title: "行业信息", snippet: quote },
+        { url: "https://example.org/redacted", title: "敏感简称", snippet: "报道" }] });
+  });
+  mock.method(defaultFreeChatTaskClient, "send", async (request: { messages: {content: string}[] }) => {
+    prompts.push(request.messages[0]!.content);
+    return discoveryMessage(prompts.length === 1 ? ["港口 技术园区"] : [], prompts.length === 3 ? [employer] : []);
+  });
+  await mount(undefined, discoveryFixture);
+  await say("帮我寻找港口附近的企业");
+  await waitForTask("检查检索服务");
+  await fillDiscovery(1, "非常特殊的个人喜好");
+  assert.deepEqual(sent, []); assert.equal(prompts.length, 0);
+  await click("联网发现"); await waitForTask("停止");
+  assert.equal(prompts.length, 3); assert.ok(!prompts[0]!.includes("特殊的个人"));
+  assert.ok(!prompts.join("").includes("特殊的个人"));
+  assert.ok(!prompts.join("").includes("敏感简称")); assert.match(body(), /已过滤 1 条/);
+  assert.deepEqual(sent, [{ query: "港口 技术园区", consent: true, revision }]);
+  await click("搜招聘入口"); await waitForTask("停止");
+  assert.deepEqual(sent[1], { query: "山谷软件 招聘 官网", consent: true, revision });
+  assert.match(body(), /需核对招聘主体/); assert.equal(watch.length, 0);
+});
+
+test("stopping a paid discovery pauses only its own host task and cannot submit the form again", async () => {
+  mock.method(globalThis, "fetch", async () => reply({ provider: "Fixture", revision }));
+  const pause = mock.method(defaultFreeChatTaskClient, "pause", async () => undefined);
+  const planning = mock.method(defaultFreeChatTaskClient, "send", async (args: {
+    signal: AbortSignal; onTask: (task: { id: string; ownerId: string; status: string }) => void;
+  }) => {
+    args.onTask({ id: "employer-interrupted", ownerId: identity.id, status: "running" });
+    return new Promise((_, reject) => args.signal.addEventListener("abort", () => reject(args.signal.reason), { once: true }));
+  });
+  await mount("寻找南方科技公司", discoveryFixture);
+  await waitForTask("正在检查检索服务"); await click("联网发现");
+  for (let i = 0; i < 20 && !planning.mock.callCount(); i++) await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+  await click("停止");
+  assert.equal(pause.mock.callCount(), 1);
+  assert.equal(pause.mock.calls[0]!.arguments[0], "employer-interrupted");
+  assert.equal(planning.mock.callCount(), 1); assert.match(body(), /已停止后续操作/);
+});
+
+test("an explicitly selected GPT API connection stays on this account and sends a reference only", async () => {
+  let checks = 0;
+  const reference = { model: "gpt-5.4-mini", revision: "3".repeat(64) };
+  mock.method(globalThis, "fetch", async (target: string, init: RequestInit) => {
+    if (String(target).endsWith("/employer-openai")) {
+      checks++; assert.equal(init.method, "POST");
+      return Response.json({ ownerId: identity.id, connection: reference });
+    }
+    return reply({ provider: "Fixture", revision });
+  });
+  const model = mock.method(defaultFreeChatTaskClient, "send", async () => discoveryMessage([], [employer]));
+  await mount("帮我找本地的科技企业");
+  assert.equal(checks, 0);
+  await click("选择 GPT API"); await waitForTask("检查本机 GPT");
+  assert.match(body(), /OpenAI · gpt-5.4-mini/); assert.equal(checks, 1);
+  assert.equal(model.mock.callCount(), 0);
+  await click("粘贴原文"); await fillDiscovery(1, quote); await click("分析摘录"); await waitForTask("逐条核对");
+  assert.equal(model.mock.callCount(), 1);
+  const selected = model.mock.calls[0]!.arguments[0]!.runtime;
+  assert.deepEqual(selected, { kind: "model", modelSettings: { baseUrl: "https://api.openai.com/v1", apiKey: "",
+    provider: "openai-compatible", model: reference.model, employerConnection: reference.revision } });
+  assert.ok(!JSON.stringify(dom.localStorage).includes(reference.revision));
+  await click("切回当前模型");
+  assert.ok(button("分析摘录").disabled);
+});
+
+test("a provider change stops the entire authorized round before considering a second query", async () => {
+  let attempts = 0;
+  mock.method(globalThis, "fetch", async (_: string, init: RequestInit) => {
+    if (init.method !== "POST") return reply({ provider: "Fixture", revision });
+    attempts++;
+    assert.equal(JSON.parse(String(init.body)).revision, revision);
+    return Response.json({ ok: false, requestId: "fixture", error: { code: "stale-version", message: "test" } }, { status: 409 });
+  });
+  const llm = mock.method(defaultFreeChatTaskClient, "send", async () => discoveryMessage(["港口 园区", "行业协会"], []));
+  await mount("找一些外企", discoveryFixture);
+  await waitForTask("检查检索服务"); await click("联网发现");
+  for (let i = 0; i < 80 && !body().includes("检索服务已变更"); i++)
+    await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+  assert.equal(attempts, 1); assert.equal(llm.mock.callCount(), 1);
+  assert.match(body(), /检索服务已变更/);
+  assert.ok(button("联网发现").disabled);
+  await click("重新连接"); await waitForTask("检查检索服务");
+  assert.doesNotMatch(body(), /检索服务已变更/); assert.equal(attempts, 1);
+  assert.equal(llm.mock.callCount(), 1);
 });

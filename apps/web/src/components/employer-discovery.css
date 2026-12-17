@@ -1,0 +1,115 @@
+.job-search-dialog .ed-modes,
+.job-search-dialog .ed-source {
+  display: inline-grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid var(--ui-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ui-text) 5%, var(--ui-surface));
+  max-width: 100%;
+  justify-self: start;
+}
+.job-search-dialog .ed-modes { margin-block-end: 16px; }
+.job-search-dialog :is(.ed-modes,.ed-source) button {
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 16px;
+  color: var(--ui-text-secondary);
+  background: transparent;
+  box-shadow: none;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 550;
+  gap: 6px;
+  line-height: 1.5;
+}
+.job-search-dialog :is(.ed-modes,.ed-source) button[aria-pressed="true"] {
+  color: var(--js-brand-ink);
+  background: var(--ui-surface);
+  border-color: var(--ui-border);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+  font-weight: 680;
+}
+.job-search-dialog :is(.ed-panel,.ed-form,.ed-results,.ed-list,.ed-field,.ed-list > li) {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.job-search-dialog .ed-panel {
+  color: var(--ui-text);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.job-search-dialog .ed-panel :is(h3,h4,p,ol,li) { margin: 0; }
+.job-search-dialog .ed-panel h3 { font-size: 17px; font-weight: 680; color: var(--ui-text); }
+.job-search-dialog .ed-panel h4 { font-size: 15px; font-weight: 670; flex: 1 1 220px; }
+.job-search-dialog .ed-intro p { margin-block-start: 4px; font-size: 13px; color: var(--ui-text-secondary); }
+.job-search-dialog .ed-form {
+  border: 1px solid var(--ui-border);
+  border-radius: 15px;
+  padding: 16px;
+  background: var(--ui-surface);
+}
+.job-search-dialog .ed-field { gap: 6px; font-size: 13px; font-weight: 620; }
+.job-search-dialog .ed-form :is(textarea,input) { width: 100%; min-width: 0; font-weight: 420; line-height: 1.55; }
+.job-search-dialog :is(.ed-submit,.ed-row,.ed-attribution) {
+  display: flex;
+  align-items: center;
+  gap: 7px 12px;
+  flex-wrap: wrap;
+}
+.job-search-dialog .ed-submit { justify-content: space-between; gap: 12px; border-top: 1px solid var(--ui-border); padding-top: 12px; }
+.job-search-dialog .ed-submit .ed-caption { flex: 1 1 270px; }
+.job-search-dialog .ed-submit strong { color: var(--ui-text); display: block; margin-bottom: 2px; }
+.job-search-dialog .ed-panel :is(.ed-caption,.ed-attribution,.ed-followup small) { font-size: 12px; color: var(--ui-text-secondary); }
+.job-search-dialog .ed-disclosure {
+  border-radius: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--ui-border);
+  background: color-mix(in srgb, var(--ui-surface-raised) 50%, var(--ui-surface));
+}
+.job-search-dialog .ed-panel summary {
+  color: var(--ui-text-secondary);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 9px 0;
+  font-weight: 570;
+}
+.job-search-dialog .ed-panel :is(summary,.ed-link) svg { display: inline-block; vertical-align: -2px; }
+.job-search-dialog .ed-panel summary svg { margin-right: 4px; }
+.job-search-dialog .ed-panel > [aria-live] { scroll-margin-block-start: 12px; }
+.job-search-dialog .ed-panel summary:hover { color: var(--js-brand-ink); }
+.job-search-dialog .ed-disclosure[open] { padding-bottom: 12px; }
+.job-search-dialog .ed-disclosure > .ed-row { margin-top: 8px; justify-content: space-between; }
+.job-search-dialog .ed-list { padding: 0; list-style: none; gap: 10px; }
+.job-search-dialog .ed-list > li {
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  gap: 8px;
+}
+.job-search-dialog .ed-disclosure .ed-list { margin-top: 8px; }
+.job-search-dialog .ed-panel .ed-status,
+.job-search-dialog .ed-panel .ed-note { border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.job-search-dialog .ed-panel .ed-status { background: var(--js-brand-soft); color: var(--js-brand-ink); }
+.job-search-dialog .ed-panel .ed-note { color: var(--js-amber-ink); background: var(--js-amber-soft); }
+.job-search-dialog .ed-match { padding: 3px 8px; background: var(--js-emerald-soft); color: var(--js-emerald-ink); font-size: 12px; border-radius: 7px; }
+.job-search-dialog .ed-link { color: var(--js-brand-ink); text-decoration: underline; text-underline-offset: 3px; }
+.job-search-dialog .ed-link svg { vertical-align: -1px; margin-left: 4px; }
+.job-search-dialog .ed-question { padding-left: 10px; border-left: 2px solid var(--js-brand-border); color: var(--ui-text-secondary); }
+.job-search-dialog .ed-followup { display: grid; gap: 9px; font-size: 13px; }
+.job-search-dialog .ed-followup small { display: block; }
+@media (max-width: 540px) {
+  .job-search-dialog :is(.ed-modes,.ed-source) { width: 100%; }
+  .job-search-dialog :is(.ed-modes,.ed-source) button { min-height: 42px; gap: 4px; padding-inline: 3px; white-space: normal; }
+  .job-search-dialog :is(.ed-form,.ed-list > li) { padding: 11px; }
+  .job-search-dialog .ed-submit button { width: 100%; min-height: 44px; }
+  .job-search-dialog .ed-panel summary { padding-block: 12px; }
+  .job-search-dialog .ed-panel :is(textarea,input) { font-size: 16px; }
+  .job-search-dialog .ed-panel .ed-row button { min-height: 40px; }
+}

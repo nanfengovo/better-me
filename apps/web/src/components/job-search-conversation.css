@@ -135,7 +135,7 @@ html[data-workspace-theme][data-theme="dark"] dialog.job-search-dialog::backdrop
 }
 
 .job-search-dialog > header h2::after {
-  content: "自然语言定标 · 官网原文核验";
+  content: "岗位与雇主";
   font-size: 11.5px;
   font-weight: 550;
   letter-spacing: 0.01em;

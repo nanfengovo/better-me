@@ -97,12 +97,16 @@ const taskView=CareerTaskSchema.refine(t=>{
     && t.receipt.approvedPatchIds.every(id=>t.draft!.patches.some(p=>p.id===id));
 },"A terminal label is not a business receipt");
 const single = z.object({ task: taskView });
+const employerModel = z.object({ model: z.string().min(1).max(100), revision: z.string().regex(/^[a-f0-9]{64}$/u) }).strict();
 const many = z.object({ tasks: z.array(AgentTaskSchema.refine(task=>!isCareerTask(task)||taskView.safeParse(task).success,"A terminal label is not a business receipt")) });
 const library=z.object({ownerId:z.string(),tools:z.array(CareerToolArtifactSchema)});
 const pathFor = (id: string) => `/${encodeURIComponent(id)}`;
 
 /** Only this same-origin/paired Agent host receives credentials. No browser persistence or automatic retry. */
-export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient & { checkDraftSources: CareerDraftReviewCheck } {
+export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient & {
+  checkDraftSources: CareerDraftReviewCheck;
+  employerOpenAI(signal: AbortSignal): Promise<z.infer<typeof employerModel> | null>;
+} {
   let listInFlight: { key: string; promise: Promise<z.output<typeof many>> } | null = null;
   async function request<S extends z.ZodTypeAny>(path: string, schema: S, body?: unknown, signal?: AbortSignal): Promise<z.output<S>> {
     if (body !== undefined) listInFlight = null;
@@ -227,6 +231,8 @@ export function createCareerTaskClient(fetcher?: typeof fetch): CareerTaskClient
     }
   }
   return {
+    employerOpenAI: async signal => (await request("/employer-openai",
+      z.object({ ownerId: z.string(), connection: employerModel.nullable() }).strict(), {}, signal)).connection,
     list:async signal=>(await listAllShared(signal)).tasks.filter(isCareerTask),
     root:async(rootScopeKey,signal)=>selectTaskRoot((await listAllShared(signal)).tasks,rootScopeKey)?.root,
     get:(id,signal)=>one(id,"",undefined,signal),

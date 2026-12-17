@@ -3,7 +3,7 @@ import { A2uiCardSchema, A2uiSubmissionSchema, validA2uiSubmission, FreeChatTask
 import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch } from "../lib/identity";
 import { recordPetChatProgress } from "../lib/pet-task-activity";
 import { readRuntimeConnection } from "../lib/runtime-connection";
-import type { TaskAgUiProjection } from "@better-me/agent-contracts";
+import { supportsEmployerDiscoveryRuntime, type TaskAgUiProjection } from "@better-me/agent-contracts";
 import { observeTaskAgUi } from "./task-ag-ui-events";
 import type { UnderstandingRuntime } from "./understanding-client";
 import type { ChatMessage } from "./agent-client";
@@ -199,7 +199,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
 
   async function send(params: {
     messages: ChatMessage[];
-    responseContract?: "resume_replacement_v1" | "job_search_comparison_v1";
+    responseContract?: "resume_replacement_v1" | "job_search_comparison_v1" | "employer_discovery_v1";
     context?: AgentChatContext;
     allowContextUpdate?: boolean;
     workspaceKey: string;
@@ -230,6 +230,9 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     }
     const context = params.context && !params.handoffTaskId ? AgentChatContextSchema.parse(params.context) : undefined;
     const binding = careerRuntimeBinding(params.runtime, params.preferredRuntimeId);
+    if (params.responseContract === "employer_discovery_v1" && !supportsEmployerDiscoveryRuntime(binding)) {
+      throw new FreeChatTaskError("发现雇主需要关闭模型工具。当前 Antigravity 连接无法保证这一点，请改选纯文本模型。", "employer_discovery_text_only");
+    }
     if ((params.context?.investigation && (binding.location !== "local" || context?.investigation?.messageId !== latest.id ||
           params.responseContract || params.handoffTaskId || submission || params.clarificationReplyTo)) ||
         ((binding.location !== "local" || params.handoffTaskId) && params.messages.some(message => message.meta?.localInvestigation))) {
@@ -238,7 +241,9 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     if (context?.investigation && (latest.attachments?.length || latest.requestedAction)) {
       throw new FreeChatTaskError("目录调查暂时只支持文字。请将其他操作、图片和项目目录分开发送。", "investigation_text_required");
     }
-    const candidates = await list(params.workspaceKey, params.signal);
+    // Employer decisions are standalone and have their own idempotency key. Listing unrelated
+    // chats would also restore their memory schedules before a public-source analysis.
+    const candidates = params.responseContract === "employer_discovery_v1" ? [] : await list(params.workspaceKey, params.signal);
     lease.assert();
     const priorId = [...messages].reverse().find(message => message.meta?.taskId)?.meta?.taskId;
     const source = params.handoffTaskId ? candidates.find(task => task.id === params.handoffTaskId) : undefined;
@@ -313,6 +318,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
             parentTaskId: source?.id ?? params.parentTaskId,
             ...(source ? { handoff: { sourceRevision: source.revision } } : {}),
             objective:
+              params.responseContract === "employer_discovery_v1" ? "依据公开来源提取雇主线索并建议下一轮检索词。" :
               params.responseContract === "job_search_comparison_v1"
                 ? "按照本次比较指令生成本地岗位排序函数。"
                 : params.responseContract === "resume_replacement_v1"

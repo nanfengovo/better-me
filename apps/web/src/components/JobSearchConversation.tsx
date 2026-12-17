@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowUpDown, ArrowUpRight, BookmarkPlus, Check, Compass, ExternalLink,
+  ArrowUpDown, ArrowUpRight, BookmarkPlus, Building2, Check, Compass, ExternalLink,
   MessageSquareText, Pencil, Plus, Radar, RefreshCw, Search, SendHorizontal,
   SlidersHorizontal, Sparkles,
 } from "lucide-react";
@@ -10,12 +10,14 @@ import type { LlmConfig } from "@better-me/core";
 import { HttpUrlSchema, normalizeOfficialPostingUrl } from "@better-me/opportunities";
 import { JOB_SEARCH_PREVIEW_LIMITS as limits, JobSearchPreviewRowSchema, type JobSearchInputRow, type JobSearchPreviewRow } from "@better-me/agent-contracts";
 import { OfficialJobDiscoveryResultSchema } from "@better-me/source-adapters/browser-contracts";
-import { captureIdentityLease, capturePrivateStorage } from "../lib/identity";
+import { captureIdentityLease, capturePrivateStorage, identityGenerationSnapshot } from "../lib/identity";
 import { officialOpportunitySource, saveOfficialOpportunity } from "../lib/official-opportunity";
 import { findMatchingOpportunity, peekOpportunityLibrary } from "../lib/opportunities";
 import { emitShellEvent, useShellEvent } from "../lib/shell-bus";
 import { useAgentTaskRuntime } from "../lib/agent-task-runtime";
 import { DEFAULT_LLM_CONFIG } from "../lib/llm-config";
+import { isEmployerDiscoveryRequest } from "../lib/employer-request";
+import { EmployerDiscoveryPanel } from "./EmployerDiscoveryPanel";
 import { interpretJobSearchTurn, JobSearchIntentSchema, type JobSearchIntent, type JobSearchModelSelection } from "../lib/job-search-intent";
 import { resolveResumeJobConnection } from "../lib/resume-job-connection";
 import { invalidateResumeJobCandidates } from "../lib/resume-job-source";
@@ -27,15 +29,39 @@ import { createOfficialJobDiscoveryClient } from "./atlas/official-job-discovery
 import { AtlasImportReceiptSchema, AtlasSourceServiceError } from "./atlas/service-client";
 import "./resume-job-discovery-dialog.css";
 import "./job-search-conversation.css";
+import "./employer-discovery.css";
 
-type Props = {
+/** Atlas filters are an editable draft. A sent chat turn is a different entry point. */
+export type JobSearchLaunch = {
   initialMessage?: string;
+  initialDraft?: string;
+};
+
+type Props = JobSearchLaunch & {
   llmConfig?: LlmConfig;
   onClose: () => void;
   onWatch: (intent: JobSearchIntent, versionKey: string) => void;
   scopeKey?: string;
   rootScopeKey?: string;
 };
+
+// Unsent map edits live only for this sign-in. An empty edit deliberately clears the prefill.
+const atlasDrafts = new WeakMap<AbortSignal, Map<string, string>>();
+function rememberAtlasDraft(signal: AbortSignal, key: string | undefined, value?: string) {
+  if (!key || signal.aborted) return;
+  let drafts = atlasDrafts.get(signal);
+  if (value === undefined) {
+    drafts?.delete(key);
+    return;
+  }
+  if (!drafts) {
+    drafts = new Map();
+    atlasDrafts.set(signal, drafts);
+    signal.addEventListener("abort", () => atlasDrafts.delete(signal), { once: true });
+  }
+  drafts.set(key, value);
+}
+
 const batchSchema = z.object({
   result: OfficialJobDiscoveryResultSchema, criteria: z.string(), revision: z.number(), endpoint: z.string(),
   postingProofs: z.array(z.string().nullable()).optional(),
@@ -144,18 +170,29 @@ function sessionOptions(storage: Storage, prefix: string) {
 
 export function JobSearchConversation(props: Props) {
   const scope = props.scopeKey || "career-search";
-  return <ConversationDialog key={scope} {...props} scopeKey={scope} />;
+  const key = props.initialDraft ? JSON.stringify([identityGenerationSnapshot(), scope, props.rootScopeKey, props.initialDraft]) : scope;
+  return <ConversationDialog key={key} {...props} scopeKey={scope} />;
 }
 
 function ConversationDialog({ scopeKey, onClose, ...props }: Props & { scopeKey: string }) {
   const [storage] = useState(capturePrivateStorage);
+  const [lease] = useState(captureIdentityLease);
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    const expire = () => setExpired(true);
+    if (lease.signal.aborted) expire();
+    else lease.signal.addEventListener("abort", expire, { once: true });
+    return () => lease.signal.removeEventListener("abort", expire);
+  }, [lease]);
   const prefix = storagePrefix(scopeKey);
   const [options, setOptions] = useState(() => sessionOptions(storage, prefix));
   const [active, setActive] = useState(() => {
     const previous = storage.getItem(prefix + "active");
-    return !props.initialMessage && options.some(o => o.id === previous) ? previous! : crypto.randomUUID();
+    return !props.initialMessage && !props.initialDraft && options.some(o => o.id === previous) ? previous! : crypto.randomUUID();
   });
-  const [seed, setSeed] = useState({ id: active, message: props.initialMessage });
+  const [seed, setSeed] = useState<{ id: string; message?: string; draft?: string }>({
+    id: active, message: props.initialDraft === undefined ? props.initialMessage : undefined, draft: props.initialDraft,
+  });
   function select(id: string) {
     setActive(id);
     storage.setItem(prefix + "active", id);
@@ -164,6 +201,7 @@ function ConversationDialog({ scopeKey, onClose, ...props }: Props & { scopeKey:
     setOptions(known => known.some(o => o.id === active && o.label === label) ? known
       : [...known.filter(o => o.id !== active), { id: active, label }]);
   }
+  if (expired || lease.signal.aborted) return null;
   return <AtlasSettingsDialog
     title="对话寻岗"
     closeLabel="关闭对话寻岗"
@@ -187,6 +225,7 @@ function ConversationDialog({ scopeKey, onClose, ...props }: Props & { scopeKey:
   >
     <Conversation key={active} id={active} scopeKey={scopeKey} storage={storage} onClose={onClose}
       initialMessage={active === seed.id ? seed.message : undefined}
+      initialDraft={active === seed.id ? seed.draft : undefined}
       onNewDirection={message => {
         const next = crypto.randomUUID(); setSeed({ id: next, message }); select(next);
       }}
@@ -214,7 +253,7 @@ function previewInput(job: Batch["result"]["candidates"][number], index: number)
 }
 
 type Task = "运行临时比较" | "理解需求" | "查找官网岗位" | "核对本批原文" | "收藏岗位" | "核对收藏回执";
-function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llmConfig, onWatch, onUpdated, onNewDirection, onClose }: Props & {
+function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, initialDraft, llmConfig, onWatch, onUpdated, onNewDirection, onClose }: Props & {
   id: string; scopeKey: string; storage: Storage; onUpdated: (label: string) => void; onNewDirection: (message?: string) => void;
 }) {
   const prefix = storagePrefix(scopeKey), key = prefix + "session:" + id;
@@ -227,7 +266,14 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
     if (!lease.signal.aborted) setPersonalJobs(peekOpportunityLibrary().library.jobs);
   });
   const runtime = useAgentTaskRuntime(llmConfig ?? DEFAULT_LLM_CONFIG);
-  const [input, setInput] = useState("");
+  const [employerGoal, setEmployerGoal] = useState(() => isEmployerDiscoveryRequest(initialMessage) ? initialMessage : undefined);
+  const [employerMode, setEmployerMode] = useState(employerGoal !== undefined);
+  const draftKey = initialDraft && !session.messages.length ? JSON.stringify([scopeKey, rootScopeKey, initialDraft]) : undefined;
+  const [input, setInput] = useState(() => draftKey ? atlasDrafts.get(lease.signal)?.get(draftKey) ?? initialDraft ?? "" : "");
+  function editInput(value: string) {
+    setInput(value);
+    rememberAtlasDraft(lease.signal, draftKey, value === initialDraft ? undefined : value);
+  }
   const [busy, setBusy] = useState<Task>();
   const [error, setError] = useState("");
   const [edit, setEdit] = useState(false);
@@ -429,10 +475,19 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
   function send(raw: string) {
     const text = raw.trim();
     if (!text || operation.current) return;
+    if (isEmployerDiscoveryRequest(text)) {
+      setEmployerGoal(text); setEmployerMode(true); editInput("");
+      return;
+    }
     const newDirection = /^(?:(?:再|另外|另外再|请|帮我)\s*)*(?:新建|另开|另建|新开|开一个新|另开一个)(?:一个|一条)?(?:寻岗|找岗|搜索|求职)?方向[：:，,\s]*(.*)$/u.exec(text);
-    if (newDirection) { onNewDirection(newDirection[1]?.trim()); return; }
+    if (newDirection) {
+      onNewDirection(newDirection[1]?.trim());
+      rememberAtlasDraft(lease.signal, draftKey);
+      return;
+    }
     void run("理解需求", async signal => {
       message("user", text);
+      rememberAtlasDraft(lease.signal, draftKey);
       setInput(""); setEdit(false);
       const restore = /^(?:请|帮我)?(?:改回|恢复|还原|回到|退回)(?:到)?(?:上一版(?:条件)?|去|\s*[vV]?\s*(\d+)(?:版)?)(?:需求|条件)?[。！!\s]*$/u.exec(text);
       if (restore) { await restoreRevision(restore[1] ? Number(restore[1]) : undefined, signal); return; }
@@ -488,13 +543,16 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
   }
   const sendRef = useRef(send); sendRef.current = send;
   useEffect(() => {
-    if (!initialMessage?.trim() || state.current.messages.length) return;
+    if (!initialMessage?.trim() || isEmployerDiscoveryRequest(initialMessage) || state.current.messages.length) return;
     let mounted = true;
     queueMicrotask(() => { if (mounted) sendRef.current(initialMessage); });
     return () => { mounted = false; };
   }, [initialMessage]);
   const messagesEnd = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (initialDraft && !state.current.messages.length) composerRef.current?.focus();
+  }, [initialDraft]);
   useEffect(() => {
     const element = messagesEnd.current;
     if (element) element.scrollTop = element.scrollHeight;
@@ -550,7 +608,18 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
     "北京 AI Agent 应用开发，偏好弹性或远程",
     "深圳全栈工程师，不接受频繁出差",
   ];
-  return <div className="js-content">
+  return <>
+  <div className="ed-modes" role="group" aria-label="寻找方式">
+    <button type="button" aria-pressed={!employerMode} onClick={() => setEmployerMode(false)}>
+      <Search size={15} aria-hidden/>按岗位找</button>
+    <button type="button" aria-pressed={employerMode} disabled={!!busy} onClick={() => {
+      setEmployerGoal(current => current ?? ""); setEmployerMode(true);
+    }}><Building2 size={15} aria-hidden/>发现雇主</button>
+  </div>
+  {employerGoal !== undefined && <EmployerDiscoveryPanel key={employerGoal} initialGoal={employerGoal}
+    workspaceKey={"employer-discovery-" + id} rootScopeKey={rootScopeKey ?? scopeKey}
+    active={employerMode} storage={storage} model={model} modelLabel={runtime.label}/>}
+  {!employerMode && <div className="js-content">
     <div ref={messagesEnd} className="js-messages" data-empty={!session.messages.length ? "true" : "false"} aria-label="寻岗对话" aria-live="polite">
       {!session.messages.length && (
         <div className="js-empty-state">
@@ -561,7 +630,7 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
           {!intent && (
             <div className="js-quick-prompts" aria-label="示例表达">
               {quickPrompts.map(prompt => (
-                <button key={prompt} type="button" className="js-prompt-chip" disabled={!!busy} onClick={() => { setInput(prompt); composerRef.current?.focus(); }}>
+                <button key={prompt} type="button" className="js-prompt-chip" disabled={!!busy} onClick={() => { editInput(prompt); composerRef.current?.focus(); }}>
                   <ArrowUpRight size={12.5} aria-hidden="true" />{prompt}
                 </button>
               ))}
@@ -587,7 +656,7 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
         value={input}
         maxLength={4000}
         rows={2}
-        onChange={e => setInput(e.target.value)}
+        onChange={e => editInput(e.target.value)}
         onKeyDown={e => {
           if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -694,7 +763,7 @@ function Conversation({ id, scopeKey, rootScopeKey, storage, initialMessage, llm
         </article>;
       })}
     </section>}
-  </div>;
+  </div>}</>;
 }
 
 const splitTerms = (value: string) => [...new Set(value.split(/[、,，;；\n]/u).map(term => term.trim()).filter(Boolean))];

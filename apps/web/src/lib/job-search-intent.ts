@@ -3,6 +3,7 @@ import { JOB_SEARCH_PREVIEW_LIMITS, JobSearchRuleSchema, type JobSearchRule } fr
 import type { LlmConfig } from "@better-me/core";
 import { getChinaProvinces, getChinaCities } from "../components/atlas/china-regions";
 import { defaultFreeChatTaskClient } from "../services/free-chat-task-client";
+import { captureIdentityLease } from "./identity";
 import { understandingModelRuntime, type UnderstandingRuntime } from "../services/understanding-client";
 
 export type JobSearchIntent = { role: string; region: string; skills: string[]; rules: JobSearchRule[] };
@@ -301,16 +302,28 @@ async function modelEdits(selection: JobSearchModelSelection, intent: JobSearchI
 }
 
 /** Shared Host transport for one authorized turn. An identical request can reconcile its original task. */
-export async function requestJobSearchModelReply(prompt: string, selection: JobSearchModelSelection, signal?: AbortSignal, responseContract?: "job_search_comparison_v1"): Promise<string> {
+export async function requestJobSearchModelReply(prompt: string, selection: JobSearchModelSelection, signal?: AbortSignal, responseContract?: "job_search_comparison_v1" | "employer_discovery_v1"): Promise<string> {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([responseContract ?? "free_chat", prompt])));
   const id = "job-search-" + Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
   selection.assertSelected?.(); signal?.throwIfAborted();
-  const reply = await defaultFreeChatTaskClient.send({
-    responseContract, workspaceKey: selection.workspaceKey, rootScopeKey: selection.rootScopeKey ?? selection.workspaceKey, runtime: selection.runtime,
-    preferredRuntimeId: selection.preferredRuntimeId, messages: [{ id, role: "user", content: prompt }], signal,
-  });
-  selection.assertSelected?.(); signal?.throwIfAborted();
-  return reply.content;
+  const owner = responseContract === "employer_discovery_v1" && signal ? captureIdentityLease() : undefined;
+  let pending: string | undefined;
+  // Aborting the observer alone leaves the Host running. Pause only this isolated task under its original login.
+  function stop() {
+    if (pending && owner && !owner.signal.aborted) void defaultFreeChatTaskClient.pause(pending).catch(() => undefined);
+  }
+  if (owner) signal?.addEventListener("abort", stop, { once: true });
+  try {
+    const reply = await defaultFreeChatTaskClient.send({
+      responseContract, workspaceKey: selection.workspaceKey, rootScopeKey: selection.rootScopeKey ?? selection.workspaceKey, runtime: selection.runtime,
+      preferredRuntimeId: selection.preferredRuntimeId, messages: [{ id, role: "user", content: prompt }], signal,
+      ...(owner ? { onTask: (task: { id: string; ownerId: string; status: string }) => {
+        pending = task.ownerId === owner.ownerId && ["ready", "running"].includes(task.status) ? task.id : undefined;
+      } } : {}),
+    });
+    selection.assertSelected?.(); signal?.throwIfAborted();
+    return reply.content;
+  } finally { signal?.removeEventListener("abort", stop); }
 }
 
 export async function interpretJobSearchTurn(text: string, previous: JobSearchIntent | undefined, options: Options = {}): Promise<Turn> {

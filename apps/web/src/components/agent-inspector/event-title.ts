@@ -24,6 +24,7 @@ const operations = new Map<string, Translation>([
   ["free_chat", ["自由对话", "Conversation"]],
   ["experience_refine", ["经历润色", "Experience refinement"]],
   ["job_search_comparison", ["对比岗位", "Compare jobs"]],
+  ["employer_discovery", ["发现雇主", "Discover employers"]],
   ["resume_replacement", ["改写简历", "Rewrite resume"]],
   ["resume_candidate", ["生成简历候选", "Generate resume proposal"]],
   ["resume_candidate_bound", ["生成定向改写", "Generate targeted proposal"]],
