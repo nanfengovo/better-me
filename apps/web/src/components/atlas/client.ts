@@ -45,7 +45,7 @@ export async function readAtlasSnapshotDirect(endpoint: string, token: string, o
   return readAtlasSnapshotLegacy(endpoint, token, options);
 }
 
-export type AtlasPageOptions = { cursor?: string; pageIndex?: number; selectedJobIds?: readonly string[]; signal?: AbortSignal };
+export type AtlasPageOptions = NonNullable<Parameters<typeof queryJobPage>[3]>;
 export type AtlasPageResult = { summary: JobQueryResult; page: JobQueryResult; pageIndex?: number; geometry?: AtlasMapGeometry };
 
 /** Keep map/statistics on the base query; the list has its own genuine shared-query cursor. */
@@ -53,11 +53,11 @@ export function queryAtlasPage(data: AtlasDataset, query: JobQueryInput, options
   return atlasComputeAvailable() ? atlasCompute.queryPage(data, query, options, page) : queryAtlasPageDirect(data, query, options, page);
 }
 
-export async function queryAtlasPageDirect(data: AtlasDataset, query: JobQueryInput, options: QueryOptions = {}, { cursor, pageIndex, selectedJobIds, signal }: AtlasPageOptions = {}): Promise<AtlasPageResult> {
-  signal = atlasDatasetScope(data, signal).signal;
-  if (directBrowse.has(data)) return directBrowse.query(data, query, options, { cursor, pageIndex, selectedJobIds, signal });
+export async function queryAtlasPageDirect(data: AtlasDataset, query: JobQueryInput, options: QueryOptions = {}, page: AtlasPageOptions = {}): Promise<AtlasPageResult> {
+  const scopedPage = { ...page, signal: atlasDatasetScope(data, page.signal).signal };
+  if (directBrowse.has(data)) return directBrowse.query(data, query, options, scopedPage);
   if (isAtlasBrowseDataset(data)) throw new AtlasClientError("invalid-response", "岗位浏览会话已释放，请重新读取索引。");
-  return queryJobPage(data, query, options, { cursor, pageIndex, selectedJobIds, signal });
+  return queryJobPage(data, query, options, scopedPage);
 }
 
 export type AtlasJobAction = { sourceJobId: string; opportunityId?: string; title: string; jobTitle: string; company: string; text: string; url?: string; platform: string; observedAt?: string; sourcePublishedAt?: string; sourcePublishedText?: string };

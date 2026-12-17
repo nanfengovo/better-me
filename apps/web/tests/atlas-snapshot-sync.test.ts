@@ -390,3 +390,42 @@ test("a restored store replaces the worker baseline atomically and then resumes 
     assert.deepEqual(kinds, ["snapshot", "delta", "snapshot", "unchanged"]);
   } finally { client.dispose(); await server.close(); repo.close(); }
 });
+
+test("query recovery translates only the legacy location selector, preserving scope and summary", async t => {
+  const repo = openJobRepository(":memory:");
+  const browse = createAtlasBrowse(repo);
+  const seed = syntheticAtlas(4);
+  const context = { throwIfCancelled() {} } as ToolHandlerContext;
+  const calls: string[] = [];
+  let rejectAll = false;
+  const server = await mockServer(async (path, input) => {
+    if (path === "/api/v1/atlas/browse") return { value: await browse.read(input) };
+    assert.equal(path, "/api/v1/atlas/query");
+    calls.push(input.query.sort?.field ?? "default");
+    if (rejectAll) return { status: 403, raw: JSON.stringify({ error: { code: "invalid-input" } }) };
+    if (input.query.sort?.field === "companies" || input.page.selectedLocationIds) {
+      return { status: 400, raw: JSON.stringify({ ok: false, error: { code: "invalid-input", message: "hidden SERVICE_TOKEN" } }) };
+    }
+    return { value: await browse.query(input, context) };
+  });
+  const { client } = compute();
+  t.after(async () => { client.dispose(); await server.close(); repo.close(); });
+  await repo.importSnapshot(seed, opts("seed"));
+  const snapshot = await client.readSnapshot(server.endpoint, "synthetic-token", { view: "browse" });
+  await assert.rejects(client.queryPage(snapshot, { sort: { field: "companies" } }), e =>
+    e instanceof AtlasClientError && e.code === "query-rejected" && !e.message.includes("SERVICE_TOKEN"));
+  const selectedLocationIds = seed.jobs[0]!.locationIds;
+  const selectedJobIds = seed.jobs.slice(0, 2).map(job => job.id);
+  const query = { mapLevel: "location" as const, sort: { field: "updated" as const } };
+  const page = await client.queryPage(snapshot, query, {}, { selectedLocationIds, selectedJobIds, pageIndex: 0 });
+  assert.equal(page.summary.totalJobs, 4);
+  assert.deepEqual(page.page.items.map(item => item.job.id), [seed.jobs[0]!.id]);
+  const scoped = await client.queryPage(snapshot, { ...query, locationIds: seed.jobs[1]!.locationIds }, {}, { selectedLocationIds, selectedJobIds });
+  assert.equal(scoped.page.totalJobs, 0);
+  assert.equal(scoped.summary.totalJobs, 1);
+  assert.ok(calls.length <= 6, "legacy shape remembered only for this snapshot");
+  rejectAll = true;
+  const before = calls.length;
+  await assert.rejects(client.queryPage(snapshot, { sort: { field: "salary" } }, {}, { selectedLocationIds }), /403/);
+  assert.equal(calls.length, before + 1);
+});

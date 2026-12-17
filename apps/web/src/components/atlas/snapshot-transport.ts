@@ -58,8 +58,13 @@ export async function readAtlasEnvelope(endpoint: string, token: string, options
     return { supported: false };
   }
   if (!response.ok || response.redirected) {
-    const errorCode = [409, 422].includes(response.status) ? await readSmallToolError(response) : undefined;
+    const queryRejected = response.status === 400 && request.path === "/api/v1/atlas/query";
+    const errorCode = queryRejected || [409, 422].includes(response.status) ? await readSmallToolError(response) : undefined;
     void response.body?.cancel().catch(() => {});
+    signal?.throwIfAborted();
+    if (queryRejected && errorCode === "invalid-input") {
+      throw new AtlasClientError("query-rejected", "岗位服务无法识别这次查询条件（400）。可重新读取索引或重置筛选，已收录的岗位会保留。");
+    }
     if (errorCode === "budget-exceeded") throw new AtlasClientError("too-large", "公开岗位索引超过单次快照预算；服务仍在线。请缩小采集范围或升级增量读取方式。");
     if (errorCode === "stale-version") throw new AtlasClientError("stale-snapshot", "岗位浏览版本已过期，请重新读取索引；已入库岗位和历史证据不受影响。");
     throw new AtlasClientError("http-error", [401, 403].includes(response.status)

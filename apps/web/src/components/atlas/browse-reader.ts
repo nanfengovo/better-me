@@ -75,6 +75,9 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
       ? createAtlasBrowseIdbCache(readerOptions.idbFactory)
       : createAtlasBrowseIdbCache());
   const states = new Map<string, State>(), bindings = new WeakMap<AtlasDataset, AtlasBrowseBinding>();
+  // A legacy v1 service accepts query.locationIds but rejects the newer page selector.
+  // Bind that capability to the exact authorized snapshot, never the endpoint alone.
+  const legacyLocationSelection = new WeakSet<AtlasDataset>();
   const jobIdsCache = new WeakMap<AtlasDataset, ReadonlySet<string>>();
   const pendingCacheWrites = new Map<string, ReturnType<typeof setTimeout>>();
   function scheduleCacheWrite(entry: Parameters<AtlasBrowseCache["write"]>[0]) {
@@ -221,9 +224,29 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
     async query(data: AtlasDataset, query: JobQueryInput, options: QueryOptions, { signal, ...page }: AtlasPageOptions) {
       signal = atlasDatasetScope(data, signal).signal;
       const binding = bindings.get(data); if (!binding) throw invalid();
-      const parsed = BrowseQueryResultSchema.safeParse(await request(binding, "/api/v1/atlas/query", { snapshot: binding.id, query, options, page }, signal));
-      if (!parsed.success || parsed.data.summary.snapshotVersion !== data.revision || parsed.data.page.snapshotVersion !== data.revision) throw invalid();
-      return parsed.data;
+      const read = async (filters: JobQueryInput, selection: typeof page) => {
+        signal?.throwIfAborted();
+        const raw = await request(binding, "/api/v1/atlas/query", { snapshot: binding.id, query: filters, options, page: selection }, signal);
+        const parsed = BrowseQueryResultSchema.safeParse(raw);
+        if (!parsed.success || parsed.data.summary.snapshotVersion !== data.revision || parsed.data.page.snapshotVersion !== data.revision) throw invalid();
+        return parsed.data;
+      };
+      const { selectedLocationIds, ...legacyPage } = page;
+      if (!selectedLocationIds) return read(query, page);
+      if (!legacyLocationSelection.has(data)) {
+        try { return await read(query, page); }
+        catch (error) {
+          if (!(error instanceof AtlasClientError && error.code === "query-rejected")) throw error;
+        }
+      }
+      // Keep the full map separate from the filtered page. Never drop the location
+      // constraint or combine results from two revisions while translating it.
+      const { summary } = await read(query, {});
+      const allowed = summary.normalizedQuery.locationIds && new Set(summary.normalizedQuery.locationIds);
+      const locationIds = [...new Set(selectedLocationIds)].filter(id => !allowed || allowed.has(id)).sort();
+      const selected = await read({ ...query, locationIds }, legacyPage);
+      legacyLocationSelection.add(data);
+      return { ...selected, summary };
     },
     async penetration(data: AtlasDataset, text: string, signal: AbortSignal): Promise<string[]> {
       signal = atlasDatasetScope(data, signal).signal;
