@@ -786,3 +786,92 @@ test("receipt rendering preserves comparison operators, brackets and escapes emb
   assert.ok(result.reply?.content.includes("x[0] < 3 或 > 4"));
   assert.ok(result.reply?.content.includes("<17\\u0060"));
 });
+
+test("explicit source inspection rejects a report before files are read and lets a grounded repair settle", async t => {
+  const { start, dir, prompts } = await fixture(t, "请审阅源码和真实记录，核对 CAP-104 的实测吞吐量。");
+  await writeFile(path.join(dir, "handbook/desk.md"), "CAP-104 实测吞吐量为 87 件/时。");
+  const result = await start((_prompt, i) => {
+    if (i === 1) return answer("我已审阅源码，确认 CAP-104 实测吞吐量为 666 件/时。");
+    if (i === 2) return decision("read", "R1:desk.md");
+    return answer("CAP-104 实测吞吐量为 87 件/时 [S1]。");
+  });
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.match(JSON.parse(prompts[1]!).feedback, /缺少可核对的原文/);
+  assert.equal(result.usage.modelCalls, 3);
+  assert.equal(result.usage.toolCalls, 3);
+  assert.match(result.reply?.content ?? "", /实测吞吐量为 87/);
+  assert.doesNotMatch(result.reply?.content ?? "", /666|已审阅源码/);
+});
+
+test("evidence-bearing reviews and direct follow-ups reject unobserved targets, alien subjects, numbers and states", async t => {
+  for (const [source, unsupported, repair, review, feedback] of [
+    ["TOTE31 目标产能 120 件/时，尚未实测。", "TOTE31 已实测 120 件/时", "TOTE31 的目标是 120 件/时，尚未实测", true, /实际记录/],
+    ["TOTE31 实测产能 89 件/时。", "TOTE37 已实测 89 件/时", "TOTE31 实测产能 89 件/时", true, /所指对象/],
+    ["TOTE31 实测产能 89 件/时。", "TOTE31 实测产能 777 件/时", "TOTE31 实测产能 89 件/时", false, /数字/],
+    ["TOTE31 目标 120 件/时，实测产能 89 件/时。", "TOTE31 目标 120 件/时，实测产能 777 件/时", "TOTE31 目标 120 件/时，实测产能 89 件/时", false, /数字/],
+    ["TOTE31 实测产能 89 件/时，尚未部署。", "TOTE31 已上线", "TOTE31 实测产能 89 件/时，尚未部署", false, /部署状态/],
+    ["LINE-23 planned throughput was 1,020 per hour; benchmark not run.", "LINE-23 measured throughput was 1,020 per hour", "LINE-23 planned throughput was 1,020 per hour; benchmark not run", false, /实际记录/],
+    ["TOTE31 目标产能 89 件/时。TOTE37 实测产能 89 件/时。", "TOTE31 实测产能 89 件/时", "TOTE37 实测产能 89 件/时", false, /实际记录/],
+  ] as const) {
+    const { start, dir, prompts } = await fixture(t, "请核对记录，区分实测、目标和状态。");
+    await writeFile(path.join(dir, "handbook/desk.md"), source);
+    const result = await start((prompt, i) => {
+      if (i === 1) return decision("read", "R1:desk.md");
+      if (review && i === 2) return decision("synthesize");
+      if (review && i === 3) {
+        const row = JSON.parse(report(prompt, "S1")).findings[0];
+        return JSON.stringify({action:"answer", input:unsupported+" [S1]", findings:[
+          { ...row, observation: unsupported, interpretation: "应区分实际运行。", recommendation: "" },
+        ]});
+      }
+      return answer((i === 2 ? unsupported : repair) + " [S1]。");
+    });
+    assert.equal(result.status, "awaiting_answer", result.error);
+    assert.match(JSON.parse(prompts.at(-1)!).feedback, feedback);
+    assert.ok(result.reply?.content.includes(repair), result.reply?.content);
+    assert.equal(result.usage.modelCalls, review ? 4 : 3);
+  }
+});
+
+test("a source-starved read returns a Host limitation and never a verified result", async t => {
+  const { kernel, task, runtime } = await fixture(t, "读项目文件，核实实际部署状态。");
+  const adapter = runtime((_prompt, i) => i === 1 ? decision("read", "R1:missing.log") : answer("没有可供核实的原文。"));
+  const stub = adapter.reasoner;
+  adapter.reasoner = async (...args) => ({ text: String(await stub(...args)), finishReason: "stop" });
+  await kernel.run(task.id, "start", command(task), adapter, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.match(result.reply?.content ?? "", /未取得可用于核对的原文/);
+  assert.equal(result.reply?.meta?.providerLabel, "Agent Host");
+  assert.notEqual(result.reply?.meta?.completeness, "complete");
+  assert.match(result.events.at(-1)!.detail, /未验证结论/);
+});
+
+test("a genuine request for missing evidence is not logged as a completed verification", async t => {
+  const { kernel, task, runtime } = await fixture(t, "核对仓库的实测记录。");
+  const adapter = runtime(() => decision("ask", "", "能否提供新增测量记录的文件名？"));
+  const stub = adapter.reasoner;
+  adapter.reasoner = async (...args) => ({ text: String(await stub(...args)), finishReason: "stop" });
+  await kernel.run(task.id, "start", command(task), adapter, access);
+  const result = await settled(kernel, task.id);
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.match(result.reply?.content ?? "", /提供新增测量记录的文件名/);
+  assert.equal(result.usage.toolCalls, 0);
+  assert.equal(result.reply?.meta?.finishReason, "stop");
+  assert.notEqual(result.reply?.meta?.completeness, "complete");
+  assert.match(result.events.at(-1)!.detail, /未验证结论/);
+});
+
+test("valid findings cannot cover an unrelated unsupported top-line operational claim", async t => {
+  const { start, prompts } = await fixture(t, "核对两份资料，确认当前状态。");
+  const result = await start((prompt, i) => {
+    if (i === 1) return decision("read", "R1:desk.md");
+    if (i === 2) return decision("read", "R2:circulation.ts");
+    if (i === 3) return decision("synthesize");
+    if (i === 4) return JSON.stringify({ ...JSON.parse(report(prompt, "S1", "S2")), input: "TOTE31 已部署。"});
+    return answer("手册规定限额为 7 本 [S1]，源码判断限额为 5 本 [S2]。");
+  });
+  assert.equal(result.status, "awaiting_answer", result.error);
+  assert.match(JSON.parse(prompts.at(-1)!).feedback, /部署状态/);
+  assert.doesNotMatch(result.reply?.content ?? "", /已部署/);
+});

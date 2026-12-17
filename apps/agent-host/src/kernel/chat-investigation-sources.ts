@@ -3,7 +3,7 @@ import type { AgentChatContext, UnderstandingGrant } from "@better-me/agent-cont
 import { digest } from "../tasks/evidence.js";
 import { EvidenceAccessError, type EvidenceRequest, type EvidenceResult } from "../understanding/evidence-broker.js";
 import type { ConversationExecutionHost } from "./conversation-executor.js";
-import { event, fail, type AnyStore } from "./kernel-helpers.js";
+import { event, fail, recordToolResult, type AnyStore } from "./kernel-helpers.js";
 
 export type ChatProjectRef = NonNullable<AgentChatContext["investigation"]>["projects"][number];
 export type ChatSourceRequest = Pick<EvidenceRequest, "operation" | "path" | "query" | "startLine" | "endLine" | "sample" | "maxEvidenceFiles"> & { root: string };
@@ -129,11 +129,12 @@ export async function openChatInvestigationSources(
     const index = byId.get(root);
     if (index === undefined || !["list", "search", "read", "profile"].includes(operation)) fail("investigation_source_denied", 403);
     let grant: UnderstandingGrant | undefined;
-    await host.checkedAny(async s => {
+    const admitted = await host.checkedAny(async s => {
       grant = (await resolve(s))[index];
       await host.reserve(s, "tool");
       event(s.task, "tool_call", "Local project " + (sample ? "survey" : operation) + " · " + root);
     });
+    const resultOf = admitted.task.events.at(-1)!.sequence;
     const request: EvidenceRequest = { operation, path, query, startLine, endLine };
     if (sample && operation === "search") Object.assign(request, {sample, maxEvidenceFiles});
     if (operation === "read") request.length = 4000;
@@ -161,7 +162,7 @@ export async function openChatInvestigationSources(
     }
     await host.checkedAny(async s => {
       await checkInStore(s);
-      event(s.task, "tool_result", result.error ? "Local project operation rejected." :
+      recordToolResult(s, resultOf, result.error ? "failed" : "ok", result.error ? "Local project operation rejected." :
         "Local project " + operation + " · " + root + " · " + (result.profileLines?.length ?? result.entries?.length ?? result.evidence.length));
     });
     return result;

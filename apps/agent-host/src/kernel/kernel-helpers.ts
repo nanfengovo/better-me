@@ -156,6 +156,12 @@ export function event(t: AgentTask, kind: CareerTaskEvent["kind"], detail: strin
   t.events.push({ sequence: (t.events.at(-1)?.sequence ?? 0) + 1, at: date(), kind, detail, ...(chatActivity ? { chatActivity } : {}) });
 }
 
+/** The executor observed this action's outcome; do not reconstruct it from display text. */
+export function recordToolResult(s: AnyStore, resultOf: number, outcome: "ok" | "failed", detail: string) {
+  event(s.task, "tool_result", detail);
+  s.task.events.at(-1)!.trace = { generation: s.runGeneration, resultOf, outcome };
+}
+
 export function stage(t: AgentTask, status: CareerTask["status"], code?: string) {
   if (isCareerTask(t) && t.workflow && t.status === "running" && status !== "awaiting_review") {
     // Partially checked previews cannot be carried into a new generation.

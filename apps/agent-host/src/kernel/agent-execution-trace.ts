@@ -188,7 +188,11 @@ export function recordAgentTrace(s: AnyStore) {
       trace.call = task.usage.toolCalls || undefined;
       trace.parentSequence = model?.sequence ?? started?.sequence;
     } else if (entry.kind === "tool_result" || entry.kind === "stopped") {
-      const start = pendingCall(events, index, entry.kind === "tool_result");
+      const explicit = entry.kind === "tool_result" ? trace.resultOf : undefined;
+      const start = explicit === undefined ? pendingCall(events, index, entry.kind === "tool_result") :
+        events.find(item => item.sequence === explicit && item.sequence < entry.sequence &&
+          item.kind === "tool_call" && item.trace?.generation === s.runGeneration);
+      if (!start && explicit !== undefined) delete trace.resultOf;
       if (start) {
         trace.parentSequence = trace.resultOf = start.sequence;
         trace.phase = start.trace?.phase;
@@ -197,9 +201,11 @@ export function recordAgentTrace(s: AnyStore) {
         const ms = Date.parse(entry.at) - Date.parse(start.at);
         if (Number.isFinite(ms) && ms >= 0) trace.elapsedMs = ms;
         if (entry.kind === "stopped") trace.outcome = task.status === "failed" ? "failed" : "incomplete";
-        else {
-          trace.outcome ??= recent?.call === trace.call && recent?.result?.error ? "failed" : "ok";
-          if (recent?.call === trace.call && Array.isArray(recent?.evidenceIds)) {
+        else if (explicit === undefined && trace.call !== undefined && recent?.call === trace.call) {
+          // For old producers only, use a correlated structured observation.
+          // A result event by itself says nothing about whether the action worked.
+          if (recent.result) trace.outcome ??= recent.result.error ? "failed" : "ok";
+          if (Array.isArray(recent.evidenceIds)) {
             trace.sourceIds = recent.evidenceIds.filter(evidenceId).slice(0, 1000);
           }
         }

@@ -14,7 +14,7 @@ export async function publishConversationReply(
   id: string,
   host: ConversationExecutionHost,
   decision: z.infer<typeof FreeChatReplyDecisionSchema>,
-  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources }: {
+  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources, verificationOutcome }: {
     verifyLocalSources?: (store: import("./kernel-helpers.js").AnyStore) => Promise<void>;
     observation?: ProviderObservation;
     finishReason?: string;
@@ -22,6 +22,7 @@ export async function publishConversationReply(
     verifiedCriteria?: number;
     refinementReply?: WritingReply;
     fromHost?: boolean;
+    verificationOutcome?: "insufficient_evidence";
   },
 ): Promise<void> {
   await host.checkedAny(async s => {
@@ -68,7 +69,7 @@ export async function publishConversationReply(
         observedAt: date(),
         taskId: current.id,
         ...(runTrace ? { runTrace: { ...runTrace, localTiming: observation?.localTiming, modelDurationMs: effectiveDurationMs, inputTokens: observation?.inputTokens, outputTokens: observation?.outputTokens, ...(contextBudget ? { contextBudget } : {}) } } : {}),
-        ...(finishReason ? { finishReason, ...(["stop", "end_turn"].includes(finishReason) ? { completeness: "complete" as const } : {}) } : {}),
+        ...(finishReason ? { finishReason, ...(!verificationOutcome && ["stop", "end_turn"].includes(finishReason) ? { completeness: "complete" as const } : {}) } : {}),
         ...(observation?.effort ? { effort: observation.effort } : {}),
         ...(isAntigravity && effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {}),
         ...(isAntigravity && observation?.executionSummary ? { executionSummary: observation.executionSummary } : {}),
@@ -84,8 +85,10 @@ export async function publishConversationReply(
     if (current.kind === "experience_refine") current.refinementReply = refinementReply;
     delete current.partialOutput;
     hold(s, "awaiting_answer");
-    event(current, "decision", verifyLocalSources
-      ? "已完成本轮只读核对，未写入档案或简历。"
-      : "Conversation reply ready; no tool, resume write or fact adoption executed. Next turn requires explicit user input.");
+    event(current, "decision", verificationOutcome === "insufficient_evidence"
+      ? "本轮缺少可核对的证据，未验证结论。"
+      : verifyLocalSources
+        ? "已完成本轮只读核对，未写入档案或简历。"
+        : "Conversation reply ready; no tool, resume write or fact adoption executed. Next turn requires explicit user input.");
   });
 }

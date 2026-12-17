@@ -4,7 +4,7 @@ import { providerJournalFields } from "../tasks/provider-observation.js";
 import { executeTransform, EXECUTION_PROFILE } from "../capabilities/sandbox.js";
 import { traceModelInput, traceModelReturn } from "./agent-execution-trace.js";
 import type { ConversationExecutionHost } from "./conversation-executor.js";
-import { event, fail } from "./kernel-helpers.js";
+import { event, fail, recordToolResult } from "./kernel-helpers.js";
 import { modelFinishReason, modelOutputIncomplete, modelOutputText } from "./model-protocol.js";
 import type { ChatInvestigationSources, ChatSourceEvidence } from "./chat-investigation-sources.js";
 import type { ComputationTests, ComputationRequest } from "./chat-investigation-protocol.js";
@@ -107,8 +107,8 @@ export async function runCalculation(
   }
   const tool = "T" + digest([EXECUTION_PROFILE, rule, code, checks, ...(unit ? [unit] : [])]).slice(0,12);
   if (previous && tool !== previous.tool) return "工具版本不符，不能复用。";
-  async function run(input: unknown, label: string) {
-    await host.checkedAny(async s => {
+  async function run(input: unknown, label: string, expected?: string) {
+    const admitted = await host.checkedAny(async s => {
       await source.checkInStore(s);
       const available = await host.effectiveAvailable(s);
       if (available.modelCalls < 1 || (available.toolCalls ?? 0) < publicationReads + remaining) {
@@ -120,21 +120,25 @@ export async function runCalculation(
       event(s.task, "tool_call", "隔离计算 · " + label);
     });
     if (insufficient) return undefined;
+    const resultOf = admitted.task.events.at(-1)!.sequence;
     const output = await executeTransform(code!, input, host.signal).catch(() => undefined);
     await source.check();
     const scalar = typeof output === "number" && Number.isFinite(output) ||
       typeof output === "boolean" || typeof output === "string" && !!output.trim() && output.length <= 480;
+    const value = scalar ? String(output) : undefined;
+    const matches = value !== undefined && (expected === undefined || value === expected);
     await host.checkedAny(async s => {
       await source.checkInStore(s);
-      event(s.task, "tool_result", scalar ? "已返回计算值，待核对。" : "未获得有效计算值。");
+      recordToolResult(s, resultOf, matches ? "ok" : "failed", value === undefined ? "未获得有效计算值。" :
+        matches ? (expected === undefined ? "已返回计算值，待核对。" : "计算值与核对值一致。") : "计算值与核对值不一致。");
     });
-    return scalar ? String(output) : undefined;
+    return matches ? value : undefined;
   }
   for (const [index, check] of checks.entries()) {
-    if (await run(check.passages, "样例 " + (index + 1)) !== check.expected) return insufficient ? exhausted : "未通过样例 " + (index + 1) + "，已拒绝该工具。";
+    if (await run(check.passages, "样例 " + (index + 1), check.expected) === undefined) return insufficient ? exhausted : "未通过样例 " + (index + 1) + "，已拒绝该工具。";
   }
   const value = await run(passages, "已选片段");
-  if (value === undefined || value !== await run(passages, "独立环境复算")) return insufficient ? exhausted : "计算结果无效或不一致，已拒绝该工具。";
+  if (value === undefined || await run(passages, "独立环境复算", value) === undefined) return insufficient ? exhausted : "计算结果无效或不一致，已拒绝该工具。";
   if (host.signal.aborted) fail("stale_task_turn");
   return { tool, rule, unit, source: code, refs, value, checks };
 }

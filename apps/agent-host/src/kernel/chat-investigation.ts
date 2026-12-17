@@ -8,6 +8,7 @@ import { event, fail } from "./kernel-helpers.js";
 import { modelFinishReason, modelOutputIncomplete, modelOutputText } from "./model-protocol.js";
 import { openChatInvestigationSources, type ChatInvestigationSources, type ChatSourceEvidence } from "./chat-investigation-sources.js";
 import { runCalculation } from "./chat-investigation-compute.js";
+import { acknowledgesEvidenceLimit, claimsInspection, expectsSourceEvidence, investigationClaimGap } from "./chat-investigation-claims.js";
 import { calculationConcerns, parseInvestigation, type InvestigationChoice } from "./chat-investigation-protocol.js";
 import { investigationInput, investigationMaterials, observations, type Observation } from "./chat-investigation-context.js";
 
@@ -127,6 +128,7 @@ export async function runChatInvestigation(
   const effectiveWindow = window ?? (externalAllowed ? DEEP_EXTERNAL_INVESTIGATION_WINDOW : LOCAL_CHAT_WINDOW);
   const source = await openChatInvestigationSources(host, binding.projects);
   const materials = investigationMaterials(task, host.investigationTrial);
+  const needsSource = expectsSourceEvidence(materials.latestRequest);
   const snapshot = await (host.inspectAny ?? host.checkedAny)(() => false);
   const past = observations(snapshot.recent, task.turn);
   const verified: ChatSourceEvidence[] = [];
@@ -225,7 +227,22 @@ export async function runChatInvestigation(
       }
       const refs = citedFindings(choice.input, input.selected);
       const missing = input.calculations.flatMap(r => r.refs).filter(id => !refs?.some(v => v.key === id));
-      if (parsed?.success && "gap" in parsed && parsed.gap) {
+      // An explicit request to examine sources cannot be fulfilled by
+      // a model's unsupported claim that it already checked them.
+      const asksForInput = choice.action === "ask" && !claimsInspection(choice.input) && !investigationClaimGap(choice.input, []);
+      if (needsSource && !visible.length && !asksForInput) {
+        const attemptedRead = past.some(item => ["read", "search", "survey"].includes(item.choice.action));
+        if (parsed?.success && (close || (attemptedRead && acknowledgesEvidenceLimit(choice.input)))) {
+          await source.verify(held);
+          return publishConversationReply(task.id, host, {
+            kind: "reply",
+            content: /\p{Script=Han}/u.test(materials.latestRequest)
+              ? "本轮未取得可用于核对的原文，暂不能确认请求中的结论。你可以指定文件，或调整检索范围后再继续。"
+              : "I did not obtain source text that could verify this. You can specify a file or adjust the scope so I can check again.",
+          }, { fromHost: true, verificationOutcome: "insufficient_evidence", verifyLocalSources: source.checkInStore });
+        }
+        step.warning = "本轮缺少可核对的原文。先查询用户指定的信息，再据原文回答；证据不足则明确说明缺口。";
+      } else if (parsed?.success && "gap" in parsed && parsed.gap) {
         step.warning = parsed.gap;
       } else if (missing.length) {
         step.warning = "对照计算所用片段并补齐出处 " + [...new Set(missing)].map(id => "[" + id + "]").join(" ");
@@ -275,7 +292,9 @@ export async function runChatInvestigation(
           (reopened ? "综合后请求补查 " + reopened + " 次。" : "") + (calculations ? "隔离计算 " + calculations + " 次，仅针对所选片段，通过样例与复算，规则适用性仍需核对。" : "") + reason + "只读调查，未运行项目测试。" : "";
         return publishConversationReply(task.id, host, {
           kind: "reply", content: result.join("\n\n") + note + (lines.length ? "\n\n" + lines.join("\n") : ""),
-        }, { observation: fields.providerObservation, fromHost: hostOnly || receipts.length > 0, finishReason, verifyLocalSources: source.checkInStore });
+        }, { observation: fields.providerObservation, fromHost: hostOnly || receipts.length > 0, finishReason,
+          ...(needsSource && !visible.length ? { verificationOutcome: "insufficient_evidence" as const } : {}),
+          verifyLocalSources: source.checkInStore });
       }
     } else if (choice.action === "compute") {
       if (!input.canCompute || !binding.allowComputation) fail("invalid_chat_investigation", 422);

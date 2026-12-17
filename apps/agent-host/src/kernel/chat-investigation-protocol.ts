@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { investigationClaimGap } from "./chat-investigation-claims.js";
 
 // The model decides what (if anything) needs checking. It never supplies a
 // grant, absolute path, handler, attribution, progress count or side effect.
@@ -87,8 +88,8 @@ const investigationFindings = (labels: string[]) => z.object({
   input: z.string().trim().min(1).max(16000),
 }).strict();
 
-// Verify known alphanumeric identifiers, not semantic entailment. Consecutive
-// citations form one group. Independent claims cannot borrow one another's refs.
+// Check references and narrow literal fact floors, not general entailment.
+// Consecutive citations form one group. Independent claims cannot borrow refs.
 function attributionChecker(selected: VisiblePassage[]) {
   const identifiers = (text: string) => new Set((text.match(/[A-Za-z][A-Za-z0-9_-]{2,63}/gu) ?? [])
     .filter(id => /[A-Za-z]\d/u.test(id) && !/^[SMR]\d+$/u.test(id)));
@@ -100,6 +101,8 @@ function attributionChecker(selected: VisiblePassage[]) {
     }
   }
 
+  const excerpts = new Map(selected.map(({key, source}) => [key, source.excerpt]));
+
   function check(text: string, refs: string[]) {
     for (const id of identifiers(text)) {
       const found = locations.get(id);
@@ -107,6 +110,10 @@ function attributionChecker(selected: VisiblePassage[]) {
         return "本项引用中没有对应标识 " + id + "。请在该句标注实际来源，多条依据请连续列出。";
       }
     }
+    if (refs.length || selected.length) return investigationClaimGap(text, refs.flatMap(key => {
+      const excerpt = excerpts.get(key);
+      return excerpt === undefined ? [] : [excerpt];
+    }));
   }
 
   return (text: string, anchors: string[] = []) => {
@@ -211,7 +218,7 @@ export function investigationProtocol(mode: "choose" | "follow" | "focus" | "rev
       ...(canCompute && mode !== "close" ? [
         "片段需要计算时可选 compute。target 只填可见证据编号如 S1 或 S1,S2。input 写计算规则，不抄数据。Host 将另行设计独立测试和生成函数。输入均为原文片段数组，输出单值。可用已有 T 编号作为 input 复用本轮工具。计算只验证样例，请核对适用性并引用所有输入。",
       ] : []),
-      "每条带标识的独立陈述紧跟自己的依据，多条依据可连续写 [S1] [S2]。",
+      "每条带标识的独立陈述紧跟自己的依据，多条依据可连续写 [S1] [S2]。实测、通过、完成与部署只写引用明确支持的对象和数字。只有目标或计划时，说明尚未核实。",
       summary && labels.length
         ? "交付时选 answer（仅需本人决定才 ask）。针对同一对象，先核对各来源的数值含义、适用条件和变动方向，再用修正后的事实检验原假设。结论须与逐项依据一致，资料不足就保留未知。input 写结构化总体诊断（含定位判断、最高优硬伤/一致性对账、被低估或遗漏的核心工程能力、按岗位方向的项目取舍及个人职责/仿真/未提交代码边界；凡提及片段中的具体标识须紧跟对应 [S#]）。findings 每项选择确实支持判断的 source，跨来源可加 supporting 数组：observation 写具体条件和原文事实，interpretation 对照用户材料解释差距与面试价值，recommendation 给出可直接采用的具体改写方案。"
         : summary ? "answer 的 input 写完整判断和建议，target 留空。关键资料缺失时可 ask。"
