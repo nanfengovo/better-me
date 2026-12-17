@@ -509,7 +509,7 @@ test("App-wide fast-scroll compositor hardening keeps promoted scrollports opaqu
   assert.match(atlasCraftCss, /background-attachment\s*:\s*local/);
   assert.match(
     atlasCraftCss,
-    /\.atlas-workspace\.atlas-experience\.atlas-command-center:is\(\[data-pane-layout="wide"\],\s*\[data-pane-layout="medium"\]\)\s*\{\s*overflow:\s*hidden;\s*\}/,
+    /\.atlas-workspace\.atlas-experience\.atlas-command-center:is\(\[data-pane-layout="wide"\],\s*\[data-pane-layout="medium"\]\)\s*\{[^}]*overflow-x:\s*clip;\s*overflow-y:\s*auto;\s*\}/,
   );
 
   // 4. Occluded widget stacks & idle Dock layers are culled, unfocused format toolbars skip layout, and folded experiences use content-visibility: hidden
