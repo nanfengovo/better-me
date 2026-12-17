@@ -62,7 +62,7 @@ import { jdBrowserCleanupTracker } from "../lib/jd-browser-cleanup";
 import { SourcePublicationBadges } from "./atlas/JobSourceBadges";
 import {useBetterMeAgent} from "../lib/betterme-agent/react";
 import {useAgentRouting} from "../lib/agent-routing";
-import {defaultJdMatchTaskClient} from "../services/jd-match-task-client";
+import {defaultJdMatchTaskClient, jdEvidenceCoverage} from "../services/jd-match-task-client";
 import {useAgentTaskRuntime} from "../lib/agent-task-runtime";
 import {defaultJdOcrTaskClient,ocrManifest} from "../services/jd-ocr-task-client";
 import type {JdOcrTask} from "@better-me/agent-contracts";
@@ -183,7 +183,7 @@ export function JdMatchModal({
   const cleanupStatus = useSyncExternalStore(jdBrowserCleanupTracker.subscribe, jdBrowserCleanupTracker.getSnapshot, jdBrowserCleanupTracker.getSnapshot);
   const [draftStatus, setDraftStatus] = useState(t("JD 文字与来源保存在此浏览器", "JD text and sources are stored in this browser"));
   const [loading, setLoading] = useState(false);
-  const [report, setReport] = useState<JdMatchReport | null>(null);
+  const [report, setReport] = useState<(JdMatchReport & { hardGaps: string[] }) | null>(null);
   const [restoredReport,setRestoredReport]=useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorSource, setErrorSource] = useState<"link" | "other">("other");
@@ -219,7 +219,7 @@ export function JdMatchModal({
     const timer=setTimeout(()=>{
       void defaultJdMatchTaskClient.findReport({workspaceKey:canonicalWorkspace,rootScopeKey:canonicalWorkspace,rawJd:jdText,resume,personalStatements,signal:observer.signal,
         runtime:taskRuntime.runtime,preferredRuntimeId:taskRuntime.preferredRuntimeId,
-      }).then(cached=>{if(!observer.signal.aborted&&version===requestVersion.current&&cached?.report){setReport(cached.report);setRestoredReport(true);}})
+      }).then(cached=>{if(!observer.signal.aborted&&version===requestVersion.current&&cached?.report){setReport({ ...cached.report, hardGaps: jdEvidenceCoverage(cached.task.result?.proposals ?? [], cached.task.structuredJd.requirements).hardGaps });setRestoredReport(true);}})
         .catch(failure=>{if(!observer.signal.aborted&&version===requestVersion.current)setError(failure instanceof Error?failure.message:"无法读取上次报告；没有重新推理。");});
     },250);
     return ()=>{clearTimeout(timer);observer.abort();};
@@ -724,7 +724,10 @@ export function JdMatchModal({
       });
       if (version !== requestVersion.current) return;
       taskRuntime.assertSelected();
-      setReport(res.report);
+      if (!res.task?.structuredJd?.requirements) {
+        throw new Error(t("缺少原任务的核对回执，暂不展示报告。请刷新原任务，无需重新生成。", "The task receipt is missing. Refresh the original task to view this report without regenerating it."));
+      }
+      setReport({ ...res.report, hardGaps: jdEvidenceCoverage(res.task.result?.proposals ?? [], res.task.structuredJd.requirements).hardGaps });
     } catch (err) {
       if (version !== requestVersion.current) return;
       setError(err instanceof Error ? err.message : t("分析匹配失败，请检查网络或配置。", "Match analysis failed. Check your connection or configuration."));
@@ -740,7 +743,7 @@ export function JdMatchModal({
     setLinkFailure(null);
     const version = requestVersion.current;
     const text = `# BetterMe 岗位材料匹配参考报告
-AI 文本参考评分：${report.matchScore} / 100
+${report.hardGaps.length ? "硬性要求待核对\n" + report.hardGaps.map(item => "- " + item).join("\n") + "\n" : ""}AI 文本参考评分：${report.matchScore} / 100
 比较当前选择的简历内容${personalStatements?.length ? "、已确认的本人陈述" : ""}与岗位文本，不是能力认证或录用概率；缺少佐证的要求仍需核对。
 AI 结论与改写均待核实。引用对应原文，不代表改写中的技能、数字、职责或业务场景已确认。
 总体评价：${report.scoreSummary}
@@ -1133,6 +1136,13 @@ ${report.interviewDefenseTips.map((tip) => `- ${tip}`).join("\n")}
           )}
           {report && readiness.ready && (
             <div className="space-y-5 animate-in fade-in slide-in-from-bottom-2 duration-200">
+              {report.hardGaps.length > 0 && (
+                <section aria-label={t("硬性要求待核对", "Requirements needing evidence")} className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+                  <h3 className="font-semibold">{t("硬性要求待核对", "Requirements needing evidence")}</h3>
+                  <ul className="mt-1 list-disc pl-5">{report.hardGaps.map(item => <li key={item}>{item}</li>)}</ul>
+                  <p className="mt-1 text-xs">{t("当前材料缺少对应经历。投递前请先核对这些要求。", "Check these requirements before applying. The selected material lacks supporting experience.")}</p>
+                </section>
+              )}
               {/* Score & Summary Banner */}
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200/90 bg-emerald-50/70 p-5 shadow-xs">
                 <div className="flex items-center gap-4">

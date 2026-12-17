@@ -88,15 +88,18 @@ test("English AI configuration preserves unsaved model/key and exact saved value
 test("English matching UI shares original Chinese material with its task and preserves a pending report across locale switches", async t => {
   const snapshot = structuredClone(resume);
   const calls: Parameters<typeof defaultJdMatchTaskClient.report>[0][] = [];
-  let finish!: (value: {report:JdMatchReport}) => void;
+  type FixtureReceipt = { report: JdMatchReport; task: { structuredJd: { requirements: string[] }; result: { proposals: [] } } };
+  let finish!: (value: FixtureReceipt) => void;
   globalThis.fetch = async () => { throw new Error("Locale rendering must not call a model endpoint directly"); };
   t.mock.method(defaultJdMatchTaskClient,"report", async (params:Parameters<typeof defaultJdMatchTaskClient.report>[0]) => {
     calls.push(params);
-    return new Promise<{report:JdMatchReport}>(resolve => { finish=resolve; });
+    return new Promise<FixtureReceipt>(resolve => { finish=resolve; });
   });
   await mount(h(JdMatchModal, { isOpen: true, resume, llmConfig: config, initialText: jd, onClose() {}, onOpenConfig() {}, onOpenNetworkSettings() {} }));
   assert.equal((dom.document.getElementById("jd-text") as unknown as HTMLTextAreaElement).value, jd);
   assert.equal(calls.length,0,"opening the modal must not dispatch an analysis");
+  assert.match(dom.document.body.textContent ?? "", /Check this job against my private preferences/);
+  assert.doesNotMatch(dom.document.body.textContent ?? "", /用我的私有偏好核对岗位/);
   await click("Share current resume & create report");
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0]!.resume,resume);
@@ -105,11 +108,28 @@ test("English matching UI shares original Chinese material with its task and pre
   assert.equal(calls[0]!.rootScopeKey,calls[0]!.workspaceKey);
   await click("fixture-zh"); await click("fixture-en");
   assert.equal(calls.length, 1, "UI translation must not restart analysis");
-  await flush(() => finish({report:{matchScore:60,scoreSummary:"合成中文报告原文，保持原样。",matchingStrengths:["合成匹配依据"],missingGaps:[],tailoredSuggestions:[],unverifiedSuggestionCount:0,interviewDefenseTips:["合成中文追问"]}}));
+  await flush(() => finish({task:{structuredJd:{requirements:[]},result:{proposals:[]}},report:{matchScore:60,scoreSummary:"合成中文报告原文，保持原样。",matchingStrengths:["合成匹配依据"],missingGaps:[],tailoredSuggestions:[],unverifiedSuggestionCount:0,interviewDefenseTips:["合成中文追问"]}}));
   assert.match(dom.document.body.textContent ?? "", /AI text reference score/);
   assert.match(dom.document.body.textContent ?? "", /合成中文报告原文，保持原样。/);
   assert.match(dom.document.body.textContent ?? "", /合成中文追问/);
   assert.deepEqual(resume, snapshot);
+});
+
+test("a report without a task receipt fails closed without issuing another request", async t => {
+  let calls = 0;
+  globalThis.fetch = async () => { throw new Error("Receipt recovery must not call a model endpoint"); };
+  t.mock.method(defaultJdMatchTaskClient, "report", async () => {
+    calls++;
+    return { report: { matchScore: 99, scoreSummary: "must not display" } };
+  });
+  await mount(h(JdMatchModal, {
+    isOpen: true, resume, llmConfig: config, initialText: jd,
+    onClose() {}, onOpenConfig() {}, onOpenNetworkSettings() {},
+  }));
+  await click("Share current resume & create report");
+  assert.equal(calls, 1);
+  assert.match(dom.document.body.textContent ?? "", /The task receipt is missing/);
+  assert.doesNotMatch(dom.document.body.textContent ?? "", /must not display/);
 });
 
 test("English import UI opens without a network request or changing resume/config data", async () => {

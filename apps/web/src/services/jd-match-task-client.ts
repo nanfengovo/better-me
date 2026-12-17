@@ -9,6 +9,18 @@ import type { MatchProposal,ProposalDecision } from "./agent-client";
 
 export { activePersonalStatements } from "@better-me/core";
 
+/** Count requirements with cited material, without turning self-report into a hiring verdict. */
+export function jdEvidenceCoverage(proposals: readonly Pick<MatchProposal, "evidenceType" | "jdItem">[], requirements: readonly string[] = []) {
+  const total = proposals.length;
+  const verified = proposals.filter(p => p.evidenceType === "verified").length;
+  const claimed = proposals.filter(p => p.evidenceType === "claimed").length;
+  const gaps = proposals.filter(p => p.evidenceType === "gap");
+  const hard = new Set(requirements);
+  const hardGaps = gaps.filter(p => hard.has(p.jdItem)).map(p => p.jdItem);
+  const score = total ? Math.round(100 * (verified + claimed) / total) : 0;
+  return { verified, claimed, gaps: gaps.length, total, score, hardGaps };
+}
+
 const hash=async(value:unknown)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(value)))),byte=>byte.toString(16).padStart(2,"0")).join("");
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 /** Share the visible projection and reviewed statements. Only projected claim IDs can locate editable text. */
