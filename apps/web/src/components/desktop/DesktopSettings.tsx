@@ -52,6 +52,7 @@ import {
   restoreStandardPerfMode,
 } from "../../lib/perf-remediation";
 import "./desktop-settings-polish.css";
+import "./desktop-settings-mcp.css";
 
 const LLM_CONFIG_KEY = "better-me:llm-config";
 
