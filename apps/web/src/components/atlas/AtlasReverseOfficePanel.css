@@ -218,8 +218,10 @@
   opacity: 0.85;
 }
 
-.atlas-reverse-candidate-actions {
+.atlas-reverse-candidate-actions,
+.atlas-reverse-batch-summary > div {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 2px;
@@ -314,6 +316,21 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
+}
+
+.atlas-reverse-batch-card,
+.atlas-reverse-batch-section,
+.atlas-reverse-candidate,
+.atlas-reverse-batch-select {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.atlas-reverse-candidate-actions label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
 }
 
 .atlas-reverse-batch-card {

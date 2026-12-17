@@ -2,7 +2,7 @@ import { mockLegacyAtlasFetch } from "./atlas-legacy-fetch";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach, mock } from "node:test";
-import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLTextAreaElement } from "happy-dom";
+import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLSelectElement, type HTMLTextAreaElement } from "happy-dom";
 import { applyOfficeAddressConfirmation, type AddressEnrichmentPlan, type AddressEnrichmentPlanItem, type AtlasDataset,
   type JobLocation, type OfficeAddressCandidatesResult, type OfficeAddressProposal } from "@better-me/opportunities";
 import { PlatformDetailLocationsSchema, ReviewedCardsCaptureSchema, parsePlatformJobLocations,
@@ -10,6 +10,7 @@ import { PlatformDetailLocationsSchema, ReviewedCardsCaptureSchema, parsePlatfor
 import { openJobRepository } from "../../job-service/src/repository.ts";
 import { projectSourcePage } from "../../job-service/src/projection.ts";
 import { reviewedCardsPage, reviewedCardsSource } from "../../job-service/src/reviewed-cards.ts";
+import type { ReverseOfficeCandidate, ReverseOfficeLookupResult } from "../src/components/atlas/reverse-office-lookup.ts";
 import type { AtlasAddressEnrichmentProps } from "../src/components/atlas/AtlasAddressEnrichment.tsx";
 
 const dom = new Window({ url: "http://synthetic-address-batch.invalid" });
@@ -24,6 +25,8 @@ const hooks = registerHooks({ load(url, context, nextLoad) {
 } });
 const { createRoot } = await import("react-dom/client");
 const { AtlasAddressEnrichment } = await import("../src/components/atlas/AtlasAddressEnrichment.tsx");
+const { AtlasReverseOfficePanel } = await import("../src/components/atlas/AtlasReverseOfficePanel.tsx");
+const { buildReverseLookupInputForJob, buildReverseOfficeIdempotencyKeys, confirmReversedOfficeCandidate, requestReverseOfficeLookupBatch, requestReverseOfficeLookup } = await import("../src/components/atlas/reverse-office-lookup.ts");
 const AT = "2026-10-19T12:00:00.000Z", DETAIL_AT = "2026-10-19T12:01:00.000Z", NOW = "2026-10-19T12:02:00.000Z";
 const paths = { plan: "/api/v1/jobs/address-enrichment/plan", extract: "/api/jd/extract", candidates: "/api/v1/locations/office-address/candidates",
   company: "/api/v1/companies/discover-careers", preview: "/api/v1/jobs/detail-locations/preview", write: "/api/v1/jobs/detail-locations/import", snapshot: "/api/v1/dataset/export" };
@@ -536,4 +539,282 @@ test("internal office save publishes the exact fresh office and job once while s
   assert.deepEqual(officeEvents[0]!.location.coordinates, proposal.coordinates); assert.equal(officeEvents[0]!.location.precision, "address");
   assert.ok(officeEvents[0]!.snapshot === snapshots[1]); assert.equal(officeEvents[0]!.snapshot.revision, BASE.revision + 2);
   assert.equal(calls.filter(call => call.path === paths.write).length, 1);
+});
+
+const batchPath = "/api/network/reverse-office-lookup-batch";
+const syntheticCandidate: ReverseOfficeCandidate = {
+  id: "candidate-one", tier: "jd-text", tierLabel: "岗位正文", providerId: "nominatim", confidence: "high",
+  score: 95, matchReasons: ["Synthetic street match"], formattedAddress: "Synthetic Batch Road 10, Shanghai",
+  streetAddress: "Synthetic Batch Road 10", city: "Shanghai", countryCode: "CN", verification: "unverified",
+  coordinates: { latitude: 31.123456, longitude: 121.654321, coordinateSystem: "WGS84" }, coordinateMeaning: "site",
+  evidenceUrl: "https://example.invalid/job-evidence", attribution: "Synthetic provider", extractedQuote: "Synthetic on-site evidence",
+};
+function lookupResult(jobId: string, candidates = [syntheticCandidate]): ReverseOfficeLookupResult {
+  return { jobId, companyName, resolvedCountryCode: "CN", candidates, addressLeads: [], warnings: [], steps: [],
+    status: "resolved", providersUsed: ["nominatim"], elapsedMs: 25, cached: false };
+}
+function reverseResponse(call: Call, candidates?: ReverseOfficeCandidate[]) {
+  return raw({ ok: true, results: (call.body.items as { jobId: string }[]).map(input => lookupResult(input.jobId, candidates)) });
+}
+test("continuous lookup recommends high-confidence evidence without any writes or blanket review controls", async () => {
+  const value = props({ batchJobIds: [JOB.id, BASE.jobs[1]!.id] });
+  const calls = installFetch(call => call.path === batchPath ? reverseResponse(call) : response(BASE));
+  await render(value);
+  const run = [...dom.document.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent?.includes("连续分批反查"));
+  assert.ok(run); await act(async () => run.click());
+  await settled(() => dom.document.querySelectorAll(".atlas-reverse-batch-card").length === 2);
+  assert.deepEqual(calls.map(call => call.path), [batchPath]);
+  assert.doesNotMatch(dom.document.body.textContent!, /自动标注|全选已命中地点|仅选高置信|已上图标注/);
+  assert.match(dom.document.body.textContent!, /Synthetic on-site evidence/);
+  assert.match(dom.document.body.textContent!, /Synthetic street match/);
+  assert.deepEqual(checks().map(node => node.checked), [false, false]);
+  assert.equal(button("保存已核对的办公地址").disabled, true);
+  await click("只看高置信");
+  assert.deepEqual(checks().map(node => node.checked), [false, false]);
+  assert.equal(calls.length, 1);
+});
+
+test("an address change requires renewed review and a foreign revision invalidates previously reviewed rows", async () => {
+  const other = { ...syntheticCandidate, id: "candidate-two", formattedAddress: "Other Office", confidence: "medium" as const };
+  const calls = installFetch(call => reverseResponse(call, [syntheticCandidate, other]));
+  const value = props();
+  await render(value); await click("按岗位反查办公地址");
+  await check();
+  const selector = dom.document.querySelector<HTMLSelectElement>("select")!;
+  await act(async () => { selector.value = other.id; selector.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  assert.equal(checks()[0]!.checked, false);
+  await check();
+  await render({ ...value, data: { ...BASE, revision: BASE.revision + 1 } });
+  assert.equal(checks().length, 0);
+  assert.equal(calls.length, 1);
+});
+
+test("a late batch response cannot enter a changed index even when its fetch ignores cancellation", async () => {
+  const wait = deferred<Response>(), value = props();
+  const calls = installFetch(() => wait.promise);
+  await render(value); await click("按岗位反查办公地址");
+  await settled(() => calls.length === 1);
+  await render({ ...value, data: { ...BASE, revision: BASE.revision + 1 } });
+  await act(async () => wait.resolve(reverseResponse(calls[0]!)));
+  assert.equal(calls[0]!.init!.signal!.aborted, true);
+  assert.equal(dom.document.querySelector(".atlas-reverse-batch-card"), null);
+});
+
+test("a mismatched reverse lookup response, incomplete batch or untrusted evidence cannot be adopted", async () => {
+  const input = { jobId: JOB.id, companyName }, wrong = lookupResult(BASE.jobs[1]!.id);
+  const bad = lookupResult(JOB.id, [{ ...syntheticCandidate, evidenceUrl: "javascript:untrusted()" }]);
+  const responses = [
+    { ok: true, result: wrong }, { ok: true, results: [wrong] }, { ok: true, results: [] },
+    { ok: true, results: [bad] }, { ok: true, results: [lookupResult(JOB.id, [syntheticCandidate, syntheticCandidate])] },
+  ];
+  installFetch(() => raw(responses.shift()));
+  await assert.rejects(requestReverseOfficeLookup(input), /反查结果/);
+  for (let i = 0; i < 4; i++) await assert.rejects(requestReverseOfficeLookupBatch([input]), /反查结果/);
+});
+
+test("the confirmation helper rejects stale revisions, detached or shared locations and remote jobs before any preview", async () => {
+  const target = JOB.locationIds[0]!;
+  const snapshots = [
+    { ...BASE, revision: BASE.revision + 1 },
+    { ...BASE, jobs: BASE.jobs.map(job => job.id === JOB.id ? { ...job, locationIds: [] } : job) },
+    { ...BASE, jobs: BASE.jobs.map(job => job.id === JOB.id ? { ...job, workMode: "remote" as const } : job) },
+    { ...BASE, jobs: BASE.jobs.map(job => job.id === BASE.jobs[1]!.id ? { ...job, locationIds: [...job.locationIds, target] } : job) },
+  ];
+  const calls = installFetch(call => call.path === paths.snapshot ? response(snapshots.shift()) : response({}));
+  for (let i = 0; i < 4; i++) {
+    await assert.rejects(confirmReversedOfficeCandidate({ ...props(), jobId: JOB.id, locationId: target, candidate: syntheticCandidate,
+      expectedRevision: BASE.revision }), /版本|当前岗位|远程|其他岗位/);
+  }
+  assert.deepEqual(calls.map(call => call.path), Array(4).fill(paths.snapshot));
+});
+
+test("single lookups require a deliberate review and clear the candidate when a retry fails", async () => {
+  let lookupCount = 0;
+  const calls = installFetch(call => {
+    if (call.path === "/api/network/amap-key") return raw({ configured: false, source: "none" });
+    if (lookupCount++) throw new Error("Synthetic offline");
+    return raw({ ok: true, result: lookupResult(JOB.id) });
+  });
+  dom.document.body.innerHTML = "<main></main>"; root = createRoot(dom.document.querySelector("main")! as unknown as Element);
+  await act(async () => root!.render(h(AtlasReverseOfficePanel, {
+    ...props(), job: JOB, location: BASE.locations.find(loc => loc.id === JOB.locationIds[0])!, onConfirmed: () => assert.fail("No automatic confirmation"),
+  })));
+  await settled(() => !!dom.document.querySelector(".atlas-reverse-confirm-btn"));
+  const confirm = dom.document.querySelector<HTMLButtonElement>(".atlas-reverse-confirm-btn")!;
+  assert.equal(confirm.disabled, true);
+  await check(); assert.equal(confirm.disabled, false);
+  await act(async () => dom.document.querySelector<HTMLButtonElement>('[aria-label="重新反查办公地址"]')!.click());
+  assert.match(dom.document.body.textContent!, /Synthetic offline/);
+  assert.equal(dom.document.querySelector(".atlas-reverse-confirm-btn"), null);
+  assert.equal(calls.length, 3);
+});
+
+for (const refreshed of [true, false]) test(refreshed
+  ? "the batch publishes just the individually reviewed job after its exact receipt appears in the index"
+  : "a stale post-save index stops the batch without publishing a location or claiming success", async () => {
+  const data = structuredClone(BASE);
+  const source = data.locations.find(entry => entry.id === JOB.locationIds[0])!;
+  source.kind = "office"; source.countryCode = "CN";
+  const { countryCode, formattedAddress, streetAddress, coordinateMeaning, evidenceUrl, coordinates } = syntheticCandidate;
+  const proposal: OfficeAddressProposal = { basis: "manual-user-confirmation", countryCode, formattedAddress, streetAddress, coordinateMeaning, evidenceUrl, coordinates };
+  const point = applyOfficeAddressConfirmation(source, { id: "synthetic-reverse-review", kind: "confirm", actorScope: "synthetic-reviewer", at: NOW,
+    jobId: JOB.id, listingId: listing().id, locationId: source.id, revision: data.revision + 1,
+    reason: "Synthetic explicit reverse confirmation", sourceLocation: source, proposal });
+  const updated = { ...data, revision: data.revision + 1, locations: data.locations.map(row => row.id === source.id ? point : row) };
+  const snapshots: AtlasDataset[] = [], savedJobs: string[] = [];
+  let committed = false;
+  const calls = installFetch(call => {
+    if (call.path === batchPath) return reverseResponse(call);
+    if (call.path === paths.snapshot) return response(committed && refreshed ? updated : data);
+    if (call.path === "/api/v1/locations/office-address/preview") return response({
+      expectedRevision: data.revision, previewFingerprint: "d".repeat(64), jobId: JOB.id, locationId: source.id,
+      current: source, sourceLocation: source, proposed: point, warnings: [] });
+    if (call.path === "/api/v1/locations/office-address/confirmations") {
+      committed = true;
+      return response({ ok: true, revision: updated.revision, jobId: JOB.id, locationId: point.id, decisionId: point.officeResolution!.decisionId,
+        activeDecisionId: point.officeResolution!.decisionId, location: point });
+    }
+    throw new Error("Unexpected write");
+  });
+  await render(props({ data, jobIds: [JOB.id, BASE.jobs[1]!.id], onSnapshot: snapshot => snapshots.push(snapshot),
+    onOfficeSnapshot: (_snapshot, _location, jobId) => savedJobs.push(jobId) }));
+  await click("按岗位反查办公地址");
+  assert.equal(button("保存此办公地址").disabled, true);
+  await check();
+  assert.equal(calls.length, 1);
+  await click("保存已核对的办公地址");
+  if (!refreshed) {
+    await settled(() => !!dom.document.querySelector('[role="alert"]'));
+    assert.match(dom.document.body.textContent!, /保存回执与最新岗位记录不一致/);
+    assert.deepEqual(savedJobs, []); assert.deepEqual(snapshots, []);
+    assert.equal(calls.filter(call => call.path.endsWith("confirmations")).length, 1);
+    assert.equal(checks().length, 0);
+    return;
+  }
+  await settled(() => savedJobs.length === 1);
+  assert.deepEqual(savedJobs, [JOB.id]);
+  assert.deepEqual(snapshots.map(value => value.revision), [updated.revision]);
+  assert.deepEqual(checks().map(entry => entry.checked), [false]);
+  assert.equal(button("保存已核对的办公地址").disabled, true);
+  const writes = calls.filter(call => call.path.endsWith("confirmations"));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]!.body.jobId, JOB.id);
+  assert.equal(writes[0]!.body.locationId, source.id);
+  assert.equal(writes[0]!.body.reviewed, true);
+  assert.deepEqual(writes[0]!.body.proposal, proposal);
+  assert.match(String(writes[0]!.body.reason), /逐条核对.*岗位正文.*Synthetic provider/);
+});
+
+test("multi-location jobs keep separate requests and same-employer suggestions disclose their indirect origin", async () => {
+  const data = structuredClone(BASE);
+  const another = { ...data.locations.find(item => item.id === JOB.locationIds[0])!, id: "synthetic-extra-site", raw: "Synthetic other area" };
+  data.locations.push(another); data.jobs[0]!.locationIds.push(another.id);
+  const shared: ReverseOfficeCandidate = { ...syntheticCandidate, tier: "same-company-index", tierLabel: "同公司同城已核对办公点",
+    matchReasons: ["来自本机同公司同城已核对岗位"], attribution: "本机岗位索引 · 同企业同城已核对参考", providerId: "same-company-index" };
+  const calls = installFetch(call => reverseResponse(call, [shared]));
+  await render(props({ data })); await click("按岗位反查办公地址");
+  assert.equal(calls.length, 2);
+  assert.equal(dom.document.querySelectorAll(".atlas-reverse-batch-card").length, 2);
+  assert.match(dom.document.body.textContent!, /来自其他岗位/);
+  assert.doesNotMatch(dom.document.body.textContent!, /已核对岗位|同城已核对/);
+});
+
+test("a batch approval is discarded if the expanded job scope changes while the first page stays the same", async () => {
+  const value = props({ batchJobIds: [JOB.id, BASE.jobs[1]!.id] });
+  const calls = installFetch(call => reverseResponse(call));
+  await render(value); await click("连续分批反查（2 岗）"); await check(1);
+  assert.equal(button("保存已核对的办公地址").disabled, false);
+  await render({ ...value, batchJobIds: [JOB.id, BASE.jobs[2]!.id] });
+  assert.equal(checks().length, 0);
+  assert.equal(calls.length, 1);
+});
+
+test("a changed revision clears a single review without authorizing another network lookup", async () => {
+  const calls = installFetch(call => call.path === "/api/network/amap-key"
+    ? raw({ configured: false, source: "none" }) : raw({ ok: true, result: lookupResult(JOB.id) }));
+  dom.document.body.innerHTML = "<main></main>"; root = createRoot(dom.document.querySelector("main")! as unknown as Element);
+  const value = { ...props(), job: JOB, location: BASE.locations.find(loc => loc.id === JOB.locationIds[0])!,
+    onConfirmed: () => assert.fail("No automatic confirmation") };
+  await act(async () => root!.render(h(AtlasReverseOfficePanel, value)));
+  await check();
+  await act(async () => root!.render(h(AtlasReverseOfficePanel, { ...value, data: { ...BASE, revision: BASE.revision + 1 } })));
+  assert.equal(calls.length, 2);
+  assert.equal(checks().length, 0);
+  assert.match(dom.document.body.textContent!, /版本已改变|索引已更新/);
+});
+
+test("a reverse candidate cannot change country, region, city or district behind the reviewed location", async () => {
+  const data = structuredClone(BASE), source = data.locations.find(item => item.id === JOB.locationIds[0])!;
+  Object.assign(source, { kind: "office", countryCode: "CN", region: "上海市", city: "上海市", district: "浦东新区" });
+  const candidate = { ...syntheticCandidate, city: "上海", district: "浦东新区" };
+  const conflicts = [
+    { ...candidate, countryCode: "US" }, { ...candidate, region: "浙江省" }, { ...candidate, city: "杭州市" },
+    { ...candidate, district: "黄浦区" }, { ...candidate, city: undefined, formattedAddress: "杭州市西湖区某路10号" },
+    { ...candidate, district: undefined, formattedAddress: "上海市黄浦区合成路10号" },
+  ];
+  const calls = installFetch(call => call.path === paths.snapshot ? response(data) : response({}));
+  for (const conflict of conflicts) {
+    await assert.rejects(confirmReversedOfficeCandidate({ ...props(), jobId: JOB.id, locationId: source.id, candidate: conflict,
+      expectedRevision: data.revision }), /地区.*不一致|地区.*冲突/);
+  }
+  delete source.city; delete source.district; source.raw = "Synthetic office"; source.region = "浙江省";
+  await assert.rejects(confirmReversedOfficeCandidate({ ...props(), jobId: JOB.id, locationId: source.id, candidate,
+    expectedRevision: data.revision }), /地区.*不一致/);
+  assert.deepEqual(calls.map(call => call.path), Array(conflicts.length + 1).fill(paths.snapshot));
+});
+
+test("aliases remain selectable, conflicting areas require district review and batch retries bypass the cache", async () => {
+  const data = structuredClone(BASE), source = data.locations.find(item => item.id === JOB.locationIds[0])!;
+  Object.assign(source, { kind: "unknown", countryCode: "CN", city: "上海市", district: "浦东新区" });
+  const candidates = [{ ...syntheticCandidate, id: "wrong", city: "上海市", district: "黄浦区" },
+    { ...syntheticCandidate, id: "matched", city: "上海", district: "浦东新区" }];
+  const calls = installFetch(call => reverseResponse(call, candidates));
+  await render(props({ data })); await click("按岗位反查办公地址");
+  assert.match(dom.document.body.textContent!, /先核对地区/);
+  assert.equal(checks().some(entry => !entry.disabled), false);
+  const selector = dom.document.querySelector<HTMLSelectElement>("select")!;
+  await act(async () => { selector.value = "matched"; selector.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  assert.equal(checks()[0]!.disabled, false);
+  await click("按岗位反查办公地址");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.body.forceRefresh, true);
+});
+
+test("reconfirmation after another decision uses new keys while the original request remains idempotent", async () => {
+  const original = { jobId: JOB.id, locationId: JOB.locationIds[0]!, countryCode: "CN", candidate: syntheticCandidate, expectedRevision: 1 };
+  const first = await buildReverseOfficeIdempotencyKeys(original);
+  const retry = await buildReverseOfficeIdempotencyKeys({ ...original });
+  const later = await buildReverseOfficeIdempotencyKeys({ ...original, expectedRevision: 3 });
+  assert.deepEqual(first, retry);
+  assert.notEqual(first.locationKey, later.locationKey);
+  assert.notEqual(first.officeKey, later.officeKey);
+});
+
+test("partial lookup errors stay visible in the summary and failed row even without candidates", async () => {
+  const error = { ...lookupResult(JOB.id, []), status: "not-found", warnings: ["Synthetic provider unavailable"],
+    steps: [{ stage: "map-poi", status: "error", detail: "Synthetic timeout" }] };
+  installFetch(() => raw({ ok: true, results: [error, lookupResult(BASE.jobs[1]!.id)] }));
+  await render(props({ jobIds: [JOB.id, BASE.jobs[1]!.id] }));
+  await click("按岗位反查办公地址");
+  assert.match(dom.document.body.textContent!, /失败 1 处/);
+  const first = dom.document.querySelector(".atlas-reverse-batch-card")!;
+  assert.match(first.textContent!, /Synthetic provider unavailable/);
+  assert.match(first.textContent!, /Synthetic timeout/);
+  assert.doesNotMatch(first.textContent!, /未匹配到/);
+  assert.equal(checks().length, 1);
+});
+
+test("the selected location must identify a unique owning listing before its URL can be sent", () => {
+  const data = structuredClone(BASE), job = data.jobs[0]!, loc = data.locations.find(item => item.id === job.locationIds[0])!;
+  const right = data.listings.find(item => item.id === job.listingIds[0])!;
+  const other: typeof right = { ...right, id: "different-listing", canonicalUrl: "https://example.invalid/unrelated", locationIds: ["different-location"], observationIds: [] };
+  right.locationIds = [loc.id];
+  data.listings.unshift(other); job.listingIds.unshift(other.id);
+  assert.equal(buildReverseLookupInputForJob(job, data, loc)?.listingUrl, right.canonicalUrl);
+  delete right.locationIds;
+  right.observationIds = [loc.evidence[0]!.observationId];
+  assert.equal(buildReverseLookupInputForJob(job, data, loc)?.listingUrl, right.canonicalUrl);
+  delete other.locationIds;
+  other.observationIds = [...right.observationIds];
+  assert.equal(buildReverseLookupInputForJob(job, data, loc)?.listingUrl, undefined);
 });

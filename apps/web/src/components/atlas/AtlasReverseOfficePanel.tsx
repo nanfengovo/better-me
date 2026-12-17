@@ -7,6 +7,7 @@ import {
   confirmReversedOfficeCandidate,
   fetchAmapKeyStatus,
   requestReverseOfficeLookup,
+  reverseOfficeAreaConflict,
   updateLocalAmapKey,
   type AmapKeyStatus,
   type ReverseOfficeCandidate,
@@ -36,7 +37,12 @@ const CONFIDENCE_LABEL: Record<ReverseOfficeCandidate["confidence"], string> = {
   low: "参考线索",
 };
 
-export function AtlasReverseOfficePanel({
+export function AtlasReverseOfficePanel(props: AtlasReverseOfficePanelProps) {
+  const scope = JSON.stringify([props.endpoint, props.token, props.job.id, props.location.id]);
+  return <ReverseOfficeSession key={scope} {...props} />;
+}
+
+function ReverseOfficeSession({
   endpoint,
   token,
   data,
@@ -46,6 +52,7 @@ export function AtlasReverseOfficePanel({
   onConfirmed,
 }: AtlasReverseOfficePanelProps) {
   const [loading, setLoading] = useState(false);
+  const [reviewedId, setReviewedId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [result, setResult] = useState<ReverseOfficeLookupResult | null>(null);
   const [error, setError] = useState("");
@@ -55,8 +62,25 @@ export function AtlasReverseOfficePanel({
   const [amapInput, setAmapInput] = useState("");
   const [savingKey, setSavingKey] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const lookupRevision = useRef(data.revision);
+  useEffect(() => {
+    if (lookupRevision.current === data.revision) return;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    lookupRevision.current = data.revision;
+    setResult(null);
+    setReviewedId(null);
+    setConfirmingId(null);
+    setSavingKey(false);
+    setLoading(false);
+    setSavedAddress("");
+    setError("岗位索引已更新，请重新反查。");
+  }, [data.revision]);
 
   const runLookup = async (forceRefresh = false) => {
+    setResult(null);
+    setReviewedId(null);
+    setSavedAddress("");
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -67,7 +91,7 @@ export function AtlasReverseOfficePanel({
         forceRefresh,
         signal: controller.signal,
       });
-      if (!payload) throw new Error("该岗位缺少企业名称，无法执行办公地址反查。");
+      if (!payload) throw new Error("岗位或地点依据不足，请刷新后重试。");
       const lookup = await requestReverseOfficeLookup(payload, controller.signal);
       if (abortRef.current !== controller) return;
       setResult(lookup);
@@ -84,8 +108,12 @@ export function AtlasReverseOfficePanel({
 
   useEffect(() => {
     void runLookup(false);
-    void fetchAmapKeyStatus().then(setAmapStatus).catch(() => undefined);
+    const statusController = new AbortController();
+    void fetchAmapKeyStatus(statusController.signal).then(status => {
+      if (!statusController.signal.aborted) setAmapStatus(status);
+    }).catch(() => undefined);
     return () => {
+      statusController.abort();
       abortRef.current?.abort();
       abortRef.current = null;
     };
@@ -93,7 +121,7 @@ export function AtlasReverseOfficePanel({
   }, [job.id, location.id]);
 
   const handleConfirm = async (candidate: ReverseOfficeCandidate) => {
-    if (confirmingId) return;
+    if (abortRef.current || lookupRevision.current !== data.revision || reviewedId !== candidate.id || !result?.candidates.includes(candidate)) return;
     const controller = new AbortController();
     abortRef.current = controller;
     setConfirmingId(candidate.id);
@@ -105,33 +133,52 @@ export function AtlasReverseOfficePanel({
         jobId: job.id,
         locationId: location.id,
         candidate,
+        expectedRevision: data.revision,
         signal: controller.signal,
       });
+      if (abortRef.current !== controller || controller.signal.aborted) return;
+      setReviewedId(null);
+      setResult(null);
+      lookupRevision.current = confirmed.snapshot.revision;
       setSavedAddress(candidate.formattedAddress);
       onConfirmed(confirmed.snapshot, confirmed.location);
     } catch (problem) {
       if (!controller.signal.aborted) {
-        setError(problem instanceof Error ? problem.message : "保存办公地址失败。");
+        setReviewedId(null);
+        setResult(null);
+        setError(`${problem instanceof Error ? problem.message : "保存未完成。"} 请刷新核实地区与地址的保存状态，再重新反查。`);
       }
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      setConfirmingId(null);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setConfirmingId(null);
+      }
     }
   };
 
   const handleSaveAmapKey = async () => {
+    if (abortRef.current) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
     setSavingKey(true);
     setError("");
     try {
-      const next = await updateLocalAmapKey(amapInput);
+      const next = await updateLocalAmapKey(amapInput, controller.signal);
+      if (abortRef.current !== controller) return;
       setAmapStatus(next);
       setAmapInput("");
       setShowKeyForm(false);
-      if (next.configured) void runLookup(true);
+      if (next.configured) {
+        setSavingKey(false);
+        void runLookup(true);
+      }
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "保存高德 Key 失败。");
+      if (!controller.signal.aborted) setError(problem instanceof Error ? problem.message : "保存高德 Key 失败。");
     } finally {
-      setSavingKey(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setSavingKey(false);
+      }
     }
   };
 
@@ -146,14 +193,14 @@ export function AtlasReverseOfficePanel({
           <button
             type="button"
             className="atlas-reverse-icon-btn"
-            disabled={loading || Boolean(confirmingId)}
+            disabled={loading || savingKey || Boolean(confirmingId)}
             title="重新联网反查（跳过缓存）"
             aria-label="重新反查办公地址"
             onClick={() => void runLookup(true)}
           >
             <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
           </button>
-          <button type="button" className="atlas-reverse-icon-btn" aria-label="关闭办公地址反查" onClick={onClose}>
+          <button type="button" className="atlas-reverse-icon-btn" aria-label="关闭办公地址反查" onClick={() => { abortRef.current?.abort(); onClose(); }}>
             <X size={14} />
           </button>
         </div>
@@ -162,14 +209,14 @@ export function AtlasReverseOfficePanel({
       {loading && (
         <p className="atlas-reverse-status" role="status">
           <Loader2 size={14} className="animate-spin" />
-          正在按「岗位详情/正文 → 地图企业 POI → 公开地址检索」反查真实办公点…
+          正在查找岗位详情、地图企业标记和公开地址中的办公地点候选…
         </p>
       )}
 
       {savedAddress && (
         <p className="atlas-reverse-saved" role="status">
           <Check size={14} />
-          已核对并标注到地图：{savedAddress}
+          已按你的选择保存办公地址，仍待来源核实 · {savedAddress}
         </p>
       )}
 
@@ -199,7 +246,7 @@ export function AtlasReverseOfficePanel({
                 placeholder="输入高德 Web 服务 Key（仅存本机私有目录）"
                 aria-label="高德 Web 服务 Key"
               />
-              <button type="button" disabled={savingKey} onClick={() => void handleSaveAmapKey()}>
+              <button type="button" disabled={savingKey || !!confirmingId} onClick={() => void handleSaveAmapKey()}>
                 {savingKey ? "保存中…" : amapInput.trim() ? "保存并重查" : "清除 Key"}
               </button>
             </div>
@@ -211,8 +258,15 @@ export function AtlasReverseOfficePanel({
 
           {result.candidates.length > 0 ? (
             <div className="atlas-reverse-candidates">
-              {result.candidates.map((candidate) => (
-                <article key={candidate.id} className="atlas-reverse-candidate">
+              <small>候选未经企业核实。请对照原岗位核实办公地点，地点类型未明确时，保存会先确认现场办公和地区。已有地区需单独核对。</small>
+              {location.evidence[0] && <details>
+                <summary>核对原岗位地点依据</summary>
+                {location.evidence[0].quote && <blockquote className="atlas-reverse-quote">{location.evidence[0].quote}</blockquote>}
+                <a href={location.evidence[0].sourceUrl} target="_blank" rel="noopener noreferrer">查看地点来源<ArrowUpRight size={12} /></a>
+              </details>}
+              {result.candidates.map((candidate) => {
+                const areaConflict = reverseOfficeAreaConflict(location, candidate);
+                return <article key={candidate.id} className="atlas-reverse-candidate">
                   <div className="atlas-reverse-candidate-badges">
                     <span className={`atlas-reverse-badge is-${candidate.confidence}`}>
                       {CONFIDENCE_LABEL[candidate.confidence]}
@@ -223,27 +277,34 @@ export function AtlasReverseOfficePanel({
                   <strong>{candidate.formattedAddress}</strong>
                   <div className="atlas-reverse-candidate-sub">
                     <span>WGS84 {candidate.coordinates.latitude.toFixed(5)}, {candidate.coordinates.longitude.toFixed(5)}</span>
-                    <span>{candidate.matchReasons.join(" · ")}</span>
+                    <span>{[candidate.countryCode, candidate.region, candidate.city, candidate.district, candidate.streetAddress, candidate.postalCode].filter(Boolean).join(" · ")}</span>
+                    <span>{[candidate.attribution, ...candidate.matchReasons].join(" · ")}</span>
                   </div>
                   {candidate.extractedQuote && (
                     <blockquote className="atlas-reverse-quote">{candidate.extractedQuote}</blockquote>
                   )}
+                  {areaConflict && <p className="atlas-reverse-warning">{areaConflict}</p>}
                   <div className="atlas-reverse-candidate-actions">
+                    <label>
+                      <input type="checkbox" disabled={!!confirmingId || savingKey || !!areaConflict} checked={reviewedId === candidate.id}
+                        onChange={event => setReviewedId(event.target.checked ? candidate.id : null)} />
+                      我已核对该岗位在此办公
+                    </label>
                     <button
                       type="button"
                       className="atlas-reverse-confirm-btn"
-                      disabled={Boolean(confirmingId)}
+                      disabled={!!confirmingId || savingKey || !!areaConflict || reviewedId !== candidate.id}
                       onClick={() => void handleConfirm(candidate)}
                     >
                       {confirmingId === candidate.id ? <Loader2 size={13} className="animate-spin" /> : <MapPin size={13} />}
-                      {confirmingId === candidate.id ? "正在写入索引…" : "核对并标注到地图"}
+                      {confirmingId === candidate.id ? "正在写入索引…" : "保存此办公地址"}
                     </button>
                     <a href={candidate.evidenceUrl} target="_blank" rel="noopener noreferrer">
                       核对出处<ArrowUpRight size={12} />
                     </a>
                   </div>
-                </article>
-              ))}
+                </article>;
+              })}
             </div>
           ) : (
             <div className="atlas-reverse-empty">

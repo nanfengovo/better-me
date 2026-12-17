@@ -9,6 +9,7 @@ import {
   buildReverseLookupInputWithEvidence,
   confirmReversedOfficeCandidate,
   requestReverseOfficeLookupBatch,
+  reverseOfficeAreaConflict,
   type ReverseOfficeCandidate,
   type ReverseOfficeLookupResult,
 } from "./reverse-office-lookup";
@@ -43,9 +44,9 @@ const rowStatus = { waiting: "等待", reading: "正在读取", done: "已读取
 
 export function AtlasAddressEnrichment(props: AtlasAddressEnrichmentProps) {
   const jobIds = [...new Set(props.jobIds)].slice(0, 50);
-  const batchJobIds = [...new Set([...(props.batchJobIds ?? []), ...props.jobIds])].slice(0, 200);
+  const batchJobIds = [...new Set([...jobIds, ...(props.batchJobIds ?? props.jobIds)])].slice(0, 200);
   const scope = JSON.stringify([props.endpoint, props.token, [...jobIds].sort()]);
-  return <EnrichmentSession key={scope} {...props} jobIds={jobIds} batchJobIds={batchJobIds} scope={scope} loadedJobs={new Set(props.jobIds).size} />;
+  return <EnrichmentSession key={JSON.stringify([scope, [...batchJobIds].sort()])} {...props} jobIds={jobIds} batchJobIds={batchJobIds} scope={scope} loadedJobs={new Set(props.jobIds).size} />;
 }
 
 function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, loadedJobs, onSnapshot, onClose, onOfficeSnapshot, onReviewJob, onReviewOffice }: AtlasAddressEnrichmentProps & { batchJobIds: string[]; scope: string; loadedJobs: number }) {
@@ -67,14 +68,18 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
     companyName: string;
     locationId: string;
     locationRaw: string;
+    location: JobLocation;
     result: ReverseOfficeLookupResult;
     chosenCandidateId: string;
     confirmed?: boolean;
   }>>([]);
   const [reverseSelected, setReverseSelected] = useState<string[]>([]);
+  const [onlyHigh, setOnlyHigh] = useState(false);
   const [reverseMessage, setReverseMessage] = useState("");
   const [reverseAmapNotice, setReverseAmapNotice] = useState("");
-  const [reverseProgress, setReverseProgress] = useState<{ scanned: number; total: number; resolved: number; autoConfirmed: number } | null>(null);
+  const [reverseProgress, setReverseProgress] = useState<{ scanned: number; total: number; resolved: number } | null>(null);
+  const hasQueried = useRef(false);
+  const reverseRevision = useRef<number | undefined>(undefined);
   const reverseAbortRef = useRef<AbortController | null>(null);
   const rowsRef = useRef(rows); rowsRef.current = rows;
   const active = useRef<{ controller: AbortController; kind: "read" | "write" } | undefined>(undefined);
@@ -83,7 +88,25 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
   latest.current.onSnapshot = onSnapshot; latest.current.onClose = onClose; latest.current.onOfficeSnapshot = onOfficeSnapshot;
   const officeRef = useRef(officeReview); officeRef.current = officeReview;
   const snapshotRef = useRef(data);
-  const initialRevision = useRef(data.revision);
+  function resetReverse() {
+    reverseAbortRef.current?.abort();
+    reverseAbortRef.current = null;
+    reverseRevision.current = undefined;
+    setReverseSelected([]);
+    setReverseResults([]);
+    setReverseMessage("");
+    setReverseAmapNotice("");
+    setReverseProgress(null);
+    setOnlyHigh(false);
+    setReverseBusy(false);
+    setReverseSaving(false);
+  }
+  function close() {
+    closed.current = true;
+    active.current?.controller.abort();
+    reverseAbortRef.current?.abort();
+    latest.current.onClose();
+  }
   useEffect(() => {
     closed.current = false;
     return () => {
@@ -99,14 +122,18 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || closed.current) return;
       event.preventDefault();
       if (officeRef.current) { officeRef.current = undefined; setOfficeReview(undefined); return; }
-      closed.current = true; active.current?.controller.abort(); latest.current.onClose();
+      close();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, []);
   useEffect(() => {
     latest.current.revision = data.revision;
-    if (data.revision >= snapshotRef.current.revision) snapshotRef.current = data;
+    if (reverseRevision.current !== undefined && data.revision !== reverseRevision.current) {
+      resetReverse();
+      setReverseMessage("岗位索引已更新，已清除旧版候选及核对选择，请重新反查。");
+    }
+    if (data.revision >= snapshotRef.current.revision || data.revision !== knownRevision.current) snapshotRef.current = data;
     if (data.revision === knownRevision.current) return;
     active.current?.controller.abort(); setStale(true); setSelected([]);
     setOfficeReview(undefined);
@@ -118,7 +145,8 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
     rowsRef.current = next; setRows(next);
   }
   async function run(kind: "read" | "write", work: (signal: AbortSignal) => Promise<void>) {
-    if (active.current || closed.current) return;
+    if (active.current || reverseAbortRef.current || closed.current) return;
+    resetReverse();
     const controller = new AbortController(); active.current = { controller, kind }; setBusy(kind); setError("");
     const timer = setTimeout(() => controller.abort(), kind === "read" ? 120_000 : 90_000);
     try { await work(controller.signal); }
@@ -261,19 +289,18 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
       await executeCheckpoint(checkpoint, signal);
     }
   }); }
-  async function runReverseLookupBatch(options: { autoConfirmHighConfidence?: boolean; useExpandedScope?: boolean } = {}) {
-    if (reverseBusy || reverseSaving || busy || pending || !jobIds.length) return;
-    reverseAbortRef.current?.abort();
+  async function runReverseLookupBatch(useExpandedScope = false) {
+    if (reverseAbortRef.current || active.current || closed.current || pending || !jobIds.length) return;
+    resetReverse();
     const controller = new AbortController();
     reverseAbortRef.current = controller;
+    reverseRevision.current = snapshotRef.current.revision;
     setReverseBusy(true);
+    setSelected([]);
     setError("");
-    setReverseMessage("");
-    setReverseAmapNotice("");
-    setReverseSelected([]);
-    setReverseResults([]);
-    setReverseProgress(null);
-    const scopeIds = options.useExpandedScope && batchJobIds.length > jobIds.length ? batchJobIds : jobIds;
+    const scopeIds = useExpandedScope ? batchJobIds : jobIds;
+    const forceRefresh = hasQueried.current;
+    hasQueried.current = true;
     const CHUNK_SIZE = 20;
     try {
       const snapshot = snapshotRef.current;
@@ -305,7 +332,7 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
         for (const unlocated of unlocatedList) {
           if (targets.length >= 200) break;
           targets.push({
-            rowKey: `${job.id}:${unlocated.id}`,
+            rowKey: JSON.stringify([job.id, unlocated.id]),
             jobId: job.id,
             title: job.title.value,
             companyName,
@@ -325,40 +352,45 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
       const accumulated: typeof reverseResults = [];
       let totalResolved = 0;
       let totalLeadOnly = 0;
-      let totalAutoConfirmed = 0;
+      let failed = 0;
       let sawAmapInvalid = false;
-      let lastAutoConfirmed: { snapshot: AtlasDataset; location: JobLocation; jobId: string } | undefined;
-      setReverseProgress({ scanned: 0, total: targets.length, resolved: 0, autoConfirmed: 0 });
+      setReverseProgress({ scanned: 0, total: targets.length, resolved: 0 });
 
-      for (let start = 0; start < targets.length; start += CHUNK_SIZE) {
+      // The service echoes jobId only. Never send two locations of one job in a single request.
+      for (let end = 0; end < targets.length;) {
         controller.signal.throwIfAborted();
-        const slice = targets.slice(start, start + CHUNK_SIZE);
-        const liveSnapshot = snapshotRef.current;
+        const start = end;
+        const ids = new Set<string>();
+        while (end < targets.length && ids.size < CHUNK_SIZE && !ids.has(targets[end]!.jobId)) {
+          ids.add(targets[end++]!.jobId);
+        }
+        const slice = targets.slice(start, end);
         const prepared: Array<{
           target: (typeof targets)[number];
           payload: NonNullable<Awaited<ReturnType<typeof buildReverseLookupInputWithEvidence>>>;
         }> = [];
         for (const target of slice) {
           controller.signal.throwIfAborted();
-          const payload = await buildReverseLookupInputWithEvidence(target.job, liveSnapshot, target.location, {
+          const payload = await buildReverseLookupInputWithEvidence(target.job, snapshot, target.location, {
             signal: controller.signal,
           });
+          controller.signal.throwIfAborted();
           if (payload) prepared.push({ target, payload });
         }
         if (!prepared.length) {
           setReverseProgress({
-            scanned: Math.min(targets.length, start + slice.length),
+            scanned: end,
             total: targets.length,
             resolved: totalResolved,
-            autoConfirmed: totalAutoConfirmed,
           });
           continue;
         }
 
         const batch = await requestReverseOfficeLookupBatch(
           prepared.map((entry) => entry.payload),
-          { signal: controller.signal },
+          { forceRefresh, signal: controller.signal },
         );
+        controller.signal.throwIfAborted();
         if (closed.current || reverseAbortRef.current !== controller) return;
         if (batch.amapInvalid && !sawAmapInvalid) {
           sawAmapInvalid = true;
@@ -369,33 +401,10 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
           const entry = prepared[index]!.target;
           const result = batch.results[index]!;
           const topCandidate = result.candidates[0];
-          let confirmed = false;
 
+          if (result.steps.some(step => step.status === "error")) failed++;
           if (result.candidates.length > 0) totalResolved++;
           else if (result.addressLeads.length > 0) totalLeadOnly++;
-
-          if (options.autoConfirmHighConfidence && topCandidate && topCandidate.confidence === "high") {
-            try {
-              const savedOffice = await confirmReversedOfficeCandidate({
-                endpoint,
-                token,
-                jobId: entry.jobId,
-                locationId: entry.locationId,
-                candidate: topCandidate,
-                signal: controller.signal,
-              });
-              if (closed.current || reverseAbortRef.current !== controller) return;
-              knownRevision.current = savedOffice.snapshot.revision;
-              latest.current.revision = savedOffice.snapshot.revision;
-              snapshotRef.current = savedOffice.snapshot;
-              latest.current.onSnapshot(savedOffice.snapshot);
-              lastAutoConfirmed = { snapshot: savedOffice.snapshot, location: savedOffice.location, jobId: entry.jobId };
-              confirmed = true;
-              totalAutoConfirmed++;
-            } catch {
-              // Keep unconfirmed so user can still review or retry manually.
-            }
-          }
 
           accumulated.push({
             rowKey: entry.rowKey,
@@ -404,48 +413,50 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
             companyName: entry.companyName,
             locationId: entry.locationId,
             locationRaw: entry.locationRaw,
+            location: entry.location,
             result,
             chosenCandidateId: topCandidate?.id ?? "",
-            ...(confirmed ? { confirmed: true } : {}),
           });
         }
 
         if (closed.current || reverseAbortRef.current !== controller) return;
         setReverseResults([...accumulated]);
         setReverseProgress({
-          scanned: Math.min(targets.length, start + slice.length),
+          scanned: end,
           total: targets.length,
           resolved: totalResolved,
-          autoConfirmed: totalAutoConfirmed,
         });
       }
 
-      if (lastAutoConfirmed && !closed.current) {
-        latest.current.onOfficeSnapshot?.(lastAutoConfirmed.snapshot, lastAutoConfirmed.location, lastAutoConfirmed.jobId);
-      }
       setReverseMessage(
-        `反查完成：共 ${accumulated.length} 处地点，命中实景办公点 ${totalResolved} 处${totalAutoConfirmed ? `（已自动上图标注 ${totalAutoConfirmed} 处高置信点位）` : ""}${totalLeadOnly ? `，仅街址线索 ${totalLeadOnly} 处` : ""}。${totalResolved > totalAutoConfirmed ? "其余命中项可勾选后标注到地图。" : ""}`,
+        `${failed ? `反查结束，查询失败 ${failed} 处` : "反查完成"}，共查询 ${accumulated.length} 处，${totalResolved} 处有候选${totalLeadOnly ? `，${totalLeadOnly} 处仅有街址线索` : ""}。候选均未保存，请逐条核对。`,
       );
     } catch (problem) {
-      if (!closed.current && !controller.signal.aborted) {
-        setError(problem instanceof Error ? problem.message : "批量反查办公地址失败。");
-      } else if (!closed.current && controller.signal.aborted) {
-        setReverseMessage("已暂停本轮分批反查，已完成的结果与已标注点位均已保留。");
-      }
+      if (closed.current || reverseAbortRef.current !== controller) return;
+      if (controller.signal.aborted) setReverseMessage("已停止反查，已返回的候选可继续核对。");
+      else setError(problem instanceof Error ? problem.message : "批量反查办公地址失败。");
     } finally {
-      if (reverseAbortRef.current === controller) reverseAbortRef.current = null;
-      if (!closed.current) setReverseBusy(false);
+      if (reverseAbortRef.current === controller) {
+        reverseAbortRef.current = null;
+        if (!closed.current) setReverseBusy(false);
+      }
     }
   }
 
+  const reverseLocked = reverseSaving || reverseBusy || !!busy || !!pending;
+  const visibleResults = onlyHigh ? reverseResults.filter(entry => entry.result.candidates.some(
+    candidate => candidate.id === entry.chosenCandidateId && candidate.confidence === "high",
+  )) : reverseResults;
+
   async function confirmSelectedReverseOffices(singleRowKey?: string) {
-    if (reverseSaving || reverseBusy || busy || pending) return;
-    const chosenKeys = singleRowKey ? [singleRowKey] : reverseSelected;
-    const rowsToSave = reverseResults.filter(
-      (entry) => !entry.confirmed && chosenKeys.includes(entry.rowKey) && entry.chosenCandidateId,
+    if (reverseLocked || closed.current || reverseAbortRef.current || active.current
+      || reverseRevision.current !== snapshotRef.current.revision) return;
+    const rowsToSave = visibleResults.filter(
+      (entry) => !entry.confirmed && (!singleRowKey || singleRowKey === entry.rowKey)
+        && reverseSelected.includes(entry.rowKey) && entry.chosenCandidateId,
     );
     if (!rowsToSave.length) return;
-    reverseAbortRef.current?.abort();
+    setReverseMessage("");
     const controller = new AbortController();
     reverseAbortRef.current = controller;
     setReverseSaving(true);
@@ -465,9 +476,14 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
           jobId: entry.jobId,
           locationId: entry.locationId,
           candidate,
+          expectedRevision: snapshotRef.current.revision,
           signal: controller.signal,
         });
         if (closed.current || reverseAbortRef.current !== controller) return;
+        controller.signal.throwIfAborted();
+        setStale(true);
+        setSelected([]);
+        reverseRevision.current = confirmed.snapshot.revision;
         knownRevision.current = confirmed.snapshot.revision;
         latest.current.revision = confirmed.snapshot.revision;
         snapshotRef.current = confirmed.snapshot;
@@ -479,22 +495,29 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
         );
         setReverseSelected((prev) => prev.filter((key) => key !== entry.rowKey));
       }
-      if (lastConfirmed && !closed.current) {
-        setReverseMessage(`已成功核对并标注 ${savedCount} 处办公地址到地图（索引版本 ${lastConfirmed.snapshot.revision}）。`);
-        latest.current.onOfficeSnapshot?.(lastConfirmed.snapshot, lastConfirmed.location, lastConfirmed.jobId);
-      }
     } catch (problem) {
-      if (!closed.current && !controller.signal.aborted) {
-        setError(problem instanceof Error ? problem.message : "保存反查办公地址失败。");
+      if (!closed.current && !controller.signal.aborted && reverseAbortRef.current === controller) {
+        setReverseSelected([]);
+        setReverseResults(prev => prev.filter(row => row.confirmed));
+        setError(`${problem instanceof Error ? problem.message : "保存未完成。"} 已停止后续写入，请刷新核实地区与地址的保存状态，再重新反查。`);
       }
     } finally {
-      if (reverseAbortRef.current === controller) reverseAbortRef.current = null;
-      if (!closed.current) setReverseSaving(false);
+      if (reverseAbortRef.current === controller) {
+        reverseAbortRef.current = null;
+        if (!closed.current) {
+          setReverseSaving(false);
+          if (lastConfirmed) {
+            setReverseMessage(`本次已保存 ${savedCount} 处办公地址，索引版本 ${lastConfirmed.snapshot.revision}。仍待来源核实。`);
+            latest.current.onOfficeSnapshot?.(lastConfirmed.snapshot, lastConfirmed.location, lastConfirmed.jobId);
+          }
+        }
+      }
     }
   }
 
   function reviewOffice(jobId: string, locationId: string) {
-    if (busy || pending || stale) return;
+    if (reverseLocked || stale) return;
+    resetReverse();
     const snapshot = snapshotRef.current;
     if (snapshot.jobs.some(job => job.id === jobId && job.locationIds.includes(locationId)) && snapshot.locations.some(location => location.id === locationId)) {
       setOfficeReview({ jobId, locationId, snapshot });
@@ -521,22 +544,25 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
       }} /></Suspense>
   </section>;
   const completed = rows.filter(row => !["waiting", "reading"].includes(row.status)).length;
-  return <section className="atlas-address-enrichment" aria-label="批量核对岗位办公地点" aria-busy={!!busy}>
-    <header><div><span>OFFICE ADDRESS REVIEW</span><h2>补全岗位办公地点</h2></div><button type="button" aria-label="关闭批量地址核对" onClick={() => { closed.current = true; active.current?.controller.abort(); onClose(); }}><X size={17} /></button></header>
-    <p>本次范围：当前已加载 {loadedJobs} 岗，选择前 {jobIds.length} 岗，单批最多 50 岗。{loadedJobs > 50 && "其余岗位未加入本批。"}以索引版本 {plan?.snapshotRevision ?? initialRevision.current} 的原岗位及地点为依据。</p>
-    <p>读取时会将来源地址发给已配置的地址服务；候选地点须经你核对，不会自动保存。</p>
-    <details><summary>查看查询范围与发送字段</summary><p>发送来源披露的街道、城市和邮编，并读取同岗位公开详情。缺少街址时，以岗位标题和企业名称查询原官网，再按公司查询招聘入口。每次最多并行读取两个岗位；招聘入口不是办公地址。</p></details>
+  return <section className="atlas-address-enrichment" aria-label="批量核对岗位办公地点" aria-busy={!!busy || reverseBusy || reverseSaving}>
+    <header><div><span>OFFICE ADDRESS REVIEW</span><h2>补全岗位办公地点</h2></div><button type="button" aria-label="关闭批量地址核对" onClick={close}><X size={17} /></button></header>
+    <p>当前已加载 {loadedJobs} 岗，常规读取与反查选择前 {jobIds.length} 岗，单批最多 50 岗。{batchJobIds.length > jobIds.length && <>连续分批将扩大至 {batchJobIds.length} 岗。</>}反查每批最多 20 处，共查前 200 处符合条件的地点。</p>
+    <p>读取时会将来源地址发给已配置的地址服务。反查会联网搜索公开岗位、企业和地图。候选须逐条核对，不会自动保存。</p>
+    <details><summary>查看查询范围与发送字段</summary>
+      <p>读取时发送来源披露的街道、城市和邮编，并读取同岗位公开详情。缺少街址时会按标题和企业名称查找官网及招聘入口。每次最多并行读取两个岗位。</p>
+      <p>反查将岗位和企业标识、标题、企业名、原地点、公开链接、岗位描述节选及本机同企业办公地址发给本机服务。服务可读取岗位页，并用企业、地区和地址等信息查询公开搜索及地图服务。</p>
+    </details>
     <div className="atlas-enrichment-actions">
-      <button type="button" disabled={!!busy || !!pending || reverseBusy || reverseSaving || !jobIds.length} onClick={() => void read()}><FileSearch size={15} />读取所选岗位的办公地点</button>
-      <button type="button" disabled={!!busy || !!pending || reverseBusy || reverseSaving || !jobIds.length} onClick={() => void runReverseLookupBatch()}>{reverseBusy ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}按岗位反查办公地址</button>
-      <button type="button" disabled={!!busy || !!pending || reverseBusy || reverseSaving || !batchJobIds.length} onClick={() => void runReverseLookupBatch({ autoConfirmHighConfidence: true, useExpandedScope: true })}>{reverseBusy ? <Loader2 size={15} className="animate-spin" /> : <MapPin size={15} />}连续分批反查并自动标注高置信（{batchJobIds.length} 岗）</button>
+      <button type="button" disabled={reverseLocked || !jobIds.length} onClick={() => void read()}><FileSearch size={15} />读取所选岗位的办公地点</button>
+      <button type="button" disabled={reverseLocked || !jobIds.length} onClick={() => void runReverseLookupBatch()}>{reverseBusy ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}按岗位反查办公地址</button>
+      {batchJobIds.length > jobIds.length && <button type="button" disabled={reverseLocked} onClick={() => void runReverseLookupBatch(true)}><Search size={15} />连续分批反查（{batchJobIds.length} 岗）</button>}
       {busy && <button type="button" onClick={() => active.current?.controller.abort()}>{busy === "read" ? "取消本轮读取" : "停止等待保存"}</button>}
       {reverseBusy && <button type="button" onClick={() => reverseAbortRef.current?.abort()}>取消反查</button>}
     </div>
     {reverseProgress && (
       <div className="atlas-reverse-progress" role="status">
         <progress aria-label="分批反查办公地址进度" value={reverseProgress.scanned} max={Math.max(1, reverseProgress.total)} />
-        <small>已扫描 {reverseProgress.scanned} / {reverseProgress.total} 处 · 命中 {reverseProgress.resolved} 处{reverseProgress.autoConfirmed > 0 ? ` · 已自动标注 ${reverseProgress.autoConfirmed} 处` : ""}</small>
+        <small>已扫描 {reverseProgress.scanned} / {reverseProgress.total} 处 · 有候选 {reverseProgress.resolved} 处</small>
       </div>
     )}
     {reverseAmapNotice && <p className="atlas-enrichment-warning" role="status">{reverseAmapNotice}</p>}
@@ -544,53 +570,39 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
     {reverseResults.length > 0 && (
       <div className="atlas-reverse-batch-section" aria-label="批量办公地址反查结果">
         <div className="atlas-reverse-batch-summary">
-          <span>已勾选 {reverseSelected.length} 处待标注</span>
+          <span>已逐条核对 {reverseSelected.length} 处</span>
           <div>
-            <button
-              type="button"
-              disabled={reverseSaving || reverseBusy}
-              onClick={() => {
-                const highConfidence = reverseResults
-                  .filter((entry) => !entry.confirmed && entry.result.candidates.some((cand) => cand.id === entry.chosenCandidateId && cand.confidence === "high"))
-                  .map((entry) => entry.rowKey);
-                setReverseSelected(highConfidence);
-              }}
-            >
-              仅选高置信
-            </button>
-            <button
-              type="button"
-              disabled={reverseSaving || reverseBusy}
-              onClick={() => {
-                const selectable = reverseResults
-                  .filter((entry) => !entry.confirmed && entry.result.candidates.length > 0)
-                  .map((entry) => entry.rowKey);
-                setReverseSelected(reverseSelected.length > 0 ? [] : selectable);
-              }}
-            >
-              {reverseSelected.length > 0 ? "清空勾选" : "全选已命中地点"}
-            </button>
-            <button
-              type="button"
-              className="atlas-reverse-confirm-btn"
-              disabled={reverseSaving || reverseBusy || reverseSelected.length === 0}
-              onClick={() => void confirmSelectedReverseOffices()}
-            >
+            <button type="button" disabled={reverseLocked} aria-pressed={onlyHigh} onClick={() => {
+              setOnlyHigh(!onlyHigh);
+              setReverseSelected([]);
+            }}>{onlyHigh ? "查看全部候选" : "只看高置信"}</button>
+            {!!reverseSelected.length && <button type="button" disabled={reverseLocked} onClick={() => setReverseSelected([])}>清空勾选</button>}
+            <button type="button" className="atlas-reverse-confirm-btn" disabled={reverseLocked || reverseSelected.length === 0}
+              onClick={() => void confirmSelectedReverseOffices()}>
               {reverseSaving ? <Loader2 size={13} className="animate-spin" /> : <MapPin size={13} />}
-              核对并标注选中办公地址
+              保存已核对的办公地址
             </button>
           </div>
         </div>
-        {reverseResults.map((entry) => {
+        <small>高置信仅表示匹配程度。请核对岗位原文及候选出处，地点类型未明确时，保存会先确认现场办公和地区。已有地区需单独核对。</small>
+        {!visibleResults.length && <p>当前没有高置信候选。</p>}
+        {visibleResults.map((entry) => {
           const activeCandidate = entry.result.candidates.find((c) => c.id === entry.chosenCandidateId) ?? entry.result.candidates[0];
+          const areaConflict = activeCandidate && reverseOfficeAreaConflict(entry.location, activeCandidate);
+          const errors = entry.result.steps.filter(step => step.status === "error").map(step => step.detail);
           return (
             <article key={entry.rowKey} className="atlas-reverse-batch-card">
               <div className="atlas-reverse-batch-card-head">
                 <div>
                   <strong>{entry.title}</strong>
                   <small>{entry.companyName} · 原文：{entry.locationRaw}</small>
+                  <details>
+                    <summary>核对原岗位地点依据</summary>
+                    {entry.location.evidence[0]?.quote && <blockquote className="atlas-reverse-quote">{entry.location.evidence[0]?.quote}</blockquote>}
+                    <a href={entry.location.evidence[0]?.sourceUrl} target="_blank" rel="noopener noreferrer">查看地点来源<ArrowUpRight size={11} /></a>
+                  </details>
                 </div>
-                {entry.confirmed && <span className="atlas-reverse-badge is-high">已上图标注</span>}
+                {entry.confirmed && <span className="atlas-reverse-badge is-high">已保存 · 待核实</span>}
               </div>
               {activeCandidate ? (
                 <>
@@ -598,10 +610,11 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
                     <select
                       className="atlas-reverse-batch-select"
                       aria-label={`选择 ${entry.title}（${entry.locationRaw}）的办公地址候选`}
-                      disabled={entry.confirmed || reverseSaving}
+                      disabled={entry.confirmed || reverseLocked}
                       value={activeCandidate.id}
                       onChange={(event) => {
                         const nextId = event.target.value;
+                        setReverseSelected(prev => prev.filter(key => key !== entry.rowKey));
                         setReverseResults((prev) =>
                           prev.map((row) => (row.rowKey === entry.rowKey ? { ...row, chosenCandidateId: nextId } : row)),
                         );
@@ -619,18 +632,23 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
                       {activeCandidate.confidence === "high" ? "高置信" : activeCandidate.confidence === "medium" ? "中置信" : "参考线索"}
                     </span>
                     <span className="atlas-reverse-badge is-tier">{activeCandidate.tierLabel}</span>
+                    <span className="atlas-reverse-badge is-meaning">{{ building: "楼宇坐标", entrance: "入口坐标", site: "园区／场地" }[activeCandidate.coordinateMeaning]}</span>
                   </div>
                   <span>{activeCandidate.formattedAddress}</span>
                   <div className="atlas-reverse-candidate-sub">
                     <span>WGS84 {activeCandidate.coordinates.latitude.toFixed(5)}, {activeCandidate.coordinates.longitude.toFixed(5)}</span>
+                    <span>{[activeCandidate.countryCode, activeCandidate.region, activeCandidate.city, activeCandidate.district, activeCandidate.streetAddress, activeCandidate.postalCode].filter(Boolean).join(" · ")}</span>
+                    <span>{[activeCandidate.attribution, ...activeCandidate.matchReasons].join(" · ")}</span>
                     <a href={activeCandidate.evidenceUrl} target="_blank" rel="noopener noreferrer">出处<ArrowUpRight size={11} /></a>
                   </div>
+                  {activeCandidate.extractedQuote && <blockquote className="atlas-reverse-quote">{activeCandidate.extractedQuote}</blockquote>}
+                  {areaConflict && <small className="atlas-reverse-warning">{areaConflict}</small>}
                   {!entry.confirmed && (
                     <div className="atlas-reverse-candidate-actions">
                       <label>
                         <input
                           type="checkbox"
-                          disabled={reverseSaving || reverseBusy}
+                          disabled={reverseLocked || !!areaConflict}
                           checked={reverseSelected.includes(entry.rowKey)}
                           onChange={(event) =>
                             setReverseSelected((prev) =>
@@ -638,15 +656,15 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
                             )
                           }
                         />
-                        勾选批量标注
+                        我已核对该岗位在此办公
                       </label>
                       <button
                         type="button"
                         className="atlas-reverse-confirm-btn"
-                        disabled={reverseSaving || reverseBusy}
+                        disabled={reverseLocked || !!areaConflict || !reverseSelected.includes(entry.rowKey)}
                         onClick={() => void confirmSelectedReverseOffices(entry.rowKey)}
                       >
-                        <MapPin size={12} />标注此办公点
+                        <MapPin size={12} />保存此办公地址
                       </button>
                     </div>
                   )}
@@ -655,9 +673,13 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
                 <small>
                   {entry.result.addressLeads[0]
                     ? `找到街址线索：${entry.result.addressLeads[0].streetAddress}（暂未匹配精确坐标）`
-                    : "未匹配到可验证办公楼坐标，未生成虚假点位。"}
+                    : errors.length ? "本次反查失败，请稍后重试。"
+                    : entry.result.status === "remote-only" ? "远程资格范围，无固定办公地点。" : "暂无可核对的办公地址候选。"}
                 </small>
               )}
+              {[...new Set([...entry.result.warnings, ...errors])].map(warning => (
+                <small key={warning} className="atlas-reverse-warning">{warning}</small>
+              ))}
             </article>
           );
         })}
@@ -670,9 +692,9 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
       <div className="atlas-enrichment-row-heading"><strong>{row.item.title}</strong><span data-status={row.status}>{row.status === "reading" && <Loader2 size={12} className="animate-spin" />}{rowStatus[row.status]}</span></div><small>{row.item.companyName}</small>
       {row.messages.map((message, index) => <p key={index}>{message}</p>)}
       {row.item.warnings.map(warning => <p key={warning} className="atlas-enrichment-warning">{warning}</p>)}
-      {row.captures.map(capture => <label className="atlas-enrichment-capture" key={capture.listingId}><input type="checkbox" disabled={!!busy || !!pending || stale || !!row.savedCaptureKeys?.includes(keyFor(capture))} checked={selected.includes(keyFor(capture))} onChange={event => setSelected(prior => event.target.checked ? [...prior, keyFor(capture)] : prior.filter(key => key !== keyFor(capture)))} /><span>{row.savedCaptureKeys?.includes(keyFor(capture)) ? "来源地点已保存" : "我已核对该岗位及地址出处，选择保存来源地点"}<small>{capture.value.locations.map(location => location.streetAddress ?? location.raw).join(" / ")}</small><a href={capture.value.url} target="_blank" rel="noopener noreferrer">核对原岗位</a><details><summary>地址原文证据</summary>{capture.value.locations.map((location, index) => <pre key={index}>{location.evidence.quote}</pre>)}</details></span></label>)}
-      {row.addresses.map(result => <div key={result.locationId} className="atlas-enrichment-candidates"><strong>办公地址候选 · 尚未采用</strong>{result.candidates.map(candidate => <p key={candidate.id}>{candidate.proposal.formattedAddress}<small>{candidate.attribution} · 待核实</small><a href={candidate.evidenceUrl} target="_blank" rel="noopener noreferrer">核对候选出处</a></p>)}{result.warnings.map(warning => <p key={warning}>{warning}</p>)}<button type="button" disabled={!!busy || !!pending || stale} onClick={() => reviewOffice(row.item.jobId, result.locationId)}><MapPin size={13} />核对具体办公点</button></div>)}
-      {(row.savedLocationIds ?? row.item.currentOffice.map(location => location.id)).map(id => <button key={id} type="button" disabled={!!busy || !!pending || stale} onClick={() => reviewOffice(row.item.jobId, id)}><MapPin size={13} />核对具体办公点</button>)}
+      {row.captures.map(capture => <label className="atlas-enrichment-capture" key={capture.listingId}><input type="checkbox" disabled={reverseLocked || stale || !!row.savedCaptureKeys?.includes(keyFor(capture))} checked={selected.includes(keyFor(capture))} onChange={event => setSelected(prior => event.target.checked ? [...prior, keyFor(capture)] : prior.filter(key => key !== keyFor(capture)))} /><span>{row.savedCaptureKeys?.includes(keyFor(capture)) ? "来源地点已保存" : "我已核对该岗位及地址出处，选择保存来源地点"}<small>{capture.value.locations.map(location => location.streetAddress ?? location.raw).join(" / ")}</small><a href={capture.value.url} target="_blank" rel="noopener noreferrer">核对原岗位</a><details><summary>地址原文证据</summary>{capture.value.locations.map((location, index) => <pre key={index}>{location.evidence.quote}</pre>)}</details></span></label>)}
+      {row.addresses.map(result => <div key={result.locationId} className="atlas-enrichment-candidates"><strong>办公地址候选 · 尚未采用</strong>{result.candidates.map(candidate => <p key={candidate.id}>{candidate.proposal.formattedAddress}<small>{candidate.attribution} · 待核实</small><a href={candidate.evidenceUrl} target="_blank" rel="noopener noreferrer">核对候选出处</a></p>)}{result.warnings.map(warning => <p key={warning}>{warning}</p>)}<button type="button" disabled={reverseLocked || stale} onClick={() => reviewOffice(row.item.jobId, result.locationId)}><MapPin size={13} />核对具体办公点</button></div>)}
+      {(row.savedLocationIds ?? row.item.currentOffice.map(location => location.id)).map(id => <button key={id} type="button" disabled={reverseLocked || stale} onClick={() => reviewOffice(row.item.jobId, id)}><MapPin size={13} />核对具体办公点</button>)}
       {row.official?.map(result => <div key={result.listingId} className="atlas-enrichment-company"><strong>官网同岗位街址线索 · 待核对</strong>
         {result.locations.map((location, index) => <p key={index}>{location.streetAddress}<small>{[location.countryCode, location.region, location.city, location.postalCode].filter(Boolean).join(" · ")}</small></p>)}
         <small>读取时间：{result.observedAt} · 尚未保存或定位</small><a href={result.url} target="_blank" rel="noopener noreferrer">核对官网同岗位原文</a>
@@ -680,9 +702,9 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
       </div>)}
       {row.company && <div className="atlas-enrichment-company"><strong>企业招聘入口 · 关联待核实</strong>{[...new Set([...row.company.matchedSources.flatMap(source => source.entryUrl ? [source.entryUrl] : []), ...row.company.candidates.map(candidate => candidate.candidate.homeUrl)])].map(url => <a key={url} href={url} target="_blank" rel="noopener noreferrer">{safeUrlHostname(url, url)} · 招聘入口线索</a>)}{row.company.warnings.map(warning => <p key={warning}>{warning}</p>)}<p>此处未确认同一岗位或办公地址。</p></div>}
       {row.item.ownedOfficialTargets.map(target => <a key={target.listingId} href={target.url} target="_blank" rel="noopener noreferrer">{target.label} · 原官网岗位</a>)}
-      <button type="button" disabled={!!busy} onClick={() => onReviewJob(row.item.jobId)}>打开原岗位继续核对</button>
+      <button type="button" disabled={!!busy || reverseBusy || reverseSaving} onClick={() => onReviewJob(row.item.jobId)}>打开原岗位继续核对</button>
     </article>)}</div>
-    {(selected.length > 0 || pending) && <div className="atlas-enrichment-save"><p>{pending ? pending.receipt ? "地点已保存，需重新读取索引确认。" : "本次保存结果待确认；关闭后重新打开相同范围，可用原请求核对回执。页面刷新前请完成核对。" : `已选择 ${selected.length} 份同岗位地址证据。仅保存来源地址，不采用候选坐标或官网线索。`}</p><button type="button" disabled={!!busy} onClick={() => void save()}><Check size={14} />{pending ? pending.receipt ? "重新读取已保存索引" : "核对本次保存回执" : "确认保存选中来源地址"}</button></div>}
+    {(selected.length > 0 || pending) && <div className="atlas-enrichment-save"><p>{pending ? pending.receipt ? "地点已保存，需重新读取索引确认。" : "本次保存结果待确认；关闭后重新打开相同范围，可用原请求核对回执。页面刷新前请完成核对。" : `已选择 ${selected.length} 份同岗位地址证据。仅保存来源地址，不采用候选坐标或官网线索。`}</p><button type="button" disabled={!!busy || reverseBusy || reverseSaving} onClick={() => void save()}><Check size={14} />{pending ? pending.receipt ? "重新读取已保存索引" : "核对本次保存回执" : "确认保存选中来源地址"}</button></div>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }

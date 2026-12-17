@@ -1,4 +1,11 @@
+import { z } from "zod";
 import {
+  disclosedChinaCity,
+  hasConflictingChinaPlaces,
+  standaloneDistrictScopeTerms,
+  normalizeGeographicName,
+  HttpUrlSchema,
+  OfficeAddressProposalSchema,
   type AtlasDataset,
   type CanonicalJob,
   type JobLocation,
@@ -6,80 +13,64 @@ import {
 import { isAtlasBrowseDataset, readAtlasJobEvidence } from "./client";
 import { createAtlasSourceClient } from "./service-client";
 
-export type ReverseOfficeLookupTier =
-  | "posting-detail"
-  | "jd-text"
-  | "map-poi"
-  | "web-office-search"
-  | "same-company-index";
+const lookupTier = z.enum(["posting-detail", "jd-text", "map-poi", "web-office-search", "same-company-index"]);
+export type ReverseOfficeLookupTier = z.infer<typeof lookupTier>;
 
-export type ReverseOfficeCandidate = {
-  id: string;
-  tier: ReverseOfficeLookupTier;
-  providerId:
-    | "amap-geocode"
-    | "amap-poi"
-    | "nominatim"
-    | "photon"
-    | "web-search+geocoder"
-    | "same-company-index";
-  tierLabel: string;
-  confidence: "high" | "medium" | "low";
-  score: number;
-  matchReasons: string[];
-  poiName?: string;
-  countryCode: string;
-  region?: string;
-  city?: string;
-  district?: string;
-  formattedAddress: string;
-  streetAddress: string;
-  postalCode?: string;
-  coordinates: {
-    latitude: number;
-    longitude: number;
-    coordinateSystem: "WGS84";
-  };
-  coordinateMeaning: "building" | "entrance" | "site";
-  evidenceUrl: string;
-  attribution: string;
-  extractedQuote?: string;
-  verification: "unverified";
-};
+const officeCandidate = OfficeAddressProposalSchema.omit({ basis: true }).extend({
+  id: z.string().trim().min(1),
+  tier: lookupTier,
+  providerId: z.enum(["amap-geocode", "amap-poi", "nominatim", "photon", "web-search+geocoder", "same-company-index"]),
+  tierLabel: z.string().trim().min(1),
+  confidence: z.enum(["high", "medium", "low"]),
+  score: z.number(),
+  matchReasons: z.array(z.string()),
+  poiName: z.string().optional(),
+  region: z.string().optional(),
+  city: z.string().optional(),
+  district: z.string().optional(),
+  attribution: z.string().trim().min(1),
+  extractedQuote: z.string().optional(),
+  verification: z.literal("unverified"),
+});
+export type ReverseOfficeCandidate = z.infer<typeof officeCandidate>;
 
-export type ReverseOfficeAddressLead = {
-  source: "posting-detail" | "jd-text" | "web-office-search";
-  streetAddress: string;
-  district?: string;
-  evidenceUrl: string;
-  quote: string;
-};
+const addressLead = z.object({
+  source: z.enum(["posting-detail", "jd-text", "web-office-search"]),
+  streetAddress: z.string(),
+  district: z.string().optional(),
+  evidenceUrl: HttpUrlSchema,
+  quote: z.string(),
+});
+export type ReverseOfficeAddressLead = z.infer<typeof addressLead>;
 
-export type ReverseOfficeLookupStep = {
-  stage: "detail-extract" | "jd-text" | "map-poi" | "web-search" | "same-company";
-  status: "hit" | "miss" | "skipped" | "error";
-  detail: string;
-};
+const lookupStep = z.object({
+  stage: z.enum(["detail-extract", "jd-text", "map-poi", "web-search", "same-company"]),
+  status: z.enum(["hit", "miss", "skipped", "error"]),
+  detail: z.string(),
+});
+export type ReverseOfficeLookupStep = z.infer<typeof lookupStep>;
 
-export type ReverseOfficeLookupResult = {
-  jobId: string;
-  companyName: string;
-  resolvedCity?: string;
-  resolvedDistrict?: string;
-  resolvedCountryCode: string;
-  status: "resolved" | "address-lead-only" | "not-found" | "remote-only";
-  candidates: ReverseOfficeCandidate[];
-  addressLeads: ReverseOfficeAddressLead[];
-  steps: ReverseOfficeLookupStep[];
-  warnings: string[];
-  providersUsed: string[];
-  cached: boolean;
-  elapsedMs: number;
-};
+const lookupResult = z.object({
+  jobId: z.string(),
+  companyName: z.string(),
+  resolvedCity: z.string().optional(),
+  resolvedDistrict: z.string().optional(),
+  resolvedCountryCode: z.string(),
+  status: z.enum(["resolved", "address-lead-only", "not-found", "remote-only"]),
+  candidates: z.array(officeCandidate),
+  addressLeads: z.array(addressLead),
+  steps: z.array(lookupStep),
+  warnings: z.array(z.string()),
+  providersUsed: z.array(z.string()),
+  cached: z.boolean(),
+  elapsedMs: z.number(),
+});
+export type ReverseOfficeLookupResult = z.infer<typeof lookupResult>;
 
 export type ReverseOfficeLookupJobInput = {
   jobId: string;
   companyId?: string;
+  locationId?: string;
   companyName: string;
   jobTitle?: string;
   locationRaw?: string;
@@ -129,7 +120,7 @@ function normalizeCompanyBrandCore(name: string): string {
   return core;
 }
 
-/** Collect already-confirmed offices for the same company in the local dataset for Tier-4 reuse. */
+/** Collect local office records for the same company in the local dataset for Tier-4 reuse. */
 export function collectKnownCompanyOffices(
   data: AtlasDataset,
   companyId: string,
@@ -165,7 +156,7 @@ export function collectKnownCompanyOffices(
       const formattedAddress = loc.officeResolution?.formattedAddress ?? loc.streetAddress ?? loc.raw;
       const streetAddress = loc.officeResolution?.streetAddress ?? loc.streetAddress ?? loc.raw;
       const evidenceUrl = loc.officeResolution?.evidenceUrl ?? loc.evidence[0]?.sourceUrl;
-      if (!formattedAddress || !streetAddress || !evidenceUrl || !/^https?:\/\//i.test(evidenceUrl)) continue;
+      if (!loc.countryCode || !formattedAddress || !streetAddress || !evidenceUrl || !HttpUrlSchema.safeParse(evidenceUrl).success) continue;
       const key = `${loc.coordinates.latitude.toFixed(5)},${loc.coordinates.longitude.toFixed(5)}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -175,7 +166,7 @@ export function collectKnownCompanyOffices(
         streetAddress,
         ...(loc.city ? { city: loc.city } : {}),
         ...(loc.district ? { district: loc.district } : {}),
-        countryCode: loc.countryCode ?? "CN",
+        countryCode: loc.countryCode,
         latitude: loc.coordinates.latitude,
         longitude: loc.coordinates.longitude,
         coordinateMeaning: loc.officeResolution?.coordinateMeaning ?? "building",
@@ -194,6 +185,9 @@ export function buildReverseLookupInputForJob(
   targetLocation?: JobLocation,
   options: { allowDetailFetch?: boolean; allowWebSearch?: boolean; forceRefresh?: boolean } = {},
 ): ReverseOfficeLookupJobInput | null {
+  if (job.workMode === "remote" || (targetLocation && (
+    !job.locationIds.includes(targetLocation.id) || targetLocation.kind === "remote-region" || !targetLocation.evidence.length
+  ))) return null;
   const company = data.companies.find((entry) => entry.id === job.companyId);
   const companyName = company?.names[0]?.trim() ?? "";
   if (!companyName) return null;
@@ -203,9 +197,13 @@ export function buildReverseLookupInputForJob(
       .map((id) => data.locations.find((entry) => entry.id === id))
       .find((entry): entry is JobLocation => Boolean(entry && entry.kind !== "remote-region"));
 
-  const listing = job.listingIds
-    .map((id) => data.listings.find((entry) => entry.id === id))
-    .find((entry) => Boolean(entry?.canonicalUrl && /^https?:\/\//i.test(entry.canonicalUrl)));
+  const listingIds = new Set(job.listingIds);
+  const observations = new Set(location?.evidence.map(item => item.observationId));
+  const owners = data.listings.filter(entry => entry.canonicalJobId === job.id && listingIds.has(entry.id)
+    && (entry.locationIds ? entry.locationIds.includes(location?.id ?? "") : entry.observationIds.some(id => observations.has(id))));
+  const listing = owners.length === 1 ? owners[0] : undefined;
+  const descriptionMatches = job.listingIds.length === 1
+    || (listing && job.selectedSnapshotId && data.snapshots.some(item => item.id === job.selectedSnapshotId && item.listingId === listing.id));
 
   const knownCompanyOffices = collectKnownCompanyOffices(data, job.companyId, companyName);
 
@@ -214,14 +212,15 @@ export function buildReverseLookupInputForJob(
     companyId: job.companyId,
     companyName,
     jobTitle: job.title.value,
+    ...(location ? { locationId: location.id } : {}),
     locationRaw: location?.raw ?? "",
     ...(location?.city ? { city: location.city } : {}),
     ...(location?.district ? { district: location.district } : {}),
     ...(location?.streetAddress ? { streetAddress: location.streetAddress } : {}),
     ...(location?.postalCode ? { postalCode: location.postalCode } : {}),
     ...(location?.countryCode ? { countryCode: location.countryCode } : {}),
-    ...(job.description ? { description: job.description.slice(0, 12_000) } : {}),
-    ...(listing?.canonicalUrl ? { listingUrl: listing.canonicalUrl } : {}),
+    ...(descriptionMatches && job.description ? { description: job.description.slice(0, 12_000) } : {}),
+    ...(listing?.canonicalUrl && HttpUrlSchema.safeParse(listing.canonicalUrl).success ? { listingUrl: listing.canonicalUrl } : {}),
     ...(knownCompanyOffices.length ? { knownCompanyOffices } : {}),
     allowDetailFetch: options.allowDetailFetch ?? true,
     allowWebSearch: options.allowWebSearch ?? true,
@@ -239,12 +238,14 @@ export async function buildReverseLookupInputWithEvidence(
   targetLocation?: JobLocation,
   options: { allowDetailFetch?: boolean; allowWebSearch?: boolean; forceRefresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<ReverseOfficeLookupJobInput | null> {
+  options.signal?.throwIfAborted();
   let effectiveJob = job;
   let effectiveData = data;
   if (!effectiveJob.description?.trim() && isAtlasBrowseDataset(data)) {
     try {
       const evidence = await readAtlasJobEvidence(data, job.id, options.signal);
       if (evidence?.job) {
+        if (evidence.job.id !== job.id || evidence.job.companyId !== job.companyId || evidence.job.revision !== job.revision) return null;
         effectiveJob = evidence.job;
         effectiveData = {
           ...data,
@@ -255,7 +256,32 @@ export async function buildReverseLookupInputWithEvidence(
       // Best-effort hydration: fall back cleanly to browse projection fields if detail fetch fails.
     }
   }
+  options.signal?.throwIfAborted();
   return buildReverseLookupInputForJob(effectiveJob, effectiveData, targetLocation, options);
+}
+
+function checkedResult(value: unknown, input: ReverseOfficeLookupJobInput): ReverseOfficeLookupResult {
+  const parsed = lookupResult.safeParse(value);
+  if (!parsed.success || parsed.data.jobId !== input.jobId || parsed.data.companyName !== input.companyName.trim()) {
+    throw new Error("反查结果缺少有效依据或与当前岗位不匹配，请重新反查。");
+  }
+  const result = parsed.data;
+  if ((result.status === "resolved") !== (result.candidates.length > 0)
+    || new Set(result.candidates.map(item => item.id)).size !== result.candidates.length) {
+    throw new Error("反查结果状态不一致或含重复候选，请重新反查。");
+  }
+
+  // Older indexes can contain machine-saved offices under the same method as manual decisions.
+  for (const item of result.candidates) {
+    if (item.tier !== "same-company-index" || !item.tierLabel.includes("已核对")) continue;
+    item.tierLabel = "同企业办公地址参考";
+    item.attribution = "本机岗位索引";
+    item.matchReasons = ["来自其他岗位，需另行核对本岗位的实际办公地点", ...item.matchReasons.filter(reason => !reason.includes("已核对"))];
+  }
+  for (const step of result.steps) {
+    if (step.stage === "same-company") step.detail = step.detail.replaceAll("已核对", "本机记录的");
+  }
+  return result;
 }
 
 export async function requestReverseOfficeLookup(
@@ -272,7 +298,8 @@ export async function requestReverseOfficeLookup(
   if (!res.ok || !payload.ok || !payload.result) {
     throw new Error(payload.error || `反查办公地址服务返回异常（HTTP ${res.status}）。`);
   }
-  return payload.result;
+  signal?.throwIfAborted();
+  return checkedResult(payload.result, input);
 }
 
 export async function requestReverseOfficeLookupBatch(
@@ -300,8 +327,10 @@ export async function requestReverseOfficeLookupBatch(
   if (!res.ok || !payload.ok || !Array.isArray(payload.results)) {
     throw new Error(payload.error || `批量反查办公地址失败（HTTP ${res.status}）。`);
   }
+  options.signal?.throwIfAborted();
+  if (payload.results.length !== items.length) throw new Error("反查结果数量与请求不一致，请重新反查。");
   return {
-    results: payload.results,
+    results: payload.results.map((result, index) => checkedResult(result, items[index]!)),
     amapConfigured: Boolean(payload.amapConfigured),
     ...(payload.amapInvalid ? { amapInvalid: true } : {}),
   };
@@ -342,22 +371,27 @@ function fallbackDeterministicHex(material: string): string {
 
 /**
  * Derive deterministic idempotency keys for both steps of reverse office confirmation
- * from `(jobId, locationId, candidateFingerprint)` so retries never double-mutate.
+ * for the reviewed revision. A later review of the same address is a new command.
  */
 export async function buildReverseOfficeIdempotencyKeys(params: {
   jobId: string;
   locationId: string;
   countryCode: string;
+  expectedRevision?: number;
   candidate: Pick<
     ReverseOfficeCandidate,
-    "formattedAddress" | "streetAddress" | "postalCode" | "coordinates" | "coordinateMeaning" | "evidenceUrl"
+    "formattedAddress" | "streetAddress" | "postalCode" | "coordinates" | "coordinateMeaning" | "evidenceUrl" | "region" | "city" | "district"
   >;
 }): Promise<{ candidateFingerprint: string; locationKey: string; officeKey: string }> {
   const effectiveStreet = params.candidate.streetAddress.trim().length >= 3
     ? params.candidate.streetAddress.trim()
     : params.candidate.formattedAddress.trim();
   const material = JSON.stringify([
-    "reverse-office-confirm-v1",
+    "reverse-office-confirm-v2",
+    params.expectedRevision,
+    params.candidate.region,
+    params.candidate.city,
+    params.candidate.district,
     params.jobId.trim(),
     params.locationId.trim(),
     params.countryCode.trim().toUpperCase(),
@@ -428,6 +462,37 @@ function isMatchingConfirmedOffice(
   );
 }
 
+/** Recognize an unambiguous district at the start of a Chinese address, never a street substring. */
+function disclosedDistrict(raw: string): string | undefined {
+  const district = /^(?:[\p{Script=Han}]{2,6}省)?(?:[\p{Script=Han}]{2,8}?市)?[·，,\s]*([\p{Script=Han}]{2,8}?区)/u.exec(raw)?.[1];
+  return district && standaloneDistrictScopeTerms(district) ? district : undefined;
+}
+
+/** Reject conflicting evidence before any area or address write. Missing fields alone are not contradictions. */
+export function reverseOfficeAreaConflict(location: JobLocation, candidate: ReverseOfficeCandidate): string | undefined {
+  const china = candidate.countryCode === "CN";
+  const cityName = (value?: string) => {
+    if (!value) return "";
+    const canonical = china ? disclosedChinaCity(value)?.city : undefined;
+    return normalizeGeographicName(canonical ?? value).replace(/市$/u, "");
+  };
+  const sourceCity = location.city || (china && !location.userResolution ? disclosedChinaCity(location.raw)?.city : undefined);
+  const addressCity = china ? disclosedChinaCity(candidate.formattedAddress)?.city : undefined;
+  const conflict = (a?: string, b?: string) => !!a && !!b && a !== b;
+  const area = (value?: string) => value ? cityName(value).replace(/省$/u, "") : "";
+  const sourceDistrict = location.district || (china && !location.userResolution ? disclosedDistrict(location.raw) : undefined);
+  const addressDistrict = china ? disclosedDistrict(candidate.formattedAddress) : undefined;
+  const district = (value?: string) => value ? normalizeGeographicName(value).replace(/^(.{2,}?)(?:新区|区|县)$/u, "$1") : "";
+  const mismatched = conflict(location.countryCode, candidate.countryCode)
+    || conflict(area(location.region), area(candidate.region))
+    || conflict(cityName(sourceCity), cityName(candidate.city))
+    || conflict(cityName(sourceCity || candidate.city), cityName(addressCity))
+    || conflict(district(sourceDistrict), district(candidate.district))
+    || conflict(district(sourceDistrict || candidate.district), district(addressDistrict))
+    || (china && hasConflictingChinaPlaces([candidate.city || addressCity, candidate.region, candidate.district].filter(Boolean).join(" "), location));
+  if (mismatched) return "候选地区与岗位地点不一致，请先核对地区，再重新反查。";
+}
+
 /**
  * Auditable two-stage confirmation for a user-reviewed reverse-looked-up office candidate.
  * Transparently promotes an unconfirmed search-card location (`kind === "unknown"`) to `kind === "office"`
@@ -441,39 +506,51 @@ export async function confirmReversedOfficeCandidate(params: {
   locationId: string;
   candidate: ReverseOfficeCandidate;
   reason?: string;
+  expectedRevision?: number;
   signal?: AbortSignal;
   client?: ReturnType<typeof createAtlasSourceClient>;
 }): Promise<{ snapshot: AtlasDataset; location: JobLocation; revision: number }> {
   const client = params.client ?? createAtlasSourceClient(params.endpoint, params.token);
-  const { signal, jobId, locationId, candidate } = params;
+  const { signal, jobId, locationId, expectedRevision } = params;
   signal?.throwIfAborted();
+  const candidate = officeCandidate.parse(params.candidate);
+  const requireLocation = (snapshot: AtlasDataset) => {
+    const job = snapshot.jobs.find(entry => entry.id === jobId);
+    const location = snapshot.locations.find(entry => entry.id === locationId);
+    if (!job?.locationIds.includes(locationId) || !location) throw new Error("当前岗位已不包含此地点，请重新反查。");
+    if (job.workMode === "remote" || location.kind === "remote-region") throw new Error("远程资格范围不能保存为固定办公地址。");
+    if (!location.evidence.length) throw new Error("该地点缺少来源证据，无法写入办公地址确认。");
+    if (snapshot.jobs.some(entry => entry.id !== jobId && entry.locationIds.includes(locationId))) {
+      throw new Error("其他岗位也引用了这条地点记录，无法仅为当前岗位保存。");
+    }
+    return location;
+  };
 
   const streetAddress = candidate.streetAddress.trim().length >= 3
     ? candidate.streetAddress.trim()
     : candidate.formattedAddress.trim();
   const auditReason = (
     params.reason?.trim()
-    || `本人核对岗位反查办公地址（${candidate.tierLabel} · ${candidate.attribution}）：${candidate.formattedAddress}`
+    || `逐条核对后保存反查候选（${candidate.tierLabel} · ${candidate.attribution}）：${candidate.formattedAddress}`
   ).slice(0, 500);
 
-  const MAX_REVISION_ATTEMPTS = 3;
+  const MAX_REVISION_ATTEMPTS = expectedRevision === undefined ? 3 : 1;
   let lastConflictError: unknown;
+  // Keep the same review identity on an internal CAS retry, never across a new decision.
+  let reviewRevision = expectedRevision;
 
   for (let attempt = 0; attempt < MAX_REVISION_ATTEMPTS; attempt++) {
     signal?.throwIfAborted();
     let current = await client.browseSnapshot({ signal });
     signal?.throwIfAborted();
 
-    const existingLocation = current.locations.find((entry) => entry.id === locationId);
-    if (!existingLocation) throw new Error("未在当前索引中找到该工作地点记录，请先刷新索引。");
-    if (existingLocation.kind === "remote-region") {
-      throw new Error("远程资格范围不能保存为固定办公地址。");
+    if (expectedRevision !== undefined && current.revision !== expectedRevision) {
+      throw new Error("索引版本已改变，请重新反查并核对该岗位的办公地址。");
     }
-    if (!existingLocation.evidence.length) {
-      throw new Error("该地点缺少来源证据，无法写入办公地址确认。");
-    }
-
-    const targetCountryCode = candidate.countryCode || existingLocation.countryCode || "CN";
+    const existingLocation = requireLocation(current);
+    const areaConflict = reverseOfficeAreaConflict(existingLocation, candidate);
+    if (areaConflict) throw new Error(areaConflict);
+    const targetCountryCode = candidate.countryCode;
     const officeProposal = {
       basis: "manual-user-confirmation" as const,
       countryCode: targetCountryCode,
@@ -498,7 +575,9 @@ export async function confirmReversedOfficeCandidate(params: {
       };
     }
 
+    reviewRevision ??= current.revision;
     const keys = await buildReverseOfficeIdempotencyKeys({
+      expectedRevision: reviewRevision,
       jobId,
       locationId,
       countryCode: targetCountryCode,
@@ -506,11 +585,8 @@ export async function confirmReversedOfficeCandidate(params: {
     });
     signal?.throwIfAborted();
 
-    // Step 1: Promote `unknown` search-card locations to `office` (or align mismatched countryCode)
-    // only when Step 1 is not already satisfied.
-    const needsAreaConfirmation = existingLocation.kind !== "office"
-      || Boolean(existingLocation.countryCode && existingLocation.countryCode !== targetCountryCode);
-    if (needsAreaConfirmation) {
+    // A conflicting admin area requires its own explicit review, never a silent replacement.
+    if (existingLocation.kind !== "office") {
       const areaProposal = {
         locationKind: "office" as const,
         countryCode: targetCountryCode,
@@ -526,7 +602,7 @@ export async function confirmReversedOfficeCandidate(params: {
         locationId,
         expectedRevision: current.revision,
         proposal: areaProposal,
-        reason: `本人核对反查办公地址（${candidate.tierLabel}），确认该地点为现场办公点`,
+        reason: `逐条核对反查候选（${candidate.tierLabel}），确认该地点为现场办公点`,
       };
       try {
         const locPreview = await client.previewLocationConfirmation(locInput, { signal });
@@ -536,6 +612,10 @@ export async function confirmReversedOfficeCandidate(params: {
           { signal, idempotencyKey: keys.locationKey },
         );
         signal?.throwIfAborted();
+        if (locReceipt.jobId !== jobId || locReceipt.locationId !== locationId || locReceipt.location.id !== locationId
+          || locReceipt.location.kind !== "office" || locReceipt.revision !== current.revision + 1) {
+          throw new Error("办公地区回执与核对范围不一致，请刷新后检查已保存内容。");
+        }
         current = { ...current, revision: locReceipt.revision };
       } catch (error) {
         signal?.throwIfAborted();
@@ -543,10 +623,10 @@ export async function confirmReversedOfficeCandidate(params: {
           lastConflictError = error;
           continue;
         }
-        if (getServiceErrorCode(error) === "idempotency-conflict") {
+        if (expectedRevision === undefined && getServiceErrorCode(error) === "idempotency-conflict") {
           const refreshed = await client.browseSnapshot({ signal });
           signal?.throwIfAborted();
-          const refreshedLoc = refreshed.locations.find((entry) => entry.id === locationId);
+          const refreshedLoc = requireLocation(refreshed);
           if (refreshedLoc && refreshedLoc.kind === "office" && (!refreshedLoc.countryCode || refreshedLoc.countryCode === targetCountryCode)) {
             current = refreshed;
           } else {
@@ -578,12 +658,20 @@ export async function confirmReversedOfficeCandidate(params: {
 
       const snapshot = await client.browseSnapshot({ signal });
       signal?.throwIfAborted();
-      const confirmedLocation = snapshot.locations.find((entry) => entry.id === locationId) ?? officeReceipt.location;
+      const confirmedLocation = requireLocation(snapshot);
+      if (officeReceipt.jobId !== jobId || officeReceipt.locationId !== locationId || officeReceipt.location.id !== locationId
+        || !isMatchingConfirmedOffice(confirmedLocation, officeProposal)
+        || confirmedLocation.officeResolution?.decisionId !== officeReceipt.location.officeResolution?.decisionId
+        || snapshot.revision < officeReceipt.revision || (expectedRevision !== undefined && (
+          officeReceipt.revision !== current.revision + 1 || snapshot.revision !== officeReceipt.revision
+        ))) {
+        throw new Error("保存回执与最新岗位记录不一致，请刷新索引核实。");
+      }
 
       return {
         snapshot,
         location: confirmedLocation,
-        revision: Math.max(snapshot.revision, officeReceipt.revision),
+        revision: snapshot.revision,
       };
     } catch (error) {
       signal?.throwIfAborted();
@@ -591,10 +679,10 @@ export async function confirmReversedOfficeCandidate(params: {
         lastConflictError = error;
         continue;
       }
-      if (getServiceErrorCode(error) === "idempotency-conflict") {
+      if (expectedRevision === undefined && getServiceErrorCode(error) === "idempotency-conflict") {
         const refreshed = await client.browseSnapshot({ signal });
         signal?.throwIfAborted();
-        const refreshedLoc = refreshed.locations.find((entry) => entry.id === locationId);
+        const refreshedLoc = requireLocation(refreshed);
         if (refreshedLoc && isMatchingConfirmedOffice(refreshedLoc, officeProposal)) {
           return {
             snapshot: refreshed,
