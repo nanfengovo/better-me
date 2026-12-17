@@ -303,6 +303,7 @@ export async function stepGrowthPracticeTask(
       if (task.practice.phase !== "lookup_saved" || !["awaiting_review", "interrupted"].includes(task.status) || !task.practice.checkpoint) {
         fail("growth_practice_not_runnable");
       }
+      await host.lineageBudget.checkRunCapacity(s);
       const checkpoint = structuredClone(task.practice.checkpoint);
       s.runGeneration++;
       s.lastActiveAt = Date.now();

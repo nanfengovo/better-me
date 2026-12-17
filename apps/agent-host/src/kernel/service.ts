@@ -1155,7 +1155,9 @@ export class AgentTaskKernel {
       const descriptor = resolveTaskKindDescriptor(this.descriptors, task.kind);
       if (descriptor.execution === "explicit-step") fail("growth_practice_use_step", 422);
       accepted = true;
-      this.lifecycle.launch(id, current, task.kind, () => descriptor.execute(id, current, op !== "start"));
+      this.lifecycle.launch(id, current, task.kind, () =>
+        this.lineageBudget.trackExecution(id, current.token, () => descriptor.execute(id, current, op !== "start")),
+      );
       return task;
     } finally {
       if (!accepted) {

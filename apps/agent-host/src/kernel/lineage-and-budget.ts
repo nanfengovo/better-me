@@ -71,6 +71,40 @@ export class TaskLineageAndBudgetController {
     },
   ) {}
 
+  // A cancelled lease can release its runtime before an uncooperative provider
+  // settles. Keep each executor generation charged until its own promise ends.
+  private readonly executing = new Map<string, Set<number>>();
+
+  async trackExecution(id: string, generation: number, execute: () => Promise<void>): Promise<void> {
+    const generations = this.executing.get(id) ?? new Set<number>();
+    this.executing.set(id, generations);
+    generations.add(generation);
+    try {
+      await execute();
+    } finally {
+      generations.delete(generation);
+      if (!generations.size) this.executing.delete(id);
+    }
+  }
+
+  private assertRunCapacity(members: Map<string, AnyStore>): void {
+    let occupied = 0;
+    for (const member of members.values()) {
+      const generations = this.executing.get(member.task.id);
+      occupied += generations?.size ?? 0;
+      // The writer commits running before launch. Count that reservation once,
+      // including a replacement whose cancelled predecessor is still draining.
+      if (member.task.status === "running" && !generations?.has(member.runGeneration)) occupied++;
+      if (occupied >= MAX_ROOT_CONCURRENT_RUNNING) fail("root_task_capacity", 422);
+    }
+  }
+
+  // A verification-only step consumes a run slot but has no model admission.
+  async checkRunCapacity(s: AnyStore): Promise<void> {
+    const { members } = await this.rootState(s);
+    this.assertRunCapacity(members);
+  }
+
   beginAtomicScope(): void {
     this.rootLineageMemo = new Map();
   }
@@ -226,10 +260,8 @@ export class TaskLineageAndBudgetController {
     } else {
       await this.checkRoot(parent);
     }
-    const runningMembers = [...members.values()].filter((m) => m.task.status === "running").length;
-    if (members.size >= MAX_ROOT_HISTORICAL_MEMBERS || runningMembers >= MAX_ROOT_CONCURRENT_RUNNING) {
-      fail("root_task_capacity", 422);
-    }
+    if (members.size >= MAX_ROOT_HISTORICAL_MEMBERS) fail("root_task_capacity", 422);
+    this.assertRunCapacity(members);
     if (root.task.status === "revoked" || parent.task.status === "revoked") fail("root_task_revoked", 403);
     if (requestedBudget && digest(requestedBudget) !== digest(root.task.budget)) {
       fail("child_budget_must_inherit_root");
@@ -420,6 +452,7 @@ export class TaskLineageAndBudgetController {
     }
     s.task.budget = state.ledger.budget;
     if (admission) {
+      this.assertRunCapacity(state.members);
       nextAction({ budget: state.ledger.budget, usage: state.ledger.usage });
       if (
         availableBudget(state.ledger.budget, state.ledger.usage, protectedBudget(state.members.values(), s.task.id))
