@@ -136,30 +136,30 @@ export function AgentSettingsPanel({ understandingClient, active = true }: { und
 function Slot({ name }: { name: Surface }) {
   const { register } = useAgentSidebar()!;
   const ref = useCallback((node: HTMLDivElement | null) => register(name, node), [name, register]);
-  mainWindowHidden = false,
   return <div ref={ref} className={`agent-sidebar-slot agent-sidebar-slot-${name}`} />;
 }
 
 export function AgentSidebarProvider({
   children,
   desktopPage,
+  mainWindowHidden = false,
   viewportOverlay,
   understandingClient,
-  mainWindowHidden?: boolean;
   hideLauncher = false,
   llmConfig,
   onOpenAiConfig,
 }: {
   children: ReactNode;
   desktopPage?: WorkspacePage;
+  mainWindowHidden?: boolean;
   viewportOverlay?: ReactNode;
-  const [atlasSlot, setAtlasSlot] = useState<HTMLSpanElement | null>(null);
   understandingClient?: UnderstandingClient;
   hideLauncher?: boolean;
   llmConfig?: LlmConfig;
   onOpenAiConfig?: () => void;
 }) {
   const { t } = useUiPreferences();
+  const [atlasSlot, setAtlasSlot] = useState<HTMLSpanElement | null>(null);
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(false), [tab, setTab] = useState<Tab>("conversation"), [conversation, setConversation] = useState<Conversation>("writing");
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     try { return clampAgentWidth(Number(localStorage.getItem(AGENT_WIDTH_KEY)) || AGENT_WIDTH_DEFAULT); }
@@ -590,8 +590,8 @@ export function AgentSidebarProvider({
       </div>
     </aside>
       <FollowingPetLauncher
-        hideInline={hideLauncher}
         atlasSlot={desktopPage === "atlas" && !mainWindowHidden && atlasSlot ? atlasSlot : undefined}
+        hideInline={hideLauncher}
         llmConfig={llmConfig}
         onOpenAiConfig={onOpenAiConfig}
         ref={launcher}
