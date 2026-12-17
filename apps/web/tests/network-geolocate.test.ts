@@ -632,6 +632,8 @@ test("nearby-companies parses real employers, excludes residential/noise, avoids
     radiusMeters: 2500,
     fetchImpl: async (url) => {
       fetchCount += 1;
+      if (url.includes("map.json")) return Response.json({ elements: [] });
+      if (url.includes("photon.")) return Response.json({ features: [] });
       if (url.includes("%E6%9C%89%E9%99%90%E5%85%AC%E5%8F%B8")) {
         return new Response(
           JSON.stringify([

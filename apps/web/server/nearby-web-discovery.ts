@@ -70,6 +70,22 @@ function cleanText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+export function validPoiCoordinates(lon: unknown, lat: unknown): boolean {
+  if ((typeof lon !== "number" && !cleanText(lon)) || (typeof lat !== "number" && !cleanText(lat))) return false;
+  return Math.abs(Number(lon)) <= 180 && Math.abs(Number(lat)) <= 90;
+}
+
+/** Empty arrays are valid. Broken rows must not hide usable results or suggest a confirmed empty area. */
+export function readNearbyRows<T>(value: unknown, valid: (item: T) => boolean, onPartial?: () => void): T[] {
+  if (!Array.isArray(value)) throw new SyntaxError("Invalid nearby response");
+  const rows = value.filter(item => item && typeof item === "object" && valid(item));
+  if (rows.length !== value.length) {
+    if (!rows.length) throw new SyntaxError("Invalid nearby rows");
+    onPartial?.();
+  }
+  return rows;
+}
+
 export function stripRoadSuffix(road: string): string {
   return road
     .trim()
@@ -130,6 +146,7 @@ export async function fetchRawOsmElementsAndRoads(
   fetchImpl: GeocoderFetch,
   timeoutMs = 3_800,
   targetRoad?: string,
+  onPartial?: () => void,
 ): Promise<{ osmItems: RawOsmEmployerItem[]; roadPoints: OsmPoint[] }> {
   const bbox = buildCoreOsmBbox(lon, lat, radiusMeters);
   const url = `https://api.openstreetmap.org/api/0.6/map.json?bbox=${bbox}`;
@@ -144,9 +161,10 @@ export async function fetchRawOsmElementsAndRoads(
       },
       signal: controller.signal,
     });
-    if (!response.ok) return { osmItems: [], roadPoints: [] };
+    if (!response.ok) throw new Error("OSM unavailable");
     const payload = (await response.json()) as { elements?: unknown };
-    const elements = Array.isArray(payload?.elements) ? (payload.elements as OsmRawElement[]) : [];
+    const elements = readNearbyRows<OsmRawElement>(payload?.elements, el => el.id != null
+      && (el.type === "node" ? validPoiCoordinates(el.lon, el.lat) : el.type === "way" || el.type === "relation"), onPartial);
     if (!elements.length) return { osmItems: [], roadPoints: [] };
 
     const nodesById = new Map<string, OsmPoint>();
@@ -260,8 +278,6 @@ export async function fetchRawOsmElementsAndRoads(
     }
 
     return { osmItems, roadPoints };
-  } catch {
-    return { osmItems: [], roadPoints: [] };
   } finally {
     clearTimeout(timer);
   }
@@ -462,7 +478,7 @@ async function geocodeMentionCoordinate(
       headers: { Accept: "application/json", "User-Agent": "BetterMeJobAtlas/1.0" },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error("Address lookup unavailable");
     const items = (await res.json()) as Array<{
       lon?: unknown;
       lat?: unknown;
@@ -470,7 +486,7 @@ async function geocodeMentionCoordinate(
       place_rank?: unknown;
       address?: Record<string, unknown>;
     }>;
-    if (!Array.isArray(items)) return null;
+    if (!Array.isArray(items)) throw new SyntaxError("Invalid address response");
     for (const item of items) {
       const lon = Number(item?.lon);
       const lat = Number(item?.lat);
@@ -483,8 +499,6 @@ async function geocodeMentionCoordinate(
       if (rank < 28 && !hasHouseNo) continue;
       return { longitude: Number(lon.toFixed(6)), latitude: Number(lat.toFixed(6)) };
     }
-    return null;
-  } catch {
     return null;
   } finally {
     clearTimeout(timer);
@@ -503,6 +517,7 @@ export async function fetchPhotonBoundedEmployers(
   radiusMeters: number,
   fetchImpl: GeocoderFetch,
   timeoutMs = 3_200,
+  onPartial?: () => void,
 ): Promise<RawOsmEmployerItem[]> {
   const dLat = radiusMeters / 111_320;
   const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
@@ -516,6 +531,7 @@ export async function fetchPhotonBoundedEmployers(
 
   const terms = ["公司", "工业"];
   const results: RawOsmEmployerItem[] = [];
+  const failures: unknown[] = [];
 
   await Promise.all(
     terms.map(async (q) => {
@@ -530,16 +546,16 @@ export async function fetchPhotonBoundedEmployers(
           headers: { Accept: "application/json", "User-Agent": "BetterMeJobAtlas/1.0" },
           signal: controller.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok) throw new Error("Photon unavailable");
         const payload = (await res.json()) as { features?: unknown[] };
-        const features = Array.isArray(payload?.features) ? payload.features : [];
-        for (const f of features) {
-          if (!f || typeof f !== "object") continue;
-          const feat = f as { geometry?: { coordinates?: unknown[] }; properties?: Record<string, unknown> };
+        type Feature = { geometry: { coordinates: unknown[] }; properties?: Record<string, unknown> };
+        const features = readNearbyRows<Feature>(payload?.features, feat => {
           const coords = feat.geometry?.coordinates;
-          const pLon = Array.isArray(coords) ? Number(coords[0]) : NaN;
-          const pLat = Array.isArray(coords) ? Number(coords[1]) : NaN;
-          if (!Number.isFinite(pLon) || !Number.isFinite(pLat)) continue;
+          return Array.isArray(coords) && validPoiCoordinates(coords[0], coords[1]);
+        }, onPartial);
+        for (const feat of features) {
+          const pLon = Number(feat.geometry.coordinates[0]);
+          const pLat = Number(feat.geometry.coordinates[1]);
           const props = feat.properties ?? {};
           const name = cleanText(props.name);
           if (!name || name.length < 2) continue;
@@ -568,14 +584,16 @@ export async function fetchPhotonBoundedEmployers(
             ...(Object.keys(addr).length > 0 ? { address: addr } : {}),
           });
         }
-      } catch {
-        // Non-fatal: Photon is supplementary to OSM map + Nominatim.
+      } catch (error) {
+        failures.push(error);
       } finally {
         clearTimeout(timer);
       }
     }),
   );
 
+  if (failures.length === terms.length && !results.length) throw failures[0];
+  if (failures.length) onPartial?.();
   return results;
 }
 
@@ -597,8 +615,9 @@ export async function discoverStreetEmployersViaWeb(
   },
   fetchImpl: GeocoderFetch,
   timeoutMs = 3_600,
+  onPartial?: () => void,
 ): Promise<StreetWebEmployerCandidate[]> {
-  if (Date.now() < ddgCooldownUntil) return [];
+  if (Date.now() < ddgCooldownUntil) throw new Error("Street search rate limited");
   const roadStem = params.road ? stripRoadSuffix(params.road) : "";
   const city = cleanText(params.city).replace(/市$/, "");
   const district = cleanText(params.district);
@@ -622,11 +641,11 @@ export async function discoverStreetEmployersViaWeb(
     });
     if (res.status === 202 || res.status === 429) {
       ddgCooldownUntil = Date.now() + 90_000;
-      return [];
+      throw new Error("Street search rate limited");
     }
-    if (!res.ok) return [];
+    if (!res.ok) throw new Error("Street search unavailable");
     const html = await res.text();
-    if (!html) return [];
+    if (!/result__(?:a|body|snippet)|no-results|no results found/i.test(html)) throw new SyntaxError("Invalid street search response");
 
     const mentions = extractDuckDuckGoStreetEmployerMentions(html, {
       road: roadStem,
@@ -637,7 +656,7 @@ export async function discoverStreetEmployersViaWeb(
     if (mentions.length === 0) return [];
 
     const maxRadius = (params.radiusMeters ?? 2_500) * 1.15;
-    const geocoded = await Promise.all(
+    const geocoded = await Promise.allSettled(
       mentions.map(async (mention): Promise<StreetWebEmployerCandidate | null> => {
         const coord = await geocodeMentionCoordinate(
           mention,
@@ -658,9 +677,9 @@ export async function discoverStreetEmployersViaWeb(
       }),
     );
 
-    return geocoded.filter((item): item is StreetWebEmployerCandidate => item !== null);
-  } catch {
-    return [];
+    if (geocoded.every(item => item.status === "rejected")) throw new Error("Address lookup unavailable");
+    if (geocoded.some(item => item.status === "rejected")) onPartial?.();
+    return geocoded.flatMap(item => item.status === "fulfilled" && item.value ? [item.value] : []);
   } finally {
     clearTimeout(timer);
   }

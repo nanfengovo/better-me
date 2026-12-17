@@ -57,6 +57,7 @@ export const KnownCompanyOfficeInputSchema = z.object({
 export const ReverseOfficeLookupJobInputSchema = z.object({
   jobId: z.string().trim().min(1).max(240),
   companyId: z.string().trim().max(240).optional(),
+  locationId: z.string().trim().max(240).optional(),
   companyName: z.string().trim().min(1).max(300),
   jobTitle: z.string().trim().max(300).optional().default(""),
   locationRaw: z.string().trim().max(1000).optional().default(""),
@@ -154,6 +155,8 @@ export type ReverseOfficeLookupDeps = {
   dataDirectory?: string;
   now?: () => number;
   disableCache?: boolean;
+  /** Shared only within one batch. It holds public map responses, never a job or its evidence. */
+  mapRequests?: Map<string, ReturnType<typeof fetchJsonSafe>>;
 };
 
 type CacheEntry = {
@@ -775,9 +778,11 @@ async function fetchJsonSafe(
   }
 }
 
+type MapRequest = (url: string, signal?: AbortSignal, timeoutMs?: number) => ReturnType<typeof fetchJsonSafe>;
+
 /** Query AMap Web Service (POI search or geocode) and convert GCJ-02 -> WGS-84. */
 async function queryAmapReverseCandidates(
-  fetcher: (input: string, init?: RequestInit) => Promise<Response>,
+  requestMap: MapRequest,
   apiKey: string,
   params: {
     mode: "geocode" | "poi";
@@ -799,7 +804,7 @@ async function queryAmapReverseCandidates(
     if (cityToken) url.searchParams.set("city", cityToken);
     url.searchParams.set("output", "JSON");
 
-    const resp = await fetchJsonSafe(fetcher, url.toString(), REQUEST_HEADERS, signal);
+    const resp = await requestMap(url.toString(), signal);
     if (!resp.ok || !resp.data || typeof resp.data !== "object") return { candidates: [] };
     const payload = resp.data as { status?: string; infocode?: string; info?: string; geocodes?: Array<Record<string, unknown>> };
     if (payload.status !== "1") {
@@ -874,7 +879,7 @@ async function queryAmapReverseCandidates(
   url.searchParams.set("page", "1");
   url.searchParams.set("output", "JSON");
 
-  const resp = await fetchJsonSafe(fetcher, url.toString(), REQUEST_HEADERS, signal);
+  const resp = await requestMap(url.toString(), signal);
   if (!resp.ok || !resp.data || typeof resp.data !== "object") return { candidates: [] };
   const payload = resp.data as { status?: string; infocode?: string; pois?: Array<Record<string, unknown>> };
   if (payload.status !== "1") {
@@ -944,7 +949,7 @@ async function queryAmapReverseCandidates(
 
 /** Query OpenStreetMap Nominatim for real buildings, offices, campuses, or street addresses (rejects bare city/district centroids). */
 async function queryNominatimReverseCandidates(
-  fetcher: (input: string, init?: RequestInit) => Promise<Response>,
+  requestMap: MapRequest,
   params: {
     query: string;
     city?: string;
@@ -969,7 +974,7 @@ async function queryNominatimReverseCandidates(
     url.searchParams.set("countrycodes", params.countryCode.toLowerCase());
   }
 
-  const resp = await fetchJsonSafe(fetcher, url.toString(), REQUEST_HEADERS, signal, 5000);
+  const resp = await requestMap(url.toString(), signal, 5000);
   if (!resp.ok || !Array.isArray(resp.data)) return [];
 
   const brandNames = normalizeCompanySearchNames(params.companyName).map((n) => n.toLowerCase());
@@ -1077,7 +1082,7 @@ async function queryNominatimReverseCandidates(
 
 /** Query Komoot Photon (OSM-backed) with strong Chinese tokenization while rejecting bare admin centroids. */
 async function queryPhotonReverseCandidates(
-  fetcher: (input: string, init?: RequestInit) => Promise<Response>,
+  requestMap: MapRequest,
   params: {
     query: string;
     city?: string;
@@ -1092,7 +1097,7 @@ async function queryPhotonReverseCandidates(
   signal?: AbortSignal,
 ): Promise<ReverseOfficeCandidate[]> {
   const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(params.query)}&limit=6`;
-  const resp = await fetchJsonSafe(fetcher, url, REQUEST_HEADERS, signal, 4500);
+  const resp = await requestMap(url, signal, 4500);
   if (!resp.ok || !resp.data || typeof resp.data !== "object") return [];
   const features = (resp.data as { features?: unknown[] }).features;
   if (!Array.isArray(features)) return [];
@@ -1287,7 +1292,7 @@ function deduplicateAndRankCandidates(candidates: readonly ReverseOfficeCandidat
  * Tier 1: Posting detail / JD text explicit street & building extraction + real geocoding
  * Tier 2: Real map POI lookup (AMap POI when keyed + OSM Nominatim + Komoot Photon)
  * Tier 3: Public web office-address extraction + real geocoding (retains actual source URL)
- * Tier 4: Cross-job same-company verified office reuse
+ * Tier 4: Cross-job same-company office suggestions from the local index
  */
 export async function reverseLookupJobOffice(
   rawInput: unknown,
@@ -1298,6 +1303,14 @@ export async function reverseLookupJobOffice(
   const now = deps.now ?? Date.now;
   const networkOp = deps.fetch ? undefined : await getNetworkOperation();
   const fetcher = deps.fetch ?? networkOp!.fetch;
+  const requestMap: MapRequest = (url, signal, timeoutMs) => {
+    const requests = deps.mapRequests;
+    const shared = requests?.get(url);
+    if (shared) return shared;
+    const response = fetchJsonSafe(fetcher, url, REQUEST_HEADERS, signal, timeoutMs);
+    if (requests && requests.size < 64) requests.set(url, response);
+    return response;
+  };
   const dataDir = resolveReverseLookupDataDir(deps.dataDirectory);
   const amapKey = resolveAmapApiKey(deps.amapKey, dataDir);
 
@@ -1347,7 +1360,7 @@ export async function reverseLookupJobOffice(
 
   const anonymousCompany = isAnonymousCompanyPlaceholder(input.companyName);
 
-  // Tier 4 (instant local check): Reuse same-company same-city confirmed offices from local index.
+  // Tier 4 (instant local check): Other jobs can suggest a site but cannot verify this job’s office.
   if (!anonymousCompany && input.knownCompanyOffices?.length) {
     let matchedKnown = 0;
     for (const office of input.knownCompanyOffices) {
@@ -1359,11 +1372,11 @@ export async function reverseLookupJobOffice(
         id: `same-company:${office.jobId}:${office.longitude.toFixed(5)},${office.latitude.toFixed(5)}`,
         tier: "same-company-index",
         providerId: "same-company-index",
-        tierLabel: "同公司同城已核对办公点",
+        tierLabel: "同企业办公地址参考",
         confidence: districtHit ? "high" : "medium",
         score: districtHit ? 84 : 74,
         matchReasons: [
-          "来自本机同公司同城已核对岗位",
+          "来自其他岗位，需另行核对本岗位的实际办公地点",
           ...(districtHit ? [`区县一致（${office.district ?? hints.district}）`] : ["请核对是否为同一办公区"]),
         ],
         countryCode: office.countryCode,
@@ -1378,24 +1391,21 @@ export async function reverseLookupJobOffice(
         },
         coordinateMeaning: office.coordinateMeaning,
         evidenceUrl: office.evidenceUrl,
-        attribution: "本机岗位索引 · 同企业同城已核对参考",
+        attribution: "本机岗位索引",
         verification: "unverified",
       });
     }
     if (matchedKnown > 0) {
       providersUsed.add("same-company-index");
-      steps.push({ stage: "same-company", status: "hit", detail: `本机索引命中 ${matchedKnown} 处同公司同城已核对办公点。` });
+      steps.push({ stage: "same-company", status: "hit", detail: `本机索引命中 ${matchedKnown} 处同企业办公地址参考。` });
     }
   }
 
-  const cacheKey = JSON.stringify([
-    "v1",
-    input.companyName.trim().toLowerCase(),
-    normalizeCityToken(hints.city).toLowerCase(),
-    (hints.district ?? "").toLowerCase(),
-    (input.streetAddress ?? "").trim().toLowerCase(),
-    input.listingUrl?.trim() ?? "",
-  ]);
+  // Bind cached leads and quotes to the complete, normalized evidence and lookup permissions.
+  // Hash the key so raw JD text and other jobs’ address lists do not become disk cache keys.
+  const cacheKey = "v2:" + createHash("sha256").update(JSON.stringify({
+    ...input, forceRefresh: undefined, provider: amapKey ? amapKeyFingerprint(amapKey) : null,
+  })).digest("hex");
 
   if (!deps.disableCache && !input.forceRefresh) {
     const cache = readDiskCache(dataDir);
@@ -1411,7 +1421,7 @@ export async function reverseLookupJobOffice(
         status: merged.length > 0 ? "resolved" : cached.addressLeads.length > 0 ? "address-lead-only" : "not-found",
         candidates: merged,
         addressLeads: cached.addressLeads,
-        steps: [...steps, { stage: "map-poi", status: "hit", detail: "命中 24 小时本机真实反查缓存。" }],
+        steps: [...steps, { stage: "map-poi", status: "hit", detail: "使用本岗位相同依据的本机缓存（24 小时内）。" }],
         warnings: cached.warnings,
         providersUsed: [...new Set([...providersUsed, ...cached.providersUsed])],
         cached: true,
@@ -1435,7 +1445,7 @@ export async function reverseLookupJobOffice(
 
     if (amapKey && !amapBlocked && ["CN", "HK", "MO", "TW"].includes(hints.countryCode)) {
       providersUsed.add("amap");
-      const geoRes = await queryAmapReverseCandidates(fetcher, amapKey, {
+      const geoRes = await queryAmapReverseCandidates(requestMap, amapKey, {
         mode: "geocode",
         query: fullQuery,
         city: hints.city,
@@ -1452,7 +1462,7 @@ export async function reverseLookupJobOffice(
       }
       found.push(...geoRes.candidates);
       if (!found.length && !amapBlocked) {
-        const poiRes = await queryAmapReverseCandidates(fetcher, amapKey, {
+        const poiRes = await queryAmapReverseCandidates(requestMap, amapKey, {
           mode: "poi",
           query: lead.streetAddress,
           city: hints.city,
@@ -1475,7 +1485,7 @@ export async function reverseLookupJobOffice(
       const osmQueries = buildOsmSearchQueries(fullQuery, hints.city, lead.district ?? hints.district);
       providersUsed.add("nominatim");
       for (const osmQuery of osmQueries) {
-        const nomHits = await queryNominatimReverseCandidates(fetcher, {
+        const nomHits = await queryNominatimReverseCandidates(requestMap, {
           query: osmQuery,
           city: hints.city,
           district: lead.district ?? hints.district,
@@ -1497,7 +1507,7 @@ export async function reverseLookupJobOffice(
       const osmQueries = buildOsmSearchQueries(fullQuery, hints.city, lead.district ?? hints.district);
       providersUsed.add("photon");
       for (const osmQuery of osmQueries) {
-        const photonHits = await queryPhotonReverseCandidates(fetcher, {
+        const photonHits = await queryPhotonReverseCandidates(requestMap, {
           query: osmQuery,
           city: hints.city,
           district: lead.district ?? hints.district,
@@ -1634,7 +1644,7 @@ export async function reverseLookupJobOffice(
 
       if (amapKey && !amapBlocked && ["CN", "HK", "MO", "TW"].includes(hints.countryCode)) {
         providersUsed.add("amap");
-        const amapRes = await queryAmapReverseCandidates(fetcher, amapKey, {
+        const amapRes = await queryAmapReverseCandidates(requestMap, amapKey, {
           mode: "poi",
           query: distToken ? `${companyQuery} ${distToken}` : companyQuery,
           city: hints.city,
@@ -1654,7 +1664,7 @@ export async function reverseLookupJobOffice(
       if (!poiFound.some((c) => c.confidence === "high")) {
         providersUsed.add("nominatim");
         const q = [companyQuery, distToken, cityToken].filter(Boolean).join(" ");
-        const nomRes = await queryNominatimReverseCandidates(fetcher, {
+        const nomRes = await queryNominatimReverseCandidates(requestMap, {
           query: q,
           city: hints.city,
           district: hints.district,
@@ -1670,7 +1680,7 @@ export async function reverseLookupJobOffice(
       if (!poiFound.some((c) => c.confidence === "high")) {
         providersUsed.add("photon");
         const q = [cityToken, distToken, companyQuery].filter(Boolean).join(" ");
-        const photonRes = await queryPhotonReverseCandidates(fetcher, {
+        const photonRes = await queryPhotonReverseCandidates(requestMap, {
           query: q,
           city: hints.city,
           district: hints.district,
@@ -1731,19 +1741,26 @@ export async function reverseLookupJobOffice(
 
   const resolvedCountryCode = hints.countryCode || rankedCandidates[0]?.countryCode || "";
 
-  if (!deps.disableCache && (rankedCandidates.length > 0 || addressLeads.length > 0)) {
+  const externalCandidates = rankedCandidates.filter(candidate => candidate.tier !== "same-company-index");
+  if (!deps.disableCache && (externalCandidates.length > 0 || addressLeads.length > 0)) {
     const cache = readDiskCache(dataDir);
     cache[cacheKey] = {
       updatedAt: now(),
       resolvedCity: hints.city,
       resolvedDistrict: hints.district,
       resolvedCountryCode,
-      candidates: rankedCandidates.filter((c) => c.tier !== "same-company-index"),
+      candidates: externalCandidates,
       addressLeads,
       warnings: uniqueWarnings,
       providersUsed: providerList.filter((p) => p !== "same-company-index"),
     };
     writeDiskCache(cache, dataDir);
+  } else if (!deps.disableCache && input.forceRefresh) {
+    const cache = readDiskCache(dataDir);
+    if (cache[cacheKey]) {
+      delete cache[cacheKey];
+      writeDiskCache(cache, dataDir);
+    }
   }
 
   const status: ReverseOfficeLookupResult["status"] = rankedCandidates.length > 0
@@ -1780,41 +1797,24 @@ export async function reverseLookupJobOfficesBatch(
   const amapConfigured = Boolean(resolvedAmapKey);
   const results: ReverseOfficeLookupResult[] = new Array(input.items.length);
   const concurrency = Math.min(3, input.items.length);
-  const inFlight = new Map<string, Promise<ReverseOfficeLookupResult>>();
+  const mapRequests = new Map<string, ReturnType<typeof fetchJsonSafe>>();
   let cursor = 0;
 
   async function worker() {
     while (cursor < input.items.length) {
       const idx = cursor++;
       const item = input.items[idx]!;
-      const coalesceKey = JSON.stringify([
-        item.companyName.trim().toLowerCase(),
-        (item.city ?? "").trim().toLowerCase(),
-        (item.district ?? "").trim().toLowerCase(),
-        (item.locationRaw ?? "").trim().toLowerCase(),
-        (item.streetAddress ?? "").trim().toLowerCase(),
-        (item.listingUrl ?? "").trim(),
-      ]);
       try {
-        const existingPromise = !item.description && !input.forceRefresh ? inFlight.get(coalesceKey) : undefined;
-        if (existingPromise) {
-          const shared = await existingPromise;
-          results[idx] = { ...shared, jobId: item.jobId, cached: true };
-          continue;
-        }
-        const task = reverseLookupJobOffice(
+        results[idx] = await reverseLookupJobOffice(
           {
             ...item,
             allowDetailFetch: input.allowDetailFetch ?? item.allowDetailFetch,
             allowWebSearch: input.allowWebSearch ?? item.allowWebSearch,
-            forceRefresh: input.forceRefresh ?? item.forceRefresh,
+            forceRefresh: input.forceRefresh || item.forceRefresh,
           },
-          deps,
+          { ...deps, mapRequests },
         );
-        if (!item.description && !input.forceRefresh) inFlight.set(coalesceKey, task);
-        results[idx] = await task;
       } catch (error) {
-        inFlight.delete(coalesceKey);
         results[idx] = {
           jobId: item.jobId,
           companyName: item.companyName,

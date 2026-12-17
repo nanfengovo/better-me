@@ -502,7 +502,7 @@ export type LocalLocationRouteDeps = {
   nearbyCompanies?: (
     longitude: number,
     latitude: number,
-    options?: { radiusMeters?: number; streetHints?: NearbyStreetHints; ownerId?: string },
+    options?: { radiusMeters?: number; streetHints?: NearbyStreetHints; ownerId?: string; bypassCache?: boolean },
   ) => Promise<NearbyCompaniesResponse>;
   ownerId?: string;
 };
@@ -617,6 +617,7 @@ export async function handleLocalLocationRoute(
     const discover = deps.nearbyCompanies ?? discoverNearbyCompanies;
     const result = await discover(lon, lat, {
       radiusMeters,
+      ...(searchParams.get("refresh") === "1" ? { bypassCache: true } : {}),
       ...(streetHints ? { streetHints } : {}),
       ...(deps.ownerId ? { ownerId: deps.ownerId } : {}),
     });

@@ -784,3 +784,66 @@ test("anonymous headhunter placeholders skip POI/web/reuse lookup, map-poi rejec
   assert.equal(noisyPoiResult.status, "not-found");
   assert.equal(noisyPoiResult.candidates.length, 0);
 });
+
+test("reverse lookup cache keys isolate job ownership, original place, JD evidence, providers and local office context", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "synthetic-reverse-cache-"));
+  const deps = { dataDirectory, fetch: async () => new Response("[]"), amapKey: "synthetic-offline-cache-key" };
+  const input = { jobId: "isolated-1", companyName: "保密公司", city: "上海市", district: "浦东新区", locationRaw: "上海·浦东新区",
+    countryCode: "CN", description: "上班地址：上海市浦东新区博云路2号浦软大厦。", allowDetailFetch: false, allowWebSearch: false };
+  try {
+    const first = await reverseLookupJobOffice(input, deps);
+    assert.equal(first.cached, false); assert.ok(first.addressLeads.length > 0);
+    assert.equal((await reverseLookupJobOffice(input, deps)).cached, true);
+    const variants = [
+      { ...input, jobId: "isolated-2" }, { ...input, locationRaw: "上海·浦东新区·金桥" },
+      { ...input, description: "暂未披露地址。" }, { ...input, allowWebSearch: true },
+      { ...input, knownCompanyOffices: [{ jobId: "other", countryCode: "CN", streetAddress: "Synthetic", formattedAddress: "Synthetic",
+        latitude: 31, longitude: 121, evidenceUrl: "https://example.invalid/record" }] },
+    ];
+    for (const variant of variants) {
+      const result = await reverseLookupJobOffice(variant, deps);
+      assert.equal(result.cached, false);
+      if (variant.description !== input.description) assert.equal(result.addressLeads.length, 0);
+    }
+    assert.equal((await reverseLookupJobOffice({ ...input, forceRefresh: true }, deps)).cached, false);
+    assert.equal((await reverseLookupJobOffice(input, deps)).cached, true);
+  } finally {
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("the same map query keeps per-job office exclusions and local index evidence separate", async () => {
+  const offices = ["one", "two"].map((jobId, index) => ({ jobId, countryCode: "CN", city: "上海市",
+    streetAddress: "Synthetic street " + jobId, formattedAddress: "上海市 Synthetic " + jobId,
+    latitude: 31 + 0.01 * index, longitude: 121, evidenceUrl: "https://example.invalid/" + jobId }));
+  const { results } = await reverseLookupJobOfficesBatch({
+    items: ["one", "two", "three"].map(jobId => ({ jobId, companyName: "Synthetic isolation", locationRaw: "上海", city: "上海市",
+      allowDetailFetch: false, allowWebSearch: false, knownCompanyOffices: jobId === "three" ? [] : offices })),
+  }, { fetch: async () => new Response("[]"), amapKey: "synthetic-batch-offices", disableCache: true });
+  assert.deepEqual(results.map(result => result.candidates.map(item => item.evidenceUrl)), [
+    ["https://example.invalid/two"], ["https://example.invalid/one"], [],
+  ]);
+  assert.ok(!results.some(result => result.candidates.some(item => item.tierLabel.includes("已核对"))));
+});
+
+test("a fresh empty lookup invalidates a stale cached map point", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "synthetic-reverse-invalidate-"));
+  let found = true;
+  const input = { jobId: "refresh-1", companyName: "合成样本科技", locationRaw: "上海·浦东新区", allowDetailFetch: false, allowWebSearch: false };
+  const deps = { dataDirectory, amapKey: "synthetic-offline-refresh", fetch: async (url: string) => {
+    if (!found || !url.includes("photon.komoot.io")) return new Response("[]");
+    return new Response(JSON.stringify({ features: [{ geometry: { coordinates: [121.528, 31.226] }, properties: {
+      osm_type: "W", osm_id: 555222, osm_key: "office", osm_value: "company", name: "合成样本科技",
+      street: "合成路", housenumber: "99号", district: "浦东新区", state: "上海市", countrycode: "CN" } }] }));
+  } };
+  try {
+    const initial = await reverseLookupJobOffice(input, deps);
+    assert.equal(initial.candidates.length, 1);
+    assert.equal((await reverseLookupJobOffice(input, deps)).cached, true);
+    found = false;
+    assert.equal((await reverseLookupJobOffice({ ...input, forceRefresh: true }, deps)).status, "not-found");
+    assert.equal((await reverseLookupJobOffice(input, deps)).status, "not-found");
+  } finally {
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 5 });
+  }
+});

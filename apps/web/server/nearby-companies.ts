@@ -10,6 +10,8 @@ import {
   discoverStreetEmployersViaWeb,
   fetchPhotonBoundedEmployers,
   fetchRawOsmElementsAndRoads,
+  readNearbyRows,
+  validPoiCoordinates,
   type OsmPoint,
   type StreetWebEmployerCandidate,
 } from "./nearby-web-discovery";
@@ -41,8 +43,13 @@ export type NearbyCompanyResult = {
   sourceTag?: "osm-map" | "street-web" | "amap-poi" | "mapkit-poi" | "atlas-index";
 };
 
+type NearbySource = "osm" | "photon" | "nominatim" | "amap" | "street-web" | "mapkit";
+
 export type NearbyCompaniesResponse = {
-  ok: true;
+  ok: boolean;
+  coverage?: "complete" | "partial" | "unavailable";
+  failedSources?: NearbySource[];
+  failure?: "timeout" | "format" | "request";
   center: {
     longitude: number;
     latitude: number;
@@ -68,7 +75,7 @@ type NominatimSearchItem = {
 
 type CacheEntry = {
   expiresAt: number;
-  companies: NearbyCompanyResult[];
+  companies?: NearbyCompanyResult[];
 };
 
 const CACHE_TTL_MS = 5 * 60_000;
@@ -386,7 +393,6 @@ function sortAndCompactNearbyCompanies(results: NearbyCompanyResult[]): NearbyCo
     park: 2,
   };
   const sourceQuality = (item: NearbyCompanyResult): number => {
-    if (item.sourceTag === "atlas-index") return 0;
     if (item.sourceTag === "mapkit-poi" || item.sourceTag === "amap-poi") return 1;
     if (item.streetAddress) return 2;
     return 3;
@@ -477,6 +483,7 @@ async function queryNominatimBounded(
   viewbox: string,
   fetchImpl: GeocoderFetch,
   timeoutMs: number,
+  onPartial: () => void,
 ): Promise<unknown[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -489,11 +496,8 @@ async function queryNominatimBounded(
       headers: REQUEST_HEADERS,
       signal: controller.signal,
     });
-    if (!response.ok) return [];
-    const payload = await response.json();
-    return Array.isArray(payload) ? payload : [];
-  } catch {
-    return [];
+    if (!response.ok) throw new Error("Nominatim unavailable");
+    return readNearbyRows<NominatimSearchItem>(await response.json(), row => validPoiCoordinates(row.lon, row.lat), onPartial);
   } finally {
     clearTimeout(timer);
   }
@@ -601,6 +605,7 @@ async function fetchAmapNearbyEmployers(
   amapKey: string,
   fetchImpl: GeocoderFetch,
   timeoutMs: number,
+  onPartial: () => void,
 ): Promise<NearbyCompanyResult[]> {
   if (gcjOutOfChina(centerLon, centerLat)) return [];
   const gcjCenter = wgs84ToGcj02(centerLon, centerLat);
@@ -619,14 +624,17 @@ async function fetchAmapNearbyEmployers(
       headers: REQUEST_HEADERS,
       signal: controller.signal,
     });
-    if (!response.ok) return [];
+    if (!response.ok) throw new Error("Amap unavailable");
     const payload = (await response.json()) as { status?: string; pois?: unknown[] } | null;
-    if (!payload || payload.status !== "1" || !Array.isArray(payload.pois)) return [];
+    if (payload?.status !== "1") throw new SyntaxError("Invalid Amap response");
+    const pois = readNearbyRows<AmapAroundPoi>(payload.pois, poi => {
+      const [lon, lat] = cleanText(poi.location).split(",");
+      return Boolean(cleanText(poi.name)) && validPoiCoordinates(lon, lat);
+    }, onPartial);
 
     const results: NearbyCompanyResult[] = [];
-    for (let i = 0; i < payload.pois.length; i++) {
-      const poi = payload.pois[i] as AmapAroundPoi | null;
-      if (!poi || typeof poi !== "object") continue;
+    for (let i = 0; i < pois.length; i++) {
+      const poi = pois[i]!;
       const rawName = cleanText(poi.name);
       if (!rawName || rawName.length < 2) continue;
       if (LOW_SIGNAL_PROPERTY_PATTERN.test(rawName) || INFRASTRUCTURE_NOISE_PATTERN.test(rawName)) continue;
@@ -674,8 +682,6 @@ async function fetchAmapNearbyEmployers(
       });
     }
     return results;
-  } catch {
-    return [];
   } finally {
     clearTimeout(timer);
   }
@@ -790,14 +796,15 @@ async function getAtlasReadOnlyHandle(dbFile: string): Promise<AtlasReadOnlyHand
   return cachedAtlasDb;
 }
 
+/** Explicit database diagnostics only. Raw rows have not passed the current office-decision projection. */
 export async function fetchLocalIndexedNearbyEmployers(
   centerLon: number,
   centerLat: number,
   radiusMeters: number,
-  options?: { ownerId?: string; dbFile?: string },
+  options: { ownerId?: string; dbFile: string },
 ): Promise<NearbyCompanyResult[]> {
   try {
-    const dbFile = options?.dbFile ?? resolveJobAtlasCacheFile("jobs.sqlite");
+    const dbFile = options.dbFile;
     if (!existsSync(dbFile)) return [];
     const ownerScope = normalizeNearbyOwnerScope(options?.ownerId);
     const cosLat = Math.max(0.15, Math.cos((centerLat * Math.PI) / 180));
@@ -923,15 +930,17 @@ export async function discoverNearbyCompanies(
 ): Promise<NearbyCompaniesResponse> {
   const radiusMeters = Math.max(500, Math.min(5_000, Math.round(options.radiusMeters ?? 2_500)));
   const ownerScope = normalizeNearbyOwnerScope(options.ownerId);
-  const roadCacheTag = cleanText(options.streetHints?.road || options.streetHints?.suburb).slice(0, 24);
-  const cacheKey = `${ownerScope}:${latitude.toFixed(3)},${longitude.toFixed(3)},${Math.round(radiusMeters / 500) * 500}${roadCacheTag ? `:${roadCacheTag}` : ""}`;
+  const { road, suburb, district, city } = options.streetHints ?? {};
+  const cacheKey = JSON.stringify([ownerScope, longitude, latitude, radiusMeters, road, suburb, district, city,
+    Boolean(options.amapKey), Boolean(options.fetchImpl)]);
   const now = Date.now();
 
   if (!options.bypassCache) {
     const hit = nearbyCache.get(cacheKey);
-    if (hit && hit.expiresAt > now) {
+    if (hit?.companies && hit.expiresAt > now) {
       return {
         ok: true,
+        coverage: "complete",
         center: { longitude, latitude, radiusMeters },
         companies: hit.companies.map((entry) => ({
           ...entry,
@@ -943,8 +952,50 @@ export async function discoverNearbyCompanies(
     }
   }
 
-  const fetchImpl = options.fetchImpl ?? (await getNetworkFetch());
+  // Reserving the entry before the first await also invalidates a previous in-flight scan.
+  const entry: CacheEntry = { expiresAt: now + CACHE_TTL_MS };
+  nearbyCache.delete(cacheKey);
+  if (nearbyCache.size >= MAX_CACHE_ENTRIES) {
+    const oldest = nearbyCache.keys().next().value;
+    if (oldest) nearbyCache.delete(oldest);
+  }
+  nearbyCache.set(cacheKey, entry);
+
+  const transport = options.fetchImpl ?? (await getNetworkFetch());
   const timeoutMs = options.timeoutMs ?? 5_200;
+  // Sequential fallback lookups share one budget below the client's 9.5s timeout.
+  const deadline = now + (options.timeoutMs ?? 8_000);
+  const cutoff = AbortSignal.timeout(Math.max(0, deadline - Date.now()));
+  const fetchImpl: GeocoderFetch = (url, init) => transport(url, {
+    ...init, signal: init?.signal ? AbortSignal.any([init.signal, cutoff]) : cutoff,
+  });
+  const failedSources = new Set<NearbySource>();
+  const failures = new Set<NonNullable<NearbyCompaniesResponse["failure"]>>();
+  let completed = 0;
+  async function query<T>(source: NearbySource | null, read: (onPartial: () => void) => Promise<T>, fallback: T): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new DOMException("Search deadline exceeded", "TimeoutError");
+      const result = await Promise.race([
+        read(() => { if (source) failedSources.add(source); }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new DOMException("Search timeout", "TimeoutError")), remaining);
+        }),
+      ]);
+      if (source) completed++;
+      return result;
+    } catch (error) {
+      if (source) {
+        failedSources.add(source);
+        const timeout = cutoff.aborted || (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name));
+        failures.add(timeout ? "timeout" : error instanceof SyntaxError ? "format" : "request");
+      }
+      return fallback;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const viewbox = buildViewbox(longitude, latitude, radiusMeters);
   // Keep Nominatim concurrency low (<=3 terms) to avoid 429s; pair with Photon + OSM 0.6 raw map API.
   const terms = [
@@ -953,49 +1004,53 @@ export async function discoverNearbyCompanies(
     "有限公司",
   ];
 
-  const rawOsmPromise = fetchRawOsmElementsAndRoads(
+  const rawOsmPromise = query("osm", onPartial => fetchRawOsmElementsAndRoads(
     longitude,
     latitude,
     radiusMeters,
     fetchImpl,
     Math.min(timeoutMs, 3_800),
     options.streetHints?.road,
-  ).catch(() => ({ osmItems: [], roadPoints: [] as OsmPoint[] }));
+    onPartial,
+  ), { osmItems: [], roadPoints: [] as OsmPoint[] });
 
-  const photonPromise = fetchPhotonBoundedEmployers(
+  const photonPromise = query("photon", onPartial => fetchPhotonBoundedEmployers(
     longitude,
     latitude,
     radiusMeters,
     fetchImpl,
     Math.min(timeoutMs, 3_400),
-  ).catch(() => []);
+    onPartial,
+  ), []);
 
   const useNativeMapKit = !options.fetchImpl && process.platform === "darwin" && process.env.BETTERME_DISABLE_MAPKIT_GEO !== "1";
 
   const mapKitPromise = useNativeMapKit
-    ? searchNearbyViaMacosMapKit(longitude, latitude, radiusMeters, Math.min(timeoutMs, 4_200)).catch(() => [])
+    ? query("mapkit", onPartial => searchNearbyViaMacosMapKit(
+        longitude, latitude, radiusMeters, Math.min(timeoutMs, 4_200), onPartial,
+      ), [])
     : Promise.resolve([]);
 
-  const initialWebPromise = (options.streetHints?.road || options.streetHints?.suburb)
-    ? discoverStreetEmployersViaWeb(
+  const initialWebPromise = (road || suburb)
+    ? query("street-web", onPartial => discoverStreetEmployersViaWeb(
         {
           longitude,
           latitude,
           radiusMeters,
-          road: options.streetHints.road,
-          district: options.streetHints.district,
-          city: options.streetHints.city,
-          suburb: options.streetHints.suburb,
+          road, district, city, suburb,
           roadPoints: [],
           useNativeMapKit,
         },
         fetchImpl,
         Math.min(timeoutMs, 3_800),
-      ).catch(() => [] as StreetWebEmployerCandidate[])
+        onPartial,
+      ), [])
     : null;
 
+  const nominatim = (term: string, timeout = timeoutMs) =>
+    query("nominatim", onPartial => queryNominatimBounded(term, viewbox, fetchImpl, timeout, onPartial), []);
   const [batches, rawOsm, photonItems, initialWebHits, mapKitPois] = await Promise.all([
-    Promise.all(terms.map((term) => queryNominatimBounded(term, viewbox, fetchImpl, timeoutMs))),
+    Promise.all(terms.map(term => nominatim(term))),
     rawOsmPromise,
     photonPromise,
     initialWebPromise ?? Promise.resolve([] as StreetWebEmployerCandidate[]),
@@ -1018,7 +1073,7 @@ export async function discoverNearbyCompanies(
   // Fallback to office towers ("大厦") when mapped employer density is still sparse
   const osmPreview = parseNearbyCompaniesFromNominatim([...merged.values()], longitude, latitude, radiusMeters);
   if (osmPreview.filter((entry) => entry.kind !== "park").length + mapKitPois.length < 6) {
-    const towers = await queryNominatimBounded("大厦", viewbox, fetchImpl, Math.min(timeoutMs, 3_200));
+    const towers = await nominatim("大厦", Math.min(timeoutMs, 3_200));
     for (const item of towers) {
       if (!item || typeof item !== "object") continue;
       const rec = item as NominatimSearchItem;
@@ -1031,7 +1086,7 @@ export async function discoverNearbyCompanies(
   if (!initialWebPromise && mapKitPois.length < 6) {
     let resolvedHints = inferStreetHintsFromNominatim([...merged.values()]);
     if (!resolvedHints.road && !resolvedHints.suburb) {
-      const rev = await reverseGeocodeStreet(longitude, latitude, { fetchImpl, timeoutMs: 1_800 }).catch(() => null);
+      const rev = await query(null, () => reverseGeocodeStreet(longitude, latitude, { fetchImpl, timeoutMs: 1_800 }), null);
       if (rev) {
         const primaryCity = rev.cityLabel.split("·").pop()?.trim() || rev.cityLabel;
         resolvedHints = {
@@ -1043,7 +1098,7 @@ export async function discoverNearbyCompanies(
       }
     }
     if (resolvedHints.road || resolvedHints.suburb) {
-      webHits = await discoverStreetEmployersViaWeb(
+      webHits = await query("street-web", onPartial => discoverStreetEmployersViaWeb(
         {
           longitude,
           latitude,
@@ -1057,7 +1112,8 @@ export async function discoverNearbyCompanies(
         },
         fetchImpl,
         Math.min(timeoutMs, 3_600),
-      ).catch(() => [] as StreetWebEmployerCandidate[]);
+        onPartial,
+      ), []);
     }
   }
 
@@ -1103,51 +1159,48 @@ export async function discoverNearbyCompanies(
 
   const osmCompanies = parseNearbyCompaniesFromNominatim([...merged.values()], longitude, latitude, radiusMeters);
   const webCompanies = convertStreetWebCandidates(webHits, longitude, latitude, radiusMeters);
-  const localIndexedCompanies = !options.fetchImpl
-    ? await fetchLocalIndexedNearbyEmployers(longitude, latitude, radiusMeters, { ownerId: options.ownerId })
-    : [];
+  // The workspace adds offices from its current, projected dataset. Never cache local rows here.
   let amapCompanies: NearbyCompanyResult[] = [];
   const nonParkCount =
     mapKitCompanies.filter((entry) => entry.kind !== "park").length
     + osmCompanies.filter((entry) => entry.kind !== "park").length
-    + webCompanies.filter((entry) => entry.kind !== "park").length
-    + localIndexedCompanies.length;
+    + webCompanies.filter((entry) => entry.kind !== "park").length;
   const resolvedAmapKey = options.amapKey !== undefined
     ? options.amapKey.trim() || undefined
     : !options.fetchImpl
       ? resolveLocalAmapWebKey()
       : undefined;
   if (resolvedAmapKey && nonParkCount < 8 && !gcjOutOfChina(longitude, latitude)) {
-    amapCompanies = await fetchAmapNearbyEmployers(
+    amapCompanies = await query("amap", onPartial => fetchAmapNearbyEmployers(
       longitude,
       latitude,
       radiusMeters,
       resolvedAmapKey,
       fetchImpl,
       Math.min(timeoutMs, 3_600),
-    );
+      onPartial,
+    ), []);
   }
   const companies = sortAndCompactNearbyCompanies([
-    ...localIndexedCompanies,
     ...mapKitCompanies,
     ...amapCompanies,
     ...osmCompanies,
     ...webCompanies,
-  ]);
+  ].filter(company => company.distanceMeters <= radiusMeters));
 
-  if (companies.length > 0) {
-    if (nearbyCache.size >= MAX_CACHE_ENTRIES) {
-      const firstKey = nearbyCache.keys().next().value;
-      if (firstKey) nearbyCache.delete(firstKey);
-    }
-    nearbyCache.set(cacheKey, {
-      expiresAt: now + CACHE_TTL_MS,
-      companies,
-    });
+  const coverage = completed === 0 ? "unavailable" : failedSources.size ? "partial" : "complete";
+  const failure: NearbyCompaniesResponse["failure"] =
+    failures.has("timeout") ? "timeout" : failures.has("request") ? "request" : "format";
+  if (nearbyCache.get(cacheKey) === entry) {
+    if (coverage === "complete" && companies.length) entry.companies = companies;
+    else nearbyCache.delete(cacheKey);
   }
 
   return {
-    ok: true,
+    ok: coverage !== "unavailable",
+    coverage,
+    ...(coverage === "unavailable" ? { failure } : {}),
+    ...(failedSources.size ? { failedSources: [...failedSources] } : {}),
     center: { longitude, latitude, radiusMeters },
     companies,
     cached: false,

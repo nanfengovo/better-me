@@ -175,13 +175,21 @@ Task {
         let center = CLLocationCoordinate2D(latitude: lat, longitude: lon)
         let queries = ["公司", "半导体", "研发", "科技", "制造", "大厦"]
         var itemsOut: [[String: Any]] = []
-        await withTaskGroup(of: [[String: Any]].self) { group in
+        var failures = 0
+        await withTaskGroup(of: [[String: Any]]?.self) { group in
             for q in queries {
                 group.addTask {
                     let req = MKLocalSearch.Request()
                     req.naturalLanguageQuery = q
                     req.region = MKCoordinateRegion(center: center, latitudinalMeters: span, longitudinalMeters: span)
-                    guard let resp = try? await MKLocalSearch(request: req).start() else { return [] }
+                    let resp: MKLocalSearch.Response
+                    do {
+                        resp = try await MKLocalSearch(request: req).start()
+                    } catch let error as MKError where error.code == .placemarkNotFound {
+                        return []
+                    } catch {
+                        return nil
+                    }
                     var batch: [[String: Any]] = []
                     for item in resp.mapItems {
                         guard let name = item.name, !name.isEmpty else { continue }
@@ -201,10 +209,11 @@ Task {
                 }
             }
             for await batch in group {
+                guard let batch = batch else { failures += 1; continue }
                 itemsOut.append(contentsOf: batch)
             }
         }
-        jsonOut(["ok": true, "items": itemsOut])
+        jsonOut(["ok": failures < queries.count, "partial": failures > 0, "items": itemsOut])
     } else {
         jsonOut(["ok": false])
     }
@@ -373,6 +382,7 @@ export async function searchNearbyViaMacosMapKit(
   wgsLat: number,
   radiusMeters: number,
   timeoutMs = 4_200,
+  onPartial?: () => void,
 ): Promise<MapKitNearbyPoi[]> {
   if (process.platform !== "darwin" || process.env.BETTERME_DISABLE_MAPKIT_GEO === "1") return [];
   const queryCoord = toGcj02IfChina(wgsLon, wgsLat);
@@ -380,7 +390,8 @@ export async function searchNearbyViaMacosMapKit(
     ["nearby", String(queryCoord.latitude), String(queryCoord.longitude), String(Math.round(radiusMeters))],
     timeoutMs,
   );
-  if (!raw || !Array.isArray(raw.items)) return [];
+  if (!raw || !Array.isArray(raw.items)) throw new Error("MapKit unavailable");
+  if (raw.partial === true) onPartial?.();
   const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
   const out: MapKitNearbyPoi[] = [];
   const seen = new Set<string>();
