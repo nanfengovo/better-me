@@ -31,7 +31,7 @@ const React=await import("react");descriptors.set("React",Object.getOwnPropertyD
 const {createElement,act}=React,{createRoot}=await import("react-dom/client"),{AgentWorkspace}=await import("../src/components/AgentWorkspace"),{JdMatchDrawer}=await import("../src/components/JdMatchDrawer");
 const originalFetch=globalThis.fetch;
 after(()=>{css.deregister();dom.happyDOM.abort();for(const [key,descriptor]of descriptors)if(descriptor)Object.defineProperty(globalThis,key,descriptor);else Reflect.deleteProperty(globalThis,key);});
-const resume:ProjectedResume={locale:"zh",templateId:"zh-classic",profile:{displayName:"合成验收",links:[],traits:[],targetRoles:[]},experiences:[{id:"e1",type:"work",org:"合成设备部",title:"软件工程师",start:"2025-01",end:null,techStack:["C#"],claims:[{id:"c1",kind:"action",text:"只参与测试环境的接口校验，不负责生产上线。",tags:[]}]}]};
+const resume:ProjectedResume={locale:"zh",templateId:"zh-classic",profile:{displayName:"合成验收",links:[],traits:[],targetRoles:[]},experiences:[{id:"e1",type:"work",org:"合成设备部",title:"软件工程师",start:"2025-01",end:null,techStack:["C#"],claims:[{id:"c1",kind:"action",text:"只参与测试环境的接口校验，不负责生产上线。延迟从 200 ms 降至 500 ms。",tags:[]}]}]};
 const personalStatements: readonly PersonalStatement[] = [{
   id: "retry-tests", kind: "user_statement", text: "我在测试环境复查过异常重试。", taskId: "synthetic-fact-task", approvedAt: "2026-11-25T00:00:00.000Z",
   evidence: [{ id: "synthetic-answer", hash: "synthetic-hash", label: "本人确认", kind: "user_statement", excerpt: "我在测试环境复查过异常重试。" }],
@@ -48,8 +48,12 @@ test("actual Workspace defense button -> production task client -> authenticated
         calls++;if(phase==="free_chat")return JSON.stringify({kind:"reply",content:"合成顾问根。"});
         assert.equal(phase,"mock_interview","JD parent preparation cannot run an analysis");lastPrompt=prompt;
         const state=JSON.parse(prompt.split("\n\n").at(-1)!);
-        if(state.phase==="interview")return JSON.stringify({kind:"question",content:state.conversation.messages.length?"你如何验证异常重试，哪些范围未覆盖？":"请说明接口测试中的本人职责？",evidenceIds:state.evidence.filter((e:{sourceId:string})=>e.sourceId.startsWith("claim:")).map((e:{id:string})=>e.id)});
-        return JSON.stringify({kind:"receipt",receipt:{summary:"面试攻防评估回执：仅对合成作答提供反馈。",answers:state.conversation.messages.filter((m:{role:string})=>m.role==="user").map((m:{id:string;content:string})=>({answerId:m.id,quote:m.content,assessment:"partial",gap:"缺少失败样本和未覆盖范围。",improvedExpression:m.content,evidenceIds:[state.evidence.find((e:{sourceId:string})=>e.sourceId==="answer:"+m.id).id]})),nextSteps:["补充实际观察，不补造生产规模。"]}});
+        if(state.phase==="interview")return JSON.stringify({kind:"question",content:state.conversation.messages.length>=4?"生产环境尚未核实，测试环境中的重复请求返回了什么？":state.conversation.messages.length?"你如何验证异常重试，哪些范围未覆盖？":"请说明接口测试中的本人职责？",evidenceIds:state.evidence.filter((e:{sourceId:string})=>e.sourceId.startsWith("claim:")).map((e:{id:string})=>e.id)});
+        const citation=(sourceId:string)=>state.evidence.find((e:{sourceId:string})=>e.sourceId===sourceId).id;
+        return JSON.stringify({kind:"receipt",receipt:{summary:"面试攻防评估回执：仅对合成作答提供反馈。",answers:state.conversation.messages.filter((m:{role:string})=>m.role==="user").map((m:{id:string;content:string},index:number)=>{
+          const quote=m.content.split("\n")[0];
+          return {answerId:m.id,quote,assessment:"partial",gap:"缺少失败样本和未覆盖范围。",improvedExpression:quote,evidenceIds:[citation("answer:"+m.id),...(index===0?[citation("claim:c1")]:[])]};
+        }),nextSteps:["补充实际观察，不补造生产规模。"]}});
       };}});
     await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const baseUrl=`http://127.0.0.1:${address.port}`;
     const alice=await registerTestIdentity(baseUrl,token,"interview-web-alice"),bob=await registerTestIdentity(baseUrl,token,"interview-web-bob");activeHeaders=alice.headers;activatePrincipal(alice.principal);
@@ -102,11 +106,36 @@ test("actual Workspace defense button -> production task client -> authenticated
     const stalePosts=wire.filter(row=>row.method==="POST").length;
     const params={workspaceKey:"interview-web-scope",rootScopeKey:"interview-web-scope",matching:interview.matching,focus:interview.interview.focus,runtime};
     await assert.rejects(client.answer(interview,params,"这是旧问题的回答。"),/状态已变化/);assert.equal(wire.filter(row=>row.method==="POST").length,stalePosts);
-    const answer2="我验证过测试环境的重复请求，生产环境的效果尚未核实。";
+    const answer2="同事负责接口校验，我验证过测试环境的重复请求，延迟从 500 ms 降至 200 ms，生产环境的效果尚未核实。";
     await fill(host.querySelector<HTMLTextAreaElement>(".mock-interview textarea")!,answer2);await click("提交回答并追问");await until(()=>host.textContent?.includes("会话状态：awaiting_answer")===true&&host.querySelector<HTMLTextAreaElement>(".mock-interview textarea")?.value==="");
     assert.equal(calls,4);await click("结束演练并生成回执");await until(()=>Boolean(host.querySelector('[aria-label="面试攻防评估回执"]')));
     assert.equal(calls,5);assert.equal(builds,1);const complete=await client.get(interview.id);assert.equal(complete.status,"completed");assert.equal(complete.interview.receipt!.answers.length,2);assert.equal(complete.rootLedger!.usage.modelCalls,5);assert.equal(complete.rootLedger!.memberCount,3);
     assert.equal(complete.conversation.messages.find(m=>m.role==="user")!.content,answer1);assert.equal(complete.interview.receipt!.answers[1]!.quote,answer2);
+    const reviewCards=host.querySelectorAll(".mock-interview-diagnosis-card");
+    assert.equal(reviewCards.length,2);
+    const [first,second]=Array.from(reviewCards);
+    assert.ok(first!.textContent!.includes("请说明接口测试中的本人职责？"));
+    assert.ok(first!.textContent!.includes(resume.experiences[0]!.claims[0]!.text));
+    assert.ok(first!.textContent!.includes("ANSWER_ONE_TAIL"),"a short quote must not hide the end of the actual answer");
+    assert.ok(second!.textContent!.includes("你如何验证异常重试，哪些范围未覆盖？"));
+    assert.ok(!second!.textContent!.includes("生产环境尚未核实，测试环境中的重复请求返回了什么？"));
+    const picker=second!.querySelector("select");
+    assert.ok(picker,"an answer without a cited claim needs an explicit selection");
+    assert.equal(picker.value,"");
+    assert.equal(picker.options.length,2,"neither personal statements nor skill labels are resume bullets");
+    assert.equal(second!.querySelector(".mock-interview-claim"),null);
+    const reviewWrites=wire.filter(row=>row.method==="POST").length;
+    await act(async()=>{picker.value="c1";picker.dispatchEvent(new dom.Event("change",{bubbles:true}));});
+    assert.ok(second!.querySelector(".mock-interview-claim")!.textContent!.includes(resume.experiences[0]!.claims[0]!.text));
+    assert.ok(second!.textContent!.includes("手动选择"));
+    assert.match(second!.textContent!,/区分本人工作与团队成果/);
+    assert.match(second!.textContent!,/变化方向/);
+    assert.doesNotMatch(second!.textContent!,/未说明原句中的全部数字/);
+    const copied:string[]=[];
+    t.mock.method(dom.navigator.clipboard,"writeText",async(value:string)=>{copied.push(value);});
+    await click("复制我的完整原答");
+    assert.deepEqual(copied,[answer1],"copy must preserve the entire original, not just the quote or model paraphrase");
+    assert.equal(wire.filter(row=>row.method==="POST").length,reviewWrites,"comparing and copying stay local");
     const readStart=wire.length;assert.equal((await client.find(params))!.id,complete.id);await client.get(complete.id);assert.ok(wire.slice(readStart).every(row=>row.method==="GET"));assert.equal(calls,5);
     await assert.rejects(client.answer(complete,{...params,matching:{...params.matching,sessionClaims:{c1:"changed"}}},"不得发旧资料"),/资料或攻防点已变化/);
     await assert.rejects(client.finish(complete,{...params,runtime:{kind:"native",runtimeId:"codex"}}),error=>error instanceof AgentTaskClientError&&error.code==="runtime_binding_changed");assert.equal(calls,5);

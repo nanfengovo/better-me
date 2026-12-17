@@ -14,6 +14,14 @@
 .mock-interview-diagnosis-card[data-assessment=partial] { border-left:3px solid var(--ui-accent); }
 .mock-interview-diagnosis-card blockquote { margin:4px 0; padding:2px 12px; font-size:12.5px; }
 .mock-interview-diagnosis-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.mock-interview-diagnosis-card h4 { margin:0; font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
+.mock-interview-diagnosis-card p { margin:0; }
+.mock-interview-comparison { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,255px),1fr)); gap:12px; padding-block:4px 10px; border-bottom:1px solid var(--ui-border); }
+.mock-interview-comparison > div { min-width:0; display:flex; flex-direction:column; align-items:stretch; gap:6px; }
+.mock-interview-comparison select { width:100%; min-height:44px; padding:6px; border-radius:8px; border:1px solid var(--ui-border); background:var(--ui-surface); color:var(--ui-text); font:inherit; }
+.mock-interview-comparison select:focus-visible { outline:2px solid var(--ui-accent); outline-offset:3px; }
+.mock-interview-claim ul { margin:0; padding-left:1.25em; color:var(--ui-text-muted); line-height:1.6; }
+.mock-interview-comparison :is(strong,small,li) { overflow-wrap:anywhere; }
 .mock-interview-badge { display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:color-mix(in srgb, var(--ui-accent) 12%, transparent); color:var(--ui-accent); }
 .mock-interview-badge[data-assessment=unsupported] { background:rgba(217,119,6,0.14); color:#b45309; }
 .mock-interview-badge[data-assessment=clear] { background:rgba(16,185,129,0.14); color:#047857; }

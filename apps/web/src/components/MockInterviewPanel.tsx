@@ -3,6 +3,8 @@ import {z} from "zod";
 import {careerRuntimeBinding,mockInterviewMode,mockInterviewModeIdentity,type MockInterviewTask,type TrainingMockInterviewSource} from "@better-me/agent-contracts";
 import type {LlmConfig,PersonalStatement,ProjectedResume} from "@better-me/core";
 import {isInterviewSelectionCurrent,type InterviewSelection} from "../lib/mock-interview-launch";
+import {captureIdentityLease} from "../lib/identity";
+import {interviewReview,resumeReviewChecks} from "../lib/interview-resume-review";
 import {useWorkspaceRecovery} from "../lib/use-workspace-recovery";
 import {useAgentRouting} from "../lib/agent-routing";
 import {useAgentTaskRuntime} from "../lib/agent-task-runtime";
@@ -20,10 +22,68 @@ const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 export type MockInterviewPanelProps={workspaceKey:string;selection:InterviewSelection;resume:ProjectedResume|null;llmConfig:LlmConfig;
   personalStatements?:readonly PersonalStatement[];onClose:()=>void;onOpenConfig:()=>void;onPracticeFromAnswer?:(source:TrainingMockInterviewSource)=>void;blockingError?:string;client?:MockInterviewTaskClient};
 
+function AnswerComparison({review,ownerId}:{
+  review:NonNullable<ReturnType<typeof interviewReview>>;ownerId:string;
+}) {
+  const {t}=useUiPreferences();
+  const [lease]=useState(captureIdentityLease);
+  const [manual,setManual]=useState("");
+  const [message,setMessage]=useState("");
+  const selected=review.choices.find(choice=>choice.id===manual);
+  const comparisons=review.cited.length?review.cited:selected?[{...selected,partial:false}]:[];
+  async function copyAnswer(){
+    try{
+      lease.assert();
+      if(lease.ownerId!==ownerId)return;
+      await navigator.clipboard.writeText(review.answer);
+      lease.assert();
+      setMessage(t("已复制我的完整原答。","Your full answer was copied."));
+    }catch{
+      if(!lease.signal.aborted)setMessage(t("未能复制，请手动选择原答。","Copy failed. Select the answer manually."));
+    }
+  }
+  return <>
+    {review.question&&<h4>{review.question}</h4>}
+    <div className="mock-interview-comparison">
+      <div>
+        <strong>{t("我的完整原答","My full answer")}</strong>
+        <blockquote>{review.answer}</blockquote>
+        <div className="mock-interview-actions">
+          <button type="button" onClick={()=>void copyAnswer()}>{t("复制我的完整原答","Copy my full answer")}</button>
+          {message&&<small role="status">{message}</small>}
+        </div>
+      </div>
+      {!review.cited.length&&<div>
+        <small>{t("本题未引用可核对的简历原句。","This answer has no traceable resume citation.")}</small>
+        {!!review.choices.length&&<select aria-label={t("选择本次对练的简历原句","Choose a resume bullet from this interview")} value={manual} onChange={event=>setManual(event.target.value)}>
+          <option value="">{t("选择原句进行核对","Select a bullet to compare")}</option>
+          {review.choices.map(({id,text},i)=><option key={id} value={id}>{i+1}. {text.length>100?text.slice(0,100)+"…":text}</option>)}
+        </select>}
+      </div>}
+      {comparisons.map(({id,text,partial})=>{
+        const checks=resumeReviewChecks(text,review.answer);
+        return <div key={id} className="mock-interview-claim">
+          <strong>{review.cited.length?t("本次对练引用的简历原句","Resume text cited in this interview"):t("手动选择的原句 · 仅供核对","Manually selected for comparison")}</strong>
+          {partial&&<small>{t("回执仅引用片段，以下展示完整原句。","The receipt cites a fragment. The full bullet is shown below.")}</small>}
+          <blockquote>{text}</blockquote>
+          <ul>
+            {checks.scope&&<li>{t("核对原句中的职责和交付阶段，区分本人工作与团队成果。","Check ownership and delivery stage. Separate your actions from team outcomes.")}</li>}
+            {checks.numbers&&<li>{checks.direction
+              ?t("数字的前后顺序或变化方向可能不一致，请核对原值、结果和测量条件。","The order or trend may differ. Check the baseline, result and test conditions.")
+              :t("本题原答未说明原句中的全部数字，请核对数据来源和测量条件。","Check the sources and conditions for figures missing from this answer.")}</li>}
+            {checks.limits&&<li>{t("原答有限定条件，请保留分工、验证环境和未确认的部分。","Keep the limits in your answer, including team roles, test conditions and uncertainties.")}</li>}
+            {!checks.scope&&!checks.numbers&&!checks.limits&&<li>{t("请核对本人完成的步骤和能举证的结果。","Check the steps you performed and the results you can document.")}</li>}
+          </ul>
+        </div>;
+      })}
+    </div>
+  </>;
+}
+
 /** One focused child session inside AgentWorkspace; its draft has a separate
  * owner/workspace/selection journal, and restoring it never restores consent. */
 export function MockInterviewPanel({workspaceKey,selection,resume,personalStatements,llmConfig,onClose,onOpenConfig,onPracticeFromAnswer,blockingError,client=defaultMockInterviewTaskClient}:MockInterviewPanelProps){
-  const {theme,locale}=useUiPreferences();
+  const {theme,locale,t}=useUiPreferences();
   const recovery=useWorkspaceRecovery(`interview:${workspaceKey}:${selection.id}`,RecoverySchema,()=>({draft:""}));
   const routing=useAgentRouting(),controller=useRef<AbortController|null>(null),mounted=useRef(true);
   const [task,setTask]=useState<MockInterviewTask>(),[busy,setBusy]=useState(false),[reading,setReading]=useState(true),[error,setError]=useState(""),[consent,setConsent]=useState(false);
@@ -102,23 +162,24 @@ export function MockInterviewPanel({workspaceKey,selection,resume,personalStatem
       {task?.error&&<p role="alert">{taskIssueText[task.error]??`任务已停止（${task.error}）；原记录保留，没有自动重试或切换模型。`}</p>}
       <p role="status">{reading?"正在只读恢复会话…":busy?"任务处理中，完整记录由本机宿主保留。":task?`会话状态：${task.status} · 根累计 ${task.rootLedger?.usage.modelCalls??task.usage.modelCalls} 次模型调用`:"尚未开始。授权后创建 JD 父任务和对练子会话，不额外运行岗位分析。"}</p>
       {task&&<><details><summary>任务关系与完整证据</summary><p>任务 {task.id}</p><p>JD父任务 {task.parentTaskId}</p><p>共享根 {task.rootTaskId??task.id}</p>{task.evidence.map(item=><pre key={item.id}>{JSON.stringify(item,null,2)}</pre>)}</details>
-        <div className="mock-interview-thread" aria-label="完整对练记录" lang={contentLang}>{task.conversation.messages.map((message,index)=>message.role==="assistant"&&index===task.conversation.messages.length-1&&task.interview.receipt?<section key={message.id} aria-label="面试攻防评估回执"><AgentMarkdownRenderer content={message.content} isDark={theme==="dark"}/></section>:<article key={message.id} data-role={message.role}><strong>{message.role==="user"?"我的回答":"面试官"}</strong><AgentMarkdownRenderer content={message.content} isDark={theme==="dark"}/></article>)}</div>
         {task.interview.receipt&&task.interview.receipt.answers.length>0&&<section className="mock-interview-diagnoses" aria-label="逐题原答诊断与靶向练习" data-interview-language={mode.interviewLanguage}>
           <div className="mock-interview-diagnoses-head">
-            <h3>逐题原答诊断与靶向练习</h3>
-            <small>从真实暴露的表达缺口直接生成双情境练习，不自动写入简历或能力结论。</small>
+            <h3>{t("用面试原答核对简历","Check your resume against your answers")}</h3>
+            <small>{t("按对练时的简历逐题核对。反馈仅供练习，原简历保持不变。","Compare each answer with the resume used in this session. Feedback is for practice. Your resume stays unchanged.")}</small>
           </div>
           <div className="mock-interview-diagnoses-list">
             {task.interview.receipt.answers.map(item=>{
+              const review=interviewReview(task,item);
+              if(!review)return <p key={item.answerId}>{t("本题引用与原答无法核对，请查看完整对练记录。","This citation could not be traced to the original answer. Check the transcript.")}</p>;
               const actionable=item.assessment==="partial"||item.assessment==="unsupported";
               return <article key={item.answerId} className="mock-interview-diagnosis-card" data-assessment={item.assessment}>
                 <div className="mock-interview-diagnosis-meta">
-                  <span className="mock-interview-badge" data-assessment={item.assessment}>{item.assessment==="clear"?"表述清晰":item.assessment==="partial"?"部分支撑 · 尚缺闭环":"缺少依据 · 需补证"}</span>
-                  <small>{item.answerId}</small>
+                  <small>{t("第 "+review.number+" 题","Question "+review.number)}</small>
+                  <span className="mock-interview-badge" data-assessment={item.assessment}>{item.assessment==="clear"?t("表述清晰","Clear answer"):item.assessment==="partial"?t("尚需补充","Needs detail"):t("缺少依据","Needs evidence")}</span>
                 </div>
-                <blockquote>“{item.quote}”</blockquote>
-                <p><strong>诊断缺口：</strong><span lang={contentLang}>{item.gap}</span></p>
-                <p><strong>参考重述方向：</strong><span lang={contentLang}>{item.improvedExpression}</span></p>
+                <AnswerComparison key={task.id} review={review} ownerId={task.ownerId}/>
+                <p><strong>{t("面试反馈","Interview feedback")}</strong> <span lang={contentLang}>{item.gap}</span></p>
+                <p><strong>{t("模型重述建议 · 待核对","Suggested wording · verify first")}</strong> <span lang={contentLang}>{item.improvedExpression}</span></p>
                 {actionable&&onPracticeFromAnswer&&<div className="mock-interview-diagnosis-actions">
                   <button type="button" className="mock-interview-practice-btn" onClick={()=>onPracticeFromAnswer({
                     taskId:task.id,
@@ -129,12 +190,13 @@ export function MockInterviewPanel({workspaceKey,selection,resume,personalStatem
                     focusQuestion:task.interview.focus.question.trim().slice(0,600),
                     gapItem:task.interview.focus.gapItem.trim().slice(0,400),
                     ...mockInterviewModeIdentity(task.interview),
-                  })}>用这条原答练一次</button>
+                  })}>{t("用这条原答练一次","Practice this answer")}</button>
                 </div>}
               </article>;
             })}
           </div>
         </section>}
+        <div className="mock-interview-thread" aria-label="完整对练记录" lang={contentLang}>{task.conversation.messages.map((message,index)=>message.role==="assistant"&&index===task.conversation.messages.length-1&&task.interview.receipt?<section key={message.id} aria-label="面试攻防评估回执"><AgentMarkdownRenderer content={message.content} isDark={theme==="dark"}/></section>:<article key={message.id} data-role={message.role}><strong>{message.role==="user"?"我的回答":"面试官"}</strong><AgentMarkdownRenderer content={message.content} isDark={theme==="dark"}/></article>)}</div>
         {task.partialOutput&&<details><summary>未完成的模型原始输出</summary><pre>{task.partialOutput.text}</pre></details>}
         <TaskOutputArtifacts task={task}/>
       </>}

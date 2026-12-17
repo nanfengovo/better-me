@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { inventoryDigest } from "@better-me/agent-contracts";
 import type { BetterMeDocument, DocumentVersion } from "@better-me/storage";
-import type { InterviewInvitation, Opportunity } from "../lib/opportunities";
+import { peekOpportunityLibrary, type InterviewInvitation, type Opportunity } from "../lib/opportunities";
 import { openInterviewNotes, type InterviewNote } from "../lib/interview-notes";
-import { captureIdentityLease } from "../lib/identity";
+import { captureIdentityLease, capturePrivateStorage } from "../lib/identity";
+import { editionLinkKey } from "../lib/job-journey";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { analyzeInterviewNote, linkedQuestions, resolveInterviewSource, type InterviewSource } from "../lib/interview-review-source";
 import { InterviewNotes } from "./InterviewNotes";
@@ -75,7 +76,15 @@ function RoundNotes({ document, job, workspaceKey, listHistoryVersions, round }:
     const finish = (value: InterviewSource) => {
       if (active && !lease.signal.aborted) setSource(value);
     };
-    void resolveInterviewSource(document, job, round, () => history.current()).then(finish, () => {
+    const storage = capturePrivateStorage();
+    void resolveInterviewSource(document, job, round, () => history.current(), {
+      jobs: peekOpportunityLibrary().library.jobs,
+      confirmedLink(view) {
+        if (!document.documentId || !view.careerTaskReceipt) return null;
+        try { return storage.getItem(editionLinkKey(document.documentId, view)); }
+        catch { return null; }
+      },
+    }).then(finish, () => {
       finish({ materialLabel: "可先记录，稍后核对材料", resumeId: "", fingerprint: "", claims: [] });
     });
     return () => { active = false; };

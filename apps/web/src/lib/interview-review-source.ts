@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { inventoryDigest } from "@better-me/agent-contracts";
-import { careerTaskSourceFingerprint, projectResume, projectedResumeToMarkdown } from "@better-me/core";
+import { careerTaskSourceFingerprint, projectResume, projectedResumeToMarkdown, type ResumeView } from "@better-me/core";
 import { hashCommitteeText, OutcomeFeedbackReportSchema, OutcomeFeedbackSnapshotSchema } from "@better-me/core/career-intelligence";
 import type { BetterMeDocument, DocumentVersion } from "@better-me/storage";
 import type { InterviewInvitation, Opportunity } from "./opportunities";
 import type { InterviewNote } from "./interview-notes";
+import { resolveEditionLink } from "./job-journey";
 import { createCareerStudioClient } from "../services/career-studio-client";
 
 type Claim = { id: string; text: string; studioId: string };
@@ -12,17 +13,25 @@ export type InterviewSource = { materialLabel: string; claims: Claim[]; resumeId
 
 /** Match what was actually submitted, even if a different resume is active now. */
 export async function resolveInterviewSource(document: BetterMeDocument, job: Opportunity, round: InterviewInvitation,
-  history: () => Promise<DocumentVersion[]>): Promise<InterviewSource> {
+  history: () => Promise<DocumentVersion[]>,
+  { jobs, confirmedLink }: { jobs: readonly Opportunity[]; confirmedLink?: (view: ResumeView) => string | null } = { jobs: [job] },
+): Promise<InterviewSource> {
   const submission = job.application.applications?.find(row => row.id === round.applicationId);
   const material = job.materials.find(row => row.id === submission?.materialId);
   const unknown = { materialLabel: "所投版本待核对", claims: [], resumeId: "", fingerprint: "" };
+  if (round.jobId !== job.id || (round.applicationId && submission?.jobId !== job.id) || (submission?.materialId && !material)) return unknown;
   if (material?.officialVersion && material.officialVersion.documentId !== document.documentId) return unknown;
   const resumeId = material?.resumeViewId ?? document.resumeViews.find(row => !row.targetJdId && !row.careerTaskReceipt)?.id;
   if (!resumeId) return unknown;
   async function match(source: BetterMeDocument) {
     if (source.documentId !== document.documentId) return;
     const view = source.resumeViews.find(row => row.id === resumeId);
-    if (!view || view.targetJdId && view.targetJdId !== job.id) return;
+    if (!view) return;
+    const receipt = view.careerTaskReceipt;
+    if (receipt && (receipt.resumeId !== view.id || !view.isolatedFactBase
+      || (view.targetJdId && receipt.job.id && receipt.job.id !== view.targetJdId))) return;
+    // Older approvals used an upstream ID. Apply the same scoped link rules as the submission picker.
+    if ((view.targetJdId || receipt) && resolveEditionLink(view, jobs, confirmedLink?.(view)).linked !== job.id) return;
     const projected = projectResume(source.factBase, view);
     if (material && (material.locale !== projected.locale || projectedResumeToMarkdown(projected) !== material.markdown)) return;
     const fingerprint = await careerTaskSourceFingerprint(source, resumeId!);
