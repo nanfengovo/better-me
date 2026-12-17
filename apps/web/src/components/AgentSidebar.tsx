@@ -20,6 +20,7 @@ import { CareerReviewSurface } from "./CareerReviewSurface";
 import { AgentRunHost, CoveLauncher, MemoryNebulaLauncher, RunLauncher } from "./agent-runs/RunLauncher";
 import { canUseDesktopAgentCompanion } from "../lib/agent-companion-bridge";
 import { AgentPetLauncher, type AgentPetLauncherProps } from "./AgentPetLauncher";
+import { AgentPetAtlasSlotContext } from "./AgentPetAtlasSlot";
 import type { UnderstandingClient } from "../services/understanding-client";
 import {
   AgentSidebarContext as Context,
@@ -93,7 +94,7 @@ const FollowingPetLauncher = forwardRef<HTMLButtonElement, AgentPetLauncherProps
     const phoneNotice = usePhoneCollectionNotice();
     const { agentPetDisplay = "follow-agent" } = useUiPreferences();
     const phone = useSyncExternalStore(subscribePhoneViewport, isPhoneViewport, () => false);
-    if (!phoneNotice && (phone && (!signal.followAgentAvailable || agentPetDisplay === "classic"))) return null;
+    if (!phoneNotice && props.atlasSlot === undefined && phone && (!signal.followAgentAvailable || agentPetDisplay === "classic")) return null;
     if (!phoneNotice && props.hideInline && !canUseDesktopAgentCompanion()) return null;
     return <AgentPetLauncher {...props} {...signal} phoneNotice={phoneNotice} ref={ref} />;
   },
@@ -135,6 +136,7 @@ export function AgentSettingsPanel({ understandingClient, active = true }: { und
 function Slot({ name }: { name: Surface }) {
   const { register } = useAgentSidebar()!;
   const ref = useCallback((node: HTMLDivElement | null) => register(name, node), [name, register]);
+  mainWindowHidden = false,
   return <div ref={ref} className={`agent-sidebar-slot agent-sidebar-slot-${name}`} />;
 }
 
@@ -143,6 +145,7 @@ export function AgentSidebarProvider({
   desktopPage,
   viewportOverlay,
   understandingClient,
+  mainWindowHidden?: boolean;
   hideLauncher = false,
   llmConfig,
   onOpenAiConfig,
@@ -150,6 +153,7 @@ export function AgentSidebarProvider({
   children: ReactNode;
   desktopPage?: WorkspacePage;
   viewportOverlay?: ReactNode;
+  const [atlasSlot, setAtlasSlot] = useState<HTMLSpanElement | null>(null);
   understandingClient?: UnderstandingClient;
   hideLauncher?: boolean;
   llmConfig?: LlmConfig;
@@ -511,7 +515,7 @@ export function AgentSidebarProvider({
     <div className="agent-layout-app" inert={open && coversApp} aria-hidden={open && coversApp ? true : undefined}>
       <CareerReviewSurface taskId={open && !coversApp && (!desktopPage || desktopPage === "resume") &&
         tab === "conversation" && conversation === "task" && taskState?.status === "awaiting_review" ? taskState.id : undefined}>
-        {children}
+        <AgentPetAtlasSlotContext.Provider value={setAtlasSlot}>{children}</AgentPetAtlasSlotContext.Provider>
       </CareerReviewSurface>
     </div>
     <div ref={resizerRef} className="agent-sidebar-resizer no-print" role="separator" aria-label={t("调节 Agent 面板宽度", "Resize Agent panel")} aria-orientation="vertical" aria-valuemin={AGENT_WIDTH_MIN} aria-valuemax={maxWidth} aria-valuenow={displayedWidth} tabIndex={open && !coversApp ? 0 : -1} hidden={!open || coversApp}
@@ -587,6 +591,7 @@ export function AgentSidebarProvider({
     </aside>
       <FollowingPetLauncher
         hideInline={hideLauncher}
+        atlasSlot={desktopPage === "atlas" && !mainWindowHidden && atlasSlot ? atlasSlot : undefined}
         llmConfig={llmConfig}
         onOpenAiConfig={onOpenAiConfig}
         ref={launcher}
