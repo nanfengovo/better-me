@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, AlertTriangle, Check, ChevronDown, Copy, Cpu, Info, Plus, RefreshCw, ShieldCheck, Trash2, UserRound, WifiOff } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Copy, Cpu, Info, Plus, RefreshCw, ShieldCheck, Square, Trash2, UserRound, WifiOff } from "lucide-react";
 import type { ChatGptModel, ChatGptProfile, ChatGptState } from "@better-me/agent-contracts";
 import {
   ChatGPTConnectionCard,
   ChatGPTRecoveryDialog,
   ChatGPTRecoveryNotice,
   ChatGPTUsageIndicator,
+  isSiwcUiAvailable,
   type ChatGPTConnectionStatus,
   type ChatGPTRecoveryKind,
 } from "./composer/siwc-ui-adapter";
@@ -115,9 +116,10 @@ export function ChatGptAgentControls({
   disabled?: boolean;
   active?: boolean;
   client?: ChatGptClient;
-  context?: "default" | "setup";
+  context?: "default" | "setup" | "settings";
 }) {
   const { t, locale } = useUiPreferences();
+  const inSettings = context === "settings";
   const uid = useId();
   const confirm = useConfirmOrFallback();
   const sectionRef = useRef<HTMLElement>(null);
@@ -131,6 +133,8 @@ export function ChatGptAgentControls({
   const catalogIssue = modelFailure instanceof ChatGptClientError ? modelFailure.issue : undefined;
   const [removalResult, setRemovalResult] = useState<"revoked" | "unconfirmed" | "no-local-session">();
   const [loadingModels, setLoadingModels] = useState(false);
+  const [modelLookupStopped, setModelLookupStopped] = useState(false);
+  const modelLookup = useRef<AbortController | null>(null);
   const [refreshModels, setRefreshModels] = useState(0);
   const [authorizationUrl, setAuthorizationUrl] = useState("");
   const [popupBlocked, setPopupBlocked] = useState(false);
@@ -257,10 +261,12 @@ export function ChatGptAgentControls({
     const controller = new AbortController();
     setModels([]);
     setModelFailure(undefined);
+    setModelLookupStopped(false);
     if (!canLoadModels || !profileId) {
       setLoadingModels(false);
       return () => controller.abort();
     }
+    modelLookup.current = controller;
     setLoadingModels(true);
     void client.models(profileId, controller.signal)
       .then(next => {
@@ -287,7 +293,10 @@ export function ChatGptAgentControls({
       .finally(() => {
         if (!controller.signal.aborted && alive.current) setLoadingModels(false);
       });
-    return () => controller.abort();
+    return () => {
+      if (modelLookup.current === controller) modelLookup.current = null;
+      controller.abort();
+    };
     // The current issue only decides whether to reread Host status after this lookup.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canLoadModels, client, profileId, refresh, refreshModels, t]);
@@ -350,10 +359,16 @@ export function ChatGptAgentControls({
   }
 
   const busy = disabled || Boolean(operation);
+  const signInUnavailable = Boolean(state?.authorizationUnavailableReason);
   const cardStatus = toCardStatus(profile, waiting || operation === "sign-in");
   const sharing = profile?.state === "connected" && profile.sharing !== false;
   const legacyRegistration = profile?.requiresNewRegistration === true;
   const recovery = toRecoveryKind(profile, error);
+  // The settings card already offers re-authentication and sharing. Keep
+  // recovery actions for limits, offline hosts and builds without the card.
+  const recoveryInCard = inSettings && isSiwcUiAvailable() &&
+    (recovery === "reauth_required" || recovery === "sharing_declined");
+  const showConnection = !inSettings || cardStatus === "connected" || waiting || (state && !signInUnavailable);
   const usageUrl = state?.usageUrl ?? "https://chatgpt.com/settings/usage";
   const limitKey = recovery === "usage_limit" && profile
     ? `${profile.id}:${profile.issue?.requestId ?? profile.issue?.code ?? "limit"}`
@@ -372,13 +387,24 @@ export function ChatGptAgentControls({
   };
 
   const handleDisconnect = () => {
-    if (!profile) return;
+    if (!profile || busy || waiting) return;
     void perform("sign-out", async () => {
+      if (inSettings) {
+        const accepted = await confirm(
+          t(`断开「${profile.label}」将中止该账号正在执行的任务。账号记录会保留，下次使用时需要重新登录。`,
+            `Disconnecting “${profile.label}” stops its running tasks. The saved account stays on this device. Sign in again to use it.`),
+          { title: t("断开 ChatGPT 连接", "Disconnect ChatGPT"), confirmLabel: t("断开连接", "Disconnect"), danger: true },
+        );
+        if (!accepted || !alive.current) return;
+      }
       const result = await client.signOut(profile.id);
       if (!alive.current) return;
       setState(result.state);
       setModels([]);
-      onChange({ profileId: profile.id, model: "" });
+      // An active Host account may be displayed while the Agent still uses API or local inference.
+      if (callbacks.current.value.profileId === profile.id) {
+        callbacks.current.onChange({ profileId: profile.id, model: "" });
+      }
       notifyChatGptStateChanged();
       if (!result.remoteRevoked) {
         setError(t(
@@ -414,9 +440,10 @@ export function ChatGptAgentControls({
   }
 
   const removeButton = (entry: ChatGptProfile) => (
-    <button type="button" className="chatgpt-agent-inline-btn" disabled={busy || waiting}
+    <button type="button" className="chatgpt-agent-inline-btn chatgpt-agent-remove" disabled={busy || waiting}
+      aria-label={t("删除账号", "Remove account")}
       title={t(`从 BetterMe 删除 ${entry.label}`, `Remove ${entry.label} from BetterMe`)} onClick={() => removeAccount(entry)}>
-      <Trash2 size={14} aria-hidden="true" />{t("删除账号", "Remove account")}
+      <Trash2 size={14} aria-hidden="true" />{(!inSettings || entry.pending) && t("删除账号", "Remove account")}
     </button>
   );
 
@@ -445,22 +472,40 @@ export function ChatGptAgentControls({
     : catalog ? t("模型目录加载失败", "Failed to load models")
       : t("ChatGPT 账号状态异常", "ChatGPT account issue");
 
+  function modelPrompt() {
+    if (loadingModels) return t("正在读取账号可用模型…", "Loading available models…");
+    if (modelLookupStopped) return t("已停止读取 · 可手动刷新", "Lookup stopped · refresh to retry");
+    if (!inSettings) return models.length
+      ? t(`已加载 ${models.length} 个模型，请选择`, `${models.length} models available. Choose a model`)
+      : t("请选择模型（不自动代选）", "Choose a model");
+    if (modelError) return t("模型目录加载失败", "Model list unavailable");
+    if (!sharing) return t("请先授权账号", "Authorize account first");
+    return models.length ? t(`请选择模型（${models.length} 个可用）`, `Select model (${models.length})`)
+      : t("暂无可用模型", "No models available");
+  }
+
   return (
-    <section ref={sectionRef} className={`chatgpt-agent-controls ${context === "setup" ? "is-setup" : ""}`} aria-label={t("ChatGPT 账号 Agent", "ChatGPT Account Agent")}>
+    <section ref={sectionRef} className={`chatgpt-agent-controls ${context === "default" ? "" : "is-setup"}`} aria-label={t("ChatGPT 账号 Agent", "ChatGPT Account Agent")}>
       {/* Official @siwc/react Connection Card */}
-      <div className="chatgpt-agent-card-wrap" data-oai-siwc-container="">
+      {showConnection && <fieldset className="chatgpt-agent-card-wrap" data-oai-siwc-container=""
+        disabled={busy || (signInUnavailable && !sharing)}>
         <ChatGPTConnectionCard
           appName="BetterMe"
           locale={locale}
-          context={context}
+          context={inSettings ? "setup" : context}
           status={cardStatus}
           sharing={sharing}
-          identity={profile && (profile.name || profile.email) ? { ...(profile.name ? { name: profile.name } : {}), ...(profile.email ? { email: profile.email } : {}) } : undefined}
+          identity={inSettings
+            ? { name: profile?.name || t("ChatGPT 套餐", "ChatGPT plan") }
+            : profile && { name: profile.name, email: profile.email }}
           onConnect={handleConnect}
           onDisconnect={profile && profile.state !== "signed-out" ? handleDisconnect : undefined}
-          onManageUsage={sharing ? handleManageUsage : undefined}
+          onManageUsage={sharing && !(inSettings && recovery === "usage_limit") ? handleManageUsage : undefined}
         />
-      </div>
+      </fieldset>}
+      {inSettings && !state && !error && (
+        <p className="chatgpt-agent-checking" role="status">{t("正在读取账号状态…", "Checking account status…")}</p>
+      )}
 
       {/* Waiting browser sign-in controls */}
       {waiting && (
@@ -562,7 +607,7 @@ export function ChatGptAgentControls({
                         {isLimited ? (
                           <span className="chatgpt-agent-account-tag is-limited">{t("限额", "Limit")}</span>
                         ) : item.state !== "connected" ? (
-                          <span className="chatgpt-agent-account-tag">{t("需授权", "Auth")}</span>
+                          <span className="chatgpt-agent-account-tag">{item.state === "plan-disabled" ? t("未共享", "Sharing off") : t("需授权", "Auth")}</span>
                         ) : null}
                         {isCurrent && <Check size={12} strokeWidth={2.4} className="chatgpt-agent-account-check" aria-hidden="true" />}
                       </button>
@@ -574,6 +619,7 @@ export function ChatGptAgentControls({
                 <div className="chatgpt-agent-select-wrap">
                   <select
                     id={`${uid}-profile`}
+                    title={profile?.label}
                     disabled={busy || waiting}
                     value={profile?.id ?? ""}
                     onChange={event => {
@@ -591,7 +637,8 @@ export function ChatGptAgentControls({
                     <option value="" disabled>{t("请选择账号", "Select an account")}</option>
                     {savedProfiles.map(item => (
                       <option key={item.id} value={item.id}>
-                        {item.label}{item.state !== "connected" ? t(" · 需授权", " · needs sign-in") : ""}
+                        {item.label}{item.state === "plan-disabled" ? t(" · 未共享", " · sharing off") :
+                          item.state !== "connected" ? t(" · 需授权", " · needs sign-in") : ""}
                       </option>
                     ))}
                   </select>
@@ -600,7 +647,7 @@ export function ChatGptAgentControls({
                 <button
                   type="button"
                   className="chatgpt-agent-inline-btn"
-                  disabled={busy || waiting || !state || Boolean(state.authorizationUnavailableReason)}
+                  disabled={busy || waiting || !state || signInUnavailable}
                   onClick={() => signIn({ newProfile: true })}
                   title={t("添加新的 ChatGPT 账号", "Add another ChatGPT account")}
                 >
@@ -620,15 +667,12 @@ export function ChatGptAgentControls({
               <div className="chatgpt-agent-select-wrap">
                 <select
                   id={`${uid}-model`}
-                  value={value.model}
-                  disabled={busy || loadingModels || profile?.state !== "connected"}
+                  title={models.find(model => model.slug === value.model)?.displayName}
+                  value={loadingModels || modelLookupStopped ? "" : value.model}
+                  disabled={busy || loadingModels || modelLookupStopped || !canLoadModels}
                   onChange={event => onChange({ profileId: profile?.id ?? value.profileId, model: event.target.value })}
                 >
-                  <option value="">
-                    {loadingModels
-                      ? t("正在读取账号可用模型…", "Loading available models…")
-                      : models.length ? t(`已加载 ${models.length} 个模型，请选择`, `${models.length} models available. Choose a model`) : t("请选择模型（不自动代选）", "Choose a model")}
-                  </option>
+                  <option value="">{modelPrompt()}</option>
                   {models.map(model => (
                     <option key={model.slug} value={model.slug}>{model.displayName}</option>
                   ))}
@@ -638,43 +682,60 @@ export function ChatGptAgentControls({
               <button
                 type="button"
                 className="chatgpt-agent-inline-btn"
-                disabled={busy}
-                onClick={() => void perform("refresh", async () => { await refresh(); setRefreshModels(count => count + 1); })}
-                title={t("刷新账号状态与模型目录", "Refresh connection and model catalog")}
+                disabled={busy && !(inSettings && loadingModels)}
+                onClick={() => {
+                  if (inSettings && loadingModels) {
+                    modelLookup.current?.abort();
+                    setLoadingModels(false);
+                    setModelLookupStopped(true);
+                  } else {
+                    void perform("refresh", async () => { await refresh(); setRefreshModels(count => count + 1); });
+                  }
+                }}
+                title={inSettings && loadingModels
+                  ? t("停止等待模型目录", "Stop waiting for model catalog")
+                  : t("刷新账号状态与模型目录", "Refresh connection and model catalog")}
               >
-                <RefreshCw size={13} aria-hidden="true" className={loadingModels || operation === "refresh" ? "is-spinning" : undefined} />
-                <span>{t("刷新", "Refresh")}</span>
+                {inSettings && loadingModels ? <Square size={13} aria-hidden="true" /> :
+                  <RefreshCw size={13} aria-hidden="true" className={(!inSettings && loadingModels) || operation === "refresh" ? "is-spinning" : undefined} />}
+                <span>{inSettings && loadingModels ? t("停止等待", "Stop waiting") : t("刷新", "Refresh")}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
+      {inSettings && (
+        <span className="sr-only" role="status">
+          {loadingModels ? t("正在读取账号可用模型", "Loading available models") :
+            modelLookupStopped ? t("已停止读取，可手动刷新。", "Lookup stopped; refresh to retry.") : ""}
+        </span>
+      )}
       {pendingProfiles.map(entry => (
         <div className="chatgpt-agent-pending" key={entry.id}>
           <span>{entry.label} · {t("授权尚未完成", "sign-in incomplete")}</span>
-          <button type="button" disabled={busy || waiting} onClick={() => signIn({ profileId: entry.id })}>
+          <button type="button" disabled={busy || waiting || signInUnavailable} onClick={() => signIn({ profileId: entry.id })}>
             {t("继续完成连接", "Finish connection")}
           </button>
           {removeButton(entry)}
         </div>
       ))}
 
-      {profile?.state === "connected" && !loadingModels && !modelError && !models.length && (
+      {canLoadModels && !loadingModels && !modelLookupStopped && !modelError && !models.length && (
         <AgentNoticeBanner tone="info" title={t("暂无可用模型", "No models available")} message={t("该账号当前没有可展示的模型，请核对资格或刷新目录。", "This account returned no models available for display.")}>
           {retryNotice}
         </AgentNoticeBanner>
       )}
-      {value.model && !loadingModels && !modelError && profile?.state === "connected" && !models.some(item => item.slug === value.model) && (
+      {value.model && !loadingModels && !modelLookupStopped && !modelError && profile?.state === "connected" && !models.some(item => item.slug === value.model) && (
         <AgentNoticeBanner tone="warning" title={t("所选模型暂不可用", "Selected model unavailable")} message={t("原先选择的模型尚未在本次目录中确认，不能发送；请刷新并重新选择。", "The previously selected model is not in the current catalog. Refresh and choose another model.")}>
           {retryNotice}
         </AgentNoticeBanner>
       )}
-      {state?.authorizationUnavailableReason && <AgentNoticeBanner tone="error" title={t("当前暂不可发起授权", "Sign-in unavailable")} message={state.authorizationUnavailableReason} />}
+      {state?.authorizationUnavailableReason && <AgentNoticeBanner tone={inSettings ? "info" : "error"} title={t("当前暂不可发起授权", "Sign-in unavailable")} message={state.authorizationUnavailableReason} />}
       {legacyRegistration && (
         <AgentNoticeBanner tone="warning" title={t("需要更新账号连接", "Connection update needed")} message={t("此连接使用旧版回调地址，请点击「添加账号」创建新版连接；原记录已保留。", "This connection uses an older callback URL. Add an account to create an updated connection.")}>
           <button type="button" className="chatgpt-agent-notice__btn"
-            disabled={busy || waiting || !state || Boolean(state.authorizationUnavailableReason)}
+            disabled={busy || waiting || !state || signInUnavailable}
             onClick={() => signIn({ newProfile: true })}>
             <Plus size={14} aria-hidden="true" />{t("添加新版账号", "Add updated account")}
           </button>
@@ -682,13 +743,13 @@ export function ChatGptAgentControls({
       )}
 
       {/* Official @siwc/react Recovery Notice */}
-      {recovery && (!legacyRegistration || recovery === "usage_limit") && (
+      {recovery && !recoveryInCard && (!legacyRegistration || recovery === "usage_limit") && (
         <ChatGPTRecoveryNotice
           kind={recovery}
           locale={locale}
           appName="BetterMe"
           limitWindow="unknown"
-          busy={busy || waiting}
+          busy={busy || waiting || (signInUnavailable && (recovery === "reauth_required" || recovery === "sharing_declined"))}
           onPrimaryAction={
             recovery === "usage_limit"
               ? handleManageUsage
@@ -734,19 +795,22 @@ export function ChatGptAgentControls({
       {/* Official @siwc/react Usage Indicator */}
       {sharing && (
         <div className="chatgpt-agent-official-usage">
-          <ChatGPTUsageIndicator
+          {!inSettings && <ChatGPTUsageIndicator
             locale={locale}
             source="plan"
             limitReached={recovery === "usage_limit"}
             limitWindow="unknown"
             onManageUsage={handleManageUsage}
-          />
+          />}
           <small className="chatgpt-agent-usage-note">
-            {t(
-              "仅用于本轮授权的 BetterMe 任务；不会导入 ChatGPT 网页聊天，也不会自动切换付费 API。剩余额度请在 ChatGPT 用量页查看。",
-              "Used only for explicitly authorized BetterMe tasks. ChatGPT web history is never imported and BetterMe never falls back to a paid API key.",
-            )}
-            {profile?.lastCompletedAt ? t(" 该账号已有一次完整请求成功。", " A completed request has succeeded on this connection.") : ""}
+            {inSettings && <ShieldCheck size={14} aria-hidden="true" />}
+            <span>
+              {t(
+                "仅用于你授权的 BetterMe 任务。不会导入 ChatGPT 网页聊天，也不会自动切换到付费 API。",
+                "Only tasks you authorize use this account. BetterMe never imports your ChatGPT chats or switches to a paid API automatically.",
+              )}
+              {profile?.lastCompletedAt ? t(" 该账号已有一次完整请求成功。", " A completed request has succeeded on this connection.") : ""}
+            </span>
           </small>
         </div>
       )}

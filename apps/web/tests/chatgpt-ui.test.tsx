@@ -378,6 +378,96 @@ test("ChatGptAgentControls renders official connection card, usage callout, and 
   assert.deepEqual(fake.calls.retry, ["prof-limit"]);
 });
 
+test("model settings distinguish a connected account from an explicitly chosen model", async () => {
+  const fake = makeFakeClient({
+    activeProfileId: "profile",
+    profiles: [{ id: "profile", label: "alex@example.com", state: "connected", sharing: true }],
+    usageUrl: "https://chatgpt.com/settings/usage",
+    automaticBillingFallback: false,
+  }, { profile: [{ slug: "example", displayName: "Example" }] });
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  let ready = false;
+  const choices: string[] = [];
+  function Settings() {
+    const [value, setValue] = React.useState({ profileId: "profile", model: "" });
+    return <ChatGptAgentControls context="settings" value={value} client={fake.client}
+      onChange={next => { choices.push(next.model); setValue(next); }} onReady={next => { ready = next; }} />;
+  }
+  await flush(() => root!.render(<UiPreferencesProvider><Settings /></UiPreferencesProvider>));
+  assert.equal(host.querySelectorAll(".siwc-manage").length, 1);
+  assert.ok(host.querySelector(".siwc-connection--connected"));
+  assert.equal(host.querySelector(".siwc-usage"), null);
+  assert.equal(ready, false);
+  assert.deepEqual(choices, []);
+  const model = host.querySelectorAll("select")[1]!;
+  assert.equal(model.value, "");
+  await flush(() => {
+    model.value = "example";
+    model.dispatchEvent(new dom.Event("change", { bubbles: true }));
+  });
+  assert.deepEqual(choices, ["example"]);
+  assert.equal(ready, true);
+  assert.equal(fake.calls.signIn.length, 0);
+});
+
+test("disconnecting a displayed Host account never switches the active Agent source to it", async () => {
+  const { ConfirmationProvider } = await import("../src/components/ConfirmationDialog");
+  const fake = makeFakeClient({
+    activeProfileId: "displayed",
+    profiles: [{ id: "displayed", label: "Alex", state: "connected", sharing: true }],
+    usageUrl: "https://chatgpt.com/settings/usage", automaticBillingFallback: false,
+  });
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  const changes: string[] = [], signedOut: string[] = [];
+  const client: ChatGptClient = { ...fake.client, signOut: async id => {
+    signedOut.push(id);
+    const result = await fake.client.signOut(id);
+    fake.setState(result.state);
+    return result;
+  } };
+  const render = (disabled: boolean) => flush(() => root!.render(
+    <UiPreferencesProvider><ConfirmationProvider>
+      <ChatGptAgentControls context="settings" disabled={disabled} client={client}
+        value={{ profileId: "", model: "" }} onChange={choice => changes.push(choice.profileId)} onReady={() => {}} />
+    </ConfirmationProvider></UiPreferencesProvider>,
+  ));
+  const disconnect = () => host.querySelector<HTMLButtonElement>(".siwc-connection__actions .siwc-action--secondary")!;
+  await render(true);
+  await flush(() => disconnect().click());
+  assert.equal(host.querySelector("dialog"), null);
+  await render(false);
+  await flush(() => disconnect().click());
+  await flush(() => host.querySelector<HTMLButtonElement>("dialog button:first-of-type")!.click());
+  assert.deepEqual(signedOut, []);
+  await flush(() => disconnect().click());
+  await flush(() => host.querySelector<HTMLButtonElement>("dialog button.danger")!.click());
+  assert.deepEqual(signedOut, ["displayed"]);
+  assert.deepEqual(changes, []);
+});
+
+test("model settings do not offer an inert login action when the host cannot authorize", async () => {
+  const fake = makeFakeClient({
+    profiles: [], authorizationUnavailableReason: "Test host cannot authorize",
+    usageUrl: "https://chatgpt.com/settings/usage", automaticBillingFallback: false,
+  });
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  await flush(() => root!.render(
+    <UiPreferencesProvider>
+      <ChatGptAgentControls context="settings" value={{ profileId: "", model: "" }}
+        onChange={() => {}} onReady={() => {}} client={fake.client} />
+    </UiPreferencesProvider>,
+  ));
+  assert.match(host.textContent ?? "", /Test host cannot authorize/);
+  assert.equal(host.querySelector(".siwc-continue, select"), null);
+  assert.deepEqual(fake.calls.models, []);
+});
+
 test("ChatGptAgentControls groups labeled native selects and shows both phases of refresh", async () => {
   const connected: ChatGptState = {
     activeProfileId: "profile",
@@ -986,4 +1076,34 @@ test("an older runtime scan cannot clear a newer refresh or report its failure",
   await React.act(async () => { newer.resolve(Response.json({ runtimes: [] })); await second; });
   assert.equal(state.refreshing, false);
   assert.equal(state.online, true);
+});
+
+test("settings lets the user stop a pending catalog lookup and explicitly retry", async () => {
+  const fake = makeFakeClient({
+    activeProfileId: "profile",
+    profiles: [{ id: "profile", label: "Fixture", state: "connected", sharing: true }],
+    usageUrl: "https://chatgpt.com/settings/usage",
+    automaticBillingFallback: false,
+  });
+  let requests = 0;
+  let pending: AbortSignal | undefined;
+  const client: ChatGptClient = { ...fake.client, models: (_id, signal) => {
+    requests++;
+    pending = signal;
+    return requests === 1 ? new Promise(() => {}) : Promise.resolve([{ slug: "fixture", displayName: "Fixture model" }]);
+  } };
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  root = createRoot(host as unknown as Element);
+  await flush(() => root!.render(<UiPreferencesProvider><ChatGptAgentControls context="settings"
+    value={{ profileId: "profile", model: "" }} client={client} onChange={() => {}} onReady={() => {}} /></UiPreferencesProvider>));
+  const stop = [...host.querySelectorAll("button")].find(item => item.textContent?.includes("停止等待"));
+  assert.ok(stop, "the pending model catalog has a visible stop action");
+  await flush(() => stop.click());
+  assert.equal(pending?.aborted, true);
+  assert.equal(requests, 1, "stopping does not silently retry");
+  const refresh = host.querySelector<HTMLButtonElement>('button[title="刷新账号状态与模型目录"]')!;
+  await flush(() => refresh.click());
+  assert.equal(requests, 2);
+  assert.ok([...host.querySelectorAll("option")].some(option => option.value === "fixture"));
 });
