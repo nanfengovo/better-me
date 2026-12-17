@@ -123,6 +123,7 @@ export interface DesktopBridgeApi {
   syncStarPrompterHud?: (payload: unknown) => Promise<boolean>;
   notifyJobWatch?: () => Promise<void>;
   onJobWatchNotice?: (callback: () => void) => () => void;
+  authorizeIdentity?: (url: string) => Promise<"login" | "link" | "manage" | "failed" | "cancelled">;
   openExternal?: (url: string) => Promise<void>;
   createGitWorktree?: (commit: string, note: string, origin?: GitWorktreeOrigin) => Promise<
     { status: "created"; directory: string; commit: string } | { status: "cancelled" } | { status: "error"; message: string }

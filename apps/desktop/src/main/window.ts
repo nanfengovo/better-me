@@ -1,5 +1,6 @@
 import { BrowserWindow, desktopCapturer, shell, nativeTheme, Menu, app, dialog } from "electron";
 import { externalUrl } from "./launch-policy.js";
+import { installSocialLogin } from "./social-login.js";
 import { installInventoryMic } from "./inventory-microphone.js";
 import { installIphoneMirrorWindowSession } from "./iphone-mirror-bridge.js";
 
@@ -97,6 +98,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       details.preventDefault();
     });
   }
+  installSocialLogin(win, options.workspaceUrl, !app.isPackaged || app.getName() === "better-me-desktop");
   const mirrorPermit = installIphoneMirrorWindowSession(win, options.workspaceUrl, {
     desktopCapturer,
     onDisarmOrClose: options.onMirrorWindowDisarmOrClose,

@@ -81,6 +81,10 @@ Microsoft 当前 loopback IP 的 HTTP URI 需要按官方 manifest 方式配置�
 - **平台 → Casdoor**：平台控制台登记的回调为实际 Casdoor origin 下的 `/callback`，例如 `https://identity.example.com/callback`。
 - **Casdoor → BetterMe**：`app-betterme` 允许的回调和 Host `callbackUrl` 为 `https://betterme.example.com/api/v1/agent/identity/oidc/callback`；本机约定仍为 `http://localhost:5173/api/v1/agent/identity/oidc/callback`。
 
+Web 必须从已登记的 BetterMe 回调 origin 打开。本机日常使用 `http://localhost:5173/`，开发服务的 5179 是 Agent Host 端口。不同主机名可能读不到原会话。桌面版从工作台打开独立的临时授权窗口，核对授权站点、回调地址和本次 state。主进程通过原桌面会话把回调交给本机 Host 校验，不依赖 5173 上同时运行另一个 Web 实例。关闭窗口会通知 Host 取消当次授权。浏览器端的授权码与令牌交换由 Host 完成。若供应商限制内嵌浏览器，需要在对应客户端单独验收。
+
+全新部署可通过[私有配置文件](deployment-auth.md)准备 QQ 与微信 PC 网站应用，默认暂停登录和注册。微信内授权需另配第二组凭据。普通浏览器和微信内使用不同的授权入口，Host 会按当前上下文核对两组凭据。所有开放登录或注册的 OAuth 渠道均须关闭自动合并。
+
 `provider_hint` 只是上游入口提示，最终 JWT 证明 Casdoor 主体，不是某个具体社交平台的加密断言。必须信任并保护上游管理员与账号恢复策略，不能用联系信息自动合并来“找回”BetterMe 旧资料。
 
 邮箱/手机仍在统一登录页由 Casdoor 管理：分别配置 [邮件 provider](https://casdoor.ai/docs/category/email/) 或 [短信 provider](https://casdoor.ai/docs/category/sms/)、发件地址/签名模板及验证注册策略。本批没有实现短信/邮件发送或供应商验收。
@@ -135,7 +139,7 @@ pnpm exec tsx apps/agent-host/scripts/verify-social-casdoor.ts /absolute/path/to
 
 仅复用已校验安装的可执行文件与公开 Web 静态资源，新建临时 SQLite/配置/证书与动态端口，七个 provider 使用虚构凭据；检查真实 v4.25.0 公开目录、`provider_hint` 和授权入口，随后清理自建进程及目录。不会访问真实社交平台，不能替代上面的逐渠道授权。
 
-UI 可选验收夹具 `pnpm exec tsx apps/web/tests/social-login-preview.ts` 默认使用独立的 `http://social-login-fixture.localhost:5383`、Host 5389 与签名虚构身份源，必须先确认端口空闲；可通过 `BETTERME_FIXTURE_ORIGIN` 与 `BETTERME_FIXTURE_HOST_PORT` 指定新的 `.localhost` 域名及端口。不同端口不隔离 Cookie，因此不用正常 localhost 域名、5173/5179 或已有私有数据。退出脚本清理自建临时目录。
+双端隔离回归可在仓库根目录运行 `node --import tsx apps/desktop/scripts/verify-social-login.mjs`。需要可启动 Electron 的图形环境。脚本使用独立临时目录、动态回环端口、签名虚构身份、真实 Host 和网关，覆盖微信关联、QQ/微信复登、账号管理、关闭窗口、拒绝授权及 Web 跨站返回。只验证本地集成，未提交平台申请或访问真实平台。
 
 备份应覆盖 Host 的账号目录和恢复档案、浏览器原始草稿/版本、Casdoor 配置/证书及数据库。活动 SQLite 用一致性 `.backup` 或停服备份，不只复制 `.db` 而遗漏 WAL。私有备份按敏感用户数据保护；回退到原工作空间不需要删除任何档案。不要为排查空白账号而清空浏览器、重新导入 PDF 或重置简历。
 

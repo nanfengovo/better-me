@@ -41,11 +41,24 @@ export function CasdoorAccess({ link = false }: { link?: boolean }) {
   }, [generation, link, t]);
   useEffect(() => { void load(); return () => { generation.value++; }; }, [generation, load]);
 
+  useEffect(() => {
+    // A browser Back action can restore an in-flight page from the back/forward cache.
+    const restore = (event: PageTransitionEvent) => {
+      if (!event.persisted || !starting.current) return;
+      starting.current = false;
+      setBusy(false);
+      void load(true);
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, [load]);
+
   async function start(provider?: SocialProviderId, intent: "login" | "link" | "manage" = link ? "link" : "login", form?: HTMLFormElement) {
     if (starting.current || !catalog || (provider ? catalog.channels.find(channel => channel.id === provider)?.state !== "available" : !catalog.unifiedLoginAvailable)) return;
     starting.current = true;
     const current = generation.value, assert = intent === "login" ? captureIdentityTransition() : captureIdentity();
     const password = form ? new FormData(form).get("localPassword") : undefined;
+    let leaving = false;
     setBusy(true); setError(""); setSelected(intent === "manage" ? t("账号中心", "Account Center") : catalog.channels.find(channel => channel.id === provider)?.label ?? t("统一账号", "unified account"));
     try {
       const pending: Promise<void>[] = [];
@@ -55,12 +68,41 @@ export function CasdoorAccess({ link = false }: { link?: boolean }) {
       assert();
       if (current !== generation.value) return;
       const url = typeof result.url === "string" ? new URL(result.url) : undefined;
-      if (!url || !["https:", "http:"].includes(url.protocol) || url.origin !== catalog.authorizeOrigin) throw new Error(t("登录地址未通过核对，未离开 BetterMe。", "The sign-in address failed verification. BetterMe was not left."));
-      form?.reset(); window.location.assign(url.href);
+      const invalid = t("登录地址未通过核对，未离开 BetterMe。", "The sign-in address failed verification. BetterMe was not left.");
+      if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password || url.hash || url.origin !== catalog.authorizeOrigin) throw new Error(invalid);
+      form?.reset();
+      if (window.desktopApi?.isElectron) {
+        const outcome = await window.desktopApi.authorizeIdentity?.(url.href).catch(() => "failed");
+        assert();
+        if (current !== generation.value) return;
+        if (outcome === "cancelled") throw new Error(t("已取消授权，可以重新选择登录方式。", "Authorization cancelled. Choose a sign-in method to try again."));
+        if (outcome !== intent) throw new Error(t("授权未完成，请重试或使用本机账号。", "Authorization did not finish. Try again or use a local account."));
+        if (intent === "login") {
+          window.location.assign(window.location.origin + "/");
+          leaving = true;
+        } else {
+          await load(true);
+        }
+        return;
+      }
+      const redirects = url.searchParams.getAll("redirect_uri");
+      if (redirects.length !== 1 || !URL.canParse(redirects[0]!)) throw new Error(invalid);
+      const callback = new URL(redirects[0]!);
+      if (callback.username || callback.password || callback.pathname !== "/api/v1/agent/identity/oidc/callback" || callback.hash || callback.search) throw new Error(invalid);
+      if (callback.origin !== window.location.origin) {
+        const local = callback.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(callback.hostname);
+        throw new Error(local
+          ? t(`请从 ${callback.origin}/ 打开 BetterMe 后重试，当前地址无法接收登录结果。`, `Reopen BetterMe at ${callback.origin}/ to receive the sign-in result.`)
+          : t("当前地址与登录回调不一致，请从已配置的 BetterMe 地址重试。", "Use the configured BetterMe address to receive the sign-in result."));
+      }
+      window.location.assign(url.href);
+      leaving = true;
     } catch (failure) {
-      starting.current = false;
-      if (current === generation.value) { setError(failure instanceof Error ? failure.message : t("登录未完成，请重试。资料未移动，账号未切换。", "Sign-in did not finish. Try again; data was not moved and the account was not switched.")); setBusy(false); }
-    } finally { form?.reset(); }
+      if (current === generation.value) setError(failure instanceof Error ? failure.message : t("登录未完成，请重试。", "Sign-in did not finish. Try again."));
+    } finally {
+      form?.reset();
+      if (!leaving) { starting.current = false; setBusy(false); }
+    }
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,7 +116,7 @@ export function CasdoorAccess({ link = false }: { link?: boolean }) {
   const channels = visibleChannels.length > 0 && <div className="social-login-grid" role="group" aria-label={link ? t("可关联的第三方登录", "Available external sign-in methods to link") : t("第三方账号登录", "External account sign-in")}>
     {visibleChannels.map(channel => <button key={channel.id} type={link ? "submit" : "button"} name="provider" value={channel.id}
       className={`social-login-button social-login-${channel.id}`} disabled={loading || busy || catalog?.service !== "ready" || channel.state !== "available"}
-      title={channel.message} aria-label={link ? t(`关联 ${channel.label}`, `Link ${channel.label}`) : t(`使用 ${channel.label} 登录`, `Sign in with ${channel.label}`)} onClick={link ? undefined : () => void start(channel.id)}>
+      title={channel.message} aria-description={channel.message} aria-label={link ? t(`关联 ${channel.label}`, `Link ${channel.label}`) : t(`使用 ${channel.label} 登录`, `Sign in with ${channel.label}`)} onClick={link ? undefined : () => void start(channel.id)}>
       <span className="social-login-icon" aria-hidden="true">{["wechat", "qq", "google"].includes(channel.id) ? <img src={`${import.meta.env?.BASE_URL ?? "/"}images/social/${channel.id}.svg`} alt="" /> : <svg viewBox="0 0 24 24" focusable="false">{channel.id === "microsoft" ? <><path fill="#f25022" d="M1 1h10v10H1z" /><path fill="#7fba00" d="M13 1h10v10H13z" /><path fill="#00a4ef" d="M1 13h10v10H1z" /><path fill="#ffb900" d="M13 13h10v10H13z" /></> : <path d={icons[channel.id].path} />}</svg>}</span>
       <span>{link ? t(`关联 ${channel.label}`, `Link ${channel.label}`) : channel.label}</span>
       {stateLabels[channel.state][0] && <small>{t(stateLabels[channel.state][0], stateLabels[channel.state][1])}</small>}

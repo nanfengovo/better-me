@@ -83,6 +83,7 @@ export interface DesktopApi {
   onAgentCompanionCommand: (callback: (command: AgentCompanionCommand) => void) => () => void;
   notifyJobWatch: () => Promise<void>;
   onJobWatchNotice: (callback: () => void) => () => void;
+  authorizeIdentity: (url: string) => Promise<"login" | "link" | "manage" | "failed" | "cancelled">;
   openExternal: (url: string) => Promise<void>;
   createGitWorktree: (commit: string, note: string, origin?: unknown) => Promise<unknown>;
   exportPdf: (suggestedFilename?: string) => Promise<{
@@ -117,6 +118,7 @@ const desktopApi: DesktopApi = {
   },
   notifyJobWatch: () => ipcRenderer.invoke("desktop:notify-job-watch"),
   onJobWatchNotice: callback => { const listener = () => callback(); ipcRenderer.on("desktop:open-job-watch", listener); return () => ipcRenderer.removeListener("desktop:open-job-watch", listener); },
+  authorizeIdentity: url => ipcRenderer.invoke("desktop:authorize-identity", url),
   openExternal: (url: string) => ipcRenderer.invoke("desktop:open-external", url),
   createGitWorktree: (commit, note, origin) => ipcRenderer.invoke("desktop:create-git-worktree", commit, note, origin),
   exportPdf: (suggestedFilename?: string) => ipcRenderer.invoke("desktop:export-pdf", suggestedFilename),

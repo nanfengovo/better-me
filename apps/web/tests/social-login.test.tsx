@@ -37,7 +37,9 @@ after(() => {
   for (const [key, value] of originals) { if (value) Object.defineProperty(globalThis, key, value); else Reflect.deleteProperty(globalThis, key); }
 });
 async function mount(link = false) {
-  starts = []; navigations = []; redirect = "https://identity.example/authorize"; waitStart = undefined;
+  starts = []; navigations = [];
+  redirect = "https://identity.example/authorize?redirect_uri=" + encodeURIComponent(dom.location.origin + "/api/v1/agent/identity/oidc/callback");
+  waitStart = undefined;
   const container = dom.document.createElement("div"); dom.document.body.append(container);
   const root = createRoot(container as unknown as Element);
   await act(async () => root.render(<React.StrictMode><CasdoorAccess link={link} /></React.StrictMode>));
@@ -158,5 +160,67 @@ test("an authorization URL outside the catalog's fixed origin never navigates", 
   try {
     await act(async () => page.container.querySelector<HTMLButtonElement>('button[value="wechat"]')!.click());
     assert.equal(navigations.length, 0); assert.match(page.container.textContent ?? "", /登录地址未通过核对/);
+  } finally { await page.close(); }
+});
+
+test("desktop QQ/WeChat use the isolated authorization bridge and recover on close or failed verification", async () => {
+  activatePrincipal(undefined); catalog = ready();
+  const page = await mount(), opened: string[] = [];
+  let outcome = "cancelled";
+  Object.assign(dom, { desktopApi: { isElectron: true, authorizeIdentity: async (url: string) => { opened.push(url); return outcome; } } });
+  try {
+    const qq = page.container.querySelector<HTMLButtonElement>('button[value="qq"]')!;
+    const wechat = page.container.querySelector<HTMLButtonElement>('button[value="wechat"]')!;
+    await act(async () => qq.click());
+    assert.deepEqual(opened, [redirect]);
+    assert.match(page.container.textContent ?? "", /已取消/);
+    assert.equal(qq.disabled, false);
+    outcome = "failed";
+    await act(async () => wechat.click());
+    assert.deepEqual(starts, [{ intent: "login", provider: "qq" }, { intent: "login", provider: "wechat" }]);
+    assert.equal(wechat.disabled, false);
+    assert.match(page.container.textContent ?? "", /未完成/);
+    assert.deepEqual(navigations, []);
+    outcome = "login";
+    await act(async () => qq.click());
+    assert.deepEqual(navigations, [dom.location.origin + "/"]);
+  } finally { Reflect.deleteProperty(dom, "desktopApi"); await page.close(); }
+});
+
+test("desktop link keeps the local password out of the bridge and rechecks methods without leaving the owner", async () => {
+  activatePrincipal(alice); catalog = ready(); methods = { localPassword: true, unifiedLinked: false };
+  const page = await mount(true), opened: unknown[][] = [];
+  Object.assign(dom, { desktopApi: { isElectron: true, authorizeIdentity: async (...args: unknown[]) => {
+    opened.push(args); methods.unifiedLinked = true; return "link";
+  } } });
+  try {
+    const input = page.container.querySelector<HTMLInputElement>('input[name="localPassword"]')!;
+    input.value = "synthetic-qr-password";
+    await act(async () => page.container.querySelector<HTMLButtonElement>('button[value="wechat"]')!.click());
+    assert.deepEqual(opened, [[redirect]]);
+    assert.equal(input.value, "");
+    assert.deepEqual(navigations, []);
+    assert.match(page.container.textContent ?? "", /已关联/);
+  } finally { Reflect.deleteProperty(dom, "desktopApi"); await page.close(); }
+});
+
+test("Web checks callback origin before leaving and lets a cached sign-in page retry after Back", async () => {
+  activatePrincipal(undefined); catalog = ready();
+  const page = await mount();
+  try {
+    const qq = page.container.querySelector<HTMLButtonElement>('button[value="qq"]')!;
+    redirect = "https://identity.example/authorize?redirect_uri=" + encodeURIComponent("http://localhost:5173/api/v1/agent/identity/oidc/callback");
+    await act(async () => qq.click());
+    assert.deepEqual(navigations, []);
+    assert.match(page.container.textContent ?? "", /localhost:5173/);
+    redirect = "https://identity.example/authorize?redirect_uri=" + encodeURIComponent(dom.location.origin + "/api/v1/agent/identity/oidc/callback");
+    await act(async () => qq.click());
+    assert.deepEqual(navigations, [redirect]);
+    const event = new dom.Event("pageshow");
+    Object.defineProperty(event, "persisted", { value: true });
+    await act(async () => { dom.dispatchEvent(event); });
+    assert.equal(qq.disabled, false);
+    await act(async () => qq.click());
+    assert.deepEqual(navigations, [redirect, redirect]);
   } finally { await page.close(); }
 });
