@@ -86,3 +86,40 @@ test("distance restrictions exclude unknown and remote eligibility points even w
     assert.equal(result.totalJobs, 0); assert.equal(JobQueryResultSchema.safeParse(result).success, true);
   }
 });
+
+test("remote jobs never qualify for workplace distance even when an office is present", async () => {
+  const data = dataset();
+  data.jobs[0]!.workMode = "remote";
+  const nearby = await queryJobs(data, query, options);
+  assert.equal(nearby.totalJobs, 0);
+  const all = await queryJobs(data, { ...query, distance: { anchorRef: options.anchor.ref, includeUnknown: true } }, options);
+  assert.equal(all.totalJobs, 1);
+  assert.equal(all.items[0]!.distance, undefined);
+  assert.equal(all.unknownDistanceCount, 1);
+});
+
+test("office coverage counts unresolved street addresses once per job across the full filter", async () => {
+  const data = dataset();
+  for (const loc of data.locations) {
+    delete loc.coordinates;
+    delete loc.officeResolution;
+    loc.streetAddress = "Synthetic Street";
+  }
+  const full = await queryJobs(data, { page: { limit: 1 } }, options);
+  assert.deepEqual(full.officeCoverage, { unmappedStreetJobs: 1, distanceJobs: 0 });
+  assert.ok(JobQueryResultSchema.safeParse(full).success);
+  const withPin = await queryJobs(dataset(), {}, options);
+  assert.deepEqual(withPin.officeCoverage, { unmappedStreetJobs: 0, distanceJobs: 1 });
+  assert.ok(!JobQueryResultSchema.safeParse({ ...full, officeCoverage: { unmappedStreetJobs: 1, distanceJobs: 1 } }).success);
+});
+
+test("conflicting office facts are not usable for distance or coverage", async () => {
+  const data = dataset();
+  const job = data.jobs[0]!;
+  const loc = data.locations[1]!;
+  loc.verification = "conflicting";
+  job.locationIds = [loc.id];
+  const result = await queryJobs(data, { distance: { anchorRef: options.anchor.ref, includeUnknown: true } }, options);
+  assert.equal(result.items[0]!.distance, undefined);
+  assert.equal(result.officeCoverage?.distanceJobs, 0);
+});

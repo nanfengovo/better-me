@@ -11,6 +11,7 @@ import {
   type SourceObservation,
 } from "../src/schema.js";
 import { JobQueryError, createJobQueryService, includesSearchText, normalizeSearchText, queryJobs, DEFAULT_TECHNICAL_ALIASES } from "../src/query.js";
+import { createJobQueryIndex } from "../src/query-index.js";
 
 const AS_OF = "2026-10-18T12:00:00.000Z";
 const EVALUATION_DAY = "2026-10-18T00:00:00.000Z";
@@ -286,6 +287,97 @@ test("explicit region alias groups OR their terms and AND province, city and dis
   assert.deepEqual(ids(precise), ["job-guangzhou-tianhe"]);
   assert.equal(precise.mappedJobs, 0, "administrative text does not manufacture map points");
   assert.equal(precise.items[0]!.locations[0]!.coordinates, undefined);
+});
+
+test("Shanghai live subsets retain the reviewed district-only office without assigning new facts", async () => {
+  const dataset = datasetFor([
+    { id: "city", title: "C#工程师", locations: [{ raw: "上海", countryCode: "CN" }] },
+    { id: "district", title: "C#工程师", locations: [{ raw: "松江区" }] },
+    { id: "foreign", locations: [{ raw: "松江区", countryCode: "US" }] },
+    { id: "conflicting", locations: [{ raw: "松江区", countryCode: "CN", city: "南京市" }] },
+    { id: "multiple", locations: [{ raw: "松江区 / 南京市" }] },
+    { id: "ambiguous", locations: [{ raw: "朝阳区" }] },
+    { id: "other", locations: [{ raw: "天河区" }] },
+  ]);
+  const before = JSON.stringify(dataset);
+  const live = { market: "domestic" as const, disclosedChinaScope: true, includeUnknownLocations: false, workCountryCodes: ["CN"],
+    jobIds: dataset.jobs.map(job => job.id), workRegionGroups: [["上海市", "上海", "Shanghai"]] };
+  const expected = await queryJobs(dataset, live, OPTIONS);
+  assert.deepEqual(ids(expected), ["job-city", "job-district"]);
+  const index = createJobQueryIndex(dataset);
+  assert.deepEqual(await index.search(live, OPTIONS), expected);
+  assert.deepEqual(ids(await index.search({ ...live, disclosedChinaScope: false }, OPTIONS)), ["job-city"]);
+  assert.deepEqual(ids(await index.search({ ...live, jobIds: undefined }, OPTIONS)), ["job-city"]);
+  assert.deepEqual(ids(await index.search({ ...live, jobIds: [] }, OPTIONS)), []);
+  assert.deepEqual(ids(await index.search({ ...live, workRegionGroups: [["上海"], ["松江区"]] }, OPTIONS)), ["job-district"]);
+  assert.deepEqual(ids(await index.search({ ...live, workRegionGroups: [["北京"]] }, OPTIONS)), []);
+  assert.deepEqual(ids(await index.search({ ...live, workRegionGroups: [["广东省"], ["Guangzhou"], ["天河区"]] }, OPTIONS)), ["job-other"]);
+  assert.deepEqual(ids(await index.search({ ...live, workRegionText: "上海" }, OPTIONS)), ["job-city"]);
+  assert.deepEqual(ids(await index.search({ ...live, workRegionIds: ["上海"] }, OPTIONS)), []);
+  assert.equal(expected.mappedJobs, 0);
+  assert.equal(JSON.stringify(dataset), before);
+});
+
+test("a known country cannot turn conflicting live location text into a city match", async () => {
+  const dataset = datasetFor(["北京 上海 松江区", "江苏省 上海 浦东", "上海·天河区", "上海·浦东新区",
+    "江苏省上海市松江区", "本科 上海 松江区 南京市鼓楼区"].map((raw, i) =>
+    ({ id: String(i), locations: [{ raw, countryCode: "CN" as const }] })));
+  const live = { market: "domestic" as const, disclosedChinaScope: true, includeUnknownLocations: false,
+    workCountryCodes: ["CN"], jobIds: dataset.jobs.map(job => job.id), workRegionGroups: [["上海市", "上海"]] };
+  assert.deepEqual(ids(await queryJobs(dataset, live, OPTIONS)), ["job-3"]);
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, jobIds: undefined }, OPTIONS)), ["job-0", "job-1", "job-2", "job-3", "job-4", "job-5"]);
+});
+
+test("consistent municipal fields retain the repeated city and the evidenced phone district", async () => {
+  const rows = ["Shanghai, Shanghai, China (Hybrid)", "Shanghai, Beijing, China (Hybrid)", "上海 浦东", "上海-浦东", "上海 浦东"];
+  const dataset = datasetFor(rows.map((raw, i) => ({ id: String(i), locations: [{ raw,
+    ...(i < 2 ? {} : { countryCode: "CN" as const, city: i === 4 ? "北京市" : "上海市", region: i === 4 ? "北京市" : "上海市" }),
+    evidence: [{ observationId: "observation-" + i, sourceUrl: "https://careers.example.test/", observedAt: AS_OF,
+      selector: "phone-vision-ocr:abcdef123456", quote: raw }],
+  }] })));
+  const live = { market: "domestic" as const, disclosedChinaScope: true, includeUnknownLocations: false,
+    workCountryCodes: ["CN"], jobIds: dataset.jobs.map(job => job.id), workRegionGroups: [["上海市", "上海"]] };
+  assert.deepEqual(ids(await queryJobs(dataset, live, OPTIONS)), ["job-0", "job-2", "job-3"]);
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, workRegionGroups: [["上海"], ["浦东新区"]] }, OPTIONS)), ["job-2", "job-3"]);
+});
+
+test("reviewed cards recognize only a complete city-country label or a district of the named city", async () => {
+  const labels = [
+    "Shanghai, China (Hybrid)", "Shanghai, China (On-site)", "上海·浦东新区", "上海市 · 普陀区", "Shanghai, China",
+    "Shanghai, United States (Hybrid)", "Shanghai, China (Headquarters)", "Example Shanghai, China (Hybrid)",
+    "Shanghai, China (Hybrid) LLC", "上海·天河区", "上海·浦东新区有限公司", "某公司·上海·浦东新区", "上海·浦东新区 / 南京",
+  ];
+  const dataset = datasetFor(labels.map((raw, i) => ({ id: String(i), locations: [{ raw }] })));
+  const live = { market: "domestic" as const, disclosedChinaScope: true, includeUnknownLocations: false, workCountryCodes: ["CN"],
+    jobIds: dataset.jobs.map(job => job.id), workRegionGroups: [["上海市", "上海", "Shanghai"]] };
+  assert.deepEqual(ids(await queryJobs(dataset, live, OPTIONS)), ["job-0", "job-1", "job-2", "job-3", "job-4"]);
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, workRegionGroups: [["上海"], ["浦东新区"]] }, OPTIONS)), ["job-2"]);
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, disclosedChinaScope: false }, OPTIONS)), []);
+});
+
+test("only bounded place labels in an evidenced phone location can retain domestic live rows", async () => {
+  const rows = [
+    "本科 上海 松江区: 3-5年", "本科 上海-浦东新区", "本科 上海", "本科 上海 闵行区 地铁",
+    "本科 上海-天河区", "北京 上海-松江区", "美国 上海-松江区", "示例(上海)公司", "上海平台开发",
+    "本科 上海 松江区", "本科 上海 松江区", "南京市/上海-松江区", "杭州 上海", "上海 广州", "上海-松江区 美国",
+    "本科 上海 普陀区", "普陀区", "本科 上海-崇明区",
+    "本科 上海 松江区 南京市鼓楼区", "江苏省 上海 松江区",
+    "本科 上海 浦东", "招聘 上海 闵行", "本科 浦东", "上海 松", "上海 浦东科技", "上海 天河",
+    "江苏省 上海 浦东", "本科 上海 浦东 南京市鼓楼区", "上海 浦东 徐汇", "秦皇岛市 北戴河",
+    "江苏 上海 浦东", "吉林 上海 松江区",
+  ];
+  const dataset = datasetFor(rows.map((raw, index) => ({ id: String(index), locations: [{ raw, evidence: [{
+    observationId: "observation-" + index, sourceUrl: "https://careers.example.test/", observedAt: AS_OF,
+    selector: index === 9 ? ".company" : "phone-vision-ocr:abcdef123456", quote: index === 10 ? "上海" : index === 17 ? "招聘 | " + raw : raw,
+  }] }] })));
+  const live = { market: "domestic" as const, disclosedChinaScope: true, includeUnknownLocations: false, workCountryCodes: ["CN"],
+    jobIds: dataset.jobs.map(job => job.id), workRegionGroups: [["上海市", "上海", "Shanghai"]] };
+  const result = await queryJobs(dataset, live, OPTIONS);
+  assert.deepEqual(ids(result).sort(), ["job-0", "job-1", "job-15", "job-17", "job-2", "job-20", "job-21", "job-3"]);
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, workRegionGroups: [["上海"], ["浦东新区"]] }, OPTIONS)), ["job-1", "job-20"]);
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, workRegionGroups: [["秦皇岛市"]] }, OPTIONS)), [], "北戴河区 and 北戴河新区 collide");
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, workRegionGroups: [["上海"], ["松江区"]] }, OPTIONS)), ["job-0"]);
+  assert.deepEqual(ids(await queryJobs(dataset, { ...live, disclosedChinaScope: false }, OPTIONS)), []);
 });
 
 test("region groups, exact identifiers, free text and country all constrain the same location", async () => {
@@ -950,4 +1042,15 @@ test("foreign decision signals and remote APAC eligibility filter cleanly and at
 
   const plain = await queryJobs(dataset, { jobIds: ["job-plain"] }, OPTIONS);
   assert.equal(plain.items[0]!.foreignSignals, undefined, "jobs with no explicit signals omit foreignSignals");
+});
+
+test("technical aliases do not turn department codes and quality standards into programming requirements", () => {
+  for (const title of ["电机工程师 (DRE)_AD-TS", "质量工程师 ISO/TS 16949", "TS-16949 质量体系", "工艺工程师_QA-JS"]) {
+    assert.equal(includesSearchText(title, title.endsWith("JS") ? "JavaScript" : "TypeScript"), false, title);
+  }
+  for (const title of ["TS developer", "JS/TS", "Front-end · React-TS", "Vue-TS", "index.ts", "QA_TS-TSX: TypeScript required"]) {
+    assert.ok(includesSearchText(title, "TypeScript"), title);
+  }
+  assert.ok(includesSearchText("JavaScript", "js"));
+  assert.ok(includesSearchText("品质负责人_MO-TS, responsible for TypeScript tooling", "TS"));
 });

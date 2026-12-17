@@ -52,6 +52,12 @@ export const LocationDistanceReasonSchema = z.enum([
 ]);
 export type LocationDistanceReason = z.infer<typeof LocationDistanceReasonSchema>;
 
+/** Street or finer workplace locations only. Regional and headquarters hints cannot support commuting. */
+export function hasOfficePoint(location: Pick<JobLocation, "kind" | "coordinates" | "precision" | "verification">): boolean {
+  return !!location.coordinates && location.verification !== "conflicting" && location.kind !== "unknown" && location.kind !== "remote-region"
+    && (location.precision === "street" || location.precision === "address" || location.precision === "manual");
+}
+
 export function evaluateLocationDistance(
   anchor: Wgs84Coordinate,
   location: JobLocation,
@@ -62,7 +68,7 @@ export function evaluateLocationDistance(
   if (!opts.success) return { reason: 'invalid-options' };
   if (location.kind === 'remote-region' || location.kind === 'unknown') return { reason: 'not-office-location' };
   if (!location.coordinates) return { reason: 'missing-coordinates' };
-  if (['country', 'region', 'unknown'].includes(location.precision)) return { reason: 'insufficient-precision' };
+  if (location.verification === 'conflicting' || ['country', 'region', 'unknown'].includes(location.precision)) return { reason: 'insufficient-precision' };
   if (location.precision === 'city' && !opts.data.allowCityEstimate) return { reason: 'city-estimate-disabled' };
   const km = haversineKm(anchor, location.coordinates);
   if (km === undefined) return { reason: 'invalid-coordinates' };

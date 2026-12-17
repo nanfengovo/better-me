@@ -45,7 +45,12 @@ export const BrowseResponseSchema = z.discriminatedUnion("kind", [
   if (count > MAX_DELTA_ENTITIES) context.addIssue({ code: "custom", message: "Browse delta entity budget exceeded." });
 });
 export type BrowseResponse = z.infer<typeof BrowseResponseSchema>;
-export const BrowsePageSchema = z.object({ cursor: z.string().max(500).optional(), pageIndex: z.number().int().nonnegative().optional(), selectedJobIds: z.array(EntityIdSchema).max(100_000).optional() }).strict();
+export const BrowsePageSchema = z.object({
+  cursor: z.string().max(500).optional(),
+  pageIndex: z.number().int().nonnegative().optional(),
+  selectedJobIds: JobQuerySchema.shape.jobIds,
+  selectedLocationIds: JobQuerySchema.shape.locationIds,
+}).strict();
 export const BrowseQuerySchema = z.object({ snapshot: BrowseIdSchema, query: JobQuerySchema, options: QueryOptionsSchema.optional(), page: BrowsePageSchema.optional() }).strict();
 export const BrowseQueryResultSchema = z.object({ summary: JobQueryResultSchema, page: JobQueryResultSchema, pageIndex: z.number().int().nonnegative().optional() }).strict();
 export const BrowsePenetrationSchema = z.object({ snapshot: BrowseIdSchema, text: z.string().max(300) }).strict();

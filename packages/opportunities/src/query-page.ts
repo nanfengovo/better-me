@@ -1,7 +1,13 @@
 import { DEFAULT_TECHNICAL_ALIASES, JobQueryError, JobQuerySchema, queryJobs, type JobQueryInput, type JobQueryResult, type QueryOptions } from "./query.js";
 import type { AtlasDataset } from "./schema.js";
 import * as opportunityQueries from "./query-index.js";
-export type AtlasPageOptions = { cursor?: string; pageIndex?: number; selectedJobIds?: readonly string[]; signal?: AbortSignal };
+export type AtlasPageOptions = {
+  cursor?: string;
+  pageIndex?: number;
+  selectedJobIds?: readonly string[];
+  selectedLocationIds?: readonly string[];
+  signal?: AbortSignal;
+};
 export type AtlasPageResult = { summary: JobQueryResult; page: JobQueryResult; pageIndex?: number };
 
 // Snapshots are replaced atomically by the synchronizer. Never key by revision
@@ -16,7 +22,18 @@ function createSnapshotQueryIndex(data: AtlasDataset): SnapshotQueryIndex {
   return typeof createIndex === "function" ? createIndex(data) : { search: (query, options) => queryJobs(data, query, options) };
 }
 
-export async function queryJobPage(data: AtlasDataset, query: JobQueryInput, options: QueryOptions = {}, { cursor, pageIndex, selectedJobIds, signal }: AtlasPageOptions = {}): Promise<AtlasPageResult> {
+function parseSelection(key: "jobIds" | "locationIds", selected?: readonly string[]) {
+  const parsed = JobQuerySchema.shape[key].safeParse(selected);
+  if (!parsed.success) throw new JobQueryError("invalid-query", key === "jobIds" ? "所选岗位 ID 不符合岗位查询契约。" : "所选地点 ID 不符合岗位查询契约。");
+  return parsed.data;
+}
+
+function intersectSelection(selected: readonly string[], base?: readonly string[]) {
+  const allowed = base === undefined ? undefined : new Set(base);
+  return [...new Set(selected)].filter(id => !allowed || allowed.has(id)).sort();
+}
+
+export async function queryJobPage(data: AtlasDataset, query: JobQueryInput, options: QueryOptions = {}, { cursor, pageIndex, selectedJobIds, selectedLocationIds, signal }: AtlasPageOptions = {}): Promise<AtlasPageResult> {
   signal?.throwIfAborted();
   if (pageIndex !== undefined && (!Number.isSafeInteger(pageIndex) || pageIndex < 0 || cursor)) {
     throw new JobQueryError("invalid-query", "页码必须是非负整数，且不能与旧版本游标混用。");
@@ -41,19 +58,22 @@ export async function queryJobPage(data: AtlasDataset, query: JobQueryInput, opt
     signal?.throwIfAborted();
     return { page, pageIndex: index };
   }
-  if (selectedJobIds === undefined) {
+  if (selectedJobIds === undefined && selectedLocationIds === undefined) {
     const result = await search({ ...baseQuery, page: { ...baseQuery.page, ...(cursor ? { cursor } : {}) } }, effectiveOptions);
     signal?.throwIfAborted();
     const resumed = await resumePage(result, baseQuery);
     return { ...resumed, summary: resumed.page };
   }
-  const selection = JobQuerySchema.shape.jobIds.safeParse(selectedJobIds);
-  if (!selection.success) throw new JobQueryError("invalid-query", "所选岗位 ID 不符合岗位查询契约。");
+  const jobs = parseSelection("jobIds", selectedJobIds);
+  const locations = parseSelection("locationIds", selectedLocationIds);
   const summary = await search(baseQuery, effectiveOptions);
   signal?.throwIfAborted();
-  const baseIds = query.jobIds === undefined ? undefined : new Set(query.jobIds);
-  const jobIds = [...new Set(selection.data)].filter((id) => !baseIds || baseIds.has(id)).sort();
-  const selectedQuery = { ...baseQuery, jobIds, page: { ...baseQuery.page, ...(cursor ? { cursor } : {}) } };
+  const selectedQuery: JobQueryInput = {
+    ...baseQuery,
+    ...(jobs !== undefined && { jobIds: intersectSelection(jobs, summary.normalizedQuery.jobIds) }),
+    ...(locations !== undefined && { locationIds: intersectSelection(locations, summary.normalizedQuery.locationIds) }),
+    page: { ...baseQuery.page, ...(cursor ? { cursor } : {}) },
+  };
   const page = await search(selectedQuery, effectiveOptions);
   signal?.throwIfAborted();
   return { summary, ...await resumePage(page, selectedQuery) };

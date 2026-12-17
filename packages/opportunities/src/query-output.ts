@@ -57,6 +57,7 @@ export const JobQueryResultSchema: z.ZodType<JobQueryResult, unknown> = z.object
   normalizedQuery: JobQuerySchema,
   totalJobs: CountSchema, companyCount: CountSchema, mappedJobs: CountSchema, unlocatedJobs: CountSchema, locationPinCount: CountSchema,
   unknownSalaryCount: CountSchema, unknownDistanceCount: CountSchema,
+  officeCoverage: z.object({ unmappedStreetJobs: CountSchema, distanceJobs: CountSchema }).strict().optional(),
   mapReferenceCoverage: z.object({ cityReferenceJobs: CountSchema, cityReferencePinCount: CountSchema, mapVisibleJobs: CountSchema, mapPendingJobs: CountSchema,
     processedLocations: CountSchema, totalLocations: CountSchema, truncated: z.boolean() }).strict().optional(),
   items: z.array(JobSearchItemSchema).max(200), nextCursor: z.string().regex(/^query_[a-f0-9]{64}:\d+$/).optional(),
@@ -69,6 +70,9 @@ export const JobQueryResultSchema: z.ZodType<JobQueryResult, unknown> = z.object
   }
   if (new Set(result.items.map((item) => item.job.id)).size !== result.items.length || result.mapBuckets.reduce((sum, bucket) => sum + bucket.pinCount, 0) !== result.locationPinCount + (result.mapReferenceCoverage?.cityReferencePinCount ?? 0)) {
     context.addIssue({ code: "custom", message: "Map/list identity counts are inconsistent." });
+  }
+  if (result.officeCoverage && result.officeCoverage.unmappedStreetJobs + result.officeCoverage.distanceJobs > result.totalJobs) {
+    context.addIssue({ code: "custom", message: "Workplace counts cannot exceed the filtered job total." });
   }
   const referenceCoverage = result.mapReferenceCoverage;
   const sourceJobs = new Set(result.mapBuckets.filter(bucket => !bucket.positionBasis).flatMap(bucket => bucket.jobIds));
