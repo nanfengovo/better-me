@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { browserSessionMiddleware } from "../server/jd-extractor.ts";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { Window } from "happy-dom";
@@ -288,7 +291,84 @@ test("desktop router binds search and detail to embedded provider while a gate i
     await assert.rejects(router.readOnce(owner, boss), isCode("verification_required"));
     assert.ok(f.pages.has(reading.sessionId));
     assert.equal(f.calls.some(command => command.op === "show"), false);
+    const bounds = { x: 120.25, y: 84, width: 620, height: 460 };
+    const resized = { ...bounds, width: 540 };
+    await assert.rejects(router.focus(owner, pending.sessionId, undefined, bounds), isCode("unsupported_page"));
+    await assert.rejects(router.focus(owner, "external-browser-id", undefined, bounds), isCode("unsupported_page"));
+    await assert.rejects(router.focus("another owner", reading.sessionId, undefined, bounds), isCode("browser_session_expired"));
+    assert.equal(f.calls.some(command => command.op === "show"), false);
+    const before = f.calls.filter(command => command.op === "open").length;
+    assert.deepEqual(await router.focus(owner, reading.sessionId, undefined, bounds), { activationRequested: true });
+    await router.focus(owner, reading.sessionId, undefined, resized);
+    assert.deepEqual(f.calls.filter(command => command.op === "show"), [
+      { op: "show", id: reading.sessionId, bounds },
+      { op: "show", id: reading.sessionId, bounds: resized },
+    ]);
+    assert.equal(f.calls.filter(command => command.op === "open").length, before);
     await router.close(owner, reading.sessionId);
     assert.ok(f.pages.has(pending.sessionId));
   } finally { await router.closeAll(); }
+});
+
+test("preview starts neither reuse regular pages nor open a non-embedded backend", async () => {
+  const f = transport();
+  const legacy = { ...f.backend, start: async () => assert.fail("external browser launched") };
+  const router = createJobSessionRouter(legacy, legacy);
+  try {
+    await assert.rejects(router.startRequest(owner, job, createJdStartRequestId(), undefined, true), isCode("unsupported_page"));
+    assert.equal(f.calls.length, 0);
+    router.configure({ useNativeLiepin: false, embedded: f.backend });
+    const regular = await router.startRequest(owner, job, createJdStartRequestId());
+    const refusedId = createJdStartRequestId();
+    await assert.rejects(router.startRequest(owner, job, refusedId, undefined, true), isCode("browser_unavailable"));
+    await router.cancelStart(owner, job, refusedId, true);
+    assert.equal(f.pages.has(regular.sessionId), true);
+    await router.close(owner, regular.sessionId);
+
+    const previewId = createJdStartRequestId();
+    const preview = await router.startRequest(owner, job, previewId, undefined, true);
+    assert.notEqual(preview.sessionId, regular.sessionId);
+    assert.equal(f.calls.some(command => command.op === "show"), false);
+    assert.equal((await router.startRequest(owner, job, previewId, undefined, true)).sessionId, preview.sessionId);
+    await assert.rejects(router.startRequest(owner, job, previewId), isCode("job_mismatch"));
+    await assert.rejects(router.startRequest(owner, job, createJdStartRequestId()), isCode("browser_unavailable"));
+    await assert.rejects(router.cancelStart(owner, job, previewId), isCode("job_mismatch"));
+    assert.equal(f.pages.has(preview.sessionId), true);
+    await router.cancelStart(owner, job, previewId, true);
+    assert.equal(f.pages.has(preview.sessionId), false);
+  } finally { await router.closeAll(); }
+});
+
+test("bounded preview HTTP contract rejects off-origin and malformed placement before reaching native code", async () => {
+  const f = transport();
+  const router = createJobSessionRouter(f.backend, f.backend);
+  router.configure({ useNativeLiepin: false, embedded: f.backend });
+  const server = createServer((request, response) => { void browserSessionMiddleware(request, response, router); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (value: unknown, requestOrigin = origin) => fetch(origin, {
+    method: "POST", headers: { Origin: requestOrigin, "Content-Type": "application/json" }, body: JSON.stringify(value),
+  });
+  try {
+    const requestId = createJdStartRequestId();
+    const opened = await post({ action: "start-preview", input: job, requestId });
+    assert.equal(opened.status, 200);
+    const { sessionId } = await opened.json() as { sessionId: string };
+    const bounds = { x: 20, y: 90, width: 640, height: 400 };
+    const focus = { action: "focus", sessionId, bounds };
+    assert.equal((await post(focus, "https://untrusted.example")).status, 403);
+    for (const invalid of [null, [], { ...bounds, height: 0 }, { ...bounds, x: "0" }, { ...bounds, width: 1e12 }]) {
+      assert.equal((await post({ ...focus, bounds: invalid })).status, 400);
+    }
+    assert.equal(f.calls.some(command => command.op === "show"), false);
+    assert.equal((await post(focus)).status, 200);
+    assert.deepEqual(f.calls.find(command => command.op === "show"), { op: "show", id: sessionId, bounds });
+    const closed = await post({ action: "cancel-preview-start", input: job, requestId });
+    assert.equal(closed.status, 200);
+    assert.equal(f.pages.has(sessionId), false);
+  } finally {
+    await router.closeAll();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

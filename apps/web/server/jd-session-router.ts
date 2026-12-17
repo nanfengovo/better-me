@@ -4,20 +4,21 @@ import type { BrowserSessionInfo, BrowserSessionInspection } from "./jd-browser-
 import type { NativeBrowserStopMode } from "./jd-native-liepin-browser";
 import { jdStartRequestCreatedAt, JD_START_REQUEST_WINDOW_MS, JD_START_REQUEST_FUTURE_SKEW_MS } from "../src/lib/jd-start-request";
 import { buildPlatformSearchRequest, type PlatformSearchInput } from "@better-me/source-adapters/platform-search";
+import type { JdBrowserSessionBounds } from "../src/lib/jd-browser-bounds";
 import type { JobSearchCaptureResult } from "./jd-search-capture";
 export { matchesPlannedJobSearchUrl } from "@better-me/source-adapters/platform-search";
 
 export type JobSessionBackend = {
-  start(owner: string, input: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
+  start(owner: string, input: string, signal?: AbortSignal, preview?: true): Promise<BrowserSessionInfo>;
   startSearch?(owner: string, input: PlatformSearchInput, signal?: AbortSignal): Promise<BrowserSessionInfo>;
   startSearchRequest?(owner: string, input: PlatformSearchInput, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
   cancelSearchStart?(owner: string, input: PlatformSearchInput, requestId: string): Promise<{ cancelled: true; closed: boolean }>;
   readSearch?(owner: string, id: string, signal?: AbortSignal, resumeAfterLogin?: true): Promise<JobSearchCaptureResult>;
-  startRequest?(owner: string, input: string, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
-  cancelStart?(owner: string, input: string, requestId: string): Promise<{ cancelled: true; closed: boolean }>;
+  startRequest?(owner: string, input: string, requestId: string, signal?: AbortSignal, preview?: true): Promise<BrowserSessionInfo>;
+  cancelStart?(owner: string, input: string, requestId: string, preview?: true): Promise<{ cancelled: true; closed: boolean }>;
   read(owner: string, id: string, signal?: AbortSignal): Promise<JdImportResult>;
   inspect(owner: string, id: string, signal?: AbortSignal): Promise<BrowserSessionInspection>;
-  focus(owner: string, id: string, signal?: AbortSignal): Promise<{ activationRequested: true }>;
+  focus(owner: string, id: string, signal?: AbortSignal, bounds?: JdBrowserSessionBounds): Promise<{ activationRequested: true }>;
   extend?(owner: string, id: string, signal?: AbortSignal): Promise<BrowserSessionInfo>;
   close(owner: string, id: string): Promise<{ closed: true }>;
   closeAll(): Promise<void>;
@@ -51,7 +52,7 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
   const now = options.requestOptions?.now ?? Date.now;
   const maxRecords = options.requestOptions?.maxRecords ?? 256;
   type StartRequest = {
-    owner: string; url: string; searchScope?: string; kind: "detail" | "search"; selected: JobSessionBackend; createdAt: number;
+    owner: string; url: string; searchScope?: string; kind: "detail" | "search" | "preview"; selected: JobSessionBackend; createdAt: number;
     abort: AbortController; pending?: Promise<BrowserSessionInfo>; settled: boolean;
     ended: boolean; info?: BrowserSessionInfo; error?: unknown; cleanup?: Promise<boolean>;
   };
@@ -211,11 +212,12 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
     finally { signal?.removeEventListener("abort", cancelled); if (starting === reservation) starting = undefined; }
   };
   const router = {
-    async start(owner: string, input: string, signal?: AbortSignal) {
+    async start(owner: string, input: string, signal?: AbortSignal, preview?: true) {
       signal?.throwIfAborted();
       if (starting || draining || stopping) throw unavailable();
       const selected = select(sourceFor(input));
-      return launch(owner, selected, operationSignal => selected.start(owner, input, operationSignal), signal);
+      if (preview && selected !== embedded) throw new JdExtractionError({ code: "unsupported_page", stage: "service", message: "此岗位来源不支持在当前窗口预览，请选择在外部浏览器打开。" });
+      return launch(owner, selected, operationSignal => preview ? selected.start(owner, input, operationSignal, true) : selected.start(owner, input, operationSignal), signal);
     },
     async startSearch(owner: string, input: PlatformSearchInput, signal?: AbortSignal): Promise<BrowserSessionInfo> {
       signal?.throwIfAborted();
@@ -223,14 +225,14 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
       const request = searchSourceFor(input), selected = selectSearch(request);
       return launch(owner, selected, operationSignal => selected.startSearch!(owner, request.input, operationSignal), signal);
     },
-    async startRequest(owner: string, input: string, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo> {
+    async startRequest(owner: string, input: string, requestId: string, signal?: AbortSignal, preview?: true): Promise<BrowserSessionInfo> {
       signal?.throwIfAborted();
       const source = sourceFor(input);
-      return startBoundRequest(owner, { url: source.url, kind: "detail", select: () => select(source), open: operationSignal => router.start(owner, source.url, operationSignal) }, requestId, signal);
+      return startBoundRequest(owner, { url: source.url, kind: preview ? "preview" : "detail", select: () => select(source), open: operationSignal => router.start(owner, source.url, operationSignal, preview) }, requestId, signal);
     },
-    async cancelStart(owner: string, input: string, requestId: string): Promise<{ cancelled: true; closed: boolean }> {
+    async cancelStart(owner: string, input: string, requestId: string, preview?: true): Promise<{ cancelled: true; closed: boolean }> {
       const source = sourceFor(input);
-      return cancelBoundRequest(owner, { url: source.url, kind: "detail", select: () => select(source), open: operationSignal => router.start(owner, source.url, operationSignal) }, requestId);
+      return cancelBoundRequest(owner, { url: source.url, kind: preview ? "preview" : "detail", select: () => select(source), open: operationSignal => router.start(owner, source.url, operationSignal, preview) }, requestId);
     },
     async startSearchRequest(owner: string, input: PlatformSearchInput, requestId: string, signal?: AbortSignal): Promise<BrowserSessionInfo> {
       signal?.throwIfAborted();
@@ -248,7 +250,11 @@ export function createJobSessionRouter(standard: JobSessionBackend, liepin: JobS
       return selected.readSearch(owner, id, signal, resumeAfterLogin);
     },
     inspect: (owner: string, id: string, signal?: AbortSignal) => backend(id).inspect(owner, id, signal),
-    focus: (owner: string, id: string, signal?: AbortSignal) => backend(id).focus(owner, id, signal),
+    async focus(owner: string, id: string, signal?: AbortSignal, bounds?: JdBrowserSessionBounds) {
+      const selected = backend(id);
+      if (bounds && selected !== embedded) throw new JdExtractionError({ code: "unsupported_page", stage: "service", message: "此岗位来源不支持在当前窗口预览，请选择在外部浏览器打开。" });
+      return bounds ? selected.focus(owner, id, signal, bounds) : selected.focus(owner, id, signal);
+    },
     async extend(owner: string, id: string, signal?: AbortSignal): Promise<BrowserSessionInfo> {
       signal?.throwIfAborted();
       if (starting || draining || stopping) throw unavailable();

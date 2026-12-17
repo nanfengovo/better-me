@@ -1,3 +1,4 @@
+import type { JdBrowserSessionBounds } from "./jd-browser-bounds";
 import { defaultJdOcrTaskClient,type JdOcrParams } from "../services/jd-ocr-task-client";
 import { privateStorage as localStorage } from "./private-storage";
 import { normalizeJobShare, allowedJobUrl, readJdPublicationFields, type JdImportResult, type JdProvenance, type JobPlatform } from "./jd-source";
@@ -228,16 +229,16 @@ export async function stopJdPersistentBrowser(): Promise<void> {
 }
 
 /** Retrying this exact cancellation also seals a start POST that has not arrived yet. */
-export async function cancelJdBrowserStartRequest(input: string, requestId: string): Promise<void> {
+export async function cancelJdBrowserStartRequest(input: string, requestId: string, options?: { preview?: true }): Promise<void> {
   normalizeJobShare(input);
   if (!isJdStartRequestId(requestId)) throw browserSessionServiceError("启动请求标识无效，无法确认本次岗位页已结束。");
-  const { response, payload } = await browserSessionRequest({ action: "cancel-start", input, requestId }, AbortSignal.timeout(5_000), true);
+  const { response, payload } = await browserSessionRequest({ action: options?.preview ? "cancel-preview-start" : "cancel-start", input, requestId }, AbortSignal.timeout(5_000), true);
   const failure = readJdFailure(payload.failure);
   if (failure) throw new JdExtractionError(failure);
   if (!response.ok || payload.cancelled !== true || payload.closed !== true) throw browserSessionServiceError("本次启动已取消，但尚未确认岗位页已结束。");
 }
 
-export async function startJdBrowserSession(input: string, signal: AbortSignal): Promise<JdBrowserSession> {
+export async function startJdBrowserSession(input: string, signal: AbortSignal, options?: { preview?: true }): Promise<JdBrowserSession> {
   let original: ReturnType<typeof normalizeJobShare>;
   try { original = normalizeJobShare(input); }
   catch (cause) { throw new JdExtractionError({ code: "invalid_link", stage: "link", message: cause instanceof Error ? cause.message : "请检查岗位分享链接。" }, { cause }); }
@@ -254,7 +255,7 @@ export async function startJdBrowserSession(input: string, signal: AbortSignal):
     for (let attempt = 0; attempt < 2; attempt += 1) {
       signal.throwIfAborted();
       try {
-        received = await Promise.race([browserSessionRequest({ action: "start", input, requestId }, signal), interruption]);
+        received = await Promise.race([browserSessionRequest({ action: options?.preview ? "start-preview" : "start", input, requestId }, signal), interruption]);
         break;
       } catch (cause) {
         // Only unknown transport/body outcomes repeat the same logical start.
@@ -273,7 +274,7 @@ export async function startJdBrowserSession(input: string, signal: AbortSignal):
     return { sessionId, ...source, expiresAt: payload.expiresAt };
   } catch (cause) {
     try {
-      await cancelJdBrowserStartRequest(input, requestId);
+      await cancelJdBrowserStartRequest(input, requestId, options);
     } catch (cleanupFailure) {
       const context = signal.aborted ? "本次打开已取消" : cause instanceof Error ? cause.message : "本次岗位页打开未完成";
       throw new JdBrowserStartCleanupError(original.url, requestId, `${context}；尚未确认本次岗位页已清理，请检查专用招聘窗口后再试。`, { cause: { cause, cleanupFailure } });
@@ -300,15 +301,17 @@ export async function extendJdBrowserSession(session: JdBrowserSession, signal: 
   return { sessionId: session.sessionId, url: session.url, platform: session.platform, expiresAt: payload.expiresAt as string };
 }
 
-/** Request activation of this session's job tab; this does not confirm OS foreground visibility. */
-export async function focusJdBrowserSession(session: JdBrowserSession, signal: AbortSignal): Promise<JdBrowserSessionActivation> {
+export type { JdBrowserSessionBounds } from "./jd-browser-bounds";
+
+/** Activate the job tab, or mount/reposition its native detail view inside BetterMe. */
+export async function focusJdBrowserSession(session: JdBrowserSession, signal: AbortSignal, bounds?: JdBrowserSessionBounds): Promise<JdBrowserSessionActivation> {
   if (!validBrowserSessionId(session.sessionId)) throw browserSessionServiceError("独立浏览器会话标识无效，请重新打开。");
   signal.throwIfAborted();
-  const { response, payload } = await browserSessionRequest({ action: "focus", sessionId: session.sessionId }, signal);
+  const { response, payload } = await browserSessionRequest({ action: "focus", sessionId: session.sessionId, ...(bounds ? { bounds } : {}) }, signal);
   signal.throwIfAborted();
   const failure = readJdFailure(payload.failure);
   if (failure) throw new JdExtractionError(failure);
-  if (!response.ok || payload.activationRequested !== true) throw browserSessionServiceError("未能确认显示岗位页请求已完成，请从任务栏打开工具 Edge 核对。");
+  if (!response.ok || payload.activationRequested !== true) throw browserSessionServiceError(bounds ? "未能在当前窗口打开原岗位。" : "未能确认显示岗位页请求已完成，请从任务栏打开工具 Edge 核对。");
   return { activationRequested: true };
 }
 

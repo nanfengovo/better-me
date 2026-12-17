@@ -4,6 +4,7 @@ import { createLocalBridge, trustedBridgeWorkbench, readBridgeJson, bridgeFailur
 import type { Plugin } from "vite";
 import { load } from "cheerio";
 import { allowedJobUrl, normalizeJobShare, jobPostingPublication, readJdPublicationFields, zhaopinDetailId, type JdImportResult, type JdSourcePublication, type JobPlatform } from "../src/lib/jd-source";
+import type { JdBrowserSessionBounds } from "../src/lib/jd-browser-bounds";
 import { JdExtractionError, type JdFailureCode } from "../src/lib/jd-errors";
 import { getNetworkFetch, isTrustedLocalRequest } from "./network-proxy";
 import { assertPublicDns, validateControlledEgressUrl, type EgressDnsResolver } from "./controlled-egress";
@@ -853,26 +854,39 @@ export async function browserSessionMiddleware(request: IncomingMessage, respons
       const result = await getRealChromeStatus(typeof body.port === "number" ? body.port : 9222);
       sendJson(response, 200, result);
     }
-    else if (body.action === "start" && typeof body.input === "string") {
-      if (Object.hasOwn(body, "requestId")) {
+    else if ((body.action === "start" || body.action === "start-preview") && typeof body.input === "string") {
+      if (body.action === "start-preview" || Object.hasOwn(body, "requestId")) {
         if (!isJdStartRequestId(body.requestId)) { sendJson(response, 400, { error: "岗位启动请求标识无效，请重新打开。" }); return; }
         if (!sessions.startRequest) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "岗位服务尚不支持可恢复启动，请更新本地服务。" });
-        sendJson(response, 200, await sessions.startRequest(owner, body.input, body.requestId, operation.signal));
+        sendJson(response, 200, await sessions.startRequest(owner, body.input, body.requestId, operation.signal, body.action === "start-preview" ? true : undefined));
       } else sendJson(response, 200, await sessions.start(owner, body.input, operation.signal));
     }
-    else if (body.action === "cancel-start" && typeof body.input === "string") {
+    else if ((body.action === "cancel-start" || body.action === "cancel-preview-start") && typeof body.input === "string") {
       if (!isJdStartRequestId(body.requestId)) { sendJson(response, 400, { error: "岗位启动请求标识无效，无法确认本次清理。" }); return; }
       if (!sessions.cancelStart) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "岗位服务尚不支持按启动请求清理，未确认本次岗位页已结束。" });
-      sendJson(response, 200, await sessions.cancelStart(owner, body.input, body.requestId));
+      sendJson(response, 200, await sessions.cancelStart(owner, body.input, body.requestId, body.action === "cancel-preview-start" ? true : undefined));
     }
     else if (body.action === "extend" && typeof body.sessionId === "string" && /^[a-z\d_-]{16,200}$/i.test(body.sessionId)) {
       if (!sessions.extend) throw new JdExtractionError({ code: "service_unavailable", stage: "service", message: "岗位服务尚不支持延长当前会话，请更新本地服务。" });
       sendJson(response, 200, await sessions.extend(owner, body.sessionId, operation.signal));
     }
     else if ((body.action === "read" || body.action === "inspect" || body.action === "focus" || body.action === "close") && typeof body.sessionId === "string" && /^[a-z\d_-]{16,200}$/i.test(body.sessionId)) {
+      let bounds: JdBrowserSessionBounds | undefined;
+      if (body.action === "focus" && body.bounds !== undefined) {
+        if (!body.bounds || typeof body.bounds !== "object" || Array.isArray(body.bounds)) {
+          sendJson(response, 400, { error: "原岗位预览区域无效。" }); return;
+        }
+        const { x, y, width, height } = body.bounds as Record<string, unknown>;
+        if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" || typeof height !== "number"
+          || ![x, y, width, height].every(value => Number.isFinite(value) && Math.abs(value) <= 32768)
+          || width < 1 || height < 1) {
+          sendJson(response, 400, { error: "原岗位预览区域无效。" }); return;
+        }
+        bounds = { x, y, width, height };
+      }
       const result = body.action === "read" ? await sessions.read(owner, body.sessionId, operation.signal)
         : body.action === "inspect" ? await sessions.inspect(owner, body.sessionId, operation.signal)
-          : body.action === "focus" ? await sessions.focus(owner, body.sessionId, operation.signal) : await sessions.close(owner, body.sessionId);
+          : body.action === "focus" ? await sessions.focus(owner, body.sessionId, operation.signal, bounds) : await sessions.close(owner, body.sessionId);
       sendJson(response, 200, result);
     } else sendJson(response, 400, { error: "请选择有效会话操作，并提供原岗位链接或会话标识。" });
   } catch (error) {

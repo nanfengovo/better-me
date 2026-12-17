@@ -31,7 +31,7 @@ export type EmbeddedRecruitmentRequest = (message: unknown, signal?: AbortSignal
 
 type Gate = "login_required" | "verification_required";
 type ViewState = "loading" | "ready" | "blocked" | "failed";
-type View = { id: string; owner: string; provider: EmbeddedRecruitmentProvider; url: string; purpose: "detail" | "search" | "account"; expires: number; lifetime: AbortController; busy: boolean; gate?: Gate; restoredAfterLogin?: true; closing?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
+type View = { id: string; owner: string; provider: EmbeddedRecruitmentProvider; url: string; purpose: "detail" | "search" | "account"; preview?: true; expires: number; lifetime: AbortController; busy: boolean; gate?: Gate; restoredAfterLogin?: true; closing?: Promise<void>; timer?: ReturnType<typeof setTimeout> };
 type ViewSnapshot = { url: string; title: string; state: ViewState; loading: boolean; gate?: Gate; httpStatus?: number; snapshot?: unknown };
 type ReadSample = { view: ViewSnapshot; checked?: BrowserSnapshot; oversized?: boolean; truncated?: boolean };
 type AccountPresence = "opened" | "confirmed";
@@ -221,10 +221,10 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
     view.timer.unref();
   }
 
-  async function createView(owner: string, provider: EmbeddedRecruitmentProvider, url: string, purpose: View["purpose"], signal?: AbortSignal): Promise<View> {
+  async function createView(owner: string, provider: EmbeddedRecruitmentProvider, url: string, purpose: View["purpose"], signal?: AbortSignal, preview?: true): Promise<View> {
     signal?.throwIfAborted();
     if (ending || views.size >= 32) throw busy();
-    const view: View = { id: randomUUID(), owner, provider, url, purpose, expires: 0, lifetime: new AbortController(), busy: true };
+    const view: View = { id: randomUUID(), owner, provider, url, purpose, preview, expires: 0, lifetime: new AbortController(), busy: true };
     views.set(view.id, view);
     arm(view, purpose === "account" ? GATE_MS : SESSION_MS);
     const operation = signal ? AbortSignal.any([signal, view.lifetime.signal]) : view.lifetime.signal;
@@ -347,13 +347,13 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
     throw problem;
   }
 
-  async function startValidated(owner: string, platform: JobPlatform, url: string, purpose: "detail" | "search", signal?: AbortSignal) {
+  async function startValidated(owner: string, platform: JobPlatform, url: string, purpose: "detail" | "search", signal?: AbortSignal, preview?: true) {
     if (!isEmbeddedRecruitmentPlatform(platform)) throw failure("browser_unavailable", "该平台当前没有桌面内嵌读取能力。");
     const provider = providerFor(platform)!;
     const key = keyFor(owner, provider);
     if (accountActions.has(key) || opening.has(key) || ending) throw busy();
     const active = collect(owner, provider);
-    if (active?.busy) throw busy();
+    if (active && (active.busy || active.preview || preview)) throw busy();
     if (active && (active.url !== url || active.purpose !== purpose)) throw busy();
     const pending = (async () => {
       if (active && active.expires > now()) {
@@ -372,7 +372,7 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
       } else if (active) await closeView(active);
       const ended = [...views.values()].filter(view => view.owner === owner && view.provider === provider && view.lifetime.signal.aborted);
       await Promise.all(ended.map(closeView));
-      return createView(owner, provider, url, purpose, signal);
+      return createView(owner, provider, url, purpose, signal, preview);
     })();
     opening.set(key, pending);
     try { return info(await pending); }
@@ -383,12 +383,12 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
     account(owner: string, provider: EmbeddedRecruitmentProvider, action: EmbeddedAccountAction, bounds?: EmbeddedViewBounds, signal?: AbortSignal): Promise<EmbeddedAccountReceipt>;
   };
   const backend: EmbeddedBackend & Required<Pick<JobSessionBackend, "startSearch" | "readSearch">> = {
-    async start(owner: string, input: string, signal?: AbortSignal) {
+    async start(owner: string, input: string, signal?: AbortSignal, preview?: true) {
       let source: ReturnType<typeof normalizeJobShare>;
       try { source = normalizeJobShare(input); }
       catch { throw failure("invalid_link", "请提供具体招聘岗位的官方链接。"); }
       if (!detailIdentity(new URL(source.url), source.platform)) throw failure("invalid_link", "链接无法确认属于单个招聘岗位。");
-      return startValidated(owner, source.platform, source.url, "detail", signal);
+      return startValidated(owner, source.platform, source.url, "detail", signal, preview);
     },
     async startSearch(owner: string, input: PlatformSearchInput, signal?: AbortSignal) {
       let plan: ReturnType<typeof buildPlatformSearchRequest>;
@@ -455,9 +455,10 @@ export function createEmbeddedJobSessionBackend(request: EmbeddedRecruitmentRequ
         };
       });
     },
-    async focus(owner: string, id: string, signal?: AbortSignal) {
+    async focus(owner: string, id: string, signal?: AbortSignal, bounds?: EmbeddedViewBounds) {
       const view = owned(owner, id);
-      await call({ op: "show", id: view.id }, signal);
+      if (bounds && view.purpose !== "detail") throw failure("unsupported_page", "只有原岗位详情可以在当前窗口预览。");
+      await call({ op: "show", id: view.id, ...(bounds ? { bounds } : {}) }, signal);
       return { activationRequested: true as const };
     },
     async extend(owner: string, id: string, signal?: AbortSignal) {

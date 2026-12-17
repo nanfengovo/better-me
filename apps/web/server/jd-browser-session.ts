@@ -909,12 +909,18 @@ function nativeBackend(platform: "猎聘" | "BOSS直聘" | "51JOB"): JobSessionB
     browser: browser.createNativeLiepinBrowser({ platform, networkMode: "managed-proxy", verifyManagedProxy: proxy.verifyManagedDomesticBrowserProxy }),
   }));
   return {
-    start: async (...args) => (await load()).start(...args),
+    start: async (owner, input, signal, preview) => {
+      if (preview) throw failure("unsupported_page", "独立浏览器不支持当前窗口预览。", "service");
+      return (await load()).start(owner, input, signal);
+    },
     startSearch: async (...args) => (await load()).startSearch(...args),
     read: async (...args) => (await load()).read(...args),
     readSearch: async (owner, id, signal) => (await load()).readSearch(owner, id, signal),
     inspect: async (...args) => (await load()).inspect(...args),
-    focus: async (...args) => (await load()).focus(...args),
+    focus: async (owner, id, signal, bounds) => {
+      if (bounds) throw failure("unsupported_page", "独立浏览器不支持当前窗口预览。", "service");
+      return (await load()).focus(owner, id, signal);
+    },
     extend: async (...args) => (await load()).extend(...args),
     close: async (...args) => (await load()).close(...args),
     closeAll: async () => { const current = sessions ?? (loading ? await loading : undefined); await current?.closeAll(); },
