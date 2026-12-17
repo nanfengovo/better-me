@@ -225,6 +225,18 @@ describe("5-Platform Phone Job Card Parsers, Detail JD Extractor & Human-Gate De
 
   });
 
+  it("rejects LinkedIn refresh errors and people suggestions even when OCR segments them like jobs", () => {
+    const read = (lines: string[]) => {
+      const blocks = lines.map((text, i) => makeBlock(i + 1, text, [0.14, 0.35 + i * .04, 0.72, 0.377 + i * .04]));
+      return parsePhoneJobCards("linkedin", [{ index: 0, bbox: [.1, .3, .8, .6], tapCenter: [.5, .4], ocrLines: lines, blocks }],
+        blocks, SAMPLE_SHA256, "2026-12-15T00:00:00Z");
+    };
+    assert.equal(read(["出了点问题", "请尝试刷新页面。", "刷新"]).length, 0);
+    assert.equal(read(["Something went wrong", "Please try refreshing the page.", "Refresh"]).length, 0);
+    assert.equal(read(["示例联系人", "Software Developer", "关注"]).length, 0);
+    assert.equal(read(["C# Software Developer", "示例公司", "上海", "申请"]).length, 1);
+  });
+
   it("parses 51JOB, 猎聘, LinkedIn, and 智联招聘 job cards accurately", () => {
     const capturedAt = "2026-11-29T09:16:00.000Z";
 
@@ -1348,6 +1360,18 @@ describe("Phase 21 Autonomy: Screen-State Classifier, Multi-OS Discovery, Launch
     ];
     const detailCls = classifyScreenState(detailBlocks, "boss", 0);
     assert.equal(detailCls.state, "target_app_job_detail");
+
+    const consent = [
+      makeBlock(1, "欢迎使用智联招聘", [.2, .18, .7, .22]),
+      makeBlock(2, "登录 / 注册", [.24, .23, .72, .27]),
+      makeBlock(3, "同意用户协议和隐私政策", [.1, .37, .9, .41]),
+      makeBlock(4, "登录", [.46, .49, .56, .52]),
+    ];
+    const held = classifyScreenState(consent, "zhaopin", 0);
+    assert.equal(held.state, "human_gate");
+    assert.equal(held.humanGate?.reason, "login");
+    assert.equal(detectHumanGateFromBlocks([makeBlock(1, "登录注册模块开发工程师", [.2, .2, .7, .24])]), null);
+    assert.equal(detectHumanGateFromBlocks([consent[0]!, consent[2]!]), null);
 
     // 7. Human gate ALWAYS beats benign popup ("稍后再说" on a login modal must stay human_gate!)
     const loginModalBlocks: PhoneOcrBlock[] = [

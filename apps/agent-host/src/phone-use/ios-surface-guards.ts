@@ -2,6 +2,7 @@ import { PHONE_APP_CATALOG } from "./app-catalog.js";
 import {
   bossResultsQuery,
   bossSearchLayout,
+  job51ResultsHeader,
   clamp,
   cleanText,
   CONTINUITY_RECONNECT_BTN_RE,
@@ -56,7 +57,16 @@ export function detectVisibleHomeAppIcons(blocks: readonly PhoneOcrBlock[]): Vis
       if (seen.has(platform)) continue;
       const entry = PHONE_APP_CATALOG[platform];
       if (entry.iconRegex.test(text)) {
-        const hasCaptionBelow = blocks.some(
+        // Icon artwork in the next row may sit as close as a caption. An
+        // adjacent app with the same name printed above its own caption
+        // identifies the label baseline without relying on a fixed grid.
+        const alignedWithCaption = text === entry.platformName && blocks.some(label =>
+          Math.abs(label.center[0] - block.center[0]) > .15 && Math.abs(label.center[1] - block.center[1]) < .01 &&
+          PHONE_PLATFORMS.some(other => other !== platform && cleanText(label.text) === PHONE_APP_CATALOG[other].platformName) &&
+          blocks.some(art => Math.abs(art.center[0] - label.center[0]) < .035 &&
+            label.center[1] - art.center[1] > .028 && label.center[1] - art.center[1] < .082 &&
+            cleanText(art.text) === cleanText(label.text)));
+        const hasCaptionBelow = !alignedWithCaption && blocks.some(
           (other) =>
             other !== block &&
             Math.abs(other.center[0] - block.center[0]) <= 0.075 &&
@@ -204,7 +214,9 @@ export function looksLikeHomeScreen(blocks: readonly PhoneOcrBlock[]): boolean {
       if (SALARY_CUE_RE.test(t)) return false;
       return true;
     });
-    if (iconCandidates.length >= 6) {
+    // A list of small filter chips without a recognizable salary can look
+    // like a grid. Keep the explicit home controls above authoritative.
+    if (iconCandidates.length >= 6 && !hasZhaopinResultFilters(blocks) && !job51ResultsHeader(blocks)) {
       const columns = new Set(iconCandidates.map((b) => Math.min(3, Math.floor(b.center[0] * 4))));
       if (columns.size >= 3) {
         const salaryCount = blocks.filter((b) => SALARY_CUE_RE.test(cleanText(b.text))).length;
@@ -227,6 +239,19 @@ export function isIosHomeJiggleMode(blocks: readonly PhoneOcrBlock[]): boolean {
   return blocks.some(
     (b) => b.center[1] < 0.14 && b.center[0] > 0.65 && IOS_JIGGLE_DONE_RE.test(cleanText(b.text)),
   );
+}
+
+function hasZhaopinResultFilters(blocks: readonly PhoneOcrBlock[]): boolean {
+  // iOS can merge the adjacent tabs and filters into single OCR blocks.
+  const jobs = blocks.find(b => b.center[0] < .4 && b.center[1] > .14 && b.center[1] < .22 &&
+    /^职位(?:\s*公司|$)/u.test(cleanText(b.text)));
+  if (!jobs) return false;
+  const row = (y: number, maxX: number) => blocks.filter(b => b.center[0] < maxX && Math.abs(b.center[1] - y) < .012)
+    .sort((a, b) => a.center[0] - b.center[0]).map(b => cleanText(b.text)).join("").replace(/\s/gu, "");
+  if (!/^职位公司(?:问小智|$)/u.test(row(jobs.center[1], .55))) return false;
+  const filterY = jobs.center[1] + .042;
+  return /^(?:全部)?最新附近$/u.test(row(filterY, .5)) &&
+    blocks.some(b => Math.abs(b.center[1] - filterY) < .012 && b.center[0] > .6 && b.text.includes("筛选"));
 }
 
 export function isSpotlightOpen(blocks: readonly PhoneOcrBlock[]): boolean {
@@ -267,13 +292,16 @@ export function isSpotlightOpen(blocks: readonly PhoneOcrBlock[]): boolean {
     return true;
   }
 
+  // Experience labels can look like numbered IME candidates. A verified
+  // list only rules out that weak signal, never explicit Spotlight controls.
+  const jobFilters = job51ResultsHeader(blocks) || hasZhaopinResultFilters(blocks);
   const hasIos26SpotlightBottomCue = blocks.some((b) => {
     if (b.center[1] < 0.84) return false;
     const t = cleanText(b.text);
     return (
       (b.center[0] < 0.72 && /^(?:搜索(?:\s*iPhone)?|search(?:\s*iPhone)?|Q)$/iu.test(t)) ||
       SPOTLIGHT_BOTTOM_BAR_HINT_RE.test(t) ||
-      PINYIN_CANDIDATE_BAR_RE.test(t)
+      (!jobFilters && PINYIN_CANDIDATE_BAR_RE.test(t))
     );
   });
   if (hasIos26SpotlightBottomCue) {

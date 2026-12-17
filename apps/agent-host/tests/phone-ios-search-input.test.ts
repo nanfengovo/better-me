@@ -6,6 +6,7 @@ import { createDeviceMirrorService } from "../src/device-mirror/index.js";
 import { phoneRequestScope } from "../src/phone-use/discovery-operations.js";
 import { createPhoneDriver, type PhoneDriver } from "../src/phone-use/driver.js";
 import { createPhoneNavigator } from "../src/phone-use/fsm-runner.js";
+import { isSpotlightOpen } from "../src/phone-use/ios-surface-guards.js";
 import { planIosSearchRepair } from "../src/phone-use/ios-search-input.js";
 import type { PhoneObserveResult, PhoneOcrBlock } from "../src/phone-use/types.js";
 import { createVisionBridge } from "../src/phone-use/vision-bridge.js";
@@ -29,6 +30,42 @@ const listing = (text: string) => [brand, block(text, 0.36, 0.134),
 const query = "ASP.NET Core";
 const noWait = async () => {};
 
+function result51(place: string, term = "C#") {
+  return [block("前程无忧", .502, .082), block(term, .182, .147), block("职位", .107, .199),
+    block("公司", .233, .199), block(place, .177, .248), block("综合排序", .442, .248),
+    block("筛选", .619, .248), block("20-30K", .84, .36), block("1年经验", .243, .947)];
+}
+
+test("51job result rows starting with a digit are not the iPhone Spotlight candidate bar", () => {
+  const list = result51("上海 ▴ 行业");
+  assert.equal(isSpotlightOpen(list), false);
+  assert.equal(isSpotlightOpen(list.slice(1)), true);
+  assert.equal(isSpotlightOpen([...list, block("最佳匹配", .5, .45)]), true);
+  assert.equal(isSpotlightOpen([...list, block("搜索 iPhone", .25, .91)]), true);
+});
+
+test("51job can resume from a confirmed iOS keyword and separate city filter only", async () => {
+  for (const [place, query, ok] of [["上海 ▴ 行业", "C#", true], ["上海", "C#", true], ["上海路", "C#", false],
+    ["北京", "C#", false], ["上海", "C", false]] as const) {
+    const { driver, show, actions } = scenario();
+    show(result51(place));
+    driver.tap = async () => { actions.push("tap"); return { ok: false }; };
+    const navigator = createPhoneNavigator({ driver, sleep: noWait });
+    const outcome = await navigator.searchJobs({ platform: "51job", deviceType: "ios-continuity", keyword: query, city: "上海" });
+    assert.equal(outcome.ok, ok, place + " " + query);
+    if (ok) assert.deepEqual(actions, []);
+  }
+});
+
+test("51job cannot override an explicit city filter by repeating the city in the query", async () => {
+  const { driver, show } = scenario();
+  show(result51("北京", "上海 C#"));
+  driver.tap = async () => ({ ok: false });
+  const navigator = createPhoneNavigator({ driver, sleep: noWait });
+  const outcome = await navigator.searchJobs({ platform: "51job", deviceType: "ios-continuity", keyword: "C#", city: "上海" });
+  assert.equal(outcome.ok, false);
+});
+
 function scenario() {
   const actions: string[] = [];
   let screen: PhoneObserveResult = {
@@ -47,7 +84,9 @@ function scenario() {
     observe: async () => screen,
     snapshotOnly: async () => ({ ok: false }),
     tap: async ({ x }) => {
-      if (x === 0.32) {
+      if (x === 0.37) {
+        actions.push("focus");
+      } else if (x === 0.32) {
         actions.push("candidate");
         show(field("ASP.NET CORE"));
       } else {
@@ -96,7 +135,7 @@ test("repairs an iPhone Pinyin period and swallowed space once, with a readback 
   assert.equal(result.ok, true, result.error);
   assert.equal(result.keyword, query);
   assert.equal(result.city, "上海");
-  assert.deepEqual(actions, ["clear", query, "clear", "ASP 1.", "ArrowLeft", "Backspace", "ArrowRight", "NET  CORE ", "submit"]);
+  assert.deepEqual(actions, ["focus", "clear", query, "clear", "ASP 1.", "ArrowLeft", "Backspace", "ArrowRight", "NET  CORE ", "submit"]);
 });
 
 test("accepts only separator loss for short ASCII terms and bounds general punctuation repair", () => {
@@ -108,6 +147,44 @@ test("accepts only separator loss for short ASCII terms and bounds general punct
   assert.equal(planIosSearchRepair("A.B.C.D", "A。B。C。D"), undefined);
   assert.equal(planIosSearchRepair(query, "ASP.NET C++"), undefined);
   assert.equal(planIosSearchRepair(query, "ASP.NET CORE"), undefined);
+});
+
+test("rechecks the compact BOSS editor after focusing before sending any key", async () => {
+  const { driver, actions, show, run } = scenario();
+  driver.tap = async ({ x, y }) => {
+    assert.equal(x, .37);
+    assert.ok(typeof y === "number" && Math.abs(y - .144) < .005);
+    actions.push("focus");
+    show([block("Siri 建议", .2, .2), block("搜索", .22, .92)]);
+    return { ok: true };
+  };
+  assert.equal((await run()).error, "search_editor_unverified");
+  assert.deepEqual(actions, ["focus"]);
+});
+
+test("an intermittent iOS title or a blinking C# cursor only triggers a bounded reread", async () => {
+  const { driver, actions, show } = scenario();
+  const navigator = createPhoneNavigator({ driver, sleep: noWait });
+  let typed = false;
+  const observe = driver.observe;
+  let pending = 0;
+  driver.type = async () => { typed = true; return { ok: true }; };
+  driver.observe = async opts => {
+    if (typed && pending++ === 0) show([...field("C#", "C#").slice(1),
+      ...[.38, .49].flatMap(y => [.14, .41, .68].map(x => block("技术", x, y)))]);
+    else if (typed && pending === 2) show(field("C#", "C#"));
+    return observe(opts);
+  };
+  const tap = driver.tap;
+  driver.tap = async opts => {
+    const result = await tap(opts);
+    if (opts.x === .32) show(field("＜ C#"));
+    if (opts.x === search.center[0]) show(listing("C#"));
+    return result;
+  };
+  const result = await navigator.searchJobs({ platform: "boss", deviceType: "ios-continuity", keyword: "C#", city: "上海" });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(actions, ["focus", "clear", "candidate", "submit"]);
 });
 
 test("manual takeover revokes pending correction keys before the next write", async () => {
@@ -175,7 +252,7 @@ test("checks composing suffix and post-commit field, including the bottom hardwa
     const tap = driver.tap;
     driver.tap = async opts => {
       const result = await tap(opts);
-      if (mode === "changed") show(field("ASP.NET COVE"));
+      if (mode === "changed" && opts.x === .32) show(field("ASP.NET COVE"));
       return result;
     };
     const result = await run();
@@ -184,7 +261,7 @@ test("checks composing suffix and post-commit field, including the bottom hardwa
       assert.equal(actions.includes("submit"), false);
     } else {
       assert.equal(result.ok, true, result.error);
-      assert.deepEqual(actions, ["clear", mode === "bottom" ? "Space" : "candidate", "submit"]);
+      assert.deepEqual(actions, ["focus", "clear", mode === "bottom" ? "Space" : "candidate", "submit"]);
     }
   }
 });

@@ -358,8 +358,14 @@ export function classifyScreenState(
       return catalog.searchPlaceholders.some((p) => t.includes(p.toLowerCase())) || t.includes("🔍");
     });
 
+    // On Continuity the signal and battery icons can be merged with "5G"
+    // by OCR. Only consider role labels below the BOSS window title.
+    const bossTitle = effectivePlatform === "boss" && topFilterChips.length >= 2
+      ? blocks.find(b => b.center[1] <= 0.1 && Math.abs(b.center[0] - 0.5) < 0.15 &&
+        catalog.inAppBrandRegex.test(cleanText(b.text))) : undefined;
     const queryCandidate = (effectivePlatform === "boss" ? bossResultsQuery(blocks) : undefined) ?? blocks.find((b) => {
       if (b.center[1] < 0.05 || b.center[1] > 0.145) return false;
+      if (bossTitle && b.center[1] < bossTitle.center[1] + 0.025) return false;
       if (b.center[0] < 0.08 || b.center[0] > 0.82) return false;
       const t = cleanText(b.text);
       if (!t || t.length < 2 || t.length > 48) return false;

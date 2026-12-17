@@ -169,6 +169,13 @@ export function detectHumanGateFromBlocks(blocks: readonly PhoneOcrBlock[]): Pho
     return { reason: "login", matchedText: (m?.[0] ?? joined).slice(0, 120), confidence: 0.9 };
   }
 
+  // A separate consent row and login button can appear without a phone
+  // input or an SMS prompt. Keep account fields out of the diagnostic.
+  if (/隐私(?:政策|协议)|用户协议|服务协议/u.test(joined) &&
+      blocks.some(b => /^(?:登录|注册|登录\s*[/／]\s*注册|注册\s*[/／]\s*登录)$/u.test(cleanWhitespace(b.text)))) {
+    return { reason: "login", matchedText: "登录与协议确认", confidence: 0.9 };
+  }
+
   // Minimal login screen with phone input + get verification code
   if (/获取验证码/u.test(joined) && /(?:手机号|登录|注册)/u.test(joined)) {
     return { reason: "login", matchedText: "获取验证码", confidence: 0.9 };
@@ -376,16 +383,20 @@ export function segmentCardsFallback(
   return filteredGroups.map((g, idx) => buildSegmentedCardFromRows(idx, g));
 }
 
-function extractSalaryFromText(text: string): { salary?: string; rest: string } {
+export const FOREIGN_PAY_CURRENCY = /美元|美金|港币|港幣|港元|日元|欧元|英镑|澳元|加元|新币|新台币|US\$|HK\$|[€£$]|(?:(?<![a-z])|(?<=\dk))(?:USD|HKD|SGD|EUR|GBP|JPY|AUD|CAD|TWD)(?![a-z])/iu;
+const payPrefix = new RegExp("(?:年薪|年包|日薪|周薪|时薪|月薪|人民币|" + FOREIGN_PAY_CURRENCY.source + ")\\s*$", "iu");
+const paySuffix = new RegExp("^\\s*(?:" + FOREIGN_PAY_CURRENCY.source + "|年薪|年包|日薪|时薪|周薪|每年|每天|每周|每小时|per\\s+(?:annum|year|week|day|hour)\\b)", "iu");
+
+export function extractSalaryFromText(text: string): { salary?: string; rest: string } {
   const match = text.match(SALARY_EXACT_OR_EMBEDDED_RE);
   if (!match) return { rest: cleanWhitespace(text) };
   const start = match.index ?? 0;
   const end = start + match[0].length;
   // OCR can place a currency or an annual/daily label alongside a K range.
   // Retain the qualifier so a later monthly filter cannot see only “25–35K”.
-  const prefix = text.slice(0, start).match(/(?:年薪|年包|日薪|周薪|时薪|月薪|人民币|美元|港币|港幣|港元|日元|欧元|英镑|澳元|加元|新币|新台币|US\$|HK\$|[€£])\s*$/iu)?.[0]
+  const prefix = text.slice(0, start).match(payPrefix)?.[0]
     ?? (match[0].startsWith("$") ? text.slice(0, start).match(/(?:HK|US)$/iu)?.[0] : undefined) ?? "";
-  const suffix = text.slice(end).match(/^\s*(?:USD|HKD|HK\$|SGD|EUR|GBP|JPY|AUD|CAD|TWD|美元|港币|港幣|港元|日元|欧元|英镑|澳元|加元|新币|新台币|年薪|年包|日薪|时薪|周薪|每年|每天|每周|每小时|per\s+(?:annum|year|week|day|hour)\b)/iu)?.[0] ?? "";
+  const suffix = text.slice(end).match(paySuffix)?.[0] ?? "";
   const salary = cleanWhitespace(prefix + match[0] + suffix).replace(/\s*[-–—]\s*(\d{1,2}\s*薪)/u, "·$1");
   const rest = cleanWhitespace(text.slice(0, start - prefix.length) + " " + text.slice(end + suffix.length));
   return { salary, rest };
@@ -506,6 +517,11 @@ function parseSingleSegmentedCard(
 
   // ── LinkedIn specialized parser ────────────────────────────────────────────
   if (platform === "linkedin") {
+    // Native segmentation can group a refresh prompt or a profile suggestion
+    // into two lines. Neither is a title/employer pair, even if it has a title.
+    if (rows.some(row => row.blocks.some(block =>
+      /^(?:[+＋]\s*)?(?:关注|加关注|follow|connect|加为好友|刷新|refresh|出了点问题|请尝试刷新页面|something went wrong|please try refreshing the page)[。.!！]?$/iu.test(block.text.trim())
+    ))) return null;
     const nonBadgeRows = rows.filter((r) => !LINKEDIN_FOOTER_RE.test(r.text));
     if (nonBadgeRows.length < 2) return null;
 
@@ -843,11 +859,20 @@ export function parsePhoneJobCards(
   const jobs = new Map<string, PhoneCollectedJob>();
   const visibleRoles = new Map<string, Set<string>>();
 
-  for (const seg of effectiveSegments) {
+  // Pick a deterministic base row for colliding Host IDs even if the list
+  // changes order between scans. Restore screen order for display and taps.
+  const positions = new Map<string, number>();
+  const rows = effectiveSegments.flatMap((seg, index) => {
     const parsed = parseSingleSegmentedCard(platform, seg, screenshotHash, capturedAt);
-    if (!parsed) continue;
+    if (!parsed) return [];
+    const key = [parsed.id, parsed.salaryText, parsed.recruiterText, parsed.experienceText, parsed.educationText].join("|");
+    return [{ parsed, index, key }];
+  });
+  rows.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  for (const { parsed, index } of rows) {
     const { job } = reconcilePhoneJobEvidence(jobs, parsed);
     jobs.set(job.id, job);
+    positions.set(job.id, Math.min(positions.get(job.id) ?? index, index));
     const role = normalizeJobDedupKey(platform, parsed.title, parsed.company);
     const ids = visibleRoles.get(role) ?? new Set<string>();
     ids.add(job.id);
@@ -864,7 +889,7 @@ export function parsePhoneJobCards(
       for (const job of group) delete job.tapCenter;
     }
   }
-  return [...jobs.values()];
+  return [...jobs.values()].sort((a, b) => positions.get(a.id)! - positions.get(b.id)!);
 }
 
 const DETAIL_CHROME_EXACT_RE =

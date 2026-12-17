@@ -687,11 +687,17 @@ export function createPhoneDriver(deps: PhoneDriverDeps = {}): PhoneDriver {
         blocks = ocrRes.blocks;
       } else {
         const outImagePath = await vision.allocateTempPngPath("ios-ocr");
-        const ocrRes = await vision.visionOcr({
-          outImagePath,
-          windowId: expectedWindowId(),
-          fast: options.fast === true,
-        });
+        const windowId = expectedWindowId();
+        const capture = () => vision.visionOcr({ outImagePath, windowId, fast: options.fast === true });
+        let ocrRes = await capture();
+        // During a Continuity animation a single window enumeration can be empty.
+        // Retry only this pinned read, never a key, tap, swipe or a different target.
+        for (let retry = 0; windowId && !ocrRes.ok && ocrRes.error === "window_not_found" && retry < 2; retry++) {
+          await new Promise(resolve => setTimeout(resolve, 180 * (retry + 1)));
+          await authorizePhoneOperation();
+          if (windowId !== expectedWindowId()) break;
+          ocrRes = await capture();
+        }
         if (!ocrRes.ok) {
           return {
             ok: false,

@@ -52,7 +52,8 @@ export const SPOTLIGHT_NO_RESULTS_RE = /^(?:无结果|没有结果|no\s+results?
 export const SPOTLIGHT_BOTTOM_BAR_HINT_RE =
   /^(?:[\u4e00-\u9fa5a-z0-9._+-]{1,28}\s*[—一]\s*(?:打开|open|[\u4e00-\u9fa5a-z0-9]{2,16})|.+\s*[—一-]\s*(?:打开|open))$/iu;
 
-export const PINYIN_CANDIDATE_BAR_RE = /^[12]\s*\S+/u;
+// Require text after the index. Allow merged OCR ("2猎聘") and spaced numeric prefixes ("1 51job").
+export const PINYIN_CANDIDATE_BAR_RE = /^[12](?:\s+\d*)?\p{L}/u;
 
 export const IOS_HOME_WIDGET_OR_APP_RE =
   /^(?:备忘录|电池|日历|今天无日程|照片|相册|facetime\s*通话|facetime|邮件|提醒事项|天气|时钟|设置|app\s*store|safari|safari\s*浏览器|健康|地图|文件|信息|电话|相机|音乐|播客|钱包|快捷指令|图书|股市|查找|家庭|语音备忘录|计算器|指南针|测量|翻译|无边记|notes|battery|calendar|no\s+events\s+today|photos|mail|reminders|weather|clock|settings|health|maps|files|messages|phone|camera|music)$/iu;
@@ -104,12 +105,31 @@ function hasBossTitle(blocks: readonly PhoneOcrBlock[]) {
 // navigation bar. Numbers on the last card can look like IME suggestions.
 export function bossResultsQuery(blocks: readonly PhoneOcrBlock[]) {
   if (!hasBossTitle(blocks)) return;
+  return jobsTabQuery(blocks);
+}
+
+function jobsTabQuery(blocks: readonly PhoneOcrBlock[]) {
   const jobs = blocks.find(b => b.center[0] < 0.19 && b.center[1] > 0.14 &&
     b.center[1] < 0.22 && cleanText(b.text) === "职位");
   if (!jobs || !blocks.some(b => b.center[0] > jobs.center[0] && b.center[0] < 0.38 &&
       Math.abs(b.center[1] - jobs.center[1]) < 0.012 && cleanText(b.text) === "公司")) return;
   return blocks.find(b => b.center[0] > 0.13 && b.center[0] < 0.76 &&
     Math.abs(b.center[1] - (jobs.center[1] - 0.052)) < 0.015 && !STATUS_BAR_NOISE_RE.test(cleanText(b.text)));
+}
+
+// 51job search results share the Jobs/Companies row, but a recommendation
+// tab or a grey placeholder alone must never be treated as a submitted query.
+export function job51ResultsHeader(blocks: readonly PhoneOcrBlock[]) {
+  if (!blocks.some(b => b.center[1] < .11 && Math.abs(b.center[0] - .5) < .12 &&
+      /^(?:前程无忧|51\s*job)$/iu.test(cleanText(b.text)))) return;
+  const query = jobsTabQuery(blocks);
+  if (!query) return;
+  const filters = blocks.filter(b => Math.abs(b.center[1] - query.center[1] - .102) < .018);
+  if (!filters.some(b => b.center[0] > .32 && /^(?:综合排序|筛选)/u.test(cleanText(b.text)))) return;
+  const place = filters.find(b => b.center[0] < .22);
+  // Vision sometimes reads the dropdown as punctuation and merges the next filter.
+  const city = place && cleanText(place.text).replace(/\s*[、▴▾▼▽～]?\s*(?:行业[、▴▾▼▽～]?)?$/u, "");
+  return { query: cleanText(query.text), city };
 }
 
 // BOSS uses a two-line search box on smaller iPhones. Topics below look like

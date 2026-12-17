@@ -8,7 +8,7 @@ import { createNavigatorContext, matchesNavigationControl } from "./navigator-ty
 import { PhoneCollectionMemory } from "./collection-memory.js";
 import { reconcilePhoneJobEvidence } from "./job-evidence.js";
 import { assessPhoneJobTarget, phoneSearchQueries, PHONE_REVIEW_PROCEDURE_VERSION } from "./job-target.js";
-import { DEFAULT_SCROLLS, MAX_SCROLLS, SEARCH_WINDOW, nextSearchBudget, type SearchYield } from "./search-budget.js";
+import { DEFAULT_SCROLLS, MAX_SCROLLS, SEARCH_WINDOW, adaptiveScrollLimit, nextSearchBudget, type SearchYield } from "./search-budget.js";
 import {
   classifyScreenState,
   createPhoneNavigator,
@@ -97,6 +97,7 @@ interface InternalSession {
   visionModel?: PhoneVisionModelSettings;
   reviewedById: Map<string, PhoneCollectedJob>;
   lastFramePath: string | undefined;
+  previousListImage?: string;
   consecutiveEmptyScrolls: number;
   reconnectPolls: number;
   navigationRetries: number;
@@ -1527,6 +1528,43 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     return true;
   };
 
+  const checkListBottom = async (
+    session: InternalSession, obs: PhoneObserveResult, preSwipeImage: string, after: string,
+  ): Promise<boolean> => {
+    if (!visionBridge) return false;
+    const delta = await visionBridge.checkScrollDelta(preSwipeImage, after);
+    if (closed || session.stopRequested) return false;
+    if (delta.ok && delta.reachedBottom) {
+      session.state.consecutiveBottomCount += 1;
+    } else {
+      session.state.consecutiveBottomCount = 0;
+    }
+    if (session.state.consecutiveBottomCount >= 2) {
+      if (session.state.adaptiveScrollLimit && session.state.scrollCount < session.state.maxScrolls &&
+          await refineSearch(session, obs.cards, true)) return true;
+      if (closed || session.stopRequested) return true;
+      if (tryOriginalQuery(session)) return true;
+      if (session.allApps) {
+        advanceToNextPlatform(session, { status: "completed" });
+        return true;
+      }
+      const ts = now().toISOString();
+      session.state.status = "completed";
+      session.state.phase = "completed";
+      session.state.updatedAt = ts;
+      session.state.finishedAt = ts;
+      appendTrace(
+        session,
+        "completed",
+        "reached_list_bottom",
+        `列表已触底，找到 ${session.state.jobs.length}/${session.state.maxJobs} 条符合目标的职位`,
+        true,
+      );
+      return true;
+    }
+    return false;
+  };
+
   const scrollCollectionList = async (session: InternalSession, obs: PhoneObserveResult): Promise<void> => {
     const preSwipeImage = obs.imagePath;
     // Reserve the bounded attempt before sending input; a lost acknowledgement still spends one attempt.
@@ -1554,40 +1592,19 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     }
 
     if (visionBridge && preSwipeImage) {
+      // The next verified iOS list observation already includes a fresh image.
+      // Avoid launching an extra one-shot helper after every automated swipe.
+      if (session.state.deviceType === "ios-continuity" && session.state.autoRun && !session.state.openDetail) {
+        session.previousListImage = preSwipeImage;
+        return;
+      }
       const postSnap = await driver.snapshotOnly({
         deviceType: session.state.deviceType,
         serial: session.state.serial,
       });
       if (postSnap.ok && postSnap.imagePath) {
         session.lastFramePath = postSnap.imagePath;
-        const delta = await visionBridge.checkScrollDelta(preSwipeImage, postSnap.imagePath);
-        if (delta.reachedBottom) {
-          session.state.consecutiveBottomCount += 1;
-        } else {
-          session.state.consecutiveBottomCount = 0;
-        }
-        if (session.state.consecutiveBottomCount >= 2) {
-          if (session.state.adaptiveScrollLimit && session.state.scrollCount < session.state.maxScrolls &&
-              await refineSearch(session, obs.cards, true)) return;
-          if (closed || session.stopRequested) return;
-          if (tryOriginalQuery(session)) return;
-          if (session.allApps) {
-            advanceToNextPlatform(session, { status: "completed" });
-            return;
-          }
-          const ts = now().toISOString();
-          session.state.status = "completed";
-          session.state.phase = "completed";
-          session.state.updatedAt = ts;
-          session.state.finishedAt = ts;
-          appendTrace(
-            session,
-            "completed",
-            "reached_list_bottom",
-            `列表已触底，找到 ${session.state.jobs.length}/${session.state.maxJobs} 条符合目标的职位`,
-            true,
-          );
-        }
+        await checkListBottom(session, obs, preSwipeImage, postSnap.imagePath);
       }
     }
   };
@@ -1612,12 +1629,21 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
     session.state.updatedAt = now().toISOString();
 
     if (!await discoverCollectionTargets(session) || closed || session.stopRequested) return;
+    const previousListImage = session.previousListImage;
+    delete session.previousListImage;
     const frame = await observeCollectionFrame(session);
     if (!frame || closed || session.stopRequested) return;
     const list = await verifyCollectionList(session, frame);
     if (!list || closed || session.stopRequested) return;
     const page = await collectVisibleJobs(session, list);
     if (!page || closed || session.stopRequested) return;
+    if (previousListImage) {
+      if (list === frame && list.imagePath && session.reviewedById.size === page.reviewedBefore && !page.newlyAddedThisStep) {
+        if (await checkListBottom(session, list, previousListImage, list.imagePath) || closed || session.stopRequested) return;
+      } else {
+        session.state.consecutiveBottomCount = 0;
+      }
+    }
     if (!await reviewPageYield(session, page) || closed || session.stopRequested) return;
     if (!await canContinueScrolling(session) || closed || session.stopRequested) return;
     await scrollCollectionList(session, page.currentList);
@@ -1779,7 +1805,7 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
         openDetail: options.openDetail === true,
         maxScrolls,
         ...(options.maxScrolls === undefined && autoRun && autoNavigate && keyword && !isAllApps
-          ? { adaptiveScrollLimit: MAX_SCROLLS } : {}),
+          ? { adaptiveScrollLimit: adaptiveScrollLimit(maxJobs) } : {}),
         autoRun,
         ...(keyword ? { keyword } : {}),
         ...(preferredStack ? { preferredStack } : {}),
@@ -2015,6 +2041,8 @@ export function createPhoneJobCollector(deps: PhoneCollectorDeps): PhoneJobColle
             found.searchApplied = !state.keyword;
           }
           found.stopRequested = false;
+          delete found.previousListImage;
+          state.consecutiveBottomCount = 0;
           found.navigationRetries = 0;
           found.reconnectPolls = 0;
           found.state.status = "running";

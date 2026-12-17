@@ -5,6 +5,7 @@ import { isExpectedCandidate, planIosSearchRepair } from "./ios-search-input.js"
 import {
   bossResultsQuery,
   bossSearchLayout,
+  job51ResultsHeader,
   cleanText,
   createNavigatorContext,
   hasPinyinCandidateBar,
@@ -115,7 +116,7 @@ function fieldText(blocks: readonly PhoneOcrBlock[], platform: PhonePlatform) {
         !/^(?:搜索职位[、/， ]*公司.*|请输入职位.*|搜职位.*|搜索职位或公司.*|返回|🔍|←)$/u.test(label);
     })
     .sort((a, b) => a.center[0] - b.center[0])
-    .map(({ text }) => normalizeSearchText(text)).join("").replace(/^[‹<〈]|[|｜]$/gu, "");
+    .map(({ text }) => normalizeSearchText(text)).join("").replace(/^[‹<〈＜]\s*|[|｜]$/gu, "");
 }
 
 function hasChatControls(blocks: readonly PhoneOcrBlock[]) {
@@ -140,16 +141,19 @@ function isSearchEditor(obs: PhoneObserveResult, cls: ScreenStateClassification,
   return Boolean(hasSearchControls && (hasField || obs.blocks.some(b => SEARCH_INPUT_CUE_RE.test(cleanText(b.text)))));
 }
 
-function showsSearchResults(obs: PhoneObserveResult, cls: ScreenStateClassification, platform: PhonePlatform, query: string) {
+function showsSearchResults(obs: PhoneObserveResult, cls: ScreenStateClassification, platform: PhonePlatform, query: string, city?: string) {
   if (!obs.ok || obs.humanGate || cls.state !== "target_app_job_list" || cls.detectedPlatform !== platform) return false;
   if (platform === "boss") {
     // A saved position tab can have the exact same title as the requested keyword.
     const chips = new Set(obs.blocks.filter(b => b.center[1] < 0.23).map(b => cleanText(b.text)));
     if (PHONE_APP_CATALOG.boss.inAppFilterChips.every(chip => chips.has(chip))) return false;
   }
+  const results51 = platform === "51job" ? job51ResultsHeader(obs.blocks) : undefined;
+  if (results51?.city && city && results51.city !== city) return false;
   const expected = normalizeSearchText(query);
   const header = obs.blocks.filter(b => b.center[1] >= 0.043 && b.center[1] <= 0.145 && b.center[0] < 0.82);
-  const queryMatches = header.some(b => normalizeSearchText(b.text) === expected) ||
+  const queryMatches = (results51 && normalizeSearchText(results51.query) === expected) ||
+    header.some(b => normalizeSearchText(b.text) === expected) ||
     fieldText(header, platform) === expected;
   const listEvidence = obs.cards.length > 0 || obs.blocks.some(b => b.center[1] > 0.14 &&
     (SALARY_CUE_RE.test(b.text) || /暂无.*职位|没有找到.*职位|未找到.*职位|no jobs found/iu.test(b.text)));
@@ -381,8 +385,14 @@ export async function runSearchJobs(
   // A Chinese hardware IME maps a leading period to U+3002.
   if (/^\.net$/iu.test(keyword)) roleQuery = "DOTNET";
   if (roleOnly && bossResultsQuery(obs.blocks)) searchText = roleQuery;
+  if (platform === "51job" && deviceType === "ios-continuity" && city) {
+    const header = job51ResultsHeader(obs.blocks);
+    if (header?.city === city && normalizeSearchText(header.query) === normalizeSearchText(keyword)) {
+      searchText = keyword;
+    }
+  }
   if (!sameDevice()) return failure("mirror_window_changed", "已切换设备，请重新确认手机画面。");
-  if (showsSearchResults(obs, cls, platform, searchText)) return verified();
+  if (showsSearchResults(obs, cls, platform, searchText, city)) return verified();
   if (obs.ok && !obs.humanGate && cls.state === "target_app_job_list" && cls.detectedPlatform === platform) {
     const [x, y] = cls.searchBarTarget?.center ?? catalog.fallbackSearchTap;
     const tapped = await ctx.driver.tap({ x, y, deviceType, serial });
@@ -395,6 +405,17 @@ export async function runSearchJobs(
 
   if (!(await editorVerified())) {
     return failure("search_editor_unverified", "未确认目标应用的职位搜索框，已暂停输入。");
+  }
+  // The compact BOSS view can show history and a placeholder without
+  // accepting hardware keys. Restore focus on the field row, never a chip.
+  const compactEditor = platform === "boss" && deviceType === "ios-continuity" ? bossSearchLayout(obs.blocks) : null;
+  if (compactEditor?.showingSuggestions && cls.submitSearchTarget) {
+    const focus = await ctx.driver.tap({ x: .37, y: compactEditor.fieldY, deviceType, serial });
+    if (!focus.ok) return failure(focus.error ?? "search_focus_failed", "未能聚焦职位搜索框。");
+    await observe(ctx.settleMs);
+    if (!(await editorVerified()) || !bossSearchLayout(obs.blocks)?.showingSuggestions || !cls.submitSearchTarget) {
+      return failure("search_editor_unverified", "聚焦后未确认职位搜索框，已暂停输入。");
+    }
   }
   const cleared = await ctx.driver.key({ key: "clear", deviceType, serial });
   if (!cleared.ok) return failure(cleared.error ?? "search_clear_failed", "未能清空职位搜索框。");
@@ -420,12 +441,20 @@ export async function runSearchJobs(
   await observe(ctx.settleMs);
   const matchesInput = () => sameDevice() && isSearchEditor(obs, cls, platform)
     && fieldText(obs.blocks, platform) === normalizeSearchText(searchText);
-  if (showsSearchResults(obs, cls, platform, searchText)) return verified();
+  if (showsSearchResults(obs, cls, platform, searchText, city)) return verified();
   // On small displays a blinking caret can obscure a short token such as
   // C#. Give OCR a fresh frame before retrying any input action.
   const recheckField = async () => {
     const retries = layout ? 3 : 1;
-    for (let poll = 0; poll < retries && sameDevice() && isSearchEditor(obs, cls, platform) && !matchesInput(); poll++) {
+    for (let poll = 0; poll < retries && sameDevice() && !matchesInput(); poll++) {
+      // Vision occasionally drops the app title while the inline IME strip
+      // is animating. Wait for a verified editor again before any action.
+      const pendingCandidate = layout && roleOnly && obs.ok && !obs.humanGate && !cls.humanGate &&
+        !cls.detectedPlatform && !obs.cards.length && !hasChatControls(obs.blocks) &&
+        (cls.state === "home_screen" || cls.state === "unknown") &&
+        obs.blocks.some(b => b.center[0] > .2 && b.center[0] < .58 &&
+          Math.abs(b.center[1] - layout.fieldY - .038) < .015 && isExpectedCandidate(cleanText(b.text), searchText));
+      if (!isSearchEditor(obs, cls, platform) && !pendingCandidate) break;
       await observe(poll === 0 ? ctx.searchSettleMs : ctx.settleMs);
     }
   };
@@ -486,7 +515,7 @@ export async function runSearchJobs(
     if (!committed?.ok) return failure(committed?.error ?? "search_ime_failed", "未能确认输入法候选词。");
     await observe(ctx.settleMs);
     await recheckField();
-    if (showsSearchResults(obs, cls, platform, searchText)) return verified();
+    if (showsSearchResults(obs, cls, platform, searchText, city)) return verified();
     if (!matchesInput() || hasPinyinCandidateBar(obs.blocks) || (layout && bossSearchLayout(obs.blocks)?.candidate)
       || !(await editorVerified())) {
       return failure("search_ime_unverified", "仍有输入法候选词或搜索内容发生变化，已暂停提交。");
@@ -503,7 +532,7 @@ export async function runSearchJobs(
 
   for (let poll = 0; poll < 3; poll++) {
     await observe(poll === 0 ? ctx.searchSettleMs : ctx.settleMs);
-    if (showsSearchResults(obs, cls, platform, searchText)) return verified();
+    if (showsSearchResults(obs, cls, platform, searchText, city)) return verified();
     if (!obs.ok || obs.humanGate || cls.humanGate || cls.detectedPlatform !== platform) break;
   }
   return failure("search_not_verified", "未确认已进入目标职位的搜索结果，请检查手机上的搜索页后再继续。");

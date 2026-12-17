@@ -20,7 +20,8 @@ function job(page: number): PhoneCollectedJob {
   };
 }
 
-function fixture(cards: (page: number) => PhoneCollectedJob[], modelReply?: (payload: Record<string, unknown>) => unknown) {
+function fixture(cards: (page: number) => PhoneCollectedJob[], modelReply?: (payload: Record<string, unknown>) => unknown,
+  comparisons?: string[][]) {
   let page = 0;
   const queries: string[] = [];
   const blocks: PhoneOcrBlock[] = [
@@ -31,7 +32,9 @@ function fixture(cards: (page: number) => PhoneCollectedJob[], modelReply?: (pay
   const driver = {
     ...createPhoneDriver({}),
     observe: async () => ({ ok: true, width: 400, height: 800, elapsedMs: 1, ocrEngine: "fixture",
-      blocks, cards: cards(page), humanGate: null, sha256: "fixture" + page }),
+      blocks, cards: cards(page), humanGate: null, sha256: "fixture" + page,
+      ...(comparisons ? { imagePath: "fixture-" + page } : {}) }),
+    snapshotOnly: async () => assert.fail("a second snapshot after each iOS list swipe is redundant"),
     swipe: async () => { page++; return { ok: true }; },
     tap: async () => assert.fail("unexpected tap"),
     type: async () => assert.fail("unexpected keyboard input"),
@@ -48,6 +51,13 @@ function fixture(cards: (page: number) => PhoneCollectedJob[], modelReply?: (pay
     return Response.json({ message: { content: JSON.stringify(reply) } });
   } });
   const collector = createPhoneJobCollector({ driver, navigator, visionAdvisor: advisor,
+    visionBridge: comparisons && {
+      checkStability: async () => assert.fail("unexpected stability poll"),
+      checkScrollDelta: async (before, after) => {
+        comparisons.push([before, after]);
+        return { ok: true, deltaYNorm: 0, confidence: 1, reachedBottom: true, diffScore: 0 };
+      },
+    },
     readingDelayMs: () => 0, detailSettleDelayMs: 0, sleep: async () => {} });
   const run = async (options: Partial<PhoneCollectStartOptions> = {}) => {
     const { session } = await collector.startCollection("owner", { ...request, ...options });
@@ -58,7 +68,7 @@ function fixture(cards: (page: number) => PhoneCollectedJob[], modelReply?: (pay
 }
 
 test("the same automatic search can reach its target beyond 12 scrolls, bounded by the host and caller", async t => {
-  for (const [options, expected] of [[{}, 29], [{ maxScrolls: 12 }, 12], [{ maxJobs: 80 }, 30]] as const) {
+  for (const [options, expected] of [[{}, 29], [{ maxScrolls: 12 }, 12], [{ maxJobs: 40 }, 30]] as const) {
     const { run, collector, swipes } = fixture(page => [job(page)]);
     t.after(() => collector.close());
     const result = await run(options);
@@ -68,6 +78,41 @@ test("the same automatic search can reach its target beyond 12 scrolls, bounded 
     assert.equal(result.adaptiveScrollLimit, expected === 12 ? undefined : 30);
     assert.equal(result.trace.some(entry => entry.action === "agent_search_extend"), expected !== 12);
   }
+});
+
+test("large single-app targets can keep a productive list past 30 swipes, with explicit bounds and stall checks", async t => {
+  for (const [options, swipesExpected, limit] of [
+    [{ maxJobs: 100 }, 99, 100], [{ maxJobs: 60 }, 59, 60],
+    [{ maxJobs: 100, maxScrolls: 20 }, 20, undefined],
+  ] as const) {
+    const { run, collector, swipes } = fixture(page => [job(page)]);
+    t.after(() => collector.close());
+    const result = await run(options);
+    assert.equal(result.status, "completed");
+    assert.equal(swipes(), swipesExpected);
+    assert.equal(result.jobs.length, swipesExpected + 1);
+    assert.equal(result.adaptiveScrollLimit, limit);
+  }
+  const { run, collector, swipes } = fixture(page => [job(Math.min(page, 34))]);
+  t.after(() => collector.close());
+  const stopped = await run({ maxJobs: 100 });
+  assert.equal(stopped.jobs.length, 35);
+  assert.ok(swipes() <= 38);
+  const pending = [{ fresh: 1, matched: 0, pending: 1 }];
+  assert.equal(nextSearchBudget(pending, 60, 28, 100)?.maximum, 2);
+  assert.equal(nextSearchBudget(pending, 60, 30, 100), null);
+  assert.equal(nextSearchBudget([{ fresh: 1, matched: 1, pending: 0 }], 60, 100, 999), null);
+});
+
+test("iOS uses consecutive verified observations, checking for bottom only when no new cards appear", async t => {
+  const comparisons: string[][] = [];
+  const { run, swipes, collector } = fixture(page => [job(Math.min(page, 1))], undefined, comparisons);
+  t.after(() => collector.close());
+  const result = await run({ maxJobs: 100, openDetail: false });
+  assert.equal(result.status, "completed");
+  assert.equal(swipes(), 3);
+  assert.deepEqual(comparisons, [["fixture-1", "fixture-2"], ["fixture-2", "fixture-3"]]);
+  assert.equal(result.trace.at(-1)?.action, "reached_list_bottom");
 });
 
 test("the local advisor gets counts only at a budget decision and cannot change filters or exceed its grant", async t => {

@@ -133,6 +133,27 @@ test("the parser keeps conflicting same-screen rows but suppresses ambiguous det
   assert.ok(distinct.every(job => !job.tapCenter));
 });
 
+test("a mainland location never overrides an explicit foreign currency in an OCR salary", () => {
+  for (const salaryText of ["25-30K 美金", "美金 25-30K", "美元 25-30K", "25-30K 美元", "25-30K USD", "25-30KUSD", "JPY 25-30K", "USD 25-30K/月"]) {
+    const [card] = parse(row(0, salaryText));
+    assert.ok(card);
+    assert.equal(card.salaryText, salaryText);
+    assert.equal(card.title, "C# 软件开发工程师");
+    const review = assessPhoneJobTarget(card, "C#", "上海", 25_000);
+    assert.equal(review.status, "pending", salaryText);
+    assert.equal(review.criteria.at(-1)?.quote, salaryText);
+  }
+  const [domestic] = parse(row(0, "25-30K"));
+  assert.ok(domestic);
+  assert.equal(assessPhoneJobTarget(domestic, "C#", "上海", 25_000).status, "matched");
+  assert.equal(assessPhoneJobTarget({ ...domestic, cardText: "Neural 全栈工程师 25-30K" }, "C#", "上海", 25_000).status, "matched");
+  const cad = { ...domestic, title: "C# CAD 二次开发工程师", cardText: "C# CAD 二次开发工程师 25-30K" };
+  assert.equal(assessPhoneJobTarget(cad, "C#", "上海", 25_000).status, "matched");
+  // In older saved observations the foreign qualifier was left in the title.
+  const old = { ...domestic, title: domestic.title + " 美金", cardText: domestic.title + " 25-30K 美金" };
+  assert.equal(assessPhoneJobTarget(old, "C#", "上海", 25_000).status, "pending");
+});
+
 test("OCR preserves foreign pay markers and non-mainland places without inferring CNY", () => {
   for (const salaryText of ["HKD 15-30K", "港币 15-30K", "港幣 15-30K", "HK$15-30K", "15-30K 港元", "15-30K HKD"]) {
     const [parsed] = parse(row(0, salaryText, ""));

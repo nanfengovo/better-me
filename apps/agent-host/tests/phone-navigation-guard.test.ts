@@ -27,6 +27,14 @@ test("anchors the BOSS magnifier to the role row and only resumes the two-label 
     block("职位", 0.18, 0.96), block("我的", 0.82, 0.96)];
   assert.deepEqual(classifyScreenState(feed, "boss", 3).searchBarTarget?.center, [0.89, 0.138]);
 });
+test("BOSS uses the role row below the mirror title and status icons, even with merged OCR labels", () => {
+  const feed = [block("12:55", .17, .094), block("BOSS 直聘", .5, .083),
+    block("▂▃ 5G", .79, .095), block("934", .89, .094),
+    block("全栈工程师", .19, .139), block(".NET", .42, .139), block("C#", .58, .139),
+    block("推荐", .11, .186), block("附近", .23, .186), block("最新", .36, .186),
+    block("上海", .7, .186), block("筛选", .86, .186), block("职位", .2, .944), block("我的", .8, .944)];
+  assert.deepEqual(classifyScreenState(feed, "boss", 3).searchBarTarget?.center, [.89, .139]);
+});
 const query = "上海 C# .NET";
 const card: PhoneCollectedJob = {
   id: "sample", platform: "boss", platformName: "BOSS直聘", title: "C# 后端工程师", company: "示例企业",
@@ -102,7 +110,9 @@ test("BOSS compact editor verifies its inline candidate, search action and resul
       return { ok: true };
     };
     driver.tap = async ({ x }) => {
-      if (x === 0.32) {
+      if (x === .37) {
+        actions.push("focus");
+      } else if (x === 0.32) {
         actions.push("candidate");
         setScreen([...typed, ...heading, ...suggestions]);
       } else {
@@ -117,10 +127,10 @@ test("BOSS compact editor verifies its inline candidate, search action and resul
       assert.equal(result.ok, true, result.error);
       assert.equal(result.city, "上海");
       assert.equal(result.appliedSearchText, "C#");
-      assert.deepEqual(actions, ["clear", "candidate", "submit"]);
+      assert.deepEqual(actions, ["focus", "clear", "candidate", "submit"]);
     } else {
       assert.equal(result.error, "search_ime_unverified");
-      assert.deepEqual(actions, ["clear"]);
+      assert.deepEqual(actions, ["focus", "clear"]);
     }
   }
 });

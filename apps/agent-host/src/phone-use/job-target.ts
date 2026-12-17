@@ -1,9 +1,9 @@
 import { parseDisclosedCardFields } from "@better-me/source-adapters";
-import { splitRecruiterFooter } from "./platform-parsers.js";
+import { extractSalaryFromText, FOREIGN_PAY_CURRENCY, splitRecruiterFooter } from "./platform-parsers.js";
 import type { PhoneCollectedJob, PhoneJobReview, PhoneJobReviewStatus } from "./types.js";
 
 // Bump when a change to the checks can alter previously recorded verdicts.
-export const PHONE_REVIEW_PROCEDURE_VERSION = 3;
+export const PHONE_REVIEW_PROCEDURE_VERSION = 4;
 
 const dotNet = /(?:(?:asp\s*)?\.\s*net(?:\s*core)?\b|\bdot[ -]?net\b|\bc\s*#|\bcsharp\b)/iu;
 const java = /\bjava\b/iu;
@@ -164,7 +164,7 @@ function fullStackCriteria(card: PhoneCollectedJob, duties: string[], stack?: Ba
 // A cropped card may lack the location row. Only apply the domestic range
 // convention to rule out low offers, never to qualify an unconfirmed salary.
 const nonMainland = /境外|海外|国外|驻外|外派|出海|香港|澳门|澳門|台湾|臺灣|台北|臺北|新加坡|日本|东京|東京|美国|英国|欧洲|澳洲|加拿大|韩国|越南|泰国|马来西亚|迪拜|\b(?:hong\s*kong|macau|macao|taiwan|taipei|singapore|japan|tokyo|london|new york|overseas|abroad|HK|TW|SG|USA)\b/iu;
-const otherPayBasis = /年薪|年包|日薪|时薪|周薪|\/(?:年|周|天|时|日|小时|yr|year|wk|week|day|hr|hour)|美元|美金|港币|港幣|港元|日元|欧元|英镑|澳元|加元|新币|新台币|[€£$]|\b(?:USD|HKD|SGD|EUR|GBP|JPY|AUD|CAD|TWD)\b/iu;
+const otherPayBasis = /年薪|年包|日薪|时薪|周薪|\/(?:年|周|天|时|日|小时|yr|year|wk|week|day|hr|hour)/iu;
 
 /** A published monthly floor is checked before bonuses, annualization or currency conversion. */
 function monthlyPayCriterion(card: PhoneCollectedJob, floor: number): PhoneTargetCriterion {
@@ -172,6 +172,14 @@ function monthlyPayCriterion(card: PhoneCollectedJob, floor: number): PhoneTarge
   const label = `公布月薪下限 ≥ ${floor.toLocaleString("en-US")} 元`;
   if (!quote) return criterion(label, "pending", "岗位尚未披露可核验的薪资", undefined);
   const raw = quote.normalize("NFKC").trim();
+  // Older OCR results sometimes left the qualifier next to the original
+  // range in the screenshot text, outside the parsed salary field.
+  const foreign = FOREIGN_PAY_CURRENCY.test(raw) || normalized(card.cardText).split("\n").some(line => {
+    if (!line.includes(raw)) return false;
+    const salary = extractSalaryFromText(line).salary;
+    return salary?.includes(raw) && FOREIGN_PAY_CURRENCY.test(salary);
+  });
+  if (foreign) return criterion(label, "pending", "薪资含外币标记，待核实人民币月薪下限", quote);
   const monthlyPrefix = /^月薪/u.test(raw);
   const displayed = raw.replace(/^月薪\s*/u, "").replace(/[•*]/gu, "·").replace(/\/mo(?:nth)?\b/iu, "/月");
   const locationText = splitRecruiterFooter(card.locationText ?? "", card.platform)?.location ?? card.locationText;
@@ -186,7 +194,7 @@ function monthlyPayCriterion(card: PhoneCollectedJob, floor: number): PhoneTarge
     pay?.min !== undefined && pay.min > 0 && pay.min < floor && pay.max !== undefined &&
     (conventionalK || monthlyPrefix || pay.period === "month") &&
     ![card.title, card.cardText, ...card.tags, card.jdText ?? ""].some(value =>
-      nonMainland.test(value) || otherPayBasis.test(normalized(value)));
+      nonMainland.test(value) || otherPayBasis.test(normalized(value)) || FOREIGN_PAY_CURRENCY.test(normalized(value)));
   const clearCurrency = pay?.currency === "CNY" || domesticListing || lowDomesticRange;
   const conventionalMonthly = conventionalK && (domesticListing || lowDomesticRange);
   const clearPeriod = pay?.period === "month" || (pay?.period === "unknown" && (monthlyPrefix || conventionalMonthly));
