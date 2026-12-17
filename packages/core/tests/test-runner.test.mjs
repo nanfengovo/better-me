@@ -3,7 +3,7 @@ import test from "node:test";
 import { globSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromiumLayoutTests, discoverUnitTests, pdfParserTest, planUnitTests, runUnitTests, unitTestPatterns } from "../../../scripts/run-unit-tests.mjs";
+import { isolatedBrowserTests, discoverUnitTests, pdfParserTest, planUnitTests, runUnitTests, unitTestPatterns } from "../../../scripts/run-unit-tests.mjs";
 
 test("unit plan isolates bounded PDF and Chromium workers without omitting or duplicating test files", () => {
   assert.deepEqual(unitTestPatterns, [
@@ -29,7 +29,8 @@ test("unit plan isolates bounded PDF and Chromium workers without omitting or du
   assert.deepEqual(plan[0].files, [pdfParserTest]);
   assert.equal(plan[0].concurrency, 1);
   assert.equal(plan[1].concurrency, 1);
-  assert.deepEqual(plan[1].files, chromiumLayoutTests);
+  assert.deepEqual(plan[1].files, isolatedBrowserTests);
+  assert.ok(plan[1].files.includes("apps/web/tests/jd-browser-session-edge.test.tsx"));
   assert.equal(plan[2].concurrency, 4);
   const planned = plan.flatMap(group => group.files);
   assert.equal(new Set(planned).size, planned.length, "each file must execute exactly once");
@@ -38,7 +39,7 @@ test("unit plan isolates bounded PDF and Chromium workers without omitting or du
 
 test("unit plan fails closed when the PDF regression file is absent", () => {
   assert.throws(() => planUnitTests(["packages/core/tests/core.test.mjs"]), /Missing bounded PDF parser regression/);
-  assert.throws(() => planUnitTests([pdfParserTest, "packages/core/tests/core.test.mjs"]), /Missing isolated Chromium layout regression/);
+  assert.throws(() => planUnitTests([pdfParserTest, "packages/core/tests/core.test.mjs"]), /Missing isolated Chromium regression/);
 });
 
 test("CI shards run every original test file exactly once, including the isolated PDF and Chromium cases", () => {
@@ -50,7 +51,7 @@ test("CI shards run every original test file exactly once, including the isolate
   assert.deepEqual(combined.sort(), files);
   assert.deepEqual(groups[0][0].files, [pdfParserTest]);
   assert.equal(groups[0][0].concurrency, 1);
-  assert.deepEqual(groups[0][1].files, chromiumLayoutTests);
+  assert.deepEqual(groups[0][1].files, isolatedBrowserTests);
   assert.equal(groups[0][1].concurrency, 1);
   assert.ok(groups.every(plan => plan.at(-1).concurrency === 2));
   for (const shard of ["0/5", "6/5", "2/0", "2", "2.5/5", "1/9999999999999999999999"]) {
