@@ -60,7 +60,7 @@ import {
 import { TaskLineageAndBudgetController } from "./lineage-and-budget.js";
 import {
   cancelProjectTurn, checkProjectRemoteLatest, confirmProjectUnderstanding, grantProjectLocalPath,
-  grantProjectRemoteSource, rebuildProjectPublicOnlyContext, replayProjectUnderstandingTurn,
+  grantProjectRemoteSource, rebuildProjectPublicOnlyContext, replayProjectUnderstandingTurn, recordProjectUnderstandingFact,
   revokeProjectSourceGrant, updateProjectUnderstandingSource,
 } from "./project-lifecycle-mutations.js";
 import { projectExecution, syncProjectCheckpoint } from "./project-understanding.js";
@@ -1211,6 +1211,9 @@ export class AgentTaskKernel {
   }
   replayProjectTurn(id: string, input: UnderstandingTurnInput, access?: CareerTaskAccess) {
     return replayProjectUnderstandingTurn(this.domainHost, id, input, access);
+  }
+  recordProjectFact(id: string, input: import("@better-me/agent-contracts").RecordProjectFactInput, access?: CareerTaskAccess) {
+    return recordProjectUnderstandingFact(this.domainHost, id, input, access);
   }
   updateProjectSource(id: string, revision: number, sourceText: string, access?: CareerTaskAccess) {
     return updateProjectUnderstandingSource(this.domainHost, id, revision, sourceText, access);

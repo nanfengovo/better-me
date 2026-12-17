@@ -1,7 +1,7 @@
 import type http from "node:http";
 import { z } from "zod";
 import {
-  UnderstandingCreateSchema, UnderstandingConfirmSchema,
+  UnderstandingCreateSchema, UnderstandingConfirmSchema, RecordProjectFactSchema,
   UnderstandingDecisionSchema, type UnderstandingReasoner,
   AntigravityRuntimeSchema,
   ChatGptRuntimeSchema,
@@ -157,7 +157,7 @@ export function createUnderstandingHandler(deps: Dependencies) {
         deps.sendJson(res, 201, await deps.service.create(UnderstandingCreateSchema.parse(await deps.readBody(req))));
         return true;
       }
-      const match = pathname.match(/^\/api\/v1\/agent\/understanding\/sessions\/([A-Za-z0-9_-]+)(?:\/(grants|turns|confirm|cancel|source)(?:\/([A-Za-z0-9_-]+))?)?$/);
+      const match = pathname.match(/^\/api\/v1\/agent\/understanding\/sessions\/([A-Za-z0-9_-]+)(?:\/(grants|turns|facts|confirm|cancel|source)(?:\/([A-Za-z0-9_-]+))?)?$/);
       if (!match) { deps.sendJson(res, 404, { error: "not_found" }); return true; }
       const [, sessionId, action, grantId] = match;
       const id = sessionId!;
@@ -169,6 +169,8 @@ export function createUnderstandingHandler(deps: Dependencies) {
         deps.sendJson(res, 200, await deps.service.revoke(id, grantId));
       } else if (req.method === "POST" && action === "turns" && !grantId) {
         deps.sendJson(res, 410, { error: "project_understanding_moved_to_tasks", next: "/api/v1/agent/tasks" });
+      } else if (req.method === "POST" && action === "facts" && !grantId) {
+        deps.sendJson(res, 200, await deps.service.recordFact(id, RecordProjectFactSchema.parse(await deps.readBody(req))));
       } else if (req.method === "POST" && action === "confirm" && !grantId) {
         deps.sendJson(res, 200, await deps.service.confirm(id, UnderstandingConfirmSchema.parse(await deps.readBody(req))));
       } else if (req.method === "POST" && action === "source" && !grantId) {

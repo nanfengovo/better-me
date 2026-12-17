@@ -922,3 +922,32 @@ test("two projects with the same label and filename keep their grants and citati
     assert.equal(saved.project.summaryHash, task.project.summaryHash);
   }
 });
+
+test("a project fact is saved once on the same ledger without calling a model or confirming a contribution",async t=>{
+  const {directory,kernel}=await fixture();
+  t.after(async()=>{await kernel.close();await rm(directory,{recursive:true,force:true});});
+  let task=ProjectUnderstandingTaskSchema.parse(await kernel.createTask(input("local-fact-save"),access));
+  await kernel.run(task.id,"start",command(task,"local-fact-question"),{runtimeFingerprint:"fixture",reasoner:async prompt=>{
+    const decision=JSON.parse(reply(prompt,false));
+    decision.question={id:"storage",text:"调度系统实际使用的数据库是什么？",why:"核对项目配置",options:[{id:"sql-server",label:"SQL Server"},{id:"mysql",label:"MySQL"},{id:"other",label:"其他（请说明）"}],allowMultiple:false};
+    return JSON.stringify(decision);
+  }},access);
+  task=await settled(kernel,task.id);
+  const payload={expectedRevision:task.revision,questionId:"storage",selectedOptionIds:["sql-server"],answer:""};
+  await assert.rejects(kernel.recordProjectFact(task.id,{...payload,questionId:"wrong"},access),/project_fact_question_changed/);
+  await assert.rejects(kernel.recordProjectFact(task.id,{...payload,selectedOptionIds:["other"]},access),/project_fact_answer_required/);
+  const saved=ProjectUnderstandingTaskSchema.parse(await kernel.recordProjectFact(task.id,payload,access));
+  const reloaded=await read(kernel,task.id);
+  assert.equal(saved.status,"ready");
+  assert.deepEqual(reloaded.usage,task.usage);
+  assert.equal(reloaded.project.turnCount,task.project.turnCount);
+  assert.equal(reloaded.project.sourceText,task.project.sourceText);
+  assert.equal(reloaded.project.confirmation,undefined);
+  assert.equal(reloaded.project.question,undefined);
+  const receipts=reloaded.project.messages.filter(message=>message.projectFact);
+  assert.equal(receipts.length,1);
+  assert.equal(receipts[0]?.projectFact?.answer,"SQL Server");
+  assert.equal(receipts[0]?.projectFact?.question.text,"调度系统实际使用的数据库是什么？");
+  await assert.rejects(kernel.recordProjectFact(task.id,payload,access),/task_revision_conflict/);
+  assert.equal((await read(kernel,task.id)).project.messages.filter(message=>message.projectFact).length,1);
+});

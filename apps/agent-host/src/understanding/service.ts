@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
-  UnderstandingConfirmSchema, UnderstandingCreateSchema,
+  UnderstandingConfirmSchema, UnderstandingCreateSchema, RecordProjectFactSchema, type RecordProjectFactInput,
   UnderstandingSessionSchema, UnderstandingTurnSchema,
   type UnderstandingDecision,
   type UnderstandingReasoner, type UnderstandingSession, type UnderstandingTurnInput,
@@ -196,6 +196,22 @@ export class ProjectUnderstandingService {
     if (launch) void this.run(id, launch, reasoner).finally(onSettled);
     else onSettled?.();
     return session;
+  }
+
+  async recordFact(id: string, input: RecordProjectFactInput): Promise<UnderstandingSession> {
+    this.assertOpen();
+    const data = RecordProjectFactSchema.parse(input);
+    return this.lock(id, async () => {
+      const stored = await this.load(id);
+      const { session } = stored;
+      revision(session, data.expectedRevision);
+      this.protocol.recordProjectFact(session, data);
+      session.phase = "idle";
+      changed(session);
+      event(session, "completed", "本人确认一条项目事实，未执行模型或修改简历。");
+      await this.save(stored);
+      return clone(session);
+    });
   }
 
   async confirm(id: string, input: { expectedRevision: number; summaryHash: string }): Promise<UnderstandingSession> {

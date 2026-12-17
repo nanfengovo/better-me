@@ -3,6 +3,8 @@ import {
   projectSourceHistory,
   RemoteGrantRequestSchema,
   UnderstandingTurnSchema,
+  RecordProjectFactSchema,
+  type RecordProjectFactInput,
   type AgentTask,
   type CareerTask,
   type ProjectUnderstandingTask,
@@ -15,6 +17,7 @@ import type { StudioContext } from "@better-me/agent-contracts/career-studio";
 import { CompositeEvidenceBroker, isRemoteGrant } from "../sources/composite-broker.js";
 import { digest } from "../tasks/evidence.js";
 import type { EvidenceBroker, EvidenceResult } from "../understanding/evidence-broker.js";
+import { UnderstandingError } from "../understanding/errors.js";
 import { revokeQuotedExcerpts } from "../understanding/protocol.js";
 import type { TaskCloudConsentStore } from "./cloud-consent-store.js";
 import type { JdOcrImageStore } from "./jd-ocr-images.js";
@@ -81,6 +84,24 @@ export async function replayProjectUnderstandingTurn(
     const s = projectStore(await host.loadAny(id));
     return projectReplay(s, turn) ? host.lineageBudget.view(s) : undefined;
   });
+}
+
+export async function recordProjectUnderstandingFact(
+  host: KernelDomainMutationHost, id: string, input: RecordProjectFactInput, access?: CareerTaskAccess,
+) {
+  const fact = RecordProjectFactSchema.parse(input);
+  return host.changeAny(id, raw => {
+    const s = projectStore(raw);
+    checkRevision(s, fact.expectedRevision);
+    if (s.task.status !== "awaiting_answer") fail("project_fact_question_changed", 409);
+    try { projectProtocol(s).recordProjectFact(s.task.project, fact); }
+    catch (error) {
+      if (error instanceof UnderstandingError) fail(error.code, error.status);
+      throw error;
+    }
+    stage(s.task, "ready");
+    event(s.task, "answer", "本人确认一条项目事实，仅保存到本机项目记录；未执行模型或写入简历。");
+  }, access);
 }
 
 export async function updateProjectUnderstandingSource(

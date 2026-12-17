@@ -28,8 +28,51 @@ export const UnderstandingQuestionSchema = z.object({
   why: z.string().max(1000),
   options: z.array(z.object({ id: z.string().min(1).max(120), label: z.string().min(1).max(500) })).max(8),
   allowMultiple: z.boolean().default(false),
+  scope: z.enum(["project_fact", "exploration"]).optional(),
 });
 export type UnderstandingQuestion = z.infer<typeof UnderstandingQuestionSchema>;
+
+const personalQuestion = /(?:你的|你负责|你实现|你用的|个人贡献|本人职责|亲自|your|did you|you (?:own|implement|build|deploy))/iu;
+const databaseChoice = /^(?:microsoft )?(?:sql server|mysql|postgres(?:ql)?|oracle|sqlite|mariadb|mongodb|redis)$/iu;
+export function isProjectFactOther(label: string) {
+  return /^(?:其他|其它|other(?:\b|$)|something else|none of (?:these|the above))/iu.test(label.trim());
+}
+function asksDatabaseName(text: string) {
+  return !personalQuestion.test(text) && /(?:数据库|database)/iu.test(text)
+    && /(?:是什[么麼]|哪个|哪种|哪[个一种].{0,12}(?:用|选)|(?:which|what).{0,55}database)/iu.test(text);
+}
+export function canRecordProjectFact(question: UnderstandingQuestion): boolean {
+  if (personalQuestion.test(question.text)) return false;
+  if (question.scope) return question.scope === "project_fact";
+  // Compatibility with saved, untyped questions: only an unambiguous database
+  // identity question with multiple recognizable product choices.
+  return asksDatabaseName(question.text)
+    && question.options.filter(option => databaseChoice.test(option.label.trim())).length >= 2;
+}
+function comparableQuestion(text: string) {
+  return text.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
+}
+export function mirrorsProjectFact(lead: ContributionLead, question: UnderstandingQuestion) {
+  if (personalQuestion.test(lead.question)) return false;
+  return comparableQuestion(lead.question) === comparableQuestion(question.text)
+    || (asksDatabaseName(lead.question) && asksDatabaseName(question.text)
+      && lead.options.filter(label => databaseChoice.test(label.trim())).length >= 2
+      && lead.options.filter(label => question.options.some(option => comparableQuestion(option.label) === comparableQuestion(label))).length >= 2);
+}
+
+export const RecordProjectFactSchema = z.object({
+  expectedRevision: z.number().int().nonnegative(),
+  questionId: z.string().min(1).max(120),
+  answer: z.string().max(2000).default(""),
+  selectedOptionIds: z.array(z.string().min(1).max(120)).max(8).default([]),
+}).strict();
+export type RecordProjectFactInput = z.infer<typeof RecordProjectFactSchema>;
+const RecordedProjectFactSchema = z.object({
+  question: UnderstandingQuestionSchema,
+  answer: z.string().min(1).max(6500),
+  sourceMessageId: z.string().min(1),
+});
+export type RecordedProjectFact = z.infer<typeof RecordedProjectFactSchema>;
 
 /** Suggestions are questions, never claims of authorship or permission to disclose clients. */
 export const ContributionLeadSchema = z.object({
@@ -148,7 +191,7 @@ export type UnderstandingEvidence = {
   revokedSource?: boolean;
 };
 export type UnderstandingEvent = { sequence: number; at: string; label: string; kind: "reading" | "thinking" | "waiting" | "completed" | "error" | "cancelled" };
-export type UnderstandingMessage = { id: string; role: "user" | "agent" | "system"; text: string; at: string; question?: UnderstandingQuestion; selectedOptionIds?: string[]; supersedesSourceId?: string };
+export type UnderstandingMessage = { id: string; role: "user" | "agent" | "system"; text: string; at: string; question?: UnderstandingQuestion; selectedOptionIds?: string[]; supersedesSourceId?: string; projectFact?: RecordedProjectFact };
 export const projectSourceUpdatePrefix = "用户更新了项目原文：\n";
 
 /** The initial field and explicit replacements form one history. Older hosts wrote
@@ -205,7 +248,7 @@ export const UnderstandingSessionSchema = z.object({
   turnCount: z.number().int().nonnegative(), createdAt: z.string(), updatedAt: z.string(),
   grants: z.array(UnderstandingGrantSchema),
   evidence: z.array(UnderstandingEvidenceSchema),
-  messages: z.array(z.object({ id: z.string(), role: z.enum(["user", "agent", "system"]), text: z.string(), at: z.string(), question: UnderstandingQuestionSchema.optional(), selectedOptionIds: z.array(z.string()).optional(), supersedesSourceId: z.string().min(1).optional() })),
+  messages: z.array(z.object({ id: z.string(), role: z.enum(["user", "agent", "system"]), text: z.string(), at: z.string(), question: UnderstandingQuestionSchema.optional(), selectedOptionIds: z.array(z.string()).optional(), supersedesSourceId: z.string().min(1).optional(), projectFact: RecordedProjectFactSchema.optional() })),
   events: z.array(z.object({ sequence: z.number().int(), at: z.string(), label: z.string(), kind: z.enum(["reading", "thinking", "waiting", "completed", "error", "cancelled"]) })),
   understanding: ProjectUnderstandingSchema.optional(), summaryHash: z.string().optional(), question: UnderstandingQuestionSchema.optional(),
   checkpoint: UnderstandingCheckpointSchema.optional(), executionBudget: UnderstandingExecutionBudgetSchema.optional(), executionRuntimeBinding:CareerRuntimeBindingSchema.optional(),

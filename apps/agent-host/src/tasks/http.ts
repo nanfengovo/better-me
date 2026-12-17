@@ -1,7 +1,7 @@
 import type http from "node:http";
 import { z } from "zod";
 import { DocumentSchema } from "@better-me/core/document";
-import { CareerTaskBudgetSchema, AgentTaskCreateSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, CareerTaskReviewCheckSchema, JdMatchReviewSchema, JdOcrUploadSchema, RemoteGrantRequestSchema, isCareerTask, agentTaskSourceFingerprint, canBindPreparedProject, PROJECT_PREPARATION_RUNTIME, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
+import { CareerTaskBudgetSchema, AgentTaskCreateSchema, CareerTaskMutationSchema, CareerTaskReceiptSchema, CareerTaskReviewCheckSchema, JdMatchReviewSchema, JdOcrUploadSchema, RecordProjectFactSchema, RemoteGrantRequestSchema, isCareerTask, agentTaskSourceFingerprint, canBindPreparedProject, PROJECT_PREPARATION_RUNTIME, type AgentTask, type AgentTaskCreate } from "@better-me/agent-contracts";
 import { A2UI_CAPABILITIES, A2uiSubmissionSchema, AgentTaskReplaySchema, StudioCommitteeWordingCheckSchema } from "@better-me/agent-contracts";
 import { RemoteSourceError } from "../sources/errors.js";
 import { parseAgUiContinuation, runSchema, verifyAgUiContinuation } from "./ag-ui-continuation.js";
@@ -268,7 +268,7 @@ export function createCareerTaskHandler(deps:Dependencies){
         const result=await service.readOutput(output[1]!,output[2]!);await valid();
         res.setHeader("Content-Type","text/plain; charset=utf-8");res.setHeader("Content-Disposition",`attachment; filename="${output[2]}.txt"`);res.setHeader("X-Content-Type-Options","nosniff");res.end(result.text);return true;
       }
-      const project=/^\/(ct_[a-f0-9]{32})\/project\/(source|grants|revoke-grant|rebuild-public-context|check-grant-latest|confirm|cancel)$/.exec(pathname.slice(root.length));
+      const project=/^\/(ct_[a-f0-9]{32})\/project\/(source|grants|revoke-grant|rebuild-public-context|check-grant-latest|facts|confirm|cancel)$/.exec(pathname.slice(root.length));
       if(project){
         if(req.method!=="POST")throw new CareerTaskError("method_not_allowed",405);
         const raw=await deps.readBody(req);await valid();let task:AgentTask;
@@ -304,6 +304,7 @@ export function createCareerTaskHandler(deps:Dependencies){
           const result=await service.checkProjectRemoteGrantLatest(project[1]!,c.expectedRevision,c.grantId,lease);
           await valid();deps.sendJson(res,200,result);return true;
         }
+        else if(project[2]==="facts"){task=await service.recordProjectFact(project[1]!,RecordProjectFactSchema.parse(raw),lease);}
         else if(project[2]==="confirm"){const c=CareerTaskMutationSchema.extend({summaryHash:z.string().min(1).max(128)}).strict().parse(raw);task=await service.confirmProject(project[1]!,c.expectedRevision,c.summaryHash,lease);}
         else{const c=z.object({expectedTurnCount:z.number().int().nonnegative()}).strict().parse(raw);task=await service.cancelProject(project[1]!,c.expectedTurnCount,lease);}
         await valid();deps.sendJson(res,200,{task});return true;
