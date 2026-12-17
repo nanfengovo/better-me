@@ -173,6 +173,126 @@ test("live batch SSE reports provider progress, accepts large split events, and 
   await assert.rejects(runLivePlatformBatchSearch({ keyword: "Rust", providers: ["liepin"] }, undefined, { onEvent() {} }), /实时搜索平台进度无效/);
 });
 
+const frame = (event: unknown) => `data: ${JSON.stringify(event)}\n\n`;
+const providerFrame = frame({ type: "provider-result", result: {
+  provider: "liepin", platform: "猎聘", pageUrl: plan.url, status: "ready", cards: [card], rawCardCount: 1, warnings: [],
+  coverage: { pagesVisited: 1, pageLimit: 5, scrollSteps: 0, scrollLimit: 0, cardLimit: 500, stopReason: "exhausted", partial: false },
+} });
+const completeFrame = frame({ type: "complete", capturedAt: "2026-10-28T00:00:00Z", providers: ["liepin"] });
+const streamInput = { keyword: "Rust", providers: ["liepin" as const] };
+const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+function byNextTurn<T>(running: Promise<T>) {
+  return Promise.race([running, nextTurn().then(() => { throw new Error("still waiting for the stream"); })]);
+}
+function openStream(initial = "") {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let cancellations = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(active) {
+      controller = active;
+      if (initial) active.enqueue(new TextEncoder().encode(initial));
+    },
+    cancel() { cancellations++; return new Promise<void>(() => {}); },
+  });
+  mock.method(globalThis, "fetch", async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } }));
+  return { stream, send: (text: string) => controller.enqueue(new TextEncoder().encode(text)), cancellations: () => cancellations };
+}
+
+for (const stall of ["headers", "failure body"] as const) {
+  test(`SSE timeout covers pending ${stall} and aborts the stalled request`, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+    let requestSignal: AbortSignal | null | undefined;
+    mock.method(globalThis, "fetch", async (_input: unknown, init?: RequestInit) => {
+      requestSignal = init?.signal;
+      return stall === "headers" ? new Promise<Response>(() => {}) : new Response(new ReadableStream(), { status: 502 });
+    });
+    const running = runLivePlatformBatchSearch(streamInput, undefined, { onEvent() {} });
+    await nextTurn();
+    t.mock.timers.tick(6 * 60_000);
+    await assert.rejects(byNextTurn(running), /超时/);
+    assert.equal(requestSignal?.aborted, true);
+  });
+}
+
+test("SSE complete releases an open stream without waiting for EOF or asynchronous cancellation", async () => {
+  const source = openStream(providerFrame + completeFrame);
+  const observed: string[] = [];
+  const result = await byNextTurn(runLivePlatformBatchSearch(streamInput, undefined, { onEvent(event) { observed.push(event.type); } }));
+  assert.deepEqual(observed, ["provider-result"]);
+  assert.equal(result.results[0]?.cards[0]?.url, card.url);
+  assert.equal(source.cancellations(), 1);
+  assert.equal(source.stream.locked, false);
+});
+
+for (const tail of [completeFrame, frame({ type: "provider-queued", provider: "liepin", platform: "猎聘", pageLimit: 5, scrollLimit: 0, cardLimit: 500 }), "data: {"]) {
+  test(`SSE complete rejects trailing content in the same chunk before dispatch: ${tail.slice(0, 32)}`, async () => {
+    const source = openStream(providerFrame + completeFrame + tail);
+    const observed: string[] = [];
+    await assert.rejects(byNextTurn(runLivePlatformBatchSearch(streamInput, undefined, {
+      onEvent(event) { observed.push(event.type); },
+    })), /重复返回结束回执|结束回执后/);
+    assert.deepEqual(observed, ["provider-result"]);
+    assert.equal(source.cancellations(), 1);
+    assert.equal(source.stream.locked, false);
+  });
+}
+
+test("SSE malformed or empty final receipts fail even when the stream cannot finish cancelling", async () => {
+  for (const initial of ["data: {\n\n", frame({ type: "complete", capturedAt: "2026-10-28T00:00:00Z", providers: [] })]) {
+    const source = openStream(initial);
+    await assert.rejects(byNextTurn(runLivePlatformBatchSearch({ keyword: "Rust" }, undefined, { onEvent() {} })), /无效事件|最终回执无效/);
+    assert.equal(source.stream.locked, false);
+    mock.restoreAll();
+  }
+});
+
+for (const pending of ["read", "consumer"]) {
+  test(`SSE abort during a pending ${pending} releases the reader promptly`, async () => {
+    const abort = new AbortController();
+    const source = openStream(pending === "read" ? "" : providerFrame + completeFrame);
+    const running = runLivePlatformBatchSearch(streamInput, abort.signal, { onEvent: () => new Promise<void>(() => {}) });
+    await nextTurn();
+    abort.abort(new Error("synthetic abort"));
+    await assert.rejects(byNextTurn(running), /synthetic abort/);
+    assert.equal(source.cancellations(), 1);
+    assert.equal(source.stream.locked, false);
+  });
+}
+
+test("SSE missing terminal times out after a long byte stall even with empty chunks", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = openStream(providerFrame);
+  const observed: string[] = [];
+  const running = runLivePlatformBatchSearch(streamInput, undefined, { onEvent(event) { observed.push(event.type); } });
+  await nextTurn();
+  t.mock.timers.tick(4 * 60_000);
+  source.send("");
+  await nextTurn();
+  t.mock.timers.tick(2 * 60_000);
+  await assert.rejects(byNextTurn(running), /超时/);
+  assert.deepEqual(observed, ["provider-result"]);
+  assert.equal(source.cancellations(), 1);
+  assert.equal(source.stream.locked, false);
+});
+
+test("SSE idle budget excludes consumer backpressure and restarts for partial frame bytes", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const source = openStream(providerFrame);
+  let release!: () => void;
+  const running = runLivePlatformBatchSearch(streamInput, undefined, { onEvent: () => new Promise<void>(resolve => { release = resolve; }) });
+  await nextTurn();
+  t.mock.timers.tick(12 * 60_000);
+  release();
+  await nextTurn();
+  t.mock.timers.tick(4 * 60_000);
+  source.send(completeFrame.slice(0, 8));
+  await nextTurn();
+  t.mock.timers.tick(4 * 60_000);
+  source.send(completeFrame.slice(8));
+  assert.equal((await byNextTurn(running)).results.length, 1);
+  assert.equal(source.stream.locked, false);
+});
+
 test("SSE dispatch awaits an async consumer before delivering the next event", async () => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

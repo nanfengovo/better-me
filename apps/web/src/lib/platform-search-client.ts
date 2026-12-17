@@ -214,6 +214,33 @@ export type LiveBatchSearchCallbacks = {
 };
 
 const LIVE_BATCH_STREAM_MAX_BYTES = 24 * 1024 * 1024;
+// Allow for a slow browser bootstrap (120s), interactive wait (120s) and
+// visual recovery (90s). Only time spent waiting for bytes consumes this.
+const LIVE_BATCH_STREAM_IDLE_MS = 6 * 60_000;
+
+async function waitForStreamStep<T>(step: Promise<T>, signal?: AbortSignal, idleMs?: number): Promise<T> {
+  if (!signal && !idleMs) return step;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
+  const interrupted = new Promise<never>((_, reject) => {
+    if (signal) {
+      abort = () => reject(signal.reason);
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    }
+    if (idleMs) timer = setTimeout(() => reject(new JdExtractionError({
+      code: "timeout", stage: "service", message: "实时搜索进度流等待超时，未收到最终回执，无法确认本轮采集是否完整。",
+    })), idleMs);
+  });
+  try {
+    const value = await Promise.race([step, interrupted]);
+    signal?.throwIfAborted();
+    return value;
+  } finally {
+    if (abort) signal?.removeEventListener("abort", abort);
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 async function runLivePlatformBatchSearchStream(
   input: Parameters<typeof runLivePlatformBatchSearch>[0],
@@ -225,20 +252,25 @@ async function runLivePlatformBatchSearchStream(
   const checkRequestedProvider = (provider: PlatformSearchInput["provider"]) => {
     if (requestedProviders && !requestedProviders.has(provider)) throw error("实时搜索返回了本次未请求的平台，已停止接收其结果。");
   };
+  signal?.throwIfAborted();
+  const transport = new AbortController();
   let response: Response;
   try {
-    response = await fetchSearchSession({
+    response = await waitForStreamStep(fetchSearchSession({
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify({ action: "live-batch-search-stream", input }),
-      signal,
-    });
+      signal: signal ? AbortSignal.any([signal, transport.signal]) : transport.signal,
+    }), signal, LIVE_BATCH_STREAM_IDLE_MS);
   } catch (cause) {
+    transport.abort();
     if (signal?.aborted) throw signal.reason ?? cause;
+    if (cause instanceof JdExtractionError) throw cause;
     throw error("无法连接本机搜索工具。请在本机开发工作台运行，静态 Pages/Docker 不包含招聘浏览器。");
   }
   if (!response.ok || !response.body) {
-    const text = await response.text().catch(() => "");
+    const text = await waitForStreamStep(response.text().catch(() => ""), signal, LIVE_BATCH_STREAM_IDLE_MS)
+      .finally(() => transport.abort());
     let payload: Record<string, unknown> = {};
     try { payload = JSON.parse(text) as Record<string, unknown>; } catch { /* preserve a useful generic error */ }
     const failure = readJdFailure(payload.failure);
@@ -247,6 +279,12 @@ async function runLivePlatformBatchSearchStream(
   }
 
   const reader = response.body.getReader();
+  const readBytes = async () => {
+    // Empty chunks are not evidence of network progress.
+    let chunk = await reader.read();
+    while (!chunk.done && chunk.value.byteLength === 0) chunk = await reader.read();
+    return chunk;
+  };
   const decoder = new TextDecoder();
   let buffer = "";
   let completed: LiveBatchSearchReceipt | undefined;
@@ -295,7 +333,7 @@ async function runLivePlatformBatchSearchStream(
       results.set(event.data.result.provider, event.data.result);
       await callbacks.onEvent?.(event.data);
     } else if (payload.type === "complete") {
-      const event = z.object({ type: z.literal("complete"), capturedAt: z.string().datetime({ offset: true }), providers: z.array(PlatformSearchInputSchema.shape.provider).max(8),
+      const event = z.object({ type: z.literal("complete"), capturedAt: z.string().datetime({ offset: true }), providers: z.array(PlatformSearchInputSchema.shape.provider).min(1).max(8),
         collectionSessionId: z.string().uuid().optional() }).strict().safeParse(payload);
       if (!event.success || new Set(event.data?.providers ?? []).size !== (event.data?.providers.length ?? 0)) throw error("实时搜索最终回执无效，不能将其当作空结果。");
       if (completed) throw error("实时搜索进度流重复返回结束回执。");
@@ -321,7 +359,7 @@ async function runLivePlatformBatchSearchStream(
   try {
     while (true) {
       signal?.throwIfAborted();
-      const { value, done } = await reader.read();
+      const { value, done } = await waitForStreamStep(readBytes(), signal, LIVE_BATCH_STREAM_IDLE_MS);
       totalBytes += value?.byteLength ?? 0;
       if (totalBytes > LIVE_BATCH_STREAM_MAX_BYTES) throw error("实时搜索进度流超过 24 MiB 安全上限，不能将其当作空结果。");
       buffer += decoder.decode(value, { stream: !done });
@@ -331,19 +369,26 @@ async function runLivePlatformBatchSearchStream(
         const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/u)?.[0].length ?? 2;
         buffer = buffer.slice(boundary + separator);
         signal?.throwIfAborted();
-        await dispatch(block);
+        await waitForStreamStep(dispatch(block), signal);
+        if (completed) {
+          // The receipt terminates the protocol, even on a persistent socket.
+          // Flush any incomplete UTF-8 sequence already in this same chunk.
+          if ((buffer + decoder.decode()).trim()) throw error("实时搜索结束回执后仍有额外数据，无法确认本轮结果。");
+          return completed;
+        }
         boundary = buffer.search(/\r?\n\r?\n/u);
       }
       if (done) {
         signal?.throwIfAborted();
-        if (buffer.trim()) await dispatch(buffer);
+        if (buffer.trim()) await waitForStreamStep(dispatch(buffer), signal);
         buffer = "";
         break;
       }
       if (new TextEncoder().encode(buffer).byteLength > LIVE_BATCH_STREAM_MAX_BYTES) throw error("实时搜索进度事件超过安全大小上限。");
     }
   } finally {
-    if (!completed) await reader.cancel().catch(() => undefined);
+    // A transport's cancellation promise can remain pending indefinitely.
+    void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
   if (!completed) throw error("实时搜索连接结束但没有最终回执；不能把断流解释为零岗位。");
