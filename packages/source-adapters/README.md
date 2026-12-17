@@ -99,6 +99,14 @@ const result = await registry.list({
 
 CSV / Markdown 当前用于抽样识别与提案。没有对应生产列表解析器时，提案保持待审，不能直接启用为已实现的来源。候选、清单、招聘活动和方向线索均不是已核实岗位，不计入正式岗位数量。
 
+## 雇主线索搜索
+
+[`searchEmployerSignals`](src/employer-signals.ts) 只读检索公开短语，不要求预先知道企业或职位名。浏览器使用 [纯契约](src/employer-signal-contracts.ts) 校验按次同意及结果。`EmployerSignalSearchInputSchema` 仅校验公开检索词与同意，发给岗位服务时使用 `EmployerSignalSearchRequestSchema` 附上展示搜索服务时获得的 `revision`。服务验证该标识后仅将检索输入交给适配器，服务重启或目标变化需要用户重新确认。
+
+每个结果保留来源网址、标题、摘要和可识别的发布日期。搜索摘要可能过期、重复或缺少上下文，不能证明企业背景、团队工时或在招状态。
+
+宿主已配置的 `CareerWebSearchProvider` 优先，禁止失败后切换搜索服务。仅为独立交互式搜索启用 `bing-rss` 时，适配器在预设 HTTPS 策略下读取两种公开 RSS，拒绝跳转、外部实体、超限和非预期响应。遇到拒绝、验证或限流时停止本次检索。模型不能指定请求端点、授权访问候选网址或添加岗位。参见[岗位服务配置与调用限制](../../apps/job-service/README.md#从行业和地点发现候选企业)。
+
 ## 公司官网招聘入口发现
 
 `discoverCompanyCareers()` 是独立的来源发现工具，不是岗位搜索接口。其纯契约位于 [`career-discovery-contracts.ts`](src/career-discovery-contracts.ts)，Node 实现位于 [`career-discovery.ts`](src/career-discovery.ts)。浏览器通过 `@better-me/source-adapters/browser-contracts` 导入 Schema，通过本机服务调用；不打包 Node 传输实现。
@@ -132,7 +140,7 @@ CSV / Markdown 当前用于抽样识别与提案。没有对应生产列表解�
 
 官网 HTML 只有限跟随同 origin 且在原策略内的招聘链接；脚本、表单、嵌入页面与任意用户解析代码不执行。跨域招聘链接只记录待审证据，不跟随。识别 Greenhouse、Lever、Ashby、腾讯的已知入口形式时生成相应适配器提案，**不访问其 API、不登记或启用**；提案 `enabled: false`、`status: "needs-review"`。未知 HTML 使用 `review-required-html`，`capabilities: []`，没有可运行的通用 HTML 岗位解析器，不能直接启用采集。
 
-底层支持主机注入 `registeredSources`、`companyAliases` 和 `CareerWebSearchProvider`。这些不是普通 HTTP / Agent 参数。**当前 job-service 注入已有来源列表，尚未配置通用 Web 搜索 provider，也未注入公司别名表**；公司名搜索不能因此宣称自动发现互联网上任意企业。受信 provider 将来必须使用主机提供的策略、transport 和预算，其结果仍校验并标待审，不能自行成为已核实官网。
+宿主可注入 `registeredSources`、`companyAliases` 和 `CareerWebSearchProvider`，调用方不能在普通 HTTP 或 Agent 参数中指定这些依赖。岗位服务提供已有来源列表，另可在启动时配置企业招聘搜索服务。受信搜索服务须遵循主机提供的策略、传输和预算。结果仍需核对，交互式雇主线索搜索的独立配置不会扩大此工具的权限。
 
 编排顺序为 `companies.discover-careers → 审核来源 → sources.register → sources.preview / sources.sync → jobs.search`。已有来源可直接进入显式预览 / 同步；待审入口和缺 provider 状态有不同后续动作。HTTP 输入、幂等写入、未来 LangChain / LangGraph 薄适配与四平台搜索缺口，见[公司招聘发现与搜索工具方案](../../docs/planning/company-career-search-tools-2026-10-18.md)。
 

@@ -27,6 +27,7 @@ pnpm --filter @better-me/job-service start --data-dir $jobDataDirectory --origin
 | `--dns system\|google-doh` | 默认系统 DNS；仅改变本服务的解析方式。 |
 | `--career-search duckduckgo-html\|searxng` | 可选的企业招聘入口搜索，默认关闭；DDG 为实验 HTML 提供方。 |
 | `--career-search-endpoint <https-url>` | 仅 SearXNG，填写自己管理的公开 HTTPS JSON 搜索路径，不含凭据／查询参数。 |
+| `--employer-signals bing-rss` | 仅为本次明确同意的雇主线索检索提供 Bing 网页与资讯。不会启用后台盯岗的联网搜索。 |
 | `--help` | 显示帮助，不创建文件、不启动监听。 |
 
 `google-doh` 是可选的显式设置，适用于系统返回 Fake-IP 的环境。它通过固定的 Google DNS HTTPS 端点解析来源主机名，并继续验证返回的是公网地址；不会修改操作系统 DNS 或把保留地址加入允许列表。DNS HTTPS 流量与来源 HTTP 流量共同消耗调用预算，且来源主机名会发送给所选 DNS 服务。Google 端点自身不可达时仍会失败。
@@ -117,6 +118,8 @@ Invoke-RestMethod -Method Post -Uri "$jobApi/api/v1/jobs/search" -Headers $jobHe
 | POST | `/api/v1/sources/:sourceId/preview` | `sources.preview`；`{ scope?, maxRecords? }`，读取一页，不写岗位索引。 |
 | POST | `/api/v1/sources/:sourceId/sync` | `sources.sync`；`{ scope?, maxRecords?, maxPages? }`，受限手动刷新。 |
 | GET | `/api/v1/companies/discovery-capabilities` | `companies.discovery-capabilities`；仅读取配置投影，不联网探测或返回端点。 |
+| GET | `/api/v1/companies/employer-signals` | `companies.employer-signal-capabilities` 仅读取本机配置，返回搜索服务显示名 `provider`（停用时为 `null`）和当前配置的随机标识 `revision`。 |
+| POST | `/api/v1/companies/employer-signals` | `companies.employer-signals` 只接收公开检索词、本次同意和展示时的 `revision`。结果用于核对，不写入索引。 |
 | POST | `/api/v1/companies/discover-careers` | `companies.discover-careers`；`{ sourceId?, request }`，仅企业名可省略 sourceId，明确官网／seed 必须指定已审核策略。 |
 | POST | `/api/v1/sources/discover` | `sources.discover`；`{ sourceId, request }`，发现待审核来源候选。 |
 | POST | `/api/v1/sources/inspect` | `sources.inspect`；`{ sourceId, request }`，有限抽样检查。 |
@@ -316,6 +319,16 @@ SmartRecruiters专项见`packages/source-adapters/tests/smartrecruiters.test.ts`
 撤销先用decisionId／expectedRevision／reason预览实际before／after相关组，再提交同一输入、指纹与reviewed。只允许原执行身份撤销。完整命令哈希进入SQLite耐久签名；原键回执查找早于当前revision和预览验证，服务重启也能取回旧请求。工具运行时的可信只读恢复回调解决提交后超时／取消／输出失败的旧错误缓存，不重新执行写入；没有回执保留原错误。
 
 有限候选内部最多枚举10000对、生成1000候选，返回不超过100；false或空列表不能证明全库无重复。共享协议不开放客户端自封verified的requisitionLinks。见[实施与验收](../../docs/reports/job-atlas-reconciliation-2026-10-19.md)。
+
+## 从行业和地点发现候选企业
+
+本地开发版和 Electron 启动内置岗位服务时，允许用户按次选择 Bing 网页与资讯。启动应用或查看能力不会发出搜索请求。若要停用，在启动本地应用或开发服务器前设置 `BETTER_ME_EMPLOYER_SIGNALS=off`。如复用已经运行的岗位服务，以其 GET 返回的配置为准。独立 CLI 和容器默认关闭这项内置搜索，独立 CLI 可显式传 `--employer-signals bing-rss`。
+
+已配置的 `--career-search` 优先生效，遇到失败不会改用 Bing。工作台先通过 GET 展示搜索服务，用户同意本轮检索后，按词发送 `{"query":"公开关键词","consent":true,"revision":"<GET 返回的 UUID v4>"}`。服务实例重启或更换目标后，即使名称不变也会生成新的随机标识。过期标识返回 HTTP 409 `stale-version`，缺失或格式错误返回 HTTP 400 `invalid-input`，均不会向外搜索。此时应重新展示搜索服务并取得同意，禁止沿用旧同意自动重试。
+
+检索词长度 2–120，限单行，不能包含链接、脚本、联系方式或私人经历。词法检查无法识别所有私人内容，调用方必须把个人背景、简历和旧对话与公开检索词隔离。
+
+同一服务每次只接受一项检索，每分钟至多 6 次。遇到授权、验证码或限流要求时停止该轮，至少暂停 60 秒并遵循更长的 Retry-After。Bing 适配器依次读取资讯与网页摘要，不跟随结果链接。一次调用最多返回 8 条未核实线索。来源日期与检索时间分开，部分通道失败或达到数量上限时可标记 `partial`。结果不登记为招聘源，也不计入已核实岗位。
 
 ## 可选企业招聘入口网页搜索
 
