@@ -1,6 +1,6 @@
 import type { MapBucket } from '@better-me/opportunities';
 
-export const precisionLabels = { unresolved: '待定位', address: '地址级', street: '街道级', building: '楼宇级' } as const;
+export const precisionLabels = { unresolved: '无办公坐标', address: '地址级', street: '街道级', building: '楼宇级' } as const;
 export type Precision = keyof typeof precisionLabels;
 const order = Object.keys(precisionLabels) as Precision[];
 

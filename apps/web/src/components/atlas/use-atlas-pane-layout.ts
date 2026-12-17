@@ -16,7 +16,8 @@ export function useAtlasPaneLayout(active: boolean) {
       const width = element.getBoundingClientRect().width;
       // Hidden workspaces have no usable width; preserve their last measured layout.
       if (!Number.isFinite(width) || width <= 0) return;
-      setLayout(width >= 900 ? "wide" : width >= 600 ? "medium" : "narrow");
+      // Reserve space for two usable panes, the splitter and workspace padding.
+      setLayout(width >= 900 ? "wide" : width >= 740 ? "medium" : "narrow");
     };
     const observer = typeof window.ResizeObserver === "function" ? new window.ResizeObserver(measure) : undefined;
     observer?.observe(element);

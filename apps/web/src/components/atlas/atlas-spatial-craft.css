@@ -7,4 +7,8 @@
 .os-desktop[data-page="atlas"] .atlas-workspace.atlas-command-center {
   background: radial-gradient(880px 320px at 8% -6%, color-mix(in srgb, var(--ui-accent-soft, #e7efdf) 44%, transparent), transparent 60%), radial-gradient(760px 280px at 94% 0%, color-mix(in srgb, var(--ui-info-soft, #edf4ff) 34%, transparent), transparent 56%), var(--ui-canvas, var(--color-paper)); background-attachment: local; padding: 8px 12px 10px; gap: 6px; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif; -webkit-font-smoothing: antialiased;}
 .os-desktop[data-page="atlas"] .atlas-workspace.atlas-experience.atlas-command-center:is([data-pane-layout="wide"], [data-pane-layout="medium"]) {
-  overflow: hidden;}
+  /* In automatic columns the panes fit. Stacked panes, expanded notes and
+     explicit height preferences still need a reachable bottom edge. */
+  overflow-x: clip;
+  overflow-y: auto;
+}

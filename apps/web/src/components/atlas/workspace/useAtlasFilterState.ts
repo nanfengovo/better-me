@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { JobQuery } from "@better-me/opportunities";
 import type { FactBase, ProjectedResume } from "@better-me/core";
 import { resolveAdminBoundaryHighlight, type AdminBoundaryHighlight } from "../admin-boundary-service";
 import {
-  countryName,
   DISTANCE_FILTER_OPTIONS,
   foreignOriginLabel,
-  isForeignOriginFilter,
   MNC_VIEW_OPTIONS,
   PLATFORM_FILTER_OPTIONS,
   PUBLICATION_FILTER_OPTIONS,
@@ -14,6 +13,34 @@ import {
 } from "../atlas-filter-presets";
 import { buildChinaRegionFilter, getChinaCities, getChinaDistricts, type ChinaRegionSelection } from "../china-regions";
 import { extractResumePrefill } from "../resume-prefill";
+
+export type AtlasCustomConditionState = Pick<JobQuery, "workModes" | "employmentTypes" | "statuses"> & {
+  searchMode: "fuzzy" | "exact";
+  titleInclude: string;
+  titleExclude: string;
+  companyInclude: string;
+  companyExclude: string;
+};
+export const DEFAULT_ATLAS_CUSTOM_CONDITIONS: AtlasCustomConditionState = {
+  workModes: [], employmentTypes: [], statuses: [], searchMode: "fuzzy",
+  titleInclude: "", titleExclude: "", companyInclude: "", companyExclude: "",
+};
+export const CUSTOM_CHOICE_GROUPS = [
+  { key: "workModes", zh: "工作方式", en: "Work mode", items: [
+    ["on-site", "现场办公", "On-site"], ["hybrid", "混合办公", "Hybrid"], ["remote", "远程", "Remote"], ["unknown", "待核实", "Unknown"],
+  ] },
+  { key: "employmentTypes", zh: "招聘类型", en: "Hiring type", items: [
+    ["social", "社招", "Experienced"], ["campus", "校招", "Campus"], ["internship", "实习", "Internship"], ["unknown", "待核实", "Unknown"],
+  ] },
+  { key: "statuses", zh: "岗位状态", en: "Job status", items: [
+    ["open", "在招", "Open"], ["unknown", "待核实", "Unknown"], ["closed", "已关闭", "Closed"],
+  ] },
+] as const;
+export const CUSTOM_TEXT_FIELDS = [
+  ["titleInclude", "岗位名包含任一", "Title includes any"], ["titleExclude", "岗位名排除", "Title excludes"],
+  ["companyInclude", "企业名包含任一", "Company includes any"], ["companyExclude", "企业名排除", "Company excludes"],
+] as const;
+export const customTerms = (text: string) => [...new Set(text.split(/[,，]/u).map(term => term.trim()).filter(Boolean))];
 
 export interface UseAtlasFilterStateOptions {
   resume?: ProjectedResume | null;
@@ -28,7 +55,10 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
 
   const resumePrefill = useMemo(() => extractResumePrefill(resume, factBase), [resume, factBase]);
   const targetRoleKeyword = resumePrefill.targetRole.trim().toLowerCase();
-  const resumeMatchQuery = (resumePrefill.targetRole.trim() || resumePrefill.skills[0]?.trim() || "").trim();
+  const [matchProfile, setMatchProfile] = useState(false);
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [weekendsOff, setWeekendsOff] = useState(false);
+  const [littleTravel, setLittleTravel] = useState(false);
   const resumeSkillChips = resumePrefill.skills.filter((skill) => skill.trim().toLowerCase() !== targetRoleKeyword);
   const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
   const prefillTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -43,14 +73,16 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
   const [regionText, setRegionText] = useState("");
   const [chinaSelection, setChinaSelection] = useState<ChinaRegionSelection>({});
   const [adminBoundary, setAdminBoundary] = useState<AdminBoundaryHighlight | null>(null);
-  const [origin, setOrigin] = useState("");
+  const [explicitOrigin, setOrigin] = useState("");
   const [ownership, setOwnership] = useState("");
   const [source, setSource] = useState("");
   const [salaryMin, setSalaryMin] = useState("");
   const [salaryMax, setSalaryMax] = useState("");
   const [maxKm, setMaxKm] = useState("");
   const [includeUnclassified, setIncludeUnclassified] = useState(false);
-  const [sort, setSort] = useState<"relevance" | "salary" | "distance" | "updated">("relevance");
+  const [requestedSort, setSort] = useState<JobQuery["sort"]["field"]>("relevance");
+  // Empty searches have no relevance signal. Explicit choices survive typing.
+  const sort = requestedSort === "relevance" && !text.trim() ? "companies" : requestedSort;
   const [direction, setDirection] = useState<"asc" | "desc">("desc");
   const [originalCurrency, setOriginalCurrency] = useState(false);
   const [platformFilter, setPlatformFilter] = useState("");
@@ -61,6 +93,9 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
   const [aiPenetratedOnly, setAiPenetratedOnly] = useState(false);
   const [aiBannerDismissed, setAiBannerDismissed] = useState(false);
   const [mncView, setMncView] = useState<AtlasMncView>("");
+  const [customConditions, setCustomConditions] = useState(DEFAULT_ATLAS_CUSTOM_CONDITIONS);
+  // View defaults must never overwrite a separately chosen controller or working location.
+  const origin = explicitOrigin || (mncView === "china-mnc" || mncView === "remote-apac" ? "FOREIGN_ALL" : "");
   const [employmentSignalFilter, setEmploymentSignalFilter] = useState<"" | "fte" | "exclude-contractor">("");
   const [hybridOnly, setHybridOnly] = useState(false);
   const [englishEnvOnly, setEnglishEnvOnly] = useState(false);
@@ -70,37 +105,28 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
   useEffect(() => { setAiBannerDismissed(false); }, [text]);
 
   const handleSelectMncView = useCallback((next: AtlasMncView) => {
-    if (mncView === next) {
-      setMncView("");
-      if (next === "china-mnc" || next === "remote-apac") {
-        setOrigin((prev) => (isForeignOriginFilter(prev) ? "" : prev));
-      }
-      return;
-    }
-    setMncView(next);
-    if (next === "china-mnc") {
-      setOwnership("");
-      setCountry("");
-      setRegion("");
-      setRegionText("");
-      setOrigin((prev) => (isForeignOriginFilter(prev) ? prev : "FOREIGN_ALL"));
-    } else if (next === "remote-apac") {
-      setOwnership("");
-      setCountry("");
-      setRegion("");
-      setRegionText("");
-      setChinaSelection({});
-      setOrigin((prev) => (isForeignOriginFilter(prev) ? prev : "FOREIGN_ALL"));
-    } else if (next === "overseas") {
-      setChinaSelection({});
-      if (mncView === "china-mnc" || mncView === "remote-apac") {
-        setOrigin((prev) => (prev === "FOREIGN_ALL" ? "" : prev));
-      }
-    }
-  }, [mncView]);
+    setMncView(current => current === next ? "" : next);
+  }, []);
 
   const activeFilterPills = useMemo(() => {
     const list: Array<{ key: string; label: string; onClear: () => void }> = [];
+    const clearCustom = (key: keyof AtlasCustomConditionState) =>
+      setCustomConditions(prev => ({ ...prev, [key]: DEFAULT_ATLAS_CUSTOM_CONDITIONS[key] }));
+    for (const group of CUSTOM_CHOICE_GROUPS) {
+      const selected: string[] = customConditions[group.key];
+      if (!selected.length) continue;
+      const labels = group.items.filter(([id]) => selected.includes(id)).map(([, zh, en]) => t(zh, en));
+      list.push({ key: group.key, label: `${t(group.zh, group.en)} · ${labels.join(" / ")}`, onClear: () => clearCustom(group.key) });
+    }
+    if (customConditions.searchMode === "exact") {
+      list.push({ key: "searchMode", label: t("关键词匹配 · 精确", "Keyword match · Exact"), onClear: () => clearCustom("searchMode") });
+    }
+    for (const [key, zh, en] of CUSTOM_TEXT_FIELDS) {
+      const terms = customTerms(customConditions[key]);
+      if (terms.length) list.push({ key, label: `${t(zh, en)} · ${terms.join(" / ")}`, onClear: () => clearCustom(key) });
+    }
+    if (weekendsOff) list.push({ key: "weekends", label: t("周末双休", "Weekends off"), onClear: () => setWeekendsOff(false) });
+    if (littleTravel) list.push({ key: "travel", label: t("少出差", "Limited travel"), onClear: () => setLittleTravel(false) });
     if (aiPenetratedOnly) {
       list.push({
         key: "aiPenetrated",
@@ -116,25 +142,25 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
         onClear: () => handleSelectMncView(mncView),
       });
     }
-    const implicitForeignOnly = (mncView === "china-mnc" || mncView === "remote-apac") && origin === "FOREIGN_ALL" && !ownership;
-    if ((ownership || origin) && !implicitForeignOnly) {
-      let label = "性质: ";
-      if (isForeignOriginFilter(origin)) label += foreignOriginLabel(origin, locale);
-      else if (ownership === "state") label += "央企/国企";
-      else if (ownership === "joint") label += "合资";
-      else if (ownership === "private" && origin === "CN") label += "民企";
-      else if (ownership === "private") label += "民营 / 私企";
-      else if (ownership === "dispersed") label += "分散持股";
-      else if (ownership === "unknown") label += "待核实";
-      else if (origin) label += countryName(origin);
-      else label += ownership;
+    if (explicitOrigin) {
+      list.push({
+        key: "origin",
+        label: `${t("控股来源", "Controller")} · ${foreignOriginLabel(explicitOrigin, locale)}`,
+        onClear: () => setOrigin(""),
+      });
+    }
+    if (ownership) {
+      const labels: Record<string, string> = {
+        state: t("央企 / 国企", "State-owned"),
+        joint: t("合资", "Joint venture"),
+        private: t("民营 / 私企", "Private"),
+        dispersed: t("分散持股", "Dispersed ownership"),
+        unknown: t("待核实", "Unverified"),
+      };
       list.push({
         key: "ownership",
-        label,
-        onClear: () => {
-          setOwnership("");
-          setOrigin(mncView === "china-mnc" || mncView === "remote-apac" ? "FOREIGN_ALL" : "");
-        },
+        label: `${t("企业性质", "Ownership")} · ${labels[ownership] ?? ownership}`,
+        onClear: () => setOwnership(""),
       });
     }
     if (employmentSignalFilter) {
@@ -144,9 +170,10 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
         onClear: () => setEmploymentSignalFilter(""),
       });
     }
-    if (hybridOnly) list.push({ key: "hybridOnly", label: t("混合办公", "Hybrid"), onClear: () => setHybridOnly(false) });
+    if (hybridOnly) list.push({ key: "hybridOnly", label: t("JD 明示混合办公", "Hybrid in posting"), onClear: () => setHybridOnly(false) });
     if (englishEnvOnly) list.push({ key: "englishEnvOnly", label: t("英文环境", "English env"), onClear: () => setEnglishEnvOnly(false) });
     if (rndCenterOnly) list.push({ key: "rndCenterOnly", label: t("研发中心", "R&D center"), onClear: () => setRndCenterOnly(false) });
+    if (source) list.push({ key: "source", label: t("指定信息源", "Selected source"), onClear: () => setSource("") });
     if (platformFilter) {
       const opt = PLATFORM_FILTER_OPTIONS.find(([k]) => k === platformFilter);
       list.push({ key: "platform", label: `平台: ${opt ? opt[1] : platformFilter}`, onClear: () => setPlatformFilter("") });
@@ -154,6 +181,14 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     if (salaryFilter) {
       const opt = SALARY_FILTER_OPTIONS.find(([k]) => k === salaryFilter);
       list.push({ key: "salary", label: `薪资: ${opt ? opt[1] : salaryFilter}`, onClear: () => setSalaryFilter("") });
+    }
+    if (salaryMin || salaryMax) {
+      const range = salaryMin && salaryMax ? salaryMin + "–" + salaryMax : salaryMin ? "≥ " + salaryMin : "≤ " + salaryMax;
+      list.push({ key: "salaryRange", label: t("年薪 " + range + " 万元", "Annual pay " + range + " × 10k CNY"),
+        onClear: () => { setSalaryMin(""); setSalaryMax(""); } });
+    }
+    if (maxKm && !distanceFilter) {
+      list.push({ key: "distance", label: t("直线距离 ≤ ", "Distance ≤ ") + maxKm + " km", onClear: () => setMaxKm("") });
     }
     if (distanceFilter) {
       const opt = DISTANCE_FILTER_OPTIONS.find(([k]) => k === distanceFilter);
@@ -165,9 +200,9 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     }
     return list;
   }, [
-    aiPenetratedOnly, mncView, handleSelectMncView, ownership, origin, locale,
+    aiPenetratedOnly, weekendsOff, littleTravel, mncView, handleSelectMncView, ownership, explicitOrigin, locale, customConditions,
     employmentSignalFilter, hybridOnly, englishEnvOnly, rndCenterOnly,
-    platformFilter, salaryFilter, distanceFilter, pubFilter, t,
+    source, platformFilter, salaryFilter, salaryMin, salaryMax, maxKm, distanceFilter, pubFilter, t,
   ]);
 
   const activeFilterCount = activeFilterPills.length;
@@ -200,10 +235,6 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     };
   }, [mode, chinaSelection, theme]);
 
-  const resumeMatchActive = Boolean(
-    resumeMatchQuery && text.trim().toLowerCase() === resumeMatchQuery.toLowerCase(),
-  );
-
   function showTemporaryPrefillNotice(message: string, ms: number) {
     setPrefillNotice(message);
     if (prefillTimer.current) clearTimeout(prefillTimer.current);
@@ -232,7 +263,17 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     showTemporaryPrefillNotice(`已参考当前简历自动填入：${resumePrefill.summaryLabel}`, 4000);
   }
 
+  function expandWorkRegion(next: "global" | "domestic") {
+    setMode(next);
+    setCountry("");
+    setRegion("");
+    setRegionText("");
+    setChinaSelection({});
+    setAdminBoundary(null);
+  }
+
   function clearNarrowRoleFilters(keyword: string) {
+    setCustomConditions(DEFAULT_ATLAS_CUSTOM_CONDITIONS);
     setMncView("");
     setOrigin("");
     setOwnership("");
@@ -245,6 +286,10 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     setDistanceFilter("");
     setPubFilter("");
     setEmploymentSignalFilter("");
+    setWeekendsOff(false);
+    setLittleTravel(false);
+    setMatchProfile(false);
+    setSavedOnly(false);
     setHybridOnly(false);
     setEnglishEnvOnly(false);
     setRndCenterOnly(false);
@@ -253,6 +298,7 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
   }
 
   function resetCoreFilters() {
+    setCustomConditions(DEFAULT_ATLAS_CUSTOM_CONDITIONS);
     setText("");
     setCountry("");
     setRegion("");
@@ -274,24 +320,28 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     setDistanceFilter("");
     setPubFilter("");
     setEmploymentSignalFilter("");
+    setWeekendsOff(false);
+    setLittleTravel(false);
+    setMatchProfile(false);
+    setSavedOnly(false);
     setHybridOnly(false);
     setEnglishEnvOnly(false);
     setRndCenterOnly(false);
     setAiPenetratedOnly(false);
   }
 
-  const searchFilterCount = activeFilterCount + Number(Boolean(source)) + Number(Boolean(salaryMin || salaryMax))
-    + Number(Boolean(maxKm && !distanceFilter)) + Number(Boolean(region))
+  const searchFilterCount = activeFilterCount + Number(Boolean(region))
     + Number(includeUnclassified && mode === "domestic" && !chinaFilter.selectedProvince);
 
   return {
     resumePrefill,
-    resumeMatchQuery,
+    matchProfile, setMatchProfile, savedOnly, setSavedOnly,
+    weekendsOff, setWeekendsOff, littleTravel, setLittleTravel,
     resumeSkillChips,
-    resumeMatchActive,
     prefillNotice,
     showTemporaryPrefillNotice,
     applyResumePrefill,
+    expandWorkRegion,
     mode,
     setMode,
     text,
@@ -305,6 +355,9 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     chinaSelection,
     setChinaSelection,
     adminBoundary,
+    customConditions,
+    setCustomConditions,
+    explicitOrigin,
     origin,
     setOrigin,
     ownership,
@@ -319,6 +372,7 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     setMaxKm,
     includeUnclassified,
     setIncludeUnclassified,
+    requestedSort,
     sort,
     setSort,
     direction,

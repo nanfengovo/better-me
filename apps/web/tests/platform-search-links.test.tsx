@@ -21,12 +21,14 @@ function render(patch: Partial<Props> = {}) {
 afterEach(() => { mock.restoreAll(); dom.document.body.replaceChildren(); });
 after(() => { hooks.deregister(); dom.happyDOM.abort(); });
 
-test("collapsed original-site search renders seven encoded links and no collection or network effect", () => {
+test("collapsed original-site search renders eight encoded Shanghai links and no collection or network effect", () => {
   const fetcher = mock.method(globalThis, "fetch", async () => { throw new Error("Rendering cannot fetch jobs"); });
   let reads = 0;
   const document = render({ onOpenSingleJob: () => { reads++; } });
   assert.equal(document.querySelector("details")!.hasAttribute("open"), false);
-  assert.equal(document.querySelectorAll("a").length, 7);
+  assert.equal(document.querySelectorAll("a").length, 8);
+  const zhaopin = document.querySelector('[data-platform-search="zhaopin"] a')!;
+  assert.equal(new URL(zhaopin.getAttribute("href")!).searchParams.get("jl"), "538");
   assert.match(document.body.textContent!, /打开原站搜索；尚未采集到地图/);
   assert.match(document.body.textContent!, /BOSS 当前仅核对搜索参数/);
   assert.match(document.body.textContent!, /读取 \/ 收藏单个岗位/);
@@ -79,7 +81,7 @@ test("country-only CN retains nationwide platform mappings and empty scope discl
 test("empty keywords allow browsing the selected region and invalid keywords remain rejected", () => {
   for (const keyword of ["", "  "]) {
     const document = render({ keyword });
-    assert.equal(document.querySelectorAll("a").length, 7);
+    assert.equal(document.querySelectorAll("a").length, 8);
     assert.match(document.body.textContent!, /按所选地区浏览岗位/);
   }
   for (const keyword of ["C#\n开发", "x".repeat(301)]) {

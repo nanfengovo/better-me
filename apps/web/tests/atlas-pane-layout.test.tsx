@@ -56,8 +56,8 @@ test("embedded workspace width chooses desktop columns even below the former 120
   assert.equal(observers[0]!.element, dom.document.querySelector("section"));
   // Closing another app panel changes the container without a window resize event.
   width = 899; await act(async () => observers[0]!.notify()); assert.equal(layout(), "medium");
-  width = 600; await act(async () => observers[0]!.notify()); assert.equal(layout(), "medium");
-  width = 599; await act(async () => observers[0]!.notify()); assert.equal(layout(), "narrow");
+  width = 740; await act(async () => observers[0]!.notify()); assert.equal(layout(), "medium");
+  width = 739; await act(async () => observers[0]!.notify()); assert.equal(layout(), "narrow");
   dom.innerWidth = 1600; width = 390;
   await act(async () => observers[0]!.notify()); assert.equal(layout(), "narrow", "a wide browser does not turn a phone-sized embedded panel into a desktop");
   width = 900; await act(async () => observers[0]!.notify()); assert.equal(layout(), "wide");

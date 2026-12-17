@@ -1,0 +1,147 @@
+.atlas-journey .atlas-saved-filters {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+}
+.atlas-workspace.atlas-journey .atlas-saved-filters > :is(.atlas-saved-manage, .atlas-saved-picker) {
+  min-height: 30px;
+  height: auto;
+  padding: 4px 9px;
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.4;
+  color: var(--atlas-muted);
+  border: 1px solid var(--atlas-rule);
+  border-radius: 8px;
+  background-color: var(--journey-paper);
+  box-shadow: none;
+}
+.atlas-workspace.atlas-journey .atlas-saved-filters > .atlas-saved-picker {
+  flex: 1 1 auto;
+  max-width: clamp(102px, 13vw, 168px);
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  width: auto;
+}
+.atlas-workspace.atlas-journey .atlas-saved-filters > .atlas-saved-manage {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 5px;
+}
+.atlas-workspace.atlas-journey .atlas-saved-picker + .atlas-saved-manage { padding-inline: 7px; }
+.atlas-workspace.atlas-journey .atlas-saved-filters > .atlas-saved-picker[data-selected=true],
+.atlas-workspace.atlas-journey .atlas-saved-filters > .atlas-saved-manage:is(:hover,[aria-expanded=true]) {
+  color: var(--atlas-action);
+  border-color: color-mix(in srgb, var(--atlas-action) 43%, transparent);
+  background-color: var(--atlas-tint);
+}
+.atlas-workspace.atlas-journey .atlas-saved-filters :is(button, select, input):focus-visible {
+  outline: 2px solid var(--atlas-action);
+  outline-offset: 2px;
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog { text-align: start; white-space: normal; }
+.atlas-saved-dialog .atlas-settings-dialog-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--journey-paper);
+}
+.atlas-saved-dialog .atlas-settings-dialog-body { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.atlas-saved-dialog .atlas-saved-current {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--atlas-alt);
+  border-radius: 12px;
+  border: 1px solid var(--atlas-rule);
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-settings-dialog-body h3 {
+  font-size: 14px; font-weight: 640; margin: 0; line-height: 1.55; color: var(--journey-ink);
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-settings-dialog-body p,
+.atlas-saved-dialog .atlas-saved-current small {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 440;
+  line-height: 1.65;
+  color: var(--atlas-muted);
+  overflow-wrap: anywhere;
+}
+.atlas-saved-dialog :is(.atlas-saved-actions, .atlas-saved-editor, .atlas-saved-name) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-saved-editor input {
+  flex: 1 1 168px;
+  background: var(--journey-paper);
+  color: var(--journey-ink);
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-settings-dialog-body button {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 5px 10px; min-height: 32px; height: auto; border-radius: 8px;
+  font-size: 12px; font-weight: 560; border: 1px solid var(--atlas-rule);
+  color: var(--journey-ink); background: var(--journey-paper);
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-settings-dialog-body button.is-action {
+  background: var(--atlas-tint);
+  color: var(--atlas-action);
+  border-color: color-mix(in srgb, var(--atlas-action) 25%, transparent);
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-settings-dialog-body button:not(:disabled):hover {
+  border-color: var(--atlas-action);
+}
+.atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-settings-dialog-body button.is-danger,
+.atlas-workspace.atlas-journey .atlas-saved-filters .atlas-saved-issue[role=alert] {
+  color: var(--color-danger, #b64832);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.atlas-journey .atlas-saved-filters > .atlas-saved-issue { max-width: 18em; white-space: normal; }
+.atlas-saved-dialog .atlas-saved-list {
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding: 0;
+}
+.atlas-saved-dialog .atlas-saved-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--atlas-rule);
+  border-radius: 12px;
+}
+.atlas-saved-dialog .atlas-saved-list li[data-selected=true] { border-color: var(--atlas-action); }
+.atlas-saved-dialog .atlas-saved-name strong { color: var(--journey-ink); font-weight: 620; font-size: 14px; overflow-wrap: anywhere; }
+.atlas-saved-dialog .atlas-saved-name span {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  border-radius: 5px;
+  font-size: 11.5px;
+  color: var(--atlas-action);
+  background: var(--atlas-tint);
+  padding: 2px 6px;
+}
+.atlas-saved-dialog .atlas-saved-actions span { font-size: 12px; flex: 1 1 168px; }
+.atlas-saved-dialog .atlas-saved-status:empty { display: none; }
+@media (max-width: 520px) {
+  .atlas-saved-dialog .atlas-settings-dialog-body { padding: 12px; }
+  .atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-saved-editor input { flex-basis: 100%; }
+  .atlas-saved-dialog .atlas-saved-editor button { flex-grow: 1; }
+}
+@media (pointer: coarse) {
+  .atlas-workspace.atlas-journey .atlas-saved-dialog .atlas-settings-dialog-body button,
+  .atlas-workspace.atlas-journey .atlas-saved-filters > :is(.atlas-saved-manage, .atlas-saved-picker) { min-height: 40px; }
+}

@@ -20,10 +20,10 @@ const fixture = `
     </div></li></ol>
     <aside class="atlas-results is-live-source-results">
       <section class="atlas-harvest-progress" data-state="attention">
-        <div class="atlas-harvest-progress-heading"><span class="atlas-harvest-progress-indicator"></span><div class="atlas-harvest-progress-copy"><strong>部分来源需要处理</strong></div><dl class="atlas-harvest-progress-summary"><div><dt>发现</dt><dd>1539</dd></div><div><dt>已保存</dt><dd>85</dd></div></dl></div>
+        <header class="atlas-harvest-progress-heading"><span class="atlas-harvest-progress-indicator"></span><div class="atlas-harvest-progress-copy"><strong>部分来源需要处理</strong></div><dl class="atlas-harvest-progress-summary"><div><dt>发现</dt><dd>1539</dd></div><div><dt>已保存</dt><dd>85</dd></div></dl><div class="atlas-harvest-actions"><button>继续采集</button></div></header>
         <ul class="atlas-harvest-issues"><li class="atlas-harvest-issue"><span class="atlas-harvest-issue-source">猎聘</span><div class="atlas-harvest-issue-copy"><p class="atlas-harvest-issue-reason">页面没有切换成功</p></div></li></ul>
         <p class="atlas-harvest-issue-advice">已保存的岗位不受影响，可稍后继续。</p>
-        <div class="atlas-harvest-footer"><details class="atlas-harvest-progress-details"><summary>原因与处理详情<small>来源回执</small></summary><ul class="atlas-harvest-issue-details"><li><strong>猎聘 · 页面未切换</strong><p>页面没有确认切换成功</p><details><summary>原始诊断</summary><ul><li>page changed: false</li></ul></details></li></ul><p class="atlas-harvest-progress-message">已保留本轮结果</p></details><div class="atlas-harvest-actions"><button>继续采集</button></div></div>
+        <div class="atlas-harvest-footer"><details class="atlas-harvest-progress-details"><summary>原因与处理详情<small>来源回执</small></summary><ul class="atlas-harvest-issue-details"><li><strong>猎聘 · 页面未切换</strong><p>页面没有确认切换成功</p><details><summary>原始诊断</summary><ul><li>page changed: false</li></ul></details></li></ul><p class="atlas-harvest-progress-message">已保留本轮结果</p></details></div>
       </section>
       <details class="atlas-background-enrichment"><summary class="atlas-background-enrichment-heading"><strong>后台补全</strong><span class="atlas-background-enrichment-activity">自动处理中</span></summary><dl><div><dt>待处理</dt><dd>3</dd></div></dl><p class="atlas-background-enrichment-note">无来源真实坐标，不生成办公点。</p></details>
       <div class="atlas-job-list"><button class="atlas-job-card"><span class="atlas-company-line">真实公司</span><strong>高级软件工程师</strong><span class="atlas-job-meta">上海市</span><span class="atlas-job-salary">20–30万</span><div class="atlas-job-card-tags"><span class="atlas-badge-platform">猎聘</span><span class="atlas-job-classification">民营</span></div></button></div>
@@ -131,14 +131,15 @@ test("indexed results keep their existing scroll ownership and page geometry", a
   } finally { await before.dom.happyDOM.close(); await after.dom.happyDOM.close(); }
 });
 
-test("collection header and closed footer share rows without reducing text or native disclosure semantics", async () => {
+test("collection actions wrap with the header, keeping the full footer for native receipt disclosure", async () => {
   const { dom, css } = setup(1440);
   try {
     assert.notEqual(css(".atlas-harvest-progress-summary").flexBasis, "100%", "confirmed counts must not force an extra full-width row");
     assert.equal(css(".atlas-harvest-progress-summary").marginTop, "0px");
-    assert.equal(css(".atlas-harvest-footer").display, "grid");
-    assert.match(css(".atlas-harvest-footer").gridTemplateColumns, /1fr.*auto/);
-    assert.equal(css(".atlas-harvest-footer > .atlas-harvest-actions").marginTop, "0px");
+    assert.equal(css(".atlas-harvest-progress-heading").display, "flex");
+    assert.equal(css(".atlas-harvest-progress-heading").flexWrap, "wrap");
+    assert.equal(css(".atlas-harvest-progress-heading > .atlas-harvest-actions").marginTop, "0px");
+    assert.equal(css(".atlas-harvest-footer").display, "block");
     assert.equal(css(".atlas-harvest-footer > .atlas-harvest-progress-details").marginTop, "0px");
     assert.notEqual(css(".atlas-harvest-progress-details").display, "contents", "native details must continue owning its collapsed contents");
     const details = dom.document.querySelector(".atlas-harvest-progress-details")!;

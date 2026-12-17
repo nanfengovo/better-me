@@ -18,6 +18,7 @@ import type { AgentTaskView } from "../components/AgentTaskNavigation";
 import type { TrainingRequirementSelection } from "../components/CareerTrainingPanel";
 import type { DrawerJobContext } from "../components/JdMatchDrawer";
 import type { OpportunitySeed } from "../components/OpportunityWorkspace";
+import type { JobSearchLaunch } from "../components/JobSearchConversation";
 import type { ResumeDiscoverySelection } from "../components/ResumeJobDiscoveryDialog";
 import type { JdSelectionState } from "../components/GlobalWorkspaceOverlays";
 import type { ResumeTextReference } from "../services/agent-client";
@@ -138,9 +139,10 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
     fileInputRef,
   } = params;
 
-  const [agentNavigation, setAgentNavigation] = useState<{ view: AgentTaskView; id: number; trainingRequirement?: TrainingRequirementSelection }>();
+  const [agentNavigation, setAgentNavigation] = useState<{ view: AgentTaskView; id: number; trainingRequirement?: TrainingRequirementSelection; origin?: "atlas" }>();
   const [mockInterviewTrainingSeed, setMockInterviewTrainingSeed] = useState<TrainingMockInterviewSource>();
-  const [jobSearch, setJobSearch] = useState<{ initialMessage?: string }>();
+  const [jobSearch, setJobSearch] = useState<JobSearchLaunch>();
+  const [atlasFocus, setAtlasFocus] = useState<{ opportunityId: string; requestId: string }>();
   const [opportunitySeed, setOpportunitySeed] = useState<OpportunitySeed | null>(null);
   const [opportunityFocus, setOpportunityFocus] = useState<{ jobId: string; target?: OpportunityActionTarget }>();
   const [writingFocus, setWritingFocus] = useState<{ key: string; experienceId?: string; locale: "zh" | "en"; requestId: number } | null>(null);
@@ -222,15 +224,21 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
   }, [setPage]);
 
   const openJobSearch = useCallback((initialMessage?: string) => setJobSearch({ initialMessage }), []);
-  const openAgentWorkspace = useCallback((job?: DrawerJobContext) => {
+  const openAtlasJobSearch = useCallback((initialDraft?: string) => {
+    setJobSearch(typeof initialDraft === "string" && initialDraft.trim() ? { initialDraft } : {});
+  }, []);
+  const openAgentWorkspace = useCallback((job?: DrawerJobContext, origin?: "atlas") => {
     preloadWorkspacePage("agent");
     if (job) {
       setAgentDrawerJob(job);
       setAgentMode("advisor");
-      setAgentNavigation(previous => ({ view: "job", id: (previous?.id ?? 0) + 1 }));
+      setAgentNavigation(previous => ({ view: "job", id: (previous?.id ?? 0) + 1, ...(origin && { origin }) }));
     }
     setPage("agent");
   }, [setAgentDrawerJob, setAgentMode, setPage]);
+  const dismissAtlasAgentNavigation = useCallback((id: number) => {
+    setAgentNavigation(current => current?.origin === "atlas" && current.id === id ? undefined : current);
+  }, []);
 
   const openGrowthRequirement = useCallback((job: DrawerJobContext, quote: string, itemId: string) => {
     setIsJdMatchOpen(false);
@@ -300,17 +308,27 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
   const handleFocusOpportunityConsumed = useCallback(() => setOpportunityFocus(undefined), []);
   const handleOpenJdModal = useCallback(() => { commitPendingUpdate(); setIsJdMatchOpen(true); }, [commitPendingUpdate, setIsJdMatchOpen]);
   const handleOpenOpportunitySources = useCallback(() => navigatePage("opportunities"), [navigatePage]);
+  const handleOpenOpportunityOnAtlas = useCallback((opportunityId: string) => {
+    setAtlasFocus({ opportunityId, requestId: crypto.randomUUID() });
+    navigatePage("atlas");
+  }, [navigatePage]);
+  const handleAtlasFocusConsumed = useCallback((requestId: string) => {
+    setAtlasFocus(current => current?.requestId === requestId ? undefined : current);
+  }, []);
+  const handleViewAtlasOpportunity = useCallback((jobId: string) => {
+    emitShellEvent("betterme:open-opportunity", { jobId });
+  }, []);
   const handleOpenJobSearchBlank = useCallback(() => openJobSearch(), [openJobSearch]);
   const handleOpenMicroApp = useCallback((app: Parameters<typeof emitShellEvent>[1]) => { emitShellEvent("betterme:open-micro-app", app as never); }, []);
   const handleAnalyzeOpportunityRecord = useCallback(
-    (job: Parameters<typeof opportunityDecisionCareerJob>[0] & { location: { city?: string; region?: string }; salaryText?: string }) => {
+    (job: Parameters<typeof opportunityDecisionCareerJob>[0] & { location: { city?: string; region?: string }; salaryText?: string }, origin?: "atlas") => {
       selectJobBase(job.id);
       openAgentWorkspace({
         ...opportunityDecisionCareerJob(job),
         opportunityId: job.id,
-        location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
+        location: [...new Set([job.location.city, job.location.region].filter(Boolean))].join(" · ") || undefined,
         salary: job.salaryText || undefined,
-      });
+      }, origin);
     },
     [openAgentWorkspace, selectJobBase],
   );
@@ -348,16 +366,22 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
     (item: AtlasJobAction) => {
       const { library, error } = peekOpportunityLibrary();
       const existing = item.opportunityId ? library.jobs.find(row => row.id === item.opportunityId)
+        : item.atlasLinkChecked === true ? undefined
         : findMatchingOpportunity(library.jobs, { sourceJobId: item.sourceJobId, sourcePlatform: item.platform, sourceUrl: item.url });
       if (item.opportunityId && (!existing || error)) {
         setActionError(error ?? t("原岗位已移除，请重新读取机会库。", "The saved job was removed. Reload your opportunities."));
         return;
       }
-      if (existing && (item.opportunityId || existing.description === item.text && existing.title === item.jobTitle && existing.company === item.company)) {
-        handleAnalyzeOpportunityRecord(existing);
+      if (existing && existing.description === item.text && existing.title === item.jobTitle && existing.company === item.company) {
+        handleAnalyzeOpportunityRecord(existing, "atlas");
         return;
       }
-      openAgentWorkspace({ id: item.sourceJobId, title: item.jobTitle, company: item.company, description: item.text, sourceUrl: item.url, sourcePlatform: item.platform });
+      if (item.opportunityId) {
+        setActionError(t("已保存的岗位内容已变更，请重新读取机会库后再分析。", "The saved posting changed. Reload your opportunities before analyzing it."));
+        return;
+      }
+      openAgentWorkspace({ id: item.sourceJobId, ...(item.sourceSnapshotId ? { sourceSnapshotId: item.sourceSnapshotId } : {}),
+        title: item.jobTitle, company: item.company, description: item.text, sourceUrl: item.url, sourcePlatform: item.platform }, "atlas");
     },
     [openAgentWorkspace, handleAnalyzeOpportunityRecord, setActionError, t],
   );
@@ -387,7 +411,7 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
         id: job.id,
         title: job.title,
         company: job.company,
-        location: [job.location.city, job.location.region].filter(Boolean).join(" · ") || undefined,
+        location: [...new Set([job.location.city, job.location.region].filter(Boolean))].join(" · ") || undefined,
         salary: job.salaryText || undefined,
         description: job.description,
         sourceUrl: job.sourceUrl || undefined,
@@ -487,9 +511,15 @@ export function useAppNavigationAndShortcuts(params: UseAppNavigationAndShortcut
 
   return {
     agentNavigation,
+    dismissAtlasAgentNavigation,
     mockInterviewTrainingSeed,
     jobSearch,
     setJobSearch,
+    atlasFocus,
+    openAtlasJobSearch,
+    handleOpenOpportunityOnAtlas,
+    handleAtlasFocusConsumed,
+    handleViewAtlasOpportunity,
     opportunitySeed,
     setOpportunitySeed,
     focusedOpportunityId: opportunityFocus?.jobId,

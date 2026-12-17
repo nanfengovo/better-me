@@ -153,9 +153,23 @@ function unscrolledTop(element: HTMLElement, top = element.getBoundingClientRect
   return result;
 }
 
+/** The legend can wrap or expand. Relative edges include flex gaps and stay stable on scroll and resize. */
+function trailingSpace(workbench: HTMLElement): number {
+  const bottom = workbench.getBoundingClientRect().bottom;
+  let end = bottom;
+  for (let sibling = workbench.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+    const rect = sibling.getBoundingClientRect();
+    if (!rect.height) continue;
+    const style = window.getComputedStyle(sibling);
+    if (style.position === "absolute" || style.position === "fixed") continue;
+    end = Math.max(end, rect.bottom + (Number.parseFloat(style.marginBottom) || 0));
+  }
+  return end - bottom;
+}
+
 /** Owns only presentation. Child nodes keep their keys/instances; no job/query dependencies. */
-export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layout, active = true, empty = false, modalSuspended = false, onCloseDetail, detailKey, mapFocusKey, pickingOnMap = false }: {
-  map: ReactNode; jobs: ReactNode; detail: ReactNode; paneStatus?: ReactNode; hasDetail: boolean;
+export function AtlasWorkbench({ map, jobs, detail, scopeBar, paneStatus, hasDetail, layout, active = true, empty = false, modalSuspended = false, onCloseDetail, detailKey, mapFocusKey, pickingOnMap = false }: {
+  map: ReactNode; jobs: ReactNode; detail: ReactNode; scopeBar?: ReactNode; paneStatus?: ReactNode; hasDetail: boolean;
   layout: AtlasPaneLayout; active?: boolean; empty?: boolean; modalSuspended?: boolean;
   onCloseDetail?: () => void; detailKey?: string | number; mapFocusKey?: string; pickingOnMap?: boolean;
 }) {
@@ -177,7 +191,7 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
   const [focused, setFocused] = useState<WorkbenchPaneId | null>(null);
   const [status, setStatus] = useState("");
   const [saveFailed, setSaveFailed] = useState(false);
-  const [mobileView, setMobileView] = useState<"map" | "jobs">("map");
+  const [mobileView, setMobileView] = useState<"map" | "jobs">(scopeBar ? "jobs" : "map");
   const [detailHidden, setDetailHidden] = useState(false);
   const [canPresentDetail, setCanPresentDetail] = useState(false);
   const narrow = layout === "narrow";
@@ -197,6 +211,35 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
       setMobileView("jobs");
     }
   }, [pickingOnMap, narrow]);
+  // On phones the desktop window can be shorter than the Atlas workspace.
+  // Reveal the switcher and map together, without moving the page during zoom.
+  useLayoutEffect(() => {
+    const area = grid.current;
+    if (!area || !active || !narrow || mobileView !== "map") return;
+    const tabs = area.parentElement?.querySelector<HTMLElement>(".atlas-mobile-views");
+    const port = [area.closest<HTMLElement>(".atlas-workspace"), area.closest<HTMLElement>(".os-window-content")]
+      .find((el): el is HTMLElement => !!el && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1);
+    if (!tabs || !port) return;
+    const original = port.scrollTop;
+    let aligned: number | undefined;
+    const reveal = () => {
+      if (port.scrollTop !== (aligned ?? original)) return;
+      const frame = port.getBoundingClientRect();
+      const surface = area.querySelector<HTMLElement>(".atlas-map-card") ?? area;
+      const top = tabs.getBoundingClientRect().top;
+      if (!frame.height || (top >= frame.top && surface.getBoundingClientRect().bottom <= Math.min(window.innerHeight, frame.bottom))) return;
+      const scale = port.offsetHeight ? frame.height / port.offsetHeight : 1;
+      port.scrollTop += (top - frame.top) / scale - port.clientTop;
+      aligned = port.scrollTop;
+    };
+    reveal();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(reveal) : undefined;
+    observer?.observe(port);
+    return () => {
+      observer?.disconnect();
+      if (aligned !== undefined && port.scrollTop === aligned) port.scrollTop = original;
+    };
+  }, [active, narrow, mobileView]);
   const wantsMobileDetail = narrow && active && hasDetail && !detailHidden && !modalSuspended;
   useLayoutEffect(() => {
     if (!wantsMobileDetail) {
@@ -215,7 +258,9 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
   const columns = !focused && preferences.arrangement !== "rows" && layout !== "narrow"
     && width >= visible.reduce((n,id)=>n+PANE_MIN_WIDTH[id],0) + SPLITTER_SIZE * (visible.length-1);
   const sizes = allocatePaneSizes(visible, preferences.weights, width);
-  const height = preferences.height ?? automaticHeight;
+  // In a tablet split, a wrapped legend can otherwise displace the entire first result.
+  // Keep the normal workbench minimum and let the outer workspace scroll to the legend.
+  const height = preferences.height ?? (layout === "medium" && columns ? Math.max(520, automaticHeight) : automaticHeight);
   const content = { map, jobs, detail: narrow ? null : detail };
   const icons = { map: MapIcon, jobs: List, detail: FileText };
 
@@ -304,7 +349,8 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
         ? rect.top - portRect.top - scrollport.clientTop + scrollport.scrollTop
         : unscrolledTop(element, rect.top);
       const handle = element.parentElement?.querySelector<HTMLElement>(":scope > .atlas-workbench-height");
-      const nextHeight = Math.max(280, Math.min(1400, available - offset - cachedPaddingBottom - (handle?.getBoundingClientRect().height ?? 0)));
+      const footer = scrollport && element.parentElement?.parentElement === scrollport ? trailingSpace(element.parentElement) : 0;
+      const nextHeight = Math.max(280, Math.min(1400, available - offset - cachedPaddingBottom - footer - (handle?.getBoundingClientRect().height ?? 0)));
       setAutomaticHeight(previous => previous === nextHeight ? previous : nextHeight);
     };
     const scheduleMeasure = (refreshPadding = false) => {
@@ -325,17 +371,20 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(onResizeEvent) : undefined;
     observer?.observe(element);
     if (scrollport) observer?.observe(scrollport);
-    // Header/filter disclosures can move the grid without resizing it. Observe
-    // those layout owners, not job rows, map content or scroll events.
-    const observePrecedingSiblings = () => {
+    // Headers, filters and the footer can change the available space without
+    // resizing the grid. Keep observation outside job rows and map content.
+    const observeLayoutSiblings = () => {
       for (let node: HTMLElement | null = element; node && node !== scrollport; node = node.parentElement) {
         for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) observer?.observe(sibling);
+        if (scrollport && node.parentElement === scrollport) {
+          for (let sibling = node.nextElementSibling; sibling; sibling = sibling.nextElementSibling) observer?.observe(sibling);
+        }
         if (!scrollport && node === element.parentElement) break;
       }
     };
-    observePrecedingSiblings();
+    observeLayoutSiblings();
     const childObserver = scrollport && typeof MutationObserver === "function"
-      ? new MutationObserver(() => { observePrecedingSiblings(); scheduleMeasure(false); })
+      ? new MutationObserver(() => { observeLayoutSiblings(); scheduleMeasure(false); })
       : undefined;
     if (scrollport) childObserver?.observe(scrollport, { childList: true });
     const handle = element.parentElement?.querySelector<HTMLElement>(":scope > .atlas-workbench-height");
@@ -468,11 +517,13 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
   }
 
   return <div className="atlas-workbench" data-mobile={narrow || undefined} data-arrangement={columns ? "columns" : "rows"} data-focused={narrow ? "" : focused ?? ""}>
+    {narrow && scopeBar}
     {narrow && <div className="atlas-mobile-views" role="group" aria-label="地图与列表切换">
       <button type="button" aria-pressed={mobileView === "jobs"} aria-controls={prefix+"-jobs"} onClick={() => setMobileView("jobs")}><List size={15} aria-hidden="true" />岗位列表</button>
       <button type="button" aria-pressed={mobileView === "map"} aria-controls={prefix+"-map"} onClick={() => setMobileView("map")}><MapIcon size={15} aria-hidden="true" />查看地图</button>
     </div>}
     <div className="atlas-workbench-toolbar" hidden={narrow} role="group" aria-label={t("工作区布局", "Workbench layout")}>
+      {!narrow && scopeBar}
       <span><LayoutGrid size={14} aria-hidden="true" />{t("工作区", "Workbench")}</span>
       <div className="atlas-workbench-presets">
         {(["balanced","map","reading"] as const).map(preset=><button key={preset} type="button" disabled={preset==="reading"&&!hasDetail}
@@ -486,7 +537,7 @@ export function AtlasWorkbench({ map, jobs, detail, paneStatus, hasDetail, layou
         <Columns3 size={13.5} aria-hidden="true" />{preferences.arrangement==="rows" ? t("恢复并排", "Side by side") : t("上下排列", "Stack panes")}
       </button>
       <button type="button" aria-label={t("还原默认工作区布局", "Reset workbench layout")} title={t("还原默认布局", "Reset layout")}
-        onClick={()=>{setFocused(null);commit(defaultWorkbenchLayout(),t("已还原默认布局", "Default layout restored"));}}><RotateCcw size={13.5} aria-hidden="true" /></button>
+        onClick={()=>{setFocused(null);commit(defaultWorkbenchLayout(),t("已还原默认布局", "Default layout restored"));}}><RotateCcw size={13.5} aria-hidden="true" /><span className="atlas-reset-layout-label">{t("还原布局","Reset")}</span></button>
       {saveFailed && <small role="status">{t("布局暂未保存，当前仍可调整", "Layout could not be saved; changes still work")}</small>}
     </div>
     <p id={prefix+"-help"} className="atlas-workbench-sr">{t("拖动模块标题旁的手柄换位，或用 Alt 加方向键移动。拖动分隔条调整大小，Escape 取消。", "Drag a pane handle to reorder, or use Alt plus arrow keys. Drag separators to resize. Escape cancels.")}</p>

@@ -1,6 +1,6 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
-import { CompanyColorConfigSchema, getDefaultCompanyColorConfig, type CompanyColorConfig, type QueryOptions } from "@better-me/opportunities";
+import { CompanyColorConfigSchema, getDefaultCompanyColorConfig, type CompanyColorConfig, type JobQuery, type QueryOptions } from "@better-me/opportunities";
 import { ATLAS_BASEMAPS } from "./prototypes/basemaps";
 import { COLOR_KEY } from "./atlas-filter-presets";
 import { clearAtlasDevAutoConnectSuppressed } from "./dev-index-bootstrap";
@@ -43,8 +43,8 @@ type AtlasSettingsModalBodyProps = {
   setHomeError: Dispatch<SetStateAction<string>>;
   setMaxKm: Dispatch<SetStateAction<string>>;
   setDistanceFilter: Dispatch<SetStateAction<string>>;
-  sort: "relevance" | "salary" | "distance" | "updated";
-  setSort: Dispatch<SetStateAction<"relevance" | "salary" | "distance" | "updated">>;
+  sort: JobQuery["sort"]["field"];
+  setSort: Dispatch<SetStateAction<JobQuery["sort"]["field"]>>;
   onClose: () => void;
   colors: CompanyColorConfig;
   setColors: Dispatch<SetStateAction<CompanyColorConfig>>;
@@ -115,7 +115,7 @@ export function AtlasSettingsModalBody({
           <button type="button" onClick={onDisconnect}>断开并清除会话连接</button>
         </div>
         {connectionError && <p role="alert" className="atlas-error">{connectionError}</p>}
-        <p className="atlas-small">读取公开岗位快照，在本页执行共享查询。家庭参照坐标不发送给服务。公网 HTTPS 页面连接本机可能需要浏览器本地网络授权；完整体验建议使用本机网页。</p>
+        <p className="atlas-small">连接后可读取岗位快照。使用服务端分页查询时，已设置的距离参照点会随查询发送到所连接的岗位服务。请仅连接可信服务。</p>
       </form>
     );
   }
@@ -133,7 +133,7 @@ export function AtlasSettingsModalBody({
         setHomeError("");
         onClose();
       }}>
-        <p>使用 WGS84 坐标计算直线距离，保存在当前浏览器，不发送给岗位服务。城市中心距离会标为估算；可选用快捷地标一键填入，或直接输入坐标。</p>
+        <p>参照点保存在本机。使用服务端分页查询时，WGS84 坐标会随查询发送至所连接的岗位服务。按办公坐标计算直线距离，城市参考不参与计算。</p>
         <div className="atlas-home-presets">
           <span style={{ fontSize: 11, color: "var(--color-ink-muted)", alignSelf: "center", marginRight: 4 }}>快捷地标：</span>
           {HOME_PRESETS.map((p) => (

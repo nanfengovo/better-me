@@ -111,7 +111,7 @@ export function PlatformSearchLinks({ keyword, regionText, countryCode, district
     )}
     {inline && reader}
     <ul className="atlas-platform-search-grid">
-      {searches.map(({ provider, request, error }) => <li key={provider.id} data-platform-search={provider.id}>
+      {searches.map(({ provider, request, error }) => <li key={provider.id} data-platform-search={provider.id} tabIndex={-1}>
         <strong>{provider.name}</strong>
         {request ? (
           <div className="atlas-platform-link-actions">

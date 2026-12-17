@@ -1,0 +1,53 @@
+.atlas-journey .atlas-custom-conditions {
+  container: atlas-conditions / inline-size;
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  border-block-start: 1px solid var(--atlas-rule);
+  padding-block: 8px;
+  color: var(--journey-ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.atlas-custom-conditions > summary { cursor: pointer; font-weight: 650; }
+.atlas-custom-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px 14px; margin-block: 8px; }
+@container atlas-conditions (min-width: 430px) {
+  .atlas-custom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container atlas-conditions (min-width: 430px) and (max-width: 635px) {
+  .atlas-custom-options { grid-column: 1 / -1; }
+}
+@container atlas-conditions (min-width: 1250px) {
+  .atlas-custom-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.atlas-journey .atlas-custom-grid > label, .atlas-custom-options, .atlas-custom-foot {
+  min-width: 0; display: flex; flex-direction: row; gap: 5px; align-items: center; flex-wrap: wrap;
+  color: var(--atlas-muted); font-size: 12px;
+}
+.atlas-journey .atlas-custom-grid > label {
+  display: grid;
+  grid-template-columns: 7em minmax(0, 1fr);
+  gap: 8px;
+}
+.atlas-journey .atlas-custom-grid > label > input {
+  width: 100%; min-width: 0; max-width: 100%; height: 32px; background: var(--journey-paper);
+  color: var(--journey-ink); border: 1px solid var(--atlas-rule); border-radius: 6px; padding-inline: 8px;
+}
+.atlas-custom-options > span { min-width: 5em; }
+@container atlas-conditions (max-width: 240px) {
+  .atlas-journey .atlas-custom-grid > label { grid-template-columns: 1fr; gap: 3px; }
+}
+.atlas-journey .atlas-custom-conditions button {
+  min-height: 29px; padding: 3px 7px; font-size: 12px; border-radius: 6px;
+  color: var(--journey-ink); background: var(--journey-paper); border: 1px solid var(--atlas-rule);
+}
+.atlas-journey .atlas-custom-conditions button:hover { border-color: var(--atlas-action); }
+.atlas-journey .atlas-custom-conditions button[aria-pressed=true] {
+  color: var(--atlas-action); background: var(--atlas-tint); border-color: currentColor;
+  font-weight: 650;
+}
+.atlas-journey .atlas-custom-conditions :is(input,summary,button):focus-visible { outline: 2px solid var(--atlas-action); outline-offset: 0; }
+.atlas-custom-foot > span { flex: 1 1 220px; }
+@media (pointer: coarse) {
+  .atlas-journey .atlas-custom-conditions :is(input,button,summary) { min-height: 40px; }
+}

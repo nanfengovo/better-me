@@ -96,6 +96,8 @@ export function enrichNearbyCompaniesWithIndex(
   const offices = dataset ? findOpenOffices(dataset, target, radiusMeters) : [];
   const covered = new Set<OpenOffice>();
   const enriched = companies.flatMap((company): NearbyCompanyHit[] => {
+    // Older hosts may return unprojected or revoked database rows alongside public POIs.
+    if (company.sourceTag === "atlas-index") return [];
     const distance = haversineDistanceMeters(target, company);
     if (distance === null || distance > radiusMeters) return [];
     const { officeJobs: _previous, ...place } = company;
@@ -116,6 +118,7 @@ export function enrichNearbyCompaniesWithIndex(
       const name = office.names[0]!;
       return {
         id: `indexed-office:${office.id}`,
+        sourceTag: "atlas-index",
         name, shortName: name, searchKeyword: name, kind: "company",
         latitude: office.latitude, longitude: office.longitude, distanceMeters: Math.round(office.distance),
         streetAddress: office.address, ownershipLabel: "库内岗位办公点", ownershipColor: "#38BDF8", officeJobs: office.match,
@@ -155,18 +158,13 @@ export function findNearbyIndexedOfficeBuckets(
   const matches: NearbyIndexedBucket[] = [];
   const seenLocationIds = new Set<string>();
 
-  for (const bucket of filteredBuckets) {
-    if (bucket.positionBasis === "city-reference" || bucket.precision === "city" || bucket.jobCount <= 0) {
-      continue;
+  const activeJobIdsByLocation = new Map<string, { jobIds: string[]; companyNames: Set<string> }>();
+  const currentOffices = new Map<string, JobLocation>();
+  if (dataset) {
+    for (const location of dataset.locations) {
+      if (officeWithinRadius(location, target, maxRadiusMeters) !== undefined) currentOffices.set(location.id, location);
     }
-    const distanceMeters = haversineDistanceMeters(target, bucket);
-    if (distanceMeters === null || distanceMeters > maxRadiusMeters) continue;
-    for (const locId of bucket.locationIds) seenLocationIds.add(locId);
-    matches.push({ bucket, distanceMeters });
-  }
-
-  if (dataset?.locations?.length && dataset?.jobs?.length) {
-    const activeJobIdsByLocation = new Map<string, { jobIds: string[]; companyNames: Set<string> }>();
+    if (!currentOffices.size) return [];
     const companyNameById = new Map<string, string>();
     for (const company of dataset.companies ?? []) {
       const primary = company.names?.[0]?.trim();
@@ -176,6 +174,7 @@ export function findNearbyIndexedOfficeBuckets(
       if (job.status === "closed" || job.workMode === "remote") continue;
       const companyName = companyNameById.get(job.companyId);
       for (const locId of job.locationIds ?? []) {
+        if (!currentOffices.has(locId)) continue;
         let entry = activeJobIdsByLocation.get(locId);
         if (!entry) {
           entry = { jobIds: [], companyNames: new Set() };
@@ -185,8 +184,30 @@ export function findNearbyIndexedOfficeBuckets(
         if (companyName) entry.companyNames.add(companyName);
       }
     }
+  }
 
-    for (const loc of dataset.locations) {
+  for (const bucket of filteredBuckets) {
+    if (bucket.positionBasis === "city-reference" || bucket.precision === "city" || bucket.displayGrade === "city" || bucket.jobCount <= 0) continue;
+    const distanceMeters = haversineDistanceMeters(target, bucket);
+    if (distanceMeters === null || distanceMeters > maxRadiusMeters) continue;
+    if (dataset) {
+      // A map query can outlive a projection revision. Rebuild stale or mixed buckets below.
+      const eligible = new Set<string>();
+      const current = bucket.locationIds.every(id => {
+        const office = currentOffices.get(id);
+        const linked = activeJobIdsByLocation.get(id);
+        if (!office?.coordinates || !linked || (haversineDistanceMeters(office.coordinates, bucket) ?? Infinity) > officeMatchToleranceMeters) return false;
+        for (const jobId of linked.jobIds) eligible.add(jobId);
+        return true;
+      });
+      if (!current || !bucket.jobIds.length || !bucket.jobIds.every(id => eligible.has(id))) continue;
+    }
+    for (const locId of bucket.locationIds) seenLocationIds.add(locId);
+    matches.push({ bucket, distanceMeters });
+  }
+
+  if (dataset) {
+    for (const loc of currentOffices.values()) {
       if (seenLocationIds.has(loc.id)) continue;
       const dist = officeWithinRadius(loc, target, maxRadiusMeters);
       if (dist === undefined || !loc.coordinates) continue;

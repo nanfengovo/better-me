@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { readHarvestVisualStatus } from "../../lib/platform-search-client";
 
-export function HarvestVisualConsent({ checked, onChange }: { checked: boolean; onChange: (value: boolean) => void }) {
+export function HarvestVisualConsent({ checked, onChange, availableOnly }: {
+  checked: boolean; onChange: (value: boolean) => void; availableOnly?: boolean;
+}) {
   const [status, setStatus] = useState<Awaited<ReturnType<typeof readHarvestVisualStatus>>>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -10,6 +12,7 @@ export function HarvestVisualConsent({ checked, onChange }: { checked: boolean; 
     return () => abort.abort();
   }, []);
   const ready = status?.configured && status.ocr;
+  if (availableOnly && !ready) return null;
   return <div className="atlas-visual-consent">
     <label><input type="checkbox" checked={checked && Boolean(ready)} disabled={!ready} onChange={event => onChange(event.target.checked)} />
       <span>本轮允许 AI 视觉兜底（Computer Use + 本地 OCR）</span></label>

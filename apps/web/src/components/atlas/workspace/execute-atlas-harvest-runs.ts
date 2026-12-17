@@ -1,14 +1,13 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AtlasDataset } from "@better-me/opportunities";
 import { readPlatformCollectionCapabilities, type PlatformCollectionCapabilities } from "../../../lib/platform-search-client";
-import type { RecruitmentProvider } from "../../../lib/recruitment-accounts-client";
 import { runAtlasSourceSearch, type AtlasAggregateProgress, type AtlasAggregateSource } from "../aggregate-search";
 import { countryName } from "../atlas-filter-presets";
 import { formatLivePlatformNotice } from "../atlas-live-harvest-notice";
 import type { createAtlasSearchPlan } from "../atlas-search-plan";
 import type { AtlasDataMode } from "../connection-session";
-import type { HarvestCheckpoint, HarvestRunInput } from "../harvest-checkpoint";
-import { executeOpportunityHarvestChainedPipeline } from "../harvest-pipeline";
+import { finishedProviderRead, type HarvestCheckpoint, type HarvestProvider, type HarvestRunInput } from "../harvest-checkpoint";
+import { executeOpportunityHarvestChainedPipeline, type ClientPipelineProgress } from "../harvest-pipeline";
 import { mergeLiveCommitTotals, toHarvestProgressState, type HarvestProgressState } from "../harvest-progress-presentation";
 import { harvestMarketScope } from "../harvest-scope";
 import type { LivePlatformImportSummary } from "../live-platform-auto-import";
@@ -21,7 +20,11 @@ import {
 } from "../live-harvest-view";
 import { createAtlasSourceClient } from "../service-client";
 import type { useHarvestRecovery } from "../use-harvest-recovery";
-import { backgroundHarvestProgress, hasIncompleteLiveHarvest } from "./AtlasVirtualizedJobRows";
+
+function hasLiveHarvestFailure(summary: LivePlatformImportSummary) {
+  return (summary.failedQueryTerms ?? 0) > 0 || summary.importFailures.length > 0
+    || summary.platformCoverage.some(platform => !finishedProviderRead(platform));
+}
 
 export interface HarvestRunSharedContext {
   endpoint: string;
@@ -32,6 +35,7 @@ export interface HarvestRunSharedContext {
   liveData: AtlasDataset | null;
   publishLiveSnapshot: (snapshot: AtlasDataset) => void;
   searchAbort: MutableRefObject<AbortController | null>;
+  stoppingRun: MutableRefObject<AbortController | null>;
   searchKeys: MutableRefObject<Map<string, string>>;
   text: string;
   allowVisualFallback: boolean;
@@ -69,10 +73,46 @@ export interface HarvestRunSharedContext {
   setIntervenePlatforms: Dispatch<SetStateAction<string[]>>;
 }
 
+function beginSearch(ctx: HarvestRunSharedContext) {
+  ctx.stoppingRun.current = null;
+  ctx.searchAbort.current?.abort();
+  const abort = new AbortController();
+  ctx.searchAbort.current = abort;
+  ctx.setIntervenePlatforms([]);
+  ctx.setSourceSearching(true);
+  return abort;
+}
+
+async function checkCapability(ctx: HarvestRunSharedContext, abort: AbortController) {
+  let capability: PlatformCollectionCapabilities;
+  try { capability = await readPlatformCollectionCapabilities(AbortSignal.any([abort.signal, AbortSignal.timeout(6000)])); }
+  catch { capability = { batch: "failed", dedicated: false }; }
+  if (ctx.searchAbort.current !== abort) return;
+  if (abort.signal.aborted) { ctx.setSourceSearching(false); return; }
+  ctx.setPlatformCapability(capability);
+  return capability;
+}
+
+function publishProgress(ctx: HarvestRunSharedContext, abort: AbortController, prefix: string, progress: ClientPipelineProgress) {
+  if (ctx.searchAbort.current !== abort || abort.signal.aborted) {
+    // Only the writer draining after an explicit stop may finalize counters.
+    // Never reopen platform results, republish a snapshot or replace a newer run.
+    if (ctx.stoppingRun.current === abort && progress.stage === "cas-ingestion" && progress.stats) {
+      ctx.setHarvestStage(previous => previous && { ...previous, stats: { ...previous.stats, ...progress.stats } });
+    }
+    return;
+  }
+  if (typeof progress.stats?.totalAdded === "number" && typeof progress.stats?.totalUpdated === "number") {
+    ctx.setLiveCommitStats({ totalAdded: progress.stats.totalAdded, totalUpdated: progress.stats.totalUpdated });
+  }
+  ctx.setHarvestStage(previous => toHarvestProgressState(progress, previous));
+  ctx.setSourceSearchMessage(`[${prefix} ${progress.stageIndex}/${progress.totalStages}] ${progress.message}`);
+}
+
 export async function runLivePlatformsHarvest(
   ctx: HarvestRunSharedContext,
   restored?: { input: HarvestRunInput; checkpoint: HarvestCheckpoint; signal: AbortSignal },
-  selectedProviders?: readonly RecruitmentProvider[],
+  selectedProviders?: readonly HarvestProvider[],
 ) {
   if (!restored && ctx.stoppingHarvest) return;
   if (!restored && !ctx.text.trim()) { ctx.setSourceSearchMessage("先填写招聘平台检索关键词。"); return; }
@@ -88,18 +128,12 @@ export async function runLivePlatformsHarvest(
   }
   const visualFallback = !restored?.input.providers && !selectedProviders && ctx.allowVisualFallback;
   ctx.setAllowVisualFallback(false);
-  ctx.searchAbort.current?.abort();
-  const abort = new AbortController();
-  ctx.searchAbort.current = abort;
+  const abort = beginSearch(ctx);
   const savedInput = restored?.input ?? { ...ctx.currentSearchPlan.harvestInput, ...(selectedProviders ? { providers: [...selectedProviders] } : {}) };
-  ctx.setSourceSearching(true);
   if (!restored && !ctx.platformReady) {
     ctx.setSourceSearchMessage("正在检查招聘浏览器能力…");
-    let capability: PlatformCollectionCapabilities;
-    try { capability = await readPlatformCollectionCapabilities(AbortSignal.any([abort.signal, AbortSignal.timeout(6000)])); }
-    catch { capability = { batch: "failed", dedicated: false }; }
-    if (abort.signal.aborted || ctx.searchAbort.current !== abort) return;
-    ctx.setPlatformCapability(capability);
+    const capability = await checkCapability(ctx, abort);
+    if (!capability) return;
     if (capability.batch !== "ready") {
       ctx.setSourceSearchMessage(ctx.capabilityMessage(capability));
       ctx.setSourceSearching(false);
@@ -118,7 +152,7 @@ export async function runLivePlatformsHarvest(
   ctx.setHarvestFailureMessage(undefined);
   ctx.setLiveCommitStats(undefined);
   ctx.setSearchProgress(null);
-  ctx.setSourceSearchMessage(restored ? "正在核对上次入库回执并继续未完成的平台；已完成的平台不重复读取。" : "正在读取本轮选定的招聘平台并核对可见岗位卡片…");
+  ctx.setSourceSearchMessage(restored ? "正在从断点继续采集，已完成的平台不重复读取。" : "正在读取本轮选定的招聘平台并核对可见岗位卡片…");
   ctx.setHarvestStage({ stage: "intent-expansion", stageIndex: 1, totalStages: 5, message: "正在连接实时平台并准备本轮搜索…" });
   ctx.setSourceReview(undefined);
   const client = createAtlasSourceClient(ctx.endpoint, ctx.token);
@@ -142,12 +176,12 @@ export async function runLivePlatformsHarvest(
         onImportFailures: (failures) => { if (ctx.searchAbort.current === abort) ctx.setHarvestImportFailures(failures); },
         onLiveResults: (receipt, q) => {
           if (ctx.searchAbort.current === abort && !abort.signal.aborted) {
-            ctx.setLiveHarvest((previous) => mergeLiveHarvestViews(previous, buildLiveHarvestView(receipt, q)));
+            ctx.setLiveHarvest((previous) => mergeLiveHarvestViews(previous, buildLiveHarvestView(receipt, { ...q, requestedProviders: savedInput.providers })));
           }
         },
         onLiveProgress: (event, receipt, q) => {
           if (ctx.searchAbort.current === abort && !abort.signal.aborted) {
-            ctx.setLiveHarvest((previous) => applyLiveBatchStreamEvent(previous, receipt, q, event));
+            ctx.setLiveHarvest((previous) => applyLiveBatchStreamEvent(previous, receipt, { ...q, requestedProviders: savedInput.providers }, event));
           }
         },
         onCardsCommitted: (snapshot, stats, jobIds) => {
@@ -165,15 +199,7 @@ export async function runLivePlatformsHarvest(
           }
         },
       },
-      (progress) => {
-        if (ctx.searchAbort.current === abort && !abort.signal.aborted) {
-          if (typeof progress.stats?.totalAdded === "number" && typeof progress.stats?.totalUpdated === "number") {
-            ctx.setLiveCommitStats({ totalAdded: progress.stats.totalAdded, totalUpdated: progress.stats.totalUpdated });
-          }
-          ctx.setHarvestStage((previous) => toHarvestProgressState(backgroundHarvestProgress(progress), previous));
-          ctx.setSourceSearchMessage(`[流水线 ${progress.stageIndex}/5] ${progress.message}`);
-        }
-      },
+      progress => publishProgress(ctx, abort, "流水线", progress),
     );
     const summary = restored
       ? await execute(restored.checkpoint, AbortSignal.any([abort.signal, restored.signal]))
@@ -181,7 +207,7 @@ export async function runLivePlatformsHarvest(
     if (!summary || ctx.searchAbort.current !== abort || abort.signal.aborted) return;
     ctx.setLiveCommitStats({ totalAdded: summary.totalAdded, totalUpdated: summary.totalUpdated });
     ctx.addLiveConfirmedJobs(summary.confirmedJobIds);
-    ctx.setHarvestFailed(hasIncompleteLiveHarvest(summary));
+    ctx.setHarvestFailed(hasLiveHarvestFailure(summary));
     ctx.setIntervenePlatforms([...summary.loginRequiredPlatforms, ...summary.verificationRequiredPlatforms]);
     ctx.setHarvestImportFailures(summary.importFailures);
     if (summary.snapshot) {
@@ -221,15 +247,11 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
   }
   const visualFallback = ctx.allowVisualFallback;
   ctx.setAllowVisualFallback(false);
-  ctx.searchAbort.current?.abort();
-  const abort = new AbortController();
-  ctx.searchAbort.current = abort;
-  ctx.setSourceSearching(true);
+  const abort = beginSearch(ctx);
   ctx.setSourceErrorDismissed(false);
   ctx.setSourceSearchError("");
   ctx.setSourceSearchMessage("");
   ctx.setSourceReview(undefined);
-  ctx.setIntervenePlatforms([]);
   ctx.setLiveHarvest(null);
   ctx.setPreferLiveResults(true);
   ctx.onClearSelectionForHarvest();
@@ -245,10 +267,8 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
   const requestIdentities = new Map<string, string>();
   let capability = ctx.platformCapability;
   if (!capability && ctx.collectionChannel !== "configured" && !searchPlan.sourceId && Boolean(searchPlan.harvestInput.keyword)) {
-    try { capability = await readPlatformCollectionCapabilities(AbortSignal.any([abort.signal, AbortSignal.timeout(6000)])); }
-    catch { capability = { batch: "failed", dedicated: false }; }
-    if (abort.signal.aborted || ctx.searchAbort.current !== abort) return;
-    ctx.setPlatformCapability(capability);
+    capability = await checkCapability(ctx, abort);
+    if (!capability) return;
   }
   const liveReady = capability?.batch === "ready";
   const channel = ctx.collectionChannel ?? (liveReady && searchPlan.harvestInput.keyword && !searchPlan.sourceId
@@ -258,9 +278,11 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
   const enableLiveCommercialSearch = liveReady && channel !== "configured" && Boolean(searchPlan.harvestInput.keyword);
   let refresh: Promise<void> = Promise.resolve();
   let receiptSequence = 0;
+  let requestedThroughReceipt = 0;
   let refreshedThroughReceipt = 0;
   const refreshSourceSnapshot = async () => {
     const throughReceipt = receiptSequence;
+    requestedThroughReceipt = throughReceipt;
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), 20000);
     try {
@@ -320,21 +342,13 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
             }
           },
         },
-        (progress) => {
-          if (ctx.searchAbort.current === abort && !abort.signal.aborted) {
-            if (typeof progress.stats?.totalAdded === "number" && typeof progress.stats?.totalUpdated === "number") {
-              ctx.setLiveCommitStats({ totalAdded: progress.stats.totalAdded, totalUpdated: progress.stats.totalUpdated });
-            }
-            ctx.setHarvestStage((previous) => toHarvestProgressState(backgroundHarvestProgress(progress), previous));
-            ctx.setSourceSearchMessage(`[全网实时检索 ${progress.stageIndex}/5] ${progress.message}`);
-          }
-        },
+        progress => publishProgress(ctx, abort, "全网实时检索", progress),
       ), abort.signal)
         .then((summary) => {
           if (!summary || abort.signal.aborted || ctx.searchAbort.current !== abort) return;
           liveSummary = summary;
           ctx.addLiveConfirmedJobs(summary.confirmedJobIds);
-          ctx.setHarvestFailed(hasIncompleteLiveHarvest(summary));
+          ctx.setHarvestFailed(hasLiveHarvestFailure(summary));
           ctx.setHarvestImportFailures(summary.importFailures);
           ctx.setLiveCommitStats({ totalAdded: summary.totalAdded, totalUpdated: summary.totalUpdated });
           if (summary.snapshot) {
@@ -427,7 +441,12 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
           ctx.addLiveConfirmedJobs(confirmedIds);
         }
         receiptSequence++;
-        refresh = refresh.catch(() => {}).then(refreshSourceSnapshot);
+        // An export covers all receipts available when it starts. Let a burst
+        // of completions share that read, with one final retry on failure.
+        refresh = refresh.catch(() => {}).then(() => {
+          if (abort.signal.aborted || ctx.searchAbort.current !== abort || requestedThroughReceipt >= receiptSequence) return;
+          return refreshSourceSnapshot();
+        });
         await refresh;
       },
     });

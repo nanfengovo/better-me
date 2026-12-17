@@ -1,5 +1,5 @@
 import { MemoryNetworkHost } from "../components/memory-network/MemoryNetworkHost";
-import { lazy, memo, Suspense, type ComponentProps, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useEffect, type ComponentProps, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { FactBase, ProjectedResume, ResumeView } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
 import { Loader2 } from "lucide-react";
@@ -122,6 +122,12 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
   const isAgentGrowth = page === "agent" && agentMode === "growth";
   const isGrowthActive = page === "growth" || isAgentGrowth;
   const isGrowthChildActive = deferredPage === "growth" || (deferredPage === "agent" && deferredAgentMode === "growth");
+  const { agentNavigation, dismissAtlasAgentNavigation } = nav;
+  useEffect(() => {
+    if (agentNavigation?.origin === "atlas" && (page !== "agent" || agentMode !== "advisor")) {
+      dismissAtlasAgentNavigation(agentNavigation.id);
+    }
+  }, [page, agentMode, agentNavigation, dismissAtlasAgentNavigation]);
 
   return (
     <div className="studio-workspace" data-workspace-page={page}>
@@ -287,6 +293,7 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
                 sidebar.requestTask({ job: target });
               }}
               onAnalyze={nav.handleAnalyzeOpportunityRecord}
+              onOpenAtlas={nav.handleOpenOpportunityOnAtlas}
             />
           </Suspense>
         </KeepAliveSlot>
@@ -295,7 +302,11 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
         <KeepAliveSlot active={page === "atlas"} childActive={deferredPage === "atlas"} className="secondary-workspace no-print">
           <Suspense fallback={<div className="studio-loading"><Loader2 className="animate-spin" />{t("正在加载岗位地图…", "Loading opportunity atlas…")}</div>}>
             <AtlasWorkspace
-              onOpenJobSearch={nav.handleOpenJobSearchBlank}
+              onOpenJobSearch={nav.openAtlasJobSearch}
+              focusOpportunity={nav.atlasFocus}
+              onFocusOpportunityConsumed={nav.handleAtlasFocusConsumed}
+              onViewOpportunity={nav.handleViewAtlasOpportunity}
+              onViewOpportunities={() => { sidebar?.hide(); nav.handleOpenOpportunitySources(); }}
               resume={p.projected}
               factBase={p.previewFacts}
               resumeIdentity={JSON.stringify([p.bgDoc.documentId, p.previewResume.id])}
@@ -357,6 +368,7 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
                 onPracticeFromInterviewAnswer={nav.openPracticeFromInterviewAnswer}
                 llmConfig={career.llmConfig}
                 onOpenConfig={nav.handleOpenConnectionsSettings}
+                onBackToAtlas={agentNavigation?.origin === "atlas" ? () => nav.navigatePage("atlas") : undefined}
                 onNavigateToResume={nav.handleNavigateBackToResumeContent}
                 onApplyToResume={career.handleApplyCustomResume}
                 onSaveOpportunity={nav.handleSaveAgentOpportunity}

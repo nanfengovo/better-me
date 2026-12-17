@@ -591,7 +591,7 @@ export function AgentSidebarProvider({
       </div>
     </aside>
       <FollowingPetLauncher
-        atlasSlot={desktopPage === "atlas" && !mainWindowHidden && atlasSlot ? atlasSlot : undefined}
+        atlasSlot={desktopPage === "atlas" && !mainWindowHidden ? atlasSlot : undefined}
         hideInline={hideLauncher}
         llmConfig={llmConfig}
         onOpenAiConfig={onOpenAiConfig}

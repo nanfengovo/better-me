@@ -39,20 +39,26 @@
   background: var(--bm-cta-gradient-hover, linear-gradient(90deg, #1d85f5 0%, #4873ed 52%, #5b64e5 100%)); border-color: var(--bm-cta-border, rgba(191, 219, 254, 0.58)); box-shadow: 0 10px 22px -6px rgba(37, 99, 235, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.44); color: #ffffff;}}
 .atlas-workspace.atlas-command-center .atlas-search-fields > .atlas-source-search:active:not(:disabled) {
   transform: scale(0.97);}
-@container atlas (max-width: 1080px) {
-  .atlas-workspace.atlas-command-center .atlas-primary-search .atlas-searchbar {
-  flex-wrap: wrap;}}
-@container atlas (max-width: 720px) {
-  .atlas-workspace.atlas-command-center .atlas-search-fields > .atlas-region-search {
-  flex: 1 1 140px; max-width: none;}
-.atlas-workspace.atlas-command-center .atlas-search-fields > .atlas-source-search {
-  order: 2; height: 36px; min-height: 36px; padding: 0 14px;}
-.atlas-workspace.atlas-command-center .atlas-search-utilities {
-  order: 3; flex: 1 0 100%; justify-content: flex-start;}
-.atlas-workspace.atlas-command-center .atlas-search-tools {
-  width: 100%; justify-content: flex-start;}
-.atlas-workspace.atlas-command-center .atlas-search-tools > button, .atlas-workspace.atlas-command-center .atlas-search-tools > .atlas-toolbar-menu > summary {
-  min-height: 32px; height: 32px; padding: 0 9px; font-size: 11.5px;}}
+/* The window can be snapped inside a much wider desktop. Keep location
+   fields and the primary action together when tools need their own row. */
+@container atlas (max-width: 1199px) {
+  .atlas-workspace.atlas-command-center:not([data-pane-layout="narrow"]) .atlas-primary-search .atlas-searchbar {
+    flex-wrap: wrap;
+  }
+  .atlas-workspace.atlas-command-center:not([data-pane-layout="narrow"]) .atlas-primary-search .atlas-search-fields {
+    display: flex; flex: 1 1 100%; flex-wrap: nowrap; gap: 6px;
+  }
+  .atlas-workspace.atlas-command-center:not([data-pane-layout="narrow"]) .atlas-search-fields > .atlas-region-search {
+    flex: 1 1 160px;
+  }
+  .atlas-workspace.atlas-command-center:not([data-pane-layout="narrow"]) .atlas-search-utilities {
+    width: 100%; justify-content: flex-end;
+  }
+  .atlas-workspace.atlas-command-center .atlas-search-tools > button,
+  .atlas-workspace.atlas-command-center .atlas-search-tools > .atlas-toolbar-menu > summary {
+    min-height: 32px; height: 32px; padding: 0 9px; font-size: 11.5px;
+  }
+}
 /* ── 2. Sleek 32px Single-Row Address Coverage Telemetry Bar ── */
 .atlas-workspace.atlas-command-center .atlas-address-coverage {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; min-height: 32px; margin: 0; gap: 6px 12px; padding: 3px 8px 3px 11px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--ui-accent, #0f766e) 18%, var(--ui-border, var(--color-line))); background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent-soft, #e7efdf) 38%, var(--ui-surface, var(--color-panel))) 0%, var(--ui-surface, var(--color-panel)) 58%); box-shadow: none;}

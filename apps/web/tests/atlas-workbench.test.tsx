@@ -40,11 +40,11 @@ const pane = (id: string) => host.querySelector<HTMLElement>(`[data-workbench-pa
 const grid = () => host.querySelector<HTMLElement>(".atlas-workbench-grid")!;
 const current = () => JSON.parse(localStorage.getItem(WORKBENCH_LAYOUT_KEY)!);
 const notifyResize = async () => { await React.act(async () => { for (const observer of resizeObservers) observer.callback([], observer); }); };
-async function mount(props: Partial<React.ComponentProps<typeof AtlasWorkbench>> = {}, leading?: React.ReactNode) {
+async function mount(props: Partial<React.ComponentProps<typeof AtlasWorkbench>> = {}, leading?: React.ReactNode, trailing?: React.ReactNode) {
   host = dom.document.createElement("div") as unknown as HTMLDivElement; dom.document.body.append(host as unknown as import("happy-dom").Node);
   host.className = "atlas-workspace";
   root = createRoot(host);
-  await React.act(async()=>{root!.render(<>{leading}<AtlasWorkbench map={<p>Map content</p>} jobs={<p>Jobs content</p>} detail={<p>JD content</p>} hasDetail layout="wide" {...props} /></>);});
+  await React.act(async()=>{root!.render(<>{leading}<AtlasWorkbench map={<p>Map content</p>} jobs={<p>Jobs content</p>} detail={<p>JD content</p>} hasDetail layout="wide" {...props} />{trailing}</>);});
 }
 function measuredWorkspace() {
   const geometry = { top: 80, height: 1000, gridOffset: 200, width: 1200 };
@@ -245,6 +245,36 @@ test("automatic workbench height follows its real header and constrained scrollp
   assert.equal(host.querySelector("input"), content);
 });
 
+test("a wrapping footer reserves its real gap and height without counting dialogs or changing user preferences", async () => {
+  await mount({}, undefined, <><div className="atlas-map-notes">Legend</div><dialog open style={{position:"fixed"}} /></>);
+  const geometry = measuredWorkspace();
+  const workbench = grid().parentElement!;
+  const legend = host.querySelector<HTMLElement>(".atlas-map-notes")!;
+  const dialog = host.querySelector("dialog")!;
+  let legendHeight = 40;
+  workbench.getBoundingClientRect = () => new dom.DOMRect(0, grid().getBoundingClientRect().top - 30,
+    geometry.width, Number.parseFloat(grid().style.height) + 30 + 18) as unknown as DOMRect;
+  legend.getBoundingClientRect = () => new dom.DOMRect(0, workbench.getBoundingClientRect().bottom + 6,
+    geometry.width, legendHeight) as unknown as DOMRect;
+  dialog.getBoundingClientRect = () => new dom.DOMRect(0, 0, geometry.width, 1200) as unknown as DOMRect;
+  await notifyResize();
+  assert.equal(grid().style.height, "724px", "reserve 40px legend and 6px flex gap");
+  assert.ok([...resizeObservers].some(observer => observer.targets.has(legend)));
+  legendHeight = 79;
+  await notifyResize();
+  assert.equal(grid().style.height, "685px", "wrapped legend takes an additional 39px");
+  host.scrollTop = 100;
+  await notifyResize();
+  assert.equal(grid().style.height, "685px", "layout stays stable after the grid and footer move together");
+  assert.equal(localStorage.getItem(WORKBENCH_LAYOUT_KEY), null);
+  await key(button("调整工作区高度"), "Home");
+  legendHeight = 40;
+  await notifyResize();
+  assert.equal(grid().style.height, "520px", "a manually sized viewport remains unchanged");
+  await key(button("调整工作区高度"), "Enter");
+  assert.equal(grid().style.height, "724px");
+});
+
 test("automatic height is stable while scrolling and clips to the viewport on a real geometry resize", async () => {
   await mount();
   const geometry = measuredWorkspace();
@@ -265,6 +295,25 @@ test("automatic height is stable while scrolling and clips to the viewport on a 
   await notifyResize();
   assert.equal(grid().style.height, "280px", "compact desktop windows retain a usable map without forcing a 520px scrollport");
   assert.equal(localStorage.getItem(WORKBENCH_LAYOUT_KEY), null);
+});
+
+test("a tablet split keeps room for results below filters without overriding a manual height", async () => {
+  await mount({ layout: "medium", hasDetail: false });
+  const geometry = measuredWorkspace();
+  geometry.width = 778;
+  geometry.height = 648;
+  await notifyResize();
+  assert.equal(grid().style.height, "520px");
+  assert.equal(localStorage.getItem(WORKBENCH_LAYOUT_KEY), null);
+  const handle = button("调整工作区高度");
+  await key(handle, "ArrowDown", { shiftKey: true });
+  const manual = grid().style.height;
+  assert.ok(Number.parseFloat(manual) > 520);
+  geometry.height = 1000;
+  await notifyResize();
+  assert.equal(grid().style.height, manual);
+  await key(handle, "Enter");
+  assert.equal(grid().style.height, "770px");
 });
 
 test("manual workbench height survives header changes and Enter restores responsive automatic sizing", async () => {
@@ -340,6 +389,34 @@ test("narrow address actions follow map and job views without duplicating contro
     await click(action()[0]!);
   }
   assert.equal(reviewed, 3);
+});
+
+test("narrow map reveals controls only when clipped and restores only the automatic scroll on return", async () => {
+  await mount({ layout: "narrow", hasDetail: false, scopeBar: <span>Results</span>, map: <div className="atlas-map-card" /> });
+  const tabs = host.querySelector<HTMLElement>(".atlas-mobile-views")!;
+  const map = host.querySelector<HTMLElement>(".atlas-map-card")!;
+  const toggle = async (index: number) => { await click(tabs.querySelectorAll("button")[index]!); await flush(); };
+  const rect = (top: number, h: number) => new dom.DOMRect(0, top, 390, h) as unknown as DOMRect;
+  Object.defineProperties(host, { scrollHeight: { value: 1000 }, clientHeight: { value: 600 } });
+  host.getBoundingClientRect = () => rect(90, 600);
+  tabs.getBoundingClientRect = () => rect(320 - host.scrollTop, 44);
+  let surfaceHeight = 450;
+  map.getBoundingClientRect = () => rect(370 - host.scrollTop, surfaceHeight);
+  host.scrollTop = 20;
+  await toggle(1);
+  assert.equal(host.scrollTop, 230, "map view selector remains visible above the zoom buttons");
+  await toggle(0);
+  assert.equal(host.scrollTop, 20);
+  surfaceHeight = 300;
+  await toggle(1);
+  assert.equal(host.scrollTop, 20, "no jump when the control area already fits");
+  await toggle(0);
+  surfaceHeight = 450;
+  await toggle(1);
+  host.scrollTop = 77;
+  await notifyResize();
+  await toggle(0);
+  assert.equal(host.scrollTop, 77, "the user owns a later scroll");
 });
 
 test("medium two-column map keeps late recovery and coverage actions in its own scroll area", async () => {

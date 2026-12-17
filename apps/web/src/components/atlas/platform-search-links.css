@@ -8,6 +8,7 @@
 .atlas-platform-search-grid{list-style:none;padding:0;margin:12px 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .atlas-platform-search-grid>li{display:flex;align-items:start;flex-direction:column;gap:7px;min-width:0;border:1px solid var(--color-line);border-radius:12px;padding:12px 14px;transition:transform 140ms ease,border-color 140ms ease,box-shadow 140ms ease}
 .atlas-platform-search-grid>li:hover{transform:translateY(-1px);border-color:var(--color-accent);box-shadow:0 2px 8px rgba(0,0,0,0.04)}
+.atlas-platform-search-grid>li[data-platform-search]:focus{outline:2px solid var(--color-accent);outline-offset:3px;background:color-mix(in srgb,var(--color-accent) 6%,var(--color-panel))}
 .atlas-platform-search-grid>li>strong{font-size:12px;font-weight:550}
 .atlas-platform-search-grid a{display:inline-flex;align-items:center;gap:7px;color:var(--color-accent);text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .atlas-platform-search-grid small{font-size:10px;color:var(--color-ink-muted);line-height:1.7;overflow-wrap:anywhere}

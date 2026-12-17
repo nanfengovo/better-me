@@ -317,6 +317,7 @@ export function App() {
         <AgentSidebarProvider
           desktopPage={page}
           hideLauncher={page === "agent" && !mainWindowHidden}
+          mainWindowHidden={mainWindowHidden}
           llmConfig={career.llmConfig}
           onOpenAiConfig={nav.handleOpenAiConfig}
           viewportOverlay={perfHudEverOpened && <Suspense fallback={null}><PerfMonitorOverlay /></Suspense>}

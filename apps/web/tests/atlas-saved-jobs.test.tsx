@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { projectBrowseRows, queryJobs, type AtlasDataset } from "@better-me/opportunities";
 import { syntheticAtlas, SYNTHETIC_AT } from "../../job-service/tests/synthetic-atlas";
 import { indexAtlasSavedJobs, setAtlasJobStarred } from "../src/components/atlas/atlas-saved-jobs";
+import { useAtlasPersonalScope, useAtlasFocusRequest } from "../src/components/atlas/workspace/useAtlasPersonalScope";
 import { buildAtlasJobAction } from "../src/components/atlas/client";
 import { useAtlasSavedJobs } from "../src/components/atlas/use-atlas-saved-jobs";
 import { projectCurrentOpportunities } from "../src/components/atlas/local-opportunities";
@@ -257,6 +258,77 @@ test("local index connection refreshes on opportunity updates and discards damag
   assert.equal(newAccountData.jobs.length, 0);
 });
 
+test("a partial market never identifies a private Agent task, including a failed load after the preview", async () => {
+  const data = syntheticAtlas(1);
+  const item = await first(data);
+  const record = setAtlasJobStarred(data, "live", read(), item, data, true);
+  const action = buildAtlasJobAction(data, item);
+  const focus = { requestId: "return-to-saved", opportunityId: record.opportunityId };
+  let view!: ReturnType<typeof useAtlasPersonalScope>;
+  const seen: string[][] = [];
+  function Probe({ active, partial, failed }: { active: boolean; partial: boolean; failed: boolean }) {
+    view = useAtlasPersonalScope({
+      active, focus, filters: { savedOnly: true, matchProfile: false },
+      conn: { data, dataMode: "live", hasBaselinePreview: partial, connected: !partial, endpoint: "", token: "",
+        indexError: failed ? "Synthetic failure" : "", dataLoading: partial && !failed },
+    });
+    seen.push(view.linked ?? []);
+    return null;
+  }
+  root = createRoot(dom.document.createElement("div") as unknown as Element);
+  const render = (active: boolean, partial: boolean, failed = false) =>
+    act(async () => root!.render(createElement(Probe, { active, partial, failed })));
+  await render(true, true);
+  assert.equal(view.focusPending, true);
+  assert.deepEqual(view.linked, []);
+  assert.equal(view.saved.lookup(item), undefined);
+  const incomplete = view.saved.forAnalysis(action);
+  assert.equal(incomplete.atlasLinkChecked, true);
+  assert.equal(incomplete.opportunityId, undefined);
+  await render(true, true, true);
+  assert.equal(view.focusPending, false);
+  assert.equal(view.focusFailed, true);
+  assert.equal(view.saved.forAnalysis(action).opportunityId, undefined);
+  assert.equal(view.saved.ready, false);
+  await render(true, false);
+  assert.equal(view.saved.forAnalysis(action).opportunityId, focus.opportunityId);
+  assert.deepEqual(view.linked, [item.job.id]);
+  seen.length = 0;
+  await render(false, false);
+  assert.equal(view.saved.ready, false);
+  await render(true, false);
+  assert.equal(view.saved.ready, true);
+  assert.ok(seen.length >= 2 && seen.every(ids => ids.length === 1 && ids[0] === item.job.id),
+    "visiting the advisor must not clear the selected posting for one frame");
+});
+
+test("one-shot library focus is scoped to the signed-in identity and cannot reopen after a user dismissal", async () => {
+  const first = { id: crypto.randomUUID(), username: "first", displayName: "First" };
+  activatePrincipal(first);
+  const request = { requestId: "atlas-closing", opportunityId: "synthetic" };
+  let view!: ReturnType<typeof useAtlasFocusRequest>;
+  const consumed: string[] = [];
+  function Probe({ id }: { id: string }) {
+    view = useAtlasFocusRequest(true, { ...request, requestId: id }, key => consumed.push(key));
+    return null;
+  }
+  root = createRoot(dom.document.createElement("div") as unknown as Element);
+  const render = (id: string) => act(async () => root!.render(createElement(Probe, { id })));
+  await render(request.requestId);
+  assert.equal(view.focus?.opportunityId, request.opportunityId);
+  await act(async () => view.showPersonalLibrary());
+  assert.equal(view.temporaryLocal, true);
+  await act(async () => view.clear());
+  await render(request.requestId);
+  assert.equal(view.focus, undefined);
+  await render("second-request");
+  await act(async () => view.showPersonalLibrary());
+  assert.equal(view.temporaryLocal, true);
+  await act(async () => { activatePrincipal({ ...first, id: crypto.randomUUID() }); });
+  assert.equal(view.focus, undefined);
+  assert.equal(view.temporaryLocal, false);
+  assert.deepEqual(consumed, [request.requestId, "second-request"]);
+});
 
 test("the detail bridge saves a source-bound posting and opens its exact private record", async () => {
   const { AtlasCareerBridge, AtlasSavedAction, AtlasSaveReceipt } = await import("../src/components/atlas/AtlasCareerBridge");

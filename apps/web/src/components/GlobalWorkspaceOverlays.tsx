@@ -13,6 +13,7 @@ import type { BackgroundWatchTarget } from "./BackgroundJobWatch";
 import type { ResumeDiscoverySelection } from "./ResumeJobDiscoveryDialog";
 import type { DrawerJobContext } from "./JdMatchDrawer";
 import type { OpportunitySeed } from "./OpportunityWorkspace";
+import type { JobSearchLaunch } from "./JobSearchConversation";
 import type { InventoryWritingControl } from "./ResumeWritingCopilot";
 import type { ReviewedMatchPacket } from "../lib/reviewed-match";
 import type { ResumeTextReference } from "../services/agent-client";
@@ -131,8 +132,8 @@ export interface GlobalWorkspaceOverlaysProps {
   setAgentCompanionPrompt: (prompt: string | null) => void;
   importedIntake?: { token: number; documentId: string; fileName?: string } | null;
   onImportedIntakeConsumed?: () => void;
-  jobSearch: { initialMessage?: string } | undefined;
-  setJobSearch: (next: { initialMessage?: string } | undefined) => void;
+  jobSearch: JobSearchLaunch | undefined;
+  setJobSearch: (next: JobSearchLaunch | undefined) => void;
   setBackgroundWatch: (target: BackgroundWatchTarget | undefined) => void;
   isCommandPaletteOpen: boolean;
   setIsCommandPaletteOpen: (open: boolean) => void;
@@ -488,6 +489,7 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
         <Suspense fallback={null}>
           <JobSearchConversation
             initialMessage={jobSearch.initialMessage}
+            initialDraft={jobSearch.initialDraft}
             scopeKey="career-search"
             rootScopeKey={doc.documentId ?? activeResume.id}
             llmConfig={llmConfig}

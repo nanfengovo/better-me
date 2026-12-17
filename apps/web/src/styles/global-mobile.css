@@ -363,57 +363,7 @@
     padding: 6px 12px !important;
   }
 
-  /* Atlas mobile: keyword field + compact primary CTA share one row (saves ~50px). */
-  html body .atlas-workspace .atlas-primary-search .atlas-search-fields {
-    display: grid !important;
-    grid-template-columns: minmax(0, 1fr) auto !important;
-    grid-auto-rows: auto !important;
-    align-items: stretch !important;
-    gap: 8px !important;
-    height: auto !important;
-  }
-
-  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > * {
-    flex: none !important;
-    width: auto !important;
-    max-width: 100% !important;
-    min-width: 0 !important;
-    height: auto !important;
-    min-height: 42px !important;
-    grid-column: auto !important;
-  }
-
-  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > :not(.atlas-search):not(.atlas-source-search) {
-    grid-column: 1 / -1 !important;
-    grid-row: auto !important;
-  }
-
-  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > .atlas-search {
-    grid-column: 1 !important;
-    grid-row: 1 !important;
-  }
-
-  html body .atlas-workspace .atlas-primary-search .atlas-search-fields > .atlas-region-search {
-    grid-row: 2 !important;
-  }
-
-  html body .atlas-workspace .atlas-primary-search .atlas-source-search {
-    grid-column: 2 !important;
-    grid-row: 1 !important;
-    order: 0 !important;
-    width: auto !important;
-    justify-content: center !important;
-    min-height: 42px !important;
-    padding: 0 14px !important;
-    white-space: nowrap !important;
-  }
-
-  .atlas-map-card,
-  .atlas-scene {
-    max-height: min(46dvh, 368px) !important;
-    min-height: 256px !important;
-  }
-
+  /* Atlas owns its responsive fields and map height, including embedded windows. */
   /* Scroll clearance so bottom CTAs & cards never sit obscured behind floating Dock */
   .continuity-home-scroll,
   .opportunity-workspace,
@@ -543,7 +493,7 @@
     padding-top: 8px !important;
   }
 
-  /* ── Atlas: (keyword + CTA row is defined above). ── */
+
 
   /* ── Opportunities: denser 2×2 KPI tiles (≈70px instead of ≈117px). ── */
   html body .opportunity-workspace .opportunity-stats {

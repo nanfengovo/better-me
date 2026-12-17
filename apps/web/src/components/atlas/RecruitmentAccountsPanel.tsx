@@ -319,7 +319,7 @@ export function RecruitmentAccountsPanel({ onClose, onImportText, onCollect, col
         <div className="recruitment-accounts-controls">
           {onContinue && <button type="button" disabled={busy} onClick={() => dismiss(onContinue)}>{t("继续待处理采集", "Resume pending collection")}</button>}
           {onCollect && <button type="button" className="recruitment-accounts-collect" disabled={busy || !eligible.length}
-            onClick={() => dismiss(() => onCollect(eligible))}>{t("一键采集", "Collect jobs")}</button>}
+            onClick={() => dismiss(() => onCollect(eligible))}>{t("采集所选平台", "Collect from selected sites")}</button>}
         </div>
       </footer>
     </div>}

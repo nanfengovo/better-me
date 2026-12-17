@@ -49,6 +49,9 @@ function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, 
   function paint(now = win.performance.now()) {
     const rect = projectPet(pose, viewport);
     const panel = petPanelOffset(rect, panelSize, viewport);
+    // Dense workspaces may dock the default pose. A user-placed character always keeps its own coordinates.
+    const defaultPosition = pose.x === PET_FLOAT_DEFAULT.x && pose.y === PET_FLOAT_DEFAULT.y && pose.zoom === PET_FLOAT_DEFAULT.zoom;
+    if (defaultPosition !== dock.hasAttribute("data-pet-home")) dock.toggleAttribute("data-pet-home", defaultPosition);
     const properties = {
       "--pet-float-x": rect.x, "--pet-float-y": rect.y, "--pet-float-width": rect.width, "--pet-float-height": rect.height,
       "--pet-panel-x": panel.x, "--pet-panel-y": panel.y,
@@ -122,6 +125,14 @@ function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, 
     origin = point;
     initialSpan = span;
     startingPose = pose;
+    if (dock.hasAttribute("data-pet-home") && dock.closest('[data-desktop-page="atlas"]')) {
+      // Start a drag at the visible launcher, even if the default is docked in the toolbar.
+      const visible = dock.getBoundingClientRect();
+      const full = projectPet(pose, viewport);
+      if (visible.width && visible.width < full.width / 2) {
+        startingPose = placePet(pose, viewport, { x: point.x - full.width / 2, y: point.y - full.height / 4 });
+      }
+    }
     tilt = 0;
     sampledX = point.x;
     sampledAt = win.performance.now();
@@ -293,6 +304,7 @@ function attachFloat(dock: HTMLElement, button: HTMLButtonElement, key: string, 
       if (frame) win.cancelAnimationFrame(frame);
       settle();
       delete dock.dataset.petFloatSide;
+      dock.removeAttribute("data-pet-home");
       for (const key of ["x", "y", "width", "height"]) dock.style.removeProperty("--pet-float-" + key);
       for (const key of ["x", "y"]) dock.style.removeProperty("--pet-panel-" + key);
       dock.style.removeProperty("--pet-drag-tilt");

@@ -1,5 +1,5 @@
-import { memo, type Dispatch, type SetStateAction } from "react";
-import { Filter, Home, RotateCcw, Sparkles, X } from "lucide-react";
+import { memo, useState, type Dispatch, type SetStateAction } from "react";
+import { Check, Filter, Home, RotateCcw, Sparkles, X } from "lucide-react";
 import type { CompanyColorConfig, JobQueryResult, JobSearchItem } from "@better-me/opportunities";
 import {
   colorForCountryCode,
@@ -22,10 +22,15 @@ export type AtlasFilterPill = {
 
 type AtlasQuickFiltersProps = {
   active?: boolean;
+  customConditions?: import("react").ReactNode;
   activeFilterCount: number;
   activeFilterPills: AtlasFilterPill[];
   filtersCollapsed: boolean;
   hasLiveHarvest: boolean;
+  workPreferences?: {
+    weekendsOff: boolean; setWeekendsOff: (value: boolean) => void;
+    littleTravel: boolean; setLittleTravel: (value: boolean) => void;
+  };
   coverage: {
     ownership: { supported: boolean };
     controller: { supported: boolean; foreignJobs?: number };
@@ -44,6 +49,8 @@ type AtlasQuickFiltersProps = {
   distanceFilter: string;
   pubFilter: string;
   anchor: { ref: string } | undefined;
+  temporaryDistance?: boolean;
+  hasWorkplaces?: boolean;
   latitude: string;
   longitude: string;
   maxKm: string;
@@ -71,10 +78,11 @@ type AtlasQuickFiltersProps = {
 
 export const AtlasQuickFilters = memo(function AtlasQuickFilters({
   active = true,
+  customConditions,
   activeFilterCount,
   activeFilterPills,
   filtersCollapsed,
-  hasLiveHarvest,
+  hasLiveHarvest, workPreferences,
   coverage,
   mncView,
   ownership,
@@ -90,6 +98,8 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
   distanceFilter,
   pubFilter,
   anchor,
+  temporaryDistance,
+  hasWorkplaces = true,
   latitude,
   longitude,
   maxKm,
@@ -114,20 +124,28 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
   onResetFilters,
   t,
 }: AtlasQuickFiltersProps) {
-  const foreignOriginActive = isForeignOriginFilter(origin) || foreignOrigins.includes(origin);
-  const foreignSubfiltersVisible = mncView === "china-mnc" || mncView === "remote-apac" || foreignOriginActive;
+  const [allCountries, setAllCountries] = useState(false);
+  const limitCountries = foreignOrigins.length > 8;
+  const foreignView = mncView === "china-mnc" || mncView === "remote-apac";
+  const foreignOriginActive = foreignView || isForeignOriginFilter(origin) || foreignOrigins.includes(origin);
+  const foreignSubfiltersVisible = foreignOriginActive;
   const hasVerifiedForeignControllers = coverage.controller.supported && foreignOrigins.length > 0;
   const toggleForeignScope = (next: string) => {
-    setOwnership("");
-    setOrigin(origin === next ? "FOREIGN_ALL" : next);
+    // A region with several represented countries is a drill-down. Keep the
+    // country choices open when switching directly from a group to a country.
+    const group = FOREIGN_REGION_GROUPS.find(item => item.id === next);
+    if (limitCountries && next !== origin && group && group.codes.some(code => foreignOrigins.includes(code)) && group.codes.length > 1) {
+      setAllCountries(true);
+    }
+    setOrigin(origin === next ? (foreignView ? "" : "FOREIGN_ALL") : next);
   };
 
   return (
     <>
       {!hasLiveHarvest && (
-        <div className="atlas-mnc-views" role="group" aria-label={t("外企视角", "Foreign employer views")}>
+        <div className="atlas-mnc-views" data-collapsed={filtersCollapsed || undefined} role="group" aria-label={t("外企视角", "Foreign employer views")}>
           <div className="atlas-filter-row">
-            <span className="atlas-filter-label is-mnc"><i />{t("外企视角", "MNC")}</span>
+            <span className="atlas-filter-label">{t("外企视角", "MNC")}</span>
             <div className="atlas-filter-pills">
               {MNC_VIEW_OPTIONS.map((option) => (
                 <button
@@ -137,6 +155,7 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
                   aria-pressed={mncView === option.id}
                   onClick={() => onSelectMncView(option.id)}
                 >
+                  {mncView === option.id && <Check size={13} aria-hidden />}
                   {t(option.label, option.enLabel)}
                 </button>
               ))}
@@ -145,20 +164,25 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
           {foreignSubfiltersVisible && (
             hasVerifiedForeignControllers ? (
               <div className="atlas-filter-row atlas-mnc-subrow" role="group" aria-label={t("外企控股地区", "Foreign controller region")}>
+                <span className="atlas-filter-label">{t("控股来源", "Origin")}</span>
                 <div className="atlas-filter-pills">
                   {FOREIGN_REGION_GROUPS.map((group) => (
                     <button
                       key={group.id}
                       type="button"
-                      className={origin === group.id ? "active" : ""}
+                      className={origin === group.id ? "atlas-origin-group active" : "atlas-origin-group"}
                       aria-pressed={origin === group.id}
                       onClick={() => toggleForeignScope(group.id)}
                     >
-                      <i style={{ background: group.color }} />
+                      {origin === group.id ? <Check size={13} aria-hidden /> : <i style={{ background: group.color }} />}
                       {t(group.label, group.enLabel)}
                     </button>
                   ))}
-                  {foreignOrigins.map((code) => (
+                  {limitCountries && <button type="button" className="atlas-country-toggle" aria-expanded={allCountries}
+                    onClick={() => setAllCountries(open => !open)}>
+                    {allCountries ? t("收起地区", "Fewer regions") : t(`更多国家 / 地区 · ${foreignOrigins.length}`, `More regions · ${foreignOrigins.length}`)}
+                  </button>}
+                  {foreignOrigins.filter(code => !limitCountries || allCountries || origin === code).map((code) => (
                     <button
                       key={code}
                       type="button"
@@ -166,7 +190,7 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
                       aria-pressed={origin === code}
                       onClick={() => toggleForeignScope(code)}
                     >
-                      <i style={{ background: colorForCountryCode(code, colors) }} />
+                      {origin === code ? <Check size={13} aria-hidden /> : <i style={{ background: colorForCountryCode(code, colors) }} />}
                       {countryName(code)}
                     </button>
                   ))}
@@ -185,12 +209,12 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
         <div className="atlas-collapsed-filter-summary">
           <span className="summary-label">
             <Filter size={12} />
-            已生效筛选:
+            {activeFilterPills.length > 1 ? t("同时满足", "Match all") : t("已筛选", "Applied")}
           </span>
           <div className="summary-tags">
             {activeFilterPills.map((pill) => (
               <span key={pill.key} className="summary-tag">
-                <span>{pill.label}</span>
+                <span title={pill.label}>{pill.label}</span>
                 <button
                   type="button"
                   onClick={pill.onClear}
@@ -222,11 +246,23 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
         aria-label="岗位多维快捷筛选"
       >
         {active && <div className="atlas-quick-filters-inner">
+        {customConditions}
+        {workPreferences && <div className="atlas-filter-row">
+          <span className="atlas-filter-label">{t("工作制度", "Schedule")}</span>
+          <div className="atlas-filter-pills">
+            <button type="button" className={workPreferences.weekendsOff ? "active" : ""} aria-pressed={workPreferences.weekendsOff}
+              onClick={() => workPreferences.setWeekendsOff(!workPreferences.weekendsOff)}>周末双休</button>
+            <button type="button" className={workPreferences.littleTravel ? "active" : ""} aria-pressed={workPreferences.littleTravel}
+              title={t("明确无需或少量出差，披露的比例上限不超过 10%", "Explicitly no or limited travel, with any disclosed upper bound at most 10%")}
+              onClick={() => workPreferences.setLittleTravel(!workPreferences.littleTravel)}>少出差</button>
+            <span className="atlas-work-claim-hint">{t("以原文披露为准", "As advertised")}</span>
+          </div>
+        </div>}
         {(coverage.ownership.supported || coverage.controller.supported) && (
           <div className="atlas-filter-row">
             <span className="atlas-filter-label is-ownership"><i />性质</span>
             <div className="atlas-filter-pills">
-              <button type="button" className={!ownership && !origin ? "active" : ""} aria-pressed={!ownership && !origin} onClick={() => { setOwnership(""); setOrigin(""); if (mncView === "china-mnc" || mncView === "remote-apac") onSelectMncView(mncView); }}>全部</button>
+              <button type="button" className={!ownership && !origin && !foreignView ? "active" : ""} aria-pressed={!ownership && !origin && !foreignView} onClick={() => { setOwnership(""); setOrigin(""); if (mncView === "china-mnc" || mncView === "remote-apac") onSelectMncView(mncView); }}>全部</button>
               <button
                 type="button"
                 className={foreignOriginActive ? "active" : ""}
@@ -234,19 +270,17 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
                 onClick={() => {
                   if (foreignOriginActive) {
                     setOrigin("");
-                    setOwnership("");
-                    if (mncView === "china-mnc" || mncView === "remote-apac") onSelectMncView(mncView);
+                    if (foreignView) onSelectMncView(mncView);
                   } else {
                     setOrigin("FOREIGN_ALL");
-                    setOwnership("");
                   }
                 }}
               >
                 <i style={{ background: "#76BD8A" }} />外企
               </button>
-              <button type="button" className={ownership === "state" ? "active" : ""} aria-pressed={ownership === "state"} onClick={() => { if (ownership === "state") { setOwnership(""); setOrigin(""); } else { if (mncView === "china-mnc" || mncView === "remote-apac") onSelectMncView(mncView); setOwnership("state"); setOrigin(""); } }}><i style={{ background: colors.rules.find((r) => r.id === "domestic-state")?.color ?? "#D6A627" }} />央企 / 国企</button>
-              <button type="button" className={ownership === "joint" ? "active" : ""} aria-pressed={ownership === "joint"} onClick={() => { if (ownership === "joint") { setOwnership(""); setOrigin(""); } else { if (mncView === "china-mnc" || mncView === "remote-apac") onSelectMncView(mncView); setOwnership("joint"); setOrigin(""); } }}><i style={{ background: colors.rules.find((r) => r.id === "joint")?.color ?? "#81739D" }} />合资</button>
-              <button type="button" className={ownership === "private" && origin === "CN" ? "active" : ""} aria-pressed={ownership === "private" && origin === "CN"} onClick={() => { if (ownership === "private" && origin === "CN") { setOwnership(""); setOrigin(""); } else { if (mncView === "china-mnc" || mncView === "remote-apac") onSelectMncView(mncView); setOwnership("private"); setOrigin("CN"); } }}><i style={{ background: colors.rules.find((r) => r.id === "domestic-private")?.color ?? "#D75E61" }} />民营 / 私企</button>
+              <button type="button" className={ownership === "state" ? "active" : ""} aria-pressed={ownership === "state"} onClick={() => setOwnership(ownership === "state" ? "" : "state")}><i style={{ background: colors.rules.find((r) => r.id === "domestic-state")?.color ?? "#D6A627" }} />央企 / 国企</button>
+              <button type="button" className={ownership === "joint" ? "active" : ""} aria-pressed={ownership === "joint"} onClick={() => setOwnership(ownership === "joint" ? "" : "joint")}><i style={{ background: colors.rules.find((r) => r.id === "joint")?.color ?? "#81739D" }} />合资</button>
+              <button type="button" className={ownership === "private" ? "active" : ""} aria-pressed={ownership === "private"} onClick={() => setOwnership(ownership === "private" ? "" : "private")}><i style={{ background: colors.rules.find((r) => r.id === "domestic-private")?.color ?? "#D75E61" }} />民营 / 私企</button>
             </div>
           </div>
         )}
@@ -276,7 +310,7 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
               aria-pressed={hybridOnly}
               onClick={() => setHybridOnly((prev) => !prev)}
             >
-              {t("混合办公", "Hybrid")}
+              {t("JD 明示混合办公", "Hybrid in posting")}
             </button>
             <button
               type="button"
@@ -340,6 +374,8 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
                 type="button"
                 className={distanceFilter === key ? "active" : ""}
                 aria-pressed={distanceFilter === key}
+                disabled={Boolean(key && key !== distanceFilter && !hasWorkplaces)}
+                title={key && !hasWorkplaces ? "当前索引缺少可计算距离的办公坐标" : undefined}
                 onClick={() => {
                   if (key && !anchor) {
                     onOpenHomeSettings();
@@ -361,10 +397,10 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
               type="button"
               className={`atlas-anchor-quick-btn ${anchor ? "has-anchor" : "need-anchor"}`}
               onClick={onOpenHomeSettings}
-              title={anchor ? `当前家庭参照点 (${latitude || "已设"}, ${longitude || "已设"}) · 点击修改` : "点击设置家庭位置参照点"}
+              title={temporaryDistance ? "本次使用临时位置，点击管理已保存的参照点" : anchor ? `当前距离参照点 (${latitude || "已设"}, ${longitude || "已设"}) · 点击修改` : "点击设置家庭位置参照点"}
             >
               <Home size={11.5} />
-              {anchor ? "距家基准已设" : "设置家坐标"}
+              {temporaryDistance ? "临时位置" : anchor ? "已设参照点" : "设置参照点"}
             </button>
           </div>
         </div>
@@ -383,7 +419,7 @@ export const AtlasQuickFilters = memo(function AtlasQuickFilters({
                 {label}
               </button>
             ))}
-            {(mncView || platformFilter || salaryFilter || distanceFilter || pubFilter || ownership || origin || maxKm || aiPenetratedOnly || employmentSignalFilter || hybridOnly || englishEnvOnly || rndCenterOnly) && (
+            {(activeFilterCount > 0 || maxKm) && (
               <button
                 type="button"
                 className="atlas-filter-clear-all"

@@ -1,7 +1,9 @@
+import { AtlasCustomConditions } from "../AtlasCustomConditions";
 import { lazy, Suspense, type Dispatch, type MutableRefObject, type ReactElement, type SetStateAction } from "react";
 import { AlertTriangle, Check, Database, Globe2, Home, Loader2, MapPin, Palette, RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles } from "lucide-react";
-import type { AtlasDataset, JobQueryResult, JobSearchItem, MapBucket, QueryOptions } from "@better-me/opportunities";
+import type { AtlasDataset, JobQueryResult, JobSearchItem, QueryOptions } from "@better-me/opportunities";
 import { ReviewedCardsCaptureSchema, type ReviewedCardsCapture } from "@better-me/source-adapters/browser-contracts";
+import { emitShellEvent } from "../../../lib/shell-bus";
 import type { RecruitmentProvider } from "../../../lib/recruitment-accounts-client";
 import { recruitmentProviderForPlatform } from "../../../lib/recruitment-accounts-client";
 import type { resumeDiscoveryCriteria } from "../../../lib/resume-discovery-criteria";
@@ -93,6 +95,7 @@ export interface AtlasCommandSettingsModalProps {
   setSourcesOpen: Dispatch<SetStateAction<boolean>>;
   onOpenOpportunitySources?: () => void;
   onSaveOpportunity: (seed: OpportunitySeed) => void;
+  onAnalyzeDiscovery?: import("../AtlasResumeDiscovery").AtlasResumeDiscoveryProps["onAnalyzeJob"];
   filters: ReturnType<typeof useAtlasFilterState>;
   countryOptions: ReactElement[];
   originOptions: ReactElement[];
@@ -116,7 +119,6 @@ export interface AtlasCommandSettingsModalProps {
   embeddedRecruitment: boolean;
   canActOnHarvestRecovery: boolean;
   harvestRecovery: ReturnType<typeof useHarvestRecovery>;
-  searchAbort: MutableRefObject<AbortController | null>;
   selectedSearchSources: AtlasDataset["sources"];
   platformReady: boolean;
   platformCapabilityMessage: string;
@@ -137,15 +139,17 @@ export interface AtlasCommandSettingsModalProps {
   sourceSearchError: string;
   setSourceSearchError: Dispatch<SetStateAction<string>>;
   matchingPageItems: JobSearchItem[];
-  visibleItems: JobSearchItem[];
-  bucket: MapBucket | null;
+  unlocatedCount: number;
+  listTotal?: number;
   beginAddressEnrichment: () => void;
+  beginAddressReview: () => void;
+  cityReferenceCount: number;
   queryError: string;
   resetFilters: () => void;
   authHubOpen: boolean;
   setAuthHubOpen: Dispatch<SetStateAction<boolean>>;
   authHubProvider: RecruitmentProvider | undefined;
-  searchLivePlatformsOnly: (restored?: undefined, selectedProviders?: readonly RecruitmentProvider[]) => Promise<void>;
+  onRequestCollection: (providers: readonly RecruitmentProvider[]) => void;
   t: (zh: string, en: string) => string;
 }
 
@@ -161,18 +165,18 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
     chooseDataMode, dataLoading, indexError, indexState, data, liveData, setLiveData,
     localData, localError, localWarnings, localLoading, setLocalReload, connected,
     reconciliationOpen, setReconciliationOpen, sourcesOpen, setSourcesOpen,
-    onOpenOpportunitySources, onSaveOpportunity, filters, countryOptions, originOptions,
+    onOpenOpportunitySources, onSaveOpportunity, onAnalyzeDiscovery, filters, countryOptions, originOptions,
     foreignOrigins, regions, computedMetadata, mapReferences, backgroundEnrichment,
     harvestFailed, harvestCancelled, sourceSearching, stoppingHarvest, activeLiveHarvest,
     harvestStage, mapError, querying, result, mappableJobCount, mapLevel, intervenePlatforms,
-    embeddedRecruitment, canActOnHarvestRecovery, harvestRecovery, searchAbort,
+    embeddedRecruitment, canActOnHarvestRecovery, harvestRecovery,
     selectedSearchSources, platformReady, platformCapabilityMessage, platformDedicated,
     platformZhaopin, currentSearchPlan, cardReview, setCardReview, searchConcurrency,
     searchDepth, searchProgress, cancelSourceSearch, sourceReview, setSourceReview,
     showHarvestStatus, sourceSearchMessage, setSourceSearchMessage, sourceSearchError,
-    setSourceSearchError, matchingPageItems, visibleItems, bucket, beginAddressEnrichment,
+    setSourceSearchError, matchingPageItems, unlocatedCount, listTotal, beginAddressEnrichment, beginAddressReview, cityReferenceCount,
     queryError, resetFilters, authHubOpen, setAuthHubOpen, authHubProvider,
-    searchLivePlatformsOnly, t,
+    onRequestCollection, t,
   } = p;
 
   const {
@@ -184,6 +188,7 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
     includeUnclassified, setIncludeUnclassified, chinaFilter,
   } = filters;
   const coverage = computedMetadata.coverage;
+  const foreignView = filters.mncView === "china-mnc" || filters.mncView === "remote-apac";
   const reviewSource = sourceReview ? liveData?.sources.find((entry) => entry.sourceId === sourceReview.sourceId) : undefined;
   const settingsTitles = {
     maps: "地图与街道底图",
@@ -207,6 +212,8 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
               location={currentSearchPlan.platform.regionText || discoveryCriteria?.location}
               onManageSources={(company) => { closeDiscovery(); setDiscoveredCompany(company ?? ""); setCommandSection("platforms"); setSourcesOpen(true); }}
               onCollected={retryIndexConnection}
+              onOpenOpportunity={jobId => { closeDiscovery(); emitShellEvent("betterme:open-opportunity", { jobId }); }}
+              onAnalyzeJob={onAnalyzeDiscovery ? job => { closeDiscovery(); onAnalyzeDiscovery(job); } : undefined}
             />
           </Suspense>
         </AtlasSettingsDialog>
@@ -323,15 +330,23 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
                 {prefillNotice && <p className="atlas-prefill-notice" role="status"><Check size={13} aria-hidden="true" />{prefillNotice}</p>}
               </section>
             )}
+            {commandOpen && <AtlasCustomConditions filters={filters} />}
             {commandOpen && (
               <div className="atlas-filters" role="region" aria-label="更多岗位筛选">
                 {mode === "global" && <label>工作地区<select aria-label="筛选工作地区" disabled={!regions.length && !region} value={region} onChange={(e) => { setRegion(e.target.value); setRegionText(""); }}><option value="">全部地区</option>{regions.map((entry) => <option key={entry.id} value={entry.id}>{entry.label} · {entry.jobs} 岗</option>)}</select>{!regions.length && <small>当前没有已收录地区选项；可在上方输入城市，再从来源获取。</small>}</label>}
                 <label>企业性质<select aria-label="筛选企业性质" value={ownership} disabled={!coverage.totalJobs} onChange={(e) => setOwnership(e.target.value)}><option value="">全部性质</option>{[["private", "民营 / 私有控股"], ["state", "国有控股"], ["joint", "合资 / 共同控制"], ["dispersed", "分散持股"]].map(([id, label]) => <option key={id} value={id} disabled={!coverage.ownership.values.includes(id!)}>{label}</option>)}<option value="unknown">待核实</option></select>{!coverage.ownership.supported && <small>尚无已核实性质，可查看待核实岗位。</small>}</label>
-                <label>控股方国家 / 地区<select value={origin} disabled={!coverage.totalJobs} onChange={(e) => setOrigin(e.target.value)}><option value="">全部来源</option>{foreignOrigins.length > 0 && <option value="FOREIGN_ALL">外企（全部境外控股）</option>}{foreignOrigins.length > 0 && FOREIGN_REGION_GROUPS.map((group) => <option key={group.id} value={group.id}>{group.label}</option>)}{originOptions}<option value="unknown">待核实</option></select>{!coverage.controller.supported && <small>缺控股来源证据，不能按品牌或工作地点猜测。</small>}</label>
+                <label>控股方国家 / 地区<select value={foreignView && origin === "FOREIGN_ALL" ? "" : origin} disabled={!coverage.totalJobs} onChange={(e) => setOrigin(e.target.value)}>
+                  <option value="">{foreignView ? "全部境外控股" : "全部来源"}</option>
+                  {foreignView && (origin === "CN" || origin === "unknown") && <option value={origin} disabled>{origin === "CN" ? "中国" : "待核实"} · 与当前视角冲突</option>}
+                  {!foreignView && foreignOrigins.length > 0 && <option value="FOREIGN_ALL">外企（全部境外控股）</option>}
+                  {foreignOrigins.length > 0 && FOREIGN_REGION_GROUPS.map((group) => <option key={group.id} value={group.id}>{group.label}</option>)}
+                  {foreignView ? originOptions.filter(option => foreignOrigins.includes(String(option.key))) : originOptions}
+                  {!foreignView && <option value="unknown">待核实</option>}
+                </select>{!coverage.controller.supported && <small>缺控股来源证据，不能按品牌或工作地点猜测。</small>}</label>
                 <label>岗位信息源<select aria-label="筛选岗位信息源" disabled={!coverage.source.supported && !source} value={source} onChange={(e) => setSource(e.target.value)}><option value="">全部来源</option>{coverage.source.options.map((entry) => <option key={entry.id} value={entry.id}>{entry.label} · {entry.jobs} 岗</option>)}</select></label>
                 <label>最低年薪（万元 CNY）<input type="number" min="0" disabled={!coverage.salary.supported && !salaryMin} value={salaryMin} onChange={(e) => setSalaryMin(e.target.value)} />{!coverage.salary.supported && <small>{coverage.salary.fxBlockedJobs ? "缺有效汇率，当前薪资无法换算。" : "暂无可比较的税前固定年薪。"}</small>}</label>
                 <label>最高年薪（万元 CNY）<input type="number" min="0" disabled={!coverage.salary.supported && !salaryMax} value={salaryMax} onChange={(e) => setSalaryMax(e.target.value)} /></label>
-                <label>离家不超过（km）<input type="number" min="0" max="40100" disabled={!coverage.distance.ready && !maxKm} value={maxKm} onChange={(e) => setMaxKm(e.target.value)} placeholder={!coverage.distance.supported ? "岗位尚无可用坐标" : anchor ? "不限制" : "先设置参照点"} /><small>{!coverage.distance.supported ? "需岗位位置证据；仅有城市原文不能计算距离。" : !anchor ? "先设置家庭参照点。" : `${coverage.distance.jobs} 岗可计算；城市中心会标估算。`}</small></label>
+                <label>直线距离上限（km）<input type="number" min="0" max="40100" disabled={!coverage.distance.ready && !maxKm} value={maxKm} onChange={(e) => { setMaxKm(e.target.value); setDistanceFilter(""); }} placeholder={!coverage.distance.supported ? "岗位尚无可用坐标" : coverage.distance.ready ? "不限制" : "先设置参照点"} /><small>{!coverage.distance.supported ? "需岗位位置证据；仅有城市原文不能计算距离。" : !coverage.distance.ready ? "先设置距离参照点。" : `${coverage.distance.jobs} 岗有办公坐标，城市参考不参与距离计算。`}</small></label>
                 <button onClick={resetFilters}>清除筛选</button>
                 {mode === "domestic" && <label className="atlas-unknown-toggle"><input type="checkbox" checked={includeUnclassified && !chinaFilter.selectedProvince} disabled={Boolean(chinaFilter.selectedProvince)} onChange={(e) => setIncludeUnclassified(e.target.checked)} />{chinaFilter.selectedProvince ? "已选行政范围，只匹配明确披露国家/地区的岗位" : `国内视图包含国家/地区待核实岗位（${coverage.country.missingJobs}）`}</label>}
               </div>
@@ -374,7 +389,7 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
             {active && reconciliationOpen && connected && dataMode === "live" && liveData && (
               <Suspense fallback={<p role="status">正在打开重复岗位核对…</p>}>
                 <AtlasReconciliationPanel endpoint={endpoint} token={token} data={liveData} onClose={() => setReconciliationOpen(false)} onSnapshot={(snapshot) => {
-                  searchAbort.current?.abort();
+                  cancelSourceSearch();
                   setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot));
                   setSourceSearchMessage(`已读取岗位处理记录，索引版本 ${snapshot.revision}。列表与地图会按当前来源组合重新计算。`);
                 }} />
@@ -382,7 +397,7 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
             )}
             {sourcesOpen && (
               <Suspense fallback={<p role="status">正在加载来源工具…</p>}>
-                <AtlasSourcesPanel initialCompany={discoveredCompany} endpoint={endpoint} token={token} onSnapshot={(snapshot) => { searchAbort.current?.abort(); setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot)); setDataMode("live"); }} onClose={() => { setSourcesOpen(false); setDiscoveredCompany(""); }} />
+                <AtlasSourcesPanel initialCompany={discoveredCompany} endpoint={endpoint} token={token} onSnapshot={(snapshot) => { cancelSourceSearch(); setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot)); setDataMode("live"); }} onClose={() => { setSourcesOpen(false); setDiscoveredCompany(""); }} />
               </Suspense>
             )}
             <p className="atlas-small">{connected ? `本机配置来源 ${selectedSearchSources.length} 个。` : "连接本机服务后可查询已配置的岗位来源。"}</p>
@@ -414,14 +429,14 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
             {cardReview && connected && liveData && (
               <Suspense fallback={<p role="status">正在打开卡片核对…</p>}>
                 <AtlasReviewedCardImport key={`${cardReview.capturedAt}:${cardReview.cards[0]!.url}`} endpoint={endpoint} token={token} capture={cardReview} revision={liveData.revision} onClose={() => setCardReview(undefined)} onSnapshot={(snapshot) => {
-                  searchAbort.current?.abort();
+                  cancelSourceSearch();
                   setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot));
                   setDataMode("live");
                 }} />
               </Suspense>
             )}
             {commandOpen && mode === "domestic" && <p className="atlas-small">按省 → 市 → 区县逐级选择，修改上级会清除下级。大陆三级目录采用 2023 统计区划快照，部分末级为镇街/功能区；港澳台保留地区筛选，下级目录待补充。岗位只披露城市时，选择区县会排除位置不明确的岗位。</p>}
-            {commandOpen && connected && selectedSearchSources.length > 0 && <details className="atlas-source-limits"><summary>本次实际读取范围 · {selectedSearchSources.length} 个已配置岗位来源（{Math.min(searchConcurrency, selectedSearchSources.length)} 源并发）</summary><ul>{selectedSearchSources.map((entry) => <li key={entry.sourceId}>{entry.attribution.label}：最多 {Math.min(searchDepth === "quick" ? 50 : searchDepth === "deep" ? 2000 : 500, entry.refreshPolicy.maxRecords)} 条 / {Math.min(searchDepth === "quick" ? 2 : searchDepth === "deep" ? 50 : 20, entry.refreshPolicy.maxPages)} 页{entry.options?.fetchDetails === true && typeof entry.options.maxDetailRequestsPerPage === "number" ? `，每页最多 ${entry.options.maxDetailRequestsPerPage} 个详情` : ""}</li>)}</ul><p>这里只查询已配置的岗位来源（企业官网或公开聚合源）。下方原站浏览器搜索独立执行，不计入官网来源回执。</p><button type="button" onClick={() => setSourcesOpen(true)}>管理与扩展来源</button></details>}
+            {commandOpen && connected && selectedSearchSources.length > 0 && <details className="atlas-source-limits"><summary>本次实际读取范围 · {selectedSearchSources.length} 个已配置岗位来源（{Math.min(searchConcurrency, selectedSearchSources.length)} 源并发）</summary><ul>{selectedSearchSources.map((entry) => <li key={entry.sourceId}>{entry.attribution.label}：最多 {Math.min(searchDepth === "quick" ? 50 : searchDepth === "deep" ? 2000 : 500, entry.refreshPolicy.maxRecords)} 条 / {Math.min(currentSearchPlan.harvestInput.maxPages, entry.refreshPolicy.maxPages)} 页{entry.options?.fetchDetails === true && typeof entry.options.maxDetailRequestsPerPage === "number" ? `，每页最多 ${entry.options.maxDetailRequestsPerPage} 个详情` : ""}</li>)}</ul><p>这里只查询已配置的岗位来源（企业官网或公开聚合源）。下方原站浏览器搜索独立执行，不计入官网来源回执。</p><button type="button" onClick={() => setSourcesOpen(true)}>管理与扩展来源</button></details>}
             {mode === "domestic" && chinaFilter.selectedDistrict && <p className="atlas-small">原站搜索链接只应用城市范围；区县条件在已收录岗位的位置原文中复核。尚未披露区县不算命中。</p>}
             <AtlasSearchProgress progress={searchProgress} busy={sourceSearching} onCancel={cancelSourceSearch} onReviewSource={setSourceReview} />
             {sourceReview?.receipt && reviewSource && (
@@ -439,7 +454,9 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
               <>{sourceSearchMessage && <p role="status" className="atlas-search-notice">{sourceSearchMessage}</p>}{sourceSearchError && <p role="alert" className="atlas-error">{sourceSearchError}</p>}</>
             )}
             <div className="atlas-coverage" aria-label="当前索引筛选覆盖"><span>当前视图 {coverage.totalJobs} 岗{text.trim() || chinaFilter.selectedProvince || country ? `（命中 ${result?.totalJobs ?? 0} 岗）` : ""}</span><span>国家/地区 {coverage.country.jobs} 岗</span><span>可比较年薪 {coverage.salary.jobs} 岗</span><span>可计算距离 {coverage.distance.jobs} 岗</span><span>已核实企业性质 {coverage.ownership.jobs} 岗</span><span>已定位 {coverage.map.jobs} 岗</span></div>
-            {connected && dataMode === "live" && Boolean(data?.jobs.length) && <div className="atlas-enrichment-entry"><span>当前页 {matchingPageItems.length} 条，筛选共 {bucket?.jobCount ?? result?.totalJobs ?? 0} 个岗位（全库 {data?.jobs.length ?? coverage.totalJobs}）。地图只标有来源坐标的岗位。</span><button type="button" disabled={!visibleItems.length} onClick={beginAddressEnrichment}><MapPin size={14} />补全当前页办公地点</button><small>办公地点补全本次最多读取 50 个未定位结果；来源地址和候选坐标都要核对，不自动生成办公坐标。</small></div>}
+            {connected && dataMode === "live" && Boolean(data?.jobs.length) && <div className="atlas-enrichment-entry"><span>当前页 {matchingPageItems.length} 条，筛选共 {listTotal ?? "—"} 个岗位（全库 {data?.jobs.length ?? coverage.totalJobs}）。仅有城市的岗位按估算位置展示。</span>{unlocatedCount || !matchingPageItems.some(item => item.job.workMode !== "remote")
+              ? <button type="button" disabled={!unlocatedCount} onClick={beginAddressEnrichment}><MapPin size={14} />补全当前页办公地点</button>
+              : <button type="button" onClick={beginAddressReview}><MapPin size={14} />核对当前页办公地点</button>}<small>当前页可补全 {unlocatedCount} 岗，每批最多查询 50 岗，限当前页或本轮筛选内的 200 岗。逐条核对后再保存。</small></div>}
             {queryError && <p className="atlas-error" role="alert">{queryError}</p>}
             {computedMetadata.error && <p className="atlas-error" role="alert">{computedMetadata.error}</p>}
             {mapReferences.loading && <p className="atlas-small" role="status"><Loader2 size={14} className="animate-spin" /> 正在读取城市分布参考，岗位列表可继续使用… <button type="button" onClick={mapReferences.cancel}>取消地图参考读取</button></p>}
@@ -449,11 +466,19 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
         </div>
       </AtlasSettingsDialog>
       <div className="atlas-map-notes">
+        <div className="atlas-layer-keys" role="group" aria-label="地图标记说明">
+          {cityReferenceCount > 0 && <span><i data-basis="city" aria-hidden />城市参考 · 数字为组内去重岗位数</span>}
+          {mappableJobCount > 0 && <span><i data-basis="office" aria-hidden />办公地点 · 聚合数字为坐标数</span>}
+          {cityReferenceCount === 0 && mappableJobCount === 0 && <span>可查看城市分布或具体办公地点</span>}
+        </div>
+        <details className="atlas-notes-disclosure atlas-ownership-disclosure">
+          <summary>企业控股配色</summary>
         <div className="atlas-legend"><div className="atlas-legend-title"><strong>企业控股来源</strong><button onClick={() => setSettings(settings === "colors" ? null : "colors")}><Palette size={14} />配置颜色</button></div><div>{colors.rules.map((r) => <span key={r.id}><i style={{ background: r.color }} />{r.label}</span>)}<span><i style={{ background: colors.defaultColor }} />待核实</span></div></div>
+        </details>
         <details className="atlas-notes-disclosure">
           <summary>位置精度与口径说明</summary>
-          <p className="atlas-small" aria-label="地图位置口径">地图按来源坐标绘制地址、街道与本人核对的位置；城市估算不作为办公地址落点。没有足够精度坐标的岗位仍保留在列表中。</p>
-          <div className="atlas-precision-legend" aria-label="地图位置精度说明"><strong>位置精度</strong><span><i className="building" />本人核对 · 楼宇 / 入口 / 园区</span><span><i className="street" />街道级来源坐标</span><span><i className="address" />地址级来源坐标</span><small>点位可点选；重叠时可选择具体地址</small></div>
+          <p className="atlas-small" aria-label="地图位置口径">办公坐标来自招聘来源或本机保存记录。城市估算不作为办公地址落点，也不参与距离排序。没有足够精度坐标的岗位仍保留在列表中。</p>
+          <div className="atlas-precision-legend" aria-label="地图位置精度说明"><strong>位置精度</strong><span><i className="building" />本机记录 · 楼宇 / 入口 / 园区</span><span><i className="street" />街道级来源坐标</span><span><i className="address" />地址级来源坐标</span><small>点位可点选；重叠时可选择具体地址</small></div>
           <p className="atlas-footnote">Natural Earth 概略边界 · OpenFreeMap / OpenStreetMap 街道 · WGS84 · 地图展示来源位置，并区分城市估算与办公地址，远程资格不作为办公地址。国内行政分组用于展示；本地图不用于正式测绘。多地点岗位可有多个标记，统计按岗位去重。</p>
         </details>
       </div>
@@ -471,7 +496,7 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
             return provider ? [provider] : [];
           })}
           onContinue={intervenePlatforms.length && canActOnHarvestRecovery ? () => void harvestRecovery.continuePrevious().catch(() => {}) : undefined}
-          onCollect={text.trim() && !sourceSearching && !stoppingHarvest ? (providers) => void searchLivePlatformsOnly(undefined, providers) : undefined}
+          onCollect={text.trim() && !sourceSearching && !stoppingHarvest ? onRequestCollection : undefined}
         />
       )}
     </>

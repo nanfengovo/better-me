@@ -422,6 +422,38 @@ test("changing target jobs archives unfinished forms and preserves earlier revie
   assert.equal(recoveredAdvisor(props.workspaceKey).proposals[0].id, "old-a");
 });
 
+test("explicit job navigation on a cold start honors the selected Atlas job even when the prior seed was edited", async ({ mock }) => {
+  const incoming = { id: "source-a", opportunityId: "saved-a", title: "地图岗位", company: "合成企业", description: "地图岗位要求" };
+  const manual = { title: "手工核对岗位", company: "手工企业", description: "手工岗位要求" };
+  const backToAtlas = mock.fn(), backToResume = mock.fn();
+  const props = { workspaceKey: "atlas-explicit-analysis", job: incoming, resume: dummyResume, llmConfig: dummyLlmConfig,
+    onOpenConfig() {}, onNavigateToResume: backToResume, onApplyToResume() { assert.fail("navigation cannot modify the résumé"); } };
+  const recovered = initialAdvisorRecovery(manual);
+  recovered.jobSeed = incoming;
+  recovered.isEditingJob = true;
+  recovered.inputTitle = "手工岗位尚未保存的标题";
+  recovered.inputMessage = "手工岗位尚未发送的问题";
+  dom.localStorage.setItem(`betterme.recovery.v1:advisor:${props.workspaceKey}`, JSON.stringify({ version: 1, value: recovered }));
+  const calls = matchingRequestCount;
+  await mount(h(AgentWorkspace, props));
+  assert.equal(recoveredAdvisor(props.workspaceKey).currentJob?.title, manual.title, "a passive reopen retains the manual selection");
+  await mount(h(AgentWorkspace, { ...props, onBackToAtlas: backToAtlas, navigationRequest: { view: "job", id: 1 } }));
+  const switched = recoveredAdvisor(props.workspaceKey);
+  assert.equal(switched.currentJob?.opportunityId, incoming.opportunityId);
+  assert.equal(switched.inputDescription, incoming.description);
+  assert.equal(switched.inputMessage, "");
+  await flush(() => clickAdvisorButton("返回岗位地图"));
+  assert.equal(backToAtlas.mock.callCount(), 1);
+  assert.equal(backToResume.mock.callCount(), 0);
+  await flush(() => renderAdvisor({ ...props, job: manual }));
+  await flush(() => clickAdvisorButton("返回简历"));
+  assert.equal(backToResume.mock.callCount(), 1);
+  const restored = recoveredAdvisor(props.workspaceKey);
+  assert.equal(restored.inputTitle, recovered.inputTitle);
+  assert.equal(restored.inputMessage, recovered.inputMessage);
+  assert.equal(matchingRequestCount, calls, "navigation alone never launches analysis");
+});
+
 test("advisor chat keeps sent and unsent material with its originating job", async () => {
   const jobA = { id: "chat-a", title: "客服工程师甲", company: "甲", description: "支持甲项目。" };
   const jobB = { id: "chat-b", title: "客服工程师乙", company: "乙", description: "支持乙项目。" };

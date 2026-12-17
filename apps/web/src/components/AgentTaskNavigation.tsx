@@ -6,8 +6,9 @@ import "./agent-task-workspace.css";
 import "./advisor-compact.css";
 
 export type AgentTaskView = "job" | "resume" | "career" | "learning" | "practice" | "handoff";
-export function AgentTaskNavigation({ active, onSelect, jobTitle, modeLabel, onBack, onEdit, needsConfig, onConfig, onOpenArea, onTailor, tailoring }: { active: AgentTaskView | "growth" | "studio"; onSelect: (view: AgentTaskView) => void; jobTitle?: string; modeLabel?: string; onBack?: () => void; onEdit?: () => void; needsConfig?: boolean; onConfig?: () => void; onOpenArea?: (area: "growth" | "studio") => void; onTailor?: () => void; tailoring?: boolean }) {
+export function AgentTaskNavigation({ active, onSelect, jobTitle, modeLabel, onBack, backLabel, onEdit, needsConfig, onConfig, onOpenArea, onTailor, tailoring }: { active: AgentTaskView | "growth" | "studio"; onSelect: (view: AgentTaskView) => void; jobTitle?: string; modeLabel?: string; onBack?: () => void; backLabel?: string; onEdit?: () => void; needsConfig?: boolean; onConfig?: () => void; onOpenArea?: (area: "growth" | "studio") => void; onTailor?: () => void; tailoring?: boolean }) {
   const { t } = useUiPreferences();
+  const backTitle = backLabel ?? t("返回简历", "Back to resume");
   const tasks = [
     { id: "job", icon: ScanText, label: t("岗位研判", "Job analysis") },
     { id: "resume", icon: FileCheck2, label: t("简历与经历", "Resume & experience") },
@@ -18,7 +19,7 @@ export function AgentTaskNavigation({ active, onSelect, jobTitle, modeLabel, onB
   return <header className="advisor-navigation advisor-navigation-compact">
     <h1 className="sr-only">{t("AI 顾问工作台", "AI Career Workspace")}</h1>
     <div className="advisor-nav-shell">
-      {onBack && <button type="button" className="advisor-back" onClick={onBack} title={t("返回简历", "Back to resume")} aria-label={t("返回简历", "Back to resume")}><ArrowLeft size={15} /></button>}
+      {onBack && <button type="button" className="advisor-back" onClick={onBack} title={backTitle} aria-label={backTitle}><ArrowLeft size={15} /></button>}
       <select className="advisor-task-picker" aria-label={t("选择顾问任务", "Select advisor task")} value={active} onChange={event => {
         const view = event.target.value as typeof active;
         if (view === "growth" || view === "studio") onOpenArea?.(view);

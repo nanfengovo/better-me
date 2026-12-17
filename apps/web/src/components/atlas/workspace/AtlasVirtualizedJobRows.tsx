@@ -4,8 +4,6 @@ import type { JobSearchItem } from "@better-me/opportunities";
 import { AtlasJobContext, AtlasSavedAction } from "../AtlasCareerBridge";
 import { AtlasJobCardContent } from "../AtlasJobCardContent";
 import type { CardCommuteBadge } from "../card-badges";
-import type { ClientPipelineProgress } from "../harvest-pipeline";
-import type { LivePlatformImportSummary } from "../live-platform-auto-import";
 
 export const ZH_COLLATOR = new Intl.Collator("zh");
 export const EMPTY_STRING_ARRAY: string[] = [];
@@ -37,25 +35,6 @@ export function detectSoftwareWebGl(): boolean {
     cachedSoftwareWebGl = false;
     return false;
   }
-}
-
-export function backgroundHarvestProgress(progress: ClientPipelineProgress): ClientPipelineProgress {
-  return {
-    ...progress,
-    stats: { ...progress.stats, enrichmentBackground: 1 },
-    ...(progress.stage === "completed" && progress.stats?.enrichmentSkipped === 1
-      ? { message: "本轮平台读取与入库处理已结束；地区和企业继续在后台自动补全，岗位列表与地图会随索引更新。" }
-      : {}),
-  };
-}
-
-export function hasIncompleteLiveHarvest(summary: LivePlatformImportSummary): boolean {
-  return (summary.failedQueryTerms ?? 0) > 0 || summary.importFailures.length > 0 || summary.platformCoverage.some((platform) =>
-    platform.status === "error"
-      || platform.status === "login_required"
-      || platform.status === "verification_required"
-      || platform.coverage.partial,
-  );
 }
 
 export function deriveStreetHintsFromLocation(opts: {

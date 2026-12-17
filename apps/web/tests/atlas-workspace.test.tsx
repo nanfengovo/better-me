@@ -12,7 +12,7 @@ import type { AtlasPrototypeProps } from "../src/components/atlas/prototypes/typ
 import type { AtlasJobDetailProps } from "../src/components/atlas/AtlasJobDetail.tsx";
 import type { AtlasOfficeAddressConfirmationProps } from "../src/components/atlas/AtlasOfficeAddressConfirmation.tsx";
 import type { AtlasSourcesPanelProps } from "../src/components/atlas/AtlasSourcesPanel.tsx";
-import { queryAtlasPage, readAtlasSnapshot } from "../src/components/atlas/client.ts";
+import { AtlasClientError, queryAtlasPage, readAtlasSnapshot } from "../src/components/atlas/client.ts";
 import { syntheticAtlas } from "../../job-service/tests/synthetic-atlas.ts";
 import { officeProposal, officeAt } from "./fixtures/atlas-office-address.ts";
 import { createMapReferenceFixture } from "./fixtures/atlas-map-references.ts";
@@ -29,9 +29,9 @@ let mapMounts = 0;
 let detailData: AtlasDataset | undefined;
 let officeProps: AtlasOfficeAddressConfirmationProps | undefined;
 let pauseRecovery: undefined | ((signal: AbortSignal) => Promise<void>);
-let pauseSnapshotQuery: undefined | ((data: AtlasDataset, signal: AbortSignal) => Promise<void>);
+let pauseSnapshotQuery: undefined | ((data: AtlasDataset, signal: AbortSignal, query: Parameters<typeof queryAtlasPage>[1]) => Promise<void>);
 let sourcePanelProps: AtlasSourcesPanelProps | undefined;
-let backgroundStatusReply: (() => Response) | undefined;
+let backgroundStatusReply: ((init?: RequestInit) => Response | Promise<Response>) | undefined;
 let baselineReadFixture: typeof readAtlasSnapshot | undefined;
 function workspaceRead(...args: Parameters<typeof readAtlasSnapshot>) { return (baselineReadFixture ?? readAtlasSnapshot)(...args); }
 let recoveryFixture: ReturnType<typeof checkpointFixture> | undefined;
@@ -63,7 +63,7 @@ const recoveryIO = {
   },
 };
 async function workspacePage(...args: Parameters<typeof queryAtlasPage>) {
-  if (pauseSnapshotQuery && args[3]?.signal) await pauseSnapshotQuery(args[0], args[3].signal);
+  if (pauseSnapshotQuery && args[3]?.signal) await pauseSnapshotQuery(args[0], args[3].signal, args[1]);
   if (args[1].page?.limit === 1 && args[3]?.selectedJobIds && pauseRecovery) await pauseRecovery(args[3].signal!);
   return queryAtlasPage(...args);
 }
@@ -240,7 +240,7 @@ function installWorkspaceFetch(handler: typeof fetch, mapReply?: (input: { expec
       if (action === "capabilities") return Response.json({ batch, dedicated: true });
       if (action === "harvest-visual-status") return Response.json({ configured: false, ocr: false, model: "gpt-6.1-sol", maxCalls: 4, maxOutputTokensPerCall: 1200 });
     }
-    if (path === "/api/v1/enrichment/status") return backgroundStatusReply?.()
+    if (path === "/api/v1/enrichment/status") return backgroundStatusReply?.(init)
       ?? sourceResponse({ revision: latest?.revision ?? 0, pending: 0, running: 0, completed: 0, failed: 0 });
     if (path === "/api/v1/locations/map-references") {
       const input = JSON.parse(String(init!.body));
@@ -813,10 +813,10 @@ test("map coverage separates job totals, source addresses, and shared exact coor
   await render(true, false); await connectFixture();
   assert.equal(mapProps!.buckets.length, 2);
   assert.equal(new Set(mapProps!.buckets.map(bucket => `${bucket.longitude},${bucket.latitude}`)).size, 1);
-  assert.match(dom.document.querySelector('[aria-label="地图坐标统计"]')!.textContent!, /1 个真实坐标，承载 2 个来源地址、2 个岗位/);
-  assert.match(dom.document.querySelector('.atlas-results-map-summary')!.textContent!, /1 个坐标点 · 2 个来源地址 · 覆盖 2 岗/);
-  assert.match(dom.document.querySelector(".atlas-precision")!.textContent!, /2 \/ 22 岗已定位.*待定位20.*地址级.*街道级.*楼宇级/);
-  assert.match(dom.document.querySelector('[aria-label="地图地址覆盖"]')!.textContent!, /20 个岗位暂无可验证办公地址/);
+  assert.match(dom.document.querySelector('[aria-label="地图坐标统计"]')!.textContent!, /1 个办公坐标 · 2 个地点 · 覆盖 2 岗/);
+  assert.match(dom.document.querySelector('[aria-label="岗位上图范围"]')!.textContent!, /办公点\s*2/);
+  assert.match(dom.document.querySelector(".atlas-precision")!.textContent!, /2 \/ 22 岗已定位.*无办公坐标20.*地址级.*街道级.*楼宇级/);
+  assert.match(dom.document.querySelector('[aria-label="地图地址覆盖"]')!.textContent!, /20 个岗位缺少办公坐标/);
   assert.equal(dom.document.querySelector('.atlas-map-empty-overlay'), null);
   const grade = dom.document.querySelector<HTMLButtonElement>('.atlas-precision button:has([data-grade="address"])')!;
   await flush(() => grade.click());
@@ -1236,10 +1236,18 @@ for (const change of ["country", "market mode"] as const) test(`a live harvest r
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
   await flush(() => { country.value = "US"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   await flush(() => button("全网重新抓取").click());
+  await flush(() => button("暂不采集").click());
+  assert.equal(captures, 0, "cancelling does not fetch or persist platform cards");
+  await flush(() => button("全网重新抓取").click());
+  assert.equal(dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")!.value, "platforms");
+  assert.equal(captures, 0, "the platform shortcut only previews the scope");
+  await flush(() => button("确认开始采集").click());
   assert.equal(captures, 1);
   assert.match(dom.document.querySelector(".atlas-results-heading h2")!.textContent!, /原站实时岗位.*1/);
+  assert.equal(dom.document.querySelector('.atlas-results [aria-controls="atlas-quick-filters"]'), null,
+    "live-only receipts should not offer an index-only filter panel");
   assert.match(dom.document.querySelector(".atlas-live-harvest-card h4")!.textContent!, /Synthetic live Rust role/);
-  assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /本轮采集未完整完成/,
+  assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /本轮采集未完成/,
     "the workspace should surface the reviewed-card import failure in its real progress panel");
   assert.equal(dom.document.querySelector(".atlas-live-harvest-progress-bar"), null,
     "stage number divided by stage count is not a measured collection percentage");
@@ -1254,14 +1262,72 @@ for (const change of ["country", "market mode"] as const) test(`a live harvest r
     "a live receipt from the previous country or market must not be presented under the new search scope");
 });
 
-async function renderFailedSourceHarvest() {
+test("a full page budget keeps limited coverage visible without claiming a platform failure or offering the same recovery", async () => {
+  installWorkspaceFetch(async (request, init) => {
+    if (new URL(String(request), dom.location.href).pathname !== "/api/jd/search-session") return sourceResponse(createAtlasDemo());
+    const providers = JSON.parse(String(init?.body)).input.providers as string[];
+    const names: Record<string, string> = { liepin: "猎聘", boss: "BOSS直聘", "51job": "51JOB", linkedin: "LinkedIn" };
+    const events = providers.map(provider => ({ type: "provider-result", result: {
+      provider, platform: names[provider], pageUrl: "https://example.invalid/synthetic", status: "empty", cards: [], rawCardCount: 0, warnings: [],
+      coverage: { pagesVisited: 1, pageLimit: 1, scrollLimit: 0, scrollSteps: 0, cardLimit: 50,
+        stopReason: provider === "linkedin" ? "page_limit" : "exhausted", partial: provider === "linkedin" },
+    }}));
+    return new Response([...events, { type: "complete", providers, capturedAt: "2026-10-28T00:00:00Z" }]
+      .map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+  }, undefined, "ready");
+  await render(true, false); await connectFixture();
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
+  await flush(() => button("全网重新抓取").click());
+  await flush(() => button("确认开始采集").click());
+  const progress = dom.document.querySelector(".atlas-harvest-progress")!.textContent!;
+  assert.match(progress, /本轮仅覆盖部分来源/);
+  assert.doesNotMatch(progress, /本轮采集未完成|后台核对并继续|平台未返回具体原因/);
+  assert.match(progress, /达到本轮页数上限/);
+  const list = dom.document.querySelector(".atlas-live-harvest-results")!.textContent!;
+  assert.doesNotMatch(list, /需关注|请按来源处理/);
+  assert.match(list, /已达读取上限/);
+});
+
+test("cold-start recovery checks keep the scope open until the confirmed platform run can start", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  mock.method(recoveryJournal, "findResumable", async () => { await pending; return undefined; });
+  const data = createAtlasDemo();
+  let requests = 0;
+  installWorkspaceFetch(async (request) => {
+    if (new URL(String(request), dom.location.href).pathname === "/api/jd/search-session") {
+      requests++;
+      return new Response("", { status: 503 });
+    }
+    return sourceResponse(data);
+  }, undefined, "ready");
+  try {
+    await render(true, false); await connectFixture();
+    await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
+    await flush(() => button("全网重新抓取").click());
+    assert.ok(button("确认开始采集").disabled);
+    assert.match(dom.document.querySelector("dialog[open]")!.textContent!, /正在检查本机采集断点/);
+    assert.equal(requests, 0);
+    finish();
+    await waitFor(() => !button("确认开始采集").disabled, "cold-start recovery read");
+    assert.equal(requests, 0, "checking a checkpoint cannot consume the confirmation");
+    await flush(() => button("确认开始采集").click());
+    assert.equal(requests, 1);
+    assert.doesNotMatch(dom.document.body.textContent!, /本轮采集尚未结束/);
+  } finally { finish(); }
+});
+
+async function renderFailedSourceHarvest(failSecondStream = false) {
   const data = createAtlasDemo();
   let captures = 0;
+  const requests: string[][] = [];
   installWorkspaceFetch(async (request, init) => {
     const path = new URL(String(request), dom.location.href).pathname;
     if (path === "/api/jd/search-session") {
       assert.equal(JSON.parse(String(init?.body)).action, "live-batch-search-stream");
+      requests.push(JSON.parse(String(init?.body)).input.providers);
       captures++;
+      if (failSecondStream && captures === 2) throw new Error("Synthetic stream disconnected before headers");
       const result = {
         provider: "liepin", platform: "猎聘", pageUrl: "https://www.liepin.com/zhaopin/?key=Rust",
         status: "unknown_layout", cards: [], rawCardCount: 0, warnings: [], error: "Synthetic source list was not recognized",
@@ -1281,10 +1347,90 @@ async function renderFailedSourceHarvest() {
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
   await flush(() => { country.value = "US"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   await flush(() => button("全网重新抓取").click());
+  assert.equal(captures, 0, "the platform shortcut only previews the scope");
+  await flush(() => button("确认开始采集").click());
   assert.equal(captures, 1);
-  assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /本轮采集未完整完成/);
-  return { country, captures: () => captures };
+  assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /本轮采集未完成/);
+  return { country, captures: () => captures, requests };
 }
+
+test("changing the index identity removes the previous connection's collection results and diagnostic state", async () => {
+  const fixture = await renderFailedSourceHarvest();
+  assert.match(dom.document.body.textContent!, /Synthetic source list was not recognized/);
+  await flush(() => button("连接本机服务").click());
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('input[type="password"]')!, "synthetic-second-token"));
+  assert.equal(dom.document.querySelector(".atlas-live-harvest-results"), null);
+  assert.doesNotMatch(dom.document.body.textContent!, /Synthetic source list was not recognized|本轮采集未完成/);
+  await flush(() => button("连接并读取索引").click());
+  assert.doesNotMatch(dom.document.body.textContent!, /Synthetic source list was not recognized|本轮采集未完成/);
+  assert.equal(fixture.captures(), 1);
+});
+
+test("a connected demo first switches to the live index and checks recovery before a platform run", async () => {
+  const fixture = await renderFailedSourceHarvest();
+  const dataMode = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位数据视图"]')!;
+  await flush(() => { dataMode.value = "demo"; dataMode.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
+  await openCollection();
+  assert.doesNotMatch(dom.document.querySelector("dialog[open]")!.textContent!, /确认开始采集/);
+  await flush(() => button("切换到本机采集索引").click());
+  await waitFor(() => !button("确认开始采集").disabled, "ready to run from the live index");
+  assert.equal(fixture.captures(), 1);
+  assert.match(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /Rust/);
+  await flush(() => button("确认开始采集").click());
+  assert.equal(fixture.captures(), 2);
+  assert.doesNotMatch(dom.document.body.textContent!, /尚未连接可保存采集断点/);
+});
+
+test("an empty live index scope settles without waiting on queries against the entire historical index", async () => {
+  let emptyQueries = 0;
+  pauseSnapshotQuery = async (_data, _signal, query) => {
+    if (query.jobIds?.length === 0) emptyQueries++;
+  };
+  await renderFailedSourceHarvest();
+  assert.equal(emptyQueries, 0);
+  assert.match(dom.document.querySelector('[aria-label="本轮与地图关联口径"]')!.textContent!, /本轮尚无已关联的地图岗位/);
+  assert.equal(dom.document.querySelector(".atlas-query-progress-slot svg"), null);
+  assert.deepEqual(mapProps?.buckets, []);
+  await flush(() => button("查看索引").click());
+  assert.equal(dom.document.querySelector('[aria-label="本轮与地图关联口径"]'), null);
+});
+
+test("retrying a single failed provider waits for confirmation and never broadens the next refresh", async () => {
+  const fixture = await renderFailedSourceHarvest();
+  assert.equal(dom.document.querySelector(".atlas-results-heading .animate-spin"), null);
+  assert.doesNotMatch(dom.document.querySelector('[aria-label="本轮与地图关联口径"]')!.textContent!, /同步中/);
+  const retry = dom.document.querySelector<HTMLButtonElement>('[aria-label="仅重试 猎聘"]');
+  assert.ok(retry && !retry.disabled);
+  await flush(() => retry.click());
+  assert.equal(fixture.captures(), 1);
+  assert.ok(dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")!.disabled);
+  assert.match(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /猎聘/);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /BOSS|LinkedIn|51JOB|4 源并发/);
+  await flush(() => button("暂不采集").click());
+  assert.equal(fixture.captures(), 1);
+  await flush(() => retry.click());
+  await flush(() => button("确认开始采集").click());
+  assert.deepEqual(fixture.requests[1], ["liepin"]);
+  await flush(() => button("重新实时抓取").click());
+  assert.equal(fixture.captures(), 2);
+  assert.ok(dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")!.disabled);
+  await flush(() => button("确认开始采集").click());
+  assert.deepEqual(fixture.requests, [["liepin", "51job", "boss", "linkedin"], ["liepin"], ["liepin"]]);
+});
+
+test("a transport failure before the first event keeps the confirmed single platform on banner retry", async () => {
+  const fixture = await renderFailedSourceHarvest(true);
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="仅重试 猎聘"]')!.click());
+  await flush(() => button("确认开始采集").click());
+  const retry = dom.document.querySelector<HTMLButtonElement>(".atlas-source-status-btn.is-retry");
+  assert.ok(retry && !retry.disabled);
+  await flush(() => retry.click());
+  assert.equal(fixture.captures(), 2);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /BOSS|LinkedIn|51JOB/);
+  await flush(() => button("确认开始采集").click());
+  assert.deepEqual(fixture.requests[2], ["liepin"]);
+});
 
 test("failed source explanations remain visible when viewing the index or changing the search text", async () => {
   const fixture = await renderFailedSourceHarvest();
@@ -1315,25 +1461,32 @@ test("changing country after a failed harvest clears failure flags instead of sh
   assert.equal(fixture.country.value, "DE");
   assert.equal(dom.document.querySelector(".atlas-live-harvest-results"), null);
   const progress = dom.document.querySelector(".atlas-harvest-progress")?.textContent ?? "";
-  assert.doesNotMatch(progress, /本轮采集未完整完成|已请求停止本轮采集/,
+  assert.doesNotMatch(progress, /本轮采集未完成|已请求停止本轮采集/,
     "the new scope's intent placeholder must not inherit the previous run's failed or cancelled flags");
   assert.match(progress, /可继续上次采集/,
     "changing scope should still leave the actual saved checkpoint available");
   assert.equal(fixture.captures(), 1, "changing country alone does not start another collection");
 });
 
-test("stopping an in-flight live harvest immediately settles platform UI and keeps verified cards", async () => {
-  const data = createAtlasDemo();
+for (const action of ["stop", "source", "reload"] as const) {
+test(`stopping an in-flight live harvest settles platform UI and keeps verified cards via ${action}`, async () => {
+  const data = action === "source" ? searchFixture() : createAtlasDemo();
   const pageUrl = "https://www.liepin.com/zhaopin/?key=Rust";
   const url = "https://www.liepin.com/job/987654321.shtml";
   let captures = 0;
-  let captureSignal: AbortSignal | null = null;
+  const capture: { signal: AbortSignal | null } = { signal: null };
+  let readingRevision = false;
+  backgroundStatusReply = (init) => {
+    if (!capture.signal || !init?.signal) return sourceResponse({ revision: data.revision, pending: 0, running: 0, completed: 0, failed: 0 });
+    readingRevision = true;
+    return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true }));
+  };
   installWorkspaceFetch(async (request, init) => {
     const path = new URL(String(request), dom.location.href).pathname;
     if (path === "/api/jd/search-session") {
       assert.equal(JSON.parse(String(init?.body)).action, "live-batch-search-stream");
       captures++;
-      captureSignal = init?.signal ?? null;
+      capture.signal = init?.signal ?? null;
       const card = { platform: "猎聘", url, title: "Synthetic live Rust role", company: "Synthetic employer",
         locationText: "United States", cardText: "Synthetic live Rust role · Synthetic employer · United States",
         evidence: { pageUrl, cardSelector: ".synthetic-card", fields: [
@@ -1348,7 +1501,7 @@ test("stopping an in-flight live harvest immediately settles platform UI and kee
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join("")));
-          captureSignal?.addEventListener("abort", () => controller.close(), { once: true });
+          capture.signal?.addEventListener("abort", () => controller.close(), { once: true });
         },
       });
       return new Response(body, { headers: { "Content-Type": "text/event-stream; charset=utf-8" } });
@@ -1360,24 +1513,43 @@ test("stopping an in-flight live harvest immediately settles platform UI and kee
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
   await flush(() => { country.value = "US"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
-  await act(async () => button("全网重新抓取").click());
+  await flush(() => button("全网重新抓取").click());
+  assert.equal(captures, 0, "refresh waits for confirmation");
+  await act(async () => button("确认开始采集").click());
   await waitFor(() => Boolean(dom.document.querySelector(".atlas-live-harvest-card h4")), "the first source-verified card before final platform receipts");
   assert.equal(captures, 1);
   assert.equal(dom.document.querySelector(".atlas-live-harvest-results")!.getAttribute("aria-busy"), "true");
   assert.match(dom.document.querySelector(".atlas-live-harvest-card h4")!.textContent!, /Synthetic live Rust role/);
 
   await render(false, false, undefined, undefined, false);
-  assert.equal(captureSignal!.aborted, false, "switching the main workspace tab must keep an owned capture alive");
+  assert.ok(capture.signal);
+  assert.equal(capture.signal.aborted, false, "switching the main workspace tab must keep an owned capture alive");
   await render(true, false, undefined, undefined, false);
   assert.equal(captures, 1, "returning to the workspace does not restart the active capture");
-  await act(async () => button("停止采集").click());
+  await waitFor(() => readingRevision && Boolean(dom.document.querySelector(".atlas-harvest-progress")?.textContent?.includes("待处理卡片1")), "one verified card waiting for an index revision");
+  await act(async () => {
+    if (action === "stop") button("停止采集").click();
+    if (action === "reload") button("重新读取索引").click();
+    if (action === "source") {
+      const sources = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]')!;
+      sources.value = "atlas-demo";
+      sources.dispatchEvent(new dom.Event("change", { bubbles: true }));
+    }
+  });
   await waitFor(() => dom.document.querySelector(".atlas-live-harvest-results")?.getAttribute("aria-busy") === "false", "cancelled platform rows to settle immediately");
-  assert.equal(captureSignal!.aborted, true, "the stop action must propagate an AbortSignal to the live SSE request");
+  assert.equal(capture.signal.aborted, true, "the stop action must propagate an AbortSignal to the live SSE request");
   assert.equal(dom.document.querySelectorAll(".atlas-live-harvest-card").length, 1, "a verified card remains visible after cancellation");
   assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /已请求停止本轮采集/);
   assert.doesNotMatch(dom.document.querySelector(".atlas-live-harvest-coverage")!.textContent!, /继续读取/);
   assert.match(dom.document.querySelector(".atlas-live-harvest-coverage")!.textContent!, /已取消/);
+  await waitFor(() => recoveryFixture?.saved.run.state === "cancelled", "cancelled journal");
+  const report = dom.document.querySelector(".atlas-harvest-progress")!.textContent!;
+  assert.match(report, /待处理批次0待处理卡片0/);
+  assert.match(report, /取消前未提交1/);
+  assert.doesNotMatch(report, /仍有卡片待处理|尚有 1 张卡片待处理|入库回执待核对|入库待核对/);
+  assert.doesNotMatch(report, /猎聘读取中/);
 });
+}
 
 test("empty collection offers official discovery without starting an empty harvest", async () => {
   const data = searchFixture(true);
@@ -1453,6 +1625,29 @@ test("connected main search calls the selected source with exact C# and bounded 
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 3);
   await flush(() => unknown.click());
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 2);
+});
+
+test("concurrent configured source receipts share an up-to-date index read instead of queueing one export per source", async () => {
+  const data = searchFixture(true);
+  for (const suffix of [1, 2, 3]) data.sources.push({ ...data.sources[0]!, sourceId: "synthetic-source-" + suffix });
+  let synced = 0, reads = 0;
+  installWorkspaceFetch(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/sync")) {
+      synced++;
+      const receipt = sourceReceipt(JSON.parse(String(init?.body)).scope);
+      receipt.run.sourceId = path.split("/").at(-2)!;
+      return sourceResponse(receipt);
+    }
+    assert.equal(path, "/api/v1/dataset/export");
+    if (synced) reads++;
+    return sourceResponse(data);
+  });
+  await render(true, false); await connectFixture();
+  await openCollection(); await flush(() => button("确认开始采集").click());
+  await waitFor(() => !button("采集新岗位").disabled, "the configured source batch");
+  assert.equal(synced, 4);
+  assert.ok(reads > 0 && reads <= 2, `unexpected export count ${reads} for four simultaneous receipts`);
 });
 
 for (const [label, refreshRecovers, twoSources, sourceFails] of [
@@ -1845,7 +2040,7 @@ test("live city distribution references share the real filters and bucket select
   assert.equal(dom.document.querySelectorAll('.atlas-job-card').length, city.jobCount);
   await flush(() => mapProps!.onSelectCityReference!(city.id));
   assert.match(dom.document.querySelector('[aria-label="地图位置口径"]')!.textContent!, /城市估算不作为办公地址落点/);
-  assert.match(dom.document.querySelector(".atlas-map-footer")!.textContent!, /待定位.*地址级.*街道级.*楼宇级/);
+  assert.match(dom.document.querySelector(".atlas-map-footer")!.textContent!, /无办公坐标.*地址级.*街道级.*楼宇级/);
   const keyword = dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]'); assert.ok(keyword);
   await flush(() => changeInput(keyword, "C#"));
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 3); assert.equal(mapReads, 1, "filters reuse this snapshot's projection");
@@ -1860,7 +2055,9 @@ test("live city distribution references share the real filters and bucket select
   assert.equal(mapReads, 1); assert.deepEqual(data, before);
   await render(false, false); await render(true, false);
   assert.equal(mapReads, 1, "completed references reuse the same snapshot cache after activation");
-  assert.equal(mapProps!.selectedBucketId, undefined); assert.equal(mapProps!.focus, undefined); assert.equal(mapProps!.selectedJobId, "");
+  assert.equal(mapProps!.selectedBucketId, undefined); assert.equal(mapProps!.focus, undefined);
+  assert.equal(mapProps!.selectedJobId, data.jobs[0]!.id, "suspending city estimates does not discard the selected JD");
+  assert.ok(dom.document.querySelector('[aria-label="地图岗位详情"]'));
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 3, "a retired city-reference bucket must not continue filtering the list");
 });
 
@@ -2048,7 +2245,7 @@ test("a batch's exact saved office is rechecked and highlighted while its readin
   });
   await render(true, false); await connectFixture();
   const grid = dom.document.querySelector(".atlas-main-grid")!, map = grid.querySelector("[data-map-probe]"), mounts = mapMounts;
-  await flush(() => button("补全当前页办公地点").click());
+  await flush(() => button("核对当前页办公地点").click());
   await waitFor(() => !!dom.document.querySelector('[aria-label="关闭批量地址核对"]'), "batch reading");
   await flush(() => button("读取所选岗位的办公地点").click());
   await flush(() => button("核对具体办公点").click());
@@ -2147,7 +2344,7 @@ test("a live index with no exact office coordinates shows the coverage gap and a
   assert.ok(coverage);
   assert.ok(coverage.closest(".atlas-workbench-pane:not([hidden])"));
   assert.match(coverage.textContent!, /22 个岗位/);
-  assert.match(coverage.textContent!, /没有可验证的办公地址|暂无可验证办公地址/);
+  assert.match(coverage.textContent!, /缺少办公坐标/);
   assert.ok(coverage.querySelector("button")?.textContent?.includes("补全当前页办公地点"));
 });
 
@@ -2235,6 +2432,8 @@ test("live collection keeps office points when index is sorted by distance", asy
   await flush(() => { sort.value="distance"; sort.dispatchEvent(new dom.Event("change",{bubbles:true})); });
   assert.equal(mapProps!.buckets.length,1);
   await flush(() => button("全网重新抓取").click());
+  assert.equal(captures, 0, "the platform shortcut only previews the scope");
+  await flush(() => button("确认开始采集").click());
   await waitFor(() => Boolean(dom.document.querySelector(".atlas-live-harvest-results") && mapProps!.buckets.length === 1), "live receipt and original mapped job");
   assert.doesNotMatch(dom.document.body.textContent!, /请先设置本次查询的本地距离参照点/);
   assert.equal(captures, 1);
@@ -2245,6 +2444,71 @@ test("live collection keeps office points when index is sorted by distance", asy
   await flush(() => button("查看原站卡片").click());
   assert.equal(originalCards.open, true);
   assert.match(dom.document.querySelector(".atlas-live-harvest-card h4")!.textContent!, /Synthetic live Rust role/);
+});
+
+test("after platforms settle a slow configured source can be stopped without cancelling the platform report", async () => {
+  const before = searchFixture(true);
+  let stopped = false;
+  let captures = 0;
+  installWorkspaceFetch(async (url, init) => {
+    const path = new URL(String(url), dom.location.href).pathname;
+    if (path === "/api/v1/dataset/export") return sourceResponse(before);
+    if (path === "/api/v1/sources/atlas-demo/sync") return new Promise((_, reject) => {
+      init!.signal!.addEventListener("abort", () => { stopped = true; reject(init!.signal!.reason); }, { once: true });
+    });
+    assert.equal(path, "/api/jd/search-session");
+    captures++;
+    const result = { provider: "liepin", platform: "猎聘", pageUrl: "https://www.liepin.com/zhaopin/?key=Rust",
+      status: "verification_required", cards: [], rawCardCount: 0, warnings: [],
+      coverage: { pagesVisited: 0, pageLimit: 5, scrollSteps: 0, scrollLimit: 0, cardLimit: 500, stopReason: "gate", partial: true, failureKind: "verification" } };
+    const events = [{ type: "provider-result", result }, { type: "complete", capturedAt: "2026-11-25T01:00:00.000Z", providers: ["liepin"] }];
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+  }, undefined, "ready");
+  await render(true, false); await connectFixture();
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
+  await openCollection();
+  await waitFor(() => dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")?.value === "both", "both collection channels");
+  await act(async () => button("确认开始采集").click());
+  await waitFor(() => Boolean(dom.document.querySelector(".atlas-harvest-progress.is-settled")?.textContent?.includes("需要安全验证")), "platform finishes before the other source");
+  assert.match(dom.document.querySelector(".atlas-results")!.textContent!, /配置来源已结束 0 \/ 1/);
+  await flush(() => button("停止等待").click());
+  assert.ok(stopped);
+  assert.equal(captures, 1);
+  assert.equal(button("重新实时抓取").disabled, false);
+  assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /需要安全验证/);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /已请求停止本轮采集/);
+});
+
+test("platform-only retry after disconnect never adds configured sources or retains a previous login gate", async () => {
+  const before = searchFixture(true);
+  let calls = 0;
+  installWorkspaceFetch(async (url) => {
+    const path = new URL(String(url), dom.location.href).pathname;
+    if (path === "/api/v1/dataset/export") return sourceResponse(before);
+    assert.equal(path, "/api/jd/search-session");
+    if (++calls > 1) throw new Error("Synthetic stream disconnected");
+    const result = { provider: "liepin", platform: "猎聘", pageUrl: "https://www.liepin.com/zhaopin/?key=Rust",
+      status: "login_required", cards: [], rawCardCount: 0, warnings: [],
+      coverage: { pagesVisited: 0, pageLimit: 5, scrollSteps: 0, scrollLimit: 0, cardLimit: 500, stopReason: "gate", partial: true, failureKind: "login" } };
+    const events = [{ type: "provider-result", result }, { type: "complete", capturedAt: "2026-10-28T00:00:00.000Z", providers: ["liepin"] }];
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+  }, undefined, "ready");
+  await render(true, false); await connectFixture();
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
+  await flush(() => button("全网重新抓取").click());
+  await flush(() => button("确认开始采集").click());
+  assert.ok(dom.document.querySelector(".atlas-intervene-banner"));
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="处理猎聘登录"]')!.click());
+  assert.equal(dom.document.activeElement?.getAttribute("data-platform-search"), "liepin");
+  assert.equal(calls, 1, "review must not revisit the source");
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click());
+  await flush(() => button("重新实时抓取").click());
+  await flush(() => button("确认开始采集").click());
+  assert.equal(calls, 2);
+  assert.ok(!dom.document.querySelector(".atlas-intervene-banner"), "discard the previous login prompt");
+  await flush(() => dom.document.querySelector<HTMLButtonElement>(".atlas-source-status-btn.is-retry")!.click());
+  assert.equal(dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")?.value, "platforms");
+  assert.equal(calls, 2);
 });
 
 test("a mixed collection preserves confirmed official jobs in the default map and list when a platform needs login", async () => {
@@ -2361,6 +2625,22 @@ test("a nearby company's open-office action scopes the query to confirmed job an
   await flush(() => mapProps!.onScanViewportArea!({ latitude: office.coordinates!.latitude, longitude: office.coordinates!.longitude }));
   await waitFor(() => mapProps?.nearbyCompanies?.some(item => item.id === "synthetic-nearby-poi" && item.officeJobs?.jobIds[0] === job.id) === true, "office evidence at the nearby POI");
 
+  const found = mapProps!.nearbyCompanies!.find(row => row.id === "synthetic-nearby-poi")!;
+  const beforeSearch = dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!;
+  for (const request of [
+    () => mapProps!.onHarvestNearbyCompanyJobs!(found),
+    () => mapProps!.onSearchNearbyCompanyJobs!({ ...found, officeJobs: undefined }),
+  ]) {
+    await flush(request);
+    const modal = dom.document.querySelector("dialog.atlas-settings[open]")!;
+    assert.equal(modal.querySelector("h2")?.textContent, "采集新岗位");
+    assert.equal(modal.querySelector(".atlas-collection-scope dd")?.textContent, found.searchKeyword);
+    assert.equal(beforeSearch.value, "", "a company preview cannot replace the current search");
+    await flush(() => button("暂不采集").click());
+    assert.equal(beforeSearch.value, "");
+    assert.equal(button("采集新岗位").disabled, false);
+  }
+
   await flush(() => button("查看此处 1 个在招岗").click());
   await waitFor(() => mapProps?.buckets.length === 1 && dom.document.querySelectorAll(".atlas-job-card").length === 1, "the nearby office query");
   assert.deepEqual(mapProps!.buckets[0]!.jobIds, [job.id]);
@@ -2434,7 +2714,7 @@ test("MNC views, persistent region/country sub-filters, signal filters and hones
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 5, "excludes contractor role");
   await flush(() => button("仅正编").click());
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1, "matches only explicit FTE in 在华外企");
-  await flush(() => button("混合办公").click());
+  await flush(() => button("JD 明示混合办公").click());
   await flush(() => button("英文环境").click());
   await flush(() => button("研发中心").click());
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
@@ -2443,7 +2723,7 @@ test("MNC views, persistent region/country sub-filters, signal filters and hones
   // Collapsed summary shows active filter pills and resets cleanly.
   await act(async () => { toggleFilters().click(); });
   assert.match(dom.document.querySelector(".atlas-collapsed-filter-summary")!.textContent!, /仅正编/);
-  assert.match(dom.document.querySelector(".atlas-collapsed-filter-summary")!.textContent!, /混合办公/);
+  assert.match(dom.document.querySelector(".atlas-collapsed-filter-summary")!.textContent!, /JD 明示混合办公/);
   await flush(() => button("重置").click());
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 22);
 
@@ -2475,4 +2755,516 @@ test("MNC view shows honest missing-evidence copy when snapshot has zero verifie
     dom.document.querySelector(".atlas-empty-controller-evidence")?.textContent ?? "",
     /缺控股来源证据，不能按品牌或工作地点猜测/,
   );
+});
+
+test("map coverage distinguishes city coordinates, unmapped text, and remote workplaces", async () => {
+  const data = syntheticAtlas(4, "map-basis");
+  const coordinates = data.locations[0]!.coordinates!;
+  Object.assign(data.locations[0]!, { precision: "city", city: "上海" });
+  Object.assign(data.locations[1]!, { streetAddress: "合成路 11 号", precision: "address" });
+  Object.assign(data.locations[2]!, { precision: "address", coordinates });
+  Object.assign(data.locations[3]!, { precision: "region", coordinates });
+  data.jobs[2]!.workMode = "remote";
+  dom.localStorage.setItem("better-me:atlas-anchor:v1", JSON.stringify({ ref: "synthetic", latitude: 31.21, longitude: 121.41, coordinateSystem: "WGS84" }));
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 4, "four synthetic roles");
+  assert.equal(mapProps!.buckets.length, 0);
+  assert.deepEqual(mapProps!.cityReferences?.flatMap(it => it.jobIds), [data.jobs[0]!.id]);
+  const summary = dom.document.querySelector('[aria-label="岗位上图范围"]')!;
+  assert.match(summary.textContent!, /办公点\s*0.*仅城市\s*1.*未上图\s*3/);
+  assert.match(dom.document.querySelector('[aria-label="地图地址覆盖"]')!.textContent!, /1 岗有街道地址待定位/);
+  const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
+  assert.equal(sort.querySelector<HTMLOptionElement>('option[value="distance"]')!.disabled, true);
+  await flush(() => mapProps!.onSelectCityReference!(mapProps!.cityReferences![0]!.id));
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 1, "source city reference opens its jobs");
+  await flush(() => { sort.value = "updated"; sort.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+  await flush(() => summary.querySelector<HTMLButtonElement>('[data-grade="unmapped"]')!.click());
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 3, "only unmapped roles");
+});
+
+test("job discovery defaults to company variety, ranks keywords and keeps explicit recency", async () => {
+  await render();
+  const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
+  assert.equal(sort.value, "companies");
+  const input = dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!;
+  await flush(() => changeInput(input, "C#"));
+  assert.equal(sort.value, "relevance");
+  await flush(() => { sort.value = "updated"; sort.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  await flush(() => changeInput(input, ""));
+  assert.equal(sort.value, "updated");
+});
+
+test("distance sorting follows the current results, including the precision filter", async () => {
+  const data = syntheticAtlas(3, "map-distance");
+  dom.localStorage.setItem("better-me:atlas-anchor:v1", JSON.stringify({ ref: "synthetic", latitude: 31.21, longitude: 121.41, coordinateSystem: "WGS84" }));
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  await waitFor(() => mapProps?.buckets.length === 1, "one office");
+  const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
+  const distanceOption = () => sort.querySelector<HTMLOptionElement>('option[value="distance"]')!;
+  assert.equal(distanceOption().disabled, false);
+  await flush(() => { sort.value = "distance"; sort.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  assert.equal(sort.value, "distance");
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="岗位上图范围"] [data-grade="unmapped"]')!.click());
+  await waitFor(() => sort.value === "companies" && distanceOption().disabled, "distance must turn off when no locations remain");
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 2);
+});
+
+test("radar distance is temporary and never replaces home or mutates saved commute anchors", async () => {
+  const data = syntheticAtlas(5, "map-ephemeral");
+  dom.localStorage.setItem("better-me:atlas-anchor:v1", JSON.stringify({ ref: "synthetic", latitude: 30.83, longitude: 121.1, coordinateSystem: "WGS84" }));
+  installWorkspaceFetch(async input => new URL(String(input), dom.location.href).pathname === "/api/network/nearby-companies"
+    ? Response.json({ ok: true, companies: [] }) : sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  await waitFor(() => mapProps?.buckets.length === 2, "two eligible workplaces");
+  const stored = () => ["anchor","anchors","active-anchor-id"].map(name => dom.localStorage.getItem(`better-me:atlas-${name}:v1`));
+  const original = stored();
+  assert.ok(original[0]);
+  await flush(() => mapProps!.onScanViewportArea!({ latitude: 31.204, longitude: 121.404 }));
+  const scanBounds = mapProps!.bounds!;
+  assert.ok(scanBounds && scanBounds[0] < 121.38 && scanBounds[2] > 121.428 && scanBounds[2] - scanBounds[0] < 0.06, "2.5km scan frames the radius, not just office pins");
+  assert.equal(mapProps!.radarCenter?.radiusMeters, 2500);
+  await flush(() => button("5km").click());
+  assert.equal(mapProps!.radarCenter?.radiusMeters, 5000);
+  assert.ok(mapProps!.bounds![2] - mapProps!.bounds![0] > 0.10);
+  await flush(() => button("按距此排序岗位").click());
+  assert.deepEqual(stored(), original);
+  const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
+  assert.equal(sort.value, "distance");
+  assert.match(dom.document.querySelector('.atlas-job-card-row')!.textContent!, /map-ephemeral-4/);
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="收起周边企业列表"]')!.click());
+  assert.equal(mapProps!.radarCenter, undefined);
+  assert.equal(mapProps!.nearbyCompanies, undefined);
+  assert.notDeepEqual(mapProps!.bounds, scanBounds);
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="展开周边企业列表"]')!.click());
+  assert.ok(mapProps!.radarCenter);
+  await flush(() => button("岗位分布").click());
+  assert.equal(mapProps!.radarCenter, undefined, "a deliberate reframe exits the radar without changing the search");
+  const resultKey = mapProps!.framingKey;
+  await flush(() => button("岗位分布").click());
+  assert.notEqual(mapProps!.framingKey, resultKey, "manual panning can be undone even with an unchanged search");
+  assert.equal(sort.value, "distance");
+  await flush(() => button("结束临时排序").click());
+  assert.deepEqual(stored(), original);
+  assert.equal(sort.value, "companies");
+  await flush(() => { sort.value = "distance"; sort.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  assert.match(dom.document.querySelector('.atlas-job-card-row')!.textContent!, /map-ephemeral-0/);
+});
+
+test("a selection failure retains the map and waits for manual retry without showing zero matches", async () => {
+  const target = await renderOfficeMap();
+  const before = mapProps!.buckets;
+  let calls = 0;
+  pauseSnapshotQuery = async () => {
+    if (++calls === 1) throw new Error("synthetic selected page unavailable");
+  };
+  await flush(() => mapProps!.onPick!(target));
+  assert.strictEqual(mapProps!.buckets, before);
+  assert.ok(resultsHeading().startsWith(target.label));
+  assert.equal(calls, 1);
+  assert.match(dom.document.querySelector(".atlas-job-list [role=alert]")?.textContent ?? "", /synthetic selected page unavailable/);
+  assert.equal(dom.document.querySelector(".atlas-job-list .atlas-empty"), null);
+  await flush(() => button("重试岗位查询").click());
+  assert.equal(calls, 2);
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+  assert.equal(dom.document.querySelector(".atlas-job-list [role=alert]"), null);
+});
+
+test("precision filters clear on reset and never reappear after a different map pick", async () => {
+  const point = await renderOfficeMap();
+  const cities = () => dom.document.querySelector<HTMLButtonElement>('[aria-label="岗位上图范围"] [data-grade="cityOnly"]')!;
+  await flush(() => cities().click());
+  assert.equal(cities().getAttribute("aria-pressed"), "true");
+  await flush(() => mapProps!.onPick!(point));
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="取消位置选择"]')!.click());
+  assert.equal(cities().getAttribute("aria-pressed"), "false");
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 22);
+  await flush(() => cities().click());
+  await flush(() => button("筛选与设置").click());
+  await flush(() => button("清除筛选").click());
+  assert.equal(cities().getAttribute("aria-pressed"), "false");
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 22);
+});
+
+test("city reference selection excludes distance from a different office on the same posting", async () => {
+  const data = syntheticAtlas(1, "atlas-multi-city");
+  const city = { ...data.locations[0]!, id: "synthetic-city-ref", raw: "苏州市", city: "苏州市", precision: "city" as const,
+    coordinates: { latitude: 31.3, longitude: 120.58, coordinateSystem: "WGS84" as const } };
+  data.locations.push(city);
+  data.jobs[0]!.locationIds.push(city.id);
+  data.listings[0]!.locationIds!.push(city.id);
+  dom.localStorage.setItem("better-me:atlas-anchor:v1", JSON.stringify({ ref: "synthetic", latitude: 31.21, longitude: 121.41, coordinateSystem: "WGS84" }));
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  const distance = () => dom.document.querySelector<HTMLOptionElement>('[aria-label="岗位排序"] option[value="distance"]')!;
+  await waitFor(() => mapProps?.cityReferences?.length === 1 && !distance().disabled, "both placements of a multi-office job");
+  const summary = dom.document.querySelector('[aria-label="岗位上图范围"]')!;
+  assert.match(summary.textContent!, /办公点\s*1.*仅城市\s*0.*未上图\s*0/);
+  const referenceId = mapProps!.cityReferences![0]!.id;
+  await flush(() => mapProps!.onSelectCityReference!(referenceId));
+  assert.equal(distance().disabled, true, dom.document.querySelector(".atlas-results")!.textContent!.slice(0,700));
+  assert.match(dom.document.querySelector(".atlas-job-card")!.textContent!, /直线距离未知/);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-job-card")!.textContent!, /[0-9]\s*(?:米|公里|km)/);
+  assert.match(dom.document.querySelector(".atlas-job-card")!.textContent!, /苏州市/);
+  assert.equal(mapProps!.buckets.length, 1);
+  await flush(() => mapProps!.onPick!(mapProps!.buckets[0]!));
+  assert.equal(distance().disabled, false);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-job-card")!.textContent!, /苏州市/);
+});
+
+test("query recovery switches unsupported company sort once and keeps the chosen office when trying again", async () => {
+  const target = await renderOfficeMap();
+  let calls = 0;
+  pauseSnapshotQuery = async () => {
+    if (++calls === 1) throw new AtlasClientError("query-rejected", "查询条件不兼容");
+  };
+  await flush(() => mapProps!.onPick!(target));
+  const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
+  assert.equal(sort.value, "updated");
+  assert.ok(resultsHeading().startsWith(target.label));
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+  assert.match(dom.document.querySelector(".atlas-query-recovered")?.textContent ?? "", /最近更新/);
+  await flush(() => button("重试企业交错").click());
+  assert.equal(sort.value, "companies");
+  assert.ok(resultsHeading().startsWith(target.label));
+  assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
+  assert.equal(dom.document.querySelector(".atlas-query-recovered"), null);
+});
+
+test("query recovery bounds repeated rejections and offers fresh index and reset without a page reload", async () => {
+  const target = await renderOfficeMap();
+  let calls = 0;
+  pauseSnapshotQuery = async () => {
+    calls++;
+    throw new AtlasClientError("query-rejected", "查询条件不兼容");
+  };
+  await flush(() => mapProps!.onPick!(target));
+  assert.equal(calls, 2);
+  const issue = dom.document.querySelector(".atlas-query-failure")!;
+  assert.match(issue.textContent!, /重新读取索引/);
+  assert.match(issue.textContent!, /重置筛选并查询/);
+  assert.doesNotMatch(issue.textContent!, /已恢复/);
+  pauseSnapshotQuery = undefined;
+  await flush(() => button("重置筛选并查询").click());
+  assert.equal(dom.document.querySelector(".atlas-query-failure"), null);
+  assert.ok(dom.document.querySelectorAll(".atlas-job-card").length > 1);
+});
+
+async function renderCombinedFilterFixture() {
+  const data = createAtlasDemo();
+  // A US-controlled job lists both Seattle and Shanghai. A different US job is New York only.
+  const mixed = data.jobs[16]!;
+  mixed.title.value = "合成跨国岗位";
+  const office = { ...data.locations[0]!, id: "shanghai-other-office", city: "Shanghai", raw: "Shanghai · Pudong" };
+  data.locations.push(office);
+  mixed.locationIds.push(office.id);
+  data.listings[16]!.locationIds = [...mixed.locationIds];
+  data.companies[0]!.ultimateControllers.value[0]!.kind = "joint";
+  const remote = data.jobs[11]!;
+  remote.workMode = "remote";
+  remote.remoteEligibleRegions = ["APAC"];
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false);
+  await connectFixture();
+}
+
+const combinedCards = () => [...dom.document.querySelectorAll(".atlas-job-card")];
+const combinedCity = () => dom.document.querySelector<HTMLInputElement>('[aria-label="工作城市或地区关键词"]')!;
+async function chooseCombinedField(label: string, value: string) {
+  const select = dom.document.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  assert.ok([...select.options].some(option => option.value === value && !option.disabled), `${label} · ${value}`);
+  await flush(() => { select.value = value; select.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+}
+
+test("combined filters keep a typed city before a China view, isolate offices and preserve explicit US control on removal", async () => {
+  await renderCombinedFilterFixture();
+  await flush(() => changeInput(combinedCity(), "上海"));
+  await flush(() => button("在华外企").click());
+  assert.equal(combinedCity().value, "上海");
+  await flush(() => button("美企").click());
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /合成跨国岗位.*Shanghai/);
+  assert.doesNotMatch(combinedCards()[0]!.textContent!, /西雅图|纽约|深圳/);
+  await flush(() => button("在华外企").click());
+  assert.equal(button("美企").getAttribute("aria-pressed"), "true");
+  assert.equal(combinedCards().length, 1);
+  await flush(() => changeInput(combinedCity(), ""));
+  assert.equal(combinedCards().length, 3);
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="清除控股来源 · 美企"]')!.click());
+  assert.equal(combinedCards().length, 22);
+});
+
+test("combined filters intersect country and city after US control and retain the exact scope on sort recovery", async () => {
+  await renderCombinedFilterFixture();
+  await flush(() => button("在华外企").click());
+  await flush(() => button("美企").click());
+  assert.equal(combinedCards().length, 2);
+  assert.doesNotMatch(combinedCards().map(card => card.textContent).join(""), /西雅图|纽约/);
+  await chooseCombinedField("工作国家或地区", "US");
+  assert.equal(combinedCards().length, 0, "US offices cannot be in the China view");
+  await chooseCombinedField("工作国家或地区", "CN");
+  let requests = 0;
+  pauseSnapshotQuery = async () => {
+    if (++requests === 1) throw new AtlasClientError("query-rejected", "查询条件不兼容");
+  };
+  await flush(() => changeInput(combinedCity(), "Shenzhen"));
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /深圳/);
+  assert.match(dom.document.querySelector(".atlas-query-recovered")?.textContent ?? "", /最近更新/);
+  assert.equal(button("美企").getAttribute("aria-pressed"), "true");
+  await flush(() => changeInput(combinedCity(), "北京"));
+  assert.equal(combinedCards().length, 0);
+});
+
+test("combined filters retain selected country and region before MNC views and drop only implicit foreign scope", async () => {
+  await renderCombinedFilterFixture();
+  await chooseCombinedField("工作国家或地区", "CN");
+  await flush(() => button("筛选与设置").click());
+  await chooseCombinedField("筛选工作地区", "CN-GD");
+  await flush(() => button("在华外企").click());
+  assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!.value, "CN");
+  assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="筛选工作地区"]')!.value, "CN-GD");
+  assert.equal(combinedCards().length, 2);
+  await flush(() => button("美企").click());
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /深圳/);
+  await flush(() => button("美企").click());
+  await flush(() => button("在华外企").click());
+  assert.equal(dom.document.querySelector('[aria-label="外企控股地区"]'), null);
+  assert.equal(combinedCards().length, 2);
+});
+
+test("combined filters apply the domestic hierarchy in either order and do not discard a province for overseas jobs", async () => {
+  await renderCombinedFilterFixture();
+  await flush(() => button("在华外企").click());
+  await flush(() => button("美企").click());
+  await flush(() => button("国内").click());
+  assert.equal(button("在华外企").getAttribute("aria-pressed"), "true");
+  await chooseCombinedField("工作省份", "44");
+  await chooseCombinedField("工作城市", "4403");
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /深圳/);
+  await flush(() => button("海外岗位").click());
+  assert.equal(combinedCards().length, 0);
+  assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="工作城市"]')!.value, "4403");
+  await flush(() => button("在华外企").click());
+  assert.equal(combinedCards().length, 1);
+  assert.equal(button("美企").getAttribute("aria-pressed"), "true");
+});
+
+test("combined filters show separate controller and ownership pills and clear only the chosen constraint", async () => {
+  await renderCombinedFilterFixture();
+  await flush(() => button("在华外企").click());
+  await flush(() => button("美企").click());
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-controls="atlas-settings-dialog"]')!.click());
+  await chooseCombinedField("筛选企业性质", "joint");
+  assert.equal(combinedCards().length, 0);
+  const clear = (label: string) => dom.document.querySelector<HTMLButtonElement>(`[aria-label="清除${label}"]`)!;
+  assert.ok(clear("企业性质 · 合资"));
+  assert.ok(clear("控股来源 · 美企"));
+  await flush(() => clear("控股来源 · 美企").click());
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /北欧工业/);
+  await flush(() => button("美企").click());
+  assert.equal(combinedCards().length, 0, "selecting control after ownership preserves the latter");
+  await flush(() => clear("企业性质 · 合资").click());
+  assert.equal(combinedCards().length, 2);
+  assert.equal(button("美企").getAttribute("aria-pressed"), "true");
+});
+
+test("combined filters keep remote APAC eligibility separate from disclosed locations", async () => {
+  await renderCombinedFilterFixture();
+  await chooseCombinedField("工作国家或地区", "CN");
+  await flush(() => button("可远程 APAC").click());
+  assert.equal(combinedCards().length, 0, "APAC eligibility alone does not disclose a Chinese office");
+  await chooseCombinedField("工作国家或地区", "SG");
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /平台工程师/);
+  await flush(() => changeInput(combinedCity(), "深圳"));
+  assert.equal(combinedCards().length, 0);
+});
+
+async function openCustomConditions() {
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-controls="atlas-settings-dialog"]')!.click());
+  assert.ok(dom.document.querySelector(".atlas-custom-conditions"));
+}
+async function chooseCustomOption(label: string) {
+  await flush(() => dom.document.querySelector<HTMLButtonElement>(`.atlas-custom-conditions button[aria-label="${label}"]`)!.click());
+}
+
+test("custom conditions use all indexed titles and company aliases and support literal, comma-separated inclusion and exclusion", async () => {
+  const data = syntheticAtlas(45, "custom");
+  for (const index of [1, 2, 3, 43]) {
+    data.jobs[index]!.title.value = index === 2 ? "C++ 实习" : "C++ 架构师 " + index;
+    data.companies[index]!.names.push(index === 1 ? "Independent" : index === 3 ? "ACME [Lab] Outsource" : "ACME [Lab]");
+  }
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  assert.ok(!combinedCards().some(item => item.textContent?.includes("C++ 架构师 43")));
+  await openCustomConditions();
+  const type = (label: string, text: string) => flush(() => changeInput(
+    dom.document.querySelector<HTMLInputElement>(`.atlas-custom-conditions input[aria-label="${label}"]`)!, text));
+  await type("岗位名包含任一", "不存在， c++ , ");
+  assert.equal(combinedCards().length, 4);
+  await type("岗位名排除", "实习,兼职");
+  await type("企业名包含任一", "其他公司,[lab]");
+  await type("企业名排除", "outsource");
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /C\+\+ 架构师 43/);
+  await type("岗位名排除", "架构师，实习");
+  assert.equal(combinedCards().length, 0);
+  await flush(() => button("重置自定义条件").click());
+  assert.equal(combinedCards().length, 30);
+});
+
+test("custom conditions combine work modes, hiring types and availability, with explicit control over closed jobs", async () => {
+  const data = syntheticAtlas(5, "custom-fields");
+  data.jobs[0]!.workMode = "hybrid";
+  data.jobs[0]!.status = "open";
+  data.jobs[1]!.workMode = "remote";
+  data.jobs[1]!.employmentType = "campus";
+  data.jobs[1]!.status = "closed";
+  data.jobs[2]!.workMode = "remote";
+  data.jobs[2]!.employmentType = "internship";
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  assert.equal(combinedCards().length, 4);
+  await openCustomConditions();
+  await chooseCustomOption("工作方式 · 混合办公");
+  assert.equal(combinedCards().length, 1);
+  await chooseCustomOption("工作方式 · 远程");
+  assert.equal(combinedCards().length, 2);
+  await chooseCustomOption("招聘类型 · 校招");
+  assert.equal(combinedCards().length, 0);
+  await chooseCustomOption("岗位状态 · 已关闭");
+  assert.equal(combinedCards().length, 1);
+  await chooseCustomOption("招聘类型 · 实习");
+  await chooseCustomOption("岗位状态 · 待核实");
+  assert.equal(combinedCards().length, 2);
+  await flush(() => button("清除筛选").click());
+  assert.equal(combinedCards().length, 4);
+});
+
+test("custom conditions keep APAC eligibility and keyword matching separate from optional work modes", async () => {
+  await renderCombinedFilterFixture();
+  await flush(() => button("可远程 APAC").click());
+  await openCustomConditions();
+  await chooseCustomOption("工作方式 · 现场办公");
+  assert.equal(combinedCards().length, 0);
+  await chooseCustomOption("工作方式 · 远程");
+  assert.equal(combinedCards().length, 1);
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Platfrm"));
+  assert.equal(combinedCards().length, 1);
+  await chooseCustomOption("关键词匹配 · 精确");
+  assert.equal(combinedCards().length, 0);
+  await chooseCustomOption("关键词匹配 · 模糊");
+  assert.equal(combinedCards().length, 1);
+});
+
+test("custom conditions in quick filters share the current location, ignore blank terms, and clear independently", async () => {
+  await renderCombinedFilterFixture();
+  await chooseCombinedField("工作国家或地区", "CN");
+  const toggle = () => dom.document.querySelector<HTMLButtonElement>('[aria-controls="atlas-quick-filters"]')!.click();
+  await flush(toggle);
+  const field = dom.document.querySelector<HTMLInputElement>('#atlas-quick-filters input[aria-label="企业名包含任一"]')!;
+  assert.equal(field.maxLength, 120);
+  const initial = combinedCards().length;
+  await flush(() => changeInput(field, "，,  ，"));
+  assert.equal(combinedCards().length, initial);
+  await flush(() => changeInput(field, "美国研发"));
+  assert.equal(combinedCards().length, 2);
+  await flush(toggle);
+  await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="清除企业名包含任一 · 美国研发"]')!.click());
+  assert.equal(combinedCards().length, initial);
+  assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!.value, "CN");
+});
+
+const widerButtons = () => [...dom.document.querySelectorAll<HTMLButtonElement>(".atlas-live-broader-btn")];
+const changeWorkspaceKeyword = (value: string) => flush(() => changeInput(
+  dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, value));
+
+test("broader area counts honor Platfrm exact mode, public title conditions and job statuses", async () => {
+  const data = createAtlasDemo();
+  data.jobs[11]!.status = "open";
+  data.jobs[16]!.title.value = "Platform Developer";
+  data.jobs[17]!.title.value = "Platform Engineer US";
+  data.jobs[17]!.status = "closed";
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  await chooseCombinedField("工作国家或地区", "CN");
+  await openCustomConditions();
+  await chooseCustomOption("关键词匹配 · 精确");
+  await chooseCustomOption("岗位状态 · 在招");
+  await chooseCustomOption("岗位状态 · 待核实");
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="岗位名包含任一"]')!, "Engineer"));
+  await changeWorkspaceKeyword("Platfrm");
+  assert.equal(combinedCards().length, 0);
+  await waitFor(() => Boolean(dom.document.querySelector(".atlas-live-quick-search")), "exact no-result state");
+  await flush();
+  assert.equal(widerButtons().length, 0, "an exact miss must not offer fuzzy matches");
+  await chooseCustomOption("关键词匹配 · 模糊");
+  await waitFor(() => widerButtons().length > 0, "broader matches for the same fuzzy query");
+  assert.deepEqual(widerButtons().map(node => node.textContent?.trim()), ["查看全球「Platfrm」岗位（1 岗）"]);
+  await flush(() => widerButtons()[0]!.click());
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /新加坡/);
+  assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="岗位名包含任一"]')!.value, "Engineer");
+});
+
+test("broader area counts retain salary and controller, and never offer a market conflicting with China or overseas views", async () => {
+  await renderCombinedFilterFixture();
+  await flush(() => button("在华外企").click());
+  await flush(() => button("美企").click());
+  await openCustomConditions();
+  const minimum = [...dom.document.querySelectorAll<HTMLInputElement>(".atlas-filters input")].find(field =>
+    field.parentElement?.textContent?.includes("最低年薪"))!;
+  await flush(() => changeInput(minimum, "40"));
+  await flush(() => changeInput(combinedCity(), "北京"));
+  await changeWorkspaceKeyword("工程师");
+  await waitFor(() => widerButtons().length > 0, "domestic matches without the city");
+  assert.deepEqual(widerButtons().map(node => node.textContent?.trim()), ["查看全国「工程师」岗位（1 岗）"]);
+  await flush(() => widerButtons()[0]!.click());
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /深圳/);
+  assert.equal(minimum.value, "40");
+  assert.equal(button("美企").getAttribute("aria-pressed"), "true");
+  await chooseCombinedField("工作省份", "44");
+  await flush(() => button("海外岗位").click());
+  assert.equal(combinedCards().length, 0);
+  assert.equal(widerButtons().length, 0);
+});
+
+test("city name matching prioritizes the disclosed city over a road and distinguishes Hangzhou from Changzhou", async () => {
+  const data = createAtlasDemo();
+  const samples = [
+    ["南京市", "南京市鼓楼区上海路 10 号", "CN-JS"],
+    ["上海市", "上海市浦东新区", "CN-SH"],
+    [undefined, "Shanghai", undefined],
+    ["Changzhou", "Changzhou, Jiangsu", "CN-JS"],
+    [undefined, "Changzhou, Jiangsu", undefined],
+    ["Hangzhou", "Hangzhou, Zhejiang", "CN-ZJ"],
+  ] as const;
+  samples.forEach(([city, raw, regionId], i) => {
+    data.jobs[i]!.companyId = data.jobs[2]!.companyId;
+    Object.assign(data.locations[i]!, { city, raw, regionId, countryCode: "CN", coordinates: undefined, precision: "unknown" });
+  });
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  await flush(() => button("在华外企").click());
+  await flush(() => button("美企").click());
+  await flush(() => changeInput(combinedCity(), "Shanghai"));
+  assert.equal(combinedCards().length, 2);
+  assert.doesNotMatch(combinedCards().map(node => node.textContent).join(""), /上海路/);
+  await flush(() => changeInput(combinedCity(), "Hangzhou"));
+  assert.equal(combinedCards().length, 1);
+  assert.match(combinedCards()[0]!.textContent!, /Hangzhou, Zhejiang/);
+  await flush(() => changeInput(combinedCity(), "上海路"));
+  assert.equal(combinedCards().length, 1, "free-form disclosed address search remains literal");
+  assert.match(combinedCards()[0]!.textContent!, /南京市鼓楼区上海路/);
+  await flush(() => button("国内").click());
+  await chooseCombinedField("工作省份", "31");
+  assert.equal(combinedCards().length, 2, "the municipality uses the same city evidence as the global city input");
+  assert.doesNotMatch(combinedCards().map(node => node.textContent).join(""), /上海路/);
 });

@@ -111,7 +111,7 @@ test("only the blocked provider opens for a gate and collection selects eligible
   try {
     await routine.click("处理待验证平台");
     assert.deepEqual(routine.calls.filter(item => item.action === "open").map(item => item.provider), ["boss"]);
-    await routine.click("一键采集");
+    await routine.click("采集所选平台");
     assert.deepEqual(routine.collected(), ["zhaopin", "liepin"]);
     assert.deepEqual(routine.calls.at(-1), { action: "hide", provider: "boss" });
     assert.deepEqual(routine.opened, []);

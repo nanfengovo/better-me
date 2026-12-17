@@ -114,6 +114,19 @@
 .atlas-experience .atlas-live-harvest-results .atlas-live-harvest-card h4 { font-size: 14px; }
 .atlas-experience .atlas-pager { padding: 10px 12px; }
 .atlas-experience .atlas-pager button { min-height: 32px; border-radius: 8px; }
+/* The default Agent with telemetry occupies up to 186px. Keep both actions
+   together and allow them to stack in the smallest resizable jobs pane. */
+@media (min-width: 641px) {
+  .agent-layout:has(> [data-pet-float-side="right"]) .atlas-job-list > .atlas-pager {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    padding-inline-end: min(188px, 100% - 72px);
+  }
+  .agent-layout:has(> [data-pet-float-side="right"]) .atlas-job-list > .atlas-pager span {
+    order: 1;
+    white-space: normal;
+  }
+}
 .atlas-experience .atlas-map-notes { row-gap: 5px; }
 
 /* Feedback only. Keyboard focus and data updates never move reading targets. */

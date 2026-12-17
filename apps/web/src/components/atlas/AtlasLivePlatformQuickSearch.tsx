@@ -111,8 +111,8 @@ export function AtlasLivePlatformQuickSearch({
       {hasBroaderMatches && broaderMatches && (
         <div className="atlas-live-broader-box" role="region" aria-label="跨区域索引匹配提示">
           <div className="atlas-live-broader-head">
-            <strong>已收录「{displayKeyword}」岗位，当前「{displayRegion}」范围内为 0 岗</strong>
-            <span>放宽地区范围即可直接查看已入库岗位：</span>
+            <strong>其他地区有匹配岗位</strong>
+            <span>仅放宽工作地区，保留其他筛选条件。</span>
           </div>
           <div className="atlas-live-broader-actions">
             {broaderMatches.domesticCount > 0 && (
@@ -121,7 +121,7 @@ export function AtlasLivePlatformQuickSearch({
                 className="atlas-live-broader-btn primary"
                 onClick={broaderMatches.onExpandDomestic}
               >
-                <MapPin size={13} /> 查看全国「{displayKeyword}」岗位（{broaderMatches.domesticCount} 岗）
+                <MapPin size={13} /> 查看全国{keyword.trim() ? `「${displayKeyword}」` : "匹配"}岗位（{broaderMatches.domesticCount} 岗）
               </button>
             )}
             {broaderMatches.globalCount > 0 && (
@@ -130,7 +130,7 @@ export function AtlasLivePlatformQuickSearch({
                 className="atlas-live-broader-btn"
                 onClick={broaderMatches.onExpandGlobal}
               >
-                <Globe2 size={13} /> 查看全球「{displayKeyword}」岗位（{broaderMatches.globalCount} 岗）
+                <Globe2 size={13} /> 查看全球{keyword.trim() ? `「${displayKeyword}」` : "匹配"}岗位（{broaderMatches.globalCount} 岗）
               </button>
             )}
           </div>

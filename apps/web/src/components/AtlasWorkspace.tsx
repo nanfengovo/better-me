@@ -1,8 +1,10 @@
-import { memo, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MapPin, Search } from "lucide-react";
+import { memo, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { MapPin, Scan, Search } from "lucide-react";
 import type { FactBase, LlmConfig, ProjectedResume } from "@better-me/core";
 import type { JobSearchItem, MapBucket, QueryOptions } from "@better-me/opportunities";
 import { privateStorage } from "../lib/identity";
+import { recruitmentProviders } from "../lib/recruitment-accounts-client";
+import type { HarvestProvider } from "./atlas/harvest-checkpoint";
 import { resumeDiscoveryCriteria } from "../lib/resume-discovery-criteria";
 import { readRuntimeConnection } from "../lib/runtime-connection";
 import { useUiPreferences } from "../lib/ui-preferences";
@@ -20,6 +22,7 @@ import type { AtlasJobAction } from "./atlas/client";
 import { requestDevJobIndex, type DevJobIndexBootstrap } from "./atlas/dev-index-bootstrap";
 import { enrichNearbyCompaniesWithIndex, resolveNearbyOfficeScope } from "./atlas/nearby-company-radar";
 import type { AtlasCamera, AtlasPrototypeProps } from "./atlas/prototypes/types";
+import { radarArea } from "./atlas/prototypes/radar-area";
 import type { NearbyCompanyHit, UserGeolocationFix } from "./atlas/prototypes/user-location";
 import { RecoverableModule } from "./atlas/RecoverableModule";
 import { useAtlasPaneLayout } from "./atlas/use-atlas-pane-layout";
@@ -28,6 +31,7 @@ import { AtlasCommandSettingsModal } from "./atlas/workspace/AtlasCommandSetting
 import { AtlasResultsAsidePane } from "./atlas/workspace/AtlasResultsAsidePane";
 import { IS_HAPPY_DOM_ENV } from "./atlas/workspace/AtlasVirtualizedJobRows";
 import { useAtlasDeferredIdleQueue } from "./atlas/workspace/useAtlasDeferredIdleQueue";
+import { requiresAnchor } from "./atlas/atlas-saved-filters";
 import { useAtlasFilterState } from "./atlas/workspace/useAtlasFilterState";
 import { useAtlasHarvestController } from "./atlas/workspace/useAtlasHarvestController";
 import { useAtlasIndexConnection } from "./atlas/workspace/useAtlasIndexConnection";
@@ -50,16 +54,17 @@ import "./atlas/atlas-nearby-radar.css";
 import "./atlas/atlas-desktop-layout.css";
 import "./atlas/atlas-precision.css";
 import "./atlas/atlas-spatial-craft.css";
-import "./atlas/atlas-map-focus.css";
+import { AtlasCareerBridge, AtlasSaveReceipt } from "./atlas/AtlasCareerBridge";
+import { AtlasScopeBar, AtlasScopeNotice } from "./atlas/AtlasScopeBar";
+import { atlasSearchDraft } from "./atlas/atlas-journey";
+import { useAtlasFocusRequest, useAtlasOpportunityFocus, useAtlasPersonalScope, type AtlasFocusRequest } from "./atlas/workspace/useAtlasPersonalScope";
 import "./atlas/atlas-journey.css";
 import "./atlas/atlas-job-cards.css";
+import "./atlas/atlas-map-focus.css";
 import "./atlas/atlas-reading.css";
-import { emitShellEvent } from "../lib/shell-bus";
-import { AtlasCareerBridge, AtlasSaveReceipt } from "./atlas/AtlasCareerBridge";
-import { useAtlasSavedJobs } from "./atlas/use-atlas-saved-jobs";
 
 const loadAtlasMap = () => import("./atlas/AtlasMapViewport");
-const AtlasMap = memo(function AtlasMap(props: AtlasPrototypeProps) {
+const AtlasMap = memo(function AtlasMap(props: AtlasPrototypeProps & { viewControls?: ReactNode }) {
   return <RecoverableModule load={loadAtlasMap} componentProps={props} label="地图引擎" resetRevision={props.resetRevision} />;
 });
 
@@ -70,7 +75,11 @@ type Props = {
   factBase?: FactBase | null;
   agentConfig?: LlmConfig;
   onAskAgentAboutHarvest?: (prompt: string) => void;
-  onOpenJobSearch?: () => void;
+  onOpenJobSearch?: (initialDraft?: string) => void;
+  focusOpportunity?: AtlasFocusRequest;
+  onFocusOpportunityConsumed?: (requestId: string) => void;
+  onViewOpportunity?: (opportunityId: string) => void;
+  onViewOpportunities?: () => void;
   onSaveOpportunity: (seed: OpportunitySeed) => void;
   onAnalyze: (item: AtlasJobAction) => void;
   onOpenOpportunitySources?: () => void;
@@ -84,7 +93,7 @@ export default function AtlasWorkspace({
   resumeIdentity,
   agentConfig,
   onAskAgentAboutHarvest,
-  onOpenJobSearch,
+  onOpenJobSearch, focusOpportunity, onFocusOpportunityConsumed, onViewOpportunity, onViewOpportunities,
   onSaveOpportunity,
   onAnalyze,
   onOpenOpportunitySources,
@@ -115,7 +124,6 @@ export default function AtlasWorkspace({
   const jobListRef = useRef<HTMLDivElement>(null);
   const scene = useRef<HTMLDivElement>(null);
   const liveCardsRegion = useRef<HTMLElement>(null);
-  const searchAbort = useRef<AbortController | null>(null);
   const locationAbort = useRef<AbortController | null>(null);
 
   const [latitude, setLatitude] = useState(() => {
@@ -132,7 +140,7 @@ export default function AtlasWorkspace({
     } catch { /* Best-effort */ }
     return "";
   });
-  const [anchor, setAnchorState] = useState<QueryOptions["anchor"]>(() => {
+  const [savedAnchor, setAnchorState] = useState<QueryOptions["anchor"]>(() => {
     try {
       const raw = privateStorage.getItem("better-me:atlas-anchor:v1");
       if (raw) return JSON.parse(raw);
@@ -158,14 +166,25 @@ export default function AtlasWorkspace({
   const [reconciliationOpen, setReconciliationOpen] = useState(false);
   const [settings, setSettings] = useState<"connection" | "home" | "colors" | "maps" | null>(null);
   const [commandSection, setCommandSection] = useState<"filters" | "platforms" | "status" | null>(null);
+  const reviewPlatform = useRef<HarvestProvider | undefined>(undefined);
   const commandOpen = commandSection !== null;
-  const [collectionOpen, setCollectionOpen] = useState(false);
-  useEffect(() => { if (!active) { setSettings(null); setCollectionOpen(false); } }, [active]);
+  const [collectionDialog, setCollectionDialog] = useState<
+    { type: "default"; company?: NearbyCompanyHit } | { type: "platforms"; providers?: readonly HarvestProvider[] }
+  >();
+  const collectionCompany = collectionDialog?.type === "default" ? collectionDialog.company : undefined;
+  const selectedProviders = collectionDialog?.type === "platforms" ? collectionDialog.providers : undefined;
+  const collectionOpen = Boolean(collectionDialog);
+  const setCollectionOpen = useCallback((open: boolean) => setCollectionDialog(open ? { type: "default" } : undefined), []);
+  useEffect(() => { if (!active) { setSettings(null); setCollectionDialog(undefined); } }, [active]);
 
   const focusCommandSection = useCallback((section: "filters" | "platforms" | "status") => {
     const target = workspace.current?.querySelector<HTMLElement>(`dialog[open] #atlas-settings-${section}`);
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: "start" });
+    const platform = section === "platforms" && reviewPlatform.current
+      ? target?.querySelector<HTMLElement>(`[data-platform-search="${reviewPlatform.current}"]`) : undefined;
+    reviewPlatform.current = undefined;
+    const focus = platform ?? target;
+    focus?.focus({ preventScroll: true });
+    focus?.scrollIntoView({ block: platform ? "center" : "start" });
   }, [workspace]);
   useEffect(() => { if (active && commandSection) focusCommandSection(commandSection); }, [active, commandSection, focusCommandSection]);
 
@@ -187,16 +206,43 @@ export default function AtlasWorkspace({
 
   const { activeRef, mapInteractingRef, deferredMapIdleTasksRef, runWhenMapIdle } = useAtlasDeferredIdleQueue(active, scene, workspace);
   const filters = useAtlasFilterState({ resume, factBase, theme, locale, t });
-  const resetFilters = useCallback(() => { setNearbySelection(undefined); setBucket(null); filters.resetCoreFilters(); }, [filters, setBucket]);
+  const resetQuery = useCallback(() => { setNearbySelection(undefined); setBucket(null); filters.resetCoreFilters(); }, [filters, setBucket]);
 
   const connectionCallbacksRef = useRef({ onResetPanels: () => {}, onConnectedCleanup: () => {} });
+  const directedView = useAtlasFocusRequest(active, focusOpportunity, onFocusOpportunityConsumed);
   const conn = useAtlasIndexConnection({
-    active, devJobIndex, activeRef, mapInteractingRef, deferredMapIdleTasksRef, runWhenMapIdle, searchAbort, locationAbort,
+    temporaryLocal: directedView.temporaryLocal,
+    active, devJobIndex, activeRef, mapInteractingRef, deferredMapIdleTasksRef, runWhenMapIdle, locationAbort,
     onResetConnectionPanels: () => connectionCallbacksRef.current.onResetPanels(),
     onConnectedCleanup: () => connectionCallbacksRef.current.onConnectedCleanup(),
     onOpenConnectionSettings: () => setSettings("connection"),
-    onResetFilters: resetFilters,
+    onResetFilters: resetQuery,
   });
+
+  // Radar sorting is a temporary view, never a home edit or a commute anchor.
+  const radarSession = useMemo(() => ({
+    endpoint: conn.endpoint, token: conn.token, mode: conn.dataMode, key: {},
+  }).key, [conn.endpoint, conn.token, conn.dataMode]);
+  const [temporarySort, setTemporarySort] = useState<{
+    scope: object; anchor: NonNullable<QueryOptions["anchor"]>; savedRef?: string; viewport: boolean; label: string;
+  }>();
+  const useTemporaryAnchor = useCallback((value: QueryOptions["anchor"]) => {
+    setTemporarySort(value ? { scope: radarSession, anchor: value, savedRef: savedAnchor?.ref,
+      viewport: Boolean(scannedViewportCenter), label: scannedViewportCenter?.label ?? "当前定位" } : undefined);
+  }, [radarSession, savedAnchor?.ref, scannedViewportCenter]);
+  const temporary = active && temporarySort && temporarySort.scope === radarSession && temporarySort.savedRef === savedAnchor?.ref
+    && requiresAnchor(filters) && (temporarySort.viewport || userLocationFix && userLocationFix.source !== "ip")
+    ? temporarySort : undefined;
+  const anchor = temporary?.anchor ?? savedAnchor;
+  const { setSort, setDirection, setDistanceFilter, setMaxKm } = filters;
+  useEffect(() => {
+    if (!temporarySort || temporary) return;
+    setTemporarySort(undefined);
+    if (!savedAnchor) { setDistanceFilter(""); setMaxKm(""); }
+    if (temporarySort.scope !== radarSession || !active || (!temporarySort.viewport && !userLocationFix)) {
+      setSort("relevance"); setDirection("desc");
+    }
+  }, [temporarySort, temporary, savedAnchor, active, radarSession, userLocationFix, setDistanceFilter, setMaxKm, setSort, setDirection]);
 
   const visMeta = useAtlasVisualAndMetadataState({
     active, dataMode: conn.dataMode, connected: conn.connected, endpoint: conn.endpoint, token: conn.token,
@@ -207,13 +253,13 @@ export default function AtlasWorkspace({
   const harvestClearRef = useRef(() => {});
   const harvest = useAtlasHarvestController({
     active, endpoint: conn.endpoint, token: conn.token, connected: conn.connected,
-    dataMode: conn.dataMode, setDataMode: conn.setDataMode, liveData: conn.liveData, data: conn.data,
-    publishLiveSnapshot: conn.publishLiveSnapshot, searchAbort,
+    dataMode: conn.baseDataMode, setDataMode: conn.setDataMode, liveData: conn.liveData, data: conn.baseData,
+    publishLiveSnapshot: conn.publishLiveSnapshot,
     mode: filters.mode, setMode: filters.setMode, text: filters.text, setText: filters.setText,
     country: filters.country, setCountry: filters.setCountry, region: filters.region, setRegion: filters.setRegion,
     regionText: filters.regionText, setRegionText: filters.setRegionText,
     chinaSelection: filters.chinaSelection, setChinaSelection: filters.setChinaSelection,
-    chinaFilter: filters.chinaFilter, regions: visMeta.regions, commandOpen, collectionOpen,
+    chinaFilter: filters.chinaFilter, regions: visMeta.regions, commandOpen, collectionOpen, collectionKeyword: collectionCompany?.searchKeyword,
     onOpenConnectionSettings: () => setSettings("connection"),
     onClearSelectionForHarvest: () => harvestClearRef.current(),
   });
@@ -226,22 +272,30 @@ export default function AtlasWorkspace({
     return resolveNearbyOfficeScope(conn.data, center, nearbyRadiusMeters, nearbySelection.id);
   }, [nearbySelection, nearbyRawCompanies, conn.data, radarCenterCoords, nearbyRadiusMeters]);
 
+  const scope = useAtlasPersonalScope({
+    active, conn, filters, resume, factBase, resumeIdentity, focus: directedView.focus,
+  });
+  const resetFilters = () => { directedView.clear(); queryEngine.setPrecisionPick(undefined); resetQuery(); };
+  const focusing = Boolean(scope.focus);
+  useEffect(() => { if (focusing) setCollectionDialog(undefined); }, [focusing]);
+  const mapMode = focusing ? "global" : filters.mode;
+  const liveScopeActive = !focusing && harvest.liveScopeActive;
   const queryEngine = useAtlasSearchQueryEngine({
     data: conn.data, dataMode: conn.dataMode, endpoint: conn.endpoint, token: conn.token,
     publicationNow: conn.publicationNow, hasBaselinePreview: conn.hasBaselinePreview,
     anchor, colors, mapReferences: visMeta.mapReferences, filters, foreignOrigins: visMeta.foreignOrigins,
-    liveScopeActive: harvest.liveScopeActive, liveIndexJobIds: harvest.liveIndexJobIds,
-    nearbySelection, nearbyScope, selectedBucketId, setSelectedBucketId,
-    setPreferLiveResults: harvest.setPreferLiveResults, userLocationFix,
-    adminBoundary: filters.adminBoundary, chinaFilter: filters.chinaFilter,
+    liveScopeActive, liveIndexJobIds: harvest.liveIndexJobIds,
+    nearbySelection: focusing ? undefined : nearbySelection, nearbyScope, selectedBucketId: focusing ? undefined : selectedBucketId, setSelectedBucketId,
+    personalJobIds: scope.jobIds, focusJobIds: scope.linked, userLocationFix,
+    adminBoundary: focusing ? null : filters.adminBoundary, chinaFilter: filters.chinaFilter,
     activeRef, mapInteractingRef, deferredMapIdleTasksRef, runWhenMapIdle,
   });
 
-  const saved = useAtlasSavedJobs({ active, data: conn.data, dataMode: conn.dataMode });
-  const viewSavedOpportunity = useCallback((jobId: string) => emitShellEvent("betterme:open-opportunity", { jobId }), []);
-  const activeLiveHarvest = harvest.liveScopeActive && !queryEngine.bucket && !nearbySelection ? harvest.scopedLiveHarvest : null;
-  const showLiveCardList = Boolean(activeLiveHarvest && !(queryEngine.result?.totalJobs ?? harvest.liveIndexJobIds.length));
+  const activeLiveHarvest = liveScopeActive && !queryEngine.bucket && !nearbySelection ? harvest.scopedLiveHarvest : null;
+  const showLiveCardList = Boolean(activeLiveHarvest && !harvest.liveIndexJobIds.length && !filters.searchFilterCount && scope.jobIds === undefined);
   const showingLiveRun = Boolean(activeLiveHarvest);
+  const requestedProviders = activeLiveHarvest?.query.requestedProviders;
+  const requestPlatformRefresh = useCallback(() => setCollectionDialog({ type: "platforms", providers: requestedProviders }), [requestedProviders]);
 
   const sel = useAtlasSelectionAndRadar({
     active, locale, connected: conn.connected, dataMode: conn.dataMode, endpoint: conn.endpoint, token: conn.token,
@@ -249,29 +303,36 @@ export default function AtlasWorkspace({
     rawResult: queryEngine.rawResult, result: queryEngine.result, listPage: queryEngine.listPage,
     listItems: queryEngine.listItems, listIdentity: queryEngine.listIdentity, listResultIdentity: queryEngine.listResultIdentity,
     selectionKey: queryEngine.selectionKey, effectiveSelectedJobIds: queryEngine.effectiveSelectedJobIds,
+    selectedLocationIds: queryEngine.selectedLocationIds,
     query: queryEngine.query, queryOptions: queryEngine.queryOptions, queryIdentity: queryEngine.queryIdentity,
     locatedBuckets: queryEngine.locatedBuckets, mappableJobIds: queryEngine.mappableJobIds,
     mappableJobCount: queryEngine.mappableJobCount, noPreciseLocationJobCount: queryEngine.noPreciseLocationJobCount,
     liveIndexJobIds: harvest.liveIndexJobIds, scopedMatchingCards: harvest.scopedCards?.matching,
-    showingLiveRun, sourceSearching: harvest.sourceSearching, querying: queryEngine.querying, showLiveCardList,
-    anchor, setAnchor, setLatitude, setLongitude, setSort: filters.setSort, setDirection: filters.setDirection,
+    showingLiveRun, sourceSearching: harvest.sourceSearching, querying: queryEngine.querying, showLiveCardList, focusing, distanceJobCount: queryEngine.distanceJobCount,
+    anchor: savedAnchor, setAnchor, setLatitude, setLongitude, setSort, setDirection,
+    radarSession, radarAnchor: anchor, setRadarAnchor: useTemporaryAnchor,
     setRotating, setBucket, setPreferLiveResults: harvest.setPreferLiveResults, setCommandSection,
     setSourceSearchMessage: harvest.setSourceSearchMessage, setSourceSearchError: harvest.setSourceSearchError,
     clearNarrowRoleFilters: filters.clearNarrowRoleFilters, searchSourceJobs: harvest.searchSourceJobs,
-    onSaveOpportunity, onAnalyze, commuteState: queryEngine.commuteState, mapReferences: visMeta.mapReferences, locationAbort,
+    onSaveOpportunity, onAnalyze: action => onAnalyze(scope.saved.forAnalysis(action)),
+    commuteState: queryEngine.commuteState, mapReferences: visMeta.mapReferences, locationAbort,
     sceneRef: scene, workspaceRef: workspace, userLocationFix, setUserLocationFix,
     nearbySelection, setNearbySelection, nearbyRawCompanies, setNearbyRawCompanies,
     nearbyRadiusMeters, setNearbyRadiusMeters, scannedViewportCenter, setScannedViewportCenter,
   });
 
-  harvestClearRef.current = () => { setNearbySelection(undefined); sel.setEnrichmentScope(null); setBucket(null); };
+  useAtlasOpportunityFocus(scope, queryEngine, sel, conn, active);
+  harvestClearRef.current = () => { directedView.clear(); queryEngine.setPrecisionPick(undefined); setNearbySelection(undefined); sel.setEnrichmentScope(null); setBucket(null); };
   connectionCallbacksRef.current = {
     onResetPanels: () => {
+      harvest.cancelSourceSearch();
       setSourcesOpen(false); setReconciliationOpen(false);
       harvest.setSourceReview(undefined); harvest.setCardReview(undefined);
       sel.setLocationReview(undefined); sel.setLocationSearch(undefined);
     },
     onConnectedCleanup: () => {
+      if (directedView.temporaryLocal) return;
+      if (queryEngine.queryError) queryEngine.retryQuery();
       sel.setSelectedId(""); setSettings(null);
       harvest.setSourceSearchMessage(""); harvest.setSourceSearchError("");
     },
@@ -282,17 +343,11 @@ export default function AtlasWorkspace({
     currentRevision: conn.liveData?.revision, onSnapshot: conn.publishLiveSnapshot,
   });
 
-  function toggleResumeMatch() {
-    if (!filters.resumeMatchQuery) return;
-    if (filters.resumeMatchActive) { filters.setText(""); return; }
-    filters.setText(filters.resumeMatchQuery);
-    setSelectedBucketId(undefined);
-    queryEngine.setPrecisionPick(undefined);
-    filters.showTemporaryPrefillNotice(`已按当前简历方向「${filters.resumeMatchQuery}」筛选已收录岗位`, 3600);
-  }
   function resetCamera() { camera.current = undefined; sel.setFocus(undefined); setMapZoom(filters.mode === "global" ? 1.65 : 3.1); setMapKey((k) => k + 1); setMapError(""); }
   function changeMapMode(next: "global" | "domestic") {
-    camera.current = undefined; sel.setFocus(undefined); filters.setMncView(""); filters.setMode(next);
+    camera.current = undefined; sel.setFocus(undefined);
+    if (next === "domestic" && filters.mncView === "overseas") filters.setMncView("");
+    filters.setMode(next);
     setMapZoom(next === "global" ? 1.65 : 3.1); setMapKey((k) => k + 1);
     filters.setCountry(""); filters.setRegion(""); filters.setRegionText(""); setMapError("");
   }
@@ -301,7 +356,19 @@ export default function AtlasWorkspace({
   const handleOpenIndexedLiveCard = useCallback((url: string) => openIndexedLiveCardRef.current(url), []);
   const liveCardResults = activeLiveHarvest && (
     <section ref={liveCardsRegion} tabIndex={-1} aria-label="本轮原站卡片">
-      <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={harvest.indexedLiveUrls} onOpenIndexedJob={handleOpenIndexedLiveCard} busy={harvest.sourceSearching && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some((p) => p.status === "queued" || p.status === "running"))} />
+      <AtlasLiveHarvestResults view={activeLiveHarvest} compactHeading indexedUrls={harvest.indexedLiveUrls} onOpenIndexedJob={handleOpenIndexedLiveCard}
+        busy={harvest.sourceSearching && !harvest.harvestFailed && harvest.harvestStage?.stage !== "completed"
+          && (!activeLiveHarvest.providers.length || activeLiveHarvest.providers.some((p) => p.status === "queued" || p.status === "running"))}
+        onRetryProvider={harvest.sourceSearching || harvest.stoppingHarvest || conn.connecting ? undefined
+          : provider => setCollectionDialog({ type: "platforms", providers: [provider] })}
+        onReviewProvider={provider => {
+          const account = recruitmentProviders.find(item => item === provider);
+          if (harvest.embeddedRecruitment && account) harvest.showRecruitmentAccounts(account);
+          else {
+            reviewPlatform.current = provider;
+            setCommandSection("platforms");
+          }
+        }} />
     </section>
   );
   const showCurrentHarvest = Boolean(activeLiveHarvest
@@ -327,7 +394,24 @@ export default function AtlasWorkspace({
     autoRotate: rotating && !harvest.sourceSearching && !visMeta.perfLite, maxDpr: visMeta.perfLite || visMeta.softwareWebGl ? 1 : 1.15,
     pedestal: !visMeta.perfLite, entrance: !visMeta.perfLite && !visMeta.softwareWebGl, theme,
   }), [mapPresentation.animate, mapPresentation.mode, visMeta.perfLite, rotating, visMeta.softwareWebGl, harvest.sourceSearching, theme]);
-  const resolvedRadarCenter = useMemo(() => (sel.activeRadarTarget && sel.activeRadarTarget.source !== "ip" ? { longitude: sel.activeRadarTarget.longitude, latitude: sel.activeRadarTarget.latitude, label: sel.activeRadarTarget.label, origin: sel.activeRadarTarget.origin } : undefined), [sel.activeRadarTarget]);
+  const [reframe, setReframe] = useState(0);
+  const radarVisible = !focusing && !showLiveCardList && !sel.nearbyRadarCollapsed;
+  const resolvedRadarCenter = useMemo(() => {
+    const target = sel.activeRadarTarget;
+    if (!radarVisible || !target || target.source === "ip") return;
+    return { longitude: target.longitude, latitude: target.latitude, label: target.label, origin: target.origin, radiusMeters: nearbyRadiusMeters };
+  }, [radarVisible, sel.activeRadarTarget, nearbyRadiusMeters]);
+  const radarBounds = useMemo(() => radarArea(resolvedRadarCenter)?.bounds, [resolvedRadarCenter]);
+  // A fresh explicit scan should move the camera. Passive position changes
+  // should update the ring without fighting a user's pan.
+  const framingKey = resolvedRadarCenter
+    ? `radar-${nearbyRadiusMeters}-${scannedViewportCenter ? `${scannedViewportCenter.longitude},${scannedViewportCenter.latitude}` : "gps"}`
+    : `${queryEngine.selectionKey}|${reframe}`;
+  const reframeJobs = () => {
+    if (resolvedRadarCenter) sel.setNearbyRadarCollapsed(true);
+    setRotating(false);
+    setReframe(n => n + 1);
+  };
 
   const handleMapCountry = useCallback((pick: { id: string; countryCode?: string }) => {
     resolveCountryPickAction(filters.mode, pick, filters.setChinaSelection, harvest.setSourceSearchMessage, (code) => {
@@ -335,23 +419,35 @@ export default function AtlasWorkspace({
     });
   }, [filters, harvest]);
   const handleMapError = useCallback((error: Error) => setMapError(error.message), []);
-  const nearbyActionsRef = useRef({ filter: sel.handleFilterNearbyCompanyJobs, harvest: sel.harvestNearbyCompanyJobs });
-  nearbyActionsRef.current = { filter: sel.handleFilterNearbyCompanyJobs, harvest: sel.harvestNearbyCompanyJobs };
-  const handleHarvestNearbyCompanyJobs = useCallback((company: NearbyCompanyHit) => nearbyActionsRef.current.harvest(company), []);
-  const handleSearchNearbyCompanyJobs = useCallback((company: NearbyCompanyHit) => {
-    if (company.officeJobs?.jobIds.length) nearbyActionsRef.current.filter(company);
-    else nearbyActionsRef.current.harvest(company);
+  const nearbyFilterRef = useRef(sel.handleFilterNearbyCompanyJobs);
+  nearbyFilterRef.current = sel.handleFilterNearbyCompanyJobs;
+  const handleHarvestNearbyCompanyJobs = useCallback((company: NearbyCompanyHit) => {
+    setCollectionDialog({ type: "default", company });
   }, []);
+  const handleSearchNearbyCompanyJobs = useCallback((company: NearbyCompanyHit) => {
+    if (company.officeJobs?.jobIds.length) nearbyFilterRef.current(company);
+    else handleHarvestNearbyCompanyJobs(company);
+  }, [handleHarvestNearbyCompanyJobs]);
 
-  const searchSourceJobsRef = useRef(harvest.searchSourceJobs); searchSourceJobsRef.current = harvest.searchSourceJobs;
+  const recoveryPhase = harvest.harvestRecovery.state.phase;
+  const checkingRecovery = conn.connected && conn.baseDataMode === "live" && !harvest.sourceSearching
+    && (recoveryPhase === "idle" || recoveryPhase === "checking")
+    && (collectionDialog?.type === "platforms" || harvest.effectiveChannel !== "configured");
+  const submitCollection = async () => {
+    if (!collectionDialog || !active || focusing || conn.dataMode !== "live" || checkingRecovery || harvest.sourceSearching || harvest.stoppingHarvest || conn.connecting) return;
+    if (collectionDialog.type === "platforms") return harvest.searchLivePlatformsOnly(undefined, selectedProviders);
+    if (collectionCompany) return sel.harvestNearbyCompanyJobs(collectionCompany);
+    return harvest.searchSourceJobs();
+  };
+  const searchSourceJobsRef = useRef(submitCollection); searchSourceJobsRef.current = submitCollection;
   const retryIndexConnectionRef = useRef(conn.retryIndexConnection); retryIndexConnectionRef.current = conn.retryIndexConnection;
   const handleSearchSourceJobs = useCallback(() => searchSourceJobsRef.current(), []);
   const handleRetryConnection = useCallback(() => retryIndexConnectionRef.current(), []);
   const collectionRegionLabel = useMemo(() => [harvest.currentSearchPlan.platform.regionText, harvest.currentSearchPlan.district].filter(Boolean).join(" / "), [harvest.currentSearchPlan.platform.regionText, harvest.currentSearchPlan.district]);
 
-  const { embeddedRecruitment, platformReady, platformCapability, showRecruitmentAccounts, searchLivePlatformsOnly } = harvest;
+  const { embeddedRecruitment, platformReady, platformCapability, showRecruitmentAccounts } = harvest;
   const onLiveCaptureNow = (platformReady || !platformCapability) && filters.text.trim()
-    ? embeddedRecruitment && !platformReady ? () => showRecruitmentAccounts() : () => void searchLivePlatformsOnly()
+    ? embeddedRecruitment && !platformReady ? () => showRecruitmentAccounts() : requestPlatformRefresh
     : undefined;
 
   const harvestBanner = showHarvestStatus && (
@@ -368,47 +464,66 @@ export default function AtlasWorkspace({
     />
   );
 
+  const openSearch = onOpenJobSearch && (() => onOpenJobSearch(atlasSearchDraft({
+    text: filters.text,
+    region: filters.mode === "domestic" ? [filters.chinaFilter.selectedProvince?.name,
+      filters.chinaFilter.selectedCity?.name, filters.chinaFilter.selectedDistrict?.name].filter(Boolean).join(" ") || "国内"
+      : [filters.country ? countryName(filters.country) : "", filters.regionText.trim() || visMeta.regions.find(entry => entry.id === filters.region)?.label].filter(Boolean).join(" "),
+    preferences: filters.activeFilterPills.filter(pill => !["distance", "salaryRange", "source", "aiPenetrated"].includes(pill.key)).map(pill => pill.label),
+    salaryMin: filters.salaryMin, salaryMax: filters.salaryMax,
+  })));
+  const scopeBar = <AtlasScopeBar scope={scope} filters={filters} dataMode={conn.dataMode} liveScopeActive={liveScopeActive}
+    jobs={queryEngine.result?.totalJobs} companies={queryEngine.result?.companyCount} located={queryEngine.mappableJobCount}
+    cityOnly={queryEngine.cityOnlyJobCount} unmapped={queryEngine.unmappedJobCount} selected={queryEngine.levelPick} onSelect={queryEngine.pickPrecision}
+    onViewOpportunities={onViewOpportunities} />;
   return (
-    <AtlasCareerBridge narrow={layout === "narrow"} data={conn.data} saved={saved} onViewOpportunity={viewSavedOpportunity}
+    <AtlasCareerBridge narrow={layout === "narrow"} data={conn.data} saved={scope.saved} matches={scope.matches} onViewOpportunity={onViewOpportunity}
       writable={Boolean(active && conn.data && conn.dataMode !== "demo" && queryEngine.resultData === conn.data && !conn.hasBaselinePreview)}>
     <section ref={workspace} className="atlas-workspace atlas-experience atlas-command-center atlas-journey" data-pane-layout={layout} data-flexible-layout aria-label={t("岗位地图", "Opportunity atlas")}>
-      <AtlasPrimarySearchBar
-        active={active} text={filters.text} setText={filters.setText} mode={filters.mode}
+      {!focusing && <AtlasPrimarySearchBar
+        compact={layout === "narrow"} active={active} text={filters.text} setText={filters.setText} mode={filters.mode}
         chinaFilter={filters.chinaFilter} chinaSelection={filters.chinaSelection} setChinaSelection={filters.setChinaSelection}
         chinaCities={filters.chinaCities} chinaDistricts={filters.chinaDistricts} country={filters.country} setCountry={filters.setCountry}
         countryOptions={visMeta.countryOptions} setRegion={filters.setRegion} regionText={filters.regionText} setRegionText={filters.setRegionText}
-        sourceSearching={harvest.sourceSearching || harvest.stoppingHarvest} connecting={conn.connecting} commandOpen={commandOpen}
+        sourceSearching={harvest.sourceSearching || harvest.stoppingHarvest} connecting={conn.connecting} checkingRecovery={checkingRecovery} commandOpen={commandOpen}
         onOpenSettings={() => setCommandSection("filters")} onOpenPlatformSearch={() => setCommandSection("platforms")}
         searchFilterCount={filters.searchFilterCount} searchableSources={harvest.searchableSources}
-        searchSourceId={harvest.searchSourceId} setSearchSourceId={harvest.setSearchSourceId} searchAbort={searchAbort}
+        searchSourceId={harvest.searchSourceId} setSearchSourceId={harvest.setSearchSourceId} cancelSourceSearch={harvest.cancelSourceSearch}
         searchDepth={harvest.searchDepth} setSearchDepth={harvest.setSearchDepth} searchConcurrency={harvest.searchConcurrency}
         setSearchConcurrency={harvest.setSearchConcurrency} collectionOpen={collectionOpen} setCollectionOpen={setCollectionOpen}
         allowVisualFallback={harvest.allowVisualFallback} setAllowVisualFallback={harvest.setAllowVisualFallback}
-        collectionChannel={harvest.effectiveChannel} setCollectionChannel={harvest.setCollectionChannel}
+        collectionKeyword={collectionCompany?.searchKeyword}
+        selectedPlatforms={selectedProviders} embeddedRecruitment={embeddedRecruitment}
+        collectionChannel={collectionDialog?.type === "platforms" ? "platforms" : harvest.effectiveChannel}
+        setCollectionChannel={value => { if (collectionDialog?.type === "platforms") setCollectionDialog({ type: "default" }); harvest.setCollectionChannel(value); }}
         platformReady={platformReady} platformCapabilityMessage={conn.connected ? harvest.platformCapabilityMessage : ""}
         collectionRegion={collectionRegionLabel} connected={conn.connected}
+        onSwitchToIndex={() => { directedView.clear(); conn.setDataMode("live"); }}
         onManageSources={() => { setCommandSection("platforms"); setReconciliationOpen(false); setSourcesOpen(true); }}
-        onOpenJobSearch={onOpenJobSearch} onDiscoverOfficialJobs={() => setDiscoveryOpen(true)}
+        onOpenJobSearch={openSearch} onModeChange={changeMapMode} onDiscoverOfficialJobs={() => setDiscoveryOpen(true)}
         onOpenAuthHub={() => showRecruitmentAccounts(undefined)} onSearchSourceJobs={handleSearchSourceJobs}
         connectionError={conn.connectionError} dataMode={conn.dataMode} liveData={conn.liveData}
         onRetryConnection={handleRetryConnection} onOpenConnectionSettings={() => setSettings("connection")}
         preview={conn.preview} endpoint={conn.endpoint} token={conn.token} onConnect={conn.connect}
         sourceSearchError={harvest.sourceSearchError}
+        onRetrySources={harvest.platformRetry ? () => setCollectionDialog({ type: "platforms", ...harvest.platformRetry }) : undefined}
         sourceErrorDismissed={harvest.sourceErrorDismissed} onDismissSourceError={() => harvest.setSourceErrorDismissed(true)}
         indexError={conn.indexError} locale={locale} t={t}
-      />
+      />}
       {showCurrentHarvest && harvestBanner}
+      <AtlasScopeNotice scope={scope} filters={filters} onClearFocus={() => { sel.closeJob(); directedView.clear(); }} onReturnToJob={onViewOpportunity}
+        fallback={conn.dataMode !== "local" ? directedView.showPersonalLibrary : undefined} />
       <AtlasWorkbench
+        scopeBar={scopeBar}
         paneStatus={<>
           {!showCurrentHarvest && harvestBanner}
           {conn.connectionNotice && <p role="status" className="atlas-pane-connection-notice atlas-small">{conn.connectionNotice}</p>}
           <AtlasMapCoverageStatus
             scopedLiveHarvest={harvest.scopedLiveHarvest} liveAddressLoading={sel.liveAddressLoading} liveAddressError={sel.liveAddressError}
-            liveScopeActive={harvest.liveScopeActive} showingLiveRun={showingLiveRun} dataMode={conn.dataMode} connected={conn.connected}
+            hasLinkedJobs={harvest.liveIndexJobIds.length > 0} queryError={queryEngine.queryError} onRetryQuery={queryEngine.retryQuery}
+            liveScopeActive={liveScopeActive} showingLiveRun={showingLiveRun} dataMode={conn.dataMode} connected={conn.connected}
             data={conn.data} resultData={queryEngine.resultData} result={queryEngine.result}
-            mappableCoordinateCount={queryEngine.mappableCoordinateCount} mappableLocationCount={queryEngine.mappableLocationCount}
             mappableJobCount={queryEngine.mappableJobCount} noPreciseLocationJobCount={queryEngine.noPreciseLocationJobCount}
-            cityReferencesLength={queryEngine.cityReferences.length} cityReferenceJobCount={queryEngine.cityReferenceJobCount}
             hasUnlocatedPageItems={sel.unlocatedPageItems.length > 0} beginAddressEnrichment={sel.beginAddressEnrichment}
           />
         </>}
@@ -419,54 +534,72 @@ export default function AtlasWorkspace({
         map={
           <div className="atlas-map-column">
             <div className={`atlas-map-card ${theme}`}>
-              <details className="atlas-view-fold">
-                <summary>视图 · {filters.mode === "global" ? "全球" : "国内"} / {mapPresentation.mode === "flat" ? "2D" : "3D"}</summary>
-                <AtlasMapToolbar mode={filters.mode} onModeChange={changeMapMode} viewMode={mapPresentation.mode} onViewChange={(m, animate) => { setMapPresentation({ mode: m, animate }); setRotating(false); }} rotating={rotating} onToggleRotation={() => setRotating(!rotating)} onReset={resetCamera} globalLabel={t("全球", "Global")} domesticLabel={t("国内", "China")} />
-              </details>
               <div className="atlas-scene" ref={scene}>
                 {effectiveMapAwake && (
                   <Suspense fallback={<div className="atlas-map-loading"><span className="atlas-map-loading-stack" aria-hidden="true"><i /><i /><i /></span><strong>正在准备地图</strong><small>岗位列表可先浏览，地图随后就绪。</small></div>}>
-                    <AtlasMap resetRevision={mapKey} mode={filters.mode} basemap={visMeta.resolvedBasemap} buckets={queryEngine.locatedBuckets} cityReferences={queryEngine.cityReferences} onSelectCityReference={queryEngine.pickPrecision} geometry={queryEngine.result ? queryEngine.resultGeometry : undefined} framingKey={queryEngine.selectionKey} bounds={queryEngine.displayFrame?.bounds} boundsMaxZoom={queryEngine.displayFrame?.maxZoom} adminBoundary={filters.adminBoundary} selectedBucketId={queryEngine.bucket?.id} selectedRegionId={filters.mode === "domestic" ? filters.chinaFilter.selectedProvince?.mapId : filters.region || filters.country || undefined} initialView={camera.current} focus={sel.focus} selectedJobId={sel.selectedId} onUserLocationChange={sel.handleUserLocationFixChange} nearbyCompanies={sel.nearbyCompanies} selectedNearbyCompanyId={sel.selectedNearbyCompanyId} radarCenter={resolvedRadarCenter} focusNearbyCompany={sel.focusNearbyCompany} onSelectNearbyCompany={sel.handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={handleSearchNearbyCompanyJobs} onScanViewportArea={sel.handleScanViewportArea} commuteOverlay={commuteMap.stableCommuteOverlay} onPickMapCoordinate={commuteMap.handleMapPickCoordinate} onSelectHousingCandidate={commuteMap.handleMapSelectHousingCandidate} onSelectSweetSpot={commuteMap.handleMapSelectSweetSpot} visual={mapVisual} onViewChange={visMeta.handleMapViewChange} onPick={setBucket} onActivateBucket={sel.activateMapBucket} onCountry={handleMapCountry} onError={handleMapError} />
+                    <AtlasMap resetRevision={mapKey} viewControls={!focusing && <>
+                      {Boolean(queryEngine.locatedBuckets.length || queryEngine.cityReferences.length) &&
+                        <button type="button" className="atlas-map-reframe" aria-label="岗位分布"
+                          title={resolvedRadarCenter ? "收起周边雷达，查看筛选结果的分布" : "将地图移回当前筛选结果"}
+                          onClick={reframeJobs}><Scan size={14} aria-hidden /><span>岗位分布</span></button>}
+                      <details className="atlas-view-fold">
+                        <summary>视角 · {mapPresentation.mode === "flat" ? "2D" : "3D"}</summary>
+                        <AtlasMapToolbar mode={filters.mode} onModeChange={changeMapMode} viewMode={mapPresentation.mode} onViewChange={(m, animate) => { setMapPresentation({ mode: m, animate }); setRotating(false); }} rotating={rotating} onToggleRotation={() => setRotating(!rotating)} onReset={resetCamera} globalLabel={t("全球", "Global")} domesticLabel={t("国内", "China")} />
+                      </details>
+                    </>}
+                      mode={mapMode} basemap={visMeta.resolvedBasemap} buckets={queryEngine.locatedBuckets} cityReferences={queryEngine.cityReferences} onSelectCityReference={queryEngine.pickPrecision} geometry={queryEngine.result ? queryEngine.resultGeometry : undefined} framingKey={framingKey} reframeRequest={reframe} bounds={radarBounds ?? queryEngine.displayFrame?.bounds} boundsMaxZoom={radarBounds ? 16 : queryEngine.displayFrame?.maxZoom} adminBoundary={focusing ? null : filters.adminBoundary} selectedBucketId={queryEngine.bucket?.id} selectedRegionId={focusing ? undefined : filters.mode === "domestic" ? filters.chinaFilter.selectedProvince?.mapId : filters.region || filters.country || undefined} initialView={camera.current} focus={sel.focus} selectedJobId={sel.selectedId} onUserLocationChange={sel.handleUserLocationFixChange} nearbyCompanies={radarVisible ? sel.nearbyCompanies : undefined} selectedNearbyCompanyId={radarVisible ? sel.selectedNearbyCompanyId : undefined} radarCenter={resolvedRadarCenter} focusNearbyCompany={radarVisible ? sel.focusNearbyCompany : undefined} onSelectNearbyCompany={sel.handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={handleSearchNearbyCompanyJobs} onScanViewportArea={focusing || showLiveCardList ? undefined : sel.handleScanViewportArea} commuteOverlay={commuteMap.stableCommuteOverlay} onPickMapCoordinate={commuteMap.handleMapPickCoordinate} onSelectHousingCandidate={commuteMap.handleMapSelectHousingCandidate} onSelectSweetSpot={commuteMap.handleMapSelectSweetSpot} visual={mapVisual} onViewChange={visMeta.handleMapViewChange} onPick={setBucket} onActivateBucket={sel.activateMapBucket} onCountry={focusing ? () => {} : handleMapCountry} onError={handleMapError} />
                   </Suspense>
                 )}
-                {!queryEngine.querying && !harvest.sourceSearching && !conn.connecting && !queryEngine.locatedBuckets.length && !queryEngine.cityReferences.length && !sel.nearbyCompanies.length && !(sel.activeRadarTarget && sel.activeRadarTarget.source !== "ip") && (queryEngine.result?.totalJobs ?? 0) > 0 && (
-                  <div className={`atlas-map-empty-overlay ${theme}`} role="status"><AtlasIllustration kind="discovery" interactive={false} /><strong>暂无可验证办公地址</strong><span>当前 {queryEngine.result?.totalJobs.toLocaleString()} 个匹配岗位暂无可绘制的办公地点。</span>{filters.text.trim() && <button type="button" onClick={() => filters.setText("")}><Search size={13} />扩大到全部关键词结果</button>}{conn.connected && conn.dataMode === "live" && sel.unlocatedPageItems.length > 0 && <button type="button" onClick={sel.beginAddressEnrichment}><MapPin size={13} />补全当前页办公地点</button>}<small>有来源或本人核对的办公坐标后，可点击地图点查看岗位。</small></div>
+                {!queryEngine.querying && !harvest.sourceSearching && !conn.connecting && !queryEngine.locatedBuckets.length && !queryEngine.cityReferences.length && !sel.nearbyCompanies.length && !resolvedRadarCenter && (queryEngine.result?.totalJobs ?? 0) > 0 && (
+                  <div className={`atlas-map-empty-overlay ${theme}`} role="status"><AtlasIllustration kind="discovery" interactive={false} /><strong>暂无可绘制的位置</strong><span>当前 {queryEngine.result?.totalJobs.toLocaleString()} 个岗位均缺少办公坐标或城市参考。</span>{filters.text.trim() && <button type="button" onClick={() => filters.setText("")}><Search size={13} />扩大到全部关键词结果</button>}{conn.connected && conn.dataMode === "live" && sel.unlocatedPageItems.length > 0 && <button type="button" onClick={sel.beginAddressEnrichment}><MapPin size={13} />补全当前页办公地点</button>}<small>获得办公坐标后，可点击地图点查看岗位。</small></div>
                 )}
               </div>
               {mapError && <div role="alert" className="atlas-render-error">三维地图暂不可用：{mapError}。岗位列表仍可使用。<button onClick={() => { setMapKey((k) => k + 1); setMapError(""); }}>重试</button></div>}
             </div>
             <div className="atlas-map-footer">
-              <AtlasPrecisionStrip total={queryEngine.result?.totalJobs} grades={queryEngine.grades} selected={queryEngine.levelPick} onSelect={queryEngine.pickPrecision} />
-              {(queryEngine.mappableLocationCount > 0 || queryEngine.cityReferences.length > 0) ? <small className="atlas-map-coordinate-note" aria-label="地图坐标统计">当前结果含 {queryEngine.mappableCoordinateCount} 个真实坐标，承载 {queryEngine.mappableLocationCount} 个来源地址、{queryEngine.mappableJobCount} 个岗位{queryEngine.cityReferences.length > 0 ? `；另有 ${queryEngine.cityReferences.length} 个城市分布参考，覆盖 ${queryEngine.cityReferenceJobCount} 个岗位（城市估算非办公地址）` : ""}。地图标记按视角聚合，点击可逐个选择。</small> : <small className="atlas-map-coordinate-note" aria-hidden="true">{"\u00a0"}</small>}
+              <details className="atlas-coordinate-details">
+                <summary aria-label="地图坐标统计">
+                  <span>位置精度</span>
+                  <span>{queryEngine.result ? `${queryEngine.mappableCoordinateCount} 个办公坐标 · ${queryEngine.mappableLocationCount} 个地点 · 覆盖 ${queryEngine.mappableJobCount} 岗` : "等待读取"}</span>
+                  {queryEngine.cityReferences.length > 0 && <span>{queryEngine.cityReferences.length} 个城市参考点 · 涉及 {queryEngine.cityReferenceJobCount} 岗</span>}
+                </summary>
+                <AtlasPrecisionStrip total={queryEngine.result?.totalJobs} grades={queryEngine.grades} selected={queryEngine.levelPick} onSelect={queryEngine.pickPrecision} />
+              </details>
             </div>
           </div>
         }
         jobs={
           <AtlasResultsAsidePane
+            workspaceActive={active} settingsOpen={commandOpen}
+            focusing={focusing} focusPending={scope.focusPending}
             resultsScrollRef={resultsScrollRef} jobListRef={jobListRef}
             effectiveFiltersAwake={effectiveFiltersAwake} effectiveRowsAwake={effectiveRowsAwake}
             showLiveCardList={showLiveCardList} liveCardResults={liveCardResults}
             activeLiveHarvest={activeLiveHarvest} scopedLiveHarvest={harvest.scopedLiveHarvest}
             liveHarvest={harvest.liveHarvest} liveHarvestQuery={harvest.liveHarvestQuery}
-            liveScopeActive={harvest.liveScopeActive} preferLiveResults={harvest.preferLiveResults}
+            liveScopeActive={liveScopeActive} preferLiveResults={harvest.preferLiveResults}
             setPreferLiveResults={harvest.setPreferLiveResults} liveCommitStats={harvest.liveCommitStats}
             showHarvestStatus={showHarvestStatus} harvestStage={harvest.harvestStage}
             harvestRecovery={harvest.harvestRecovery} canActOnHarvestRecovery={harvest.canActOnHarvestRecovery}
             discardHarvestRecovery={harvest.discardHarvestRecovery} sourceSearching={harvest.sourceSearching}
             stoppingHarvest={harvest.stoppingHarvest} querying={queryEngine.querying}
+            onCancelSourceSearch={harvest.cancelSourceSearch}
+            configuredProgress={harvest.harvestStage?.stage === "completed" || harvest.harvestFailed ? harvest.searchProgress ?? undefined : undefined}
             data={conn.data} resultData={queryEngine.resultData} result={queryEngine.result}
             listPage={queryEngine.listPage} listIdentity={queryEngine.listIdentity} listResultIdentity={queryEngine.listResultIdentity}
             visibleItems={sel.visibleItems} pageIndex={queryEngine.pageIndex} setPageIndex={queryEngine.setPageIndex}
             bucket={queryEngine.bucket} setBucket={setBucket} cityPick={queryEngine.cityPick} levelPick={queryEngine.levelPick}
             clearPrecisionPick={() => queryEngine.setPrecisionPick(undefined)}
-            mappableCoordinateCount={queryEngine.mappableCoordinateCount} mappableLocationCount={queryEngine.mappableLocationCount}
-            mappableJobCount={queryEngine.mappableJobCount} cityReferencesLength={queryEngine.cityReferences.length}
-            cityReferenceJobCount={queryEngine.cityReferenceJobCount} penetratedCount={queryEngine.penetratedCount}
+            distanceJobCount={queryEngine.distanceJobCount} nearbyWarning={sel.nearbyWarning} queryError={queryEngine.queryError} onRetryQuery={queryEngine.retryQuery}
+            compatibleSort={queryEngine.compatibleSort} onRetryCompanySort={queryEngine.retryCompanySort}
+            onReloadIndex={handleRetryConnection} reloadingIndex={conn.connecting}
+            penetratedCount={queryEngine.penetratedCount}
             broaderCounts={queryEngine.broaderCounts} selectedId={sel.selectedId} selectedJobTitle={sel.selected?.job.title.value}
             presentListing={queryEngine.presentListing} stableCommuteBadges={commuteMap.stableCommuteBadges}
             commuteHousing={sel.commuteHousing} filters={filters} foreignOrigins={visMeta.foreignOrigins}
             foreignFilterMissingControllerEvidence={visMeta.foreignFilterMissingControllerEvidence} coverage={visMeta.coverage}
             colors={colors} anchor={anchor} latitude={latitude} longitude={longitude}
+            temporaryDistanceLabel={temporary?.label}
             backgroundEnrichment={backgroundEnrichment} activeRadarTarget={sel.activeRadarTarget}
             userLocationFix={userLocationFix} nearbyCompanies={sel.nearbyCompanies} nearbyIndexedBuckets={sel.nearbyIndexedBuckets}
             nearbyLoading={sel.nearbyLoading} nearbyError={sel.nearbyError} nearbyRadiusMeters={nearbyRadiusMeters}
@@ -476,16 +609,16 @@ export default function AtlasWorkspace({
             onChangeRadarRadius={(nextRadius) => sel.setNearbyRadiusMeters(nextRadius)}
             onRefreshRadar={() => sel.setNearbyRefreshSeq((n) => n + 1)}
             onReturnToMyLocation={() => setScannedViewportCenter(null)}
-            onUseFixAsJobAnchor={sel.useUserLocationAsJobAnchor}
+            onUseFixAsJobAnchor={() => { sel.commuteHousing.setSortByCommute(false); sel.useUserLocationAsJobAnchor(); }}
             onSelectNearbyCompany={sel.handleSelectNearbyCompany}
             onFilterNearbyCompanyJobs={sel.handleFilterNearbyCompanyJobs}
             onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs}
             onSelectIndexedNearbyBucket={sel.handleSelectIndexedNearbyBucket}
-            toggleResumeMatch={toggleResumeMatch} resetFilters={resetFilters}
+            resetFilters={resetFilters} onViewOpportunities={onViewOpportunities}
             onOpenHomeSettings={() => setSettings("home")} onOpenCollection={() => setCollectionOpen(true)}
             onOpenConnectionSettings={() => setSettings("connection")} onOpenPlatformSettings={() => setCommandSection("platforms")}
             onOpenOpportunitySources={onOpenOpportunitySources}
-            searchLivePlatformsOnly={() => searchLivePlatformsOnly()} onLiveCaptureNow={onLiveCaptureNow}
+            onRequestPlatformRefresh={requestPlatformRefresh} onLiveCaptureNow={onLiveCaptureNow}
             currentSearchPlan={harvest.currentSearchPlan} embeddedRecruitment={embeddedRecruitment}
             emptyIndex={conn.emptyIndex} dataLoading={conn.dataLoading || Boolean(conn.data?.jobs.length && !queryEngine.listPage && !queryEngine.queryError)} dataMode={conn.dataMode}
             connected={conn.connected} hasSearchableSources={harvest.searchableSources.length > 0}
@@ -502,7 +635,7 @@ export default function AtlasWorkspace({
             selectionKey={queryEngine.selectionKey} text={filters.text} originalCurrency={filters.originalCurrency}
             presentListing={queryEngine.presentListing} locationReview={sel.locationReview} officeReview={sel.officeReview}
             locationChoices={sel.locationChoices} locationSearch={sel.locationSearch} countryName={countryName}
-            cancelOfficeFocus={sel.cancelOfficeFocus} abortSearch={() => searchAbort.current?.abort()}
+            cancelOfficeFocus={sel.cancelOfficeFocus} abortSearch={harvest.cancelSourceSearch}
             setEnrichmentScope={sel.setEnrichmentScope} setLiveData={conn.setLiveData} setDataMode={conn.setDataMode}
             setDetailReviewJobId={sel.setDetailReviewJobId} setSourcesOpen={setSourcesOpen}
             setOfficeFocusRequest={sel.setOfficeFocusRequest} setSourceSearchMessage={harvest.setSourceSearchMessage}
@@ -524,7 +657,7 @@ export default function AtlasWorkspace({
         changeConnection={(f, v) => conn.changeConnection(f, v, harvest.resetLiveHarvestState)}
         disconnect={() => conn.disconnect(harvest.resetLiveHarvestState)}
         retryIndexConnection={conn.retryIndexConnection} latitude={latitude} longitude={longitude}
-        setLatitude={setLatitude} setLongitude={setLongitude} anchor={anchor} setAnchor={setAnchor}
+        setLatitude={setLatitude} setLongitude={setLongitude} anchor={savedAnchor} setAnchor={setAnchor}
         homeError={homeError} setHomeError={setHomeError} colors={colors} setColors={setColors}
         colorsMessage={colorsMessage} setColorsMessage={setColorsMessage} commandOpen={commandOpen}
         setCommandSection={setCommandSection} focusCommandSection={focusCommandSection}
@@ -537,6 +670,10 @@ export default function AtlasWorkspace({
         setLocalReload={conn.setLocalReload} connected={conn.connected} reconciliationOpen={reconciliationOpen}
         setReconciliationOpen={setReconciliationOpen} sourcesOpen={sourcesOpen} setSourcesOpen={setSourcesOpen}
         onOpenOpportunitySources={onOpenOpportunitySources} onSaveOpportunity={onSaveOpportunity}
+        onAnalyzeDiscovery={job => onAnalyze({
+          sourceJobId: job.id, sourceSnapshotId: job.sourceSnapshotId, company: job.company, jobTitle: job.title,
+          title: job.company + " · " + job.title, text: job.description, url: job.sourceUrl, platform: job.sourcePlatform,
+        })}
         filters={filters} countryOptions={visMeta.countryOptions} originOptions={visMeta.originOptions}
         foreignOrigins={visMeta.foreignOrigins} regions={visMeta.regions} computedMetadata={visMeta.computedMetadata}
         mapReferences={visMeta.mapReferences} backgroundEnrichment={backgroundEnrichment}
@@ -547,7 +684,7 @@ export default function AtlasWorkspace({
         mappableJobCount={queryEngine.mappableJobCount} mapLevel={mapZoom >= 10 ? "location" : "city"}
         intervenePlatforms={harvest.intervenePlatforms} embeddedRecruitment={embeddedRecruitment}
         canActOnHarvestRecovery={harvest.canActOnHarvestRecovery} harvestRecovery={harvest.harvestRecovery}
-        searchAbort={searchAbort} selectedSearchSources={harvest.selectedSearchSources}
+        selectedSearchSources={harvest.selectedSearchSources}
         platformReady={platformReady} platformCapabilityMessage={harvest.platformCapabilityMessage}
         platformDedicated={platformCapability?.dedicated} platformZhaopin={platformCapability?.zhaopin}
         currentSearchPlan={harvest.currentSearchPlan} cardReview={harvest.cardReview} setCardReview={harvest.setCardReview}
@@ -557,10 +694,14 @@ export default function AtlasWorkspace({
         showHarvestStatus={showHarvestStatus} sourceSearchMessage={harvest.sourceSearchMessage}
         setSourceSearchMessage={harvest.setSourceSearchMessage} sourceSearchError={harvest.sourceSearchError}
         setSourceSearchError={harvest.setSourceSearchError} matchingPageItems={sel.matchingPageItems}
-        visibleItems={sel.visibleItems} bucket={queryEngine.bucket} beginAddressEnrichment={sel.beginAddressEnrichment}
+        cityReferenceCount={queryEngine.cityReferences.length} beginAddressReview={sel.beginAddressReview}
+        unlocatedCount={sel.unlocatedPageItems.length} listTotal={queryEngine.listResultIdentity === queryEngine.listIdentity ? queryEngine.listPage?.totalJobs : undefined} beginAddressEnrichment={sel.beginAddressEnrichment}
         queryError={queryEngine.queryError} resetFilters={resetFilters}
         authHubOpen={harvest.authHubOpen} setAuthHubOpen={harvest.setAuthHubOpen} authHubProvider={harvest.authHubProvider}
-        searchLivePlatformsOnly={searchLivePlatformsOnly} t={t}
+        onRequestCollection={providers => {
+          setCommandSection(null);
+          setCollectionDialog({ type: "platforms", providers });
+        }} t={t}
       />
     </section>
     </AtlasCareerBridge>

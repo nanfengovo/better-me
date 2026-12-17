@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import countryCatalog from "../../../../../../config/geography/countries.json";
 import type { AtlasDataset } from "@better-me/opportunities";
 import type { ReviewedCardsCapture } from "@better-me/source-adapters/browser-contracts";
@@ -10,7 +10,7 @@ import type { AtlasAggregateProgress, AtlasAggregateSource } from "../aggregate-
 import { createAtlasSearchPlan } from "../atlas-search-plan";
 import type { buildChinaRegionFilter, ChinaRegionSelection } from "../china-regions";
 import type { AtlasDataMode } from "../connection-session";
-import type { HarvestCheckpoint, HarvestRunInput } from "../harvest-checkpoint";
+import type { HarvestCheckpoint, HarvestProvider, HarvestRunInput } from "../harvest-checkpoint";
 import type { HarvestProgressState } from "../harvest-progress-presentation";
 import { harvestMarketScope, scopeLiveHarvestCards, selectHarvestIndexJobIds } from "../harvest-scope";
 import { liveCardIdentity } from "../live-card-identity";
@@ -30,7 +30,6 @@ export interface UseAtlasHarvestControllerOptions {
   liveData: AtlasDataset | null;
   data: AtlasDataset | null;
   publishLiveSnapshot: (snapshot: AtlasDataset) => void;
-  searchAbort: MutableRefObject<AbortController | null>;
   mode: "global" | "domestic";
   setMode: Dispatch<SetStateAction<"global" | "domestic">>;
   text: string;
@@ -47,6 +46,7 @@ export interface UseAtlasHarvestControllerOptions {
   regions: ReadonlyArray<{ id: string; label: string }>;
   commandOpen: boolean;
   collectionOpen: boolean;
+  collectionKeyword?: string;
   onOpenConnectionSettings: () => void;
   onClearSelectionForHarvest: () => void;
 }
@@ -54,9 +54,9 @@ export interface UseAtlasHarvestControllerOptions {
 export function useAtlasHarvestController(options: UseAtlasHarvestControllerOptions) {
   const {
     active, endpoint, token, connected, dataMode, setDataMode, liveData, data,
-    publishLiveSnapshot, searchAbort, mode, setMode, text, setText, country,
+    publishLiveSnapshot, mode, setMode, text, setText, country,
     setCountry, region, setRegion, regionText, setRegionText, chinaSelection,
-    setChinaSelection, chinaFilter, regions, commandOpen, collectionOpen,
+    setChinaSelection, chinaFilter, regions, commandOpen, collectionOpen, collectionKeyword,
     onOpenConnectionSettings, onClearSelectionForHarvest,
   } = options;
 
@@ -93,14 +93,18 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
   const [sourceSearchMessage, setSourceSearchMessage] = useState("");
   const [sourceSearchError, setSourceSearchError] = useState("");
   const [sourceErrorDismissed, setSourceErrorDismissed] = useState(false);
+  // A connection can fail before the first receipt creates a live view.
+  const [platformRetry, setPlatformRetry] = useState<{ providers?: readonly HarvestProvider[] }>();
   const [authHubOpen, setAuthHubOpen] = useState(false);
   const [authHubProvider, setAuthHubProvider] = useState<RecruitmentProvider>();
   const [intervenePlatforms, setIntervenePlatforms] = useState<string[]>([]);
   const searchKeys = useRef(new Map<string, string>());
+  const searchAbort = useRef<AbortController | null>(null);
+  const stoppingRun = useRef<AbortController | null>(null);
   const liveMarketScope = useRef({ mode, country });
 
   useEffect(() => { setAllowVisualFallback(false); }, [endpoint, token, active]);
-  useEffect(() => { setSourceReview(undefined); setCardReview(undefined); }, [endpoint, token]);
+  useEffect(() => { searchKeys.current.clear(); setSourceReview(undefined); setCardReview(undefined); }, [endpoint, token]);
   useEffect(() => { if (sourceSearchError) setSourceErrorDismissed(false); }, [sourceSearchError]);
 
   const embeddedRecruitment = platformCapability?.embedded === true;
@@ -131,7 +135,7 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
           ? "当前运行环境未提供招聘浏览器采集。"
           : capability ? "" : "正在检查招聘浏览器能力…";
   const platformCapabilityMessage = capabilityMessage(platformCapability);
-  const preferredChannel = collectionChannel ?? (platformReady && Boolean(text.trim()) && !searchSourceId
+  const preferredChannel = collectionChannel ?? (platformReady && Boolean((collectionKeyword ?? text).trim()) && !searchSourceId
     ? selectedSearchSources.length ? "both" : "platforms" : "configured");
   const effectiveChannel = preferredChannel === "both" && !platformReady ? "configured" : preferredChannel;
 
@@ -203,7 +207,7 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
     return new Set(linkableLiveCards.filter((entry) => identities.has(liveCardIdentity(entry.card.url, entry.provider))).map((entry) => entry.card.url));
   }, [data, liveIndexJobIds, linkableLiveCards]);
 
-  const searchLiveRef = useRef<(restored?: { input: HarvestRunInput; checkpoint: HarvestCheckpoint; signal: AbortSignal }, selectedProviders?: readonly RecruitmentProvider[]) => Promise<void>>(async () => {});
+  const searchLiveRef = useRef<typeof searchLivePlatformsOnly>(async () => {});
   const harvestRecovery = useHarvestRecovery({
     endpoint,
     token,
@@ -234,12 +238,11 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
   }
 
   const cancelHarvestRecovery = harvestRecovery.cancel;
-  useEffect(() => {
-    if (liveMarketScope.current.mode === mode && liveMarketScope.current.country === country) return;
-    liveMarketScope.current = { mode, country };
-    void cancelHarvestRecovery().catch(() => {});
-    searchAbort.current?.abort();
+  const clearRun = useCallback(() => {
+    stoppingRun.current = null;
+    const current = searchAbort.current;
     searchAbort.current = null;
+    current?.abort();
     setLiveHarvest(null);
     setLiveConfirmedJobIds(new Set());
     setLiveCommitStats(undefined);
@@ -248,23 +251,41 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
     setHarvestCancelled(false);
     setHarvestImportFailures([]);
     setHarvestFailureMessage(undefined);
-    setHarvestStage({ stage: "intent-expansion", stageIndex: 1, totalStages: 5, message: "准备本轮实时搜索请求" });
+    setHarvestStage(null);
+    setSearchProgress(null);
+    setIntervenePlatforms([]);
+    setSourceReview(undefined);
+    setCardReview(undefined);
+    setAllowVisualFallback(false);
     setSourceSearchMessage("");
     setSourceErrorDismissed(false);
     setSourceSearchError("");
-  }, [mode, country, cancelHarvestRecovery, searchAbort]);
+    setPlatformRetry(undefined);
+  }, []);
+
+  useEffect(() => {
+    if (liveMarketScope.current.mode === mode && liveMarketScope.current.country === country) return;
+    liveMarketScope.current = { mode, country };
+    void cancelHarvestRecovery().catch(() => {});
+    clearRun();
+  }, [mode, country, cancelHarvestRecovery, clearRun]);
 
   function cancelSourceSearch() {
     const current = searchAbort.current;
-    if (!current) return;
-    const cancellingLiveHarvest = Boolean(harvestStage || liveHarvest);
-    searchAbort.current = null;
-    void harvestRecovery.cancel().catch(() => {});
+    if (!current || !sourceSearching) return;
+    const cancellingLiveHarvest = Boolean(harvestStage || liveHarvest) && !harvestFailed && harvestStage?.stage !== "completed";
+    stoppingRun.current = current;
+    void harvestRecovery.cancel().catch(() => {}).finally(() => {
+      if (stoppingRun.current === current) stoppingRun.current = null;
+    });
+    // The aggregate synchronously publishes its per-source cancellation states.
     current.abort();
+    searchAbort.current = null;
     setSourceSearching(false);
-    setHarvestCancelled(true);
-    setHarvestFailed(false);
-    setLiveHarvest((previous) => settleLiveHarvestView(previous, { outcome: "cancelled" }));
+    if (cancellingLiveHarvest) {
+      setHarvestCancelled(true);
+      setLiveHarvest((previous) => settleLiveHarvestView(previous, { outcome: "cancelled" }));
+    }
     setSourceSearchMessage(
       cancellingLiveHarvest
         ? "已发出停止信号，界面不再显示原站读取仍在继续；已收到的岗位保留，未确认请求不计为已覆盖。"
@@ -274,7 +295,7 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
 
   const sharedCtx: HarvestRunSharedContext = {
     endpoint, token, connected, dataMode, setDataMode, liveData, publishLiveSnapshot,
-    searchAbort, searchKeys, text, allowVisualFallback, setAllowVisualFallback,
+    searchAbort, stoppingRun, searchKeys, text, allowVisualFallback, setAllowVisualFallback,
     platformReady, platformCapability, setPlatformCapability, capabilityMessage,
     embeddedRecruitment, collectionChannel, selectedSearchSources, searchConcurrency,
     currentSearchPlan, planSearch, stoppingHarvest, harvestRecovery,
@@ -287,20 +308,27 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
 
   async function searchLivePlatformsOnly(
     restored?: { input: HarvestRunInput; checkpoint: HarvestCheckpoint; signal: AbortSignal },
-    selectedProviders?: readonly RecruitmentProvider[],
+    selectedProviders?: readonly HarvestProvider[],
   ) {
+    setPlatformRetry({ providers: restored?.input.providers ?? selectedProviders });
     await runLivePlatformsHarvest(sharedCtx, restored, selectedProviders);
   }
   searchLiveRef.current = searchLivePlatformsOnly;
 
   async function searchSourceJobs(companyName?: string) {
-    await runAggregatedSourceHarvest(sharedCtx, companyName);
+    setPlatformRetry(undefined);
+    // Freeze the source scope the user actually confirmed, even if capabilities change.
+    await runAggregatedSourceHarvest({ ...sharedCtx, collectionChannel: effectiveChannel }, companyName);
   }
 
   const resetLiveHarvestState = useCallback(() => {
-    setLiveHarvest(null);
-    setLiveConfirmedJobIds(new Set());
-  }, []);
+    clearRun();
+    setSearchSourceId("");
+    setCollectionChannel(undefined);
+    setPreferLiveResults(true);
+    setAuthHubOpen(false);
+    setAuthHubProvider(undefined);
+  }, [clearRun]);
 
   return {
     liveHarvest, preferLiveResults, setPreferLiveResults, liveCommitStats,
@@ -311,7 +339,7 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
     setSearchDepth, allowVisualFallback, setAllowVisualFallback, searchConcurrency,
     setSearchConcurrency, sourceSearchMessage, setSourceSearchMessage,
     sourceSearchError, setSourceSearchError, sourceErrorDismissed,
-    setSourceErrorDismissed, authHubOpen, setAuthHubOpen, authHubProvider,
+    setSourceErrorDismissed, platformRetry, authHubOpen, setAuthHubOpen, authHubProvider,
     intervenePlatforms, embeddedRecruitment, showRecruitmentAccounts,
     openHarvestLogin, searchableSources, selectedSearchSources, platformReady,
     platformCapabilityMessage, effectiveChannel, currentSearchPlan,

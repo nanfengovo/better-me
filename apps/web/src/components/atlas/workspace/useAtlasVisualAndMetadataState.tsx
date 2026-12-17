@@ -73,7 +73,7 @@ export function useAtlasVisualAndMetadataState(options: {
   const computedMetadata = useComputedAtlasMetadata(
     data,
     {
-      anchor, now: publicationNow, includeEstimates: true, allowCityEstimate: true,
+      anchor, now: publicationNow, includeEstimates: true, allowCityEstimate: false,
       workCountryCodes: filters.country
         ? [filters.country]
         : filters.mode === "domestic"
@@ -239,7 +239,7 @@ export function AtlasTopHarvestBanners(p: {
 }) {
   return (
     <AtlasHarvestProgress
-      visualConsent={<HarvestVisualConsent checked={p.allowVisualFallback} onChange={p.setAllowVisualFallback} />}
+      visualConsent={<HarvestVisualConsent availableOnly checked={p.allowVisualFallback} onChange={p.setAllowVisualFallback} />}
       agentConfig={p.agentConfig}
       active={p.active}
       onAskAgent={p.onAskAgentAboutHarvest}
@@ -266,6 +266,9 @@ export function AtlasTopHarvestBanners(p: {
 
 export function AtlasMapCoverageStatus(p: {
   scopedLiveHarvest: LiveHarvestView | null;
+  hasLinkedJobs: boolean;
+  queryError: string;
+  onRetryQuery: () => void;
   liveAddressLoading: boolean;
   liveAddressError: string;
   liveScopeActive: boolean;
@@ -275,12 +278,8 @@ export function AtlasMapCoverageStatus(p: {
   data: AtlasDataset | null;
   resultData: AtlasDataset | null;
   result: JobQueryResult | null;
-  mappableCoordinateCount: number;
-  mappableLocationCount: number;
   mappableJobCount: number;
   noPreciseLocationJobCount: number;
-  cityReferencesLength: number;
-  cityReferenceJobCount: number;
   hasUnlocatedPageItems: boolean;
   beginAddressEnrichment: () => void;
 }) {
@@ -289,17 +288,21 @@ export function AtlasMapCoverageStatus(p: {
       {p.liveScopeActive && (
         <div className="atlas-address-coverage" aria-label="本轮与地图关联口径" role="status">
           <div>
-            <strong>本轮地区匹配 {p.scopedLiveHarvest?.totalCards ?? 0} 张平台卡片{p.result && p.resultData === p.data ? ` · 已入库且匹配 ${p.result.totalJobs} 岗 · 地图覆盖 ${p.mappableJobCount} 岗` : " · 索引与地图同步中"}</strong>
+            <strong>本轮地区匹配 {p.scopedLiveHarvest?.totalCards ?? 0} 张平台卡片{p.queryError ? " · 地图查询未完成" : !p.hasLinkedJobs
+              ? " · 本轮尚无已关联的地图岗位"
+              : p.result && p.resultData === p.data ? ` · 已入库且匹配 ${p.result.totalJobs} 岗 · 地图覆盖 ${p.mappableJobCount} 岗` : " · 索引与地图同步中"}</strong>
             <span>{p.liveAddressLoading ? "正在核对本轮索引范围…" : "地图覆盖本轮已关联索引、符合当前地区且有办公地址证据的岗位。卡片数仅统计招聘平台。"}</span>
             {p.liveAddressError && <span role="alert">{p.liveAddressError}</span>}
+            {p.queryError && <span role="alert">{p.queryError}</span>}
           </div>
+          {p.queryError && <button type="button" onClick={p.onRetryQuery}>重试地图查询</button>}
         </div>
       )}
       {!p.showingLiveRun && p.dataMode === "live" && p.connected && p.result && p.noPreciseLocationJobCount > 0 && (
         <div className="atlas-address-coverage" aria-label="地图地址覆盖" role="status">
           <div>
-            <strong>{p.mappableCoordinateCount.toLocaleString("zh-CN")} 个坐标点 · {p.mappableLocationCount.toLocaleString("zh-CN")} 个来源地址 · 覆盖 {p.mappableJobCount.toLocaleString("zh-CN")} 岗{p.cityReferencesLength > 0 ? ` · 另有 ${p.cityReferencesLength.toLocaleString("zh-CN")} 个城市参考（覆盖 ${p.cityReferenceJobCount.toLocaleString("zh-CN")} 岗，估算）` : ""}</strong>
-            <span>{p.noPreciseLocationJobCount.toLocaleString("zh-CN")} 个岗位暂无可验证办公地址；城市 / 区域不作为办公地址。{p.cityReferencesLength > 0 ? `已以城市参考圈展示 ${p.cityReferenceJobCount.toLocaleString("zh-CN")} 岗分布，点击圆圈可按城市筛选。` : ""}</span>
+            <strong>{p.noPreciseLocationJobCount.toLocaleString("zh-CN")} 个岗位缺少办公坐标</strong>
+            {!!p.result.officeCoverage?.unmappedStreetJobs && <span>{p.result.officeCoverage.unmappedStreetJobs.toLocaleString("zh-CN")} 岗有街道地址待定位</span>}
           </div>
           <button type="button" disabled={!p.hasUnlocatedPageItems} onClick={p.beginAddressEnrichment}><MapPin size={14} />补全当前页办公地点</button>
         </div>

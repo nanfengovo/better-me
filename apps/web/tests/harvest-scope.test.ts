@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import test from "node:test";
+import { BrowseQuerySchema, BrowseQueryResultSchema, queryJobPage } from "@better-me/opportunities";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { classifyHarvestLocation, harvestCardUrl, harvestMarketScope, scopeLiveHarvestCards, selectHarvestIndexJobIds } from "../src/components/atlas/harvest-scope";
 import { createAtlasDemo } from "../src/components/atlas/demo";
+import { buildChinaRegionFilter } from "../src/components/atlas/china-regions";
 
 test("domestic geography uses disclosed location, not platform or company nationality", () => {
   const query = { ...harvestMarketScope("domestic", ""), keyword: "" };
@@ -28,6 +33,111 @@ test("country, city and district are independent required filters", () => {
   assert.equal(classifyHarvestLocation("United States, Shanghai", query), "outside");
   assert.equal(classifyHarvestLocation("United States, Columbus", { ...harvestMarketScope("global", "US"), keyword: "" }), "matching");
   assert.equal(classifyHarvestLocation("Berlin, Germany", { ...harvestMarketScope("global", "US"), keyword: "" }), "outside");
+});
+
+test("a single office with conflicting cities, provinces or districts needs review before auto-import", () => {
+  const sh = { ...harvestMarketScope("domestic", ""), keyword: "C#", region: "上海" };
+  for (const raw of ["江苏 上海 浦东", "吉林 上海 松江区", "江苏省 上海 浦东", "北京 上海 松江区", "上海·天河区",
+    "江苏省上海市松江区", "本科 上海 松江区 南京市鼓楼区"]) {
+    assert.equal(classifyHarvestLocation(raw, sh), "unknown", raw);
+  }
+  assert.equal(classifyHarvestLocation("江苏省 南京市 鼓楼区", { ...sh, region: "南京" }), "matching");
+  assert.equal(classifyHarvestLocation("上海·浦东新区 / 北京市", sh), "matching");
+});
+
+test("a unique full district can satisfy harvest filters without changing the disclosed location", () => {
+  const query = { ...harvestMarketScope("domestic", ""), keyword: "C#", region: "上海" };
+  const filter = buildChinaRegionFilter({ provinceCode: "31", cityCode: "3101", districtCode: "310117" });
+  const grouped = { ...query, regionGroups: filter.workRegionGroups };
+  assert.equal(classifyHarvestLocation("松江区", query), "matching");
+  assert.equal(classifyHarvestLocation(" 松江区 ", grouped), "matching");
+  assert.equal(classifyHarvestLocation("闵行区", grouped), "outside");
+  assert.equal(classifyHarvestLocation("天河区", { ...query, regionGroups: [["广东省"], ["Guangzhou"], ["天河区"]] }), "matching");
+  assert.equal(classifyHarvestLocation("天河区", query), "outside");
+  const entry = (locationText?: string) => ({ provider: "linkedin" as const, platform: "LinkedIn" as const,
+    card: { company: "松江区合成公司", title: "C#工程师", url: "https://www.linkedin.com/jobs/view/123456",
+      platform: "LinkedIn" as const, cardText: `C#工程师 松江区合成公司 ${locationText ?? ""}`,
+      evidence: { pageUrl: "https://www.linkedin.com/jobs/search", cardSelector: ".card", fields: [] },
+      ...(locationText ? { locationText } : {}) } });
+  const scoped = scopeLiveHarvestCards([entry("松江区"), entry()], query);
+  assert.deepEqual(scoped.matching.map(entry => entry.card.locationText), ["松江区"]);
+  assert.equal(scoped.unknown.length, 1);
+});
+
+test("the domestic live workspace preserves unambiguous Shanghai IDs through the browse wire contract", async t => {
+  const css = registerHooks({ load: (url, context, next) => url.endsWith(".css")
+    ? { format: "module", source: "", shortCircuit: true } : next(url, context) });
+  t.after(() => css.deregister());
+  const { useAtlasFilterState } = await import("../src/components/atlas/workspace/useAtlasFilterState");
+  const { useAtlasSearchQueryEngine } = await import("../src/components/atlas/workspace/useAtlasSearchQueryEngine");
+  const data = createAtlasDemo();
+  const locations = ["上海", "松江区", "上海市松江区", "上海-松江区", "上海·松江区", "南京市", "未知", "南京市松江区", "上海-鼓楼区", "上海市松江区公司"];
+  for (const [i, raw] of locations.entries()) {
+    data.locations[i] = { id: data.locations[i]!.id, raw, precision: "unknown", verification: "unverified", evidence: [] };
+    data.jobs[i]!.title.value = "C#工程师";
+  }
+  const liveIndexJobIds = data.jobs.slice(0, locations.length).map(job => job.id);
+  const chinaFilter = buildChinaRegionFilter({ provinceCode: "31", cityCode: "3101" });
+  const capture = (liveScopeActive: boolean, mode: "domestic" | "global") => {
+    let wire = "";
+    function Probe() {
+      const filters = useAtlasFilterState({ theme: "light", locale: "zh", t: zh => zh });
+      const { query, queryOptions } = useAtlasSearchQueryEngine({
+        data, liveScopeActive, liveIndexJobIds, chinaFilter, filters: { ...filters, mode }, dataMode: "live",
+        endpoint: "", token: "", publicationNow: "2026-10-18T12:00:00.000Z", hasBaselinePreview: false,
+        mapReferences: { loading: false, stale: false, eligible: false, result: undefined, error: undefined, retry() {}, cancel() {} },
+        anchor: undefined, colors: undefined, foreignOrigins: [], nearbySelection: undefined, nearbyScope: undefined,
+        selectedBucketId: undefined, setSelectedBucketId() {}, userLocationFix: null,
+        adminBoundary: null, activeRef: { current: true }, mapInteractingRef: { current: false },
+        deferredMapIdleTasksRef: { current: new Map() }, runWhenMapIdle() {},
+      });
+      wire = JSON.stringify({ snapshot: "a".repeat(32), query, options: queryOptions });
+      return null;
+    }
+    renderToStaticMarkup(createElement(Probe));
+    return BrowseQuerySchema.parse(JSON.parse(wire));
+  };
+  const { query, options } = capture(true, "domestic");
+  assert.equal(query.disclosedChinaScope, true);
+  assert.deepEqual(query.jobIds, liveIndexJobIds);
+  assert.equal(capture(false, "domestic").query.disclosedChinaScope, undefined);
+  assert.equal(capture(true, "global").query.disclosedChinaScope, undefined);
+  const response = BrowseQueryResultSchema.parse(JSON.parse(JSON.stringify(await queryJobPage(data, query, options))));
+  assert.deepEqual(response.page.items.map(item => item.job.id).sort(), liveIndexJobIds.slice(0, 5));
+  assert.equal(response.summary.totalJobs, 5);
+  assert.equal(response.summary.mappedJobs, 0);
+});
+
+test("ambiguous, incomplete or conflicting district text cannot establish an implied city", () => {
+  const query = { keyword: "C#", region: "上海", countryCodes: ["CN"] };
+  for (const value of ["松江", "松江区科技园", "松江区合成公司", "南京市松江区", "松江区, United States", "日本 松江区", "市辖区"]) {
+    assert.notEqual(classifyHarvestLocation(value, query), "matching", value);
+  }
+  assert.equal(classifyHarvestLocation("松江区", { ...query, countryCodes: ["US"] }), "outside");
+  assert.equal(classifyHarvestLocation("松江区", { keyword: "C#", region: "美国" }), "outside");
+  assert.equal(classifyHarvestLocation("松江区", { keyword: "C#", region: "中国" }), "matching");
+  for (const [district, city] of [["朝阳区", "北京"], ["南山区", "深圳"], ["江北区", "重庆"], ["西湖区", "杭州"]] as const) {
+    assert.notEqual(classifyHarvestLocation(district, { ...query, region: city }), "matching", district);
+  }
+});
+
+test("employer labels in a location field cannot supply a city or poison the location cache", () => {
+  const query = { keyword: "C#", region: "上海", countryCodes: ["CN"] };
+  for (const value of ["上海市松江区公司", "上海-松江区合成集团", "合成有限公司（上海）", "Shanghai Synthetic Co., Ltd."]) {
+    assert.equal(classifyHarvestLocation(value, query), "unknown", value);
+  }
+  for (const value of ["上海市松江区", "上海-松江区", "上海市松江区示例路 1 号", "上海市松江区公司 / 上海市浦东新区"]) {
+    assert.equal(classifyHarvestLocation(value, query), "matching", value);
+  }
+  const entry = (company: string) => ({ provider: "linkedin" as const, platform: "LinkedIn" as const,
+    card: { company, title: "C#工程师", url: "https://www.linkedin.com/jobs/view/123456", locationText: "Shanghai",
+      platform: "LinkedIn" as const, cardText: "C#工程师 Shanghai",
+      evidence: { pageUrl: "https://www.linkedin.com/jobs/search", cardSelector: ".card", fields: [] } } });
+  for (const cards of [[entry("SHANGHAI"), entry("Example")], [entry("Example"), entry("SHANGHAI")]]) {
+    const scope = scopeLiveHarvestCards(cards, query);
+    assert.deepEqual(scope.matching.map(item => item.card.company), ["Example"]);
+    assert.deepEqual(scope.unknown.map(item => item.card.company), ["SHANGHAI"]);
+  }
 });
 
 test("each matched city and district must belong to the same disclosed office", () => {

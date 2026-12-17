@@ -17,6 +17,8 @@ type AtlasNearbyRadarProps = {
   nearbyBuckets: readonly NearbyIndexedBucket[];
   loading: boolean;
   error: string;
+  warning: string;
+  distanceJobCount: number;
   radiusMeters: number;
   collapsed: boolean;
   selectedCompanyId?: string;
@@ -48,6 +50,8 @@ export function AtlasNearbyRadar({
   nearbyBuckets,
   loading,
   error,
+  warning,
+  distanceJobCount,
   radiusMeters,
   collapsed,
   selectedCompanyId,
@@ -68,7 +72,32 @@ export function AtlasNearbyRadar({
   const isCityOnly = radarCenter.source === "ip";
   const isViewportScan = radarCenter.origin === "map-viewport";
   const placeName = radarCenter.label;
-  const openOfficeCount = companies.filter(company => company.officeJobs?.jobIds.length).length;
+  if (collapsed) {
+    return (
+      <section className="atlas-nearby-radar" data-collapsed="true" aria-label="周边求职公司雷达">
+        <button type="button" className="atlas-nearby-anchor-btn" aria-expanded={false}
+          aria-label="展开周边企业列表" onClick={onToggleCollapsed} title={placeName}>
+          <Compass size={12} aria-hidden="true" />
+          附近企业 · {isCityOnly ? "选择探测点" : formatDistanceLabel(radiusMeters)}
+          <ChevronDown size={13} aria-hidden="true" />
+        </button>
+      </section>
+    );
+  }
+  const publicPlaces = companies.filter(company => company.sourceTag !== "atlas-index");
+  const indexed = companies.length - publicPlaces.length;
+  const parks = publicPlaces.filter(company => company.kind === "park").length;
+  const openJobs = new Set(companies.flatMap(company => company.officeJobs?.jobIds ?? [])).size;
+  const canSort = distanceJobCount > 0;
+  const summary = [
+    loading && "正在查询公开企业与园区…",
+    publicPlaces.length > parks && `公开企业 ${publicPlaces.length - parks} 家`,
+    parks > 0 && `园区 ${parks} 处`,
+    indexed > 0 && `库内办公点 ${indexed} 处`,
+    openJobs > 0 && `同址在招 ${openJobs} 岗`,
+    canSort && `列表 ${distanceJobCount} 岗可算距离`,
+  ].filter(Boolean).join(" · ");
+  const sorted = canSort && anchorSyncedToFix && sortByDistanceActive;
 
   return (
     <section className="atlas-nearby-radar" aria-label="周边求职公司雷达">
@@ -79,13 +108,7 @@ export function AtlasNearbyRadar({
             {isViewportScan ? "视野区域企业" : "周边求职雷达"}
           </span>
           <strong title={placeName}>{placeName}</strong>
-          {!isCityOnly && (
-            <span className="atlas-nearby-summary">
-              {loading
-                ? "正在探测周边全行业企业与园区…"
-                : `周边 ${companies.length} 家企业（全工种可查${openOfficeCount > 0 ? ` · ${openOfficeCount} 处办公点有在招证据` : ""}${nearbyBuckets.length > 0 ? ` · 附近 ${nearbyBuckets.length} 处办公点` : ""}）`}
-            </span>
-          )}
+          {!isCityOnly && summary && <span className="atlas-nearby-summary" role="status">{summary}</span>}
         </div>
         <div className="atlas-nearby-radar-actions">
           {!isCityOnly && (
@@ -103,12 +126,13 @@ export function AtlasNearbyRadar({
               )}
               <button
                 type="button"
-                className={`atlas-nearby-anchor-btn${anchorSyncedToFix && sortByDistanceActive ? " is-active" : ""}`}
+                className={`atlas-nearby-anchor-btn${sorted ? " is-active" : ""}`}
                 onClick={onUseFixAsJobAnchor}
-                title="以此探测点为参照，将岗位列表按直线距离从近到远排序"
+                title={canSort ? "按岗位到此探测点的直线距离从近到远排序" : "当前结果缺少岗位坐标，暂无法按距离排序"}
+                disabled={!canSort}
               >
                 <Navigation size={11} aria-hidden="true" />
-                {anchorSyncedToFix && sortByDistanceActive ? "已按距此排序" : "按距此排序岗位"}
+                {!canSort ? "缺少岗位坐标" : sorted ? "已按距此排序" : "按距此排序岗位"}
               </button>
               <button
                 type="button"
@@ -125,25 +149,26 @@ export function AtlasNearbyRadar({
           <button
             type="button"
             className="atlas-nearby-icon-btn"
-            aria-expanded={!collapsed}
-            aria-label={collapsed ? "展开周边企业列表" : "收起周边企业列表"}
+            aria-expanded={true}
+            aria-label="收起周边企业列表"
             onClick={onToggleCollapsed}
           >
-            {collapsed ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronUp size={13} aria-hidden="true" />}
+            <ChevronUp size={13} aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {!collapsed && isCityOnly && (
+      {isCityOnly && (
         <p className="atlas-nearby-city-hint">
           当前仅获取到城市级网络定位（{placeName}），暂无精确街道坐标。请在地图右下角搜索街道、「地图点选」，或在任意区域放大后点击「扫此区域企业」探索周边公开企业。
         </p>
       )}
 
-      {!collapsed && !isCityOnly && (
+      {!isCityOnly && (
         <div className="atlas-nearby-radar-body">
           <div className="atlas-nearby-toolbar">
-            <span className="atlas-nearby-toolbar-label">探测半径</span>
+            <span className="atlas-nearby-scope-hint">半径只影响企业查询，岗位列表保留当前筛选。</span>
+            <span className="atlas-nearby-toolbar-label">企业检索半径</span>
             <div className="atlas-nearby-radius-group" role="group" aria-label="周边企业探测半径">
               {RADIUS_OPTIONS.map((opt) => (
                 <button
@@ -176,11 +201,11 @@ export function AtlasNearbyRadar({
             )}
           </div>
 
-          {error && <p className="atlas-nearby-error" role="status">{error}</p>}
+          {(error || warning) && <p className="atlas-nearby-error" role="status">{error || warning}</p>}
 
-          {!loading && !error && companies.length === 0 && (
+          {!loading && !error && !warning && companies.length === 0 && (
             <p className="atlas-nearby-empty">
-              附近 {formatDistanceLabel(radiusMeters)} 内暂未检索到公开登记的企业或园区，可切换 5km 半径或平移至周边街道点击「扫此区域企业」。
+              附近 {formatDistanceLabel(radiusMeters)} 内暂未检索到公开企业或园区，可{radiusMeters < 5000 && "扩大半径或"}移动地图后点击「扫此区域企业」。
             </p>
           )}
 
@@ -209,7 +234,7 @@ export function AtlasNearbyRadar({
                         <span className="atlas-nearby-card-dist">{formatDistanceLabel(company.distanceMeters)}</span>
                       </div>
                       <div className="atlas-nearby-card-meta">
-                        <span className="atlas-nearby-ownership">{company.ownershipLabel}</span>
+                        <span className="atlas-nearby-ownership">{company.sourceTag === "atlas-index" ? "库内办公点" : company.ownershipLabel}</span>
                         {company.streetAddress && <span className="atlas-nearby-street">{company.streetAddress}</span>}
                       </div>
                     </button>

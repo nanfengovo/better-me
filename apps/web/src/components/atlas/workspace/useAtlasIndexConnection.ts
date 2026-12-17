@@ -28,7 +28,6 @@ export interface UseAtlasIndexConnectionOptions {
   mapInteractingRef: MutableRefObject<boolean>;
   deferredMapIdleTasksRef: MutableRefObject<Map<string, () => void>>;
   runWhenMapIdle: (slot: string, task: () => void) => void;
-  searchAbort?: MutableRefObject<AbortController | null>;
   locationAbort: MutableRefObject<AbortController | null>;
   onResetConnectionPanels: () => void;
   onConnectedCleanup: () => void;
@@ -45,7 +44,6 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     mapInteractingRef,
     deferredMapIdleTasksRef,
     runWhenMapIdle,
-    searchAbort,
     locationAbort,
     onResetConnectionPanels,
     onConnectedCleanup,
@@ -156,7 +154,6 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
   };
 
   const connect = useCallback(async (identity: AtlasConnectionIdentity, remember: boolean) => {
-    searchAbort?.current?.abort();
     locationAbort.current?.abort();
     locationAbort.current = null;
     connectionAbort.current?.abort();
@@ -248,7 +245,7 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
       clearTimeout(timeout);
       if (connectionAbort.current === abort) setConnecting(false);
     }
-  }, [activeRef, deferredMapIdleTasksRef, devJobIndex, locationAbort, mapInteractingRef, runWhenMapIdle, searchAbort]);
+  }, [activeRef, deferredMapIdleTasksRef, devJobIndex, locationAbort, mapInteractingRef, runWhenMapIdle]);
 
   useEffect(() => {
     if (!active || !restoreConnection.current || initialConnection?.dataMode !== "live") return;
@@ -341,14 +338,13 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
     const abort = connectionAbort.current;
     connectionAbort.current = null;
     abort?.abort();
-    searchAbort?.current?.abort();
     setConnecting(false);
     setBaselinePreview(undefined);
     locationAbort.current?.abort();
     locationAbort.current = null;
     callbacksRef.current.onResetConnectionPanels();
     onExtraReset?.();
-  }, [deferredMapIdleTasksRef, locationAbort, searchAbort]);
+  }, [deferredMapIdleTasksRef, locationAbort]);
 
   function changeConnection(field: "endpoint" | "token", value: string, onExtraReset?: () => void) {
     cancelConnection(onExtraReset);

@@ -42,6 +42,7 @@ type Props = {
   getDecisionEvidence?: (job: Opportunity) => OpportunityDecisionEvidence | Promise<OpportunityDecisionEvidence>;
   getDecisionContext?: (job: Opportunity) => Promise<{ evidence: OpportunityDecisionEvidence; officialVersion?: OpportunityMaterial["officialVersion"] }>;
   onAnalyze: (job: Opportunity) => void;
+  onOpenAtlas?: (opportunityId: string) => void;
   onCreateResume: (job: Opportunity) => void;
   onPrepare?: (job: Opportunity, description: string, snapshotId: string) => void;
   hasPreparation?: (job: Opportunity) => boolean;
@@ -372,7 +373,7 @@ function pendingResult(job: Opportunity) {
   return plan && { id: plan.id, manual: false };
 }
 
-export function OpportunityWorkspace({ active = true, workspaceKey, seed, onSeedConsumed, focusOpportunityId, focusAction, onFocusOpportunityConsumed, onAnalyze, onCreateResume, onPrepare, hasPreparation, renderResumeActions, renderInterviewNotes, onOpenJd, onOpenNetworkSettings, getCurrentResumeMaterial, getDecisionEvidence, getDecisionContext, linkedResumeNames }: Props) {
+export function OpportunityWorkspace({ active = true, workspaceKey, seed, onSeedConsumed, focusOpportunityId, focusAction, onFocusOpportunityConsumed, onAnalyze, onOpenAtlas, onCreateResume, onPrepare, hasPreparation, renderResumeActions, renderInterviewNotes, onOpenJd, onOpenNetworkSettings, getCurrentResumeMaterial, getDecisionEvidence, getDecisionContext, linkedResumeNames }: Props) {
   const { t, locale } = useUiPreferences();
   const uiTextRef = useRef(t);
   uiTextRef.current = t;
@@ -1325,6 +1326,14 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
             <button className="studio-button" disabled={!selected.description.trim()} onClick={() => void analyzeJob(selected, selected.description)}>
               <Search size={13} />{t("分析 JD", "Analyze JD")}
             </button>
+            {onOpenAtlas && <button type="button" className="studio-button" disabled={conflict} onClick={async () => {
+              const lease = captureIdentityLease();
+              if (!await canLeave() || lease.signal.aborted || currentSelection.current !== selected.id) return;
+              resetDialog();
+              dialog.current?.close();
+              sidebar?.hide();
+              onOpenAtlas(selected.id);
+            }}><MapPin size={13} />{t("在岗位地图查看", "View on job map")}</button>}
             <button className="studio-button" disabled={conflict} onClick={() => void editJob(selected)}>{t("编辑信息", "Edit details")}</button>
             <button type="button" className="studio-button" disabled={conflict} onClick={() => toggleBookmark(selected)}>
               {selected.unstarredAt ? t("恢复收藏", "Save again") : t("取消收藏", "Unsave")}

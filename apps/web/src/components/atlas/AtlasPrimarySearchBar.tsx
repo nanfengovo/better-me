@@ -1,6 +1,9 @@
-import { memo, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
-import { AlertTriangle, ChevronDown, KeyRound, Loader2, MapPin, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
+import { memo, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { AlertTriangle, ChevronDown, Download, MessagesSquare, KeyRound, Loader2, MapPin, RefreshCw, Search, SlidersHorizontal, X } from "lucide-react";
 import type { AtlasDataset, BaselineProgress } from "@better-me/opportunities";
+import { PLATFORM_SEARCH_PROVIDERS } from "@better-me/source-adapters/browser-contracts";
+import { embeddedSearchBudget, liveBatchCardBudget, liveBatchProviderPageBudget, liveBatchScrollBudget } from "../../lib/live-search-budgets";
+import { HARVEST_PROVIDERS, type HarvestProvider } from "./harvest-checkpoint";
 import { AtlasBaselineStatus } from "./AtlasBaselineStatus";
 import { AtlasSettingsDialog } from "./AtlasSettingsDialog";
 import { AtlasToolbarMenu } from "./AtlasToolbarMenu";
@@ -18,6 +21,7 @@ type SourceOption = {
 };
 
 type AtlasPrimarySearchBarProps = {
+  compact?: boolean;
   active: boolean;
   text: string;
   setText: Dispatch<SetStateAction<string>>;
@@ -35,6 +39,7 @@ type AtlasPrimarySearchBarProps = {
   setRegionText: Dispatch<SetStateAction<string>>;
   sourceSearching: boolean;
   connecting: boolean;
+  checkingRecovery?: boolean;
   commandOpen: boolean;
   onOpenSettings: () => void;
   onOpenPlatformSearch: () => void;
@@ -42,13 +47,18 @@ type AtlasPrimarySearchBarProps = {
   searchableSources: ReadonlyArray<SourceOption>;
   searchSourceId: string;
   setSearchSourceId: Dispatch<SetStateAction<string>>;
-  searchAbort: MutableRefObject<AbortController | null>;
+  cancelSourceSearch: () => void;
+  onSwitchToIndex: () => void;
   searchDepth: "quick" | "standard" | "deep";
   setSearchDepth: Dispatch<SetStateAction<"quick" | "standard" | "deep">>;
   searchConcurrency: number;
   setSearchConcurrency: Dispatch<SetStateAction<number>>;
   collectionOpen: boolean;
-  setCollectionOpen: Dispatch<SetStateAction<boolean>>;
+  collectionKeyword?: string;
+  selectedPlatforms?: readonly HarvestProvider[];
+  embeddedRecruitment?: boolean;
+  setCollectionOpen: (open: boolean) => void;
+  onRetrySources?: () => void;
   allowVisualFallback: boolean;
   setAllowVisualFallback: Dispatch<SetStateAction<boolean>>;
   collectionChannel: "configured" | "platforms" | "both";
@@ -58,6 +68,7 @@ type AtlasPrimarySearchBarProps = {
   collectionRegion: string;
   connected: boolean;
   onManageSources: () => void;
+  onModeChange?: (mode: "global" | "domestic") => void;
   onOpenJobSearch?: () => void;
   onDiscoverOfficialJobs?: () => void;
   onOpenAuthHub: () => void;
@@ -103,7 +114,7 @@ export const AtlasRegionFilters = memo(function AtlasRegionFilters({ mode, china
       </select>
     </div>
   );
-  const countryField = <select aria-label={name("工作国家或地区")} value={country} onChange={e => { setCountry(e.target.value); setRegion(""); setRegionText(""); }}>
+  const countryField = <select aria-label={name("工作国家或地区")} value={country} onChange={e => { setCountry(e.target.value); setRegion(""); }}>
     <option value="">{t("所有国家 / 地区", "All countries / regions")}</option>
     {countryOptions}
   </select>;
@@ -114,7 +125,7 @@ export const AtlasRegionFilters = memo(function AtlasRegionFilters({ mode, china
 });
 
 export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
-  active,
+  active, compact,
   text,
   setText,
   mode,
@@ -131,6 +142,7 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
   setRegionText,
   sourceSearching,
   connecting,
+  checkingRecovery = false,
   commandOpen,
   onOpenSettings,
   onOpenPlatformSearch,
@@ -138,13 +150,15 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
   searchableSources,
   searchSourceId,
   setSearchSourceId,
-  searchAbort,
+  cancelSourceSearch,
+  onSwitchToIndex,
   searchDepth,
   setSearchDepth,
   searchConcurrency,
   setSearchConcurrency,
-  collectionOpen,
+  collectionOpen, collectionKeyword, selectedPlatforms, embeddedRecruitment,
   setCollectionOpen,
+  onRetrySources,
   allowVisualFallback,
   setAllowVisualFallback,
   collectionChannel,
@@ -154,7 +168,7 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
   collectionRegion,
   connected,
   onManageSources,
-  onOpenJobSearch, onDiscoverOfficialJobs,
+  onModeChange, onOpenJobSearch, onDiscoverOfficialJobs,
   onOpenAuthHub,
   onSearchSourceJobs,
   connectionError,
@@ -174,8 +188,17 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
   t,
 }: AtlasPrimarySearchBarProps) {
   const regionFields = <AtlasRegionFilters {...{ mode, chinaSelection, setChinaSelection, chinaCities, chinaDistricts, country, setCountry, countryOptions, setRegion, regionText, setRegionText, t }} />;
+  const market = onModeChange && <select className="atlas-market" aria-label={t("工作市场", "Job market")} value={mode}
+    onChange={event => onModeChange(event.target.value === "global" ? "global" : "domestic")}>
+    <option value="global">{t("全球", "Global")}</option>
+    <option value="domestic">{t("国内", "China")}</option>
+  </select>;
+  const domesticRegion = chinaFilter.selectedDistrict?.name || chinaFilter.selectedCity?.name || chinaFilter.selectedProvince?.name || "全国";
+  const compactRegion = mode === "domestic" ? domesticRegion : regionText.trim() || (country && countryName(country)) || t("全球", "Global");
   const sourceCount = searchSourceId ? Number(searchableSources.some(entry => entry.sourceId === searchSourceId)) : searchableSources.length;
-  const canCollect = (collectionChannel === 'platforms' || sourceCount > 0) && (collectionChannel === 'configured' || (platformReady && Boolean(text.trim())));
+  const keyword = (collectionKeyword ?? text).trim();
+  const singlePlatform = selectedPlatforms?.length === 1 ? PLATFORM_SEARCH_PROVIDERS.find(item => item.id === selectedPlatforms[0]) : undefined;
+  const canCollect = (collectionChannel === 'platforms' || sourceCount > 0) && (collectionChannel === 'configured' || (platformReady && Boolean(keyword)));
   const effectiveLocale = locale ?? (t("zh", "en") === "en" ? "en" : "zh");
   const sourceStatusBanner = !commandOpen && sourceSearchError && !sourceErrorDismissed
     ? parseAtlasSourceSearchBanner(sourceSearchError, effectiveLocale)
@@ -197,7 +220,7 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
                 aria-describedby="atlas-search-help"
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder={t("关键词、技能或公司", "Role, skill, or company")}
+                placeholder={compact ? t("岗位、技能或公司", "Jobs, skills, company") : t("搜索已收录的岗位、技能或公司", "Search indexed jobs, skills or companies")}
               />
               {text && (
                 <button type="button" className="atlas-search-clear" aria-label="清除岗位关键词" onClick={() => setText("")}>
@@ -205,35 +228,41 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
                 </button>
               )}
             </label>
-            {mode === "domestic" ? (
-              <AtlasToolbarMenu
-                className="atlas-region-menu"
-                label={<><MapPin size={14} />{chinaFilter.selectedCity?.name || chinaFilter.selectedProvince?.name || "全国"}</>}
-              >
+            {!compact && market}
+            {!compact && (mode === "domestic" ? (
+              <AtlasToolbarMenu className="atlas-region-menu" label={<><MapPin size={14} />{domesticRegion}</>}>
                 {regionFields}
               </AtlasToolbarMenu>
-            ) : regionFields}
+            ) : regionFields)}
             <button className="atlas-source-search" aria-busy={sourceSearching} type="button" onClick={() => setCollectionOpen(true)} disabled={sourceSearching || connecting}>
-              {sourceSearching ? <Loader2 size={15} className="animate-spin" /> : <Search size={15} />}
+              {sourceSearching ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
               采集新岗位
             </button>
           </div>
           <div className="atlas-search-utilities">
             <span id="atlas-search-help" className="atlas-search-hint">仅筛选已收录岗位 · Enter 不启动采集</span>
             <div className="atlas-search-tools">
-              {onOpenJobSearch && <button type="button" className="atlas-official-discovery" aria-haspopup="dialog" onClick={onOpenJobSearch}>{t("对话寻岗", "Find jobs in chat")}</button>}
-              {onDiscoverOfficialJobs && <button type="button" className="atlas-official-discovery" aria-haspopup="dialog" onClick={onDiscoverOfficialJobs}>
-                <Search size={15} />{t("按简历发现官网岗位", "Discover employer jobs")}
-              </button>}
+              {compact && <AtlasToolbarMenu className="atlas-mobile-region" label={<><MapPin size={14} /><span title={compactRegion}>{compactRegion}</span></>}>
+                <div className="atlas-mobile-region-fields">
+                  {market}{regionFields}
+                  <button type="button" data-close-menu>{t("完成", "Done")}</button>
+                </div>
+              </AtlasToolbarMenu>}
+              {onOpenJobSearch && <button type="button" className="atlas-official-discovery atlas-open-agent-search"
+                aria-haspopup="dialog" title={t("带入当前条件，由你确认后发送", "Review these search criteria before sending")}
+                onClick={() => onOpenJobSearch()}><MessagesSquare size={15} aria-hidden />{t("对话寻岗", "Find jobs in chat")}</button>}
               <button type="button" onClick={onOpenSettings} aria-controls="atlas-settings-dialog" aria-expanded={commandOpen} aria-haspopup="dialog">
                 <SlidersHorizontal size={15} />
-                筛选与设置
+                {compact ? t("设置", "Settings") : t("筛选与设置", "Filters & settings")}
                 {searchFilterCount > 0 && <span className="atlas-filter-count">{searchFilterCount}</span>}
               </button>
-              <AtlasToolbarMenu className="atlas-operations-menu" label="采集工具">
+              <AtlasToolbarMenu className="atlas-operations-menu" label={compact ? t("工具", "Tools") : t("采集工具", "Collection tools")}>
+                {onDiscoverOfficialJobs && <button type="button" data-close-menu className="atlas-official-discovery" aria-haspopup="dialog" onClick={onDiscoverOfficialJobs}>
+                  <Search size={15} />{t("按简历发现官网岗位", "Discover employer jobs")}
+                </button>}
                 <AtlasToolbarMenu className="atlas-fetch-options" label="获取方式">
                   {searchableSources.length > 0 && (
-                    <select aria-label="搜索原始来源" value={searchSourceId} onChange={(e) => { searchAbort.current?.abort(); setSearchSourceId(e.target.value); }}>
+                    <select aria-label="搜索原始来源" value={searchSourceId} onChange={(e) => { cancelSourceSearch(); setSearchSourceId(e.target.value); }}>
                       <option value="">已配置岗位来源（{searchableSources.length}）</option>
                       {searchableSources.map((entry) => (
                         <option key={entry.sourceId} value={entry.sourceId}>
@@ -243,11 +272,11 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
                     </select>
                   )}
                   <select aria-label="来源读取范围" value={searchDepth} onChange={(e) => setSearchDepth(e.target.value as "quick" | "standard" | "deep")}>
-                    <option value="deep">深度采集 · 最多 50 页 / 每平台 3000 岗</option>
-                    <option value="standard">标准模式 · 最多 20 页 / 每平台 1500 岗</option>
-                    <option value="quick">快速模式 · 最多 5 页 / 每平台 500 岗</option>
+                    <option value="deep">深度采集</option>
+                    <option value="standard">标准采集</option>
+                    <option value="quick">快速采集</option>
                   </select>
-                  <small>预算、登录验证、无新增等情况会提前停止；上限不代表网站总量。</small>
+                  <small>各平台读取上限见采集确认。并发数量仅适用于已配置来源。</small>
                   <select
                     aria-label="并发同步数量"
                     value={searchConcurrency}
@@ -275,31 +304,45 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
         </form>
       </div>
       {collectionOpen && active && (
-        <AtlasSettingsDialog title="采集新岗位" onClose={() => { setAllowVisualFallback(false); setCollectionOpen(false); }} closeLabel="取消岗位采集">
-          {platformReady && collectionChannel !== "configured" && <HarvestVisualConsent checked={allowVisualFallback} onChange={setAllowVisualFallback} />}
-          <p>这会访问招聘来源，并把返回的岗位收录到当前索引。仅浏览或筛选已有岗位不需要采集。</p>
+        <AtlasSettingsDialog className="atlas-collection-dialog" title={singlePlatform ? `采集新岗位 · 仅 ${singlePlatform.name}` : "采集新岗位"} onClose={() => { setAllowVisualFallback(false); setCollectionOpen(false); }} closeLabel="取消岗位采集">
+          {!selectedPlatforms && platformReady && collectionChannel !== "configured" && <HarvestVisualConsent checked={allowVisualFallback} onChange={setAllowVisualFallback} />}
+          <p>按关键词和地区读取招聘来源。收录后会继续按你的筛选条件显示，原站卡片可单独查看。</p>
           <dl className="atlas-collection-scope">
-            <div><dt>关键词</dt><dd>{text.trim() || "未指定（来源默认范围）"}</dd></div>
+            <div><dt>关键词</dt><dd>{keyword || "未指定（来源默认范围）"}</dd></div>
             <div><dt>地区</dt><dd>{collectionRegion || (mode === "domestic" ? "中国" : country ? countryName(country) : "所有国家 / 地区")}</dd></div>
             <div><dt><label htmlFor="atlas-collection-channel">来源</label></dt><dd>
-              <select id="atlas-collection-channel" value={collectionChannel} onChange={event => setCollectionChannel(event.target.value as AtlasPrimarySearchBarProps["collectionChannel"])}>
+              <select disabled={Boolean(selectedPlatforms)} id="atlas-collection-channel" value={collectionChannel} onChange={event => setCollectionChannel(event.target.value as AtlasPrimarySearchBarProps["collectionChannel"])}>
                 <option value="configured">已配置来源（{searchSourceId ? Number(searchableSources.some(entry => entry.sourceId === searchSourceId)) : searchableSources.length}）</option>
-                <option value="platforms" disabled={!platformReady || !text.trim()}>招聘平台</option>
-                <option value="both" disabled={!platformReady || !text.trim() || !searchableSources.length}>已配置来源与招聘平台</option>
+                <option value="platforms" disabled={!platformReady || !keyword}>招聘平台</option>
+                <option value="both" disabled={!platformReady || !keyword || !searchableSources.length}>已配置来源与招聘平台</option>
               </select>
               {collectionChannel !== "platforms" && searchSourceId && <small>{searchableSources.find(entry => entry.sourceId === searchSourceId)?.attribution.label}</small>}
             </dd></div>
-            <div><dt>预算上限</dt><dd>{searchDepth === "deep" ? "每平台 50 页 / 3000 岗" : searchDepth === "standard" ? "每平台 20 页 / 1500 岗" : "每平台 5 页 / 500 岗"} · {searchConcurrency} 源并发</dd></div>
+            {!connected && <div><dt>预算上限</dt><dd>连接岗位索引后显示各来源的读取上限</dd></div>}
+            {connected && collectionChannel !== "configured" && <div><dt>预算上限</dt><dd className="atlas-platform-budgets">
+              <small>每个检索词单独计页或计滚动次数。各平台按本轮去重后的卡片数入库。</small>
+              {(selectedPlatforms ?? HARVEST_PROVIDERS).map(provider => {
+                const name = PLATFORM_SEARCH_PROVIDERS.find(item => item.id === provider)?.name ?? provider;
+                const budget = embeddedRecruitment && provider !== "linkedin" ? embeddedSearchBudget(provider, searchDepth) : {
+                  pageLimit: liveBatchProviderPageBudget(provider, searchDepth), scrollLimit: liveBatchScrollBudget(provider, searchDepth), cardLimit: liveBatchCardBudget(searchDepth),
+                };
+                return <span key={provider}><strong>{name}</strong> {budget.scrollLimit ? `滚动 ${budget.scrollLimit} 步` : `${budget.pageLimit} 页`} · 最多入库 {budget.cardLimit} 张</span>;
+              })}
+            </dd></div>}
+            {collectionChannel !== "platforms" && sourceCount > 0 && <div><dt>配置来源</dt><dd>最多 {Math.min(sourceCount, searchConcurrency, 16)} 源并发，按各来源上限读取</dd></div>}
           </dl>
           {platformCapabilityMessage && <p role="status" className="atlas-small">{platformCapabilityMessage}</p>}
-          {platformReady && !text.trim() && <p className="atlas-small">填写关键词后可读取招聘平台。</p>}
+          {platformReady && !keyword && <p className="atlas-small">填写关键词后可读取招聘平台。</p>}
           {collectionChannel !== "platforms" && !searchableSources.length && <p className="atlas-small">{dataMode === "live" && liveData ? "尚未配置已启用的岗位来源。" : "连接本机岗位服务后可读取配置来源。"}</p>}
           <p className="atlas-small">登录、验证或来源限制会提前停止。取消后保留已收到的结果。</p>
+          {sourceSearching && <p role="status">上一次采集还在进行，结束后才能开始新一轮。</p>}
+          {checkingRecovery && canCollect && <p role="status">正在检查本机采集断点，请稍候…</p>}
           <div className="atlas-collection-actions">
             <button type="button" onClick={() => switchPanel(onOpenSettings)}>调整范围</button>
             <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); }}>暂不采集</button>
             {!connected ? <button type="button" onClick={() => switchPanel(onOpenConnectionSettings)}>连接岗位索引</button>
-              : canCollect ? <button type="button" onClick={() => { setCollectionOpen(false); void onSearchSourceJobs(); }}>确认开始采集</button>
+              : dataMode !== "live" ? <button type="button" disabled={sourceSearching || connecting} onClick={onSwitchToIndex}>切换到本机采集索引</button>
+              : canCollect ? <button type="button" disabled={sourceSearching || connecting || checkingRecovery} onClick={() => { setCollectionOpen(false); void onSearchSourceJobs(); }}>确认开始采集</button>
               : <>
                 <button type="button" onClick={() => switchPanel(onManageSources)}>配置岗位来源</button>
                 {onDiscoverOfficialJobs && <button type="button" onClick={() => switchPanel(onDiscoverOfficialJobs)}>查找官网岗位</button>}
@@ -368,7 +411,7 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
               type="button"
               className="atlas-source-status-btn is-retry"
               disabled={sourceSearching || connecting}
-              onClick={() => { void onSearchSourceJobs(); }}
+              onClick={onRetrySources ?? (() => setCollectionOpen(true))}
             >
               <RefreshCw size={13} aria-hidden="true" />
               <span>{t("重试", "Retry")}</span>

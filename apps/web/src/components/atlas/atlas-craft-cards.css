@@ -13,6 +13,19 @@
   contain: layout style paint;}
 .atlas-workspace.atlas-command-center .atlas-job-list.is-scrolling .atlas-job-card-row {
   pointer-events: none;}
+/* Card density follows the resizable results pane, including when the map
+   or a JD is focused. Virtual pages measure one row per job. */
+.atlas-workbench-pane[data-workbench-pane="jobs"] { container: atlas-jobs / inline-size; }
+@container atlas-jobs (min-width: 880px) {
+  .atlas-workspace.atlas-experience.atlas-command-center[data-pane-layout] .atlas-workbench-pane-body .atlas-job-list:not([data-virtualized]):has(> .atlas-job-card-row) {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+    align-items: stretch;
+  }
+  .atlas-job-list > :not(.atlas-job-card-row) { grid-column: 1 / -1; }
+  .atlas-job-list > .atlas-job-card-row { min-width: 0; }
+  .atlas-job-list:not([data-virtualized]) > .atlas-job-card-row > .atlas-job-card { height: 100%; align-content: start; }
+}
 /* Spatial Decision Lens Switcher: 岗位探索 | 通勤等时圈 | 租房与黄金圈 (32px Apple Segmented) */
 .atlas-spatial-lens-bar {
   flex: none; flex-shrink: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; min-height: 32px; gap: 3px; padding: 3px; margin: 7px 10px 4px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--ui-border, var(--color-line)) 86%, transparent); background: color-mix(in srgb, var(--ui-surface-soft, #eef1e7) 82%, var(--ui-surface, var(--color-panel)));}
@@ -50,8 +63,6 @@
   gap: 5px;}
 .atlas-workspace.atlas-command-center .atlas-quick-filters .atlas-filter-row, .atlas-workspace.atlas-command-center .atlas-mnc-views .atlas-filter-row {
   display: grid; grid-template-columns: 48px minmax(0, 1fr); align-items: start; gap: 6px;}
-.atlas-workspace.atlas-command-center .atlas-mnc-views .atlas-mnc-subrow {
-  grid-template-columns: minmax(0, 1fr); padding-left: 54px;}
 .atlas-workspace.atlas-command-center .atlas-filter-label {
   justify-content: center; min-height: 23px; padding: 0 5px; margin-top: 0; border-radius: 6px; font-size: 10.5px;}
 .atlas-workspace.atlas-command-center .atlas-filter-pills {
@@ -128,6 +139,14 @@
 /* ── 7. Compact Single-Bar Footer Legend + Quiet Collapsible Disclosure ── */
 .os-desktop[data-page="atlas"] .atlas-map-notes {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin-top: 0; padding: 6px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--ui-border, var(--color-line)) 86%, transparent); background: var(--ui-surface, var(--color-panel)); box-shadow: none;}
+@container atlas (min-width: 1024px) {
+  .agent-layout:has(> [data-pet-float-side="left"]:not([hidden], [data-pet-idle-hidden])) .os-desktop[data-page="atlas"] .is-maximized .atlas-map-notes {
+    padding-inline-start: 192px;
+  }
+  .agent-layout:has(> [data-pet-float-side="right"]:not([hidden], [data-pet-idle-hidden])) .os-desktop[data-page="atlas"] .is-maximized .atlas-map-notes {
+    padding-inline-end: 192px;
+  }
+}
 .os-desktop[data-page="atlas"] .atlas-map-notes .atlas-legend {
   flex: 1 1 520px; gap: 5px 12px;}
 .os-desktop[data-page="atlas"] .atlas-map-notes .atlas-legend-title strong {

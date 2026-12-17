@@ -1,7 +1,12 @@
+import { atlasSourceScope, intersectAtlasScopes } from "../atlas-journey";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import countryCatalog from "../../../../../../config/geography/countries.json";
+import chinaNames from "../../../../../../config/geography/china-administrative/text-aliases.json";
 import {
   DEFAULT_TECHNICAL_ALIASES,
+  normalizeGeographicName,
+  standaloneDistrictScopeTerms,
+  queryJobPage,
   PublicationFilterSchema,
   SalaryBandSchema,
   type AtlasDataset,
@@ -13,20 +18,80 @@ import {
 } from "@better-me/opportunities";
 import type { AdminBoundaryHighlight } from "../admin-boundary-service";
 import { isForeignOriginFilter, resolveControllerJurisdictions } from "../atlas-filter-presets";
-import { matchCardPlatform } from "../card-badges";
 import type { buildChinaRegionFilter } from "../china-regions";
-import { queryAtlasPage } from "../client";
+import { queryAtlasPage, type AtlasPageResult } from "../client";
+import { emptyComputeSnapshot } from "../compute-protocol";
 import { AtlasClientError } from "../client-error";
 import type { AtlasDataMode } from "../connection-session";
 import { frameAdminRegion, frameSearchMap } from "../map-frame";
 import { officeGrades, precisionLabels, type Precision } from "../AtlasPrecisionStrip";
 import { createAtlasListingPresenter } from "../presentation";
-import { isMappableOfficeBucket, type AtlasMapGeometry } from "../prototypes/map-performance";
+import { buildAtlasMapCoverage, mapScopeLabels, type MapScope } from "../atlas-map-coverage";
+import { type AtlasMapGeometry } from "../prototypes/map-performance";
 import type { UserGeolocationFix } from "../prototypes/user-location";
 import { filterDatasetJobIdsByCommute, useAtlasCommuteState } from "../use-atlas-commute-housing";
 import type { useAtlasMapReferences } from "../use-atlas-map-references";
-import type { useAtlasFilterState } from "./useAtlasFilterState";
+import { customTerms, type useAtlasFilterState } from "./useAtlasFilterState";
 import { IS_HAPPY_DOM_ENV } from "./AtlasVirtualizedJobRows";
+
+// Global input accepts free text. Expand only whole city names with independently
+// usable aliases. Parent-dependent names (e.g. Suzhou) need the domestic hierarchy.
+const cityAliases = new Map<string, string[]>();
+for (const { name, aliases } of [...chinaNames.provinces, ...chinaNames.cities]) {
+  if (!name.endsWith("市")) continue;
+  const short = name.slice(0, -1);
+  const ambiguous = chinaNames.provinces.some(entry => entry.name !== name && entry.name.startsWith(short));
+  const terms = [name, ...(!ambiguous ? [short] : []), ...aliases];
+  for (const term of terms) cityAliases.set(normalizeGeographicName(term), terms);
+}
+const literalCities = new Set(chinaNames.cities.flatMap(city => city.parentRequiredAliases.map(normalizeGeographicName)));
+
+function containsCityTerm(value: string, term: string) {
+  if (!/[a-z]/u.test(term)) return value.includes(term);
+  // Hangzhou cannot be matched in Changzhou. Do not interpret user input as a pattern.
+  for (let i = value.indexOf(term); i >= 0; i = value.indexOf(term, i + 1)) {
+    if (!/[a-z]/u.test(value[i - 1] ?? "") && !/[a-z]/u.test(value[i + term.length] ?? "")) return true;
+  }
+  return false;
+}
+
+function cityScope(locations: AtlasDataset["locations"], text: string, administrativeTerms?: string[], includeDisclosedDistricts = false) {
+  const literal = normalizeGeographicName(text);
+  const aliases = administrativeTerms ?? cityAliases.get(literal);
+  if (!aliases && !literalCities.has(literal)) return undefined;
+  const terms = aliases?.map(normalizeGeographicName) ?? [literal];
+  const unstructuredTerms = administrativeTerms ? terms : [literal];
+  return locations.filter(location => {
+    // A road in Nanjing named after Shanghai cannot override the disclosed city.
+    const city = location.city && normalizeGeographicName(location.city);
+    if (city) return terms.some(term => containsCityTerm(city, term));
+    // Keep an exact, unambiguous district available to the shared domestic
+    // harvest filter. It still checks conflicting places and source ownership.
+    if (includeDisclosedDistricts && location.raw) {
+      const district = standaloneDistrictScopeTerms(normalizeGeographicName(location.raw));
+      if (district?.some(term => terms.includes(term))) return true;
+    }
+    // Preserve literal searches in unstructured text. The shared query still
+    // checks source ownership, multi-office strings and user-confirmed facts.
+    return [location.regionId, location.region, location.district, location.raw].some(value => {
+      if (!value) return false;
+      const field = normalizeGeographicName(value);
+      return unstructuredTerms.some(term => containsCityTerm(field, term));
+    });
+  }).map(location => location.id);
+}
+
+function literalFilter(include: string, exclude: string) {
+  const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
+  const wanted = customTerms(include).map(normalize);
+  const blocked = customTerms(exclude).map(normalize);
+  if (!wanted.length && !blocked.length) return undefined;
+  return (values: string | readonly string[]) => {
+    const fields = typeof values === "string" ? [normalize(values)] : values.map(normalize);
+    const contains = (term: string) => fields.some(value => value.includes(term));
+    return (!wanted.length || wanted.some(contains)) && !blocked.some(contains);
+  };
+}
 
 export interface UseAtlasSearchQueryEngineOptions {
   data: AtlasDataset | null;
@@ -42,11 +107,12 @@ export interface UseAtlasSearchQueryEngineOptions {
   foreignOrigins: string[];
   liveScopeActive: boolean;
   liveIndexJobIds: string[];
+  personalJobIds?: string[];
+  focusJobIds?: string[];
   nearbySelection: { kind: "company" | "office"; id: string; label: string } | undefined;
   nearbyScope: { jobIds: string[]; locationIds: string[] } | undefined;
   selectedBucketId: string | undefined;
   setSelectedBucketId: (id: string | undefined) => void;
-  setPreferLiveResults: (val: boolean) => void;
   userLocationFix: UserGeolocationFix | null;
   adminBoundary: AdminBoundaryHighlight | null;
   chinaFilter: ReturnType<typeof buildChinaRegionFilter>;
@@ -71,11 +137,12 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     foreignOrigins,
     liveScopeActive,
     liveIndexJobIds,
+    personalJobIds,
+    focusJobIds,
     nearbySelection,
     nearbyScope,
     selectedBucketId,
     setSelectedBucketId,
-    setPreferLiveResults,
     userLocationFix,
     adminBoundary,
     chinaFilter,
@@ -86,12 +153,19 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
   } = options;
 
   const {
-    mode, mncView, text, country, region, regionText, origin, ownership, source,
+    mode: marketMode, mncView, text, country, region, regionText, origin, ownership, source,
     platformFilter, salaryMin, salaryMax, salaryFilter, distanceFilter, maxKm,
-    pubFilter, sort, direction, includeUnclassified, pageSize, aiPenetratedOnly,
-    employmentSignalFilter, hybridOnly, englishEnvOnly, rndCenterOnly,
+    pubFilter, sort: requestedSort, direction, includeUnclassified, pageSize, aiPenetratedOnly,
+    employmentSignalFilter, hybridOnly, englishEnvOnly, rndCenterOnly, weekendsOff, littleTravel,
   } = filters;
 
+  const serviceScope = useMemo(() => ({ dataMode, endpoint, token }), [dataMode, endpoint, token]);
+  const [legacySortScope, setLegacySortScope] = useState<typeof serviceScope>();
+  const compatibleSort = requestedSort === "companies" && legacySortScope === serviceScope;
+  const sort = compatibleSort ? "updated" : requestedSort;
+  const retryCompanySort = useCallback(() => setLegacySortScope(undefined), []);
+
+  const mode = focusJobIds ? "global" : marketMode;
   const commuteState = useAtlasCommuteState();
   const commuteFilterOrigin = useMemo(
     () =>
@@ -119,68 +193,87 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     data,
   ]);
 
-  const scopedJobIds = useMemo(() => {
-    let base: string[] | undefined;
-    if (!nearbySelection) {
-      base = liveScopeActive ? liveIndexJobIds : undefined;
-    } else {
-      const ids = nearbyScope?.jobIds ?? [];
-      if (!liveScopeActive) base = ids;
-      else {
-        const live = new Set(liveIndexJobIds);
-        base = ids.filter((id) => live.has(id));
-      }
-    }
-    if (!commuteFilteredJobIds) return base;
-    if (!base) return commuteFilteredJobIds;
-    const allowed = new Set(commuteFilteredJobIds);
-    return base.filter((id) => allowed.has(id));
-  }, [nearbySelection, nearbyScope, liveScopeActive, liveIndexJobIds, commuteFilteredJobIds]);
+  const { titleInclude, titleExclude, companyInclude, companyExclude, searchMode, workModes, employmentTypes, statuses } = filters.customConditions;
+  // Browse snapshots include public names and titles across every page. Keep
+  // company aliases separate so an exclusion in any one of them wins.
+  const acceptedCompanies = useMemo(() => {
+    const matches = literalFilter(companyInclude, companyExclude);
+    if (!matches || !data?.companies) return undefined;
+    return new Set(data.companies.filter(company => matches(company.names)).map(company => company.id));
+  }, [companyInclude, companyExclude, data?.companies]);
+  const customJobIds = useMemo(() => {
+    const matches = literalFilter(titleInclude, titleExclude);
+    if ((!matches && !acceptedCompanies) || !data?.jobs) return undefined;
+    return data.jobs.filter(job => (!acceptedCompanies || acceptedCompanies.has(job.companyId))
+      && (!matches || matches(job.title.value))).map(job => job.id);
+  }, [titleInclude, titleExclude, acceptedCompanies, data?.jobs]);
+
+  const scopedJobIds = useMemo(() => intersectAtlasScopes(
+    liveScopeActive ? liveIndexJobIds : undefined,
+    nearbySelection ? nearbyScope?.jobIds ?? [] : undefined,
+    commuteFilteredJobIds,
+    personalJobIds,
+    customJobIds,
+  ), [nearbySelection, nearbyScope, liveScopeActive, liveIndexJobIds, commuteFilteredJobIds, personalJobIds, customJobIds]);
 
   const distancePresetKm = distanceFilter.endsWith("km") ? Number(distanceFilter.slice(0, -2)) : undefined;
+  const cityText = mode === "global" ? regionText.trim() : "";
+  const cityLocations = useMemo(() => {
+    if (!data?.locations) return undefined;
+    if (cityText) return cityScope(data.locations, cityText);
+    if (mode !== "domestic") return undefined;
+    const { selectedProvince, selectedCity, workRegionGroups } = chinaFilter;
+    const cityTerms = selectedProvince?.name.endsWith("市") ? workRegionGroups[0]
+      : selectedCity && !selectedCity.isGrouping ? workRegionGroups[1] : undefined;
+    return cityTerms ? cityScope(data.locations, "", cityTerms, liveScopeActive) : undefined;
+  }, [mode, cityText, chinaFilter, data?.locations, liveScopeActive]);
   const distanceLimit = maxKm ? Math.min(Number(maxKm), distancePresetKm ?? Infinity) : distancePresetKm;
   const salaryBand = SalaryBandSchema.safeParse(salaryFilter).data;
   const publicationFilter = PublicationFilterSchema.safeParse(pubFilter).data;
 
   const query = useMemo<JobQueryInput>(() => {
-    const effectiveOrigin = (mncView === "china-mnc" || mncView === "remote-apac") && !isForeignOriginFilter(origin)
-      ? "FOREIGN_ALL"
-      : origin;
+    // A temporary return from the library must not reset the market or cancel a running harvest.
+    if (focusJobIds) return {
+      jobIds: focusJobIds, statuses: ["open", "unknown", "closed"],
+      market: "global", includeUnknownLocations: true, page: { limit: pageSize }, mapLevel: "location",
+    };
+    const sourceIds = atlasSourceScope(data?.sources ?? [], source, platformFilter);
+    const foreignView = mncView === "china-mnc" || mncView === "remote-apac";
+    const conflictingOrigin = foreignView && !isForeignOriginFilter(origin);
+    const remoteOnly = mncView === "remote-apac";
+    const openOnly = nearbySelection?.kind === "company";
+    const conflictingWorkMode = remoteOnly && workModes.length > 0 && !workModes.includes("remote");
+    const conflictingStatus = openOnly && statuses.length > 0 && !statuses.includes("open");
+    const domestic = mode === "domestic";
+    const aliases = cityText && cityAliases.get(normalizeGeographicName(cityText));
     return {
-      jobIds: scopedJobIds,
-      ...(nearbySelection
-        ? { locationIds: nearbyScope?.locationIds ?? [], ...(nearbySelection.kind === "company" ? { statuses: ["open"] } : {}) }
-        : {}),
-      search: text.trim() ? { text, mode: "fuzzy" } : undefined,
+      jobIds: sourceIds?.length === 0 || conflictingOrigin || conflictingWorkMode || conflictingStatus ? [] : scopedJobIds,
+      locationIds: intersectAtlasScopes(nearbySelection ? nearbyScope?.locationIds ?? [] : undefined, cityLocations),
+      statuses: openOnly ? ["open"] : statuses.length ? statuses : undefined,
+      employmentTypes,
+      search: text.trim() ? { text, mode: searchMode } : undefined,
       keywordLeadsOnly: aiPenetratedOnly && text.trim() ? true : undefined,
       salaryBand,
       publication: publicationFilter,
       market: mncView === "china-mnc" ? "domestic" : mncView === "overseas" ? "overseas" : mncView === "remote-apac" ? "global" : mode === "domestic" ? "domestic" : "global",
       includeUnknownLocations: mncView === "china-mnc" || mncView === "overseas" ? false : mncView === "remote-apac" ? true : mode === "global" || includeUnclassified,
-      workCountryCodes: mncView === "remote-apac" ? [] : mncView === "overseas" ? (country ? [country] : []) : mode === "domestic" ? chinaFilter.workCountryCodes : mncView === "china-mnc" ? [] : country ? [country] : [],
-      workRegionIds: mncView === "china-mnc" || mncView === "remote-apac" || mode === "domestic" ? [] : region ? [region] : [],
-      workRegionText: mncView === "china-mnc" || mncView === "remote-apac" || mode === "domestic" ? undefined : regionText.trim() || undefined,
-      workRegionGroups: mncView === "remote-apac" || mncView === "overseas" ? undefined : mode === "domestic" ? chinaFilter.workRegionGroups : undefined,
-      workModes: mncView === "remote-apac" ? ["remote"] : [],
-      remoteEligibleRegionGroups: mncView === "remote-apac" ? ["china-apac"] : undefined,
+      // Market, work location, controller and remote eligibility are distinct constraints.
+      workCountryCodes: domestic ? chinaFilter.workCountryCodes : country ? [country] : [],
+      workRegionIds: !domestic && region ? [region] : [],
+      workRegionText: aliases ? undefined : cityText || undefined,
+      workRegionGroups: domestic ? chinaFilter.workRegionGroups : aliases ? [aliases] : undefined,
+      workModes: remoteOnly ? ["remote"] : workModes,
+      remoteEligibleRegionGroups: remoteOnly ? ["china-apac"] : undefined,
+      workingConditions: weekendsOff || littleTravel
+        ? [...(weekendsOff ? ["weekends-off" as const] : []), ...(littleTravel ? ["little-travel" as const] : [])]
+        : undefined,
       employmentSignals: employmentSignalFilter ? [employmentSignalFilter] : undefined,
       workArrangementSignals: hybridOnly ? ["hybrid"] : undefined,
       englishSignals: englishEnvOnly ? ["working-env"] : undefined,
       teamRoleSignals: rndCenterOnly ? ["rnd-center"] : undefined,
-      controllerJurisdictions: resolveControllerJurisdictions(effectiveOrigin, foreignOrigins),
+      controllerJurisdictions: resolveControllerJurisdictions(origin, foreignOrigins),
       ownershipKinds: ownership ? [ownership as "state" | "private" | "unknown" | "joint" | "dispersed"] : [],
-      sourceIds: source
-        ? [source]
-        : platformFilter
-          ? (data?.sources ?? [])
-              .filter((s) => matchCardPlatform({ sources: [{ sourceId: s.sourceId, label: s.attribution?.label ?? s.name ?? s.sourceId, listingId: "" }] }, platformFilter))
-              .map((s) => s.sourceId)
-              .concat(
-                (data?.sources ?? []).some((s) => matchCardPlatform({ sources: [{ sourceId: s.sourceId, label: s.attribution?.label ?? s.name ?? s.sourceId, listingId: "" }] }, platformFilter))
-                  ? []
-                  : ["__empty_platform__"],
-              )
-          : [],
+      sourceIds,
       salary: {
         range: salaryMin || salaryMax ? { min: salaryMin ? Number(salaryMin) * 10000 : undefined, max: salaryMax ? Number(salaryMax) * 10000 : undefined } : undefined,
         metric: "min",
@@ -191,28 +284,23 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
         ? {
             anchorRef: anchor.ref,
             maxKm: distanceLimit,
-            allowCityEstimate: distanceFilter !== "exact",
+            allowCityEstimate: false,
             includeUnknown: distanceLimit === undefined && distanceFilter !== "exact",
             requireExact: distanceFilter === "exact" || undefined,
           }
         : undefined,
-      sort: { field: sort === "distance" && (liveScopeActive || !anchor) ? "relevance" : sort, direction },
+      sort: { field: sort === "distance" && !anchor ? "relevance" : sort, direction },
       mapLevel: "location",
       page: { limit: pageSize },
-      ...(liveScopeActive
-        ? {
-            search: undefined, keywordLeadsOnly: undefined, publication: undefined, salaryBand: undefined,
-            workModes: [], remoteEligibleRegionGroups: undefined,
-            employmentSignals: undefined, workArrangementSignals: undefined, englishSignals: undefined, teamRoleSignals: undefined,
-            controllerJurisdictions: [], ownershipKinds: [], sourceIds: [], salary: undefined, distance: undefined,
-          }
-        : {}),
+      // Platform cards stay available as a receipt. The map and paged results
+      // apply the same criteria to the confirmed subset and to the full index.
+      ...(liveScopeActive && mode === "domestic" ? { disclosedChinaScope: true } : {}),
     };
   }, [
-    text, mode, mncView, country, region, regionText, chinaFilter, origin, foreignOrigins, ownership, source, platformFilter,
+    text, mode, mncView, country, region, cityText, cityLocations, chinaFilter, origin, foreignOrigins, ownership, source, platformFilter,
     data?.sources, salaryMin, salaryMax, salaryBand, publicationFilter, anchor, distanceLimit, distanceFilter,
-    sort, direction, includeUnclassified, pageSize, liveScopeActive, scopedJobIds, nearbySelection, nearbyScope, aiPenetratedOnly,
-    employmentSignalFilter, hybridOnly, englishEnvOnly, rndCenterOnly,
+    sort, direction, includeUnclassified, pageSize, liveScopeActive, scopedJobIds, focusJobIds, nearbySelection, nearbyScope, aiPenetratedOnly,
+    employmentSignalFilter, hybridOnly, englishEnvOnly, rndCenterOnly, weekendsOff, littleTravel, searchMode, workModes, statuses, employmentTypes,
   ]);
 
   const publicationClock = query.publication ? publicationNow : undefined;
@@ -227,14 +315,18 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
   }), [generation, colors, anchor, mapReferences.result]);
 
   const queryKey = JSON.stringify(query);
-  const queryIdentity = useMemo(() => ({ queryKey, dataMode, endpoint, token }), [queryKey, dataMode, endpoint, token]);
+  const noLiveJobs = liveScopeActive && query.jobIds?.length === 0;
+  const mapKey = JSON.stringify({ ...query, sort: undefined, page: undefined });
+  const queryIdentity = useMemo(() => ({ queryKey, serviceScope, mapKey }), [queryKey, serviceScope, mapKey]);
 
   const [rawResult, setResult] = useState<JobQueryResult | null>(null);
   const [resultGeometry, setResultGeometry] = useState<AtlasMapGeometry>();
   const [resultData, setResultData] = useState<AtlasDataset | null>(null);
-  const [resultIdentity, setResultIdentity] = useState<object | null>(null);
+  const [resultIdentity, setResultIdentity] = useState<typeof queryIdentity | null>(null);
   const [listResultIdentity, setListResultIdentity] = useState<object | null>(null);
   const [queryError, setQueryError] = useState("");
+  const [retryRevision, setRetryRevision] = useState(0);
+  const retryQuery = useCallback(() => setRetryRevision(previous => previous + 1), []);
   const [querying, setQuerying] = useState(false);
   const [listPage, setListPage] = useState<JobQueryResult | null>(null);
   const [listItems, setListItems] = useState<JobSearchItem[]>([]);
@@ -243,37 +335,24 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
   const queryAbort = useRef<AbortController | null>(null);
 
   const result = data && resultIdentity === queryIdentity ? rawResult : null;
+  // Sort-only retries must not clear a map pick and silently broaden the query.
+  const sameMap = resultIdentity?.serviceScope === serviceScope && resultIdentity.mapKey === mapKey && resultData === data;
+  const mapResult = sameMap ? rawResult : result;
   const displayedData = result ? resultData : data;
   const presentListing = useMemo(
     () => (displayedData ? createAtlasListingPresenter(displayedData, { now: publicationNow }) : undefined),
     [displayedData, publicationNow],
   );
-  const locatedBuckets = useMemo(() => (result?.mapBuckets ?? []).filter(isMappableOfficeBucket), [result?.mapBuckets]);
+  const {
+    locatedBuckets, mappableJobIds, mappableCoordinateCount, mappableLocationCount, mappableJobCount,
+    noPreciseLocationJobCount, cityReferences, cityReferenceJobCount, cityOnlyJobIds, unmappedJobCount, geometryUnchanged,
+  } = useMemo(() => buildAtlasMapCoverage(displayedData, mapResult), [displayedData, mapResult]);
   const bucket: MapBucket | null = selectedBucketId ? locatedBuckets.find((entry) => entry.id === selectedBucketId) ?? null : null;
   useEffect(() => {
     if (result && resultData === data && selectedBucketId && !bucket) setSelectedBucketId(undefined);
   }, [result, resultData, data, selectedBucketId, bucket, setSelectedBucketId]);
 
-  const { mappableJobIds, mappableLocationCount, mappableCoordinateCount } = useMemo(() => {
-    const jobIds = new Set<string>();
-    const locationIds = new Set<string>();
-    const coordinates = new Set<string>();
-    for (let i = 0; i < locatedBuckets.length; i++) {
-      const entry = locatedBuckets[i]!;
-      coordinates.add(`${entry.longitude},${entry.latitude}`);
-      for (let j = 0; j < entry.jobIds.length; j++) jobIds.add(entry.jobIds[j]!);
-      for (let j = 0; j < entry.locationIds.length; j++) locationIds.add(entry.locationIds[j]!);
-    }
-    return { mappableJobIds: jobIds, mappableLocationCount: locationIds.size, mappableCoordinateCount: coordinates.size };
-  }, [locatedBuckets]);
-  const mappableJobCount = mappableJobIds.size;
-  const noPreciseLocationJobCount = Math.max(0, (result?.totalJobs ?? 0) - mappableJobCount);
-  const cityReferences = useMemo(
-    () => (result?.mapBuckets ?? []).filter((entry) => entry.positionBasis === "city-reference" && Number.isFinite(entry.longitude) && Number.isFinite(entry.latitude)),
-    [result?.mapBuckets],
-  );
-  const cityReferenceJobCount = useMemo(() => new Set(cityReferences.flatMap((entry) => entry.jobIds)).size, [cityReferences]);
-  const mapFrame = useMemo(() => frameSearchMap(locatedBuckets.length ? locatedBuckets : cityReferences), [locatedBuckets, cityReferences]);
+  const mapFrame = useMemo(() => frameSearchMap([...locatedBuckets, ...cityReferences]), [locatedBuckets, cityReferences]);
   const prevDisplayFrameRef = useRef<{ bounds: [number, number, number, number]; maxZoom?: number } | null>(null);
   const prevDisplayFrameScopeRef = useRef("");
   const displayFrameScope = `${mode}|${dataMode}`;
@@ -317,48 +396,72 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
   const [penetrationResult, setPenetrationResult] = useState<{ data: AtlasDataset; query: JobQueryInput; count: number }>();
   const penetratedCount = penetrationResult?.data === data && penetrationResult?.query === query ? penetrationResult.count : 0;
   useEffect(() => {
-    if (!data || !query.search?.text) { setPenetrationResult(undefined); return; }
+    if (!data || noLiveJobs || !query.search?.text) { setPenetrationResult(undefined); return; }
     const abort = new AbortController();
     void queryAtlasPage(data, { ...query, keywordLeadsOnly: true, page: { limit: 1 } }, queryOptions, { signal: abort.signal })
       .then(({ page }) => { if (!abort.signal.aborted) setPenetrationResult({ data, query, count: page.totalJobs }); })
       .catch(() => { if (!abort.signal.aborted) setPenetrationResult(undefined); });
     return () => abort.abort();
-  }, [data, query, queryOptions]);
+  }, [data, query, queryOptions, noLiveJobs]);
 
   const grades = useMemo(() => officeGrades(locatedBuckets), [locatedBuckets]);
-  const [precisionPick, setPrecisionPick] = useState<{ query: typeof queryIdentity; key: string }>();
-  const picked = precisionPick?.query === queryIdentity && !bucket && !liveScopeActive ? precisionPick.key : undefined;
-  const cityPick = cityReferences.find((entry) => entry.id === picked);
-  const levelPick = picked && Object.hasOwn(precisionLabels, picked) ? (picked as Precision) : undefined;
-  const pickPrecisionRef = useRef((key: string) => {
+  // Sorting and paging change presentation, not the selected area or precision.
+  const selectionKey = JSON.stringify({ ...query, ...(liveScopeActive ? { jobIds: "current-live-scope" } : {}),
+    sort: undefined, page: undefined, distance: distanceLimit !== undefined || distanceFilter === "exact" ? query.distance : undefined, aiPenetratedOnly });
+  const pickScope = useMemo(() => ({ selectionKey, dataMode, endpoint, token }), [selectionKey, dataMode, endpoint, token]);
+  const [precisionPick, setPrecisionPick] = useState<{ scope: typeof pickScope; key: string }>();
+  const picked = precisionPick?.scope === pickScope && !bucket ? precisionPick.key : undefined;
+  const cityPick = cityReferences.find(entry => entry.id === picked);
+  const levelPick = picked && (Object.hasOwn(precisionLabels, picked) || Object.hasOwn(mapScopeLabels, picked))
+    ? (picked as Precision | MapScope) : undefined;
+  useEffect(() => {
+    if (selectedBucketId || (result && resultData === data && picked && !levelPick && !cityPick)) setPrecisionPick(undefined);
+  }, [selectedBucketId, result, resultData, data, picked, levelPick, cityPick]);
+  const pickPrecision = useCallback((key: string) => {
     setSelectedBucketId(undefined);
-    setPreferLiveResults(false);
-    setPrecisionPick(picked === key ? undefined : { query: queryIdentity, key });
-  });
-  pickPrecisionRef.current = (key: string) => {
-    setSelectedBucketId(undefined);
-    setPreferLiveResults(false);
-    setPrecisionPick(picked === key ? undefined : { query: queryIdentity, key });
-  };
-  const pickPrecision = useCallback((key: string) => pickPrecisionRef.current(key), []);
-  const gradeIds = useMemo(
-    () => (!levelPick ? undefined : levelPick === "unresolved" ? displayedData?.jobs.filter((job) => !grades.has(job.id)).map((job) => job.id) : [...grades].filter(([, grade]) => grade === levelPick).map(([id]) => id)),
-    [grades, displayedData, levelPick],
-  );
+    setPrecisionPick(current => !bucket && current?.scope === pickScope && current.key === key ? undefined : { scope: pickScope, key });
+  }, [setSelectedBucketId, pickScope, bucket]);
+  const gradeIds = useMemo(() => {
+    if (!levelPick) return undefined;
+    if (levelPick === "located") return [...mappableJobIds];
+    if (levelPick === "cityOnly") return [...cityOnlyJobIds];
+    if (levelPick === "unresolved" || levelPick === "unmapped") {
+      return displayedData?.jobs.filter(job => !mappableJobIds.has(job.id) && (levelPick === "unresolved" || !cityOnlyJobIds.has(job.id))).map(job => job.id);
+    }
+    return [...grades].filter(([, grade]) => grade === levelPick).map(([id]) => id);
+  }, [grades, displayedData, levelPick, mappableJobIds, cityOnlyJobIds]);
   const selectedIdsKey = JSON.stringify(bucket?.jobIds ?? cityPick?.jobIds ?? gradeIds ?? null);
   const effectiveSelectedJobIds = useMemo(() => JSON.parse(selectedIdsKey) as string[] | null, [selectedIdsKey]) ?? undefined;
-  const listIdentity = useMemo(() => ({ queryIdentity, selectedIdsKey, bucketId: bucket?.id }), [queryIdentity, selectedIdsKey, bucket?.id]);
-  const selectionKey = JSON.stringify({ ...query, ...(liveScopeActive ? { jobIds: "current-live-scope" } : {}), mapLevel: "city", sort: undefined, aiPenetratedOnly });
+  const selectedLocationsKey = JSON.stringify(bucket?.locationIds ?? cityPick?.locationIds ?? null);
+  const selectedLocationIds = useMemo(() => JSON.parse(selectedLocationsKey) as string[] | null, [selectedLocationsKey]) ?? undefined;
+  const listIdentity = useMemo(() => ({ queryIdentity, selectedIdsKey, selectedLocationsKey, bucketId: bucket?.id }),
+    [queryIdentity, selectedIdsKey, selectedLocationsKey, bucket?.id]);
+  const currentList = listResultIdentity === listIdentity && resultData === data ? listPage : null;
+  const distanceJobCount = currentList
+    ? anchor && query.distance ? currentList.totalJobs - currentList.unknownDistanceCount
+      : currentList.officeCoverage?.distanceJobs ?? (effectiveSelectedJobIds
+        ? effectiveSelectedJobIds.filter(id => mappableJobIds.has(id)).length : mappableJobCount)
+    : 0;
+  const { setSort, setDirection } = filters;
+  useEffect(() => {
+    if (focusJobIds || querying || sort !== "distance" || !currentList || queryError) return;
+    if (!anchor || !distanceJobCount) {
+      setSort("relevance");
+      setDirection("desc");
+    }
+  }, [anchor, currentList, focusJobIds, distanceJobCount, querying, queryError, setSort, setDirection, sort]);
 
-  const prevTypedInputsRef = useRef({ text, regionText, salaryMin, salaryMax, maxKm });
+  const customText = JSON.stringify([titleInclude, titleExclude, companyInclude, companyExclude]);
+  const prevTypedInputsRef = useRef({ text, regionText, salaryMin, salaryMax, maxKm, customText });
   useEffect(() => {
     const typedChanged =
       prevTypedInputsRef.current.text !== text ||
+      prevTypedInputsRef.current.customText !== customText ||
       prevTypedInputsRef.current.regionText !== regionText ||
       prevTypedInputsRef.current.salaryMin !== salaryMin ||
       prevTypedInputsRef.current.salaryMax !== salaryMax ||
       prevTypedInputsRef.current.maxKm !== maxKm;
-    prevTypedInputsRef.current = { text, regionText, salaryMin, salaryMax, maxKm };
+    prevTypedInputsRef.current = { text, regionText, salaryMin, salaryMax, maxKm, customText };
     const deferredTasks = deferredMapIdleTasksRef.current;
     queryAbort.current?.abort();
     const abort = new AbortController();
@@ -370,19 +473,25 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
         listFrame = 0;
       }
     };
-    const listKey = `${queryKey}|${listIdentity.bucketId ?? ""}|${selectedIdsKey}|${aiPenetratedOnly ? "penetrated" : "all"}|${dataMode}`;
+    const listKey = `${queryKey}|${listIdentity.bucketId ?? ""}|${selectedIdsKey}|${selectedLocationsKey}|${aiPenetratedOnly ? "penetrated" : "all"}|${dataMode}`;
     if (paging.current.key !== listKey) {
       paging.current = { key: listKey, queryId: "" };
       if (pageIndex !== 0) { setPageIndex(0); setQuerying(false); return; }
     }
-    if (!data) { setResult(null); setListPage(null); setListItems([]); setQuerying(false); return; }
+    if (!data) { setQueryError(""); setResult(null); setListPage(null); setListItems([]); setQuerying(false); return; }
     const cursor = pageIndex > 0 && paging.current.queryId && paging.current.data === data && paging.current.options === queryOptions
       ? `${paging.current.queryId}:${pageIndex * pageSize}`
       : undefined;
     setQuerying(true);
     setQueryError("");
     const timer = setTimeout(() => {
-      void queryAtlasPage(data, query, queryOptions, { signal: abort.signal, ...(cursor ? { cursor } : { pageIndex }), selectedJobIds: effectiveSelectedJobIds }).then(
+      // An explicitly empty run cannot match historical jobs. Use the same
+      // query semantics locally, without waiting on the full index or worker.
+      const page: Promise<AtlasPageResult> = noLiveJobs
+        ? queryJobPage(emptyComputeSnapshot({ schemaVersion: data.schemaVersion, revision: data.revision }),
+          query, { ...queryOptions, mapReferences: undefined }, { signal: abort.signal, pageIndex: 0 })
+        : queryAtlasPage(data, query, queryOptions, { signal: abort.signal, ...(cursor ? { cursor } : { pageIndex }), selectedJobIds: effectiveSelectedJobIds, selectedLocationIds });
+      void page.then(
         (next) => {
           if (abort.signal.aborted || paging.current.key !== listKey) return;
           const applyQueryPage = () => {
@@ -431,10 +540,18 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
         },
         (error: unknown) => {
           if (abort.signal.aborted || paging.current.key !== listKey) return;
+          if (error instanceof AtlasClientError && error.code === "query-rejected" && sort === "companies") {
+            // Retry just once with a supported sort. The scope resets on a service
+            // switch, and the user can retry the original sort without a reload.
+            setLegacySortScope(serviceScope);
+            return;
+          }
           const stale = error instanceof Error && error.message.includes("请从第一页");
           if (stale && pageIndex !== 0) { paging.current.queryId = ""; setPageIndex(0); setQuerying(false); return; }
           if (!(error instanceof AtlasClientError && error.code === "stale-snapshot")) {
-            setResult(null);
+            // A failed page must not erase the buckets which define the
+            // selection, otherwise the next render silently queries a new scope.
+            setListResultIdentity(null);
             setListPage(null);
             setListItems([]);
           }
@@ -450,30 +567,49 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
       deferredTasks.delete("queryResult");
     };
   }, [
-    data, dataMode, query, queryKey, queryIdentity, listIdentity, queryOptions, selectedIdsKey,
-    pageIndex, pageSize, selectionKey, effectiveSelectedJobIds, aiPenetratedOnly, hasBaselinePreview,
-    runWhenMapIdle, text, regionText, salaryMin, salaryMax, maxKm, activeRef, deferredMapIdleTasksRef, mapInteractingRef,
+    data, dataMode, query, queryKey, queryIdentity, listIdentity, queryOptions, selectedIdsKey, serviceScope, sort,
+    pageIndex, pageSize, selectionKey, effectiveSelectedJobIds, selectedLocationsKey, selectedLocationIds, retryRevision,
+    aiPenetratedOnly, hasBaselinePreview, noLiveJobs,
+    runWhenMapIdle, text, regionText, salaryMin, salaryMax, maxKm, customText, activeRef, deferredMapIdleTasksRef, mapInteractingRef,
   ]);
 
-  const [broaderCounts, setBroaderCounts] = useState<{ domestic: number; global: number } | null>(null);
+  const [suggestions, setSuggestions] = useState<{
+    basis: JobQueryResult;
+    counts: { domestic: number; global: number };
+  }>();
+  const broaderCounts = suggestions && suggestions.basis === result && resultData === data && !querying && !queryError
+    ? suggestions.counts : null;
   useEffect(() => {
-    const keyword = text.trim();
-    if (querying || !data || !keyword || (result?.totalJobs ?? 0) > 0) {
-      setBroaderCounts(null);
+    const hasArea = !!(query.workCountryCodes?.length || query.workRegionIds?.length || query.workRegionText || query.workRegionGroups?.length);
+    const offerDomestic = hasArea && mncView !== "remote-apac" && mncView !== "overseas";
+    const offerGlobal = (hasArea || mode === "domestic") && mncView !== "china-mnc" && mncView !== "overseas";
+    if (querying || queryError || !data || data !== resultData || !result || result.totalJobs > 0 || focusJobIds || noLiveJobs
+      || (!offerDomestic && !offerGlobal)) {
+      setSuggestions(undefined);
       return;
     }
-    let cancelled = false;
     const abort = new AbortController();
+    // Match expandWorkRegion: remove administrative filters and the city guard,
+    // retaining all other constraints, including the nearby office selection.
+    const count = async (market: "domestic" | "global") => {
+      const expanded: JobQueryInput = {
+        ...query, market, page: { limit: 1 },
+        includeUnknownLocations: market === "global" || (mncView !== "china-mnc" && includeUnclassified),
+        workCountryCodes: [], workRegionIds: [], workRegionText: undefined, workRegionGroups: undefined,
+        locationIds: nearbySelection ? nearbyScope?.locationIds ?? [] : undefined,
+        disclosedChinaScope: liveScopeActive && market === "domestic" ? true : undefined,
+      };
+      return (await queryAtlasPage(data, expanded, queryOptions, { signal: abort.signal })).summary.totalJobs;
+    };
     void Promise.all([
-      queryAtlasPage(data, { search: { text: keyword, mode: "fuzzy" }, market: "domestic", includeUnknownLocations: false, workCountryCodes: countryCatalog.domesticCountryCodes, page: { limit: 1 } }, queryOptions, { signal: abort.signal }),
-      queryAtlasPage(data, { search: { text: keyword, mode: "fuzzy" }, market: "global", includeUnknownLocations: true, workCountryCodes: [], page: { limit: 1 } }, queryOptions, { signal: abort.signal }),
-    ]).then(([domesticRes, globalRes]) => {
-      if (!cancelled && !abort.signal.aborted) {
-        setBroaderCounts({ domestic: domesticRes.summary.totalJobs, global: globalRes.summary.totalJobs });
-      }
-    }, () => { if (!cancelled) setBroaderCounts(null); });
-    return () => { cancelled = true; abort.abort(); };
-  }, [querying, data, text, result?.totalJobs, queryOptions]);
+      offerDomestic ? count("domestic") : 0,
+      offerGlobal ? count("global") : 0,
+    ]).then(([domestic, global]) => {
+      if (!abort.signal.aborted) setSuggestions({ basis: result, counts: { domestic, global } });
+    }, () => { if (!abort.signal.aborted) setSuggestions(undefined); });
+    return () => abort.abort();
+  }, [querying, queryError, data, resultData, result, query, queryOptions, focusJobIds, mode, mncView,
+    includeUnclassified, liveScopeActive, nearbySelection, nearbyScope, noLiveJobs]);
 
   return {
     commuteState,
@@ -482,7 +618,7 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     queryIdentity,
     rawResult,
     result,
-    resultGeometry,
+    resultGeometry: geometryUnchanged ? resultGeometry : undefined,
     resultData,
     displayedData,
     presentListing,
@@ -495,6 +631,9 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     noPreciseLocationJobCount,
     cityReferences,
     cityReferenceJobCount,
+    cityOnlyJobCount: cityOnlyJobIds.size,
+    unmappedJobCount,
+    distanceJobCount,
     displayFrame,
     penetratedCount,
     grades,
@@ -504,6 +643,7 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     levelPick,
     pickPrecision,
     effectiveSelectedJobIds,
+    selectedLocationIds,
     listIdentity,
     listResultIdentity,
     listPage,
@@ -512,6 +652,9 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     setPageIndex,
     querying,
     queryError,
+    retryQuery,
+    compatibleSort,
+    retryCompanySort,
     selectionKey,
     broaderCounts,
   };

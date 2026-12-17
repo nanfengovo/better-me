@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import type { AtlasDataset, MapBucket, QueryOptions } from "@better-me/opportunities";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import type { AtlasDataset, JobQuery, MapBucket, QueryOptions } from "@better-me/opportunities";
 import {
   enrichNearbyCompaniesWithIndex,
   findNearbyIndexedOfficeBuckets,
@@ -8,7 +8,7 @@ import {
 } from "../nearby-company-radar";
 import {
   haversineDistanceMeters,
-  requestNearbyCompanies,
+  requestNearbyCompanyReport,
   type NearbyCompanyHit,
   type UserGeolocationFix,
 } from "../prototypes/user-location";
@@ -16,15 +16,15 @@ import { deriveStreetHintsFromLocation } from "./AtlasVirtualizedJobRows";
 
 export interface UseAtlasNearbyRadarOptions {
   active: boolean;
+  radarScopeKey: object;
+  distanceJobCount: number;
   connected: boolean;
   data: AtlasDataset | null;
   displayedData: AtlasDataset | null;
   locatedBuckets: MapBucket[];
   anchor: QueryOptions["anchor"];
   setAnchor: (val: QueryOptions["anchor"]) => void;
-  setLatitude: Dispatch<SetStateAction<string>>;
-  setLongitude: Dispatch<SetStateAction<string>>;
-  setSort: Dispatch<SetStateAction<"relevance" | "salary" | "distance" | "updated">>;
+  setSort: Dispatch<SetStateAction<JobQuery["sort"]["field"]>>;
   setDirection: Dispatch<SetStateAction<"asc" | "desc">>;
   setBucket: (bucket: MapBucket | null) => void;
   setPreferLiveResults: Dispatch<SetStateAction<boolean>>;
@@ -62,18 +62,24 @@ export interface UseAtlasNearbyRadarOptions {
 
 export function useAtlasNearbyRadarController(options: UseAtlasNearbyRadarOptions) {
   const {
-    active, connected, data, displayedData, locatedBuckets, anchor, setAnchor,
-    setLatitude, setLongitude, setSort, setDirection, setBucket, setPreferLiveResults,
+    active, radarScopeKey, distanceJobCount, connected, data, displayedData, locatedBuckets, anchor, setAnchor,
+    setSort, setDirection, setBucket, setPreferLiveResults,
     setCommandSection, clearNarrowRoleFilters, searchSourceJobs, activateMapBucket,
     userLocationFix, setUserLocationFix, setNearbySelection, nearbyRawCompanies,
     setNearbyRawCompanies, nearbyRadiusMeters, setNearbyRadiusMeters,
     scannedViewportCenter, setScannedViewportCenter,
   } = options;
 
-  const [nearbyLoading, setNearbyLoading] = useState(false);
-  const [nearbyError, setNearbyError] = useState("");
-  const [nearbyRadarCollapsed, setNearbyRadarCollapsed] = useState(false);
+  const [expandedScope, setExpandedScope] = useState<object | null>(null);
+  const nearbyRadarCollapsed = expandedScope !== radarScopeKey;
+  const setNearbyRadarCollapsed = useCallback<Dispatch<SetStateAction<boolean>>>((next) => {
+    setExpandedScope(previous => {
+      const collapse = typeof next === "function" ? next(previous !== radarScopeKey) : next;
+      return collapse ? null : radarScopeKey;
+    });
+  }, [radarScopeKey]);
   const [nearbyRefreshSeq, setNearbyRefreshSeq] = useState(0);
+  const lastRefresh = useRef(0);
   const [selectedNearbyCompanyId, setSelectedNearbyCompanyId] = useState<string | undefined>(undefined);
   const [focusNearbyCompany, setFocusNearbyCompany] = useState<{ id: string; requestId: string; longitude: number; latitude: number } | undefined>(undefined);
 
@@ -101,51 +107,61 @@ export function useAtlasNearbyRadarController(options: UseAtlasNearbyRadarOption
     return null;
   }, [scannedViewportCenter, userLocationFix]);
 
+  const { longitude, latitude, source, hints } = activeRadarTarget ?? {};
+  const { road, district, city, suburb } = hints ?? {};
+  const area = useMemo(() => ({
+    radarScopeKey, longitude, latitude, source, radius: nearbyRadiusMeters, hints: { road, district, city, suburb },
+  }), [radarScopeKey, longitude, latitude, source, nearbyRadiusMeters, road, district, city, suburb]);
+  const request = useMemo(() => {
+    if (!active || nearbyRadarCollapsed || area.source === "ip" || area.longitude == null || area.latitude == null) return null;
+    return { ...area, longitude: area.longitude, latitude: area.latitude, revision: nearbyRefreshSeq };
+  }, [active, nearbyRadarCollapsed, area, nearbyRefreshSeq]);
+  // Only the receipt for this exact request may expose results, even before effect cleanup.
+  const [receipt, setReceipt] = useState<{ request: NonNullable<typeof request>; error: string; warning: string }>();
+  const current = request && receipt?.request === request ? receipt : undefined;
+  const nearbyLoading = Boolean(request && !current);
   const nearbyCompanies = useMemo(
-    () => enrichNearbyCompaniesWithIndex(nearbyRawCompanies, data, activeRadarTarget, nearbyRadiusMeters),
-    [nearbyRawCompanies, data, activeRadarTarget, nearbyRadiusMeters],
+    () => request ? enrichNearbyCompaniesWithIndex(current ? nearbyRawCompanies : [], data, activeRadarTarget, nearbyRadiusMeters) : [],
+    [request, current, nearbyRawCompanies, data, activeRadarTarget, nearbyRadiusMeters],
   );
-  const nearbyLocationKey = activeRadarTarget && activeRadarTarget.source !== "ip"
-    ? `${activeRadarTarget.longitude.toFixed(4)},${activeRadarTarget.latitude.toFixed(4)},${nearbyRadiusMeters},${nearbyRefreshSeq}`
-    : "";
 
   useEffect(() => {
-    if (!active || !nearbyLocationKey || !activeRadarTarget || activeRadarTarget.source === "ip") {
-      setNearbyLoading(false);
-      setNearbyError("");
-      if (!activeRadarTarget || activeRadarTarget.source === "ip") {
-        setNearbyRawCompanies([]);
-        setSelectedNearbyCompanyId(undefined);
-      }
-      return;
-    }
+    // A collapsed, selected office still scopes the job list until the area changes.
+    setNearbyRawCompanies(previous => previous.length ? [] : previous);
+    setNearbySelection(undefined);
+    setSelectedNearbyCompanyId(undefined);
+    setFocusNearbyCompany(undefined);
+    setReceipt(undefined);
+  }, [area, setNearbyRawCompanies, setNearbySelection]);
+
+  useEffect(() => {
+    if (!request) return;
     const abort = new AbortController();
-    setNearbyLoading(true);
-    setNearbyError("");
-    void requestNearbyCompanies(
-      activeRadarTarget.longitude,
-      activeRadarTarget.latitude,
-      nearbyRadiusMeters,
-      undefined,
-      abort.signal,
-      9_500,
-      activeRadarTarget.hints,
-    ).then((hits) => {
+    const refresh = request.revision !== lastRefresh.current;
+    lastRefresh.current = request.revision;
+    void requestNearbyCompanyReport(
+      request.longitude, request.latitude, request.radius, undefined, abort.signal, 9_500, request.hints, refresh,
+    ).then(({ companies, coverage }) => {
       if (abort.signal.aborted) return;
-      setNearbyLoading(false);
-      setNearbyRawCompanies(hits);
-    }).catch(() => {
+      setNearbyRawCompanies(companies);
+      setReceipt({
+        request,
+        error: coverage === "unavailable" ? "公开企业查询失败，仅显示库内办公点。请刷新重试。" : "",
+        warning: coverage === "partial" ? "部分公开来源未返回完整数据，可刷新重试。" : "",
+      });
+    }).catch((reason: unknown) => {
       if (abort.signal.aborted) return;
-      setNearbyLoading(false);
-      setNearbyError("周边企业探测暂不可用，可点击右上角刷新重试。");
+      setNearbyRawCompanies([]);
+      setReceipt({ request, warning: "", error: reason instanceof Error ? reason.message : "周边企业查询失败，请刷新重试。" });
     });
     return () => abort.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- quantized coordinates & radius
-  }, [active, nearbyLocationKey]);
+  }, [request, setNearbyRawCompanies]);
 
   const nearbyIndexedBuckets = useMemo(
-    () => findNearbyIndexedOfficeBuckets(locatedBuckets, activeRadarTarget, nearbyRadiusMeters, displayedData ?? data),
-    [locatedBuckets, activeRadarTarget, nearbyRadiusMeters, displayedData, data],
+    () => request && data
+      ? findNearbyIndexedOfficeBuckets(displayedData === data ? locatedBuckets : [], activeRadarTarget, nearbyRadiusMeters, data)
+      : [],
+    [request, locatedBuckets, activeRadarTarget, nearbyRadiusMeters, displayedData, data],
   );
   const anchorSyncedToFix = Boolean(
     activeRadarTarget && activeRadarTarget.source !== "ip" && anchor && (haversineDistanceMeters(activeRadarTarget, anchor) ?? 999) < 35,
@@ -156,11 +172,17 @@ export function useAtlasNearbyRadarController(options: UseAtlasNearbyRadarOption
     if (nextFix && nextFix.source !== "ip") setScannedViewportCenter(null);
   }, [setScannedViewportCenter, setUserLocationFix]);
 
+  // Reverse geocoding in the map can finish after this panel, account or area has changed.
+  const scanScope = useMemo(() => ({ active, area, nearbyRadarCollapsed }), [active, area, nearbyRadarCollapsed]);
+  const currentScanScope = useRef(scanScope);
+  currentScanScope.current = scanScope;
   const handleScanViewportArea = useCallback((target: {
     longitude: number; latitude: number; placeLabel?: string; streetLabel?: string; road?: string; district?: string; subdistrict?: string;
   }) => {
+    if (!scanScope.active || currentScanScope.current !== scanScope) return;
     setSelectedNearbyCompanyId(undefined);
     setNearbyRadarCollapsed(false);
+    setNearbyRefreshSeq(n => n + 1);
     setScannedViewportCenter({
       longitude: target.longitude,
       latitude: target.latitude,
@@ -170,13 +192,11 @@ export function useAtlasNearbyRadarController(options: UseAtlasNearbyRadarOption
       ...(target.district ? { district: target.district } : {}),
       ...(target.subdistrict ? { subdistrict: target.subdistrict } : {}),
     });
-  }, [setScannedViewportCenter]);
+  }, [scanScope, setNearbyRadarCollapsed, setScannedViewportCenter]);
 
   function useUserLocationAsJobAnchor() {
-    if (!activeRadarTarget || activeRadarTarget.source === "ip") return;
+    if (!request || !activeRadarTarget || !(distanceJobCount > 0)) return;
     setAnchor({ ref: crypto.randomUUID(), latitude: activeRadarTarget.latitude, longitude: activeRadarTarget.longitude, coordinateSystem: "WGS84" });
-    setLatitude(String(activeRadarTarget.latitude));
-    setLongitude(String(activeRadarTarget.longitude));
     setSort("distance");
     setDirection("asc");
   }
@@ -228,7 +248,8 @@ export function useAtlasNearbyRadarController(options: UseAtlasNearbyRadarOption
     nearbyCompanies,
     nearbyIndexedBuckets,
     nearbyLoading,
-    nearbyError,
+    nearbyError: current?.error ?? "",
+    nearbyWarning: current?.warning ?? "",
     nearbyRadarCollapsed,
     setNearbyRadarCollapsed,
     setNearbyRefreshSeq,

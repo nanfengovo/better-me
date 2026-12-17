@@ -73,6 +73,7 @@ export interface AgentWorkspaceProps {
   llmConfig: LlmConfig;
   onOpenConfig: () => void;
   onNavigateToResume: () => void;
+  onBackToAtlas?: () => void;
   onApplyToResume: (payload: ReviewedMatchPacket) => void;
   onSaveOpportunity?: (job: DrawerJobContext) => void;
   initialReference?: ResumeTextReference | null;
@@ -105,6 +106,7 @@ function AgentWorkspaceSession({
   llmConfig,
   onOpenConfig,
   onNavigateToResume,
+  onBackToAtlas,
   onApplyToResume,
   onSaveOpportunity,
   initialReference,
@@ -389,12 +391,15 @@ function AgentWorkspaceSession({
 
   const initialJobSeed = useRef(recovery.value.jobSeed);
   const previousJobProp = useRef<DrawerJobContext | null | undefined>(undefined);
+  const nextJobKey = useMemo(() => advisorJobKey(job), [job]);
   useLayoutEffect(() => {
     const previous = previousJobProp.current;
     previousJobProp.current = job;
     if (!job || previous === job) return;
-    const nextJobKey = advisorJobKey(job);
-    if (previous === undefined && advisorJobKey(initialJobSeed.current) === nextJobKey) return;
+    // The last incoming seed can outlive a manually changed target in recovery.
+    // A deliberate job handoff wins, while a passive reopen keeps the manual target.
+    const explicitSwitch = navigationRequest?.view === "job" && nextJobKey !== liveContext.current.jobKey;
+    if (previous === undefined && !explicitSwitch && advisorJobKey(initialJobSeed.current) === nextJobKey) return;
     cancelIntake();
     if (nextJobKey !== liveContext.current.jobKey) {
       leaveJobConversation();
@@ -406,7 +411,7 @@ function AgentWorkspaceSession({
     matching.setShowGapsSummary(false);
     matching.setProposalFilter("all");
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job, saveAdvisor, nav.saveInterviewField]);
+  }, [job, nextJobKey, saveAdvisor, nav.saveInterviewField]);
 
   const handleSubmitJobSetup = () => {
     if (!inputDescription.trim() || matching.loading) return;
@@ -549,6 +554,8 @@ function AgentWorkspaceSession({
     />
   );
 
+  const returnToAtlas = nav.taskView === "job" && !nav.showCareerCoach && job && nextJobKey === jobKey
+    ? onBackToAtlas : undefined;
   return (
     <div className="advisor-workspace">
       {nav.interviewRecovery.value.open && nav.interviewRecovery.value.selection && (
@@ -559,7 +566,9 @@ function AgentWorkspaceSession({
       <div hidden={nav.interviewRecovery.value.open} style={{ display: nav.interviewRecovery.value.open ? "none" : "contents" }}>
         {nav.interviewRecovery.error && <WorkspaceRecoveryNotice {...nav.interviewRecovery} />}
         {recovery.error && <WorkspaceRecoveryNotice {...recovery} />}
-        <AgentTaskNavigation onOpenArea={onOpenArea} onTailor={careerTaskConfig ? () => nav.openCareerTask() : undefined} tailoring={sidebar ? sidebar.open && sidebar.conversation === "task" : nav.showCareerTask} onBack={onNavigateToResume} onEdit={currentJob?.description && !isEditingJob ? () => { setIsEditingJob(true); showLeftPage("jd"); } : undefined} needsConfig={!llmConfig.apiKey?.trim() && llmConfig.provider !== "ollama"} onConfig={onOpenConfig} active={nav.showCareerCoach ? (nav.taskView === "job" ? "career" : nav.taskView) : nav.taskView} onSelect={nav.selectTask} modeLabel={isGlobalAdvisorActive ? t("全局求职顾问 · 无需绑定单个 JD", "Global Advisor · No JD bound") : undefined} jobTitle={navJobTitle} />
+        <AgentTaskNavigation onOpenArea={onOpenArea} onTailor={careerTaskConfig ? () => nav.openCareerTask() : undefined} tailoring={sidebar ? sidebar.open && sidebar.conversation === "task" : nav.showCareerTask}
+          onBack={returnToAtlas ?? onNavigateToResume} backLabel={returnToAtlas ? t("返回岗位地图", "Back to job map") : undefined}
+          onEdit={currentJob?.description && !isEditingJob ? () => { setIsEditingJob(true); showLeftPage("jd"); } : undefined} needsConfig={!llmConfig.apiKey?.trim() && llmConfig.provider !== "ollama"} onConfig={onOpenConfig} active={nav.showCareerCoach ? (nav.taskView === "job" ? "career" : nav.taskView) : nav.taskView} onSelect={nav.selectTask} modeLabel={isGlobalAdvisorActive ? t("全局求职顾问 · 无需绑定单个 JD", "Global Advisor · No JD bound") : undefined} jobTitle={navJobTitle} />
 
         <GitCheckpointWorktree />
         {nav.taskView === "job" && !nav.showCareerTask && (browserJob || beforeBrowserImport || hasUnassignedDraft) && (
