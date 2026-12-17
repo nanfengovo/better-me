@@ -2,6 +2,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { JobServiceConfig, JobServiceDnsMode } from "./lifecycle.js";
 
+/** Only desktop and development call this. Server deployments remain opt-in. */
+export function localEmployerSignals(env = process.env): JobServiceConfig["employerSignals"] {
+  const mode = env.BETTER_ME_EMPLOYER_SIGNALS;
+  return mode === undefined || mode === "bing-rss" ? "bing-rss" : undefined;
+}
+
 function parseDnsDefault(raw: string | undefined): JobServiceDnsMode {
   const trimmed = raw?.trim();
   if (trimmed === "system" || trimmed === "auto" || trimmed === "google-doh") return trimmed;

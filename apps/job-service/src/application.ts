@@ -13,6 +13,7 @@ import {
   DiscoverSourceCandidatesInputSchema, SourceDiscoveryPageSchema, InspectSourceCandidateInputSchema, SourceCandidateInspectionSchema,
   ProposeSourceRegistrationInputSchema, SourceRegistrationProposalSchema,
   discoverCompanyCareers, DiscoverCompanyCareersRequestSchema, CompanyCareerDiscoveryResultSchema, CompanyCareerDiscoveryCapabilitiesSchema,
+  searchEmployerSignals, EmployerSignalCapabilitiesSchema, EmployerSignalSearchRequestSchema, EmployerSignalSearchResultSchema,
   createLocalGazetteerProvider, createGeocodingTool, type GeocodingProvider, type MapReferenceProvider,
   locallyMatchesSourceScope as locallyMatches, countSourceScopeMatches,
   type SourceAdapter, type SourcePage, type SourceTransport, type CareerWebSearchProvider,
@@ -21,6 +22,7 @@ import { RepositoryError, type JobRepository } from "./repository.js";
 import { DEFAULT_OWNER_ID, DiscoveryLeadSchema, ImportReceiptSchema, SyncRunSchema, resolveOwnerId, type PublicRunSummary } from "./repository-schema.js";
 import { projectSourcePage, sourceProjectionSelection } from "./projection.js";
 import { createBackgroundJobWatch } from "./background-job-watch.js";
+import { createEmployerSignalBinding, createEmployerSignalGate } from "./employer-signals.js";
 import { createOfficialJobDiscoveryTools } from "./official-job-discovery.js";
 import { createPhoneCardsTools } from "./phone-cards.js";
 import { createReviewedCardsTools } from "./reviewed-cards.js";
@@ -87,6 +89,8 @@ export type JobApplicationOptions = {
   mapReferenceProvider?: MapReferenceProvider;
   /** Host-only web search; requests cannot install providers or select their endpoints. */
   careerWebSearchProvider?: CareerWebSearchProvider;
+  /** Interactive discovery only. Never shared with background watches or automatic website discovery. */
+  employerSignals?: "bing-rss";
   /** Dynamic official job pages always use public-address-pinned direct transport. */
   officialJobDetailTransport?: SourceTransport;
   officialJobPageRenderer?: import("@better-me/source-adapters").OfficialJobDiscoveryExecution["renderPublicPage"];
@@ -170,6 +174,8 @@ export function createJobApplication(options: JobApplicationOptions) {
     return tool;
   }
   const detailTransport = options.officialJobDetailTransport ?? createControlledSourceTransport({ allowFakeIp: false, timeoutMs: 5000 });
+  const withSignalBudget = createEmployerSignalGate();
+  const signalBinding = createEmployerSignalBinding(options);
   const jobWatch = options.backgroundEnrichment !== false && options.jobWatchDatabasePath ? createBackgroundJobWatch({
     databasePath: options.jobWatchDatabasePath, repository, transport, detailTransport, searchProvider: options.careerWebSearchProvider,
   }) : undefined;
@@ -402,6 +408,20 @@ export function createJobApplication(options: JobApplicationOptions) {
     defineTool({ name: "sources.discover", version: 1, description: "按已启用的发现端点策略搜索来源候选；候选不自动启用或变成岗位。", effect: "external-read",
       inputSchema: z.object({ sourceId: EntityIdSchema, request: DiscoverSourceCandidatesInputSchema }).strict(), outputSchema: SourceDiscoveryPageSchema,
       execute: (input, context) => guarded(async () => discoverSourceCandidates(input.request, await discoveryExecution(input.sourceId, context))),
+    }),
+    defineTool({ name: "companies.employer-signal-capabilities", version: 1, description: "只读查看本机雇主线索搜索能力，不联网检测。", effect: "read-index",
+      inputSchema: emptyInput, outputSchema: EmployerSignalCapabilitiesSchema,
+      execute: (_input, context) => guarded(async () => { context.throwIfCancelled(); return signalBinding().capability; }),
+    }),
+    defineTool({ name: "companies.employer-signals", version: 1, description: "按本次同意的公开词搜索雇主线索。只返回未核实的标题、摘要与链接，不访问结果页或写入岗位。", effect: "external-read",
+      inputSchema: EmployerSignalSearchRequestSchema, outputSchema: EmployerSignalSearchResultSchema,
+      execute: ({ revision, ...input }, context) => guarded(async () => {
+        const { capability, target } = signalBinding();
+        if (revision !== capability.revision) throw new ToolError("stale-version");
+        return withSignalBudget(() => searchEmployerSignals(input, {
+          source: nameOnlyDiscoverySource, context: { ...context, observedAt: now() }, transport, ...target,
+        }));
+      }),
     }),
     defineTool({ name: "companies.discovery-capabilities", version: 1, description: "只读查看宿主是否配置企业招聘搜索能力，不联网检测、不返回服务端点或凭据。", effect: "read-index",
       inputSchema: emptyInput, outputSchema: CompanyCareerDiscoveryCapabilitiesSchema,

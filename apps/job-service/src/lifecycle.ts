@@ -27,9 +27,11 @@ export type JobServiceConfig = {
   dns?: JobServiceDnsMode;
   proxy?: string;
   careerSearch?: CareerWebSearchConfig;
+  employerSignals?: "bing-rss";
   officeGeocoder?: OfficeGeocoderConfig;
 };
-export type ValidatedJobServiceConfig = Required<Omit<JobServiceConfig, "careerSearch" | "officeGeocoder" | "proxy">> & Pick<JobServiceConfig, "careerSearch" | "officeGeocoder" | "proxy">;
+type OptionalProviders = "careerSearch" | "officeGeocoder" | "proxy" | "employerSignals";
+export type ValidatedJobServiceConfig = Required<Omit<JobServiceConfig, OptionalProviders>> & Pick<JobServiceConfig, OptionalProviders>;
 export function validateJobServiceConfig(config: JobServiceConfig): ValidatedJobServiceConfig {
   if (typeof config.dataDirectory !== "string" || !isAbsolute(config.dataDirectory) || config.dataDirectory.includes("\0")) throw new LocalJobServiceError("invalid-config", "Choose an explicit absolute data directory.");
   const host = config.host ?? "127.0.0.1";
@@ -37,6 +39,7 @@ export function validateJobServiceConfig(config: JobServiceConfig): ValidatedJob
   const dns = config.dns ?? "system";
   if (config.proxy !== undefined && !isValidProxySetting(config.proxy)) throw new LocalJobServiceError("invalid-config", "Invalid proxy configuration. Choose auto, direct, or an HTTP(S) proxy URL.");
   const careerSearch = config.careerSearch === undefined ? undefined : CareerWebSearchConfigSchema.safeParse(config.careerSearch);
+  if (config.employerSignals !== undefined && config.employerSignals !== "bing-rss") throw new LocalJobServiceError("invalid-config", "Unsupported interactive employer search provider.");
   if (careerSearch && !careerSearch.success) throw new LocalJobServiceError("invalid-config", "Invalid career search configuration. Choose a supported provider and its permitted endpoint options.");
   const officeGeocoder = config.officeGeocoder === undefined ? undefined : OfficeGeocoderConfigSchema.safeParse(config.officeGeocoder);
   if (officeGeocoder && !officeGeocoder.success) throw new LocalJobServiceError("invalid-config", "Office geocoding supports nominatim or amap only.");
@@ -48,7 +51,9 @@ export function validateJobServiceConfig(config: JobServiceConfig): ValidatedJob
       if (!["http:", "https:"].includes(parsed.protocol) || parsed.origin !== origin || parsed.username || parsed.password || parsed.hostname.includes("*")) throw new Error();
     } catch { throw new LocalJobServiceError("invalid-config", "UI origins must be exact HTTP(S) origins without a path or wildcard."); }
   }
-  return { dataDirectory: resolve(config.dataDirectory), host, port, allowedOrigins: [...new Set(config.allowedOrigins)], dns, ...(config.proxy !== undefined ? { proxy: config.proxy } : {}), ...(careerSearch?.success ? { careerSearch: careerSearch.data } : {}), ...(officeGeocoder?.success ? { officeGeocoder: officeGeocoder.data } : {}) };
+  return { dataDirectory: resolve(config.dataDirectory), host, port, allowedOrigins: [...new Set(config.allowedOrigins)], dns,
+    ...(config.employerSignals ? { employerSignals: config.employerSignals } : {}),
+    ...(config.proxy !== undefined ? { proxy: config.proxy } : {}), ...(careerSearch?.success ? { careerSearch: careerSearch.data } : {}), ...(officeGeocoder?.success ? { officeGeocoder: officeGeocoder.data } : {}) };
 }
 
 const LOCK_NAME = ".job-service.lock";

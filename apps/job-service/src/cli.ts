@@ -18,6 +18,7 @@ Options:
   --dns <provider>       system (default), auto (Fake-IP DoH fallback), or google-doh; applies only inside this service.
   --proxy <mode>         direct (default), auto, or an HTTP(S) proxy URL; applies only inside this service.
   --career-search <id>   Optional duckduckgo-html or searxng; disabled by default.
+  --employer-signals <id>  Optional bing-rss for consented one-off reads only. A configured career search takes priority.
   --career-search-endpoint <https-url>  Required only for searxng; no API keys are supported.
   --office-geocoder <id> Optional nominatim or amap address lookup; disabled by default, explicit per-address queries only.
   --amap-key <key>       Optional AMap Web Service key for the amap provider.
@@ -37,7 +38,7 @@ export function parseJobServiceArgs(args: readonly string[]): { help: true } | {
   if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) return { help: true };
   const values = new Map<string, string>();
   const origins: string[] = [];
-  const supported = new Set(["--data-dir", "--origin", "--host", "--port", "--dns", "--proxy", "--career-search", "--career-search-endpoint", "--office-geocoder", "--amap-key"]);
+  const supported = new Set(["--data-dir", "--origin", "--host", "--port", "--dns", "--proxy", "--career-search", "--career-search-endpoint", "--employer-signals", "--office-geocoder", "--amap-key"]);
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index]!;
     const value = args[index + 1];
@@ -47,6 +48,8 @@ export function parseJobServiceArgs(args: readonly string[]): { help: true } | {
   const rawPort = values.get("--port");
   if (rawPort !== undefined && (!/^\d+$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535)) throw new LocalJobServiceError("invalid-config", "The CLI port must be an integer from 1 to 65535.");
   const careerProvider = values.get("--career-search"), careerEndpoint = values.get("--career-search-endpoint");
+  const employerSignals = values.get("--employer-signals");
+  if (employerSignals !== undefined && employerSignals !== "bing-rss") throw new LocalJobServiceError("invalid-config", "Interactive employer search supports bing-rss only.");
   if (careerProvider !== undefined && !["duckduckgo-html", "searxng"].includes(careerProvider)
     || careerEndpoint !== undefined && careerProvider !== "searxng") throw new LocalJobServiceError("invalid-config", "Career search supports duckduckgo-html or searxng; only searxng accepts an endpoint.");
   const careerSearch: JobServiceConfig["careerSearch"] = careerProvider === "duckduckgo-html" ? { provider: "duckduckgo-html" }
@@ -64,6 +67,7 @@ export function parseJobServiceArgs(args: readonly string[]): { help: true } | {
     dns: (values.get("--dns") ?? "system") as JobServiceConfig["dns"],
     ...(proxy !== undefined ? { proxy } : {}),
     ...(careerSearch ? { careerSearch } : {}),
+    ...(employerSignals ? { employerSignals } : {}),
     ...(officeProvider === "nominatim" ? { officeGeocoder: { provider: "nominatim" as const } } : {}),
     ...(officeProvider === "amap" ? { officeGeocoder: { provider: "amap" as const, ...(amapKey ? { key: amapKey } : {}) } } : {}),
   });

@@ -111,7 +111,7 @@ function createLane(config: RuntimeConfig, onFailure: () => void, spawn: SpawnWo
 
 /** Single writer + independent WAL read lane; neither runs CPU work on HTTP. */
 export async function startJobApplicationRuntime(config: Omit<RuntimeConfig, "readOnly" | "warmSnapshotWhenIdle" | "recoverInterruptedRuns">, spawn = spawnWorker) {
-  const { officeGeocoder: _office, careerSearch: _career, ...readConfig } = config.config;
+  const { officeGeocoder: _office, careerSearch: _career, employerSignals: _signals, ...readConfig } = config.config;
   type Lane = ReturnType<typeof createLane>;
   type Slot = { lane?: Lane; failures: number; restartTimer?: NodeJS.Timeout };
   const writerSlot: Slot = { failures: 0 };

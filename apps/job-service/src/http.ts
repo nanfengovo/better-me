@@ -160,6 +160,8 @@ const ROUTES: Array<{ method: string; path: RegExp; tool: string; key?: string }
   { method: "POST", path: /^\/api\/v1\/sources$/, tool: "sources.register" },
   { method: "POST", path: /^\/api\/v1\/sources\/discover$/, tool: "sources.discover" },
   { method: "POST", path: /^\/api\/v1\/companies\/discover-careers$/, tool: "companies.discover-careers" },
+  { method: "GET", path: /^\/api\/v1\/companies\/employer-signals$/, tool: "companies.employer-signal-capabilities" },
+  { method: "POST", path: /^\/api\/v1\/companies\/employer-signals$/, tool: "companies.employer-signals" },
   { method: "GET", path: /^\/api\/v1\/companies\/discovery-capabilities$/, tool: "companies.discovery-capabilities" },
   { method: "POST", path: /^\/api\/v1\/companies\/controllers\/preview$/, tool: "companies.preview-controller-override" },
   { method: "POST", path: /^\/api\/v1\/companies\/controllers\/confirm$/, tool: "companies.confirm-controller-override" },
@@ -468,7 +470,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
       let input: Record<string, unknown> = {};
       if (request.method === "POST") {
         if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers["content-type"] ?? "")) return send(response, 415, { error: "json-required" });
-        input = await readBody(request, maxBytes);
+        input = await readBody(request, route.tool === "companies.employer-signals" ? Math.min(maxBytes, 2048) : maxBytes);
       }
       if (route.key) {
         const identifier = decodeURIComponent(route.path.exec(url.pathname)![1]!);
@@ -497,7 +499,9 @@ export function createJobHttpServer(options: JobHttpOptions) {
       const context: TrustedToolContext = {
         requestId, signal: cancellation.signal, actorScope,
         allowedEffects: ["read-index", "external-read", "local-write"],
-        budget: { requests: route.tool === "jobs.discover-official" ? 144 : 80, bytes: toolResponseBudgetBytes(route.tool), timeoutMs: 120_000 },
+        budget: route.tool === "companies.employer-signals"
+          ? { requests: 8, bytes: 3 * 1024 * 1024, timeoutMs: 15_000 }
+          : { requests: route.tool === "jobs.discover-official" ? 144 : 80, bytes: toolResponseBudgetBytes(route.tool), timeoutMs: 120_000 },
         ...(typeof key === "string" ? { idempotencyKey: key } : {}),
       };
       const negotiatedBrowse = route.tool === "jobs.browse" ? negotiateEncoding(request.headers["accept-encoding"]) : null;

@@ -27,5 +27,6 @@ export function configuredApplicationOptions(config: JobServiceConfig, repositor
     ...(config.officeGeocoder?.provider === "nominatim" ? { officeAddressProvider: createNominatimOfficeProvider(transport) } : {}),
     ...(config.officeGeocoder?.provider === "amap" ? { officeAddressProvider: createAmapOfficeProvider(transport, { key: config.officeGeocoder.key, dataDirectory: config.dataDirectory }) } : {}),
     ...(config.careerSearch ? { careerWebSearchProvider: createCareerWebSearchProvider(config.careerSearch) } : {}),
+    ...(config.employerSignals ? { employerSignals: config.employerSignals } : {}),
   } satisfies Parameters<typeof createJobApplication>[0];
 }
