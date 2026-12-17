@@ -1,4 +1,5 @@
 /** @jsxRuntime automatic */
+import { useEffect, useRef } from "react";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { StudioRuntimeIcon } from "../StudioRuntimeIcon";
 import type { AgentKernelConfig } from "./AutopilotAgentSprites";
@@ -15,6 +16,7 @@ export interface PositionedStudioCard {
 }
 
 export interface AutopilotRingNodesProps {
+  active?: boolean;
   theme: "light" | "dark";
   t: UiTranslator;
   runtimeReady: boolean;
@@ -28,6 +30,7 @@ export interface AutopilotRingNodesProps {
 }
 
 export function AutopilotRingNodes({
+  active = true,
   theme,
   t,
   runtimeReady,
@@ -39,6 +42,43 @@ export function AutopilotRingNodes({
   nodeStageStatuses,
   onSelectNode,
 }: AutopilotRingNodesProps) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const currentId = positionedCards.find(card => card.isSpotlight)?.node.id;
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!active || !track || consoleExpanded || !currentId) return;
+    // Keep the desktop grid off the forced-layout path. For a scrollable
+    // container, coalesce selection and resize and only move a clipped card.
+    let frame = 0;
+    const scheduleReveal = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        if (typeof track.scrollTo !== "function") return;
+        const width = track.clientWidth;
+        const height = track.clientHeight;
+        const vertical = track.scrollHeight > height + 1;
+        if (!width || (!vertical && track.scrollWidth <= width + 1)) return;
+        const card = track.querySelector<HTMLElement>('[aria-pressed="true"]');
+        if (!card) return;
+        const viewport = track.getBoundingClientRect();
+        const rect = card.getBoundingClientRect();
+        if (vertical ? rect.top >= viewport.top + 1 && rect.bottom <= viewport.bottom - 1
+          : rect.left >= viewport.left + 1 && rect.right <= viewport.right - 1) return;
+        const offset = vertical
+          ? rect.top - viewport.top + (rect.height - height) / 2
+          : rect.left - viewport.left + (rect.width - width) / 2;
+        track.scrollTo(vertical ? { top: track.scrollTop + offset } : { left: track.scrollLeft + offset });
+      });
+    };
+    scheduleReveal();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleReveal);
+    observer?.observe(track);
+    return () => {
+      observer?.disconnect();
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [active, consoleExpanded, currentId]);
   return (
     <>
       <div
@@ -55,7 +95,7 @@ export function AutopilotRingNodes({
         </div>
       </div>
 
-      <div className="studio-nodes-track" role="region" aria-label={t("20 节点工序轨道", "20-node pipeline track")}>
+      <div ref={trackRef} className="studio-nodes-track" role="region" aria-label={t("20 节点工序轨道", "20-node pipeline track")}>
         {positionedCards.map(({ node, nodeIndex, slot, isSpotlight }) => {
           const stageStatus = nodeStageStatuses[nodeIndex] ?? "idle";
           return (
@@ -67,12 +107,8 @@ export function AutopilotRingNodes({
               data-node-id={node.id}
               data-stage-status={stageStatus}
               aria-label={t(`打开 ${node.code} ${node.name}`, `Open ${node.code} ${node.name}`)}
-              onClick={(e) => {
-                onSelectNode(nodeIndex);
-                if (typeof e.currentTarget.scrollIntoView === "function" && typeof window !== "undefined" && window.innerWidth <= 820) {
-                  e.currentTarget.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-                }
-              }}
+              onClick={() => onSelectNode(nodeIndex)}
+              title={node.name + " · " + node.sub}
               style={{
                 gridRowStart: slot.row,
                 gridColumnStart: slot.col,
@@ -101,7 +137,7 @@ export function AutopilotRingNodes({
                   {node.code}
                 </span>
                 <span
-                  className={`font-sans text-[11.5px] font-semibold tracking-[-0.01em] truncate ${
+                  className={`studio-node-title font-sans text-[11.5px] font-semibold tracking-[-0.01em] truncate ${
                     isSpotlight
                       ? theme === "light"
                         ? "text-[#0B5CAB] font-bold"
@@ -115,7 +151,7 @@ export function AutopilotRingNodes({
                 </span>
               </div>
 
-              <div className="my-0.5">
+              <div className="studio-node-summary my-0.5">
                 <div className={`font-sans text-[10px] truncate ${theme === "light" ? "text-slate-500" : "text-slate-400"}`}>
                   {node.sub}
                 </div>

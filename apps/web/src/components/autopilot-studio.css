@@ -7,8 +7,10 @@
 @import "./autopilot/styles/studio-responsive.css";
 
 .studio-workshop {
-  container-type: inline-size;
+  container-type: size;
   container-name: studio;
+  /* The phone shell can be content-sized; retain a useful workspace there. */
+  contain-intrinsic-block-size: clamp(280px, 100dvh - 176px, 1000px);
   --ap-tone-1: #111824;
   --ap-tone-2: #334155;
   --ap-tone-3: #162438;
@@ -149,8 +151,8 @@ html .studio-workshop[data-theme="light"] {
 .studio-dock__status > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .studio-dock__modes { justify-content: center; flex-shrink: 0; }
 .studio-dock__controls { justify-content: flex-end; flex-shrink: 0; }
-@media (min-width: 941px) {
-  .studio-dock { padding-right: 124px !important; }
+@container studio (min-width: 1121px) {
+  .studio-dock { padding-right: 124px; }
 }
 
 /* Mobile & Sidebar-Narrowed Snap-Scroll Track */

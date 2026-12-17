@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 import type { FactBase, ProjectedResume, LlmConfig } from "@better-me/core";
 import useSWR from "swr";
 import type { InstalledMicroApp } from "../lib/micro-app-registry";
@@ -52,6 +52,8 @@ export {
   type JobPipelineItem,
 };
 
+const EMPTY_OPPORTUNITIES: Opportunity[] = [];
+
 export type AutopilotStudioWorkspaceProps = {
   active?: boolean;
   llmConfig?: LlmConfig;
@@ -73,24 +75,39 @@ export function AutopilotStudioWorkspace(props: AutopilotStudioWorkspaceProps) {
   const active = props.active ?? true;
   const ownerId = currentPrincipal()?.id;
   const libraryKey = ownerId ? ["studio:opportunity-library", ownerId] : "studio:opportunity-library";
-  const { data: libraryState, mutate } = useSWR(active ? libraryKey : null, () => readOpportunityLibrary(), { refreshInterval: 5_000 });
+  // Retain the current owner's snapshot while hidden instead of toggling
+  // through empty jobs and rebuilding the entire visible workbench.
+  const isPaused = () => !active;
+  const { data: libraryState, mutate } = useSWR(libraryKey, () => readOpportunityLibrary(), {
+    refreshInterval: active ? 5_000 : 0,
+    isPaused,
+  });
   const staticPreview = isStaticPublicPreview();
   const { data: kernelTelemetry, mutate: mutateTelemetry } = useSWR(
-    active && ownerId && !staticPreview ? ["studio:kernel-telemetry", ownerId] : null,
+    ownerId && !staticPreview ? ["studio:kernel-telemetry", ownerId] : null,
     ([, summaryOwner]) => fetchAutopilotKernelTelemetry(summaryOwner),
-    { refreshInterval: 8_000 },
+    { refreshInterval: active ? 8_000 : 0, isPaused },
   );
+  const wasHidden = useRef(false);
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      wasHidden.current = true;
+      return;
+    }
     const sync = () => { void mutate(); void mutateTelemetry(); };
+    // A return should restore controls on the cached render, not compete
+    // with refresh work on the same frame. A quick switch cancels the refresh.
+    const resumeRefresh = wasHidden.current ? window.setTimeout(sync, 200) : undefined;
+    wasHidden.current = false;
     window.addEventListener("betterme:opportunities-updated", sync);
     window.addEventListener("storage", sync);
     return () => {
+      if (resumeRefresh !== undefined) window.clearTimeout(resumeRefresh);
       window.removeEventListener("betterme:opportunities-updated", sync);
       window.removeEventListener("storage", sync);
     };
   }, [active, mutate, mutateTelemetry]);
-  const jobs = libraryState?.library?.jobs ?? [];
+  const jobs = libraryState?.library?.jobs ?? EMPTY_OPPORTUNITIES;
   return (
     <AutopilotWorkbenchPrototype
       {...props}
@@ -112,7 +129,7 @@ export function AutopilotWorkbenchPrototype({
   projectedResume,
   targetQuery: _targetQuery = "",
   initialOpportunityId,
-  opportunities = [],
+  opportunities = EMPTY_OPPORTUNITIES,
   loadingOpportunities = false,
   opportunityError = "",
   kernelTelemetry = EMPTY_AUTOPILOT_TELEMETRY,
@@ -135,11 +152,7 @@ export function AutopilotWorkbenchPrototype({
   const isHappyDom = typeof navigator !== "undefined" && /HappyDOM/i.test(navigator.userAgent || "");
   const [ringAwake, setRingAwake] = useState(() => isHappyDom || typeof window === "undefined");
   useEffect(() => {
-    if (!active) {
-      if (!isHappyDom) setRingAwake(false);
-      return;
-    }
-    if (ringAwake || isHappyDom || typeof window === "undefined") return;
+    if (!active || ringAwake || isHappyDom || typeof window === "undefined") return;
     const raf = window.requestAnimationFrame(() => {
       startTransition(() => setRingAwake(true));
     });
@@ -175,10 +188,8 @@ export function AutopilotWorkbenchPrototype({
     );
   };
 
-  if (active === false) {
-    return <div data-theme={theme} className="studio-workshop" hidden aria-hidden="true" />;
-  }
-
+  // The KeepAliveSlot controls immediate visibility; active pauses effects
+  // without tearing down the 20-node DOM on each switch.
   return (
     <div
       style={{
@@ -210,13 +221,13 @@ export function AutopilotWorkbenchPrototype({
 
       <header className="studio-topbar relative z-30 px-4 pt-2 pb-1 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div style={{ backgroundColor: "var(--ap-tone-31)", borderColor: "var(--ap-tone-32)" }} className={`h-9 px-2.5 rounded-full border flex items-center gap-2 shrink-0 backdrop-blur-md ${theme === "light" ? "shadow-[0_1px_3px_rgba(15,23,42,0.05),inset_0_1px_0_rgba(255,255,255,0.95)]" : "shadow-[0_4px_14px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.1)]"}`}>
+          <div style={{ backgroundColor: "var(--ap-tone-31)", borderColor: "var(--ap-tone-32)" }} title={st.operatorName} className={`studio-operator h-9 px-2.5 rounded-full border flex items-center gap-2 shrink-0 backdrop-blur-md ${theme === "light" ? "shadow-[0_1px_3px_rgba(15,23,42,0.05),inset_0_1px_0_rgba(255,255,255,0.95)]" : "shadow-[0_4px_14px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.1)]"}`}>
             <div style={{ borderColor: currentAgent.primaryHex }} className="w-6 h-6 rounded-full bg-[#0B121D] border-[1.5px] flex items-center justify-center relative shrink-0">
               <span className="font-sans font-bold text-[10.5px] text-white leading-none">{/[\u4e00-\u9fff]/.test(st.operatorName.slice(0, 1)) ? st.operatorName.slice(0, 1) : st.operatorName.slice(0, 2).toUpperCase()}</span>
               <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-[1.5px] ring-[#0B121D]" />
             </div>
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className={`text-[12px] font-semibold tracking-[-0.01em] whitespace-nowrap ${theme === "light" ? "text-slate-900" : "text-white"}`}>{st.operatorName}</span>
+              <span className={`studio-operator-name text-[12px] font-semibold tracking-[-0.01em] whitespace-nowrap ${theme === "light" ? "text-slate-900" : "text-white"}`}>{st.operatorName}</span>
               <span className={`hidden 2xl:inline text-[11px] truncate max-w-[140px] ${theme === "light" ? "text-slate-500" : "text-slate-400"}`}>· {st.operatorRole}</span>
               <span className={`px-1.5 py-[1px] rounded-full border text-[9.5px] font-mono font-semibold tabular-nums whitespace-nowrap ${theme === "light" ? "bg-emerald-50 text-emerald-700 border-emerald-200/90" : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"}`}>FactBase {st.claimCount}</span>
             </div>
@@ -278,9 +289,10 @@ export function AutopilotWorkbenchPrototype({
 
       <section aria-label={t("工坊主视图", "Studio stage")} className="studio-stage relative z-10 flex-1 min-h-0 w-full px-3 pt-1.5 pb-1 flex items-center justify-center">
         {st.workspaceMode === "studio" && (
-          <div className="studio-ring-grid relative w-full h-full max-w-[1580px] grid grid-cols-6 grid-rows-6 gap-2">
+          <div className="studio-ring-grid relative w-full h-full max-w-[2560px] grid grid-cols-6 grid-rows-6 gap-2">
             {ringAwake && (
               <AutopilotRingNodes
+                active={active}
                 theme={theme}
                 t={t}
                 runtimeReady={runtimeReady}
@@ -346,7 +358,7 @@ export function AutopilotWorkbenchPrototype({
                 </div>
               </div>
 
-              <div className="flex-1 min-h-0 overflow-y-auto p-3.5 font-sans text-xs leading-relaxed">
+              <div className="studio-console-content flex-1 min-h-0 overflow-y-auto p-3.5 font-sans text-xs leading-relaxed">
                 {st.terminalTab === "terminal" ? (
                   <AutopilotFlowView
                     theme={theme} t={t} currentAgent={currentAgent} resolvedAgent={resolvedAgent}
@@ -377,7 +389,7 @@ export function AutopilotWorkbenchPrototype({
                 )}
               </div>
 
-              <div style={{ backgroundColor: "var(--ap-tone-35)", borderColor: "var(--ap-tone-36)" }} className={`min-h-8 py-1.5 px-3 sm:px-4 border-t flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[10px] shrink-0 ${theme === "light" ? "text-slate-600" : "text-slate-400"}`}>
+              <div style={{ backgroundColor: "var(--ap-tone-35)", borderColor: "var(--ap-tone-36)" }} className={`studio-console-footer min-h-8 py-1.5 px-3 sm:px-4 border-t flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-[10px] shrink-0 ${theme === "light" ? "text-slate-600" : "text-slate-400"}`}>
                 <div className="flex items-center gap-2 min-w-0">
                   <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${st.autoLoopPlaying ? "bg-emerald-400 animate-pulse" : "bg-cyan-500"}`} />
                   <span className="truncate">{activeJob ? t(`当前目标：${activeJob.company} · ${activeJob.role}`, `Active target: ${activeJob.company} · ${activeJob.role}`) : t("未选定目标岗位 · ←/→ 切换节点 · Space 巡览工序", "No target job selected · ←/→ step nodes · Space to preview")}</span>
@@ -394,7 +406,7 @@ export function AutopilotWorkbenchPrototype({
           </div>
         )}
 
-        {(st.workspaceMode === "space3d" || st.workspaceMode === "split") && (
+        {active && (st.workspaceMode === "space3d" || st.workspaceMode === "split") && (
           <AutopilotVault3DView
             theme={theme} t={t} jobs={jobs} currentAgent={currentAgent}
             onAnalyzeOpportunity={onAnalyzeOpportunity} onOpenOpportunity={onOpenOpportunity} onOpenOpportunitySources={onOpenOpportunitySources}

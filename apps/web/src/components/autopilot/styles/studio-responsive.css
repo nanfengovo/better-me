@@ -2,6 +2,21 @@
  * Autopilot Studio Workspace — Container Queries, Mobile & Reduced Motion
  * ───────────────────────────────────────────────────────────────────────────── */
 
+/* A short window must still be able to scroll to the process track and console. */
+.studio-workshop {
+  overflow-y: auto;
+}
+.studio-workshop > .studio-stage {
+  min-height: 420px;
+}
+.studio-operator {
+  max-width: 100%;
+}
+.studio-operator-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 @container console (max-width: 680px) {
   .studio-console-agent-suffix,
   .studio-console-status-pill {
@@ -55,9 +70,16 @@
 }
 
 @container console (max-width: 440px) {
-  .studio-console-agent-base { display: none !important; }
+  .studio-agent-trigger > :not(.studio-runtime-icon) { display: none; }
   .studio-console-topbar { padding-inline: 8px !important; gap: 4px !important; }
-  .studio-agent-trigger { padding: 4px 5px !important; }
+  .studio-agent-trigger {
+    flex: none;
+    width: 36px;
+    min-height: 36px;
+    justify-content: center;
+  }
+  .studio-console-tab-group > button { min-height: 32px; }
+  .studio-console-vault-btn { min-height: 36px; }
   .studio-central-console .grid.grid-cols-2:not(.sm\:grid-cols-4) {
     grid-template-columns: minmax(0, 1fr) !important;
   }
@@ -67,6 +89,11 @@
     padding: 8px 6px !important;
     overflow-wrap: anywhere;
   }
+}
+
+@container console (max-width: 356px) {
+  .studio-console-tab-group > button > svg,
+  .studio-console-vault-btn:not(.studio-console-expand-btn) > svg { display: none; }
 }
 
 @container studio (max-width: 1120px) {
@@ -93,6 +120,20 @@
   .studio-workshop .studio-chamber-rail { justify-content: flex-end !important; }
 }
 
+/* The dock must follow the window, not Tailwind's viewport-based xl/2xl. */
+@container studio (max-width: 1400px) {
+  .studio-dock__modes > :first-child,
+  .studio-dock .studio-dock-microapps,
+  .studio-topbar > :first-child > span[aria-hidden] { display: none; }
+}
+@container studio (max-width: 1120px) {
+  .studio-topbar-queue-item { max-width: 88px; overflow: hidden; text-overflow: ellipsis; }
+  .studio-topbar-actions { min-width: 0; }
+  .studio-topbar-queue { min-width: 0; }
+  .studio-operator { flex-shrink: 1; }
+  .studio-vault .studio-vault-list { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); }
+}
+
 @container studio (max-width: 960px) {
   .studio-topbar-title,
   .studio-live-summary,
@@ -102,9 +143,9 @@
   .studio-dock__status { flex: 1 1 auto !important; }
 }
 
-@container studio (max-width: 840px) {
+@container studio (max-width: 900px) or (max-height: 555px) {
   .studio-conveyor-toggle { display: none !important; }
-  .studio-workshop { overflow: hidden !important; }
+  .studio-workshop > .studio-stage { min-height: 320px; }
   .studio-topbar { padding: 8px 10px 4px !important; }
   .studio-topbar-queue-item { display: none !important; }
   .studio-stage { padding: 4px 10px 4px !important; overflow: hidden !important; align-items: stretch !important; }
@@ -137,8 +178,8 @@
     grid-column: auto !important;
     flex: 0 0 154px !important;
     width: 154px !important;
-    height: 86px !important;
-    scroll-snap-align: start !important;
+    height: 94px !important;
+    scroll-snap-align: center !important;
     padding: 7px 8px !important;
   }
   .studio-workshop .studio-chamber { height: 40px !important; }
@@ -151,7 +192,11 @@
     min-height: 0 !important;
     border-radius: 16px !important;
   }
-  .studio-console-expand-btn { display: none !important; }
+  .studio-nodes-track:not(:has([data-node-id]:not([hidden]))) { display: none !important; }
+
+  .studio-dock .studio-dock__modes,
+  .studio-dock .studio-dock-microapps { display: none; }
+  .studio-dock .studio-mobile-hud-btn { display: inline-flex; }
   .studio-dock { padding: 4px 10px max(6px, env(safe-area-inset-bottom)) !important; }
   .studio-dock__status { display: none !important; }
   .studio-dock__controls { width: 100% !important; justify-content: space-between !important; }
@@ -159,29 +204,121 @@
 
 @container studio (max-width: 560px) {
   .studio-topbar { padding: 6px 8px 4px !important; gap: 6px !important; }
-  .studio-topbar > div:first-child > div:first-child { padding-inline: 6px 8px !important; gap: 6px !important; }
-  .studio-topbar > div:first-child > div:first-child span.rounded-full.font-mono { display: none !important; }
-  .studio-topbar > div:first-child > div:first-child > div:last-child > span:first-child {
-    max-width: 72px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .studio-topbar > div:first-child { flex: 1 1 0; min-width: 40px; }
+  .studio-operator {
+    padding-inline: 6px 8px !important;
+    gap: 6px !important;
   }
+  .studio-operator span.rounded-full.font-mono { display: none !important; }
+  .studio-operator-name { max-width: 72px; }
   .studio-topbar-actions > button.studio-header-btn:not(.studio-header-icon-btn):has(span) {
     width: 36px !important;
     padding: 0 !important;
     justify-content: center !important;
   }
   .studio-topbar-actions > button.studio-header-btn:not(.studio-header-icon-btn) > span { display: none !important; }
-  .studio-topbar-queue { padding-inline: 4px !important; max-width: 100%; }
+  .studio-topbar-actions { flex-shrink: 1; min-width: 0; }
+  .studio-topbar-queue { padding-inline: 4px !important; max-width: 100%; min-width: 0; }
+  .studio-topbar-connect-btn { white-space: normal; line-height: 1.2; min-height: 36px; }
   .studio-topbar-queue:not(:has(.studio-topbar-queue-item)) { padding-inline: 0 !important; }
   .studio-topbar-queue > button { padding-inline: 10px !important; font-size: 11px !important; }
   .studio-stage { padding: 4px 8px 4px !important; }
 }
 
+@container studio (max-width: 359px) {
+  .studio-operator > div:last-child { display: none; }
+}
+
+/* Short desktop windows: make space for the diagram before it is squeezed
+   below the height of its caption/status. Keep the description in the title. */
+@container studio (min-width: 901px) and (min-height: 556px) and (max-height: 759px) {
+  .studio-ring-grid { gap: 5px; }
+  .studio-node-card { padding: 6px; }
+  .studio-node-summary { display: none; }
+  .studio-node-card .studio-chamber {
+    height: clamp(34px, 16cqh - 56px, 48px);
+    padding-block: 2px;
+  }
+  .studio-node-card .studio-chamber svg { max-height: 100%; }
+}
+
+@container studio (min-width: 1580px) and (min-height: 800px) {
+  .studio-ring-grid { gap: clamp(9px, .6cqw, 16px); }
+  .studio-node-card { padding: clamp(9px, .65cqw, 12px); }
+  .studio-node-title { font-size: clamp(12px, .75cqw, 15px); }
+  .studio-node-summary > div { font-size: clamp(11px, .65cqw, 13px); }
+  .studio-node-card .studio-chamber { height: clamp(44px, 6cqh, 72px); }
+  .studio-node-card .studio-chamber svg { height: 100%; }
+  .studio-node-card .studio-chamber-tag { font-size: 9px; }
+  .studio-console-content { padding: clamp(16px, 1cqw, 22px); }
+}
+
+@container studio (max-width: 900px) or (max-height: 555px) {
+  .studio-dock .studio-dock__panel { min-width: 0; }
+  .studio-workshop .studio-console-content { padding: 10px; }
+  .studio-console-footer { padding: 5px 10px; }
+  .studio-dock button { min-height: 36px; }
+  .studio-dock-step-btn { min-width: 36px; }
+  .studio-console-expand-btn { min-width: 36px; min-height: 36px; }
+  .studio-vault { padding: 8px; }
+  .studio-vault button { min-height: 40px; white-space: normal; }
+}
+
+/* On a low landscape screen, put the node rail beside the console, not
+   above it. The rail and console scroll independently. */
+@container studio (min-width: 600px) and (max-height: 460px) {
+  .studio-workshop > .studio-stage { min-height: 192px; }
+  .studio-workshop .studio-ring-grid { flex-direction: row !important; }
+  .studio-workshop .studio-ring-grid .studio-nodes-track {
+    flex-direction: column;
+    width: clamp(146px, 22cqw, 200px);
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    scroll-snap-type: y mandatory !important;
+    padding: 2px 4px !important;
+    mask-image: none;
+  }
+  .studio-workshop .studio-ring-grid .studio-nodes-track > [data-node-id] {
+    width: 100% !important;
+    flex-basis: 94px !important;
+  }
+  .studio-ring-grid .studio-central-console { min-width: 0; }
+  .studio-console-footer > :first-child { display: none; }
+  .studio-console-footer { min-height: 24px; padding-block: 2px; }
+  .studio-topbar { padding-block: 3px !important; }
+  .studio-workshop .studio-dock { padding-block: 3px !important; }
+  .studio-workshop .studio-dock__panel { min-height: 40px; padding-block: 2px; }
+}
+
+@container console (max-width: 560px) {
+  .studio-console-content { overflow-wrap: anywhere; }
+  .studio-console-content .grid.sm\:grid-cols-2,
+  .studio-console-content .grid.sm\:grid-cols-4 { grid-template-columns: minmax(0, 1fr); }
+  .studio-console-topbar > :first-child { gap: 4px; }
+  .studio-console-topbar > :last-child { gap: 3px; }
+  .studio-console-footer > :first-child { display: none; }
+  .studio-console-content :is(button, textarea, input) { max-width: 100%; }
+  .studio-console-content button { white-space: normal; }
+  .studio-console-content textarea { font-size: 16px; }
+}
+
+@container console (max-width: 410px) {
+  .studio-console-vault-btn .tabular-nums { display: none; }
+  .studio-console-tab-group > button { padding-inline: 6px !important; }
+}
+
+@container studio (max-width: 460px) {
+  .studio-workshop .studio-dock { padding-inline: 6px !important; }
+  .studio-dock .studio-dock__controls { gap: 3px; padding-inline: 4px; }
+  .studio-workshop .studio-dock-pill { padding-inline: 7px; }
+  .studio-mobile-hud-btn { gap: 2px; }
+  .studio-vault-list { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (max-width: 640px) {
   .studio-workshop .studio-dock { padding: 4px 8px 6px !important; }
   .studio-workshop .studio-central-console > .overflow-y-auto {
-    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+    padding-bottom: 16px !important;
   }
   .studio-workshop .studio-dock__panel { min-height: 42px; padding: 4px 8px; }
   .studio-dock button { min-height: 36px; }
@@ -192,7 +329,6 @@
     justify-content: center;
     min-height: 38px;
   }
-  .studio-workshop .studio-stage > div > div:first-child > div:last-child { flex-wrap: wrap; }
   .studio-workshop .cyber-3d-card { min-height: 356px; }
   .studio-workshop .cyber-3d-card .cyber-card-face { padding: 14px !important; }
 }
