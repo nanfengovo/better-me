@@ -57,7 +57,9 @@ if (process.platform === "darwin" && existsSync("/usr/bin/swiftc") && existsSync
       await execFileAsync("/usr/bin/swiftc", [
         "-module-cache-path", moduleCache, "-O", "src/native/iphone-mirror-helper.swift", "-o", tmpBin,
       ], {
-        timeout: 120_000,
+        // Cold Intel CI runners can exceed the interactive two-minute budget.
+        // Keep a bounded timeout without silently omitting the signed helper.
+        timeout: process.env.CI === "true" ? 5 * 60_000 : 120_000,
         maxBuffer: 8 * 1024 * 1024,
       });
       await chmod(tmpBin, 0o755);

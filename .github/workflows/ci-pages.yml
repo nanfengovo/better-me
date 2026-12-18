@@ -213,7 +213,14 @@ jobs:
           cache: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:desktop
-      - run: pnpm desktop:build
+      - name: Build desktop and web on macOS
+        if: runner.os == 'macOS'
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: pnpm desktop:build --concurrency=2
+      - name: Build desktop and web on Windows or Linux
+        if: runner.os != 'macOS'
+        run: pnpm desktop:build
       - name: Package the native architecture without publishing
         shell: bash
         env:
