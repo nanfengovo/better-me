@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { deriveEntityId, type SourceDefinition } from "@better-me/opportunities";
+import { deriveEntityId, queryJobs, type SourceDefinition } from "@better-me/opportunities";
 import { type SourceJobRecord, type SourcePage } from "@better-me/source-adapters";
 import { openJobRepository, type JobRepository } from "../src/repository.ts";
 import { emptyDelta, OFFICIAL_DISCOVERY_SOURCE_ID, projectSourcePage, sourceProjectionSelection, type SourceProjectionOptions } from "../src/projection.ts";
@@ -317,5 +317,54 @@ test("matching source detail reuses a legacy text-only snapshot ID without rewri
     assert.equal(actual.jobs[0]!.selectedSnapshotId, legacyId);
     assert.equal(actual.observations.length, 2);
     assert.ok(actual.observations.every((item) => item.snapshotId === legacyId));
+  });
+});
+
+
+test("targeted ingestion keeps searchable JD text through compact and blank refreshes, then promotes a real detail", async () => {
+  await withRepository(async repo => {
+    const a = { ...record("jd-full", "上海"), description: "负责 AlphaTelemetry 运维。"};
+    const b = { ...record("jd-new", "上海") };
+    delete b.description;
+    const revision = (value: number) => `2026-10-18T00:0${value}:00.000Z`;
+    async function importTargeted(key: string, records: SourceJobRecord[], index: number) {
+      const run = await repo.startRun({ sourceId: source.sourceId, scope: {}, actorScope, idempotencyKey: `${key}.start` });
+      const incoming = page(records, revision(index));
+      const part = await repo.readProjectionSnapshot(await sourceProjectionSelection(source, incoming));
+      const projected = await projectSourcePage(part, source, incoming, run.runId);
+      return repo.importSnapshot(projected.delta, { actorScope, idempotencyKey: key, expectedRevision: part.revision, runId: run.runId });
+    }
+    const matches = async (text: string) => (await queryJobs(await repo.readSnapshot(), {
+      search: { text, mode: "fuzzy" }, workCountryCodes: ["CN"], workRegionGroups: [["上海"]],
+    }, { now: fixtureNow() })).totalJobs;
+
+    await importTargeted("jd-seed", [a], 0);
+    const initial = await repo.readSnapshot(), original = initial.jobs[0]!;
+    assert.equal(await matches("AlphaTelemetry"), 1);
+    const compact: SourceJobRecord = { ...a, description: "仅索引摘要，不含检索词。", completeness: "excerpt" };
+    await importTargeted("jd-compact", [compact, { ...b, completeness: "excerpt" }], 1);
+    const partial = await repo.readSnapshot();
+    assert.equal(partial.jobs.length, 2);
+    const existing = partial.jobs.find(job => job.id === original.id)!;
+    assert.equal(existing.description, original.description);
+    assert.equal(existing.selectedSnapshotId, original.selectedSnapshotId);
+    assert.equal(await matches("AlphaTelemetry"), 1);
+
+    const noText = { ...a, description: " 　	 " };
+    await importTargeted("jd-blank", [noText], 2);
+    const readBack = await repo.readSnapshot();
+    assert.equal(readBack.jobs.find(job => job.id === original.id)!.description, original.description);
+    assert.equal(readBack.jobs.find(job => job.id === original.id)!.selectedSnapshotId, original.selectedSnapshotId);
+    assert.ok(readBack.snapshots.every(snapshot => snapshot.text.trim().length > 0));
+    const blankObservation = readBack.observations.find(observation => observation.fetchedAt === revision(2));
+    assert.equal(blankObservation?.result, "partial");
+    assert.equal(blankObservation?.snapshotId, undefined);
+    assert.equal(await matches("AlphaTelemetry"), 1);
+
+    await importTargeted("jd-real-detail", [{ ...b, description: "负责 AlphaTelemetry 数据服务维护。", completeness: "detail" }], 3);
+    const completed = await repo.readSnapshot();
+    assert.deepEqual(completed.jobs.map(job => job.id).sort(), partial.jobs.map(job => job.id).sort());
+    assert.equal(await matches("AlphaTelemetry"), 2);
+    assert.equal(completed.jobs.filter(job => job.selectedSnapshotId).length, 2);
   });
 });

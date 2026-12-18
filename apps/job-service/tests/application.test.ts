@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { DEFAULT_TECHNICAL_ALIASES, queryJobs, type SourceDefinition, type TrustedToolContext, type ToolResult } from "@better-me/opportunities";
-import { SourceTransportError, type SourceAdapter, type SourceAdapterRequest, type SourceJobRecord, type SourcePage, type SourceTransport } from "@better-me/source-adapters";
+import { createControlledSourceTransport, greenhouseAdapter, SourceTransportError, type SourceAdapter, type SourceAdapterRequest, type SourceJobRecord, type SourcePage, type SourceTransport } from "@better-me/source-adapters";
 import { createJobApplication } from "../src/application.js";
 import { createJobHttpServer } from "../src/http.js";
 import { openJobRepository } from "../src/repository.js";
@@ -447,4 +447,228 @@ test("authenticated company career HTTP route returns existing and unknown resul
     assert.deepEqual(await f.repository.readSnapshot(), before);
     assert.deepEqual(await f.repository.listRuns(), []);
   } finally { await server?.close(); await f.close(); }
+});
+
+test("DNS failures remain identifiable on preview, sync and same-key replay without clearing an earlier index", async () => {
+  let outage = false, lookups = 0;
+  const transport = createControlledSourceTransport({
+    resolve: async () => { lookups++; throw Object.assign(new Error("PRIVATE_DNS_DETAILS"), { code: "EAI_AGAIN" }); },
+    send: async () => assert.fail("DNS failure must not dispatch to the origin"),
+  });
+  const f = await fixture(async request => {
+    if (outage) await request.transport.request({ url: "https://api.github.com/jobs", source: request.source, context: request.context });
+    return page(request, [record("kept")]);
+  }, transport);
+  const token = "synthetic-dns-integration-token-1234567890";
+  const server = createJobHttpServer({ registry: f.application.registry, token, allowedOrigins: ["http://localhost:5173"], port: 0 });
+  try {
+    const { url } = await server.listen();
+    const post = async (operation: "preview" | "sync", key?: string) => {
+      const response = await fetch(`${url}/api/v1/sources/${source.sourceId}/${operation}`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) }, body: JSON.stringify({ scope }),
+      });
+      const content = await response.text();
+      assert.doesNotMatch(content, /PRIVATE_DNS_DETAILS/);
+      return { status: response.status, payload: JSON.parse(content) };
+    };
+    const first = value((await post("sync", "seed-dns")).payload);
+    assert.equal(first.run.status, "completed");
+    const before = (await f.repository.readSnapshot()).jobs.map(job => job.id);
+    assert.equal(before.length, 1);
+    outage = true;
+    const preview = await post("preview");
+    assert.equal(preview.status, 502);
+    assert.equal(preview.payload.ok, false);
+    assert.equal(preview.payload.error.code, "dns-error");
+    const sync = await post("sync", "outage");
+    assert.equal(sync.status, 200, "the sync response contains a durable failure receipt");
+    const failed = value(sync.payload);
+    assert.equal(failed.run.status, "failed");
+    assert.equal(failed.run.summary.errorCode, "dns-error");
+    assert.equal(failed.sourceError.code, "dns-error");
+    assert.equal(failed.run.summary.records, 0);
+    assert.equal(failed.run.summary.added, 0);
+    assert.deepEqual((await f.repository.readSnapshot()).jobs.map(job => job.id), before);
+    assert.equal(lookups, 4, "one same-resolver retry per operation");
+    outage = false;
+    const replay = value((await post("sync", "outage")).payload);
+    assert.equal(replay.run.runId, failed.run.runId);
+    assert.equal(replay.sourceError.code, "dns-error");
+    assert.equal(lookups, 4);
+    const recovered = value((await post("sync", "try-again")).payload);
+    assert.equal(recovered.run.status, "completed");
+    assert.equal(recovered.run.summary.added, 0);
+    assert.deepEqual((await f.repository.readSnapshot()).jobs.map(job => job.id), before);
+
+    // Eliminate HTTP and in-memory idempotency caches, then replay the old failure after a successful retry.
+    await f.application.shutdown();
+    f.repository.close();
+    const reopened = openJobRepository(f.path, { now: () => at });
+    const next = createJobApplication({ repository: reopened, adapters: [f.adapter], now: () => at, transport });
+    try {
+      const persisted = value(await next.registry.execute("sources.sync", { sourceId: source.sourceId, scope }, context("outage")));
+      assert.equal(persisted.run.runId, failed.run.runId);
+      assert.equal(persisted.run.status, "failed");
+      assert.equal(persisted.run.summary.errorCode, "dns-error");
+      assert.equal(persisted.sourceError.code, "dns-error");
+      assert.equal(lookups, 4);
+      assert.deepEqual((await reopened.readSnapshot()).jobs.map(job => job.id), before);
+    } finally { await next.shutdown(); reopened.close(); }
+  } finally { await server.close(); await f.close(); }
+});
+
+test("Greenhouse compact index advances durable details across restart after a repeated 429", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "better-me-gh-compact-"));
+  const path = join(directory, "test.sqlite");
+  const board: SourceDefinition = {
+    ...source, sourceId: "test-greenhouse-source", adapterId: greenhouseAdapter.adapterId, options: { boardToken: "synthetic-board", companyName: "Synthetic employer" },
+    endpointPolicy: { ...source.endpointPolicy, allowedHosts: ["boards-api.greenhouse.io"], allowedPathPrefixes: ["/v1/boards/synthetic-board/jobs"] },
+    refreshPolicy: { ...source.refreshPolicy, maxPages: 1, requestsPerMinute: 10 },
+  };
+  const rows = Array.from({ length: 46 }, (_, index) => ({
+    id: 1001 + index, title: `Posting ${index}`, absolute_url: `https://careers.example.test/jobs/${1001 + index}`,
+    location: { name: "上海" },
+  }));
+  let repository = openJobRepository(path, { now: () => at });
+  const attempts: string[] = [];
+  let blocked = false;
+  const transport: SourceTransport = { request: async ({ url, context }) => {
+    context.consumeRequests(); attempts.push(url);
+    if (url.endsWith("?content=true")) throw new SourceTransportError("timeout");
+    if (url.endsWith("/jobs")) return { url, status: 200, headers: {}, text: JSON.stringify({ jobs: rows }) };
+    const id = Number(new URL(url).pathname.split("/").at(-1));
+    if (id === 1009 && blocked) throw new SourceTransportError("rate-limited", 429, 1);
+    const record = rows.find(item => item.id === id);
+    assert.ok(record, "only official detail links derived from present board IDs are requested");
+    return { url, status: 200, headers: {}, text: JSON.stringify({ ...record, content: `<p>Role ${id} requires an observability framework.</p>` }) };
+  } };
+  const create = () => createJobApplication({ repository, transport, now: () => at });
+  let application = create();
+  const sync = async (key: string) => value(await application.registry.execute("sources.sync", { sourceId: board.sourceId }, context(key)));
+  const descriptions = async () => {
+    const result = await repository.readSnapshot();
+    return { values: result.jobs.filter(job => Boolean(job.description)), ids: result.jobs.map(job => job.id).sort() };
+  };
+  const close = async () => { await application.shutdown(); repository.close(); };
+  try {
+    await repository.registerSource(board, { actorScope: "local-owner", idempotencyKey: "seed" });
+    const first = await sync("first");
+    const seeded = await descriptions();
+    assert.equal(first.run.status, "partial");
+    assert.equal(first.run.summary.added, 46);
+    assert.equal(seeded.values.length, 8);
+    assert.deepEqual(first.run.summary.detailProgress, { read: 8, remaining: 38, unavailable: 0 });
+    blocked = true;
+    for (const key of ["blocked-1", "blocked-2"]) {
+      attempts.length = 0;
+      const stop = await sync(key);
+      assert.equal(stop.run.status, "partial");
+      assert.match(stop.warnings.join(" "), /官网限流.*1 秒后再试/);
+      assert.deepEqual(stop.run.summary.detailProgress, { read: 8, remaining: 38, unavailable: 0, retryAfterSeconds: 1 });
+      assert.equal((await descriptions()).values.length, 8);
+      assert.deepEqual(attempts.map(url => new URL(url).pathname.split("/").at(-1)), ["jobs", "1009"]);
+    }
+    await close();
+    repository = openJobRepository(path, { now: () => at });
+    application = create();
+    const lastStop = await sync("blocked-2");
+    assert.equal(lastStop.run.status, "partial");
+    assert.equal(attempts.length, 2, "replay after restart must not perform a new refresh");
+    blocked = false;
+    const successfulCounts = [17, 26, 35, 44, 46];
+    for (const count of successfulCounts) {
+      attempts.length = 0;
+      const result = await sync(`continued-${count}`);
+      assert.equal(result.run.summary.added, 0);
+      assert.equal(result.run.status, count === 46 ? "completed" : "partial");
+      assert.deepEqual(result.run.summary.detailProgress, { read: count, remaining: 46 - count, unavailable: 0 });
+      assert.match(result.warnings.join(" "), new RegExp(`正文已读取 ${count}/46`));
+      assert.equal(result.warnings.some((warning: string) => warning.includes("条待补")), count < 46);
+      assert.ok(attempts.length <= 10);
+      const stored = await descriptions();
+      assert.equal(stored.values.length, count);
+      assert.deepEqual(stored.ids, seeded.ids);
+    }
+    // A completed traversal clears the cursor; a truly new refresh may try bulk content again.
+    attempts.length = 0;
+    await sync("new-batch");
+    assert.ok(attempts[0]?.endsWith("?content=true"));
+    assert.equal((await descriptions()).values.length, 46, "a new compact pass never erases already collected descriptions");
+  } finally { await close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Greenhouse keyword continuation never reclassifies resolved postings as unread; 404 and whitespace stay unknown", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "better-me-gh-filter-"));
+  const path = join(directory, "test.sqlite");
+  const definition: SourceDefinition = {
+    ...source, sourceId: "test-greenhouse-filtered", adapterId: greenhouseAdapter.adapterId, options: { boardToken: "synthetic-board", companyName: "Synthetic employer" },
+    endpointPolicy: { ...source.endpointPolicy, allowedHosts: ["boards-api.greenhouse.io"], allowedPathPrefixes: ["/v1/boards/synthetic-board/jobs"] },
+    refreshPolicy: { ...source.refreshPolicy, maxPages: 1, requestsPerMinute: 10 },
+  };
+  const rows = Array.from({ length: 7 }, (_, index) => ({
+    id: 1001 + index, title: `Synthetic posting ${index}`, absolute_url: `https://careers.example.test/jobs/${1001 + index}`,
+    location: { name: "上海" },
+  }));
+  let rateLimited = false;
+  const attempted: number[] = [];
+  const transport: SourceTransport = { request: async ({ url, context }) => {
+    context.consumeRequests();
+    if (url.endsWith("?content=true")) throw new SourceTransportError("timeout");
+    const id = Number(new URL(url).pathname.split("/").at(-1));
+    if (!id) return { url, status: 200, headers: {}, text: JSON.stringify({ jobs: rows }) };
+    attempted.push(id);
+    if (id === 1004 && rateLimited) throw new SourceTransportError("rate-limited", 429, 1);
+    if (id === 1003) return { url, status: 404, headers: {}, text: "" };
+    const content = id === 1001 ? "<p>Maintain fleet telemetry and Jetstream.</p>" : id === 1004 ? "<p> &nbsp; </p>" : "<p>Work with billing systems.</p>";
+    return { url, status: 200, headers: {}, text: JSON.stringify({ ...rows.find(row => row.id === id), content }) };
+  } };
+  let repository = openJobRepository(path, { now: () => at });
+  const create = () => createJobApplication({ repository, transport, now: () => at });
+  let app = create();
+  const scoped = { roles: ["Jetstream"], regions: ["上海"], companyNames: [] };
+  const acquire = async (key: string) => value(await app.registry.execute("sources.sync", { sourceId: definition.sourceId, scope: scoped },
+    { ...context(key), budget: { requests: 5, bytes: 4_000_000, timeoutMs: 4000 } }));
+  const results = async () => value(await app.registry.execute("jobs.search", {
+    search: { text: "Jetstream", mode: "fuzzy" }, workRegionText: "上海", sourceIds: [definition.sourceId], page: { limit: 20 },
+  }, context()));
+  const close = async () => { await app.shutdown(); repository.close(); };
+  try {
+    await repository.registerSource(definition, { actorScope: "local-owner", idempotencyKey: "seed" });
+    const initial = await acquire("first");
+    assert.deepEqual(attempted, [1001, 1002, 1003]);
+    assert.equal(initial.run.summary.needsHuman, 5);
+    assert.equal(initial.run.summary.added, 1);
+    assert.equal((await results()).totalJobs, 1);
+    const firstResult = (await results()).items[0].job.id;
+
+    rateLimited = true;
+    attempted.length = 0;
+    const limited = await acquire("limited");
+    assert.deepEqual(attempted, [1004]);
+    assert.equal(limited.run.status, "partial");
+    assert.equal(limited.run.summary.needsHuman, 5, "429 cannot reclassify prior confirmed matches/exclusions as unread");
+    assert.equal(limited.run.summary.added, 0);
+    assert.equal((await results()).items[0].job.id, firstResult);
+    await close();
+    repository = openJobRepository(path, { now: () => at });
+    app = create();
+    const replay = await acquire("limited");
+    assert.equal(replay.run.runId, limited.run.runId);
+    assert.equal(replay.run.summary.needsHuman, 5);
+    assert.deepEqual(attempted, [1004]);
+
+    rateLimited = false;
+    attempted.length = 0;
+    const final = await acquire("continue");
+    assert.deepEqual(attempted, [1004, 1005, 1006, 1007]);
+    assert.equal(final.run.summary.detailProgress.remaining, 0);
+    assert.equal(final.run.summary.detailProgress.unavailable, 2);
+    assert.equal(final.run.summary.needsHuman, 2, "only the 404 and blank JD remain unread");
+    assert.equal(final.run.status, "partial");
+    assert.equal(final.run.summary.added, 0);
+    assert.equal((await results()).totalJobs, 1);
+    assert.equal((await results()).items[0].job.id, firstResult);
+    const finalSnapshot = await repository.readSnapshot();
+    assert.equal(finalSnapshot.jobs.length, 1, "unread/known-excluded excerpts did not enter the filtered index");
+  } finally { await close(); await rm(directory, { recursive: true, force: true }); }
 });

@@ -290,3 +290,159 @@ test("Greenhouse falls back to compact board index plus targeted detail reads wh
   assert.equal(result.coverage.partial, true);
   assert.ok(result.warnings.some((w) => w.includes("fell back to compact board index")));
 });
+
+function compactGreenhouse({
+  count = 46, requests = 80, rpm = 10, limit = 100, timeoutMs = 120_000,
+  onDetail,
+}: {
+  count?: number; requests?: number; rpm?: number; limit?: number; timeoutMs?: number;
+  onDetail?: (id: number, signal: AbortSignal) => void | Promise<void>;
+} = {}) {
+  const rows = Array.from({ length: count }, (_, index) => ({
+    id: 1001 + index, title: `Posting ${index}`, absolute_url: `https://careers.example.com/jobs/${1001 + index}`,
+    location: { name: 'Shanghai, China' },
+  }));
+  const sent: Array<{ url: string; timeoutMs: number }> = [];
+  const abort = new AbortController();
+  const input = request(greenhouseAdapter, {});
+  input.source = { ...input.source, refreshPolicy: { ...input.source.refreshPolicy, maxRecords: limit, requestsPerMinute: rpm } };
+  input.scope = { roles: [], regions: [], companyNames: [] };
+  input.context = { ...context, signal: abort.signal, budget: { requests, bytes: 2_000_000, timeoutMs },
+    throwIfCancelled: () => { if (abort.signal.aborted) throw new SourceTransportError('cancelled'); },
+  };
+  input.transport = { request: async ({ url, context }) => {
+    context.throwIfCancelled();
+    context.consumeRequests();
+    sent.push({ url, timeoutMs: context.budget.timeoutMs });
+    if (url.endsWith('?content=true')) throw new SourceTransportError('timeout');
+    if (url.endsWith('/jobs')) return { url, status: 200, headers: {}, text: JSON.stringify({ jobs: rows }) };
+    const id = Number(new URL(url).pathname.split('/').at(-1));
+    await onDetail?.(id, context.signal);
+    return { url, status: 200, headers: {}, text: JSON.stringify({ ...rows.find(row => row.id === id), content: `<p>Published requirements for role ${id}.</p>` }) };
+  } };
+  return { rows, sent, abort, input };
+}
+
+test('Greenhouse compact completion advances to unvisited IDs until same 46 postings have real JD evidence', async () => {
+  const { input, rows, sent } = compactGreenhouse();
+  const collected = new Map<string, string>();
+  let cursor: string | undefined;
+  let passes = 0;
+  do {
+    sent.length = 0;
+    const result = await greenhouseAdapter.list({ ...input, ...(cursor ? { cursor } : {}) });
+    assert.equal(result.records.length, 46);
+    assert.equal(result.coverage.fetchedRecords, 46);
+    assert.deepEqual(result.records.map(record => record.sourceRecordId), rows.map(row => String(row.id)));
+    const full = result.records.filter(record => record.completeness === 'detail');
+    assert.equal(full.length, Math.min(passes === 0 ? 8 : 9, 46 - collected.size));
+    for (const record of full) {
+      assert.equal(collected.has(record.sourceRecordId!), false, 'a continuation must not spend its budget on already processed IDs');
+      assert.match(record.description!, /Published requirements/);
+      collected.set(record.sourceRecordId!, record.description!);
+    }
+    assert.ok(sent.length <= 10);
+    assert.equal(sent.some(({ url }) => url.endsWith('?content=true')), passes === 0);
+    assert.equal(result.coverage.partial, collected.size !== 46);
+    assert.match(result.warnings.join(' '), new RegExp(`正文已读取 ${collected.size}/46`));
+    cursor = result.resumeCursor;
+  } while (++passes < 10 && cursor);
+  assert.equal(collected.size, 46);
+  assert.equal(passes, 6);
+});
+
+test('Greenhouse compact resumes only on the same board, selection limit and scope', async () => {
+  const { input, rows, sent } = compactGreenhouse({ count: 12, requests: 4, limit: 5 });
+  const first = await greenhouseAdapter.list(input);
+  assert.equal(first.records.length, 5);
+  assert.equal(first.records.filter(record => record.description).length, 2);
+  assert.equal(first.coverage.partial, true);
+  assert.equal(first.stopReason, 'record-limit');
+  assert.ok(first.resumeCursor);
+  sent.length = 0;
+  const differentScope = { ...input.scope, roles: ['Engineer'] };
+  await assert.rejects(async () => greenhouseAdapter.list({ ...input, cursor: first.resumeCursor, scope: differentScope }), { code: 'source-changed' });
+  assert.equal(sent.filter(x => !x.url.endsWith('/jobs')).length, 0);
+  await assert.rejects(async () => greenhouseAdapter.list({ ...input, cursor: first.resumeCursor, source: { ...input.source, options: { ...input.source.options, boardToken: 'another-board' } } }), { code: 'source-changed' });
+  await assert.rejects(async () => greenhouseAdapter.list({ ...input, cursor: first.resumeCursor, source: { ...input.source, refreshPolicy: { ...input.source.refreshPolicy, maxRecords: 6 } } }), { code: 'source-changed' });
+  rows[0]!.title = 'Changed scope evidence';
+  await assert.rejects(async () => greenhouseAdapter.list({ ...input, cursor: first.resumeCursor }), { code: 'source-changed' });
+});
+
+test('Greenhouse compact preserves the index and cursor on 429, and hard cancellation never queues another read', async () => {
+  let rateLimited = true;
+  const { input, sent } = compactGreenhouse({ count: 9, onDetail: (id) => {
+    if (id === 1003 && rateLimited) throw new SourceTransportError('rate-limited', 429, 27);
+  } });
+  const first = await greenhouseAdapter.list(input);
+  assert.equal(first.records.filter(row => row.description).length, 2);
+  assert.equal(first.records.length, 9);
+  assert.equal(first.stopReason, 'rate-limit');
+  assert.ok(first.resumeCursor);
+  assert.match(first.warnings.join(' '), /27 秒后/);
+  assert.equal(sent.filter(({ url }) => /\/jobs\/\d+$/.test(url)).length, 3);
+  sent.length = 0;
+  const second = await greenhouseAdapter.list({ ...input, cursor: first.resumeCursor });
+  assert.equal(first.resumeCursor, second.resumeCursor, '429 cannot advance over an unprocessed posting');
+  assert.equal(sent.length, 2, 'one compact index read and the first 429 stop');
+  rateLimited = false;
+  const resumed = await greenhouseAdapter.list({ ...input, cursor: second.resumeCursor });
+  assert.equal(resumed.records.filter(row => row.description).length, 7);
+  assert.equal(resumed.resumeCursor, undefined);
+
+  const fixture = compactGreenhouse({ count: 12, onDetail: () => fixture.abort.abort() });
+  await assert.rejects(greenhouseAdapter.list(fixture.input), { code: 'cancelled' });
+  assert.equal(fixture.sent.length, 3);
+});
+
+test('Greenhouse compact does not skip a detail when the local rate window expired before dispatch', async () => {
+  const { input } = compactGreenhouse({ count: 10, requests: 4 });
+  const initial = await greenhouseAdapter.list(input);
+  assert.ok(initial.resumeCursor);
+  const outbound = input.transport;
+  let waitExpired = true;
+  const delayed = { ...input, transport: { request: async (out: Parameters<typeof outbound.request>[0]) => {
+    if (waitExpired && out.url.endsWith('/jobs/1003')) throw new SourceTransportError('timeout');
+    return outbound.request(out);
+  } } };
+  const first = await greenhouseAdapter.list({ ...delayed, cursor: initial.resumeCursor });
+  const second = await greenhouseAdapter.list({ ...delayed, cursor: first.resumeCursor });
+  assert.equal(first.resumeCursor, initial.resumeCursor, 'without dispatch, the timeout cannot count as an attempt');
+  assert.equal(second.resumeCursor, initial.resumeCursor);
+  waitExpired = false;
+  const resumed = await greenhouseAdapter.list({ ...delayed, cursor: second.resumeCursor });
+  assert.deepEqual(resumed.records.filter(job => job.description).map(job => job.sourceRecordId), ['1003','1004','1005']);
+});
+
+test('Greenhouse bulk HTTP 200 with whitespace and absent descriptions does not report a complete JD read', async () => {
+  const detail = { id: 1001, title: 'Synthetic developer', content: '<p>Meaningful requirements.</p>', location: { name: 'Shanghai, China' } };
+  const missing = [
+    { id: 1002, title: 'Whitespace JD', content: '<p> &nbsp; </p>', location: { name: 'Madrid, Spain' } },
+    { id: 1003, title: 'Missing JD', location: { name: 'Madrid, Spain' } },
+  ];
+  const input = request(greenhouseAdapter, { jobs: [detail, ...missing], meta: { total: 3 } });
+  const watched: string[] = [];
+  const transport = input.transport;
+  input.transport = { request: out => { watched.push(out.url); return transport.request(out); } };
+  input.scope = { roles: [], regions: [], companyNames: [] };
+  const result = await greenhouseAdapter.list(input);
+  assert.equal(result.coverage.fetchedRecords, 3);
+  assert.equal(result.records.length, 3);
+  assert.equal(result.coverage.complete, false);
+  assert.equal(result.coverage.partial, true);
+  assert.deepEqual(result.coverage.detailProgress, { read: 1, remaining: 0, unavailable: 2 });
+  assert.deepEqual(result.records.map(record => record.completeness), ['detail', 'excerpt', 'excerpt']);
+  assert.equal(result.resumeCursor, undefined, "the receipt must not claim an unscheduled continuation");
+  assert.equal(watched.length, 1, "report missing source evidence without silently taking more network routes");
+  assert.match(result.warnings.join(' '), /缺少可读正文/);
+
+  const outOfScope = await greenhouseAdapter.list({ ...input, scope: { roles: [], regions: ['Shanghai'], companyNames: [] } });
+  assert.equal(outOfScope.coverage.complete, true);
+  assert.equal(outOfScope.coverage.detailProgress, undefined);
+  const good = await greenhouseAdapter.list(request(greenhouseAdapter, { jobs: [detail] }));
+  assert.equal(good.coverage.complete, true);
+  assert.equal(good.coverage.detailProgress, undefined);
+  const empty = await greenhouseAdapter.list(request(greenhouseAdapter, { jobs: [], meta: { total: 0 } }));
+  assert.equal(empty.coverage.complete, true);
+  assert.equal(empty.coverage.detailProgress, undefined);
+});

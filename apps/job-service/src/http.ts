@@ -564,7 +564,7 @@ export function createJobHttpServer(options: JobHttpOptions) {
       const result = serialized ? undefined : await options.registry.execute(route.tool, input, context);
       const ok = serialized?.ok ?? result!.ok;
       const code = serialized?.errorCode ?? (result && !result.ok ? result.error.code : undefined);
-      const status = serialized?.temporarilyUnavailable ? 503 : ok ? 200 : code === "invalid-input" || code === "invalid-context" ? 400 : code === "not-authorized" ? 403 : code === "stale-version" || code === "idempotency-conflict" ? 409 : code === "timeout" ? 504 : code === "rate-limited" ? 429 : 422;
+      const status = serialized?.temporarilyUnavailable ? 503 : ok ? 200 : code === "invalid-input" || code === "invalid-context" ? 400 : code === "not-authorized" ? 403 : code === "stale-version" || code === "idempotency-conflict" ? 409 : code === "timeout" ? 504 : code === "dns-error" ? 502 : code === "rate-limited" ? 429 : 422;
       if (serialized) {
         await sendPayload(request, response, status, serialized.json, route.tool === "jobs.browse" && ok ? browseCaches : undefined);
       } else {

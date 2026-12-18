@@ -287,21 +287,24 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       }
     }
     if (!record.compensations.length) compensationIds.push(...(oldListing?.compensationIds ?? []));
-    const description = record.description ?? "";
-    const contentHash = createHash("sha256").update(description).digest("hex");
+    // A blank payload is absence of JD evidence, not a newer authoritative version.
+    // Keep nonblank source bytes untouched for snapshot identity and provenance.
+    const description = record.description?.trim() ? record.description : undefined;
+    const contentHash = createHash("sha256").update(description ?? "").digest("hex");
+    const observedCompleteness = record.completeness === "detail" && record.description !== undefined && !description ? "excerpt" : record.completeness;
     // Reuse legacy IDs when their content and provenance match, while keeping a card
     // excerpt distinct from a later complete JD or another extraction method.
     const oldSnapshot = snapshotSnapshotsByListing.get(listingId)?.find((item) => item.contentHash === contentHash && item.text === description
       && item.completeness === record.completeness && item.extractionMethod === extractionMethod);
     const snapshotId = description ? oldSnapshot?.id ?? await deriveEntityId("snapshot", [listingId, contentHash, record.completeness, extractionMethod]) : undefined;
-    if (snapshotId && !oldSnapshot && !deltaSnapshotIds.has(snapshotId)) {
+    if (description && snapshotId && !oldSnapshot && !deltaSnapshotIds.has(snapshotId)) {
       deltaSnapshotIds.add(snapshotId);
       delta.snapshots.push({ id: snapshotId, listingId, observationId, text: description, contentHash, createdAt: observedAt, ...(record.url ? { sourceUrl: record.url } : {}), extractionMethod, completeness: record.completeness });
     }
     const keepOther = (current: string[], oldContribution: string[] | undefined) => oldJob && (oldJob.listingIds.length > 1 || previouslySaved || reviewedOfficialJobId) ? current.filter((id) => !oldContribution?.includes(id)) : [];
     const title: CanonicalJob["title"] = oldJob?.title.value === record.title || oldJob?.title.method === "manual" ? oldJob.title : { value: record.title, evidence: evidence("title", record.title), method: titleMethod, verification: "unverified", revision: (oldJob?.title.revision ?? -1) + 1 };
     const next: CanonicalJob = {
-      ...oldJob, id: jobId, companyId, title, description: retainDescription ? oldJob!.description : record.description ?? oldJob?.description ?? "",
+      ...oldJob, id: jobId, companyId, title, description: retainDescription ? oldJob!.description : description ?? oldJob?.description ?? "",
       locationIds: unique([...keepOther(oldJob?.locationIds ?? [], oldListing?.locationIds), ...locationIds]),
       compensationIds: unique([...keepOther(oldJob?.compensationIds ?? [], oldListing?.compensationIds), ...compensationIds]),
       listingIds: unique([...(oldJob?.listingIds ?? []), listingId]),
@@ -320,9 +323,9 @@ export async function projectSourcePage(snapshot: AtlasDataset, source: SourceDe
       firstDiscoveredAt: oldListing?.firstDiscoveredAt ?? observedAt, recordLastSeenAt: observedAt,
     });
     delta.observations.push({ id: observationId, listingId, fetchedAt: observedAt, feedFetchedAt: observedAt,
-      result: record.completeness === "detail" ? "read" : "partial", availability: record.availability,
+      result: observedCompleteness === "detail" ? "read" : "partial", availability: record.availability,
       ...(record.availability !== "unknown" && record.availabilityBasis ? { availabilityMethod: record.availabilityBasis, availabilityVerifiedAt: observedAt } : {}),
-      ...(snapshotId ? { snapshotId, contentHash } : {}), completeness: record.completeness,
+      ...(snapshotId ? { snapshotId, contentHash } : {}), completeness: observedCompleteness,
       ...(record.sourcePublishedRaw ? { sourcePublishedRaw: record.sourcePublishedRaw } : {}), ...(record.sourcePublishedAt ? { sourcePublishedAt: record.sourcePublishedAt } : {}),
       ...(record.sourceUpdatedRaw ? { sourceUpdatedRaw: record.sourceUpdatedRaw } : {}), ...(record.sourceUpdatedAt ? { sourceUpdatedAt: record.sourceUpdatedAt } : {}), warnings: record.warnings,
     });

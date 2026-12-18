@@ -8,7 +8,7 @@ import { ToolError, type ToolErrorCode, type ToolResult } from "@better-me/oppor
 
 const port = parentPort!;
 const { databasePath, config, readOnly, warmSnapshotWhenIdle, recoverInterruptedRuns } = workerData as RuntimeConfig;
-const repository = openJobRepository(databasePath, { readOnly });
+const repository = openJobRepository(databasePath, { readOnly, hostedSourceIds: config.hostedSourceIds });
 if (!readOnly && recoverInterruptedRuns) {
   await repository.recoverInterruptedRuns();
 }

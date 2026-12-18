@@ -4,7 +4,7 @@ export const TOOL_EFFECTS = ["read-index", "external-read", "local-write", "exte
 export type ToolEffect = typeof TOOL_EFFECTS[number];
 export const TOOL_ERROR_CODES = [
   "invalid-input", "invalid-output", "invalid-context", "not-authorized", "unsupported-capability",
-  "needs-auth", "needs-human-verification", "rate-limited", "partial-result", "source-changed",
+  "needs-auth", "needs-human-verification", "rate-limited", "partial-result", "source-changed", "dns-error",
   "timeout", "cancelled", "stale-version", "incomparable-salary", "location-unresolved",
   "budget-exceeded", "idempotency-conflict", "internal-error",
 ] as const;
@@ -16,6 +16,7 @@ const MESSAGES: Record<ToolErrorCode, string> = {
   "unsupported-capability": "当前工具不支持所请求的能力。", "needs-auth": "来源需要授权后继续。",
   "needs-human-verification": "来源需要人工验证后继续。", "rate-limited": "来源正在限流，请稍后重试。",
   "partial-result": "来源只返回了部分结果。", "source-changed": "来源结构变化，需要核查适配器。",
+  "dns-error": "采集服务域名解析失败（DNS），请稍后重试。",
   "timeout": "工具执行超时。", "cancelled": "工具执行已取消。", "stale-version": "记录版本已变化，请重新读取。",
   "incomparable-salary": "该薪资缺少统一比较所需信息。", "location-unresolved": "该地点尚未定位。",
   "budget-exceeded": "本次操作超过执行预算。", "idempotency-conflict": "幂等键已用于不同的请求。",

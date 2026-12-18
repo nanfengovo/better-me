@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { request as httpRequest, type IncomingHttpHeaders } from 'node:http';
 import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
@@ -10,7 +11,7 @@ import type { SourceAdapterContext, SourceTransport } from './contracts.js';
 
 export type DnsAddress = { address: string; family: 4 | 6 };
 export type DnsResolver = (hostname: string, context?: SourceAdapterContext, signal?: AbortSignal) => Promise<readonly DnsAddress[]>;
-export type TransportErrorCode = 'unsafe-endpoint' | 'rate-limited' | 'http-error' | 'response-too-large' | 'invalid-response' | 'timeout' | 'cancelled';
+export type TransportErrorCode = 'unsafe-endpoint' | 'dns-error' | 'rate-limited' | 'http-error' | 'response-too-large' | 'invalid-response' | 'timeout' | 'cancelled';
 export class SourceTransportError extends Error {
   constructor(
     public readonly code: TransportErrorCode,
@@ -427,6 +428,28 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
     });
     // Avoid an unhandled rejection when an injected resolver/sender fails synchronously.
     void aborted.catch(() => undefined);
+    // Classify native lookup failures only here: a refused origin socket is not a DNS failure.
+    // Retry EAI_AGAIN once before dispatch, sharing the original deadline, resolver and policy.
+    const resolveHop = async (hostname: string) => {
+      for (let attempt = 0; ; attempt++) {
+        context.throwIfCancelled();
+        try {
+          return await Promise.race([resolve(hostname, context, controller.signal), aborted]);
+        } catch (error) {
+          if (controller.signal.aborted || error instanceof SourceTransportError || error instanceof ToolError) throw error;
+          const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+          if (code === 'EAI_AGAIN' && attempt === 0) {
+            await delay(120, undefined, { signal: controller.signal });
+            continue;
+          }
+          if (code === 'EAI_AGAIN' || code === 'EAI_FAIL' || code === 'ENOTFOUND' || code === 'ESERVFAIL'
+            || code === 'EREFUSED' || code === 'ECONNREFUSED' || code === 'ENODATA') {
+            throw new SourceTransportError('dns-error');
+          }
+          throw error;
+        }
+      }
+    };
     let activeResponse: PinnedResponse | undefined;
     const waitForRateSlot = async (hostname: string) => {
       const key = `${source.sourceId}\u0000${hostname}`;
@@ -467,7 +490,7 @@ export function createControlledSourceTransport(options: ControlledTransportOpti
         const parsedUrl = checkedUrl(currentUrl, source);
         const useProxy = Boolean(resolvedProxy?.url && !bypassesProxy(parsedUrl, resolvedProxy.bypass));
         const proxyUrl = useProxy ? parseProxyEndpoint(resolvedProxy!.url) : undefined;
-        const addresses = await Promise.race([resolve(parsedUrl.hostname, context, controller.signal), aborted]);
+        const addresses = await resolveHop(parsedUrl.hostname);
         if (!addresses.length || addresses.length > 64 || addresses.some(entry =>
           !isPublicAddress(entry.address, { allowFakeIp: allowFakeIp && !useProxy }) || isIP(entry.address) !== entry.family)) {
           throw new SourceTransportError('unsafe-endpoint');

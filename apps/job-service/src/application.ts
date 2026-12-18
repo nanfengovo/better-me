@@ -19,7 +19,7 @@ import {
   type SourceAdapter, type SourcePage, type SourceTransport, type CareerWebSearchProvider,
 } from "@better-me/source-adapters";
 import { RepositoryError, type JobRepository } from "./repository.js";
-import { DEFAULT_OWNER_ID, DiscoveryLeadSchema, ImportReceiptSchema, SyncRunSchema, resolveOwnerId, type PublicRunSummary } from "./repository-schema.js";
+import { DEFAULT_OWNER_ID, DiscoveryLeadSchema, ImportReceiptSchema, SyncRunSchema, resolveOwnerId, type PublicRunSummary, type SyncRun } from "./repository-schema.js";
 import { projectSourcePage, sourceProjectionSelection } from "./projection.js";
 import { createBackgroundJobWatch } from "./background-job-watch.js";
 import { createEmployerSignalBinding, createEmployerSignalGate } from "./employer-signals.js";
@@ -69,9 +69,18 @@ function mappedError(error: unknown): ToolError {
   if (error instanceof ToolError) return error;
   if (error instanceof RepositoryError) return new ToolError(error.code === "rate-limited" ? "rate-limited" : error.code === "idempotency-conflict" ? "idempotency-conflict" : ["conflict", "stale-version"].includes(error.code) ? "stale-version" : error.code === "cancelled" ? "cancelled" : error.code === "not-authorized" ? "not-authorized" : "invalid-input");
   if (error instanceof SourceRegistryError) return new ToolError(error.code === "invalid-output" ? "source-changed" : error.code === "invalid-source" ? "invalid-input" : "unsupported-capability");
-  if (error instanceof SourceTransportError) return new ToolError(error.code === "rate-limited" ? "rate-limited" : error.code === "cancelled" ? "cancelled" : error.code === "timeout" ? "timeout" : error.status === 401 || error.status === 403 ? "needs-auth" : "source-changed");
+  if (error instanceof SourceTransportError) {
+    if (error.code === "dns-error" || error.code === "timeout" || error.code === "cancelled" || error.code === "rate-limited") return new ToolError(error.code);
+    return new ToolError(error.status === 401 || error.status === 403 ? "needs-auth" : "source-changed");
+  }
   return new ToolError("internal-error");
 }
+/** A lost HTTP response must not erase the persisted cause or trigger a second refresh. */
+function replaySourceError(run: SyncRun) {
+  const code = run.summary?.errorCode;
+  return code && (run.status === "failed" || run.status === "partial") ? { sourceError: { code } } : {};
+}
+
 export type JobApplicationOptions = {
   repository: JobRepository;
   /** A read-only compute lane must never own a second outbox consumer. */
@@ -265,7 +274,7 @@ export function createJobApplication(options: JobApplicationOptions) {
         const sameKey = key(context);
         const requestFingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
         const existing = await repository.findRunByRequest({ actorScope: context.actorScope, idempotencyKey: sameKey, requestFingerprint });
-        if (existing) return { run: existing, localFilters: input.scope, warnings: ["This request already has a persistent run. Read its state; a new refresh requires a new key."] };
+        if (existing) return { run: existing, ...replaySourceError(existing), localFilters: input.scope, warnings: ["This request already has a persistent run. Read its state; a new refresh requires a new key."] };
         const source = await getSource(input.sourceId);
         sources.resolve(source, "list-jobs", "local-service");
         if (source.secretRef) throw new ToolError("needs-auth");
@@ -274,7 +283,7 @@ export function createJobApplication(options: JobApplicationOptions) {
         const run = await repository.startRun({ sourceId: source.sourceId, scope: { keywords: input.scope.roles, regions: input.scope.regions, companies: input.scope.companyNames,
           ...(input.scope.countryCodes ? { countryCodes: input.scope.countryCodes } : {}),
           ...(input.scope.regionGroups ? { regionGroups: input.scope.regionGroups } : {}), maxRecords, maxPages }, actorScope: context.actorScope, idempotencyKey: sameKey, requestFingerprint });
-        if (run.status !== "running") return { run, localFilters: input.scope, warnings: ["This idempotent request already has a terminal run; use a new key for a new refresh."] };
+        if (run.status !== "running") return { run, ...replaySourceError(run), localFilters: input.scope, warnings: ["This idempotent request already has a terminal run; use a new key for a new refresh."] };
         const controller = new AbortController();
         const forwardAbort = () => controller.abort();
         context.signal.addEventListener("abort", forwardAbort, { once: true });
@@ -286,10 +295,10 @@ export function createJobApplication(options: JobApplicationOptions) {
         const summarize = (): PublicRunSummary => ({ ...summary, ...(confirmedJobIds.size ? { confirmedJobIds: [...confirmedJobIds] } : {}) });
         const warnings: string[] = [];
         const cursors = new Set<string>();
-        const supportsContinuation = [jobPostingJsonLdAdapter, workableAdapter, tencentAdapter, smartRecruitersAdapter, mappedJsonAdapter].some(adapter =>
+        const supportsContinuation = [greenhouseAdapter, jobPostingJsonLdAdapter, workableAdapter, tencentAdapter, smartRecruitersAdapter, mappedJsonAdapter].some(adapter =>
           source.adapterId === adapter.adapterId && source.adapterVersion === adapter.version);
         const continuationScope = supportsContinuation
-          ? createHash("sha256").update(JSON.stringify({ source, scope: input.scope })).digest("hex") : undefined;
+          ? createHash("sha256").update(JSON.stringify({ source, scope: input.scope, ...(source.adapterId === greenhouseAdapter.adapterId ? { maxRecords } : {}) })).digest("hex") : undefined;
         let cursor: string | undefined;
         try {
           if (continuationScope) cursor = await repository.readSourceContinuation(run.runId, context.actorScope, continuationScope);
@@ -317,7 +326,9 @@ export function createJobApplication(options: JobApplicationOptions) {
               page = await listPage();
             }
             if (pageNumber === 0 && cursor) {
-              summary.partial = true;
+              // Greenhouse's detail coverage accounts for the complete stable queue,
+              // including earlier persisted chunks; other adapters describe only this page.
+              if (!page.coverage.detailProgress) summary.partial = true;
               warnings.push("continued-source-scan");
             }
             syncContext.throwIfCancelled();
@@ -325,13 +336,16 @@ export function createJobApplication(options: JobApplicationOptions) {
             await assertSourceConfiguration(source);
             summary.pages!++; summary.records! += page.coverage.fetchedRecords;
             summary.partial ||= page.coverage.partial;
+            if (page.coverage.detailProgress) summary.detailProgress = page.coverage.detailProgress;
             warnings.push(...page.warnings);
-            const unresolvedScope = countSourceScopeMatches(page.records, input.scope).unknown;
+            const unresolvedScope = page.coverage.unresolvedScopeRecords ?? countSourceScopeMatches(page.records, input.scope).unknown;
             if (unresolvedScope) summary.needsHuman = (summary.needsHuman ?? 0) + unresolvedScope;
             const matchedPage = { ...page, records: page.records.filter((record) => locallyMatches(record, input.scope)) };
             const next = page.nextCursor ?? page.resumeCursor;
             const sourceContinuation = continuationScope ? {
-              scopeFingerprint: continuationScope, ...(next && !cursors.has(next) ? { cursor: next } : {}),
+              scopeFingerprint: continuationScope,
+              // A resume may deliberately stay at the same position (for example, on HTTP 429).
+              ...(page.resumeCursor ? { cursor: page.resumeCursor } : next && !cursors.has(next) ? { cursor: next } : {}),
             } : undefined;
             // Network reads remain concurrent. Only each local read/project/write
             // sequence is serialized, so independent sources use the latest base.

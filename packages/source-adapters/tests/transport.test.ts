@@ -355,3 +355,72 @@ test('auto DNS resolver falls back to Google DoH only on Fake-IP answers and pre
   );
   assert.equal(privateDohCalls, 0);
 });
+
+test('temporary DNS failure retries the same resolver once, validates the answer and sends exactly once', async () => {
+  for (const publicAnswer of [true, false]) {
+    const ctx = context({ requests: 1 });
+    let lookups = 0, sends = 0;
+    const transport = createControlledSourceTransport({
+      resolve: createAutoDnsResolver({
+        systemResolve: async hostname => {
+          assert.equal(hostname, 'careers.example.com');
+          if (++lookups === 1) throw Object.assign(new Error('transient'), { code: 'EAI_AGAIN' });
+          return publicAnswer ? publicDns() : [{ address: '127.0.0.1', family: 4 }];
+        },
+        dohResolve: async () => assert.fail('DNS failure must not select another resolver'),
+      }),
+      send: async request => { sends++; assert.equal(request.address.address, '1.1.1.1'); return response(200, ['ok']).value; },
+    });
+    const pending = transport.request({ source: source(), context: ctx.value, url: 'https://careers.example.com/jobs' });
+    if (publicAnswer) assert.equal((await pending).text, 'ok');
+    else await assert.rejects(pending, { code: 'unsafe-endpoint' });
+    assert.equal(lookups, 2);
+    assert.equal(sends, Number(publicAnswer));
+    assert.equal(ctx.requests(), sends);
+  }
+});
+
+test('persistent DNS failures do not dispatch, leak resolver details or switch proxy routes', async () => {
+  for (const code of ['EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED']) {
+    const ctx = context();
+    let lookups = 0;
+    const transport = createControlledSourceTransport({
+      proxy: { url: 'http://127.0.0.1:7890' },
+      resolve: async () => { lookups++; throw Object.assign(new Error('PRIVATE_RESOLVER_INFO'), { code }); },
+      send: async () => assert.fail('source must not be contacted before resolution'),
+    });
+    await assert.rejects(transport.request({ source: source(), context: ctx.value, url: 'https://careers.example.com/jobs' }),
+      (error: unknown) => {
+        assert.ok(error instanceof SourceTransportError);
+        assert.equal(error.code, 'dns-error');
+        assert.doesNotMatch(error.message, /PRIVATE_RESOLVER_INFO/);
+        return true;
+      });
+    assert.equal(lookups, code === 'EAI_AGAIN' ? 2 : 1);
+    assert.equal(ctx.requests(), 0);
+  }
+});
+
+test('DNS retry respects cancellation, request deadline, and distinguishes dialing from resolution', async () => {
+  for (const cancel of [true, false]) {
+    const caller = new AbortController();
+    let lookups = 0;
+    const transport = createControlledSourceTransport({
+      timeoutMs: cancel ? 1000 : 20,
+      resolve: async () => {
+        lookups++;
+        if (cancel) setImmediate(() => caller.abort());
+        throw Object.assign(new Error('transient'), { code: 'EAI_AGAIN' });
+      },
+      send: async () => assert.fail('must not dial'),
+    });
+    await assert.rejects(transport.request({ source: source(), context: context({ signal: caller.signal }).value, url: 'https://careers.example.com/jobs' }),
+      { code: cancel ? 'cancelled' : 'timeout' });
+    assert.equal(lookups, 1);
+  }
+  const rejectedDial = createControlledSourceTransport({
+    resolve: publicDns, send: async () => { throw Object.assign(new Error('socket refused'), { code: 'ECONNREFUSED' }); },
+  });
+  await assert.rejects(rejectedDial.request({ source: source(), context: context().value, url: 'https://careers.example.com/jobs' }),
+    (error: unknown) => error instanceof SourceTransportError && error.code !== 'dns-error');
+});

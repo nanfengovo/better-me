@@ -96,6 +96,15 @@ export class SourceCursorChangedError extends ToolError {
   constructor() { super("source-changed"); }
 }
 
+/** Detail coverage of selected, non-role-scope records, cumulative within one stable continuation. */
+export const SourceDetailProgressSchema = z.object({
+  read: z.number().int().nonnegative().max(100_000),
+  remaining: z.number().int().nonnegative().max(100_000),
+  unavailable: z.number().int().nonnegative().max(100_000),
+  retryAfterSeconds: z.number().int().nonnegative().optional(),
+}).strict();
+export type SourceDetailProgress = z.infer<typeof SourceDetailProgressSchema>;
+
 export const SourcePageSchema = z.object({
   records: z.array(SourceJobRecordSchema).max(100_000),
   observedAt: TimestampSchema,
@@ -109,6 +118,9 @@ export const SourcePageSchema = z.object({
     totalAvailable: z.number().int().nonnegative().max(1_000_000_000).optional(),
     appliedFilters: filters(),
     ignoredFilters: filters(),
+    detailProgress: SourceDetailProgressSchema.optional(),
+    /** In-scope excerpts still lacking role evidence, including unavailable details from an earlier chunk. */
+    unresolvedScopeRecords: z.number().int().nonnegative().max(100_000).optional(),
   }).strict(),
   stopReason: SourceStopReasonSchema.optional(),
   warnings: z.array(z.string().min(1).max(2000)).max(100),
@@ -117,6 +129,7 @@ export const SourcePageSchema = z.object({
   if (page.resumeCursor && (!page.coverage.partial || page.nextCursor)) context.addIssue({ code: z.ZodIssueCode.custom, path: ["resumeCursor"], message: "A resume cursor requires a stopped partial page without immediate pagination." });
   if (page.stopReason && !page.coverage.partial) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage", "partial"], message: "A stopped enumeration must report partial coverage." });
   if (!page.coverage.complete && !page.coverage.partial && !page.nextCursor) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage"], message: "Incomplete coverage requires a continuation cursor or a partial result." });
+  if ((page.coverage.unresolvedScopeRecords ?? 0) > page.records.length) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage", "unresolvedScopeRecords"], message: "Unresolved scope records cannot exceed the returned records." });
   if (page.coverage.fetchedRecords < page.records.length) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage", "fetchedRecords"], message: "Fetched record count cannot be below returned records." });
   if (page.coverage.appliedFilters.some((filter) => page.coverage.ignoredFilters.includes(filter))) context.addIssue({ code: z.ZodIssueCode.custom, path: ["coverage", "ignoredFilters"], message: "A filter cannot be both applied and ignored." });
 });

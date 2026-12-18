@@ -27,7 +27,7 @@ export {
 } from "./repository-types.js";
 
 /** Open only a caller-selected path. The repository never discovers user profiles or browser data. */
-export function openJobRepository(path: string, options: { now?: () => string; readOnly?: boolean } = {}) {
+export function openJobRepository(path: string, options: { now?: () => string; readOnly?: boolean; hostedSourceIds?: readonly string[] } = {}) {
   const { db, hasOwnerId } = openAndMigrateRepositoryDatabase(path, options);
   try {
     if (!options.readOnly) db.exec("PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=4194304; PRAGMA synchronous=NORMAL;");
@@ -62,12 +62,16 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   const audits = createRepositoryAudits(store, receipts);
   const backup = createRepositoryBackup(store, receipts);
 
+  // Gate operational discovery (including background watches), not attribution on historical jobs.
+  const permittedSources = options.hostedSourceIds && new Set(options.hostedSourceIds);
   const repo = {
     officialDiscovery: createOfficialDiscoveryStore(db, Boolean(options.readOnly)),
     listActiveEnrichmentScopes: receipts.listActiveEnrichmentScopes,
     getEnrichmentStatus: receipts.getEnrichmentStatus,
     processEnrichmentBatch: receipts.processEnrichmentBatch,
-    readSourceDefinitions: store.readSourceDefinitions,
+    readSourceDefinitions: permittedSources
+      ? async () => (await store.readSourceDefinitions()).filter(source => permittedSources.has(source.sourceId))
+      : store.readSourceDefinitions,
     readSnapshot: store.readSnapshot,
     async readJobDetail(this: { readSnapshot?: unknown; resolveJobId?: unknown }, jobId: string, filter?: OwnerFilterOptions) {
       if (this !== repo || this.readSnapshot !== repo.readSnapshot || this.resolveJobId !== repo.resolveJobId) {

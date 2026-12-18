@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir, unlink
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { EntityIdSchema } from "@better-me/opportunities";
 import { CareerWebSearchConfigSchema, type CareerWebSearchConfig } from "@better-me/source-adapters";
 import { createJobApplication } from "./application.js";
 import { createJobHttpServer, type JobHttpOptions } from "./http.js";
@@ -24,13 +25,15 @@ export type JobServiceConfig = {
   host?: "127.0.0.1" | "::1";
   port?: number;
   allowedOrigins: readonly string[];
+  /** Missing on local installations. An empty array explicitly revokes all hosted boards. */
+  hostedSourceIds?: readonly string[];
   dns?: JobServiceDnsMode;
   proxy?: string;
   careerSearch?: CareerWebSearchConfig;
   employerSignals?: "bing-rss";
   officeGeocoder?: OfficeGeocoderConfig;
 };
-type OptionalProviders = "careerSearch" | "officeGeocoder" | "proxy" | "employerSignals";
+type OptionalProviders = "hostedSourceIds" | "careerSearch" | "officeGeocoder" | "proxy" | "employerSignals";
 export type ValidatedJobServiceConfig = Required<Omit<JobServiceConfig, OptionalProviders>> & Pick<JobServiceConfig, OptionalProviders>;
 export function validateJobServiceConfig(config: JobServiceConfig): ValidatedJobServiceConfig {
   if (typeof config.dataDirectory !== "string" || !isAbsolute(config.dataDirectory) || config.dataDirectory.includes("\0")) throw new LocalJobServiceError("invalid-config", "Choose an explicit absolute data directory.");
@@ -38,6 +41,10 @@ export function validateJobServiceConfig(config: JobServiceConfig): ValidatedJob
   const port = config.port ?? 5178;
   const dns = config.dns ?? "system";
   if (config.proxy !== undefined && !isValidProxySetting(config.proxy)) throw new LocalJobServiceError("invalid-config", "Invalid proxy configuration. Choose auto, direct, or an HTTP(S) proxy URL.");
+  if (config.hostedSourceIds !== undefined && (!Array.isArray(config.hostedSourceIds) || config.hostedSourceIds.length > 100
+    || !config.hostedSourceIds.every(id => EntityIdSchema.safeParse(id).success))) {
+    throw new LocalJobServiceError("invalid-config", "Invalid hosted job board allowlist.");
+  }
   const careerSearch = config.careerSearch === undefined ? undefined : CareerWebSearchConfigSchema.safeParse(config.careerSearch);
   if (config.employerSignals !== undefined && config.employerSignals !== "bing-rss") throw new LocalJobServiceError("invalid-config", "Unsupported interactive employer search provider.");
   if (careerSearch && !careerSearch.success) throw new LocalJobServiceError("invalid-config", "Invalid career search configuration. Choose a supported provider and its permitted endpoint options.");
@@ -52,6 +59,7 @@ export function validateJobServiceConfig(config: JobServiceConfig): ValidatedJob
     } catch { throw new LocalJobServiceError("invalid-config", "UI origins must be exact HTTP(S) origins without a path or wildcard."); }
   }
   return { dataDirectory: resolve(config.dataDirectory), host, port, allowedOrigins: [...new Set(config.allowedOrigins)], dns,
+    ...(config.hostedSourceIds ? { hostedSourceIds: [...new Set(config.hostedSourceIds)] } : {}),
     ...(config.employerSignals ? { employerSignals: config.employerSignals } : {}),
     ...(config.proxy !== undefined ? { proxy: config.proxy } : {}), ...(careerSearch?.success ? { careerSearch: careerSearch.data } : {}), ...(officeGeocoder?.success ? { officeGeocoder: officeGeocoder.data } : {}) };
 }
@@ -213,6 +221,8 @@ export type JobServiceDependencies = {
   /** Only for embedders already holding an exclusive persistent-volume lease. */
   lockDirectory?: string;
   signal?: AbortSignal;
+  /** Trusted host setup, while the startup connection still owns the exclusive lock. */
+  initializeRepository?: (repository: JobRepository) => Promise<void>;
   openRepository?: (path: string) => JobRepository;
   createApplication?: (options: Parameters<typeof createJobApplication>[0]) => Application;
   createHttpServer?: (options: JobHttpOptions) => HttpListener;
@@ -257,10 +267,14 @@ export async function startLocalJobService(input: JobServiceConfig, dependencies
     const { token, tokenPath } = await loadOrCreateServiceToken(lock.dataDirectory);
     checkAborted();
     const databasePath = join(lock.dataDirectory, "jobs.sqlite");
-    repository = (dependencies.openRepository ?? openJobRepository)(databasePath);
+    repository = dependencies.openRepository?.(databasePath) ?? openJobRepository(databasePath, { hostedSourceIds: config.hostedSourceIds });
     // Recovery cannot classify a still-running owner's work as interrupted: the lock is already exclusive.
     const recovered = await repository.recoverInterruptedRuns();
     checkAborted();
+    if (dependencies.initializeRepository) {
+      await dependencies.initializeRepository(repository);
+      checkAborted();
+    }
     if (dependencies.openRepository || dependencies.createApplication) {
       // Preserve the explicit in-process seam for embedders and focused tests.
       application = (dependencies.createApplication ?? createJobApplication)(configuredApplicationOptions(config, repository));

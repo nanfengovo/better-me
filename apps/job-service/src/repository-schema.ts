@@ -5,7 +5,7 @@ import {
   LocationConfirmationDecisionSchema, LocationConfirmationReceiptSchema, OfficeAddressDecisionSchema, OfficeAddressReceiptSchema,
   CompanyControllerOverrideReceiptSchema, CompensationAuditReceiptSchema,
 } from "@better-me/opportunities";
-import { SourceJobRecordSchema, ReviewedCardCompanyConflictSchema, ReviewedCardStaleEvidenceSchema } from "@better-me/source-adapters";
+import { SourceDetailProgressSchema, SourceJobRecordSchema, ReviewedCardCompanyConflictSchema, ReviewedCardStaleEvidenceSchema } from "@better-me/source-adapters";
 import { BackgroundEnrichmentTaskSchema } from "./background-enrichment.js";
 
 export const REPOSITORY_SCHEMA_VERSION = 8;
@@ -36,6 +36,7 @@ export const ActorScopeSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:
 export const IdempotencyKeySchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9._:-]+$/);
 export const RequestFingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const PublicRunSummarySchema = z.object({
+  detailProgress: SourceDetailProgressSchema.optional(),
   confirmedJobIds: z.array(EntityIdSchema).max(100_000).optional(),
   added: z.number().int().nonnegative().optional(), changed: z.number().int().nonnegative().optional(),
   unchanged: z.number().int().nonnegative().optional(), closed: z.number().int().nonnegative().optional(),
