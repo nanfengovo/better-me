@@ -16,6 +16,7 @@ import type { EphemeralCloneManager } from "./ephemeral-clone.js";
 import type { TrustedIntranetRegistry } from "./intranet-registry.js";
 import type { ControlledRemoteTransport } from "./remote-transport.js";
 import type { SnapshotStore } from "./snapshot-store.js";
+import type { HostFilesystemAccess } from "./host-filesystem-access.js";
 import { RemoteSourceError } from "./errors.js";
 import {
   decodeAndScreenUtf8,
@@ -45,6 +46,7 @@ export type CompositeBrokerOptions = {
   snapshotStore: SnapshotStore;
   ephemeralClones: EphemeralCloneManager;
   forbiddenRoots?: string[];
+  hostFilesystemAccess?: HostFilesystemAccess;
   maxFileBytes?: number;
   maxEntries?: number;
   adapters?: RemoteSourceAdapter[];
@@ -69,6 +71,7 @@ export class CompositeEvidenceBroker extends EvidenceBroker {
   constructor(private readonly compositeOpts: CompositeBrokerOptions) {
     super({
       forbiddenRoots: compositeOpts.forbiddenRoots,
+      hostFilesystemAccess: compositeOpts.hostFilesystemAccess,
       maxFileBytes: compositeOpts.maxFileBytes,
       maxEntries: compositeOpts.maxEntries,
     });

@@ -75,6 +75,8 @@ export interface OwnerContainerDeps {
 
 export function createOwnerContext(principal: Principal, deps: OwnerContainerDeps) {
   const { opts, identityRoot, runtimeRegistry, understandingRegistry, ownerStreams } = deps;
+  const hostFilesystemAccess = opts.hostFilesystemAccess;
+  const allowPrivateNetwork = hostFilesystemAccess !== "hosted";
   const root = path.join(identityRoot, "owners", principal.id);
   const recovery = new RecoveryCatalog(root, principal.id);
   const store = new OwnedStore(
@@ -90,7 +92,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     ),
   ];
   const sourcesDir = path.join(root, "sources-v1");
-  const intranetRegistry = new TrustedIntranetRegistry({ ownerId: principal.id, directory: sourcesDir });
+  const intranetRegistry = new TrustedIntranetRegistry({ ownerId: principal.id, directory: sourcesDir, allowPrivateNetwork });
   const sourceCredentials = new SourceCredentialVault({
     ownerId: principal.id,
     directory: sourcesDir,
@@ -100,7 +102,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
   });
   const sourceLibrary = new AccountSourceLibraryStore({ ownerId: principal.id, directory: sourcesDir });
   const sourceTransport = new ControlledRemoteTransport({
-    intranetRegistry,
+    ...(allowPrivateNetwork ? { intranetRegistry } : {}),
     ...(opts.sourceTransportSend ? { send: opts.sourceTransportSend } : {}),
     ...(opts.sourceTransportResolveDns ? { resolveDns: opts.sourceTransportResolveDns } : {}),
   });
@@ -108,7 +110,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
   const ephemeralClones = new EphemeralCloneManager({
     directory: path.join(root, "ephemeral-sources"),
     transport: sourceTransport,
-    allowLocalTestRepos: opts.allowLocalTestGitRepos === true,
+    allowLocalTestRepos: hostFilesystemAccess !== "hosted" && opts.allowLocalTestGitRepos === true,
   });
   void ephemeralClones.sweepOrphans().catch(() => {});
   const compositeBroker = new CompositeEvidenceBroker({
@@ -119,6 +121,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     snapshotStore,
     ephemeralClones,
     forbiddenRoots,
+    hostFilesystemAccess,
   });
   const handleSources = createSourcesHandler({
     ownerId: principal.id,
@@ -249,7 +252,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
   let studioHttp: ReturnType<typeof createCareerStudioHttp> | undefined;
   const getStudioHttp = () => {
     if (studioHttp) return studioHttp;
-    const studioBroker = new EvidenceBroker({ forbiddenRoots });
+    const studioBroker = new EvidenceBroker({ forbiddenRoots, hostFilesystemAccess });
     const studio = new CareerStudio({
       ownerId: principal.id,
       directory: path.join(root, "career-studio-v1"),
@@ -257,6 +260,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
       resolveVerifiedJob: opts.careerVerifiedJobResolver,
       ...(opts.careerOperator ? { resolveVorkBinary: () => opts.careerOperator!.getVorkBinary() } : {}),
       broker: studioBroker,
+      hostFilesystemAccess,
       committeeTasks: {
         get: async (id, access) => {
           if (!(await access.valid())) throw new StudioError("studio_interaction_invalid", 403);
@@ -325,6 +329,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     learningKernel ??= new AgentTaskKernel({
       ownerId: principal.id,
       directory: path.join(root, "growth-material-tasks-v1"),
+      hostFilesystemAccess,
       accountBudget,
     });
     return (learning ??= new LearningPaths({
@@ -385,6 +390,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     growthKernel ??= new AgentTaskKernel({
       ownerId: principal.id,
       directory: path.join(root, "growth-synthetic-tasks-v1"),
+      hostFilesystemAccess,
       accountBudget,
     });
     return (growthJourneys ??= new GrowthJourneys({

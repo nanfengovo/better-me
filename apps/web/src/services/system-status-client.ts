@@ -2,7 +2,7 @@ import { type PricingCatalogSnapshot, type ModelPriceRate, type PricingAlias, ty
 import { z } from "zod";
 import { agentOrigin, ownedFetch } from "../lib/identity";
 import { readRuntimeConnection, SESSION_AUTH_TOKEN } from "../lib/runtime-connection";
-import { checkAgentHostHealth, listLocalAgentRuntimes, type LocalRuntimeInfo } from "./agent-client";
+import { probeAgentHostHealth, listLocalAgentRuntimes, type LocalRuntimeInfo } from "./agent-client";
 import { requestDevJobIndex } from "../components/atlas/dev-index-bootstrap";
 import { fetchVorkStatus } from "./vork-client";
 import { detectNetworkProxies, getNetworkSettings, getNetworkSettingsRevision } from "../lib/network-settings";
@@ -31,11 +31,11 @@ export type StatusInspectorData = {
   proxyCandidates?: Array<{ url: string; reachable: boolean }>;
   // host
   hostOrigin?: string;
-  hostMode?: "runtime" | "dev-local" | "public";
+  hostMode?: "runtime" | "hosted" | "dev-local" | "public";
   hostError?: string;
   // jobs
   jobEndpoint?: string;
-  jobMode?: "runtime" | "dev-local" | "public";
+  jobMode?: "runtime" | "hosted" | "dev-local" | "public";
   jobError?: string;
   // runtime (Claude Code, OpenCode, Gemini CLI, Codex)
   runtimeId?: string;
@@ -157,24 +157,31 @@ const compactHost = (raw: string) => {
 
 export function invalidateSystemStatusCache(): void {
   invalidateProbeCache("system:");
+  invalidateProbeCache("agent:health");
 }
 
 export function fetchHostHealth(): Promise<StatusItem> {
   return runDedupedProbe(buildProbeCacheKey("system:host"), async () => {
-    const online = await checkAgentHostHealth();
     const runtime = readRuntimeConnection();
-    const hostMode = runtime ? "runtime" : isDevLocalRuntime() ? "dev-local" : "public";
+    const hostMode = runtime?.mode === "docker" ? "hosted" : runtime ? "runtime" : isDevLocalRuntime() ? "dev-local" : "public";
+    const probe = await probeAgentHostHealth();
+    const online = probe === "online";
+    const authorization = hostMode === "hosted" && probe === "authorization-required";
+    const recovering = probe === "recovering";
     return {
       id: "host",
       label: "Agent 服务",
-      health: online ? "ok" : "down",
-      detail: online ? "在线" : "无法连接本机服务",
-      badge: online ? "在线" : "离线",
+      health: online ? "ok" : authorization ? "warn" : "down",
+      detail: online ? "在线" : authorization ? "需要重新登录" : recovering ? "服务恢复中"
+        : hostMode === "hosted" ? "云端服务未响应" : "无法连接本机服务",
+      badge: online ? "在线" : authorization ? "鉴权失败" : recovering ? "服务恢复中" : "离线",
       inspector: {
         kind: "host",
         hostOrigin: agentOrigin(),
         hostMode,
-        hostError: online ? undefined : "无法连接本机 Agent 服务",
+        hostError: online ? undefined : authorization ? "云端 Agent 未接受当前会话，请重新登录后检测。"
+          : recovering ? "云端服务暂不可用，请稍后重新探测；不需要退出或重新登录。"
+          : hostMode === "hosted" ? "云端 Agent 未响应；也可能是公网入口超时。" : "无法连接本机 Agent 服务",
         settingsSection: "connections",
       },
     };
@@ -189,7 +196,7 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
   const runtime = readRuntimeConnection();
   const baseInspector = (extra?: Partial<StatusInspectorData>): StatusInspectorData => ({
     kind: "jobs",
-    jobMode: runtime ? "runtime" : isDevLocalRuntime() ? "dev-local" : "public",
+    jobMode: runtime?.mode === "docker" ? "hosted" : runtime ? "runtime" : isDevLocalRuntime() ? "dev-local" : "public",
     jobEndpoint: runtime?.origin,
     settingsSection: "sources",
     ...extra,
@@ -207,7 +214,7 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
       inspector: baseInspector({ jobError: "公网静态页模式未配置本机岗位服务连接" }),
     };
   }
-  const signal = AbortSignal.timeout(4_000);
+  const signal = AbortSignal.timeout(runtime?.mode === "docker" ? 6_000 : 4_000);
   let resolvedEndpoint: string | undefined = runtime?.origin;
   try {
     const connection = runtime
@@ -244,6 +251,14 @@ async function fetchJobServiceHealthUncached(): Promise<StatusItem> {
       };
     }
     const payload = await response.json();
+    if (runtime?.mode === "docker" && response.status === 503 && payload?.error === "service_recovering") {
+      return {
+        ...item,
+        health: "down",
+        detail: "服务恢复中",
+        inspector: baseInspector({ jobEndpoint: resolvedEndpoint, jobError: "配套服务暂不可用，岗位服务状态尚未核实。" }),
+      };
+    }
     if (response.status === 503 && payload?.error === "job-service-unreachable") {
       return {
         ...item,
@@ -303,9 +318,13 @@ export async function startManagedService(service: StartableServiceId, signal?: 
     invalidateSystemStatusCache();
     const verified = service === "jobs" ? await fetchJobServiceHealth() : await fetchHostHealth();
     if (verified.health === "ok") {
-      return { ok: true, message: service === "jobs" ? "岗位服务已恢复在线" : "Agent 服务已恢复在线" };
+      return { ok: true, message: service === "jobs" ? "检测到岗位服务在线" : "检测到 Agent 服务在线" };
     }
-    return { ok: false, error: "当前为托管运行模式，服务由主进程自动守护；若仍不可达请稍候重试或重启应用。" };
+    return { ok: false, error: runtime.mode === "docker"
+      ? verified.detail === "服务恢复中"
+        ? "云端服务暂不可用，请稍后重新探测，不用重新登录。"
+        : "云端服务仍不可达。浏览器只能重新检测，请由部署端检查或恢复服务。"
+      : "服务由桌面主进程管理；若仍不可达，请稍候重试或重启应用。" };
   }
   const startPath = service === "jobs" ? "/__better-me/dev/local-job-index/start" : "/__better-me/dev/agent-host/start";
   const timeoutSignal = AbortSignal.timeout(35_000);
@@ -349,6 +368,18 @@ export function fetchProxyStatus(): Promise<StatusItem> {
 }
 
 async function fetchProxyStatusUncached(): Promise<StatusItem> {
+  // The shared server's proxy discovery requires administrator authorization.
+  // A passive shell status check neither inspects the host's network nor guesses its route.
+  if (readRuntimeConnection()?.mode === "docker") {
+    return {
+      id: "proxy",
+      label: "网络代理",
+      health: "unknown",
+      detail: "由部署端管理",
+      badge: "托管",
+      inspector: { kind: "proxy", settingsSection: "research" },
+    };
+  }
   try {
     const settings = await getNetworkSettings();
     if (settings.mode === "direct") {
@@ -453,9 +484,10 @@ export function fetchEngineStatus(): Promise<StatusItem[]> {
 async function fetchEngineStatusUncached(): Promise<StatusItem[]> {
   const [runtimes, vork] = await Promise.allSettled([listLocalAgentRuntimes(), fetchVorkStatus()]);
   const items: StatusItem[] = runtimes.status === "fulfilled"
-    ? runtimes.value.filter(runtime => runtime && typeof runtime === "object" && runtime.status !== "not-installed").map(runtime => {
-        const mappedHealth = runtimeHealth[runtime.status] ?? "unknown";
-        const mappedBadge = runtimeDetail[runtime.status] ?? "未知";
+    ? runtimes.value.filter(runtime => runtime && typeof runtime === "object").map(runtime => {
+        const hostRestricted = runtime.status !== "not-installed" && runtime.canRun === false && runtime.readiness === "unsupported";
+        const mappedHealth = hostRestricted ? "unknown" : runtimeHealth[runtime.status] ?? "unknown";
+        const mappedBadge = hostRestricted ? "当前环境不可运行" : runtimeDetail[runtime.status] ?? "未知";
         const safeId = typeof runtime.id === "string" && runtime.id.trim() ? runtime.id.trim() : "cli";
         const safeLabel = typeof runtime.name === "string" && runtime.name.trim() ? runtime.name.trim() : safeId;
         return {
@@ -465,6 +497,7 @@ async function fetchEngineStatusUncached(): Promise<StatusItem[]> {
           detail: [mappedBadge, runtime.version].filter(Boolean).join(" · "),
           meta: runtime.version,
           badge: mappedBadge,
+          standby: hostRestricted || runtime.status === "not-installed",
           inspector: {
             kind: "runtime" as const,
             runtimeId: safeId,

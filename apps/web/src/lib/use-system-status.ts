@@ -70,7 +70,9 @@ export function useSystemStatus() {
   const jobs = useSWR(!staticPreview && secondaryReady ? "system-status:jobs" : null, fetchJobServiceHealth, { ...quiet, refreshInterval: hostInterval });
   const proxy = useSWR(!staticPreview && secondaryReady ? "system-status:proxy" : null, fetchProxyStatus, { ...quiet, refreshInterval: engineInterval });
   const hostReachable = host.data?.health !== "down";
-  const engines = useSWR(!staticPreview && secondaryReady && hostReachable ? "system-status:engines" : null, fetchEngineStatus, { ...quiet, refreshInterval: engineInterval });
+  const engines = useSWR(!staticPreview && secondaryReady ? "system-status:engines" : null, fetchEngineStatus, {
+    ...quiet, isPaused: () => !hostReachable, refreshInterval: hostReachable ? engineInterval : 0,
+  });
   const usage = useSWR(!staticPreview && hostReachable ? "system-status:usage" : null, fetchUsage, {
     ...quiet, dedupingInterval: perfLite ? 10_000 : 5_000,
     refreshInterval: latest => latest?.active.length ? (perfLite ? 6_000 : 3_000) : (perfLite ? 40_000 : 20_000),

@@ -14,6 +14,7 @@ import { createOllamaPrivacyAdapter, type CloudPrivacyAdapter } from "../privacy
 import type { TwinAccess, TwinAuthStamp, StoredCapsule, CandidateCapsuleStore, TwinWorkspaceAdapter } from "../candidate-twin/index.js";
 import type { CareerMcpWorkspaceAdapter } from "../career-mcp/index.js";
 import { PersonalMicroFactReviewSchema, HarvesterPolicySchema, HarvesterRuntimeSchema } from "../evidence-harvester/types.js";
+import { HostFilesystemUnavailableError } from "../sources/host-filesystem-access.js";
 import { EvidenceAccessError } from "../understanding/evidence-broker.js";
 import { createFinalExportHttp, type CareerFinalExportRenderer } from "./final-export-http.js";
 import { createStudioPrivacySources } from "./privacy-sources.js";
@@ -215,6 +216,10 @@ export function createCareerStudioHttp(options: {
         if (requiresRuntime) await requirePinnedRuntime(body, access);
         options.sendJson(res, 200, output);
       } catch (error) {
+        if (error instanceof HostFilesystemUnavailableError) {
+          options.sendJson(res, error.status, { error: error.code, message: error.message });
+          return true;
+        }
         const code = error instanceof StudioError || error instanceof EvidenceAccessError ? error.code : error instanceof z.ZodError ? "invalid_studio_input" : error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "studio_request_failed";
         options.sendJson(res, error instanceof StudioError ? error.status : error instanceof z.ZodError ? 400 : 409, { error: code });
       }

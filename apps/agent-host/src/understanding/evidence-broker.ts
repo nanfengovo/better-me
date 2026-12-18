@@ -1,3 +1,4 @@
+import { assertHostFilesystemAccess, type HostFilesystemAccess } from "../sources/host-filesystem-access.js";
 import { EvidenceAccessError } from "../sources/errors.js";
 import { passageSample } from "./passage-sample.js";
 import { buildProjectProfileSummary, extractPdfWithAtsPreflight } from "./project-profile.js";
@@ -76,7 +77,7 @@ export class EvidenceBroker {
   private readonly maxFileBytes: number;
   private readonly maxEntries: number;
   private readonly forbiddenRoots: string[];
-  constructor(options: { maxFileBytes?: number; maxEntries?: number; forbiddenRoots?: string[] } = {}) {
+  constructor(private readonly options: { maxFileBytes?: number; maxEntries?: number; forbiddenRoots?: string[]; hostFilesystemAccess?: HostFilesystemAccess } = {}) {
     this.maxFileBytes = Math.max(1, Math.min(options.maxFileBytes ?? 256 * 1024, 1024 * 1024));
     this.maxEntries = Math.max(1, Math.min(options.maxEntries ?? 100, 200));
     this.forbiddenRoots = (options.forbiddenRoots ?? []).map(root => path.resolve(root));
@@ -93,6 +94,7 @@ export class EvidenceBroker {
   }
 
   async grant(explicitPath: string): Promise<UnderstandingGrant> {
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
     if (typeof explicitPath !== "string" || !explicitPath.trim() || !path.isAbsolute(explicitPath) || explicitPath.includes("\0")) {
       throw new EvidenceAccessError("grant_path_required", "请选择明确的项目目录或源码文件绝对路径。");
     }
@@ -124,6 +126,7 @@ export class EvidenceBroker {
   }
 
   async execute(grant: UnderstandingGrant, request: EvidenceRequest, signal?: AbortSignal): Promise<EvidenceResult> {
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
     signal?.throwIfAborted();
     if (grant.revokedAt) throw new EvidenceAccessError("grant_revoked", "This source grant was revoked.");
     const resolvedForbidden = await this.resolveForbiddenRoots();
@@ -267,6 +270,7 @@ export class EvidenceBroker {
 
   /** Revalidate scope and directory identity without enumerating it again. No file content cache. */
   async directoryVersion(grant: UnderstandingGrant, requestedPath = ""): Promise<string | undefined> {
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
     if (grant.revokedAt) throw new EvidenceAccessError("grant_revoked", "This source grant was revoked.");
     if (grant.id.startsWith("file_grant_")) return undefined;
     const resolved = await this.resolve(grant, relativeInput(requestedPath));

@@ -27,6 +27,7 @@ import type {
   StrategyPhaseItem,
   StrategyResumeRefactorItem,
   TaskAgUiProjection,
+  RuntimeAgentInfo,
   VisualArtifactCard,
 } from "@better-me/agent-contracts";
 import { bindRefactorProject, refactorProject, type RefactorBinding } from "../lib/refactor-plan-source";
@@ -293,6 +294,8 @@ export interface LocalRuntimeInfo {
   id: string;
   name: string;
   status: "available" | "not-installed" | "needs-config" | "error";
+  canRun?: boolean;
+  readiness?: RuntimeAgentInfo["readiness"];
   version?: string;
   resolvedCommand?: string;
   detail?: string;
@@ -358,6 +361,15 @@ export interface StartLocalAgentRunResponse {
   statusUrl: string;
 }
 
+/** Finding a CLI binary does not grant permission to run it on a shared host. */
+function applicableRuntimeStatus(runtimes: unknown): LocalRuntimeInfo[] {
+  if (!Array.isArray(runtimes)) return [];
+  return (runtimes as LocalRuntimeInfo[]).map(runtime =>
+    runtime?.status === "available" && runtime.canRun === false && runtime.readiness === "unsupported"
+      ? { ...runtime, status: "needs-config" }
+      : runtime);
+}
+
 export function listLocalAgentRuntimes(baseUrl = currentAgentHostUrl()): Promise<LocalRuntimeInfo[]> {
   return runDedupedProbe(
     buildProbeCacheKey("agent:runtimes", { baseUrl }),
@@ -368,7 +380,7 @@ export function listLocalAgentRuntimes(baseUrl = currentAgentHostUrl()): Promise
       });
       if (!res.ok) throw new Error(`agent_host_${res.status}`);
       const data = await res.json() as { runtimes?: LocalRuntimeInfo[] };
-      return Array.isArray(data.runtimes) ? data.runtimes : [];
+      return applicableRuntimeStatus(data.runtimes);
     },
     { ttlMs: 10_000 },
   );
@@ -384,7 +396,7 @@ export async function scanLocalAgentRuntimes(baseUrl = currentAgentHostUrl()): P
   invalidateProbeCache("agent:runtimes");
   invalidateProbeCache("system:engines");
   const data = await res.json() as { runtimes?: LocalRuntimeInfo[] };
-  return Array.isArray(data.runtimes) ? data.runtimes : [];
+  return applicableRuntimeStatus(data.runtimes);
 }
 
 /** @deprecated New execution must use a task with an explicit shared root/runtime. */
@@ -532,33 +544,41 @@ export async function getLegacyCareerWorkflow(params: { threadId: string; baseUr
   return value as LegacyCareerWorkflowCheckpoint;
 }
 
-export function checkAgentHostHealth(baseUrl = currentAgentHostUrl()): Promise<boolean> {
+export type AgentHostHealthProbe = "online" | "authorization-required" | "recovering" | "down";
+
+export function probeAgentHostHealth(baseUrl = currentAgentHostUrl()): Promise<AgentHostHealthProbe> {
   return runDedupedProbe(
     buildProbeCacheKey("agent:health", { baseUrl }),
     async () => {
       try {
+        const runtime = readRuntimeConnection();
+        const hosted = runtime?.mode === "docker" && runtime.origin === baseUrl;
         const res = await fetch(`${baseUrl}/api/v1/agent/health`, {
           method: "GET",
-          headers: { Authorization: `Bearer ${currentAgentToken()}` },
-          signal: AbortSignal.timeout(1500),
+          ...(hosted && runtime.sessionAuth ? { credentials: "same-origin" as const }
+            : { headers: { Authorization: `Bearer ${currentAgentToken()}` } }),
+          signal: AbortSignal.timeout(hosted ? 6000 : 1500),
         });
-        if (!res.ok) return false;
-        const contentType = res.headers.get("content-type") ?? "";
-        if (!contentType.includes("application/json")) return false;
+        if (res.status === 401 || res.status === 403) return "authorization-required";
+        if (hosted && res.status === 503 && res.headers.get("content-type")?.includes("application/json")) {
+          const failure: unknown = await res.json();
+          return failure && typeof failure === "object" && "error" in failure && failure.error === "service_recovering"
+            ? "recovering" : "down";
+        }
+        if (!res.ok || !res.headers.get("content-type")?.includes("application/json")) return "down";
         const payload: unknown = await res.json();
-        return Boolean(
-          payload
-          && typeof payload === "object"
-          && "status" in payload
-          && (payload as { status?: unknown }).status === "ok"
-          && (!("service" in payload) || (payload as { service?: unknown }).service === "agent-host"),
-        );
+        return payload && typeof payload === "object" && "status" in payload && payload.status === "ok"
+          && (!("service" in payload) || payload.service === "agent-host") ? "online" : "down";
       } catch {
-        return false;
+        return "down";
       }
     },
     { ttlMs: 3_000 },
   );
+}
+
+export async function checkAgentHostHealth(baseUrl = currentAgentHostUrl()): Promise<boolean> {
+  return (await probeAgentHostHealth(baseUrl)) === "online";
 }
 
 export async function startJdMatch(params: {

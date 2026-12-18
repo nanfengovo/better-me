@@ -52,6 +52,7 @@ export function statusBadge(item: StatusItem, t: UiTranslator) {
   const labels: Record<string, string> = {
     在线: "Online",
     离线: "Offline",
+    服务恢复中: "Recovering",
     直连: "Direct",
     未检测: "Unchecked",
     连接未就绪: "Connection unavailable",
@@ -314,13 +315,14 @@ export function DynamicIslandServiceInspector({
   }
 
   if (item.id === "jobs" || ins?.kind === "jobs") {
+    const hosted = ins?.jobMode === "hosted";
     const modeLabel =
-      ins?.jobMode === "runtime"
+      hosted ? t("云端托管服务", "Cloud-hosted service") : ins?.jobMode === "runtime"
         ? t("桌面端托管服务", "Desktop managed service")
         : ins?.jobMode === "dev-local"
           ? t("本地开发引导服务", "Local dev bootstrap")
           : t("未连接本机服务", "Public / unconnected");
-    const canStart = Boolean(onStartService) && item.health !== "ok" && ins?.jobMode !== "public";
+    const canStart = Boolean(onStartService) && item.health !== "ok" && !hosted && ins?.jobMode !== "public";
     const isStarting = startingService === "jobs";
     const diagnostic = actionError || ins?.jobError;
     return (
@@ -354,8 +356,9 @@ export function DynamicIslandServiceInspector({
               </div>
             )}
             <p className="os-island-inspector-note">
-              {canStart
-                ? t(
+              {hosted
+                ? t("这里只能重新检测岗位服务。云端服务的恢复由部署端负责。", "Recheck job service here. Recovery is handled by the deployment host.")
+                : canStart ? t(
                     "排查建议：点击「一键启动」自动拉起本机岗位服务（@better-me/job-service）；若端口被占用或启动失败，可前往「信息源与岗位设置」查看配置。",
                     "Tip: Click Start service to launch the local job service (@better-me/job-service) automatically, or open Sources settings to inspect configuration.",
                   )
@@ -393,13 +396,14 @@ export function DynamicIslandServiceInspector({
 
   if (item.id === "host" || ins?.kind === "host") {
     const readyClis = serviceRows.filter((r) => r.id.startsWith("runtime:") && r.health === "ok").length;
-    const canStart = Boolean(onStartService) && item.health !== "ok" && ins?.hostMode !== "public";
+    const hosted = ins?.hostMode === "hosted";
+    const canStart = Boolean(onStartService) && item.health !== "ok" && !hosted && ins?.hostMode !== "public";
     const isStarting = startingService === "host";
     const diagnostic = actionError || ins?.hostError;
     return (
       <div className="os-island-inspector">
         <div className="os-island-kv">
-          <span>{t("服务地址", "Host address")}</span>
+          <span>{hosted ? t("云端服务地址", "Cloud service address") : t("服务地址", "Host address")}</span>
           <code>{ins?.hostOrigin ?? "http://127.0.0.1:5179"}</code>
         </div>
         <div className="os-island-kv">
@@ -423,8 +427,9 @@ export function DynamicIslandServiceInspector({
               </div>
             )}
             <p className="os-island-inspector-note">
-              {canStart
-                ? t(
+              {hosted
+                ? t("刷新自检只重新连接云端 Agent，不会启动服务器。若持续离线，请检查演示链接或部署进程。", "Refresh rechecks the cloud Agent only. If it remains offline, check the preview link or deployment.")
+                : canStart ? t(
                     "排查建议：点击「一键启动」自动拉起本机 Agent 服务（@better-me/agent-host）；若端口被占用，可前往「连接与模型设置」查看配置。",
                     "Tip: Click Start service to launch the local Agent service (@better-me/agent-host) automatically, or open Connection settings.",
                   )

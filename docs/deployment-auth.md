@@ -112,6 +112,42 @@ pnpm auth:check --config /absolute/private/oidc.json
 
 身份平台不能免除供应商开通。平台回调是 `https://identity.example.com/callback`；BetterMe 回调是 `https://betterme.example.com/api/v1/agent/identity/oidc/callback`，两层不能混填。配置要求和真实开通状态分别见 [Casdoor 操作](casdoor.md)、[平台研究](research/social-login-platforms-2026-11-04.md)。部署借鉴 [Casdoor 固定版本配置](https://github.com/casdoor/casdoor/blob/v4.25.0/conf/app.conf)、[证书初始化](https://github.com/casdoor/casdoor/blob/v4.25.0/object/cert.go) 和 [官方容器部署](https://casdoor.ai/docs/deployment/docker/)，没有重新实现 OAuth。
 
+## 正式托管：固定域名、进程和数据卷
+
+临时隧道可用于演示，但不会在 Dot 会话撤收后保持入口，也不能代替常驻服务管理器。正式部署需要支持后台常驻和持久存储的宿主，使用固定 HTTPS 域名和受控反向代理。仅暴露代理的 443，BetterMe 上游保持绑定到宿主回环地址。站点启用统一身份时，在下列命令的 `config` 或 `up` 前追加 `-f compose.oidc.yaml`。
+
+1. 先确认并备份当前 BetterMe 容器实际挂载到 `/data` 的卷。升级时复用该卷；不要新建空卷替代它。全新部署才显式创建专用卷，且与其他环境隔离。停写或使用 SQLite 安全备份机制后再备份，不直接复制活跃的数据库文件。
+2. 在私有部署参数中指定 `BETTER_ME_PUBLIC_ORIGIN`（准确的 HTTPS 域名，不含路径）和 `BETTER_ME_DATA_VOLUME`（真实的持久卷名称）。`compose.hosted.yaml` 要求外部卷已存在，不会因换 Compose 项目名偷偷新建空库，也不会随 Compose 项目删除。
+3. 用同一个持久服务入口完成配置检查和更换；不得在新域名上将旧浏览器草稿当成已迁移。每个环境只启动一个写入该卷的运行时。托管工作台使用配置的公网域名；回环端口供代理和内部健康检查，不作为第二个浏览器入口。
+
+   ```bash
+   docker compose --env-file /absolute/private/deployment.env -f compose.yaml -f compose.hosted.yaml config --quiet
+   docker compose --env-file /absolute/private/deployment.env -f compose.yaml -f compose.hosted.yaml up -d --build --wait
+   ```
+
+4. 从用户使用的浏览器验收：首页从外链可开，未登录的私有接口仍返回鉴权错误；即使入口将回源 Host 写成回环地址，浏览器收到的服务地址也应为已配置的公网 HTTPS 地址，而不是 localhost；专用测试账号重启前后不必重建，同一任务历史和岗位数据仍可读；Agent 进行中关闭页面再打开可重新连上实时流。再检查冷开、热开和切页时延。内部 `/healthz` 通了不等于公网可用。
+5. 验收失败先回退到同一卷、同一域名下已验证且数据兼容的旧镜像；若数据结构已变化，先做离线恢复验证。不能用删数据、清浏览器存储、关闭权限校验或换空卷来掩盖问题。
+
+无 Docker 时可以由主机服务管理器托管 `node apps/web/server/runtime-supervisor.mjs`，配置私有的持久 `BETTER_ME_DATA_DIR`，并让 TLS 代理独立常驻。此监督器只恢复应用进程，不能恢复已被回收的云电脑、域名或隧道。
+
+### 可选：启用企业公开岗位采集
+
+桌面开发版的商业招聘平台采集依赖本机专用浏览器；托管版不挂载这条浏览器通道，不读取本机账户、浏览器资料或验证码。托管版可以预览和刷新由部署者审核、启用的企业公开岗位源，两者的能力和状态分别显示。
+
+- 在正式部署的私有配置里设 `BETTER_ME_HOSTED_SOURCE_IDS` 为审核目录 `config/sources/catalog.json` 中受支持的 Greenhouse / Ashby 公开企业来源 ID，多个 ID 用逗号分隔。示例：`BETTER_ME_HOSTED_SOURCE_IDS=reviewed-hudl-official`。留空不会自动启用来源，也不会自动执行采集。示例只是一个公开企业来源，不代表覆盖全网或特定城市。
+- 启动后通过「岗位地图 → 采集新岗位 → 已启用的企业公开来源」核对来源、关键词与地域，确认后再刷新。先验证预览有记录，再检查实际刷新回执和列表命中；来源读取成功但筛选条件没有匹配时，应显示真实零命中而非采集失败。
+- 公网普通用户不能改共享来源配置；未启用来源时，可以手工粘贴已获准的岗位原文，或请部署端添加受支持来源。不要为齐平台而挂载浏览器配置、登录态、验证码处理或请求代理，也不要将公开工作区变成任意 URL 拉取服务。
+
+### 可选：岗位工作室最终导出
+
+普通浏览器打印、DOCX 下载不需要启用服务端渲染器。最终导出默认关闭；当前基础镜像不自带经过验收的 Chromium 或 LibreOffice。只有在部署环境内准备好固定版本、只读的可信执行器和有效的系统隔离后，管理员才可通过专用 Compose 覆盖文件向 `web` 服务注入以下配置：
+
+- `BETTERME_HOSTED_CAREER_EXPORT=1`，并按实际支持的格式明确配置执行器绝对路径及其 SHA-256。
+- PDF：`BETTERME_CAREER_EXPORT_CHROMIUM`、`BETTERME_CAREER_EXPORT_CHROMIUM_SHA256`。
+- DOCX：`BETTERME_CAREER_EXPORT_SOFFICE`、`BETTERME_CAREER_EXPORT_SOFFICE_SHA256`。可选的 `BETTERME_CAREER_EXPORT_SOFFICE_READ_PATHS` 仅列只读的程序依赖绝对路径，不要授权用户资料目录。
+
+不要挂载工作站浏览器、系统账号目录或凭据，也不要为让渲染器启动而放宽宿主隔离。以合成文件核验每种格式能在目标容器里完成、无外联且不会读取宿主文件，才算该格式对公网用户可用。未配置或校验失败时仍可使用普通下载。
+
 ## 数据与上线范围
 
 更改部署配置不迁移 owner、密码摘要、原绑定或资料；本轮没有数据库 schema 迁移。新身份服务会产生新的 `issuer + sub`，不能假定“换 URL”仍是同一个身份。现有外部-only账号先维护原身份服务；需要迁移时另做有备份、逐账号证明和回执的专项流程。不能按邮箱自动合并，也不能为了测试占用真实外部主体。

@@ -1,3 +1,4 @@
+import { assertHostFilesystemAccess, type HostFilesystemAccess } from "../sources/host-filesystem-access.js";
 import { createHash, randomUUID } from "node:crypto";
 import { GitEvidenceSource, containsGitEvidenceSecret, type CapturedCommit, type RepositoryPreview } from "./git-source.js";
 import { HarvesterError, HarvesterRuntimeSchema, HarvesterPolicySchema, MicroFactModelOutputSchema, PersonalMicroFactReviewSchema,
@@ -57,7 +58,7 @@ export class EvidenceHarvester {
   private closedSessions = new Set<string>();
   private closing = false;
   private source: GitEvidenceSource;
-  constructor(private options: { ledger: HarvesterLedger; model: HarvesterModel; workspace: HarvesterWorkspaceAdapter; source?: GitEvidenceSource }) {
+  constructor(private options: { ledger: HarvesterLedger; model: HarvesterModel; workspace: HarvesterWorkspaceAdapter; source?: GitEvidenceSource; hostFilesystemAccess?: HostFilesystemAccess }) {
     this.source = options.source ?? new GitEvidenceSource();
     options.ledger.transact(state => {
       for (const subscription of state.subscriptions) if (subscription.status === "active") {
@@ -75,6 +76,7 @@ export class EvidenceHarvester {
   async snapshot(access: HarvesterAccess) { await this.access(access); return this.options.ledger.read(); }
   async preview(explicitRoot: string, access: HarvesterAccess, signal?: AbortSignal) {
     await this.access(access);
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
     const preview = await this.source.preview(explicitRoot, signal);
     await this.access(access);
     const previewId = randomUUID(), expiresAt = Date.now() + 5 * 60_000;
@@ -84,6 +86,7 @@ export class EvidenceHarvester {
   }
   async subscribe(input: { previewId: string; runtime: HarvesterRuntime; policy: HarvesterPolicy; consent: true; idempotencyKey: string }, access: HarvesterAccess) {
     await this.access(access);
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
     const cached = this.previews.get(input.previewId), runtime = HarvesterRuntimeSchema.parse(input.runtime), policy = HarvesterPolicySchema.parse(input.policy);
     if (input.consent !== true || !input.idempotencyKey || input.idempotencyKey.length > 200) throw new HarvesterError("explicit_harvester_consent_required");
     if (policy.expiresAt <= Date.now() || policy.expiresAt > Date.now() + 24 * 60 * 60_000) throw new HarvesterError("invalid_harvester_expiry");
@@ -123,6 +126,7 @@ export class EvidenceHarvester {
   }
   async capture(id: string, commit: string, access: HarvesterAccess, signal?: AbortSignal): Promise<MicroFactEntry> {
     await this.access(access);
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
     const sub = this.subscription(id, access);
     await this.check(id, sub.generation, access, signal);
     const entryId = digest([this.options.ledger.ownerId, id, commit]);
@@ -190,7 +194,9 @@ export class EvidenceHarvester {
     } finally { if (this.controllers.get(entryId) === controller) this.controllers.delete(entryId); }
   }
   async poll(id: string, access: HarvesterAccess, signal?: AbortSignal) {
-    await this.access(access); const sub = this.subscription(id, access);
+    await this.access(access);
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
+    const sub = this.subscription(id, access);
     const batch = await this.source.commitsSince(sub.repository, sub.cursor, 8, signal);
     const entries: MicroFactEntry[] = [];
     for (const commit of batch.commits) {
@@ -205,7 +211,9 @@ export class EvidenceHarvester {
   /** Optional low-frequency watcher. No hook/config mutation; no automatic
    * startup, no concurrent ticks, and no retries on ambiguous/failed commits. */
   async installWatcher(id: string, intervalMs: number, consent: true, access: HarvesterAccess) {
-    await this.access(access); this.subscription(id, access);
+    await this.access(access);
+    assertHostFilesystemAccess(this.options.hostFilesystemAccess);
+    this.subscription(id, access);
     if (consent !== true || !Number.isSafeInteger(intervalMs) || intervalMs < 60_000 || intervalMs > 60 * 60_000) throw new HarvesterError("invalid_harvester_watch_policy");
     this.uninstallWatcher(id);
     let busy = false;

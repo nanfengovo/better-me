@@ -195,7 +195,6 @@ export default defineConfig({
           return deps.filter(
             dep =>
               !dep.includes("fact-editor") &&
-              !dep.includes("design-system") &&
               !dep.includes("desktop-shell") &&
               !dep.includes("agent-sidebar-shell") &&
               !dep.includes("vendor-swr") &&

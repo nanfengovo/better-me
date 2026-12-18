@@ -487,12 +487,6 @@ body:has(.identity-screen) {
   animation: login-providers-fallback 900ms step-end forwards;
 }
 
-.login-form-panel .social-login:has(> .social-login-status[role="status"]):not(:has(> .social-login-grid)),
-.login-form-panel .social-login:has(> .social-login-status[role="status"]):not(:has(> .social-login-grid)) ~ :is(.identity-divider, form, details) {
-  visibility: hidden;
-  animation: login-providers-fallback 900ms step-end forwards;
-}
-
 .identity-mark {
   display: grid;
   place-items: center;

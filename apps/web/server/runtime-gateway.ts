@@ -27,6 +27,8 @@ export type GatewayOptions = {
   root: string; origins: string[]; agentEndpoint: string; jobEndpoint: string;
   agentToken: string; jobToken: string;
   networkSettingsFile?: string;
+  /** Installed and verified by the deployment before opening public sessions. */
+  hostedSourceIds?: readonly string[];
   jdMiddleware?: GatewayMiddleware;
   onClose?: () => Promise<void> | void;
   health: () => Promise<boolean>;
@@ -36,6 +38,9 @@ export type GatewayOptions = {
 export function sendRuntimeJson(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   res.end(JSON.stringify(value));
+}
+function sendRuntimeRecovering(res: ServerResponse) {
+  return sendRuntimeJson(res, 503, { error: "service_recovering", message: "配套服务暂不可用，请稍后重新连接。如提交结果未知，请先核对状态，不要重复提交。" });
 }
 export function isLoopbackRemoteAddress(address: string | undefined): boolean {
   if (!address) return false;
@@ -72,6 +77,14 @@ function matchConfiguredOrigin(hostHeader: string | undefined, origins: readonly
   }
   return undefined;
 }
+function hostedConnectionOrigin(req: IncomingMessage, configured: string | undefined, origins: readonly string[]): string | undefined {
+  if (!configured || !isLoopbackOrigin(configured) || !isLoopbackRemoteAddress(req.socket.remoteAddress)) return configured;
+  // Some local reverse proxies rewrite Host even for HTTPS. Advertise only an unambiguous, explicitly
+  // configured public origin. The transport/CSRF checks below still use the request's exact configured Host.
+  const publicOrigins = [...new Set(origins.filter(origin => !isLoopbackOrigin(origin)))];
+  const canonical = publicOrigins[0];
+  return publicOrigins.length === 1 && canonical?.startsWith("https://") ? canonical : configured;
+}
 export function trustedRuntimeRequest(
   req: IncomingMessage,
   origins: string[],
@@ -92,8 +105,9 @@ function tokenMatches(req: IncomingMessage, expected: Buffer) {
   const actual = Buffer.from(raw);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
+const IDENTITY_SESSION_PATH = "/api/v1/agent/identity/session";
 const PUBLIC_IDENTITY_BOOTSTRAP_ROUTES = new Set([
-  "GET /api/v1/agent/identity/session",
+  `GET ${IDENTITY_SESSION_PATH}`,
   "GET /api/v1/agent/identity/providers",
   "POST /api/v1/agent/identity/register",
   "POST /api/v1/agent/identity/sign-in",
@@ -106,31 +120,36 @@ type VerifiedGatewaySession = {
   principal: { id: string; username: string; displayName: string };
   isAdmin: boolean;
 };
+class GatewaySessionUnavailable extends Error {}
+function hasSessionCookie(cookieHeader: string | undefined): cookieHeader is string {
+  return typeof cookieHeader === "string" && /(?:^|;\s*)betterme_session=/.test(cookieHeader);
+}
 async function validateGatewaySession(
   agentEndpoint: string,
   agentToken: string,
   cookieHeader: string | undefined,
 ): Promise<VerifiedGatewaySession | null> {
-  if (!cookieHeader || !cookieHeader.includes("betterme_session=")) return null;
   try {
-    const res = await fetch(`${agentEndpoint.replace(/\/$/, "")}/api/v1/agent/identity/session`, {
+    const res = await fetch(agentEndpoint.replace(/\/$/, "") + IDENTITY_SESSION_PATH, {
       method: "GET",
       redirect: "error",
       headers: {
         Authorization: `Bearer ${agentToken}`,
-        Cookie: cookieHeader,
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
       },
       signal: AbortSignal.timeout(4_000),
     });
-    if (!res.ok) {
+    if (res.status !== 200) {
       await res.body?.cancel().catch(() => {});
-      return null;
+      throw new GatewaySessionUnavailable();
     }
     const isAdminHeader = res.headers.get("x-betterme-admin");
     const payload = (await res.json()) as { principal?: { id?: unknown; username?: unknown; displayName?: unknown } | null };
     const p = payload?.principal;
+    // Agent Host represents an expired or missing session explicitly as HTTP 200 with principal: null.
+    if (p === null) return null;
     if (!p || typeof p.id !== "string" || !p.id || typeof p.username !== "string" || typeof p.displayName !== "string") {
-      return null;
+      throw new GatewaySessionUnavailable();
     }
     // If upstream doesn't explicitly set X-BetterMe-Admin header (e.g. minimal mock), treat as non-admin unless header is "1".
     return {
@@ -138,7 +157,7 @@ async function validateGatewaySession(
       isAdmin: isAdminHeader === "1",
     };
   } catch {
-    return null;
+    throw new GatewaySessionUnavailable();
   }
 }
 /** Rewrite only the explicit local Ollama endpoint; never send credentials to a guessed gateway. */
@@ -228,7 +247,7 @@ async function proxy(
   });
   upstream.setTimeout(180_000, () => upstream.destroy(new Error("upstream timeout")));
   res.once("close", () => { if (!res.writableEnded) upstream.destroy(); });
-  upstream.on("error", () => { if (!res.headersSent) sendRuntimeJson(res, 503, { error: "service_recovering", message: "配套服务正在恢复，请稍后重试；已保存的数据不会清空。" }); else res.destroy(); });
+  upstream.on("error", () => { if (!res.headersSent) sendRuntimeRecovering(res); else res.destroy(); });
   if (body && body.length) upstream.end(body);
   else upstream.end();
 }
@@ -274,6 +293,8 @@ const COMPRESSIBLE_STATIC_EXTS = new Set([
   ".md",
 ]);
 const HASHED_ASSET_RE = /\/assets\/.+-[\w-]{6,}\./;
+// These are document selectors, never authorization for their APIs or other query actions.
+const PUBLIC_WORKSPACE_DOCUMENT = /^\/\?workspace=(?:home|resume|opportunities|resources|atlas|agent|growth|autopilot)$/;
 const GATEWAY_SESSION_CACHE_TTL_MS = 2_000;
 const MIN_STATIC_COMPRESS_BYTES = 1024;
 const MAX_CACHEABLE_RAW_ASSET_BYTES = 4 * 1024 * 1024;
@@ -421,6 +442,7 @@ function streamStaticAssetFallback(req: IncomingMessage, res: ServerResponse, fi
 
 export function createRuntimeGateway(options: GatewayOptions) {
   const isDesktop = options.mode === "desktop";
+  const hostedSources = new Set(options.hostedSourceIds);
   const agentOrigin = new URL(options.agentEndpoint).origin;
   const jobOrigin = new URL(options.jobEndpoint).origin;
   const expectedAgentAuth = Buffer.from("Bearer " + options.agentToken);
@@ -570,18 +592,25 @@ export function createRuntimeGateway(options: GatewayOptions) {
     ];
   }
   const checkGatewaySession = (cookieHeader: string | undefined): Promise<VerifiedGatewaySession | null> => {
-    if (!cookieHeader || !cookieHeader.includes("betterme_session=")) return Promise.resolve(null);
+    if (!hasSessionCookie(cookieHeader)) return Promise.resolve(null);
     const key = createHash("sha256").update(cookieHeader).digest("hex");
-    const now = Date.now();
-    const cached = sessionCache.get(key);
-    if (cached && cached.expiresAt > now) return Promise.resolve(cached.value);
+    // Hosted gateways must verify fresh: a prior good response must not outlive an outage or a revoked session.
+    // Keep the desktop session gateway behavior, and collapse concurrent hosted requests into one lookup.
+    const cached = isDesktop ? sessionCache.get(key) : undefined;
+    if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value);
     const existing = sessionInflight.get(key);
     if (existing) return existing;
     const pending: Promise<VerifiedGatewaySession | null> = validateGatewaySession(options.agentEndpoint, options.agentToken, cookieHeader)
+      .catch((error: unknown) => {
+        if (isDesktop && error instanceof GatewaySessionUnavailable) return null;
+        throw error;
+      })
       .then((value) => {
         if (sessionInflight.get(key) !== pending) return checkGatewaySession(cookieHeader);
-        if (sessionCache.size >= 256) sessionCache.clear();
-        sessionCache.set(key, { expiresAt: Date.now() + GATEWAY_SESSION_CACHE_TTL_MS, value });
+        if (isDesktop) {
+          if (sessionCache.size >= 256) sessionCache.clear();
+          sessionCache.set(key, { expiresAt: Date.now() + GATEWAY_SESSION_CACHE_TTL_MS, value });
+        }
         return value;
       })
       .finally(() => { if (sessionInflight.get(key) === pending) sessionInflight.delete(key); });
@@ -604,6 +633,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
   const server = createServer((req, res) => { void (async () => {
     const url = new URL(req.url ?? "/", "http://" + req.headers.host);
     const configured = matchConfiguredOrigin(req.headers.host, options.origins);
+    const browserOrigin = isDesktop ? configured : hostedConnectionOrigin(req, configured, options.origins);
     // P0-2: Session-gated mode applies to docker mode, explicit OIDC mode, or any non-loopback public origin.
     const hasNonLoopbackOrigin = options.origins.some(o => !isLoopbackOrigin(o)) || Boolean(configured && !isLoopbackOrigin(configured));
     const sessionGatedMode = !isDesktop || options.oidcEnabled === true || hasNonLoopbackOrigin;
@@ -618,16 +648,16 @@ export function createRuntimeGateway(options: GatewayOptions) {
     }
     const externalDocumentNavigation = req.method === "GET" && req.headers["sec-fetch-site"] === "cross-site" &&
       req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document";
-    // A link may open the public HTTPS homepage. This does not admit cross-site subresources, API calls or writes.
-    const publicHomepage = !isDesktop && configured?.startsWith("https://") && !isLoopbackOrigin(configured) &&
-      externalDocumentNavigation && req.url === "/" && req.headers.origin === undefined;
+    // A link may open the public HTTPS shell. This does not admit cross-site subresources, API calls or writes.
+    const publicDocument = !isDesktop && browserOrigin?.startsWith("https://") && !isLoopbackOrigin(browserOrigin) &&
+      externalDocumentNavigation && (req.url === "/" || PUBLIC_WORKSPACE_DOCUMENT.test(req.url ?? "")) && req.headers.origin === undefined;
     // Chromium keeps Sec-Fetch-Site: cross-site across the broker's entire redirect chain.
     // Permit only the two static, top-level return documents. Scripts and APIs keep their original checks.
     const oidcLanding = options.oidcEnabled && configured && externalDocumentNavigation &&
       (req.url === "/" || req.url === "/?identity=linked") && !req.headers.origin &&
       (!isLoopbackOrigin(configured) || isLoopbackRemoteAddress(req.socket.remoteAddress));
     // The callback itself requires one-use OIDC state + browser cookie + signed tokens at Agent Host.
-    if (!oidcCallback && !oidcLanding && !publicHomepage &&
+    if (!oidcCallback && !oidcLanding && !publicDocument &&
       !trustedRuntimeRequest(req, options.origins, { requireLoopbackSocket: isDesktop && !hasNonLoopbackOrigin })) {
       return sendRuntimeJson(res, 403, { error: "local_origin_required" });
     }
@@ -640,7 +670,9 @@ export function createRuntimeGateway(options: GatewayOptions) {
       res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin" });
       if (sessionGatedMode) {
         // P0-2: Never embed internal agentToken/jobToken in unauthenticated runtime.js in docker/OIDC/public mode.
-        res.end("window.__BETTER_ME_RUNTIME__=" + JSON.stringify({ mode: options.mode ?? "docker", origin: configured, sessionAuth: true }) + ";");
+        res.end("window.__BETTER_ME_RUNTIME__=" + JSON.stringify({ mode: options.mode ?? "docker", origin: browserOrigin, sessionAuth: true,
+          ...(!isDesktop && options.hostedSourceIds ? { hostedSourceIds: [...hostedSources] } : {}),
+        }) + ";");
         return;
       }
       res.end("window.__BETTER_ME_RUNTIME__=" + JSON.stringify({ mode: options.mode ?? "desktop", origin: configured, agentToken: options.agentToken, jobToken: options.jobToken }) + ";");
@@ -652,7 +684,7 @@ export function createRuntimeGateway(options: GatewayOptions) {
         const session = await checkGatewaySession(req.headers.cookie);
         if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
         // P0-2: Never expose raw jobToken in docker/OIDC/public mode; gateway injects it server-side per validated session.
-        return sendRuntimeJson(res, 200, { endpoint: configured, sessionAuth: true });
+        return sendRuntimeJson(res, 200, { endpoint: browserOrigin, sessionAuth: true });
       }
       return sendRuntimeJson(res, 200, { endpoint: configured, token: options.jobToken });
     }
@@ -711,6 +743,14 @@ export function createRuntimeGateway(options: GatewayOptions) {
         sessionCache.clear();
       }
       if (sessionGatedMode) {
+        if (!isDesktop && req.method === "GET" && url.pathname === IDENTITY_SESSION_PATH) {
+          // Poll the same strict verifier as protected APIs, without a second upstream request.
+          const session = hasSessionCookie(req.headers.cookie)
+            ? await checkGatewaySession(req.headers.cookie)
+            : await validateGatewaySession(options.agentEndpoint, options.agentToken, req.headers.cookie);
+          if (session?.isAdmin) res.setHeader("X-BetterMe-Admin", "1");
+          return sendRuntimeJson(res, 200, { principal: session?.principal ?? null });
+        }
         if (oidcCallback || (agent && isPublicIdentityBootstrap(req.method, url.pathname))) {
           const existingSession = req.headers.cookie ? await checkGatewaySession(req.headers.cookie) : null;
           // The page owner is a race guard. Compare it before injecting the authenticated cookie owner.
@@ -740,6 +780,15 @@ export function createRuntimeGateway(options: GatewayOptions) {
           const expectedOwner = mutatingTask ? req.headers["x-betterme-owner"] : req.headers["x-betterme-expected-owner"];
           if ((!agent || mutatingTask) && expectedOwner !== undefined && expectedOwner !== session.principal.id) {
             return sendRuntimeJson(res, 409, { error: "identity_changed" });
+          }
+          if (!isDesktop && req.method === "POST" && !agent) {
+            // Source definitions and raw dataset imports change the shared index, not the user's own drafts.
+            // An old volume may still contain sources that this deployment no longer authorizes.
+            if (url.pathname === "/api/v1/sources" || url.pathname === "/api/v1/dataset/import") {
+              return sendRuntimeJson(res, 403, { error: "deployment_managed_sources" });
+            }
+            const board = /^\/api\/v1\/sources\/([^/]+)\/(?:preview|sync)$/u.exec(url.pathname);
+            if (board && !hostedSources.has(board[1]!)) return sendRuntimeJson(res, 403, { error: "source_not_enabled" });
           }
           // Validated session cookie: inject internal Bearer token server-side so raw tokens never touch the browser,
           // and unconditionally bind X-BetterMe-Owner to session.principal.id across BOTH agent-host and job-service
@@ -822,7 +871,10 @@ export function createRuntimeGateway(options: GatewayOptions) {
       res.setHeader("Vary", "Accept-Encoding");
       if (!cachedIndexHtml || cachedIndexHtml.file !== file || cachedIndexHtml.mtimeMs !== fileInfo.mtimeMs || cachedIndexHtml.size !== fileInfo.size) {
         const rawHtml = await readFile(file, "utf8");
-        const renderedHtml = rawHtml.replace("<head>", '<head><script src="/__better-me/runtime.js"></script>');
+        // Hosted clients can discover and fetch the initial module graph while the small runtime script travels.
+        // Parser-inserted deferred scripts still run before the following module entry.
+        const runtimeScript = isDesktop ? '<script src="/__better-me/runtime.js"></script>' : '<script defer src="/__better-me/runtime.js"></script>';
+        const renderedHtml = rawHtml.replace("<head>", "<head>" + runtimeScript);
         const utf8 = Buffer.from(renderedHtml, "utf8");
         const htmlHash = createHash("sha256").update(utf8).digest("hex").slice(0, 24);
         cachedIndexHtml = {
@@ -897,7 +949,11 @@ export function createRuntimeGateway(options: GatewayOptions) {
       }
     }
     streamStaticAssetFallback(req, res, file, ext, fileInfo.size);
-  })().catch(() => { if (!res.headersSent) sendRuntimeJson(res, 500, { error: "request_failed" }); else res.destroy(); }); });
+  })().catch((error: unknown) => {
+    if (res.headersSent) res.destroy();
+    else if (error instanceof GatewaySessionUnavailable) sendRuntimeRecovering(res);
+    else sendRuntimeJson(res, 500, { error: "request_failed" });
+  }); });
   if (isDesktop && options.origins.length === 0) {
     server.on("listening", () => {
       if (options.origins.length > 0) return;

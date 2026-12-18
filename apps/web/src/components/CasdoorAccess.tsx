@@ -112,7 +112,8 @@ export function CasdoorAccess({ link = false }: { link?: boolean }) {
   }
   const available = catalog?.service === "ready" ? catalog.channels.filter(channel => channel.state === "available") : [];
   const hasOnlineLogin = available.length > 0 || catalog?.service === "ready" && catalog.unifiedLoginAvailable;
-  const visibleChannels = link ? available : catalog?.channels.filter(channel => SOCIAL_PROVIDERS.some(provider => provider.id === channel.id && provider.primary) || channel.state === "available") ?? [];
+  const visibleChannels = link || catalog?.service === "not_configured" ? available
+    : catalog?.channels.filter(channel => SOCIAL_PROVIDERS.some(provider => provider.id === channel.id && provider.primary) || channel.state === "available") ?? [];
   const channels = visibleChannels.length > 0 && <div className="social-login-grid" role="group" aria-label={link ? t("可关联的第三方登录", "Available external sign-in methods to link") : t("第三方账号登录", "External account sign-in")}>
     {visibleChannels.map(channel => <button key={channel.id} type={link ? "submit" : "button"} name="provider" value={channel.id}
       className={`social-login-button social-login-${channel.id}`} disabled={loading || busy || catalog?.service !== "ready" || channel.state !== "available"}

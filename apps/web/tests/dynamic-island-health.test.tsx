@@ -251,4 +251,19 @@ test("DynamicIsland shows one-click start for unreachable dev services, handles 
     }, { revalidate: false });
   });
   assert.equal(findStartBtn(), undefined, "public mode must not show 一键启动");
+
+  await act(async () => {
+    await publish("system-status:jobs", {
+      ...baseJobsDown, inspector: { kind: "jobs", jobMode: "hosted", jobError: "Cloud job service was unavailable" },
+    }, { revalidate: false });
+    await publish("system-status:host", {
+      ...baseHostDown, inspector: { kind: "host", hostMode: "hosted", hostOrigin: "https://betterme-fixture.example" },
+    }, { revalidate: false });
+  });
+  assert.equal(findStartBtn(), undefined, "hosted jobs must not claim a restart action");
+  assert.match(hostEl.querySelector(".os-island-inspector")?.textContent ?? "", /重新检测岗位服务/);
+  await act(async () => findRow("Agent 服务")!.click());
+  assert.equal(findStartBtn(), undefined, "hosted Agent must not claim a restart action");
+  assert.match(hostEl.querySelector(".os-island-inspector")?.textContent ?? "", /不会启动服务器/);
+  assert.equal(startRequests, 2, "opening cloud service tools never sends a local start request");
 });

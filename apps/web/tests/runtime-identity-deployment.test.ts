@@ -22,7 +22,7 @@ async function freePorts() {
   return ports as [number, number, number];
 }
 
-test("the actual packaged entry loads OIDC, preserves existing owners and data across modes, and survives IdP downtime", { timeout: 60_000 }, async t => {
+test("the packaged entry preserves identities and sessions across IdP downtime and runtime crash", { timeout: 90_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "betterme-runtime-auth-"));
   const [webPort, jobPort, agentPort] = await freePorts();
   const origin = `http://127.0.0.1:${webPort}`, callback = origin + "/api/v1/agent/identity/oidc/callback";
@@ -93,7 +93,32 @@ test("the actual packaged entry loads OIDC, preserves existing owners and data a
   assert.equal(JSON.stringify(JSON.parse(await readFile(store, "utf8")).users) === users, true);
   assert.equal(diagnostics.includes(idp.options.clientSecret), false);
   await stop();
-  await launch({ BETTERME_AUTH_MODE: "unified", BETTERME_OIDC_CONFIG: join(directory, "missing-oidc.json") }); await assertNoLeakedTokens();
-  assert.equal((await call("sign-in", credentials)).status, 200, "missing online config still preserves local recovery");
+  const fallbackConfig = { BETTERME_AUTH_MODE: "unified", BETTERME_OIDC_CONFIG: join(directory, "missing-oidc.json") };
+  await launch(fallbackConfig);
+  await assertNoLeakedTokens();
+  const localRecovery = await call("sign-in", credentials);
+  assert.equal(localRecovery.status, 200, "missing online config still preserves local recovery");
+  const originalSession = localRecovery.headers.getSetCookie().find(header => header.startsWith("betterme_session="))?.split(";")[0];
+  assert.ok(originalSession, "the browser has an existing session before the fault");
   assert.match(diagnostics, /oidc_configuration_missing/);
+
+  const crashingRuntime = child;
+  assert.ok(crashingRuntime);
+  const exited = once(crashingRuntime, "exit");
+  assert.equal(crashingRuntime.kill("SIGKILL"), true, "kill only the dedicated fixture runtime");
+  await exited;
+  await assert.rejects(fetch(origin + "/healthz", { signal: AbortSignal.timeout(500) }), "the fixture gateway is offline before restart");
+  await launch(fallbackConfig);
+  await assertNoLeakedTokens();
+  const resumed = await call("session", undefined, originalSession);
+  assert.equal(resumed.status, 200);
+  assert.deepEqual((await resumed.json()).principal, original, "the same browser session is valid without another sign-in");
+  assert.equal(await readFile(sentinel, "utf8"), content, "the same persistent directory was reused");
+  const localScan = await fetch(origin + "/api/v1/agent/evidence-harvester/scan-local-dir", {
+    method: "POST",
+    headers: { Origin: origin, Cookie: originalSession, "Content-Type": "application/json", "X-BetterMe-Owner": original.id },
+    body: JSON.stringify({ directoryPath: join(directory, "synthetic-absent-project") }),
+  });
+  assert.equal(localScan.status, 403, "the actual hosted entry denies arbitrary host filesystem access");
+  assert.equal((await localScan.json()).error, "host_filesystem_unavailable");
 });

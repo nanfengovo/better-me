@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after, afterEach, mock } from "node:test";
 import { Window } from "happy-dom";
-import { activatePrincipal, invalidateIdentity, captureIdentity, ownedFetch, privateStorage, capturePrivateStorage, ownerDatabase, privateStorageEvent, IdentityBoundaryError } from "../src/lib/identity";
+import { activatePrincipal, invalidateIdentity, captureIdentity, identityRequest, ownedFetch, privateStorage, capturePrivateStorage, ownerDatabase, privateStorageEvent, IdentityBoundaryError, IdentityRequestError } from "../src/lib/identity";
 import { staticPreviewOwnerId } from "../src/lib/runtime-mode";
 import { createOwnedRecords } from "../src/services/owned-records";
 import { emptyAgentState } from "../src/lib/betterme-agent/storage";
@@ -132,6 +132,33 @@ test("owner records capture identity, reject a mismatched server envelope and ne
   mock.method(globalThis, "fetch", async () => { requests++; return Response.json({ ownerId: bob.id, revision: 1, value: { secret: "B" } }); });
   await assert.rejects(a.load("same")); activatePrincipal(bob);
   await assert.rejects(a.load("same"), IdentityBoundaryError); assert.equal(requests, 1);
+});
+
+test("a recovering hosted Agent preserves the account and drafts; a true 401 locks the old lease", async () => {
+  activatePrincipal(alice);
+  privateStorage.setItem("draft", "unsaved fixture");
+  const lease = captureIdentity();
+  const resource = "http://fixture.invalid/api/v1/agent/records/continuity";
+  let mode: "recovering" | "recovered" | "expired" = "recovering";
+  mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
+    if (mode === "recovering") return Response.json({ error: "service_recovering" }, { status: 503 });
+    if (mode === "recovered") return Response.json(String(input).endsWith("/identity/session") ? { principal: alice } : { ownerId: alice.id });
+    return Response.json({ error: "identity_required" }, { status: 401 });
+  });
+  await assert.rejects(identityRequest("session"), error => error instanceof IdentityRequestError && error.code === "service_recovering");
+  assert.equal((await ownedFetch(resource)).status, 503);
+  assert.doesNotThrow(lease);
+  assert.equal(privateStorage.getItem("draft"), "unsaved fixture");
+
+  mode = "recovered";
+  assert.equal((await identityRequest("session")).principal?.id, alice.id);
+  assert.deepEqual(await (await ownedFetch(resource)).json(), { ownerId: alice.id });
+  assert.doesNotThrow(lease);
+
+  mode = "expired";
+  await assert.rejects(ownedFetch(resource), IdentityBoundaryError);
+  assert.throws(lease, IdentityBoundaryError);
+  assert.equal(privateStorage.getItem("draft"), "unsaved fixture");
 });
 
 test("cross-account backup import is rejected; unowned legacy import stays an inactive archive", () => {

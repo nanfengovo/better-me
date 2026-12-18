@@ -85,6 +85,7 @@ export type {
 };
 
 export interface AgentTaskKernelOptions {
+  hostFilesystemAccess?: import("../sources/host-filesystem-access.js").HostFilesystemAccess;
   /** Synchronous, read-only observers of committed turn boundaries. */
   onTurnStarted?: (task: AgentTask) => void;
   onTurnSettled?: (task: AgentTask) => void;
@@ -137,7 +138,7 @@ export class AgentTaskKernel {
 
   constructor(private readonly opts: AgentTaskKernelOptions) {
     this.sharedCareerWorkspace = new SharedCareerWorkspace(path.join(opts.directory, "shared-career-workspace-v1"), opts.ownerId);
-    this.broker = opts.broker ?? new EvidenceBroker({ forbiddenRoots: [opts.directory] });
+    this.broker = opts.broker ?? new EvidenceBroker({ forbiddenRoots: [opts.directory], hostFilesystemAccess: opts.hostFilesystemAccess });
     this.images = new JdOcrImageStore(opts.directory, opts.ownerId);
     this.scopes = new TaskScopeAssociations(opts.directory, opts.ownerId);
     this.cloudConsents = new TaskCloudConsentStore(opts.directory);

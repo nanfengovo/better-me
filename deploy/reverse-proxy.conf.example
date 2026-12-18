@@ -7,9 +7,14 @@ server {
     ssl_certificate_key /etc/ssl/betterme/privkey.pem;
     location / {
         proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $server_name;
         proxy_set_header X-Forwarded-Proto https;
+        # Preserve streaming output and avoid proxy retries of uncertain writes.
         proxy_buffering off;
+        proxy_cache off;
+        proxy_next_upstream off;
         proxy_read_timeout 180s;
     }
 }

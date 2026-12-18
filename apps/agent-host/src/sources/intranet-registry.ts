@@ -104,7 +104,7 @@ export class TrustedIntranetRegistry {
   private readonly filePath: string;
   private writes: Promise<unknown> = Promise.resolve();
 
-  constructor(private readonly opts: { ownerId: string; directory: string; allowLoopbackForTests?: boolean }) {
+  constructor(private readonly opts: { ownerId: string; directory: string; allowLoopbackForTests?: boolean; allowPrivateNetwork?: boolean }) {
     this.filePath = path.join(opts.directory, "instances.json");
   }
 
@@ -143,6 +143,9 @@ export class TrustedIntranetRegistry {
   }
 
   async register(rawInput: TrustedIntranetInstanceCreate): Promise<TrustedIntranetInstance> {
+    if (this.opts.allowPrivateNetwork === false) {
+      throw new RemoteSourceError("host_intranet_unavailable", "托管工作区只允许连接受控的公开 HTTPS 来源，不能登记服务器的内网实例。", 403);
+    }
     const input = TrustedIntranetInstanceCreateSchema.parse(rawInput);
     const parsedOrigin = normalizeOriginPort(input.origin);
     let url: URL;
@@ -191,6 +194,8 @@ export class TrustedIntranetRegistry {
 
   /** Match exact (protocol, hostname, port). Never matches wildcards, subdomains, or alternate ports. */
   async matchUrl(rawUrl: string, requiredInstanceId?: string): Promise<TrustedIntranetInstance | undefined> {
+    // Historical registrations retain no private-network authority in a hosted workspace.
+    if (this.opts.allowPrivateNetwork === false) return undefined;
     let normalized: ReturnType<typeof normalizeOriginPort>;
     try {
       normalized = normalizeOriginPort(rawUrl);

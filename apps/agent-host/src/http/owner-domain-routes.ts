@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { resolveCheckpointPath } from "../checkpointer.js";
+import { assertHostFilesystemAccess, HostFilesystemUnavailableError } from "../sources/host-filesystem-access.js";
 import {
   checkPublicResumeLinks,
   LocalRepoHarvesterError,
@@ -254,6 +255,7 @@ export async function handleOwnerDomainRoutes(
 
   if (req.method === "POST" && pathname === "/api/v1/agent/evidence-harvester/scan-local-dir") {
     try {
+      assertHostFilesystemAccess(opts.hostFilesystemAccess);
       const body = z
         .object({
           directoryPath: z.string().trim().min(1).max(1024),
@@ -288,6 +290,10 @@ export async function handleOwnerDomainRoutes(
       );
       return true;
     } catch (err) {
+      if (err instanceof HostFilesystemUnavailableError) {
+        jsonResponse(res, err.status, { error: err.code, message: err.message });
+        return true;
+      }
       if (err instanceof LocalRepoHarvesterError) {
         jsonResponse(res, err.status, { error: err.message, code: err.code });
         return true;

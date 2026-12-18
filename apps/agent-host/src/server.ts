@@ -56,6 +56,7 @@ import type { CodingAutoRuns } from "./sandbox/coding-auto.js";
 import { CodingLeases } from "./sandbox/coding-leases.js";
 import type { CodingTaskService } from "./sandbox/coding-tasks.js";
 import type { LocalOllamaVerifier } from "./sources/egress-policy.js";
+import type { HostFilesystemAccess } from "./sources/host-filesystem-access.js";
 import type { RawRemoteSender, RemoteDnsResolver } from "./sources/remote-transport.js";
 import { createRuntimeTelemetryCollector, normalizeAgentHostRoute, runWithSqliteRequestTiming } from "./telemetry.js";
 import type { UnderstandingRuntime } from "./understanding/http.js";
@@ -118,9 +119,13 @@ export interface ServerOptions {
   careerFinalExportRenderer?: CareerFinalExportRenderer;
   careerVerifiedJobResolver?: VerifiedJobResolver;
   allowedLocalRepoRoot?: string;
+  /** Set by the entry point. A hosted loopback service must not inherit desktop path access. */
+  hostFilesystemAccess?: HostFilesystemAccess;
 }
 
-export function createAgentServer(opts: ServerOptions): http.Server {
+export function createAgentServer(options: ServerOptions): http.Server {
+  const localListener = options.host === "localhost" || isLoopbackRemote(options.host);
+  const opts: ServerOptions = { ...options, hostFilesystemAccess: localListener ? options.hostFilesystemAccess ?? "local" : "hosted" };
   const runtimeRegistry = new RuntimeRegistry({ definitions: opts.runtimeDefinitions, discoveryCacheTtlMs: 30_000 });
   const understandingRegistry = new RuntimeRegistry({ definitions: opts.runtimeDefinitions, discoveryCacheTtlMs: 30_000 });
   let runtimeScan: Promise<unknown> | undefined;

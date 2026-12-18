@@ -14,6 +14,7 @@ import { createRuntimeGateway } from "../server/runtime-gateway";
 
 const agentToken = "a".repeat(43), jobToken = "j".repeat(43);
 const health = "/api/v1/jobs/health", bootstrap = "/__better-me/dev/local-job-index";
+const signInPath = "/api/v1/agent/identity/sign-in";
 
 async function listen(server: Server) {
   server.listen(0, "127.0.0.1");
@@ -49,8 +50,13 @@ test("registration and sign-in grant path-scoped access to jobs and network unti
   const gateway = createRuntimeGateway({ mode: "docker", ...options });
   const origin = await listen(gateway);
   origins.push(origin);
+  const publicOrigin = "https://workspace.example.invalid";
+  const tunnelOrigins = [publicOrigin];
+  const tunnel = createRuntimeGateway({ ...options, mode: "docker", origins: tunnelOrigins });
+  const tunnelBackend = await listen(tunnel);
+  tunnelOrigins.push(tunnelBackend);
   t.after(async () => {
-    await Promise.all([close(gateway), close(agent), jobs.close()]);
+    await Promise.all([close(gateway), close(tunnel), close(agent), jobs.close()]);
     await rm(root, { recursive: true, force: true });
   });
 
@@ -103,7 +109,22 @@ test("registration and sign-in grant path-scoped access to jobs and network unti
 
   // Browser cookies share a hostname across ports. Switching to desktop
   // must not leave two session values on the next authenticated Host call.
-  assert.equal((await visit("/api/v1/agent/identity/sign-in", credentials)).status, 200);
+  const signIn = await visit(signInPath, credentials);
+  assert.equal(signIn.status, 200);
+  const { principal: signedInPrincipal } = await signIn.json();
+  assert.equal((await fetch(tunnelBackend + bootstrap)).status, 401);
+  const tunnelIndex = await fetch(tunnelBackend + bootstrap, {
+    headers: { Cookie: cookies(bootstrap), "X-Forwarded-Host": "untrusted.example.invalid", "X-Forwarded-Proto": "http" },
+  });
+  assert.equal(tunnelIndex.status, 200);
+  assert.deepEqual(await tunnelIndex.json(), { endpoint: publicOrigin, sessionAuth: true });
+  const tunneledHealth = await fetch(tunnelBackend + health, { headers: { Cookie: cookies(health), "X-BetterMe-Expected-Owner": signedInPrincipal.id } });
+  assert.equal(tunneledHealth.status, 200);
+  assert.deepEqual(observed.at(-1), { cookie: undefined, owner: signedInPrincipal.id });
+  assert.equal((await fetch(tunnelBackend + health, { headers: { Cookie: cookies(health), "X-BetterMe-Expected-Owner": "other-owner" } })).status, 409);
+  assert.equal((await fetch(tunnelBackend + signInPath, {
+    method: "POST", headers: { Origin: publicOrigin, Cookie: cookies(signInPath), "Sec-Fetch-Site": "cross-site" },
+  })).status, 403, "canonical bootstrap origin never changes the cross-site write policy");
   const desktop = createRuntimeGateway({ mode: "desktop", ...options });
   const desktopOrigin = await listen(desktop);
   origins.push(desktopOrigin);
@@ -121,6 +142,81 @@ test("registration and sign-in grant path-scoped access to jobs and network unti
     assert.equal(jar.size, 0);
     for (const path of protectedPaths) assert.equal((await visit(path)).status, 401);
   } finally { await close(desktop); }
+});
+
+test("hosted requests fail closed during an identity outage without invalidating the browser session", async t => {
+  const root = await mkdtemp(join(tmpdir(), "betterme-gateway-outage-"));
+  const sessionPath = "/api/v1/agent/identity/session";
+  const signOutPath = "/api/v1/agent/identity/sign-out";
+  const cookie = "betterme_session=synthetic-account";
+  const principal = { id: "7aa1cd5e-90fb-4a30-9a13-0848d871b2b6", username: "fixture", displayName: "Fixture" };
+  const received: Array<{ path: string; method: string | undefined; owner: string | string[] | undefined }> = [];
+  let mode: "ready" | "unavailable" | "bad-json" | "missing-principal" | "incomplete-principal" | "invalid-host-token" | "transport-closed" = "ready";
+  let signedOut = false;
+  const backend = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === sessionPath) {
+      switch (mode) {
+        case "unavailable": res.writeHead(500); res.end('{"error":"fixture_host_error"}'); return;
+        case "bad-json": res.end("truncated"); return;
+        case "missing-principal": res.end("{}"); return;
+        case "incomplete-principal": res.end('{"principal":{"id":"incomplete"}}'); return;
+        case "invalid-host-token": res.writeHead(401); res.end('{"error":"unauthorized"}'); return;
+        case "transport-closed": req.socket.destroy(); return;
+        case "ready": res.end(JSON.stringify({ principal: !signedOut && req.headers.cookie === cookie ? principal : null })); return;
+      }
+    }
+    received.push({ path: req.url ?? "", method: req.method, owner: req.headers["x-betterme-owner"] });
+    if (req.url === signOutPath) {
+      signedOut = true;
+      res.setHeader("Set-Cookie", "betterme_session=; Path=/api/v1/agent; HttpOnly; SameSite=Strict; Max-Age=0");
+    }
+    res.end('{"ok":true}');
+  });
+  const endpoint = await listen(backend), origins: string[] = [];
+  const gateway = createRuntimeGateway({ mode: "docker", root, origins, agentToken, jobToken,
+    agentEndpoint: endpoint, jobEndpoint: endpoint, networkSettingsFile: join(root, "network.json"), health: async () => true });
+  const origin = await listen(gateway);
+  origins.push(origin);
+  t.after(async () => {
+    await Promise.all([close(gateway), close(backend)]);
+    await rm(root, { recursive: true, force: true });
+  });
+  const visit = (path: string, method = "GET", authenticated = true) => fetch(origin + path, {
+    method, headers: { Origin: origin, ...(authenticated ? { Cookie: cookie, "X-BetterMe-Owner": principal.id } : {}) },
+  });
+  const privateReads = [health, bootstrap, "/api/v1/agent/tasks/summary", "/api/opportunities/source", "/api/network/settings"];
+  assert.equal((await visit(health)).status, 200);
+  const beforeOutage = received.length;
+
+  for (mode of ["unavailable", "bad-json", "missing-principal", "incomplete-principal", "invalid-host-token", "transport-closed"] as const) {
+    // The old validation must not authorize a new request after the Host stops confirming identity.
+    const replies = await Promise.all([
+      ...privateReads.map(path => visit(path)),
+      visit(sessionPath), visit("/api/v1/agent/tasks", "POST"), visit("/api/jd/extract", "POST"),
+      visit(signOutPath, "POST"),
+    ]);
+    for (const reply of replies) {
+      assert.equal(reply.status, 503, `${mode}: ${reply.url}`);
+      assert.equal((await reply.json()).error, "service_recovering");
+      assert.equal(reply.headers.get("set-cookie"), null, "temporary failure must not revoke the browser cookie");
+      assert.equal(reply.headers.get("cache-control"), "no-store");
+    }
+    assert.equal(received.length, beforeOutage, "the gateway must not forward protected reads or writes during the outage");
+    assert.equal((await visit(health, "GET", false)).status, 401, "no credential is still an auth denial");
+  }
+
+  mode = "ready";
+  const recoveredSession = await visit(sessionPath);
+  assert.equal(recoveredSession.status, 200);
+  assert.deepEqual(await recoveredSession.json(), { principal });
+  assert.equal((await visit(health)).status, 200);
+  assert.deepEqual(received.at(-1), { path: health, method: "GET", owner: principal.id });
+  const signOut = await visit(signOutPath, "POST");
+  assert.equal(signOut.status, 200);
+  assert.match(signOut.headers.get("set-cookie") ?? "", /Max-Age=0/);
+  assert.deepEqual(await (await visit(sessionPath)).json(), { principal: null });
+  assert.equal((await visit(health)).status, 401);
 });
 
 test("OIDC preserves cookie attributes and desktop bearer mode retains Host cookie scope", async t => {

@@ -5,6 +5,7 @@ import { LoginShowcase } from "./LoginShowcase";
 import { LoginPreferences } from "./LoginPreferences";
 import { activatePrincipal, currentPrincipal, identityRequest, invalidateIdentity, type BetterMePrincipal } from "../lib/identity";
 import { isStaticPublicPreview, staticPreviewOwnerId } from "../lib/runtime-mode";
+import { readRuntimeConnection } from "../lib/runtime-connection";
 import { useUiPreferences } from "../lib/ui-preferences";
 import "./identity.css";
 import { CasdoorAccess } from "./CasdoorAccess";
@@ -105,7 +106,8 @@ export function IdentityGate({ children }: { children: ReactNode }) {
         window.requestAnimationFrame(() => workspace.current?.focus({ preventScroll: true }));
         return;
       }
-      setBootDone(false);
+      // Hosted browsers should be interactive as soon as their authenticated workspace renders.
+      setBootDone(readRuntimeConnection()?.mode === "docker");
       activatePrincipal(result.principal); setUser(result.principal); setExpired(false);
     } catch (failure) { setError(failure instanceof Error ? failure.message : t("登录未完成，请重试。", "Sign-in did not complete. Please try again.")); }
     finally { setBusy(false); }

@@ -1,0 +1,11 @@
+# Opt-in deployment overlay. Never use an interactive tunnel session as service manager.
+# docker compose -f compose.yaml -f compose.hosted.yaml config --quiet
+services:
+  web:
+    environment:
+      BETTER_ME_PUBLIC_ORIGIN: "${BETTER_ME_PUBLIC_ORIGIN:?Set the stable HTTPS site origin}"
+volumes:
+  better-me-data:
+    # Must already exist. Recreating the project must not silently create a new, empty volume.
+    external: true
+    name: "${BETTER_ME_DATA_VOLUME:?Select the existing persistent BetterMe data volume}"

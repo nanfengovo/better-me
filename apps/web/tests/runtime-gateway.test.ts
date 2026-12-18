@@ -42,7 +42,7 @@ test("an OIDC cross-site redirect may land only on the two top-level return docu
   } finally { await close(gateway); await rm(root, { recursive: true, force: true }); }
 });
 
-test("public Docker homepage accepts external top-level navigation without opening private routes", async () => {
+test("public Docker workspace links accept external top-level navigation without opening private routes", async () => {
   const root = await mkdtemp(join(tmpdir(), "better-me-public-landing-"));
   const publicOrigin = "https://betterme-preview.example";
   const navigation = { Host: new URL(publicOrigin).host, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" };
@@ -55,8 +55,14 @@ test("public Docker homepage accepts external top-level navigation without openi
   const desktop = createRuntimeGateway({ ...options, mode: "desktop", origins: [publicOrigin] });
   const localOrigins: string[] = [];
   const local = createRuntimeGateway({ ...options, mode: "docker", origins: localOrigins });
+  const tunnelOrigins = [publicOrigin], ambiguousOrigins = [publicOrigin, "https://other-allowed.example"];
+  const tunnel = createRuntimeGateway({ ...options, mode: "docker", origins: tunnelOrigins });
+  const ambiguous = createRuntimeGateway({ ...options, mode: "docker", origins: ambiguousOrigins });
   const publicUrl = await listen(publicGateway), desktopUrl = await listen(desktop), localUrl = await listen(local);
+  const tunnelUrl = await listen(tunnel), ambiguousUrl = await listen(ambiguous);
   localOrigins.push(localUrl);
+  tunnelOrigins.push(tunnelUrl);
+  ambiguousOrigins.push(ambiguousUrl);
   const visit = (base: string, path: string, headers: Record<string, string> = navigation, method = "GET") =>
     new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
       const req = httpRequest(base + path, { headers, method }, res => {
@@ -70,7 +76,14 @@ test("public Docker homepage accepts external top-level navigation without openi
     assert.equal(homepage.status, 200);
     assert.match(homepage.body, /public homepage fixture/);
     assert.doesNotMatch(homepage.body, /agentToken|jobToken/);
-    for (const path of ["/?identity=linked", "/resume", "/__better-me/runtime.js", "/api/v1/agent/tasks", "/api/v1/jobs/search"]) {
+    for (const workspace of ["home", "resume", "opportunities", "resources", "atlas", "agent", "growth", "autopilot"]) {
+      const deepLink = await visit(publicUrl, `/?workspace=${workspace}`);
+      assert.equal(deepLink.status, 200);
+      assert.match(deepLink.body, /public homepage fixture/);
+      assert.doesNotMatch(deepLink.body, /agentToken|jobToken/);
+    }
+    for (const path of ["/?identity=linked", "/?workspace=other", "/?workspace=resume&workspace=agent", "/?workspace=resume&recovery=anything",
+      "/?workspace=resume&identity=linked", "/resume", "/__better-me/runtime.js", "/api/v1/agent/tasks", "/api/v1/jobs/search"]) {
       assert.equal((await visit(publicUrl, path)).status, 403, path);
     }
     assert.equal((await visit(publicUrl, "/", { ...navigation, "Sec-Fetch-Dest": "iframe" })).status, 403);
@@ -78,12 +91,37 @@ test("public Docker homepage accepts external top-level navigation without openi
     assert.equal((await visit(publicUrl, "/", { ...navigation, Origin: "https://other.example" })).status, 403);
     assert.equal((await visit(publicUrl, "/", { ...navigation, Host: "other.example" })).status, 403);
     assert.equal((await visit(publicUrl, "/", navigation, "POST")).status, 403);
+    assert.equal((await visit(publicUrl, "/?workspace=resume", { ...navigation, "Sec-Fetch-Dest": "iframe" })).status, 403);
+    assert.equal((await visit(publicUrl, "/?workspace=resume", navigation, "POST")).status, 403);
     assert.equal((await visit(publicUrl, "/api/v1/agent/tasks", { Host: navigation.Host })).status, 401);
-    assert.equal((await visit(desktopUrl, "/")).status, 403);
-    assert.equal((await visit(localUrl, "/", { ...navigation, Host: new URL(localUrl).host })).status, 403);
+    for (const path of ["/", "/?workspace=resume"]) {
+      assert.equal((await visit(desktopUrl, path)).status, 403);
+      assert.equal((await visit(localUrl, path, { ...navigation, Host: new URL(localUrl).host })).status, 403);
+      assert.equal((await visit(ambiguousUrl, path, { ...navigation, Host: new URL(ambiguousUrl).host })).status, 403);
+      assert.equal((await visit(tunnelUrl, path, { ...navigation, Host: new URL(tunnelUrl).host })).status, 200);
+    }
+    const forwarded = { Host: new URL(tunnelUrl).host, "X-Forwarded-Host": "untrusted.example.invalid", "X-Forwarded-Proto": "http" };
+    const runtime = await visit(tunnelUrl, "/__better-me/runtime.js", forwarded);
+    assert.equal(runtime.status, 200);
+    const config = JSON.parse(runtime.body.match(/^window\.__BETTER_ME_RUNTIME__=(.*);$/)?.[1] ?? "null");
+    assert.deepEqual(config, { mode: "docker", origin: publicOrigin, sessionAuth: true });
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    try {
+      Object.defineProperty(globalThis, "window", { configurable: true, value: { location: new URL(publicOrigin), __BETTER_ME_RUNTIME__: config } });
+      assert.deepEqual(readRuntimeConnection(), config);
+      assert.equal(parseDevJobIndexBootstrap({ endpoint: publicOrigin, sessionAuth: true })?.ok, true);
+      assert.equal(parseDevJobIndexBootstrap({ endpoint: "https://untrusted.example.invalid", sessionAuth: true }), undefined);
+    } finally {
+      if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+    assert.equal((await visit(tunnelUrl, "/__better-me/runtime.js", { ...navigation, ...forwarded })).status, 403);
+    assert.equal((await visit(tunnelUrl, "/api/v1/agent/tasks", { ...navigation, ...forwarded })).status, 403);
+    assert.equal((await visit(tunnelUrl, "/__better-me/runtime.js", { ...forwarded, Host: "untrusted.example.invalid" })).status, 403);
+    assert.equal((await visit(tunnelUrl, "/?workspace=resume", { ...navigation, ...forwarded, Origin: "https://untrusted.example.invalid" })).status, 403);
     assert.equal(upstreamRequests, 0, "external navigation never reaches Agent Host or the job service");
   } finally {
-    await Promise.all([close(publicGateway), close(desktop), close(local), close(backend)]);
+    await Promise.all([close(publicGateway), close(desktop), close(local), close(tunnel), close(ambiguous), close(backend)]);
     await rm(root, { recursive: true, force: true });
   }
 });
@@ -120,7 +158,7 @@ test("Docker gateway serves real static assets, scoped connections and truthful 
   const url = await listen(gateway); origins.push(url);
   const memberCookie = { Cookie: "betterme_session=valid-member" };
   try {
-    const home = await fetch(url); assert.match(await home.text(), /runtime\.js/); assert.match(home.headers.get("cache-control")!, /no-store/);
+    const home = await fetch(url); assert.match(await home.text(), /<script defer src="\/__better-me\/runtime\.js">/); assert.match(home.headers.get("cache-control")!, /no-store/);
     assert.match(await (await fetch(url + "/resume/nested")).text(), /synthetic app/);
     const asset = await fetch(url + "/assets/main-12345678.js"); assert.match(asset.headers.get("cache-control")!, /immutable/);
     for (const path of ["/assets/missing.js", "/.env", "/legal/missing", "/%2e%2e%2f.env"]) assert.equal((await fetch(url + path)).status, 404);

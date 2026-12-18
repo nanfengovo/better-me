@@ -88,6 +88,18 @@ test("a malformed duplicate-channel catalog fails closed before offering a login
   } finally { await page.close(); }
 });
 
+test("a deployment without any configured external provider does not display dead login buttons", async () => {
+  activatePrincipal(undefined);
+  catalog = { ...ready(), casdoor: false, service: "not_configured", unifiedLoginAvailable: false,
+    channels: ready().channels.map(channel => ({ ...channel, state: "not_configured", canSignUp: false })) };
+  const page = await mount();
+  try {
+    assert.equal(page.container.querySelectorAll(".social-login-button").length, 0);
+    assert.match(page.container.textContent ?? "", /未开通第三方登录/);
+    assert.equal(starts.length, 0);
+  } finally { await page.close(); }
+});
+
 test("offline login preserves four disabled primary platforms, keeps local guidance and can recover", async () => {
   activatePrincipal(undefined); catalog = { ...ready(), service: "offline", unifiedLoginAvailable: false,
     channels: ready().channels.map(channel => ({ ...channel, state: "unavailable", message: "服务离线" })) };

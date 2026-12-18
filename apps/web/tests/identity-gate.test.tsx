@@ -51,6 +51,32 @@ test("guest login renders without loading private workspace modules", async () =
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
+test("a hosted sign-in unlocks the authenticated workspace without the desktop boot timer", async () => {
+  session = undefined;
+  activatePrincipal(undefined);
+  dom.happyDOM.setURL("https://hosted-identity.example/");
+  const runtime = dom as unknown as { __BETTER_ME_RUNTIME__?: unknown };
+  runtime.__BETTER_ME_RUNTIME__ = { mode: "docker", origin: dom.location.origin, sessionAuth: true };
+  const container = dom.document.createElement("div");
+  dom.document.body.append(container);
+  const root = createRoot(container as unknown as Element);
+  try {
+    await act(async () => root.render(<IdentityGate><span id="hosted-private">private</span></IdentityGate>));
+    assert.equal(container.querySelector("#hosted-private"), null);
+    for (const [name, value] of Object.entries({ username: "alice", password: "synthetic-password-only" })) {
+      const field = container.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+      assert.ok(field); field.value = value;
+    }
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })); });
+    assert.equal(container.querySelector(".workspace-boot"), null);
+    assert.equal(container.querySelector("#hosted-private")?.parentElement?.hasAttribute("inert"), false);
+  } finally {
+    await act(async () => root.unmount()); container.remove();
+    session = undefined; activatePrincipal(undefined); delete runtime.__BETTER_ME_RUNTIME__;
+    dom.happyDOM.setURL("http://identity-gate-fixture.invalid");
+  }
+});
+
 test("boot finishes automatically and respects system reduced motion", async () => {
   const container = dom.document.createElement("div"); dom.document.body.append(container);
   const root = createRoot(container as unknown as Element);

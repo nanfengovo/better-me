@@ -6,6 +6,7 @@ import { hashCommitteeText, createCareerSimulationSnapshot, simulateCareerInvest
   CareerInvestmentPlanSchema, createJobForensicsSnapshot, analyzeJobForensics, type CommitteeSnapshot, type CommitteeReport,
   type IntelligenceBinding } from "@better-me/core/career-intelligence";
 import { careerRuntimeBinding, studioAnalysisRuntime, studioCommitteeOperation, type StudioAnalysisTask, type StudioCommitteeTask, type UnderstandingGrant } from "@better-me/agent-contracts";
+import type { HostFilesystemAccess } from "../sources/host-filesystem-access.js";
 import { EvidenceBroker } from "../understanding/evidence-broker.js";
 import { createLocalOllamaClient, type LocalOllamaClient } from "../privacy/local-ollama.js";
 import { containsGitEvidenceSecret } from "../evidence-harvester/git-source.js";
@@ -59,7 +60,7 @@ export class CareerStudio {
   private readonly hostGeneration = randomUUID();
   private clients = new Map<string, LocalOllamaClient>();
   get committeeTasks() { return this.options.committeeTasks; }
-  constructor(private options: { ownerId: string; directory: string; broker: EvidenceBroker; vorkBinary?: string; resolveVorkBinary?: () => Promise<string | undefined>;
+  constructor(private options: { ownerId: string; directory: string; broker: EvidenceBroker; hostFilesystemAccess?: HostFilesystemAccess; vorkBinary?: string; resolveVorkBinary?: () => Promise<string | undefined>;
     localClient?: (runtime: StudioLocalRuntime) => LocalOllamaClient; resolveVerifiedJob?: VerifiedJobResolver; committeeTasks?: CommitteeTasks }) {
     this.store = new StudioArtifactStore(options.ownerId, options.directory);
     // A persisted consent belongs to the old interaction, never a new process.
@@ -78,7 +79,7 @@ export class CareerStudio {
       },
     };
     const harvestClient = () => { if (!this.selectedHarvestRuntime) throw new StudioError("explicit_local_runtime_required", 422); return this.local(this.selectedHarvestRuntime); };
-    this.harvester = new EvidenceHarvester({ ledger: this.ledger, workspace, model: {
+    this.harvester = new EvidenceHarvester({ ledger: this.ledger, workspace, hostFilesystemAccess: options.hostFilesystemAccess, model: {
       binding: async () => { const b = await harvestClient().binding(); return { id: b.id, location: b.location, endpointFingerprint: b.endpointFingerprint, model: b.model, modelDigest: b.modelDigest }; },
       complete: input => harvestClient().complete(input),
     } });

@@ -13,18 +13,37 @@ await new Promise(resolve => listener.close(resolve));
 const base = `http://127.0.0.1:${port}`;
 const env = { ...process.env, BETTERME_AUTH_MODE: "local", BETTER_ME_PUBLIC_ORIGIN: "", BETTER_ME_PORT: String(port), BETTER_ME_IMAGE: process.env.BETTER_ME_IMAGE || `better-me:${project}` };
 const skipBuild = process.argv.includes("--skip-build");
-function docker(args, timeout = 180_000) {
+function docker(args, timeout = 180_000, environment = env) {
   return new Promise((resolve, reject) => {
-    const child = spawn("docker", args, { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("docker", args, { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", value => { output += value; });
     child.stderr.on("data", value => { output += value; });
     const timer = setTimeout(() => { child.kill(); reject(new Error(`Docker command timed out: ${args.slice(0, 3).join(" ")}`)); }, timeout);
     child.once("error", error => { clearTimeout(timer); reject(error); });
-    child.once("close", code => { clearTimeout(timer); code === 0 ? resolve(output.trim()) : reject(new Error(output)); });
+    child.once("close", code => {
+      clearTimeout(timer);
+      if (code === 0) resolve(output.trim());
+      else reject(new Error(output));
+    });
   });
 }
 const compose = (...args) => docker(["compose", "--project-name", project, ...args], 25 * 60_000);
+const hostedConfig = (origin, volume) => docker(
+  ["compose", "--project-name", project, "-f", "compose.yaml", "-f", "compose.hosted.yaml", "config", "--format", "json"],
+  30_000,
+  { ...env, BETTER_ME_PUBLIC_ORIGIN: origin, BETTER_ME_DATA_VOLUME: volume },
+);
+const publicOrigin = "https://betterme-fixture.example", persistentVolume = "synthetic-existing-external-volume";
+await assert.rejects(hostedConfig("", persistentVolume), /Set the stable HTTPS site origin/);
+await assert.rejects(hostedConfig(publicOrigin, ""), /Select the existing persistent BetterMe data volume/);
+const publicConfig = JSON.parse(await hostedConfig(publicOrigin, persistentVolume));
+assert.equal(publicConfig.volumes["better-me-data"].external, true);
+assert.equal(publicConfig.volumes["better-me-data"].name, persistentVolume);
+assert.equal(publicConfig.services.web.environment.BETTER_ME_PUBLIC_ORIGIN, publicOrigin);
+assert.equal(publicConfig.services.web.ports[0].host_ip, "127.0.0.1");
+assert.equal(publicConfig.services.web.restart, "unless-stopped");
+
 const pause = () => new Promise(resolve => setTimeout(resolve, 1000));
 async function request(path, options = {}, expected = 200) {
   const response = await fetch(base + path, { ...options, signal: AbortSignal.timeout(10_000), redirect: "error" });
@@ -36,8 +55,9 @@ async function bootstrap() {
   const text = await request("/__better-me/runtime.js");
   const config = JSON.parse(text.replace(/^window\.__BETTER_ME_RUNTIME__=/, "").replace(/;$/, ""));
   assert.equal(config.origin, base);
-  assert.match(config.agentToken, /^[\w-]{43}$/);
-  assert.match(config.jobToken, /^[\w-]{43}$/);
+  assert.equal(config.sessionAuth, true, "Use the same gateway login as a browser");
+  assert.equal(config.agentToken, undefined, "Never send the internal Agent credential to the frontend");
+  assert.equal(config.jobToken, undefined, "Never send the internal job credential to the frontend");
   return config;
 }
 const source = {
@@ -79,10 +99,9 @@ try {
   }, 501));
   assert.equal(embedded.error, "host_browser_required", "Docker cannot open desktop recruitment accounts");
   const config = await bootstrap();
-  const headers = { Authorization: `Bearer ${config.jobToken}`, Origin: base, "Content-Type": "application/json" };
-  const agentTransport = { ...headers, Authorization: `Bearer ${config.agentToken}` };
+  const transport = { Origin: base, "Content-Type": "application/json" };
   const register = async username => {
-    const response = await fetch(`${base}/api/v1/agent/identity/register`, { method: "POST", headers: agentTransport,
+    const response = await fetch(`${base}/api/v1/agent/identity/register`, { method: "POST", headers: transport,
       body: JSON.stringify({ username, password: "synthetic-docker-only-password-2026" }), signal: AbortSignal.timeout(10_000), redirect: "error" });
     assert.equal(response.status, 200, "Isolated synthetic account registration succeeds");
     const { principal } = await response.json();
@@ -90,17 +109,18 @@ try {
     const cookie = response.headers.getSetCookie().find(value => value.startsWith("betterme_session="));
     assert.ok(cookie, "Synthetic registration issues an HttpOnly session");
     assert.match(cookie, /HttpOnly/); assert.match(cookie, /SameSite=Strict/);
-    return { principal, headers: { ...agentTransport, Cookie: cookie.split(";")[0], "X-BetterMe-Owner": principal.id } };
+    return { principal, headers: { ...transport, Cookie: cookie.split(";")[0], "X-BetterMe-Owner": principal.id } };
   };
   const alice = await register("synthetic-docker-alice");
   const bob = await register("synthetic-docker-bob");
   assert.notEqual(alice.principal.id, bob.principal.id);
   const agentHeaders = alice.headers;
-  assert.equal(JSON.parse(await request("/api/v1/agent/health", { headers: { Authorization: `Bearer ${config.agentToken}` } })).status, "ok");
+  const headers = { ...agentHeaders, "X-BetterMe-Expected-Owner": alice.principal.id };
+  assert.equal(JSON.parse(await request("/api/v1/agent/health", { headers: agentHeaders })).status, "ok");
   const understanding = "/api/v1/agent/understanding";
   await request(`${understanding}/capabilities`, {}, 401);
-  await request(`${understanding}/capabilities`, { headers: agentTransport }, 401);
-  await request(`${understanding}/capabilities`, { headers: { ...agentTransport, Cookie: alice.headers.Cookie } }, 409);
+  await request(`${understanding}/capabilities`, { headers: transport }, 401);
+  await request(`${understanding}/capabilities`, { headers: { ...transport, Cookie: alice.headers.Cookie } }, 409);
   await request(`${understanding}/capabilities`, { headers: { ...bob.headers, "X-BetterMe-Owner": alice.principal.id } }, 409);
   assert.deepEqual(JSON.parse(await request(`${understanding}/capabilities`, { headers: agentHeaders })).runtimes, [], "Container must not pretend host CLIs are installed");
   const session = JSON.parse(await request(`${understanding}/sessions`, { method: "POST", headers: agentHeaders,
@@ -110,33 +130,28 @@ try {
   assert.equal(session.turnCount, 0, "Creating a session must not start a model or read source files");
   const sessionUrl = `${understanding}/sessions/${session.id}`;
   await request(sessionUrl, { headers: bob.headers }, 404);
-  // Grant only a file inside the public image. No host profile/source mounts or model calls.
-  const granted = JSON.parse(await request(`${sessionUrl}/grants`, { method: "POST", headers: agentHeaders,
-    body: JSON.stringify({ path: "/workspace/apps/agent-host/src/understanding/http.ts" }),
-  }));
-  assert.equal(granted.grants.length, 1);
-  assert.deepEqual(granted.evidence, [], "Authorizing a file is not itself permission to send it to a model");
-  await request(`${sessionUrl}/confirm`, { method: "POST", headers: agentHeaders,
-    body: JSON.stringify({ expectedRevision: granted.revision, summaryHash: "not-a-generated-consensus" }),
-  }, 409);
-  const revoked = JSON.parse(await request(`${sessionUrl}/grants/${granted.grants[0].id}`, { method: "DELETE", headers: agentHeaders }));
-  assert.ok(revoked.grants[0].revokedAt);
-  assert.equal(revoked.confirmation, undefined);
+  // Exercise the hosted capability check, not host files. The path is a nonexistent fixture.
+  const grantDenied = JSON.parse(await request(`${sessionUrl}/grants`, { method: "POST", headers: agentHeaders,
+    body: JSON.stringify({ path: "/workspace/synthetic-unavailable-source.ts" }),
+  }, 403));
+  assert.equal(grantDenied.error, "host_filesystem_unavailable");
+  const unchanged = JSON.parse(await request(sessionUrl, { headers: agentHeaders }));
+  assert.deepEqual(unchanged.grants, [], "A denied grant must not persist");
   const savedSession = JSON.parse(await request(`${sessionUrl}/source`, { method: "POST", headers: agentHeaders,
-    body: JSON.stringify({ expectedRevision: revoked.revision, sourceText: "Fictional project clarification retained across container recreation." }),
+    body: JSON.stringify({ expectedRevision: unchanged.revision, sourceText: "Fictional project clarification retained across container recreation." }),
   }));
   assert.equal(JSON.parse(await request("/api/v1/jobs/search", { method: "POST", headers, body: "{}" })).ok, true);
   const receipt = JSON.parse(await request("/api/v1/sources", { method: "POST", headers: { ...headers, "Idempotency-Key": "synthetic-docker-smoke" }, body: JSON.stringify({ source }) }));
   assert.equal(receipt.ok, true);
   const checkPersisted = async () => {
-    assert.deepEqual(await bootstrap(), config, "Both tokens survive recovery and container recreation");
+    assert.deepEqual(await bootstrap(), config, "The gateway's browser bootstrap stays stable after recovery and container recreation");
     const sources = JSON.parse(await request("/api/v1/sources", { headers }));
     assert.ok(sources.value.sources.some(item => item.sourceId === source.sourceId), "SQLite write survives recovery");
     assert.equal(JSON.parse(await request("/api/v1/agent/identity/session", { headers: agentHeaders })).principal.id, alice.principal.id,
       "The same synthetic account session survives recovery and recreation");
     await request(sessionUrl, { headers: bob.headers }, 404);
     await request(sessionUrl, { headers: { ...bob.headers, "X-BetterMe-Owner": alice.principal.id } }, 409);
-    assert.deepEqual(JSON.parse(await request(sessionUrl, { headers: agentHeaders })), savedSession, "Project history, source revision and revoked grant survive recovery without touching the job index");
+    assert.deepEqual(JSON.parse(await request(sessionUrl, { headers: agentHeaders })), savedSession, "Project history and source revision survive recovery without touching the job index");
   };
   await checkPersisted();
   // Kill only this test container's exact runtime process, not Docker Desktop or host services.
@@ -153,7 +168,7 @@ try {
   await compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "120");
   id = (await compose("ps", "-q", "web")).trim();
   await checkPersisted();
-  console.log("PASS: full Compose startup, auth/origin, synthetic account login and cross-account isolation, APIs, project-understanding grant/revocation and session persistence, SQLite/token persistence, process crash recovery and container recreation. No model or host source access.");
+  console.log("PASS: full Compose startup, auth/origin, synthetic account login and cross-account isolation, APIs, hosted file denial, project/session persistence, SQLite persistence, process crash recovery and container recreation. No model or host source access.");
 } catch (error) {
   console.error(await compose("logs", "--tail", "80", "web").catch(() => "No test container logs available."));
   throw error;
