@@ -365,8 +365,8 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
         <div className="atlas-connection-alert" role="alert">
           <AlertTriangle size={18} aria-hidden="true" />
           <div className="atlas-connection-alert-copy">
-            <strong>本机索引连接未恢复</strong>
-            <span>{liveData ? "保留上次已读岗位" : "连接后显示已采集岗位"}</span>
+            <strong>{hosted ? "云端岗位索引连接未恢复" : "本机索引连接未恢复"}</strong>
+            <span>{hosted && connectionError ? connectionError : liveData ? "保留上次已读岗位" : "连接后显示已采集岗位"}</span>
           </div>
           <div className="atlas-connection-alert-actions">
             <button type="button" disabled={connecting} onClick={onRetryConnection}><RefreshCw size={14} />重试连接</button>
@@ -422,11 +422,11 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
               <button
                 type="button"
                 className="atlas-source-status-btn"
-                disabled={sourceSearching || connecting}
+                disabled={sourceSearching}
                 onClick={onRetryConnection}
               >
                 <RefreshCw size={13} aria-hidden="true" />
-                <span>{t("重新读取索引", "Refresh index")}</span>
+                <span>{connecting ? t("取消等待并重试", "Cancel and retry") : t("重新读取索引", "Refresh index")}</span>
               </button>
             ) : (
               <>

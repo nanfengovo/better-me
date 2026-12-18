@@ -81,6 +81,19 @@ export function parseDevJobIndexBootstrap(value: unknown): DevJobIndexBootstrap 
 }
 
 export async function requestDevJobIndex(signal: AbortSignal): Promise<DevJobIndexBootstrap | undefined> {
+  const hosted = readRuntimeConnection()?.mode === "docker";
+  if (!hosted) return fetchDevJobIndex(signal);
+  const deadline = AbortSignal.timeout(8_000);
+  try {
+    return await fetchDevJobIndex(AbortSignal.any([signal, deadline]));
+  } catch (error) {
+    signal.throwIfAborted();
+    if (deadline.aborted) return { ok: false, error: "云端岗位服务未及时响应，请重新读取索引。" };
+    throw error;
+  }
+}
+
+async function fetchDevJobIndex(signal: AbortSignal): Promise<DevJobIndexBootstrap | undefined> {
   signal.throwIfAborted();
   let response: Response;
   try {

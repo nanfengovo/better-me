@@ -4,6 +4,7 @@ import { AtlasDatasetSchema, type AtlasDataset, type BaselineProgress } from "@b
 import { AtlasClientError } from "./client-error";
 
 export type SnapshotOptions = { signal?: AbortSignal; maxBytes?: number; view?: "browse"; ownerId?: string; onProgress?: (dataset: AtlasDataset, progress: BaselineProgress) => void | Promise<void> };
+export const HOSTED_ATLAS_READ_TIMEOUT_MS = 8_000;
 const DEFAULT_MAX_BYTES = 96 * 1024 * 1024;
 async function readSmallToolError(response: Response): Promise<string | undefined> {
   const declared = response.headers.get("Content-Length");
@@ -42,8 +43,25 @@ export function atlasConnection(endpoint: string, token: string, maxBytes = DEFA
 /** Shared bounded UTF-8/envelope reader for both versioned sync and legacy export. */
 export async function readAtlasEnvelope(endpoint: string, token: string, options: SnapshotOptions,
   request: { path: string; body?: unknown; allowUnsupported?: boolean }): Promise<{ supported: false } | { supported: true; value: unknown; bytes: number }> {
-  const { signal, maxBytes, ownerId } = atlasReadScope(options);
-  const connection = atlasConnection(endpoint, token, maxBytes);
+  const scoped = atlasReadScope(options);
+  const connection = atlasConnection(endpoint, token, scoped.maxBytes);
+  const hosted = isAtlasSessionAuth(connection.url, connection.token) && connection.url.protocol === "https:";
+  // Bound each hosted request, including its response body. Keep the larger overall
+  // baseline budget for multiple healthy pages and leave local reads unchanged.
+  const deadline = hosted && request.path !== "/api/v1/dataset/export"
+    ? AbortSignal.timeout(HOSTED_ATLAS_READ_TIMEOUT_MS) : undefined;
+  const signal = scoped.signal && deadline ? AbortSignal.any([scoped.signal, deadline]) : deadline ?? scoped.signal;
+  try {
+    return await fetchAtlasEnvelope(connection, { ...scoped, signal }, request);
+  } catch (error) {
+    scoped.signal?.throwIfAborted();
+    if (deadline?.aborted) throw new AtlasClientError("http-error", "云端岗位索引未及时响应。已显示岗位保留，可重新读取索引。");
+    throw error;
+  }
+}
+
+async function fetchAtlasEnvelope(connection: ReturnType<typeof atlasConnection>, { signal, ownerId }: SnapshotOptions,
+  request: { path: string; body?: unknown; allowUnsupported?: boolean }): Promise<{ supported: false } | { supported: true; value: unknown; bytes: number }> {
   const sameOriginHttps = connection.url.protocol === "https:" && connection.url.origin === currentAtlasPageOrigin();
   const response = await fetch(new URL(request.path, connection.url), {
     signal, ...(request.body === undefined ? {} : { method: "POST" }),
@@ -70,6 +88,10 @@ export async function readAtlasEnvelope(endpoint: string, token: string, options
     throw new AtlasClientError("http-error", [401, 403].includes(response.status)
       ? `服务返回 ${response.status}。请核对令牌和当前网页的允许 Origin。`
       : `岗位索引服务返回 ${response.status}。请检查本机服务状态后重试。`);
+  }
+  if (sameOriginHttps && response.headers.get("Content-Type")?.includes("text/html")) {
+    void response.body?.cancel().catch(() => {});
+    throw new AtlasClientError("http-error", "云端入口没有返回岗位索引。请检查入口或登录会话，再重新读取。");
   }
   const tooLarge = () => new AtlasClientError("too-large", "索引超过当前浏览器快照模式的字节上限，请缩小采集范围。");
   const declaredLength = response.headers.get("Content-Length");

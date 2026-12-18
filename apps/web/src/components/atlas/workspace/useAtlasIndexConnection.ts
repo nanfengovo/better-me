@@ -262,6 +262,7 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
 
   const bootstrapDevIndex = useCallback(async (signal?: AbortSignal) => {
     if (!devJobIndex || devAutoConnectSuppressed.current || readAtlasDevAutoConnectSuppressed()) return;
+    devBootstrapAbort.current?.abort();
     const abort = new AbortController();
     const stop = () => abort.abort();
     signal?.addEventListener("abort", stop, { once: true });
@@ -390,7 +391,11 @@ export function useAtlasIndexConnection(options: UseAtlasIndexConnectionOptions)
   function retryIndexConnection() {
     restoreConnection.current = false;
     if (devJobIndex && !token.trim() && !devAutoConnectSuppressed.current) void bootstrapDevIndex();
-    else void connect({ endpoint, token }, true);
+    else {
+      devBootstrapAbort.current?.abort();
+      devBootstrapAbort.current = null;
+      void connect({ endpoint, token }, true);
+    }
   }
 
   const basePreview = baselinePreview?.endpoint === endpoint && baselinePreview.token === token ? baselinePreview : undefined;
