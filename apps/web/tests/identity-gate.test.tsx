@@ -12,6 +12,8 @@ const React = await import("react");
 const alice = { id: "11111111-1111-4111-8111-111111111111", username: "alice", displayName: "Synthetic Alice" };
 const bob = { id: "22222222-2222-4222-8222-222222222222", username: "bob", displayName: "Synthetic Bob" };
 let session: typeof alice | undefined;
+let failureMode: "timeout" | "proxy" | undefined;
+let mutationCount = 0;
 const originals = new Map<string, PropertyDescriptor | undefined>();
 for (const [key, value] of Object.entries({ window: dom, document: dom.document, navigator: dom.navigator,
   HTMLElement: dom.HTMLElement, Element: dom.Element, Node: dom.Node, Event: dom.Event, FormData: dom.FormData,
@@ -19,6 +21,11 @@ for (const [key, value] of Object.entries({ window: dom, document: dom.document,
   fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
     const route = new URL(String(input)).pathname.split("/").at(-1);
     if (route === "providers") return Response.json({ casdoor: false });
+    if (route === "register" || route === "sign-in") {
+      mutationCount++;
+      if (failureMode === "timeout") throw new DOMException("signal timed out", "TimeoutError");
+      if (failureMode === "proxy") return new Response("<html>offline</html>", { status: 502 });
+    }
     if (route === "register") session = alice;
     else if (route === "sign-in") {
       const body = init?.body ? JSON.parse(String(init.body)) as { username?: string } : {};
@@ -72,6 +79,54 @@ test("a hosted sign-in unlocks the authenticated workspace without the desktop b
     assert.equal(container.querySelector("#hosted-private")?.parentElement?.hasAttribute("inert"), false);
   } finally {
     await act(async () => root.unmount()); container.remove();
+    session = undefined; activatePrincipal(undefined); delete runtime.__BETTER_ME_RUNTIME__;
+    dom.happyDOM.setURL("http://identity-gate-fixture.invalid");
+  }
+});
+
+test("hosted login and registration explain transport faults without replaying credentials", async () => {
+  session = undefined;
+  activatePrincipal(undefined);
+  dom.happyDOM.setURL("https://hosted-identity.example/");
+  const runtime = dom as unknown as { __BETTER_ME_RUNTIME__?: unknown };
+  runtime.__BETTER_ME_RUNTIME__ = { mode: "docker", origin: dom.location.origin, sessionAuth: true };
+  const container = dom.document.createElement("div"); dom.document.body.append(container);
+  const root = createRoot(container as unknown as Element);
+  const fillAndSubmit = async (values: Record<string, string>) => {
+    for (const [name, value] of Object.entries(values)) {
+      const field = container.querySelector<HTMLInputElement>(`input[name="${name}"]`);
+      assert.ok(field); field.value = value;
+    }
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })); });
+  };
+  const credentials = { username: "alice", password: "synthetic-password-only" };
+  const baseline = mutationCount;
+  try {
+    await act(async () => root.render(<IdentityGate><span id="private-after-retry">private</span></IdentityGate>));
+    failureMode = "timeout";
+    await fillAndSubmit(credentials);
+    assert.match(container.querySelector("#identity-error")?.textContent ?? "", /云端账号服务未响应/);
+    assert.equal(container.querySelector("#private-after-retry"), null);
+    assert.equal(mutationCount, baseline + 1);
+
+    const create = [...container.querySelectorAll("button")].find(button => button.textContent === "首次使用？创建本机账号");
+    assert.ok(create);
+    await act(async () => create.click());
+    failureMode = "proxy";
+    await fillAndSubmit({ ...credentials, displayName: "Synthetic Alice" });
+    assert.match(container.querySelector("#identity-error")?.textContent ?? "", /未收到注册结果.*不要重复提交注册/);
+    assert.equal(container.querySelector("#private-after-retry"), null);
+    assert.equal(mutationCount, baseline + 2);
+
+    const signIn = [...container.querySelectorAll("button")].find(button => button.textContent === "已有账号，去登录");
+    assert.ok(signIn);
+    await act(async () => signIn.click());
+    failureMode = undefined;
+    await fillAndSubmit(credentials);
+    assert.equal(container.querySelector("#private-after-retry")?.parentElement?.hasAttribute("inert"), false);
+    assert.equal(mutationCount, baseline + 3);
+  } finally {
+    await act(async () => root.unmount()); container.remove(); failureMode = undefined;
     session = undefined; activatePrincipal(undefined); delete runtime.__BETTER_ME_RUNTIME__;
     dom.happyDOM.setURL("http://identity-gate-fixture.invalid");
   }

@@ -77,12 +77,27 @@ export class IdentityRequestError extends Error {
   constructor(readonly code: string, message: string) { super(message); this.name = "IdentityRequestError"; }
 }
 async function identityRequestUncached(route: string, body?: unknown) {
-  const response = await fetch(`${agentOrigin()}/api/v1/agent/identity/${route}`, {
-    method: body === undefined ? "GET" : "POST", credentials: "include", cache: "no-store",
-    headers: { ...transportHeaders(), "Content-Type": "application/json", ...(principal ? { "X-BetterMe-Owner": principal.id } : {}) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(15_000),
+  const signal = AbortSignal.timeout(15_000);
+  let response: Response;
+  try {
+    response = await fetch(`${agentOrigin()}/api/v1/agent/identity/${route}`, {
+      method: body === undefined ? "GET" : "POST", credentials: "include", cache: "no-store",
+      headers: { ...transportHeaders(), "Content-Type": "application/json", ...(principal ? { "X-BetterMe-Owner": principal.id } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal,
+    });
+  } catch (failure) {
+    if (signal.aborted || (failure instanceof Error && failure.name === "TimeoutError")) {
+      throw new IdentityRequestError("identity_transport_timeout", "The account service did not respond in time.");
+    }
+    if (failure instanceof TypeError || (failure instanceof Error && failure.name === "NetworkError")) {
+      throw new IdentityRequestError("identity_transport_unavailable", "The account service could not be reached.");
+    }
+    throw failure;
+  }
+  const payload: unknown = await response.json().catch(() => {
+    if (signal.aborted) throw new IdentityRequestError("identity_transport_timeout", "The account service did not respond in time.");
+    return undefined;
   });
-  const payload: unknown = await response.json().catch(() => undefined);
   if (!response.ok) {
     const code = z.object({ error: z.string() }).safeParse(payload);
     const messages: Record<string, string> = {
@@ -94,7 +109,8 @@ async function identityRequestUncached(route: string, body?: unknown) {
       sign_out_before_oidc_login: "请先安全退出当前账号，再选择其他账号登录。",
       identity_changed: "当前账号已变化，请重新打开登录方式设置。",
     };
-    const errorCode = code.success ? code.data.error : "identity_request_failed";
+    const errorCode = code.success ? code.data.error
+      : [502, 503, 504].includes(response.status) ? "identity_transport_unavailable" : "identity_request_failed";
     const message = messages[errorCode] ?? (response.status === 429 ? "尝试过于频繁，请稍等一分钟再试。" : response.status === 401 ? "账号或密码不正确，或此账号不能创建。" : "本机账号服务暂不可用，未更改已有资料。");
     throw new IdentityRequestError(errorCode, message);
   }

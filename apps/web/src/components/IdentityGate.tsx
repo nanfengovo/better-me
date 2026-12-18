@@ -3,10 +3,10 @@ import { WorkspaceBoot } from "./WorkspaceBoot";
 import { ArrowRight, Eye, EyeOff, LoaderCircle, LockKeyhole, LogOut, ShieldCheck } from "lucide-react";
 import { LoginShowcase } from "./LoginShowcase";
 import { LoginPreferences } from "./LoginPreferences";
-import { activatePrincipal, currentPrincipal, identityRequest, invalidateIdentity, type BetterMePrincipal } from "../lib/identity";
+import { activatePrincipal, currentPrincipal, identityRequest, IdentityRequestError, invalidateIdentity, type BetterMePrincipal } from "../lib/identity";
 import { isStaticPublicPreview, staticPreviewOwnerId } from "../lib/runtime-mode";
 import { readRuntimeConnection } from "../lib/runtime-connection";
-import { useUiPreferences } from "../lib/ui-preferences";
+import { useUiPreferences, type UiTranslator } from "../lib/ui-preferences";
 import "./identity.css";
 import { CasdoorAccess } from "./CasdoorAccess";
 
@@ -15,6 +15,21 @@ const STATIC_PREVIEW_PRINCIPAL: BetterMePrincipal = {
   username: "preview",
   displayName: "Preview",
 };
+
+function identityConnectionMessage(failure: unknown, t: UiTranslator, registering = false) {
+  if (!(failure instanceof IdentityRequestError) || ![
+    "identity_transport_timeout", "identity_transport_unavailable", "service_recovering",
+  ].includes(failure.code)) return undefined;
+  if (registering) return t(
+    "未收到注册结果。连接恢复后，请先试登录，不要重复提交注册。",
+    "No registration result was received. Once connected, try signing in before registering again.",
+  );
+  return readRuntimeConnection()?.mode === "docker"
+    ? t("云端账号服务未响应。等预览恢复后再登录，不用重置密码或重新注册。",
+        "The hosted account service did not respond. Sign in when the preview is back; do not reset your password or register again.")
+    : t("账号服务未响应。请确认 BetterMe 服务正在运行，再尝试登录。",
+        "The account service did not respond. Check that BetterMe is running and try signing in again.");
+}
 
 /** Identity is fixed for an App lifetime. A switch starts a fresh JS realm, not a reused cache. */
 export function IdentityGate({ children }: { children: ReactNode }) {
@@ -45,7 +60,7 @@ export function IdentityGate({ children }: { children: ReactNode }) {
         setUser(result.principal);
       }
       setReady(true);
-    }).catch(() => { if (active) { setError(t("无法连接本机账号服务。请确认最新版 Agent Host 已启动；已有资料未改动。", "Cannot connect to local identity service. Verify the latest Agent Host is running; existing data is untouched.")); setReady(true); } });
+    }).catch(failure => { if (active) { setError(identityConnectionMessage(failure, t) ?? t("无法确认登录状态。请重新打开登录页；已有资料未改动。", "Could not verify sign-in status. Reopen the sign-in page; existing data is untouched.")); setReady(true); } });
     const invalid = () => {
       setRegister(false); setExpired(true);
       setError(t("身份已过期或在另一窗口切换。本页已锁定，草稿保留。重新登录后恢复，不会自动重发任务。", "Session expired or switched in another window. This page is locked with drafts preserved. Sign back in to resume without resending tasks."));
@@ -109,7 +124,7 @@ export function IdentityGate({ children }: { children: ReactNode }) {
       // Hosted browsers should be interactive as soon as their authenticated workspace renders.
       setBootDone(readRuntimeConnection()?.mode === "docker");
       activatePrincipal(result.principal); setUser(result.principal); setExpired(false);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : t("登录未完成，请重试。", "Sign-in did not complete. Please try again.")); }
+    } catch (failure) { setError(identityConnectionMessage(failure, t, register) ?? (failure instanceof Error ? failure.message : t("登录未完成，请重试。", "Sign-in did not complete. Please try again."))); }
     finally { setBusy(false); }
   }
   const isElectron = typeof window !== "undefined" && Boolean(window.desktopApi?.isElectron);
