@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -153,9 +153,11 @@ function shortCanvasLabel(label: string): string {
 export function MemoryNetworkPage({
   client = defaultCareerTaskClient,
   workspaceKey = "default",
+  standalone = false,
   onClose,
 }: {
   workspaceKey?: string;
+  standalone?: boolean;
   client?: CareerTaskClient;
   onClose: () => void;
 }) {
@@ -178,7 +180,9 @@ export function MemoryNetworkPage({
   const [copied, setCopied] = useState(false);
   const [view, setView] = useState({ x: 0, y: 0, k: 1 });
   const drag = useRef<{ x: number; y: number; vx: number; vy: number } | undefined>(undefined);
-  const root = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement | HTMLDialogElement | null>(null);
+  const bindSurface = useCallback((node: HTMLDivElement | HTMLDialogElement | null) => { root.current = node; }, []);
+  const Surface = standalone ? "dialog" : "div";
   const [now, setNow] = useState(Date.now);
 
   useEffect(() => {
@@ -213,14 +217,15 @@ export function MemoryNetworkPage({
     };
   }, [client]);
 
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", key);
-    root.current?.focus();
-    return () => window.removeEventListener("keydown", key);
-  }, [onClose]);
+  useLayoutEffect(() => {
+    const surface = root.current;
+    if (!surface) return;
+    if ("showModal" in surface) {
+      surface.showModal();
+      return () => surface.close();
+    }
+    surface.focus({ preventScroll: true });
+  }, []);
 
   const activeSources = useMemo<MemorySources | undefined>(() => {
     if (sandbox) return buildDemoMemorySources(now);
@@ -481,7 +486,15 @@ export function MemoryNetworkPage({
   };
 
   return (
-    <div className="mn" ref={root} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("记忆星云", "Memory Nebula")}>
+    <Surface className="mn" ref={bindSurface} tabIndex={standalone ? undefined : -1} role="dialog" aria-modal="true" aria-label={t("记忆星云", "Memory Nebula")}
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented) {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }
+      }}>
       {/* Top OS-grade Nebula Bar */}
       <header className="mn-topbar">
         <div className="mn-brand">
@@ -1252,6 +1265,6 @@ export function MemoryNetworkPage({
           </>
         )}
       </aside>
-    </div>
+    </Surface>
   );
 }

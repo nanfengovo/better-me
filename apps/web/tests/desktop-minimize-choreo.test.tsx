@@ -280,6 +280,22 @@ test("Beat 3 & Beat 4: minimized Dock icon exposes data-minimized capsule & hint
   assert.equal(editor.value, "合成草稿");
 });
 
+test("TC-14: opening the memory network from the desktop must not restore a closed or minimized editor", async () => {
+  await mountShell();
+  const main = dom.document.querySelector(".os-business-window")!;
+  const editor = dom.document.querySelector("textarea")!;
+  for (const action of ["关闭简历工作室窗口", "最小化简历工作室"]) {
+    await click(action);
+    assert.equal(main.getAttribute("data-hidden"), "true");
+    await click("打开记忆星云（本地四臂召回与原文溯源）");
+    assert.equal(main.getAttribute("data-hidden"), "true", "opening a global tool must leave the desktop as it was");
+    await click("简历");
+    assert.equal(main.getAttribute("data-hidden"), "false");
+    assert.equal(dom.document.querySelector("textarea"), editor);
+    assert.equal(editor.value, "合成草稿");
+  }
+});
+
 test("Beat 2 & auto-hide hold: betterme:minimize-choreo drives both auto-hidden and always-visible Docks and respects reduced motion", async () => {
   // 1. Auto-hidden Dock (default dockAutoHide: true)
   await mountShell();

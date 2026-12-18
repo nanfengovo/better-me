@@ -22,6 +22,7 @@ import { useAgentSidebar } from "../agent-sidebar-context";
 import { CommandPalette } from "../../design-system";
 import type { DesktopLiveTelemetry } from "../../lib/desktop-live-telemetry";
 import { privateStorage, subscribeIdentityChange } from "../../lib/identity";
+import { useShellEvent } from "../../lib/shell-bus";
 import { isMacPlatform } from "../../lib/shortcuts";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import { useMinimizeEffect } from "../../lib/desktop-minimize-effect";
@@ -392,6 +393,14 @@ function DesktopShellImpl({
     setMainHidden(false);
     window.dispatchEvent(new window.Event("betterme:toggle-window-float"));
   }, [cancelGenieFlight, setMainHidden]);
+
+  useShellEvent("betterme:open-memory-network", () => {
+    // The global dialog owns a hidden desktop; do not revive or replace its windows.
+    if (mainHidden) return;
+    cancelGenieFlight();
+    setMicroAppForeground(false);
+    setSettingsOpen(false);
+  });
 
   const fallbackLaunchpadItems = useMemo(
     () =>

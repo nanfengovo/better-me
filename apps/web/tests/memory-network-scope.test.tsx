@@ -30,8 +30,12 @@ test("memory pins stay with the owner and workspace and the network closes on a 
       current: [{ topic: "role", value: "synthetic", effectiveAt: now, recordedAt: now }] }),
   });
   const root = createRoot(document.body);
-  const render = (workspaceKey: string) => React.act(async () => {
-    root.render(<UiPreferencesProvider><MemoryNetworkHost workspaceKey={workspaceKey} /></UiPreferencesProvider>);
+  const stage = React.createRef<HTMLDivElement>();
+  const render = (workspaceKey: string, hidden = false) => React.act(async () => {
+    root.render(<UiPreferencesProvider>
+      <section data-hidden={hidden} inert={hidden}><div className="studio-workspace" ref={stage} /></section>
+      <MemoryNetworkHost workspaceKey={workspaceKey} workspaceRef={stage} />
+    </UiPreferencesProvider>);
   });
   const login = (id: string) => React.act(async () => { activatePrincipal({ id, username: "test", displayName: "test" }); });
   async function open(pinned: boolean) {
@@ -57,6 +61,21 @@ test("memory pins stay with the owner and workspace and the network closes on a 
     await open(false);
     await login(alice);
     await open(true);
+    assert.ok(stage.current?.querySelector(".mn"), "the visible workbench still fits beside a resized sidebar");
+    const closeNetwork = () => React.act(async () => { document.querySelector<HTMLButtonElement>(".mn-close")!.click(); });
+    await closeNetwork();
+    await render("one", true);
+    await open(true);
+    assert.ok(document.querySelector("body > dialog.mn[open]"), "the hidden workbench cannot intercept the global launcher");
+    assert.equal(stage.current?.querySelector(".mn"), null);
+    await React.act(async () => { emitShellEvent("betterme:open-memory-network"); });
+    assert.equal(document.querySelectorAll(".mn").length, 1);
+    await React.act(async () => { dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" })); });
+    assert.equal(document.querySelector(".mn"), null);
+    assert.equal(stage.current?.parentElement?.dataset.hidden, "true");
+    await open(true);
+    await login("22222222-2222-4222-8222-222222222222");
+    assert.equal(document.querySelector(".mn"), null, "do not keep a standalone dialog across identities");
   } finally {
     await React.act(async () => root.unmount());
     Object.assign(defaultCareerTaskClient, originalClient);

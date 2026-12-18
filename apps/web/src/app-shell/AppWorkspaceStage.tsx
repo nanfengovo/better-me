@@ -1,5 +1,4 @@
-import { MemoryNetworkHost } from "../components/memory-network/MemoryNetworkHost";
-import { lazy, memo, Suspense, useEffect, type ComponentProps, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { lazy, memo, Suspense, useEffect, type ComponentProps, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import type { FactBase, ProjectedResume, ResumeView } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
 import { Loader2 } from "lucide-react";
@@ -56,6 +55,7 @@ const KnowledgeHubWorkspace = memo(lazy(loadKnowledgeHubWorkspace));
 const AutopilotStudioWorkspace = lazy(loadAutopilotStudioWorkspace);
 
 export interface AppWorkspaceStageProps {
+  workspaceRef: RefObject<HTMLDivElement | null>;
   Slot?: typeof KeepAliveSlot;
   t: (zh: string, en: string) => string;
   page: WorkspacePage;
@@ -130,8 +130,7 @@ export function AppWorkspaceStage(p: AppWorkspaceStageProps) {
   }, [page, agentMode, agentNavigation, dismissAtlasAgentNavigation]);
 
   return (
-    <div className="studio-workspace" data-workspace-page={page}>
-      <MemoryNetworkHost workspaceKey={workspace} />
+    <div ref={p.workspaceRef} className="studio-workspace" data-workspace-page={page}>
       {career.matchReview && <Suspense fallback={null}><MatchEditionReview packet={career.matchReview} docRef={p.docRef}
         save={career.saveReviewedVersion} onClose={() => career.setMatchReview(undefined)}
         onSaved={id => { career.setMatchReview(undefined); career.handleEditionAction(id, "preview"); }} /></Suspense>}

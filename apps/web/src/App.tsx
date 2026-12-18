@@ -25,6 +25,7 @@ import { showResumeEditor } from "./lib/agent-navigation";
 import { AgentSourceBridge, BetterMeAgentProvider } from "./lib/betterme-agent/react";
 import { PetAgentSignalProvider } from "./lib/pet-agent-signal";
 import { AgentSidebarProvider } from "./components/AgentSidebar";
+import { MemoryNetworkHost } from "./components/memory-network/MemoryNetworkHost";
 import { DesktopShell } from "./components/desktop/DesktopShell";
 import { useResumeDocumentController } from "./lib/use-resume-document-controller";
 import type { JdSelectionState } from "./components/GlobalWorkspaceOverlays";
@@ -60,6 +61,7 @@ export function App() {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const docUndo = useDocumentUndo<NonNullable<typeof doc>>(50, identityClone, isCommandPaletteOpen);
   const { page, setPage, workspaceTab, setWorkspaceTab, agentMode, setAgentMode, recovery: navigationRecovery } = useWorkspaceNavigation();
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const [mainWindowHidden, setMainWindowHidden] = useState(false);
   const deferredPage = useAfterPaintValue(page);
   const deferredAgentMode = useAfterPaintValue(agentMode);
@@ -348,6 +350,7 @@ export function App() {
               />
               <input type="file" ref={fileInputRef} onChange={handleFileSelected} accept=".json" className="hidden" />
               <AppWorkspaceStage
+                workspaceRef={workspaceRef}
                 Slot={KeepAliveSlot}
                 t={t}
                 page={page}
@@ -428,6 +431,7 @@ export function App() {
             />
           </div>
         </AgentSidebarProvider>
+        <MemoryNetworkHost workspaceKey={canonicalWorkspaceKey} workspaceRef={workspaceRef} />
         </PetAgentSignalProvider>
       </BetterMeAgentProvider>
     </LocalAgentRuntimeProvider>

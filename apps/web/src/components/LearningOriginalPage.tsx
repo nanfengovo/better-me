@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
-import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
+import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type {
   LearningMaterial,
   LearningPage,
 } from "@better-me/agent-contracts";
 import type { LearningClient } from "../services/learning-client";
-
-import { PdfLocalBinaryDataFactory } from "../lib/pdf-local-assets";
 
 export function LearningOriginalPage({
   material,
@@ -80,6 +77,7 @@ export function LearningPdfPreview({
   }, []);
   useEffect(() => {
     let live = true,
+      cached = false,
       loading: pdfjs.PDFDocumentLoadingTask | undefined,
       rendering: pdfjs.RenderTask | undefined;
     const abort = new AbortController();
@@ -95,10 +93,16 @@ export function LearningPdfPreview({
       if (cacheKey && pdfCacheRef.current?.key === cacheKey) {
         pdf = pdfCacheRef.current.doc;
       } else {
-        const bytes = await readBytesRef.current(abort.signal);
+        // Fetch the viewer only for PDF previews, in parallel with the authorized read.
+        const [bytes, sdk, { default: workerUrl }, { PdfLocalBinaryDataFactory }] = await Promise.all([
+          readBytesRef.current(abort.signal),
+          import("pdfjs-dist/legacy/build/pdf.mjs"),
+          import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url"),
+          import("../lib/pdf-local-assets"),
+        ]);
         if (!live) return;
-        pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
-        loading = pdfjs.getDocument({
+        sdk.GlobalWorkerOptions.workerSrc = workerUrl;
+        loading = sdk.getDocument({
           data: bytes,
           useWorkerFetch: false,
           BinaryDataFactory: PdfLocalBinaryDataFactory,
@@ -108,12 +112,10 @@ export function LearningPdfPreview({
           canvasMaxAreaInBytes: 32_000_000,
         });
         pdf = await loading.promise;
-        if (!live) {
-          void loading.destroy();
-          return;
-        }
+        if (!live) return;
         if (cacheKey) {
           pdfCacheRef.current = { key: cacheKey, doc: pdf, loading };
+          cached = true;
         }
       }
       const original = await pdf.getPage(number);
@@ -160,16 +162,17 @@ export function LearningPdfPreview({
       }
       if (showText) {
         const content = await original.getTextContent();
-        if (live)
-          setText(
-            content.items
-              .filter((item) => "str" in item)
-              .map((item) => ("str" in item ? item.str : ""))
-              .join("\n"),
-          );
+        if (!live) return;
+        setText(
+          content.items
+            .filter((item) => "str" in item)
+            .map((item) => ("str" in item ? item.str : ""))
+            .join("\n"),
+        );
       }
       setStatus("");
     })().catch((error) => {
+      abort.abort();
       if (live)
         setStatus(
           `本页未能绘制：${error instanceof Error ? error.message : "读取失败"}。未改用外部预览。`,
@@ -179,7 +182,7 @@ export function LearningPdfPreview({
       live = false;
       abort.abort();
       rendering?.cancel();
-      if (loading && pdfCacheRef.current?.loading !== loading) {
+      if (loading && !cached) {
         void loading.destroy();
       }
     };
@@ -187,7 +190,7 @@ export function LearningPdfPreview({
   return (
     <figure className="learning-original">
       <figcaption>{caption}</figcaption>
-      <canvas ref={canvas} aria-label={ariaLabel} />
+      <canvas key={cacheKey} ref={canvas} aria-label={ariaLabel} hidden={Boolean(status)} />
       {status && <p role="status">{status}</p>}
       {showText && !status && (
         <details className="translation-extracted">
