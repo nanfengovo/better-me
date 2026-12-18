@@ -94,7 +94,7 @@ for (const adapter of [greenhouseAdapter, leverAdapter, ashbyAdapter]) {
     const { input } = fixture(adapter, [
       { id: 'excluded', title: 'Unrelated job', body: 'Marketing only' },
       { id: 'matched', title: '后端 engineer', body: 'C#' },
-      { id: 'unknown', title: '后端 engineer' },
+      { id: 'unknown', title: '后端 engineer', body: 'General engineering duties' },
     ], 10);
     const result = await adapter.list(input);
     assert.deepEqual(result.records.map((record) => record.sourceRecordId), ['excluded', 'matched', 'unknown']);

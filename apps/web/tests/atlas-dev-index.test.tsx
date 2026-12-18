@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import test, { afterEach, mock } from "node:test";
 import { ATLAS_DEV_JOB_INDEX_PATH as CLIENT_PATH, parseDevJobIndexBootstrap, requestDevJobIndex } from "../src/components/atlas/dev-index-bootstrap.ts";
 import {
@@ -28,14 +28,21 @@ test("a dev page missing the index helper explains the one-command startup inste
 
 test("development bootstrap stays on the fixed loopback index and outside the repository", () => {
   const syntheticHome = join(tmpdir(), "betterme-synthetic-home");
-  const dataDirectory = resolveJobAtlasDataDirectory({ home: syntheticHome });
+  // Do not let the Windows runner's real APPDATA, Linux XDG or an operator
+  // override redirect this synthetic fallback into an unrelated profile.
+  const dataDirectory = resolveJobAtlasDataDirectory({ home: syntheticHome, env: {} });
   assert.equal(CLIENT_PATH, ATLAS_DEV_JOB_INDEX_PATH);
-  assert.equal(defaultJobAtlasDataDirectory(syntheticHome), dataDirectory);
+  assert.equal(defaultJobAtlasDataDirectory(syntheticHome), resolveJobAtlasDataDirectory({ home: syntheticHome }));
+  const roaming = join(syntheticHome, "configured-roaming");
+  assert.equal(resolveJobAtlasDataDirectory({ home: syntheticHome, platform: "win32", env: { APPDATA: roaming } }),
+    join(roaming, "BetterMe", "job-atlas"));
   assert.ok(isAbsolute(dataDirectory));
-  assert.equal(dataDirectory.startsWith(syntheticHome), true);
-  assert.equal(dataDirectory.startsWith(process.cwd()), false);
+  const fromHome = relative(syntheticHome, dataDirectory);
+  assert.ok(fromHome && !isAbsolute(fromHome) && fromHome.split(sep)[0] !== "..");
+  const fromRepo = relative(process.cwd(), dataDirectory);
+  assert.ok(isAbsolute(fromRepo) || fromRepo.split(sep)[0] === "..");
   assert.deepEqual(jobServiceLaunchArgs({
-    dataDirectory: defaultJobAtlasDataDirectory(syntheticHome), port: "5178", origins,
+    dataDirectory, port: "5178", origins,
     cliPath: "/opt/job-service/src/cli.ts", tsxLoader: "/opt/tsx/dist/loader.mjs",
   }), [
     "--import", "/opt/tsx/dist/loader.mjs", "/opt/job-service/src/cli.ts",

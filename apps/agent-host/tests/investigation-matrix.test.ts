@@ -165,7 +165,6 @@ test("HTTP shares the Host lease and usage meter; rejected requests send no mate
 
 test("Host requires a bearer, a synthetic session and the matching owner before a multi-target comparison", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "investigation-synthetic-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   let calls = 0;
   const listen = t.mock.method(http.Server.prototype, "listen", function (this: http.Server) { return this; });
   const server = createAgentServer({
@@ -178,7 +177,10 @@ test("Host requires a bearer, a synthetic session and the matching owner before 
     },
   });
   listen.mock.restore();
-  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  t.after(async () => {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const send = async (route: string, body: unknown, headers: Record<string, string>) => {
     const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
       url: "/api/v1/agent/" + route, method: "POST", headers, socket: { remoteAddress: "127.0.0.1" },

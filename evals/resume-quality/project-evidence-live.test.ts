@@ -49,6 +49,7 @@ test("a polling timeout archives the last observed task and missing model usage"
   t.after(async () => rm(directory, { recursive: true, force: true }));
   const model = "synthetic-timeout";
   const poll = new AbortController();
+  const modelRequests: Array<string | undefined> = [];
   const timeout = AbortSignal.timeout;
   t.mock.method(AbortSignal, "timeout", (ms: number) => ms === 330_000 ? poll.signal : timeout(ms));
   const local = createServer((req, res) => {
@@ -57,7 +58,10 @@ test("a polling timeout archives the last observed task and missing model usage"
       res.end(req.url === "/api/tags" ? JSON.stringify({ models: [{ name: model, digest: "e".repeat(64) }] }) : "{}");
       return;
     }
-    assert.equal(req.url, "/v1/chat/completions");
+    // The current local streaming transport uses Ollama's native chat endpoint.
+    // Do not throw inside a request handler: record the path and fail the test
+    // after runLiveProject settles, even if the transport changes again.
+    modelRequests.push(req.url);
     poll.abort(new DOMException("synthetic poll timeout", "TimeoutError"));
     res.writeHead(503).end();
   });
@@ -67,6 +71,7 @@ test("a polling timeout archives the last observed task and missing model usage"
   const endpoint = "http://127.0.0.1:" + (local.address() as AddressInfo).port;
   const out = path.join(directory, "run");
   await assert.rejects(runLiveProject({ model, endpoint, out, case: "warehouse", scenario: "investigation", contextMode: "expanded" }), { name: "TimeoutError" });
+  assert.deepEqual(modelRequests, ["/api/chat"]);
   const failure = JSON.parse(await readFile(path.join(out, "failure.json"), "utf8"));
   assert.equal(failure.passed, false);
   assert.equal(failure.phase, "await_task");

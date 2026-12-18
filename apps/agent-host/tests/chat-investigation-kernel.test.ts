@@ -40,7 +40,13 @@ async function settled(kernel: AgentTaskKernel, id: string) {
 async function fixture(t: TestContext, question = "核对借阅规则与实现，列出两者的差异。", maxToolCalls?: number, allowComputation = false, rootCount = 2) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-library-"));
   const kernel = new AgentTaskKernel({ ownerId: "fixture-owner", directory: path.join(dir, "journal") });
-  t.after(async () => { await kernel.close(); await rm(dir, { recursive: true, force: true }); });
+  const beforeRemove: Array<() => Promise<unknown>> = [];
+  t.after(async () => {
+    // Release all reopened journals before unlinking their SQLite files on Windows.
+    for (const close of beforeRemove.reverse()) await close();
+    await kernel.close();
+    await rm(dir, { recursive: true, force: true });
+  });
   const projects = [];
   for (const [folder, file, text] of [
     ["handbook", "desk.md", "内部说明 BOOK_NOTE_X7\n读者可以同时借阅 7 本书。\n实现参考 circulation.ts。"],
@@ -81,7 +87,7 @@ async function fixture(t: TestContext, question = "核对借阅规则与实现�
     await kernel.run(task.id, "start", command(task), runtime(next), access);
     return settled(kernel, task.id);
   };
-  return { dir, kernel, task, start, runtime, projects, prompts, protocols, policies };
+  return { dir, kernel, task, start, runtime, projects, prompts, protocols, policies, beforeRemove };
 }
 
 test("the local model can inspect two directories, follow a reference, then repair a nonexistent citation", async t => {
@@ -881,7 +887,7 @@ test("valid findings cannot cover an unrelated unsupported top-line operational 
 
 
 test("a killed Host resumes the same authorized local investigation from committed evidence exactly once", { timeout: 30_000 }, async t => {
-  const { dir, kernel, task, runtime } = await fixture(t);
+  const { dir, kernel, task, runtime, beforeRemove } = await fixture(t);
   await kernel.close();
   const directory = path.join(dir, "journal");
   const proof = "a".repeat(64);
@@ -906,7 +912,7 @@ test("a killed Host resumes the same authorized local investigation from committ
   let diagnostic = "";
   child.stderr!.on("data", bytes => { diagnostic += String(bytes); });
   const exited = once(child, "exit");
-  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exited; });
+  beforeRemove.push(async () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); await exited; });
   const [message] = await Promise.race([once(child, "message"), exited.then(() => { throw Error(diagnostic); })]);
   assert.deepEqual(message, { calls: 2, tools: 2 });
   child.kill("SIGKILL");
@@ -925,7 +931,7 @@ test("a killed Host resumes the same authorized local investigation from committ
     }),
     localRestartProof: async () => proof,
   };
-  t.after(async () => { reply.resolve(answer("保留检查点。")); await recoveredHost.close(); });
+  beforeRemove.push(async () => { reply.resolve(answer("保留检查点。")); await recoveredHost.close(); });
   const interrupted = FreeChatTaskSchema.parse(await recoveredHost.readTask(task.id));
   assert.equal(interrupted.error, "host_restarted");
   assert.equal(interrupted.usage.modelCalls, 2);
@@ -943,7 +949,7 @@ test("a killed Host resumes the same authorized local investigation from committ
   await recoveredHost.close();
   reply.resolve(answer("旧代次迟到的输出 [S1]"));
   const reopened = new AgentTaskKernel({ ownerId: "fixture-owner", directory });
-  t.after(() => reopened.close());
+  beforeRemove.push(() => reopened.close());
   const stopped = FreeChatTaskSchema.parse(await reopened.readTask(task.id));
   assert.equal(stopped.error, "host_stopped");
   assert.equal(stopped.usage.modelCalls, 3);
@@ -954,7 +960,7 @@ test("a killed Host resumes the same authorized local investigation from committ
 });
 
 test("an interrupted computation-enabled task is never auto-replayed by the read-only recovery route", async t => {
-  const { dir, kernel, task, runtime } = await fixture(t, undefined, undefined, true);
+  const { dir, kernel, task, runtime, beforeRemove } = await fixture(t, undefined, undefined, true);
   const entered = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<string>();
   const adapter = { ...runtime(() => { entered.resolve(); return reply.promise; }), localRestartProof: async () => "a".repeat(64) };
@@ -963,7 +969,7 @@ test("an interrupted computation-enabled task is never auto-replayed by the read
   await kernel.close();
   reply.resolve(answer("不应保存"));
   const reopened = new AgentTaskKernel({ ownerId: "fixture-owner", directory: path.join(dir, "journal") });
-  t.after(() => reopened.close());
+  beforeRemove.push(() => reopened.close());
   const saved = FreeChatTaskSchema.parse(await reopened.readTask(task.id));
   await assert.rejects(reopened.run(task.id, "resume", command(saved), adapter, access, true), /automatic_recovery_unavailable/);
   assert.equal((await reopened.readTask(task.id)).usage.modelCalls, 1);

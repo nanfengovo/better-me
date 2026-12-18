@@ -245,6 +245,7 @@ test("the README excerpt omits credentials before stripping Markdown", async t =
 
 test("scanLocalProjectDirectory blocks paths outside allowed home root and sensitive dot-directories", async () => {
   const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "bm-harvester-guard-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "bm-harvester-outside-"));
   try {
     const sshDir = path.join(tempHome, ".ssh");
     await fs.mkdir(sshDir, { recursive: true });
@@ -253,11 +254,11 @@ test("scanLocalProjectDirectory blocks paths outside allowed home root and sensi
       (err: unknown) => err instanceof LocalRepoHarvesterError && err.code === "sensitive_directory_blocked",
     );
     await assert.rejects(
-      () => scanLocalProjectDirectory({ directoryPath: "/etc", allowedRootOverride: tempHome }),
+      () => scanLocalProjectDirectory({ directoryPath: outside, allowedRootOverride: tempHome }),
       (err: unknown) => err instanceof LocalRepoHarvesterError && err.code === "outside_home_directory",
     );
   } finally {
-    await fs.rm(tempHome, { recursive: true, force: true });
+    await Promise.all([tempHome, outside].map(dir => fs.rm(dir, { recursive: true, force: true })));
   }
 });
 

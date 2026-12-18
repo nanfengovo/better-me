@@ -103,8 +103,8 @@ function defaultExecFile(
 // The packaged Agent Host uses ELECTRON_RUN_AS_NODE, where resourcesPath
 // can be absent. Both capture and OCR must use the same shipped executable.
 export function resolvePackagedMirrorHelper(execPath = process.execPath): string | null {
-  if (!path.isAbsolute(execPath) || !/\/Contents\/MacOS\/BetterMe(?: QA| Dev)?$/u.test(execPath)) return null;
-  return path.resolve(path.dirname(execPath), "../Resources/app.asar.unpacked/dist/native/iphone-mirror-helper");
+  if (!path.posix.isAbsolute(execPath) || !/\/Contents\/MacOS\/BetterMe(?: QA| Dev)?$/u.test(execPath)) return null;
+  return path.posix.resolve(path.posix.dirname(execPath), "../Resources/app.asar.unpacked/dist/native/iphone-mirror-helper");
 }
 
 export function resolveAgentHostSwiftCandidates(): string[] {
