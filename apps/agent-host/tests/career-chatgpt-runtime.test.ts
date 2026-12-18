@@ -175,7 +175,8 @@ test("ChatGPT task account can forward live response bytes through its already-a
   f.provider.settings.responseText = modelText;
   const deltas: string[] = [];
   const result = await f.account.respondTask({
-    profileId: f.profileId, model: "fixture-gpt", input: [{ role: "user", content: "fixture" }],
+    profileId: f.profileId, model: "fixture-gpt", instructions: "This is an isolated streaming test fixture.",
+    input: [{ role: "user", content: "fixture" }],
   }, new AbortController().signal, grant, delta => deltas.push(delta));
   assert.equal(deltas.join(""), modelText);
   assert.equal(result.text, modelText);
