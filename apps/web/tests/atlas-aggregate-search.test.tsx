@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { SourceDefinitionSchema } from "@better-me/opportunities";
-import { runAtlasSourceSearch, type AtlasAggregateOptions, type AtlasAggregateProgress } from "../src/components/atlas/aggregate-search.ts";
+import { runAtlasSourceSearch, watchAtlasHostedHealth, type AtlasAggregateOptions, type AtlasAggregateProgress } from "../src/components/atlas/aggregate-search.ts";
 import { AtlasSourceServiceError, createAtlasSourceClient, type AtlasSourceSync } from "../src/components/atlas/service-client.ts";
 
 const fixture = SourceDefinitionSchema.parse(JSON.parse(readFileSync(new URL("../../../config/sources/examples.json", import.meta.url), "utf8"))[0]);
@@ -169,4 +169,69 @@ test("concurrency can be explicitly serial, duplicate sources and invalid parall
   assert.equal(calls, before);
   const empty = await runAtlasSourceSearch({ sources: [], buildRequest, sync });
   assert.equal(empty.total, 0); assert.equal(empty.settled, 0); assert.equal(calls, before);
+});
+
+
+test("hosted outage stops ongoing reads, keeps confirmed receipts and leaves queued sources unsent", async () => {
+  const abort = new AbortController();
+  const started: string[] = [];
+  const probes: string[] = [];
+  let index = 0;
+  const intervalMs = 5;
+  const stop = watchAtlasHostedHealth("https://preview.invalid", abort.signal, () => abort.abort(), {
+    intervalMs, timeoutMs: 50, fetch: async (input, init) => {
+      probes.push(String(input));
+      assert.equal(init?.method, undefined, "health check must be read-only");
+      // One transient failure recovers. The consecutive failures then stop the batch.
+      return index++ === 1 ? Response.json({ status: "ok" }) : new Response(null, { status: 503 });
+    },
+  });
+  try {
+    const result = await runAtlasSourceSearch({
+      sources, buildRequest, signal: abort.signal, concurrency: 1,
+      sync: async id => {
+        started.push(id);
+        // Source 1 is confirmed; source 2 never answers or settles when aborted.
+        return started.length === 1 ? receipt(id) : new Promise<AtlasSourceSync>(() => {});
+      },
+    });
+    assert.equal(probes.length, 4);
+    assert.ok(probes.every(url => url === "https://preview.invalid/healthz"));
+    assert.equal(result.cancelled, true);
+    assert.deepEqual(started, sources.slice(0, 2).map(source => source.sourceId));
+    assert.equal(result.sources[0]?.receipt?.run.summary?.added, 1);
+    assert.equal(result.sources[1]?.outcomeUnknown, true);
+    assert.ok(result.sources.slice(2).every(source => !source.outcomeUnknown));
+    assert.equal(result.running, 0);
+    assert.equal(result.queued, 0);
+  } finally { stop(); }
+});
+
+test("ending a hosted health watch prevents a late failed probe from changing the batch", async () => {
+  const abort = new AbortController();
+  const pending = deferred<Response>();
+  let outages = 0;
+  let requests = 0;
+  const stop = watchAtlasHostedHealth("https://preview.invalid", abort.signal, () => { outages++; }, {
+    intervalMs: 1, timeoutMs: 20, fetch: async () => { requests++; return pending.promise; },
+  });
+  stop();
+  pending.reject(new Error("late synthetic network failure"));
+  await tick();
+  assert.equal(requests, 1);
+  assert.equal(outages, 0);
+  assert.equal(abort.signal.aborted, false);
+});
+
+test("shared outage is one actionable banner, not a failure per board", async () => {
+  const { HOSTED_COLLECTION_ACCESS, HOSTED_COLLECTION_OUTAGE, parseAtlasSourceSearchBanner } = await import("../src/components/atlas/harvest-issue-presentation.ts");
+  for (const [message, kind] of [[HOSTED_COLLECTION_OUTAGE, "unavailable"], [HOSTED_COLLECTION_ACCESS, "access"]] as const) {
+    const banner = parseAtlasSourceSearchBanner(`${message}；HTTP 502；ignored-body`);
+    assert.deepEqual(banner?.notes, ["HTTP 502"]);
+    assert.equal(banner?.sharedServiceIssue, kind);
+    assert.equal(banner?.summary, message);
+    assert.deepEqual(banner?.items, []);
+    assert.match(banner?.subtitle ?? "", /读取索引/);
+  }
+  assert.equal(parseAtlasSourceSearchBanner("Adyen careers：dns-error")?.items[0]?.code, "dns-error");
 });

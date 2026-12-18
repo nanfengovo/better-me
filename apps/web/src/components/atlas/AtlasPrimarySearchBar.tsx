@@ -418,23 +418,33 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
             )}
           </div>
           <div className="atlas-source-status-actions">
-            <button
-              type="button"
-              className="atlas-source-status-btn is-retry"
-              disabled={sourceSearching || connecting}
-              onClick={onRetrySources ?? (() => setCollectionOpen(true))}
-            >
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>{t("重试", "Retry")}</span>
-            </button>
-            <button
-              type="button"
-              className="atlas-source-status-btn"
-              onClick={onManageSources}
-            >
-              <SlidersHorizontal size={13} aria-hidden="true" />
-              <span>{t("来源设置", "Source settings")}</span>
-            </button>
+            {sourceStatusBanner.sharedServiceIssue ? (
+              <button
+                type="button"
+                className="atlas-source-status-btn"
+                disabled={sourceSearching || connecting}
+                onClick={onRetryConnection}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>{t("重新读取索引", "Refresh index")}</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="atlas-source-status-btn is-retry"
+                  disabled={sourceSearching || connecting}
+                  onClick={onRetrySources ?? (() => setCollectionOpen(true))}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  <span>{t("重试", "Retry")}</span>
+                </button>
+                <button type="button" className="atlas-source-status-btn" onClick={onManageSources}>
+                  <SlidersHorizontal size={13} aria-hidden="true" />
+                  <span>{t("来源设置", "Source settings")}</span>
+                </button>
+              </>
+            )}
             {onDismissSourceError && (
               <button
                 type="button"

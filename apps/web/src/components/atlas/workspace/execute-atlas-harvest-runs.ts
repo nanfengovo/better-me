@@ -1,7 +1,8 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { AtlasDataset } from "@better-me/opportunities";
 import { readPlatformCollectionCapabilities, type PlatformCollectionCapabilities } from "../../../lib/platform-search-client";
-import { runAtlasSourceSearch, type AtlasAggregateProgress, type AtlasAggregateSource } from "../aggregate-search";
+import { readRuntimeConnection } from "../../../lib/runtime-connection";
+import { checkAtlasHostedHealth, runAtlasSourceSearch, watchAtlasHostedHealth, type AtlasAggregateProgress, type AtlasAggregateSource } from "../aggregate-search";
 import { countryName } from "../atlas-filter-presets";
 import { formatLivePlatformNotice } from "../atlas-live-harvest-notice";
 import type { createAtlasSearchPlan } from "../atlas-search-plan";
@@ -9,7 +10,7 @@ import type { AtlasDataMode } from "../connection-session";
 import { finishedProviderRead, type HarvestCheckpoint, type HarvestProvider, type HarvestRunInput } from "../harvest-checkpoint";
 import { executeOpportunityHarvestChainedPipeline, type ClientPipelineProgress } from "../harvest-pipeline";
 import { mergeLiveCommitTotals, toHarvestProgressState, type HarvestProgressState } from "../harvest-progress-presentation";
-import { formatAtlasSourceDetailProgress } from "../harvest-issue-presentation";
+import { formatAtlasSourceDetailProgress, HOSTED_COLLECTION_ACCESS, HOSTED_COLLECTION_OUTAGE } from "../harvest-issue-presentation";
 import { harvestMarketScope } from "../harvest-scope";
 import type { LivePlatformImportSummary } from "../live-platform-auto-import";
 import {
@@ -19,7 +20,7 @@ import {
   settleLiveHarvestView,
   type LiveHarvestView,
 } from "../live-harvest-view";
-import { createAtlasSourceClient } from "../service-client";
+import { AtlasSourceServiceError, createAtlasSourceClient } from "../service-client";
 import type { useHarvestRecovery } from "../use-harvest-recovery";
 
 function hasLiveHarvestFailure(summary: LivePlatformImportSummary) {
@@ -397,6 +398,18 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
     return;
   }
 
+  const runtime = readRuntimeConnection();
+  const hostedOrigin = runtime?.mode === "docker" ? runtime.origin : undefined;
+  let cloudIssue: "unavailable" | "access" | undefined;
+  let cloudStatus: number | undefined;
+  let healthConfirmation: Promise<boolean> | undefined;
+  const stopForCloudIssue = (issue: NonNullable<typeof cloudIssue>, status?: number) => {
+    if (ctx.searchAbort.current !== abort || abort.signal.aborted) return;
+    cloudIssue = issue;
+    cloudStatus = status;
+    abort.abort();
+  };
+  const stopWatching = hostedOrigin ? watchAtlasHostedHealth(hostedOrigin, abort.signal, () => stopForCloudIssue("unavailable")) : undefined;
   try {
     const activeConcurrency = Math.min(Math.max(1, ctx.searchConcurrency), configuredSources.length, 16);
     const aggregate = await runAtlasSourceSearch({
@@ -429,7 +442,20 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
         const timeout = new AbortController();
         const timer = setTimeout(() => timeout.abort(new Error("该来源等待超过 120 秒，已停止本次等待；可保留回执继续核对。")), 120000);
         try { return await client.sync(id, request, { ...syncOptions, signal: AbortSignal.any([abort.signal, timeout.signal]) }); }
-        finally { clearTimeout(timer); }
+        catch (error) {
+          if (hostedOrigin && !abort.signal.aborted && error instanceof AtlasSourceServiceError) {
+            if (error.code === "gateway-access") stopForCloudIssue("access", error.status);
+            else if (error.code === "gateway-unavailable" && error.status === 200) stopForCloudIssue("unavailable", error.status);
+            else if (error.code === "gateway-unavailable" || error.code === "transport-error" || error.code === "invalid-response") {
+              // A source call alone cannot establish a shared outage. Pause this
+              // worker and coalesce concurrent failures into one independent probe.
+              healthConfirmation ??= checkAtlasHostedHealth(hostedOrigin, abort.signal).finally(() => { healthConfirmation = undefined; });
+              const healthy = await healthConfirmation;
+              if (!healthy) stopForCloudIssue("unavailable", error.status);
+            }
+          }
+          throw error;
+        } finally { clearTimeout(timer); }
       },
       onProgress: (progress) => { if (ctx.searchAbort.current === abort) ctx.setSearchProgress(progress); },
       onReceipt: async (receipt, entry) => {
@@ -461,6 +487,12 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
     const failed = aggregate.sources.filter((entry) => entry.error || entry.status === "failed").length;
     const pendingRequirements = receipts.reduce((n, entry) => n + (entry.receipt?.run.summary?.needsHuman ?? 0), 0);
     const liveNotice = formatLivePlatformNotice(liveSummary, ctx.embeddedRecruitment);
+    if (cloudIssue) {
+      ctx.setSourceSearchMessage(`已收到 ${receipts.length}/${aggregate.total} 个来源回执，已确认新增 ${added} 岗；未收到回执的结果仍待核对。`);
+      const headline = cloudIssue === "access" ? HOSTED_COLLECTION_ACCESS : HOSTED_COLLECTION_OUTAGE;
+      ctx.setSourceSearchError(cloudStatus === undefined ? headline : `${headline}；HTTP ${cloudStatus}`);
+      return;
+    }
     ctx.setSourceSearchMessage(`${liveNotice ? `${liveNotice} · ` : ""}${aggregate.cancelled ? "已停止等待" : "本次配置来源读取已结束"} · ${receipts.length}/${aggregate.total} 个来源返回回执，原始返回 ${records} 条，新增入库 ${added} 岗。原始条数不代表匹配岗位数；仅已确认匹配的结果进入索引。${pendingRequirements ? ` 另有 ${pendingRequirements} 条候选要求未读全，尚不能判断是否符合。` : ""}${failed ? ` ${failed} 个来源未成功，请展开逐源状态。` : ""}${aggregate.cancelled ? " 未确认的请求可能已保存部分数据，可重新读取索引核对。" : ""}${allSourcesCompleted && !pendingRequirements && !matched ? " 本次范围内没有已核对匹配的配置来源岗位。" : ""}`);
     let refreshStillFailed = false;
     if (!abort.signal.aborted && refreshedThroughReceipt < receiptSequence) {
@@ -481,6 +513,7 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
   } catch (error) {
     if (ctx.searchAbort.current === abort) ctx.setSourceSearchError(error instanceof Error ? error.message : "聚合来源搜索失败。");
   } finally {
+    stopWatching?.();
     if (ctx.searchAbort.current === abort) ctx.setSourceSearching(false);
   }
 }

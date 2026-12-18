@@ -234,7 +234,11 @@ export type AtlasSourceErrorItem = {
   code?: string;
 };
 
+export const HOSTED_COLLECTION_OUTAGE = "云端岗位服务未响应，已停止等待";
+export const HOSTED_COLLECTION_ACCESS = "未通过云端岗位服务的访问校验，已停止等待";
+
 export type AtlasSourceSearchBannerModel = {
+  sharedServiceIssue?: "unavailable" | "access";
   summary: string;
   subtitle?: string;
   items: AtlasSourceErrorItem[];
@@ -402,6 +406,19 @@ export function parseAtlasSourceSearchBanner(
     .map((part) => part.trim())
     .filter(Boolean);
   if (segments.length === 0) return null;
+  const [headline] = segments;
+  if (headline === HOSTED_COLLECTION_OUTAGE || headline === HOSTED_COLLECTION_ACCESS) {
+    const access = headline === HOSTED_COLLECTION_ACCESS;
+    return {
+      sharedServiceIssue: access ? "access" : "unavailable",
+      summary: locale === "zh" ? headline : access ? "Cloud job service access was not verified" : "Cloud job service stopped responding",
+      subtitle: locale === "zh"
+        ? access ? "请从原入口重新登录，恢复后先读取索引核对。" : "已确认的结果保留，未下发的请求没有继续发送。恢复后请先读取索引核对。"
+        : access ? "Sign in again from the original link, then refresh the index." : "Confirmed results are preserved. Queued requests were not sent. Refresh the index after reconnecting.",
+      items: [],
+      notes: segments.slice(1).filter(segment => /^HTTP [1-5][0-9]{2}$/.test(segment)),
+    };
+  }
 
   const items: AtlasSourceErrorItem[] = [];
   const notes: string[] = [];

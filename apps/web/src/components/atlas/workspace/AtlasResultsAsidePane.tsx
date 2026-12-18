@@ -304,6 +304,9 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
                 : "正在刷新配置来源索引…"}</span>}
               <button type="button" className="atlas-city-clear-btn" onClick={p.onCancelSourceSearch}>{p.configuredProgress ? "停止等待" : "停止采集"}</button>
             </> : <button type="button" className="atlas-city-clear-btn" onClick={refreshPlatform}>{canPreviewPlatformCapture ? "重新实时抓取" : t("查看原站搜索", "View platform links")}</button>)}
+          {!activeLiveHarvest && sourceSearching && !stoppingHarvest && (
+            <button type="button" className="atlas-city-clear-btn" onClick={p.onCancelSourceSearch}>停止等待</button>
+          )}
           <span className="atlas-query-progress-slot" aria-hidden="true">{querying && !showLiveCardList && <Loader2 size={16} className="animate-spin text-emerald-500" />}</span>
           {bucket && (
             <button type="button" className="atlas-city-clear-btn" aria-label="取消位置选择" onClick={() => setBucket(null)} title="返回全部位置">
@@ -596,6 +599,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
               emptyIndex={emptyIndex}
               hasData={Boolean(data)}
               dataMode={dataMode}
+              hosted={hosted}
               connected={connected}
               hasSearchableSources={hasSearchableSources}
               hasResumeData={resumePrefill.hasResumeData}
@@ -617,6 +621,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
             <button type="button" disabled={querying || (pageIndex + 1) * pageSize >= (listPage?.totalJobs ?? 0)} onClick={() => setPageIndex((index) => index + 1)}>下一页</button>
           </nav>
         )}
+        {!p.focusing && <AtlasBackgroundEnrichmentStatus state={backgroundEnrichment} />}
       </div>
       {result && listPage && <details className="atlas-list-note">
         <summary><span>薪资比较口径</span><ChevronDown size={13} aria-hidden="true" className="atlas-disclosure-chevron" /></summary>
@@ -624,7 +629,6 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
       </details>}
     </aside>
     <div className="atlas-list-status">
-      <AtlasBackgroundEnrichmentStatus state={backgroundEnrichment} />
       {!showHarvestStatus && harvestRecovery.state.message && (
         <div className="atlas-harvest-recovery" data-phase={harvestRecovery.state.phase} role={harvestRecovery.state.phase === "error" ? "alert" : "status"}>
           <Database size={14} aria-hidden="true" />

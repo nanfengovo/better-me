@@ -6,6 +6,7 @@ interface AtlasEmptyJobListProps {
   emptyIndex: boolean;
   hasData: boolean;
   dataMode: string;
+  hosted?: boolean;
   connected: boolean;
   hasSearchableSources: boolean;
   hasResumeData: boolean;
@@ -23,6 +24,7 @@ export function AtlasEmptyJobList({
   emptyIndex,
   hasData,
   dataMode,
+  hosted,
   connected,
   hasSearchableSources,
   hasResumeData,
@@ -34,25 +36,26 @@ export function AtlasEmptyJobList({
   onOpenPlatformSearch,
   onApplyResumePrefill,
 }: AtlasEmptyJobListProps) {
+  const onboarding = emptyIndex || !hasData;
   return (
-    <div className="atlas-empty">
+    <div className={`atlas-empty${onboarding ? " atlas-empty-onboarding" : ""}`}>
       {!dataLoading && <AtlasIllustration kind={emptyIndex || !hasData ? "discovery" : "search"} />}
       <strong>
         {dataLoading
           ? "正在读取岗位…"
           : emptyIndex
-            ? "先把真实岗位接入地图"
+            ? "还没有已收录的岗位"
             : !hasData && dataMode === "live"
-              ? "连接本机索引，查看已采集岗位"
+              ? hosted ? "暂未连接云端岗位索引" : "暂未连接本机岗位索引"
               : "暂未找到匹配岗位"}
       </strong>
       <p>
         {dataLoading
           ? "已读取的岗位会逐步显示，地图随后更新。"
           : emptyIndex
-            ? "连接本机采集索引，或读取并收藏招聘原文。岗位会逐步出现，地区与企业在后台自动补全。"
+            ? "从企业官网采集，或手动收录一条招聘信息。"
             : !hasData && dataMode === "live"
-              ? "暂未取得本机岗位数据。请检查服务连接；已有数据不会因此清空。"
+              ? "重新连接后可查看已收录岗位。现有数据不会清空。"
               : "已收录岗位中没有匹配项。可以清除筛选、扩大地区范围，或继续读取招聘来源。"}
       </p>
       {!dataLoading && (
@@ -65,9 +68,9 @@ export function AtlasEmptyJobList({
               >
                 {connected
                   ? hasSearchableSources
-                    ? "从已配置来源获取岗位"
+                    ? "开始采集"
                     : "配置岗位来源"
-                  : "连接真实来源搜索"}
+                  : "连接岗位索引"}
               </button>
               {onOpenOpportunitySources && (
                 <button onClick={onOpenOpportunitySources}>读取并收藏单个岗位</button>
@@ -79,7 +82,7 @@ export function AtlasEmptyJobList({
             </button>
           )}
           <button type="button" className="atlas-empty-btn-platform" onClick={onOpenPlatformSearch}>
-            查看招聘平台与采集选项
+            查看招聘来源
           </button>
           {hasResumeData && (
             <button type="button" className="atlas-empty-btn-prefill" onClick={onApplyResumePrefill}>

@@ -3,6 +3,7 @@ import type { AtlasDataset } from "@better-me/opportunities";
 import type { BackgroundEnrichmentStatus } from "../../lib/background-enrichment-client";
 import { subscribeBackgroundEnrichment } from "./background-enrichment-poll";
 import { readAtlasBrowseSnapshot } from "./client";
+import { readRuntimeConnection } from "../../lib/runtime-connection";
 import { captureIdentityLease, identityGenerationSnapshot, subscribeIdentityChange } from "../../lib/identity";
 
 export type BackgroundEnrichmentState = {
@@ -22,7 +23,9 @@ export type BackgroundEnrichmentInput = {
 };
 
 const EMPTY: BackgroundEnrichmentState = { loading: false, refreshingSnapshot: false };
-const STATUS_ERROR = "暂时无法读取后台补全状态，将自动重试。请检查本机服务连接。";
+const statusErrorMessage = () => readRuntimeConnection()?.mode === "docker"
+  ? "暂时无法读取云端补全状态。连接恢复前，已加载的岗位仍可查看。"
+  : "暂时无法读取后台补全状态，将自动重试。请检查本机服务连接。";
 const SNAPSHOT_ERROR = "后台补全后的索引暂未刷新，将自动重试；当前岗位仍可使用。";
 const WORKER_ERROR = "后台补全暂不可用，将自动重试。";
 
@@ -133,7 +136,7 @@ export function useBackgroundEnrichment(input: BackgroundEnrichmentInput): Backg
           statusError = undefined;
           wantedRevision = Math.max(wantedRevision, next.revision);
           refreshSnapshot();
-        } else statusError = STATUS_ERROR;
+        } else statusError = statusErrorMessage();
         publish();
       });
     }

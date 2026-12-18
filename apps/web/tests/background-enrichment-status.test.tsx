@@ -48,3 +48,16 @@ test("exhausted failures are attention items, not promises that every task will 
   const scheduled = render({ ...state, status: { ...state.status!, nextRetryAt: "2026-10-28T00:00:00Z" } });
   assert.match(scheduled, /部分任务等待自动重试/);
 });
+
+test("empty queue leaves no footer, but a stopped worker or known work stays discoverable", () => {
+  const status = { revision: 3, pending: 0, running: 0, completed: 0, failed: 0 } as const;
+  const state = { loading: false, refreshingSnapshot: false };
+  assert.equal(render({ ...state, status: { ...status, workerState: "idle" } }), "");
+  const stopped = render({ ...state, status: { ...status, workerState: "stopped" } });
+  assert.match(stopped, /服务已暂停/);
+  assert.match(stopped, /data-state="attention"/);
+  const completed = render({ ...state, status: { ...status, workerState: "idle", completed: 2 } });
+  assert.match(completed, /处理完毕/);
+  assert.match(completed, /已完成<\/dt><dd>2/);
+  assert.doesNotMatch(completed, /<details[^>]+open/);
+});

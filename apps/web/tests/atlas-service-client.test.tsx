@@ -130,3 +130,34 @@ test("candidate discovery routes preserve original URLs, unknown licensing and i
 
 test("source list reads cancel on caller abort and account switch", t =>
   assertAtlasReadCancellation(t, signal => client().list({ signal })));
+
+test("gateway HTML, empty errors and gateway JSON are not advertised as source JSON corruption", async () => {
+  for (const [status, contentType, body, code] of [
+    [502, "text/html; charset=utf-8", "<html>SYNTHETIC_PRIVATE_RESPONSE</html>", "gateway-unavailable"],
+    [200, "text/html", "<html>SYNTHETIC_PRIVATE_RESPONSE</html>", "gateway-unavailable"],
+    [503, "application/json", '{"error":"service_recovering"}', "gateway-unavailable"],
+    [504, "text/plain", null, "gateway-unavailable"],
+    [403, "text/html", "<html>SYNTHETIC_PRIVATE_RESPONSE</html>", "gateway-access"],
+    [401, "application/json", '{"error":"unauthorized"}', "gateway-access"],
+  ] as const) {
+    const fetcher = mock.method(globalThis, "fetch", async () => new Response(body, { status, headers: { "Content-Type": contentType } }));
+    await assert.rejects(client().sync(source.sourceId, { scope }, { idempotencyKey: "synthetic-gateway-check" }),
+      (error: unknown) => error instanceof AtlasSourceServiceError && error.code === code && error.status === status
+        && !error.message.includes("SYNTHETIC_PRIVATE_RESPONSE"));
+    assert.equal(fetcher.mock.callCount(), 1, "no automatic resubmission");
+    fetcher.mock.restore();
+  }
+});
+
+test("real malformed JSON stays distinct from an interrupted response and a checked source error", async () => {
+  for (const [response, code] of [
+    [new Response("{", { headers: { "Content-Type": "application/json" } }), "invalid-response"],
+    [new Response(new ReadableStream({ pull(controller) { controller.error(new TypeError("response connection closed")); } })), "transport-error"],
+    [new Response(JSON.stringify({ ok: false, requestId: "x", error: { code: "rate-limited", message: "source rejection" } }), { status: 429 }), "rate-limited"],
+  ] as const) {
+    const fetcher = mock.method(globalThis, "fetch", async () => response);
+    await assert.rejects(client().list(), (error: unknown) => error instanceof AtlasSourceServiceError
+      && error.code === code && error.status === response.status);
+    fetcher.mock.restore();
+  }
+});

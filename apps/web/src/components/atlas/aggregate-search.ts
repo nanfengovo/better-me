@@ -67,6 +67,49 @@ function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+/** Bounded same-origin probe; only the actual runtime health shape counts. */
+export async function checkAtlasHostedHealth(
+  origin: string, signal: AbortSignal, request: typeof fetch = globalThis.fetch, timeoutMs = 3_000,
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  const probe = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+  try {
+    return await untilAborted((async () => {
+      const response = await request(new URL("/healthz", origin), {
+        signal: probe, credentials: "same-origin", cache: "no-store", redirect: "error",
+      });
+      if (!response.ok) { void response.body?.cancel().catch(() => {}); return false; }
+      const state = await response.json() as { status?: unknown } | null;
+      return state?.status === "ok";
+    })(), probe);
+  } catch { return false; }
+}
+
+/** Read-only, active-batch liveness check. Never submits collection work or retries a write. */
+export function watchAtlasHostedHealth(
+  origin: string,
+  signal: AbortSignal,
+  onUnavailable: () => void,
+  options: { fetch?: typeof fetch; intervalMs?: number; timeoutMs?: number } = {},
+): () => void {
+  const scope = new AbortController();
+  const stopSignal = AbortSignal.any([scope.signal, signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  const clear = () => clearTimeout(timer);
+  stopSignal.addEventListener("abort", clear, { once: true });
+  const tick = async () => {
+    if (stopSignal.aborted) return;
+    const healthy = await checkAtlasHostedHealth(origin, stopSignal, options.fetch, options.timeoutMs);
+    if (stopSignal.aborted) return;
+    if (healthy) failures = 0;
+    else if (++failures >= 2) { onUnavailable(); return; }
+    if (!stopSignal.aborted) timer = setTimeout(() => { void tick(); }, options.intervalMs ?? 4_000);
+  };
+  void tick();
+  return () => { scope.abort(); clear(); };
+}
+
 /**
  * Bounded, source-independent acquisition. Progress counts settled sources, never estimated
  * records or an upstream market total. Completed receipts survive cancellation; dispatched

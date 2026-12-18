@@ -118,7 +118,7 @@ function matchingOfficeProposal(location: JobLocation, proposal: OfficeAddressPr
 }
 
 export class AtlasSourceServiceError extends Error {
-  constructor(readonly code: "invalid-input" | "invalid-response" | "too-large" | "http-error" | "transport-error" | typeof TOOL_ERROR_CODES[number], message: string, readonly status?: number) {
+  constructor(readonly code: "invalid-input" | "invalid-response" | "too-large" | "http-error" | "transport-error" | "gateway-unavailable" | "gateway-access" | typeof TOOL_ERROR_CODES[number], message: string, readonly status?: number) {
     super(message); this.name = "AtlasSourceServiceError";
   }
 }
@@ -143,7 +143,7 @@ async function bodyJson(response: Response, { signal, maxBytes = 32 * 1024 * 102
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError("maxBytes must be positive.");
   const over = () => new AtlasSourceServiceError("too-large", "服务结果超过浏览器字节上限，请缩小记录数或查询范围。");
   if (Number(response.headers.get("content-length")) > maxBytes) { void response.body?.cancel().catch(() => {}); throw over(); }
-  if (!response.body) throw new AtlasSourceServiceError("invalid-response", "服务没有返回 JSON 内容。");
+  if (!response.body) throw new AtlasSourceServiceError("invalid-response", "服务没有返回 JSON 内容。", response.status);
   const reader = response.body.getReader();
   const cancel = () => { void reader.cancel(signal?.reason).catch(() => {}); };
   signal?.addEventListener("abort", cancel, { once: true });
@@ -152,7 +152,11 @@ async function bodyJson(response: Response, { signal, maxBytes = 32 * 1024 * 102
     signal?.throwIfAborted();
     const decoder = new TextDecoder("utf-8", { fatal: true }); let bytes = 0; const parts: string[] = [];
     while (true) {
-      const next = await reader.read(); signal?.throwIfAborted(); if (next.done) break;
+      const next = await reader.read().catch(() => {
+        signal?.throwIfAborted();
+        throw new AtlasSourceServiceError("transport-error", "服务响应中途断开，未收到完整回执。", response.status);
+      });
+      signal?.throwIfAborted(); if (next.done) break;
       bytes += next.value.byteLength; if (bytes > maxBytes) throw over();
       parts.push(decoder.decode(next.value, { stream: true }));
     }
@@ -160,7 +164,7 @@ async function bodyJson(response: Response, { signal, maxBytes = 32 * 1024 * 102
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof AtlasSourceServiceError) throw error;
-    throw new AtlasSourceServiceError("invalid-response", "服务返回的 JSON 或 UTF-8 无效。");
+    throw new AtlasSourceServiceError("invalid-response", "来源服务回执的 JSON 或 UTF-8 无效。", response.status);
   } finally {
     signal?.removeEventListener("abort", cancel); if (!completed) void reader.cancel().catch(() => {}); reader.releaseLock();
   }
@@ -192,9 +196,33 @@ export function createAtlasToolRequest(endpoint: string, token: string, ownerId?
       void response.body?.cancel().catch(() => {});
       throw new AtlasSourceServiceError("http-error", "本机服务尚不支持城市分布参考，请更新岗位服务后重试。", 404);
     }
-    const value = await bodyJson(response, options); options.signal?.throwIfAborted();
+    const status = response.status;
+    const html = /^\s*(?:text\/html|application\/xhtml\+xml)(?:\s*;|\s*$)/i.test(response.headers.get("content-type") ?? "");
+    const gatewayError = () => {
+      if (status === 401 || status === 403) {
+        return new AtlasSourceServiceError("gateway-access", `来源服务访问未通过（HTTP ${status}）；请核对当前会话和入口。`, status);
+      }
+      if (status >= 500 || html) {
+        return new AtlasSourceServiceError("gateway-unavailable", `没有收到来源服务回执（HTTP ${status}）。`, status);
+      }
+    };
+    // An intermediary may return an HTML login, warning or offline page, even
+    // with HTTP 200. Never interpret that page as a board response or expose it.
+    if (html) { void response.body?.cancel().catch(() => {}); throw gatewayError()!; }
+    let value: unknown;
+    try { value = await bodyJson(response, options); }
+    catch (error) {
+      options.signal?.throwIfAborted();
+      if (error instanceof AtlasSourceServiceError && error.code === "invalid-response") throw gatewayError() ?? error;
+      throw error;
+    }
+    options.signal?.throwIfAborted();
     const error = ErrorEnvelopeSchema.safeParse(value);
-    if (error.success) throw new AtlasSourceServiceError(error.data.error.code, `来源工具返回 ${error.data.error.code}。请检查来源状态、版本、范围与服务日志。`, response.status);
+    if (error.success) throw new AtlasSourceServiceError(error.data.error.code, `来源工具返回 ${error.data.error.code}。请检查来源状态、版本、范围与服务日志。`, status);
+    if (!response.ok) {
+      const boundary = gatewayError();
+      if (boundary) throw boundary;
+    }
     if (!response.ok) throw new AtlasSourceServiceError("http-error", `服务返回 ${response.status}。请核对令牌、允许 Origin 及服务状态。`, response.status);
     const parsed = z.object({ ok: z.literal(true), requestId, value: z.unknown() }).strict().safeParse(value);
     if (!parsed.success) throw new AtlasSourceServiceError("invalid-response", "服务返回内容不符合来源工具契约。");
