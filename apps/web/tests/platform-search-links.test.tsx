@@ -118,3 +118,31 @@ test("Zhaopin original search is available but the batch reader requires explici
   document = render({ ...scope, districtCode: "310115", zhaopinBatchAvailable: true });
   assert.equal(document.querySelector(selector), null);
 });
+
+
+test("ready local browser tools are folded with only one batch action and no per-site Chrome clone", () => {
+  const document = render({ dedicatedBrowserAvailable: true, standaloneChromeAvailable: true });
+  const tools = document.querySelector(".atlas-platform-local-tools")!;
+  assert.ok(tools);
+  assert.equal(tools.hasAttribute("open"), false);
+  assert.equal(tools.querySelectorAll(".atlas-platform-open-chrome-all-btn").length, 1);
+  assert.equal(document.querySelector(".atlas-platform-open-all-btn, .atlas-platform-btn-real-chrome"), null);
+  assert.ok(tools.querySelector('[aria-label="读取岗位平台"]'));
+});
+
+test("hosted recruitment hides both dedicated Chrome entry points, but keeps original links and paste", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { value: dom, configurable: true, writable: true });
+  Object.assign(dom, { __BETTER_ME_RUNTIME__: { mode: "docker", origin: dom.location.origin, sessionAuth: true } });
+  try {
+    // Host policy must hold even if a delayed capability probe says ready.
+    const document = render({ dedicatedBrowserAvailable: true, onOpenRecruitmentAccounts: () => {} });
+    assert.equal(document.querySelectorAll(".atlas-platform-btn-real-chrome, .atlas-platform-open-chrome-all-btn, .atlas-platform-reader, .atlas-platform-local-tools").length, 0);
+    assert.equal(document.querySelectorAll(".atlas-platform-link-actions a[target='_blank']").length, 8);
+    assert.match(document.body.textContent!, /粘贴岗位正文/);
+  } finally {
+    Reflect.deleteProperty(dom, "__BETTER_ME_RUNTIME__");
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});

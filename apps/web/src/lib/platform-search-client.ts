@@ -4,11 +4,16 @@ import { allowedJobUrl, zhaopinDetailId } from "./jd-source";
 import { readJdFailure, JdExtractionError } from "./jd-errors";
 import type { JdBrowserSession } from "./jd-import";
 import { createJdStartRequestId, isJdStartRequestId } from "./jd-start-request";
+import { readRuntimeConnection } from "./runtime-connection";
 
 import { atlasPreviewOrigin, atlasAuthHeaders } from "../components/atlas/preview-origin";
 import { requestDevJobIndex } from "../components/atlas/dev-index-bootstrap";
 
 async function fetchSearchSession(init: RequestInit) {
+  init.signal?.throwIfAborted();
+  if (hostedPlatformCollectionCapability()) {
+    throw error("公网版不能启动本机招聘浏览器。可采集已配置的企业公开来源，或粘贴岗位原文。");
+  }
   const path = "/api/jd/search-session";
   const preview = atlasPreviewOrigin();
   if (!preview?.startsWith("https://")) return fetch(path, init);
@@ -99,7 +104,7 @@ const error = (message: string) => new JdExtractionError({ code: "service_unavai
 async function request(body: unknown, signal?: AbortSignal, keepalive = false, maxResponseBytes = 3 * 1024 * 1024) {
   let response: Response;
   try { response = await fetchSearchSession({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal, keepalive }); }
-  catch (cause) { if (signal?.aborted) throw signal.reason ?? cause; throw error("无法连接本机搜索工具。请在本机开发工作台运行，静态 Pages/Docker 不包含招聘浏览器。"); }
+  catch (cause) { if (signal?.aborted) throw signal.reason ?? cause; if (cause instanceof JdExtractionError) throw cause; throw error("无法连接本机搜索工具。请在本机开发工作台运行，静态 Pages/Docker 不包含招聘浏览器。"); }
   const text = await response.text();
   if (text.length > maxResponseBytes) throw error("搜索服务返回超出本次采集上限的内容。");
   let payload: Record<string, unknown>;
@@ -119,7 +124,15 @@ const capabilityResponse = z.object({
 }).strict();
 export type PlatformCollectionCapabilities = z.infer<typeof capabilityResponse> | { batch: "unavailable" | "failed"; dedicated: false; zhaopin?: false; embedded?: false };
 
+/** The same-origin gateway attests the runtime; hosted never probes or launches a workstation browser. */
+export function hostedPlatformCollectionCapability(): PlatformCollectionCapabilities | undefined {
+  return readRuntimeConnection()?.mode === "docker" ? { batch: "unavailable", dedicated: false } : undefined;
+}
+
 export async function readPlatformCollectionCapabilities(signal?: AbortSignal): Promise<PlatformCollectionCapabilities> {
+  signal?.throwIfAborted();
+  const hosted = hostedPlatformCollectionCapability();
+  if (hosted) return hosted;
   try {
     const response = await fetchSearchSession({
       method: "POST", headers: { "Content-Type": "application/json" },

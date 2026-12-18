@@ -230,16 +230,12 @@ test("compact or noninteractive artwork cancels an active tilt and stops listeni
   assert.equal(frames.size, 0);
 });
 
-test("empty state keeps platform options disclosed, truthfully scopes zero results and never auto-captures", async () => {
+test("empty state routes to one source view without competing provider cards or acquisition", async () => {
   const { props, called } = quickProps();
   await render(React.createElement(AtlasLivePlatformQuickSearch, props));
-  const disclosure = dom.document.querySelector(".atlas-live-platform-disclosure")!;
-  assert.equal(disclosure.tagName, "DETAILS");
-  assert.equal(disclosure.hasAttribute("open"), false);
-  assert.equal(disclosure.querySelector("summary")?.textContent, "选择招聘平台与采集方式");
+  assert.equal(dom.document.querySelector(".atlas-live-platform-disclosure, .atlas-live-tiles, .atlas-live-btn-chrome"), null);
   assert.match(dom.document.body.textContent, /已收录数据中没有/);
   assert.match(dom.document.body.textContent, /未读取的来源不代表没有岗位/);
-  assert.match(disclosure.textContent, /可能要求登录、验证码，或限制可读取的页数/);
   assert.doesNotMatch(dom.document.body.textContent, /极速|强风控|综合龙头|商业大厂|复用.*指纹|指纹.*复用|绕过.*验证|完整采集|永久复用/);
   assert.deepEqual(called, { reset: 0, capture: 0, aggregator: 0, domestic: 0, global: 0, resume: 0 });
   assert.equal(chromeCalls.length, 0);
@@ -250,14 +246,7 @@ test("empty state keeps platform options disclosed, truthfully scopes zero resul
   await React.act(async () => { button("清除当前筛选").click(); });
   assert.equal(called.reset, 1);
   assert.equal(called.capture, 0);
-  await React.act(async () => { disclosure.querySelector("summary")!.click(); });
-  assert.equal(disclosure.hasAttribute("open"), true);
-  assert.equal(called.capture, 0);
-  assert.equal(chromeCalls.length, 0);
-  await React.act(async () => { disclosure.querySelector("summary")!.click(); });
-  assert.equal(disclosure.hasAttribute("open"), false);
-  await React.act(async () => { disclosure.querySelector("summary")!.click(); });
-  await React.act(async () => { button("打开采集面板，按平台读取").click(); });
+  await React.act(async () => { button("查看原站搜索").click(); });
   assert.equal(called.aggregator, 1);
   assert.equal(called.capture, 0);
 });

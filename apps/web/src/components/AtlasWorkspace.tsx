@@ -1,4 +1,4 @@
-import { memo, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapPin, Scan, Search } from "lucide-react";
 import type { FactBase, LlmConfig, ProjectedResume } from "@better-me/core";
 import type { JobSearchItem, MapBucket, QueryOptions } from "@better-me/opportunities";
@@ -21,7 +21,8 @@ import { AtlasWorkbench } from "./atlas/AtlasWorkbench";
 import type { AtlasJobAction } from "./atlas/client";
 import { requestDevJobIndex, type DevJobIndexBootstrap } from "./atlas/dev-index-bootstrap";
 import { enrichNearbyCompaniesWithIndex, resolveNearbyOfficeScope } from "./atlas/nearby-company-radar";
-import type { AtlasCamera, AtlasPrototypeProps } from "./atlas/prototypes/types";
+import type { AtlasCamera } from "./atlas/prototypes/types";
+import type { AtlasMapViewportProps } from "./atlas/AtlasMapViewport";
 import { radarArea } from "./atlas/prototypes/radar-area";
 import type { NearbyCompanyHit, UserGeolocationFix } from "./atlas/prototypes/user-location";
 import { RecoverableModule } from "./atlas/RecoverableModule";
@@ -64,7 +65,7 @@ import "./atlas/atlas-map-focus.css";
 import "./atlas/atlas-reading.css";
 
 const loadAtlasMap = () => import("./atlas/AtlasMapViewport");
-const AtlasMap = memo(function AtlasMap(props: AtlasPrototypeProps & { viewControls?: ReactNode }) {
+const AtlasMap = memo(function AtlasMap(props: AtlasMapViewportProps) {
   return <RecoverableModule load={loadAtlasMap} componentProps={props} label="地图引擎" resetRevision={props.resetRevision} />;
 });
 
@@ -295,7 +296,13 @@ export default function AtlasWorkspace({
   const showLiveCardList = Boolean(activeLiveHarvest && !harvest.liveIndexJobIds.length && !filters.searchFilterCount && scope.jobIds === undefined);
   const showingLiveRun = Boolean(activeLiveHarvest);
   const requestedProviders = activeLiveHarvest?.query.requestedProviders;
-  const requestPlatformRefresh = useCallback(() => setCollectionDialog({ type: "platforms", providers: requestedProviders }), [requestedProviders]);
+  const requestPlatformRefresh = useCallback(() => {
+    if (readRuntimeConnection()?.mode === "docker") {
+      setCommandSection("platforms");
+      return;
+    }
+    setCollectionDialog({ type: "platforms", providers: requestedProviders });
+  }, [requestedProviders]);
 
   const sel = useAtlasSelectionAndRadar({
     active, locale, connected: conn.connected, dataMode: conn.dataMode, endpoint: conn.endpoint, token: conn.token,
@@ -537,7 +544,9 @@ export default function AtlasWorkspace({
               <div className="atlas-scene" ref={scene}>
                 {effectiveMapAwake && (
                   <Suspense fallback={<div className="atlas-map-loading"><span className="atlas-map-loading-stack" aria-hidden="true"><i /><i /><i /></span><strong>正在准备地图</strong><small>岗位列表可先浏览，地图随后就绪。</small></div>}>
-                    <AtlasMap resetRevision={mapKey} viewControls={!focusing && <>
+                    <AtlasMap resetRevision={mapKey} onOverviewModeChange={focusing ? undefined : changeMapMode}
+                      overviewDataState={queryEngine.queryError ? "failed" : conn.dataLoading || conn.connecting || queryEngine.querying || harvest.sourceSearching ? "loading" : "ready"}
+                      viewControls={!focusing && <>
                       {Boolean(queryEngine.locatedBuckets.length || queryEngine.cityReferences.length) &&
                         <button type="button" className="atlas-map-reframe" aria-label="岗位分布"
                           title={resolvedRadarCenter ? "收起周边雷达，查看筛选结果的分布" : "将地图移回当前筛选结果"}
@@ -550,7 +559,7 @@ export default function AtlasWorkspace({
                       mode={mapMode} basemap={visMeta.resolvedBasemap} buckets={queryEngine.locatedBuckets} cityReferences={queryEngine.cityReferences} onSelectCityReference={queryEngine.pickPrecision} geometry={queryEngine.result ? queryEngine.resultGeometry : undefined} framingKey={framingKey} reframeRequest={reframe} bounds={radarBounds ?? queryEngine.displayFrame?.bounds} boundsMaxZoom={radarBounds ? 16 : queryEngine.displayFrame?.maxZoom} adminBoundary={focusing ? null : filters.adminBoundary} selectedBucketId={queryEngine.bucket?.id} selectedRegionId={focusing ? undefined : filters.mode === "domestic" ? filters.chinaFilter.selectedProvince?.mapId : filters.region || filters.country || undefined} initialView={camera.current} focus={sel.focus} selectedJobId={sel.selectedId} onUserLocationChange={sel.handleUserLocationFixChange} nearbyCompanies={radarVisible ? sel.nearbyCompanies : undefined} selectedNearbyCompanyId={radarVisible ? sel.selectedNearbyCompanyId : undefined} radarCenter={resolvedRadarCenter} focusNearbyCompany={radarVisible ? sel.focusNearbyCompany : undefined} onSelectNearbyCompany={sel.handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={handleSearchNearbyCompanyJobs} onScanViewportArea={focusing || showLiveCardList ? undefined : sel.handleScanViewportArea} commuteOverlay={commuteMap.stableCommuteOverlay} onPickMapCoordinate={commuteMap.handleMapPickCoordinate} onSelectHousingCandidate={commuteMap.handleMapSelectHousingCandidate} onSelectSweetSpot={commuteMap.handleMapSelectSweetSpot} visual={mapVisual} onViewChange={visMeta.handleMapViewChange} onPick={setBucket} onActivateBucket={sel.activateMapBucket} onCountry={focusing ? () => {} : handleMapCountry} onError={handleMapError} />
                   </Suspense>
                 )}
-                {!queryEngine.querying && !harvest.sourceSearching && !conn.connecting && !queryEngine.locatedBuckets.length && !queryEngine.cityReferences.length && !sel.nearbyCompanies.length && !resolvedRadarCenter && (queryEngine.result?.totalJobs ?? 0) > 0 && (
+                {!queryEngine.queryError && !conn.dataLoading && !queryEngine.querying && !harvest.sourceSearching && !conn.connecting && !queryEngine.locatedBuckets.length && !queryEngine.cityReferences.length && !sel.nearbyCompanies.length && !resolvedRadarCenter && (queryEngine.result?.totalJobs ?? 0) > 0 && (
                   <div className={`atlas-map-empty-overlay ${theme}`} role="status"><AtlasIllustration kind="discovery" interactive={false} /><strong>暂无可绘制的位置</strong><span>当前 {queryEngine.result?.totalJobs.toLocaleString()} 个岗位均缺少办公坐标或城市参考。</span>{filters.text.trim() && <button type="button" onClick={() => filters.setText("")}><Search size={13} />扩大到全部关键词结果</button>}{conn.connected && conn.dataMode === "live" && sel.unlocatedPageItems.length > 0 && <button type="button" onClick={sel.beginAddressEnrichment}><MapPin size={13} />补全当前页办公地点</button>}<small>获得办公坐标后，可点击地图点查看岗位。</small></div>
                 )}
               </div>
@@ -619,6 +628,7 @@ export default function AtlasWorkspace({
             onOpenConnectionSettings={() => setSettings("connection")} onOpenPlatformSettings={() => setCommandSection("platforms")}
             onOpenOpportunitySources={onOpenOpportunitySources}
             onRequestPlatformRefresh={requestPlatformRefresh} onLiveCaptureNow={onLiveCaptureNow}
+            platformCaptureStatus={platformCapability?.batch} onOpenManualImport={() => showRecruitmentAccounts()}
             currentSearchPlan={harvest.currentSearchPlan} embeddedRecruitment={embeddedRecruitment}
             emptyIndex={conn.emptyIndex} dataLoading={conn.dataLoading || Boolean(conn.data?.jobs.length && !queryEngine.listPage && !queryEngine.queryError)} dataMode={conn.dataMode}
             connected={conn.connected} hasSearchableSources={harvest.searchableSources.length > 0}
@@ -660,7 +670,7 @@ export default function AtlasWorkspace({
         setLatitude={setLatitude} setLongitude={setLongitude} anchor={savedAnchor} setAnchor={setAnchor}
         homeError={homeError} setHomeError={setHomeError} colors={colors} setColors={setColors}
         colorsMessage={colorsMessage} setColorsMessage={setColorsMessage} commandOpen={commandOpen}
-        setCommandSection={setCommandSection} focusCommandSection={focusCommandSection}
+        commandSection={commandSection} setCommandSection={setCommandSection}
         showRecruitmentAccounts={showRecruitmentAccounts} openHarvestLogin={harvest.openHarvestLogin}
         dataMode={conn.dataMode} setDataMode={conn.setDataMode}
         chooseDataMode={(m) => conn.chooseDataMode(m, harvest.resetLiveHarvestState)}

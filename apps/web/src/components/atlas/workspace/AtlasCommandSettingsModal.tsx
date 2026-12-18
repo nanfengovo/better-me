@@ -1,8 +1,9 @@
 import { AtlasCustomConditions } from "../AtlasCustomConditions";
-import { lazy, Suspense, type Dispatch, type MutableRefObject, type ReactElement, type SetStateAction } from "react";
+import { lazy, Suspense, useRef, type Dispatch, type MutableRefObject, type ReactElement, type SetStateAction } from "react";
 import { AlertTriangle, Check, Database, Globe2, Home, Loader2, MapPin, Palette, RefreshCw, ShieldCheck, SlidersHorizontal, Sparkles } from "lucide-react";
 import type { AtlasDataset, JobQueryResult, JobSearchItem, QueryOptions } from "@better-me/opportunities";
 import { ReviewedCardsCaptureSchema, type ReviewedCardsCapture } from "@better-me/source-adapters/browser-contracts";
+import { readRuntimeConnection } from "../../../lib/runtime-connection";
 import { emitShellEvent } from "../../../lib/shell-bus";
 import type { RecruitmentProvider } from "../../../lib/recruitment-accounts-client";
 import { recruitmentProviderForPlatform } from "../../../lib/recruitment-accounts-client";
@@ -22,6 +23,7 @@ import { finiteProgressStat, type HarvestProgressState } from "../harvest-progre
 import type { LiveHarvestView } from "../live-harvest-view";
 import { PlatformSearchLinks } from "../PlatformSearchLinks";
 import { RecruitmentAccountsPanel } from "../RecruitmentAccountsPanel";
+import "./atlas-source-settings.css";
 import type { useAtlasMapReferences } from "../use-atlas-map-references";
 import type { useBackgroundEnrichment } from "../use-background-enrichment";
 import type { useComputedAtlasMetadata } from "../use-computed-metadata";
@@ -70,8 +72,8 @@ export interface AtlasCommandSettingsModalProps {
   colorsMessage: string;
   setColorsMessage: Dispatch<SetStateAction<string>>;
   commandOpen: boolean;
+  commandSection?: "filters" | "platforms" | "status" | null;
   setCommandSection: Dispatch<SetStateAction<"filters" | "platforms" | "status" | null>>;
-  focusCommandSection: (section: "filters" | "platforms" | "status") => void;
   showRecruitmentAccounts: (provider?: RecruitmentProvider) => void;
   openHarvestLogin: () => void;
   dataMode: AtlasDataMode;
@@ -160,8 +162,8 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
     setMapError, endpoint, token, connecting, connectionError, devAutoConnectSuppressed,
     restoreConnection, connect, changeConnection, disconnect, retryIndexConnection,
     latitude, longitude, setLatitude, setLongitude, anchor, setAnchor, homeError, setHomeError,
-    colors, setColors, colorsMessage, setColorsMessage, commandOpen, setCommandSection,
-    focusCommandSection, showRecruitmentAccounts, openHarvestLogin, dataMode, setDataMode,
+    colors, setColors, colorsMessage, setColorsMessage, commandOpen, commandSection, setCommandSection,
+    showRecruitmentAccounts, openHarvestLogin, dataMode, setDataMode,
     chooseDataMode, dataLoading, indexError, indexState, data, liveData, setLiveData,
     localData, localError, localWarnings, localLoading, setLocalReload, connected,
     reconciliationOpen, setReconciliationOpen, sourcesOpen, setSourcesOpen,
@@ -190,6 +192,16 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
   const coverage = computedMetadata.coverage;
   const foreignView = filters.mncView === "china-mnc" || filters.mncView === "remote-apac";
   const reviewSource = sourceReview ? liveData?.sources.find((entry) => entry.sourceId === sourceReview.sourceId) : undefined;
+  const hosted = readRuntimeConnection()?.mode === "docker";
+  const selectedSection = commandSection ?? "filters";
+  const sourceToolsTrigger = useRef<HTMLButtonElement>(null);
+  function closeSourceTools() {
+    setSourcesOpen(false);
+    setDiscoveredCompany("");
+    sourceToolsTrigger.current?.focus({ preventScroll: true });
+  }
+  const hasReconciliation = Boolean(active && reconciliationOpen && connected && dataMode === "live" && liveData);
+  const hasPlatformTool = sourcesOpen || hasReconciliation;
   const settingsTitles = {
     maps: "地图与街道底图",
     connection: t("连接你的本机岗位索引", "Connect your local job index"),
@@ -257,46 +269,22 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
       <AtlasSettingsDialog
         id="atlas-settings-dialog"
         open={commandOpen && active}
-        title="筛选与数据设置"
+        title={t("岗位地图设置", "Job map settings")}
         closeLabel="关闭筛选与设置"
         className="atlas-workspace-controls"
         onClose={() => setCommandSection(null)}
         navigation={
-          <nav className="atlas-settings-navigation" aria-label="设置区块">
-            <button type="button" aria-controls="atlas-settings-filters" onClick={() => focusCommandSection("filters")}>筛选条件</button>
-            <button type="button" aria-controls="atlas-settings-status" onClick={() => focusCommandSection("status")}>运行状态</button>
-            <button type="button" aria-controls="atlas-settings-platforms" onClick={() => focusCommandSection("platforms")}>招聘平台与来源</button>
-            <button type="button" aria-haspopup="dialog" onClick={() => showRecruitmentAccounts()}>招聘账号</button>
+          <nav className="atlas-settings-navigation atlas-settings-switch" aria-label={t("设置区块", "Settings sections")}>
+            <div className="atlas-settings-primary-nav" role="group" aria-label={t("工作区设置", "Workspace settings")}>
+              <button type="button" aria-controls="atlas-settings-filters" aria-pressed={selectedSection === "filters"} onClick={() => setCommandSection("filters")}>{t("筛选岗位", "Filters")}</button>
+              <button type="button" aria-controls="atlas-settings-platforms" aria-pressed={selectedSection === "platforms"} onClick={() => setCommandSection("platforms")}>{t("岗位来源", "Job sources")}</button>
+            </div>
+            <button type="button" className="atlas-settings-status-link" aria-controls="atlas-settings-status" aria-pressed={selectedSection === "status"} onClick={() => setCommandSection("status")}>{t("运行详情", "Status")}</button>
           </nav>
         }
       >
         <div className="atlas-command">
-          <section id="atlas-settings-filters" className="atlas-settings-section" tabIndex={-1} aria-labelledby="atlas-settings-filters-title">
-            <div className={`atlas-data-banner ${dataMode}`} data-state={indexState}>
-              <div className="atlas-data-context" role="status">
-                <span className="atlas-status-dot" aria-hidden="true" />
-                <div className="atlas-data-context-copy">
-                  <strong>{dataMode === "demo" ? "演示模式 · 非真实招聘" : dataMode === "live" ? "真实来源 · 本机索引" : "真实来源 · 当前机会库"}</strong>
-                  <span className="atlas-data-meta">{dataMode === "demo" ? "合成样本，不计入真实岗位" : dataLoading ? "正在读取索引…" : indexError ? (data ? "连接异常 · 显示上次已读数据" : "索引尚未读取") : data ? `${data.jobs.length.toLocaleString("zh-CN")} 个来源岗位${dataMode === "live" ? ` · 索引版本 ${data.revision}` : ""}` : "等待连接"}</span>
-                </div>
-              </div>
-              <div className="atlas-data-controls">
-                <label className="atlas-data-selector"><span>数据视图</span><select aria-label="岗位数据视图" value={dataMode} onChange={(e) => chooseDataMode(e.target.value as AtlasDataMode)}><option value="local">当前机会库 · 真实来源</option><option value="live">本机采集索引 · 真实来源</option><option value="demo">合成演示 · 仅体验地图</option></select></label>
-                <AtlasToolbarMenu className="atlas-banner-tools" label="索引工具">
-                  {dataMode === "local" && <button type="button" data-close-menu disabled={localLoading} onClick={() => setLocalReload((n) => n + 1)}><RefreshCw size={15} />{localLoading ? "正在读取…" : "重新读取机会库"}</button>}
-                  {dataMode === "live" && <button type="button" data-close-menu disabled={connecting} onClick={retryIndexConnection}><RefreshCw size={15} />重新读取索引</button>}
-                  {dataMode === "live" && connected && <button type="button" data-close-menu aria-expanded={reconciliationOpen} onClick={() => { setReconciliationOpen(!reconciliationOpen); setSourcesOpen(false); if (!reconciliationOpen) focusCommandSection("platforms"); }}>重复岗位核对</button>}
-                  {onOpenOpportunitySources && <button type="button" data-close-menu onClick={onOpenOpportunitySources}>全平台单岗读取（BOSS · 猎聘 · 51 · 领英 · Seek · Indeed · GradConnection）</button>}
-                </AtlasToolbarMenu>
-                <AtlasToolbarMenu className="atlas-top-actions" label={<><SlidersHorizontal size={15} aria-hidden="true" />地图与连接</>}>
-                  <button type="button" data-close-menu onClick={() => setSettings("maps")}><Globe2 size={16} />地图服务</button>
-                  <button type="button" data-close-menu onClick={() => setSettings("home")}><Home size={16} />{anchor ? t("已设置家庭参照点", "Home set") : t("设置离家距离", "Set home distance")}</button>
-                  <button type="button" data-close-menu onClick={() => setSettings("connection")}><Database size={16} />{t("连接本机服务", "Connect local service")}</button>
-                </AtlasToolbarMenu>
-              </div>
-            </div>
-            {localError && dataMode === "local" && <p role="alert" className="atlas-error">{localError}</p>}
-            {dataMode === "local" && !!localData?.jobs.length && localWarnings > 0 && <p className="atlas-small">有 {localWarnings} 项来源字段提示：未提供的日期、结构化薪资与坐标保持未知。查看岗位详情核对原文；投递记录和联系人未进入地图数据。</p>}
+          <section id="atlas-settings-filters" className="atlas-settings-section" hidden={selectedSection !== "filters"} tabIndex={-1} aria-labelledby="atlas-settings-filters-title">
             <h3 id="atlas-settings-filters-title">筛选条件</h3>
             {commandOpen && (
               <div className="atlas-settings-scope">
@@ -352,8 +340,33 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
               </div>
             )}
           </section>
-          <section id="atlas-settings-status" className="atlas-settings-section" tabIndex={-1} aria-labelledby="atlas-settings-status-title">
+          <section id="atlas-settings-status" className="atlas-settings-section" hidden={selectedSection !== "status"} tabIndex={-1} aria-labelledby="atlas-settings-status-title">
             <h3 id="atlas-settings-status-title">运行状态</h3>
+            <div className={`atlas-data-banner ${dataMode}`} data-state={indexState}>
+              <div className="atlas-data-context" role="status">
+                <span className="atlas-status-dot" aria-hidden="true" />
+                <div className="atlas-data-context-copy">
+                  <strong>{dataMode === "demo" ? "演示模式 · 非真实招聘" : dataMode === "live" ? (hosted ? "真实来源 · 托管索引" : "真实来源 · 本机索引") : "真实来源 · 当前机会库"}</strong>
+                  <span className="atlas-data-meta">{dataMode === "demo" ? "合成样本，不计入真实岗位" : dataLoading ? "正在读取索引…" : indexError ? (data ? "连接异常 · 显示上次已读数据" : "索引尚未读取") : data ? `${data.jobs.length.toLocaleString("zh-CN")} 个来源岗位${dataMode === "live" ? ` · 索引版本 ${data.revision}` : ""}` : "等待连接"}</span>
+                </div>
+              </div>
+              <div className="atlas-data-controls">
+                <label className="atlas-data-selector"><span>数据视图</span><select aria-label="岗位数据视图" value={dataMode} onChange={(e) => chooseDataMode(e.target.value as AtlasDataMode)}><option value="local">当前机会库 · 真实来源</option><option value="live">本机采集索引 · 真实来源</option><option value="demo">合成演示 · 仅体验地图</option></select></label>
+                <AtlasToolbarMenu className="atlas-banner-tools" label="索引工具">
+                  {dataMode === "local" && <button type="button" data-close-menu disabled={localLoading} onClick={() => setLocalReload((n) => n + 1)}><RefreshCw size={15} />{localLoading ? "正在读取…" : "重新读取机会库"}</button>}
+                  {dataMode === "live" && <button type="button" data-close-menu disabled={connecting} onClick={retryIndexConnection}><RefreshCw size={15} />重新读取索引</button>}
+                  {dataMode === "live" && connected && <button type="button" data-close-menu aria-expanded={reconciliationOpen} onClick={() => { setReconciliationOpen(!reconciliationOpen); setSourcesOpen(false); if (!reconciliationOpen) setCommandSection("platforms"); }}>重复岗位核对</button>}
+                  {onOpenOpportunitySources && <button type="button" data-close-menu onClick={onOpenOpportunitySources}>全平台单岗读取（BOSS · 猎聘 · 51 · 领英 · Seek · Indeed · GradConnection）</button>}
+                </AtlasToolbarMenu>
+                <AtlasToolbarMenu className="atlas-top-actions" label={<><SlidersHorizontal size={15} aria-hidden="true" />地图与连接</>}>
+                  <button type="button" data-close-menu onClick={() => setSettings("maps")}><Globe2 size={16} />地图服务</button>
+                  <button type="button" data-close-menu onClick={() => setSettings("home")}><Home size={16} />{anchor ? t("已设置家庭参照点", "Home set") : t("设置离家距离", "Set home distance")}</button>
+                  <button type="button" data-close-menu onClick={() => setSettings("connection")}><Database size={16} />{t("连接本机服务", "Connect local service")}</button>
+                </AtlasToolbarMenu>
+              </div>
+            </div>
+            {localError && dataMode === "local" && <p role="alert" className="atlas-error">{localError}</p>}
+            {dataMode === "local" && !!localData?.jobs.length && localWarnings > 0 && <p className="atlas-small">有 {localWarnings} 项来源字段提示：未提供的日期、结构化薪资与坐标保持未知。查看岗位详情核对原文；投递记录和联系人未进入地图数据。</p>}
             <AtlasActivityRail
               index={{ state: indexState, value: data?.jobs.length, detail: indexError ? "读取异常，可重试连接" : dataLoading ? "正在读取，可先浏览已到达的岗位" : dataMode === "demo" ? "合成样本 · 非真实招聘" : data ? "已收录，可即时筛选" : "连接后自动读取" }}
               collection={{ state: harvestFailed || sourceSearchError ? "attention" : sourceSearching && !harvestCancelled ? "working" : activeLiveHarvest ? "ready" : "idle", value: activeLiveHarvest?.totalCards ?? finiteProgressStat(harvestStage?.stats, "cardsFetched"), detail: harvestCancelled ? "已停止 · 保留收到的结果" : harvestFailed || sourceSearchError ? "部分未完成 · 查看采集详情" : sourceSearching ? "边采集边入库 · 可继续搜索" : harvestStage?.stage === "completed" ? "本轮已结束 · 覆盖范围见回执" : "按当前关键词与地区采集" }}
@@ -380,64 +393,7 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
                 </div>
               </div>
             )}
-          </section>
-          <section id="atlas-settings-platforms" className="atlas-settings-section" tabIndex={-1} aria-labelledby="atlas-settings-platforms-title">
-            <div className="atlas-settings-section-header">
-              <h3 id="atlas-settings-platforms-title">招聘平台与来源</h3>
-              <button type="button" aria-expanded={sourcesOpen} onClick={() => { setSourcesOpen(!sourcesOpen); setReconciliationOpen(false); setSettings(null); }}>来源工具</button>
-            </div>
-            {active && reconciliationOpen && connected && dataMode === "live" && liveData && (
-              <Suspense fallback={<p role="status">正在打开重复岗位核对…</p>}>
-                <AtlasReconciliationPanel endpoint={endpoint} token={token} data={liveData} onClose={() => setReconciliationOpen(false)} onSnapshot={(snapshot) => {
-                  cancelSourceSearch();
-                  setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot));
-                  setSourceSearchMessage(`已读取岗位处理记录，索引版本 ${snapshot.revision}。列表与地图会按当前来源组合重新计算。`);
-                }} />
-              </Suspense>
-            )}
-            {sourcesOpen && (
-              <Suspense fallback={<p role="status">正在加载来源工具…</p>}>
-                <AtlasSourcesPanel initialCompany={discoveredCompany} endpoint={endpoint} token={token} onSnapshot={(snapshot) => { cancelSourceSearch(); setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot)); setDataMode("live"); }} onClose={() => { setSourcesOpen(false); setDiscoveredCompany(""); }} />
-              </Suspense>
-            )}
-            <p className="atlas-small">{connected ? `本机配置来源 ${selectedSearchSources.length} 个。` : "连接本机服务后可查询已配置的岗位来源。"}</p>
-            {!platformReady && <p className="atlas-small" role="status">{platformCapabilityMessage}</p>}
-            {commandOpen && (
-              <PlatformSearchLinks
-                inline
-                {...currentSearchPlan.platform}
-                dedicatedBrowserAvailable={platformDedicated ?? false}
-                zhaopinBatchAvailable={platformZhaopin ?? false}
-                embedded={embeddedRecruitment}
-                onOpenRecruitmentAccounts={showRecruitmentAccounts}
-                onOpenSingleJob={onOpenOpportunitySources}
-                onReviewCard={(card, capturedAt) => onSaveOpportunity({ token: crypto.randomUUID(), title: card.title, description: `[原站搜索列表卡片摘要，非完整 JD；请打开岗位原文核对]\n${card.cardText}`, sourceUrl: card.url, sourcePlatform: card.platform, collectedAt: capturedAt, sourcePublishedText: card.publicationText })}
-                onIndexCard={(card, receipt, provider) => {
-                  if (!connected) { setSettings("connection"); setSourceSearchMessage("请先连接本机岗位索引，再核对卡片入库。"); return; }
-                  const parsed = ReviewedCardsCaptureSchema.safeParse({ provider, pageUrl: receipt.url, capturedAt: receipt.capturedAt, cards: [card] });
-                  if (!parsed.success) { setSourceSearchError("这张卡片的来源或字段证据不足，未加入索引；请打开原岗位核对。"); return; }
-                  setCardReview(parsed.data);
-                }}
-                onIndexCards={(cards, receipt, provider) => {
-                  if (!connected) { setSettings("connection"); setSourceSearchMessage("请先连接本机岗位索引，再核对卡片入库。"); return; }
-                  const parsed = ReviewedCardsCaptureSchema.safeParse({ provider, pageUrl: receipt.url, capturedAt: receipt.capturedAt, cards });
-                  if (!parsed.success) { setSourceSearchError("卡片数据证据不足，未加入索引；请打开原岗位核对。"); return; }
-                  setCardReview(parsed.data);
-                }}
-              />
-            )}
-            {cardReview && connected && liveData && (
-              <Suspense fallback={<p role="status">正在打开卡片核对…</p>}>
-                <AtlasReviewedCardImport key={`${cardReview.capturedAt}:${cardReview.cards[0]!.url}`} endpoint={endpoint} token={token} capture={cardReview} revision={liveData.revision} onClose={() => setCardReview(undefined)} onSnapshot={(snapshot) => {
-                  cancelSourceSearch();
-                  setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot));
-                  setDataMode("live");
-                }} />
-              </Suspense>
-            )}
-            {commandOpen && mode === "domestic" && <p className="atlas-small">按省 → 市 → 区县逐级选择，修改上级会清除下级。大陆三级目录采用 2023 统计区划快照，部分末级为镇街/功能区；港澳台保留地区筛选，下级目录待补充。岗位只披露城市时，选择区县会排除位置不明确的岗位。</p>}
-            {commandOpen && connected && selectedSearchSources.length > 0 && <details className="atlas-source-limits"><summary>本次实际读取范围 · {selectedSearchSources.length} 个已配置岗位来源（{Math.min(searchConcurrency, selectedSearchSources.length)} 源并发）</summary><ul>{selectedSearchSources.map((entry) => <li key={entry.sourceId}>{entry.attribution.label}：最多 {Math.min(searchDepth === "quick" ? 50 : searchDepth === "deep" ? 2000 : 500, entry.refreshPolicy.maxRecords)} 条 / {Math.min(currentSearchPlan.harvestInput.maxPages, entry.refreshPolicy.maxPages)} 页{entry.options?.fetchDetails === true && typeof entry.options.maxDetailRequestsPerPage === "number" ? `，每页最多 ${entry.options.maxDetailRequestsPerPage} 个详情` : ""}</li>)}</ul><p>这里只查询已配置的岗位来源（企业官网或公开聚合源）。下方原站浏览器搜索独立执行，不计入官网来源回执。</p><button type="button" onClick={() => setSourcesOpen(true)}>管理与扩展来源</button></details>}
-            {mode === "domestic" && chinaFilter.selectedDistrict && <p className="atlas-small">原站搜索链接只应用城市范围；区县条件在已收录岗位的位置原文中复核。尚未披露区县不算命中。</p>}
+            {commandOpen && connected && selectedSearchSources.length > 0 && <details className="atlas-source-limits"><summary>本次实际读取范围 · {selectedSearchSources.length} 个已配置岗位来源（{Math.min(searchConcurrency, selectedSearchSources.length)} 源并发）</summary><ul>{selectedSearchSources.map((entry) => <li key={entry.sourceId}>{entry.attribution.label}：最多 {Math.min(searchDepth === "quick" ? 50 : searchDepth === "deep" ? 2000 : 500, entry.refreshPolicy.maxRecords)} 条 / {Math.min(currentSearchPlan.harvestInput.maxPages, entry.refreshPolicy.maxPages)} 页{entry.options?.fetchDetails === true && typeof entry.options.maxDetailRequestsPerPage === "number" ? `，每页最多 ${entry.options.maxDetailRequestsPerPage} 个详情` : ""}</li>)}</ul><p>这里只查询已配置的岗位来源（企业官网或公开聚合源）。打开原站链接不计入采集回执。</p><button type="button" onClick={() => { setCommandSection("platforms"); setSourcesOpen(true); }}>查看来源工具</button></details>}
             <AtlasSearchProgress progress={searchProgress} busy={sourceSearching} onCancel={cancelSourceSearch} onReviewSource={setSourceReview} />
             {sourceReview?.receipt && reviewSource && (
               <Suspense fallback={<p role="status">正在加载来源候选核对…</p>}>
@@ -462,6 +418,72 @@ export function AtlasCommandSettingsModal(p: AtlasCommandSettingsModalProps) {
             {mapReferences.loading && <p className="atlas-small" role="status"><Loader2 size={14} className="animate-spin" /> 正在读取城市分布参考，岗位列表可继续使用… <button type="button" onClick={mapReferences.cancel}>取消地图参考读取</button></p>}
             {mapReferences.error && <p className="atlas-small" role="status">{mapReferences.error} <button type="button" onClick={mapReferences.retry}>重新读取城市参考</button></p>}
             {mapReferences.result && <div className="atlas-small" aria-label="城市参考数据来源">城市分布采用离线地名数据，保留来源岗位地点；不确认办公地址。{mapReferences.result.provenance?.attribution}{mapReferences.result.truncated && ` · 本次只处理 ${mapReferences.result.processedLocations}/${mapReferences.result.totalLocations} 个地点，未处理地点仍待定位。`}{mapReferences.result.warnings.length > 0 && <details><summary>城市参考范围与提示</summary><ul>{mapReferences.result.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></details>}</div>}
+          </section>
+          <section id="atlas-settings-platforms" className="atlas-settings-section" hidden={selectedSection !== "platforms"} tabIndex={-1} aria-labelledby="atlas-settings-platforms-title">
+            <div className="atlas-settings-section-header atlas-source-actions-header">
+              <div>
+                <h3 id="atlas-settings-platforms-title">{t("公开来源", "Public sources")}</h3>
+                <p className="atlas-source-actions-summary">{connected
+                  ? t(`已启用 ${selectedSearchSources.length} 个来源`, `${selectedSearchSources.length} enabled`)
+                  : t("岗位索引未连接", "Job index not connected")}</p>
+              </div>
+              <button ref={sourceToolsTrigger} type="button" aria-expanded={sourcesOpen} onClick={() => {
+                if (sourcesOpen) closeSourceTools();
+                else { setSourcesOpen(true); setReconciliationOpen(false); setSettings(null); }
+              }}>{t("来源工具", "Source tools")}</button>
+            </div>
+            {active && reconciliationOpen && connected && dataMode === "live" && liveData && (
+              <Suspense fallback={<p role="status">正在打开重复岗位核对…</p>}>
+                <AtlasReconciliationPanel endpoint={endpoint} token={token} data={liveData} onClose={() => setReconciliationOpen(false)} onSnapshot={(snapshot) => {
+                  cancelSourceSearch();
+                  setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot));
+                  setSourceSearchMessage(`已读取岗位处理记录，索引版本 ${snapshot.revision}。列表与地图会按当前来源组合重新计算。`);
+                }} />
+              </Suspense>
+            )}
+            {sourcesOpen && (
+              <Suspense fallback={<p role="status">正在加载来源工具…</p>}>
+                <AtlasSourcesPanel onOpenManualImport={hosted ? () => showRecruitmentAccounts() : undefined} initialCompany={discoveredCompany} endpoint={endpoint} token={token} onSnapshot={(snapshot) => { cancelSourceSearch(); setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot)); setDataMode("live"); }} onClose={closeSourceTools} />
+              </Suspense>
+            )}
+            <div className="atlas-platform-primary" hidden={hasPlatformTool}>
+              {!hosted && !platformReady && <p className="atlas-small" role="status">{platformCapabilityMessage}</p>}
+            {commandOpen && (
+              <PlatformSearchLinks
+                inline
+                {...currentSearchPlan.platform}
+                dedicatedBrowserAvailable={platformDedicated ?? false}
+                standaloneChromeAvailable={platformReady}
+                onOpenManualImport={!embeddedRecruitment ? () => showRecruitmentAccounts() : undefined}
+                zhaopinBatchAvailable={platformZhaopin ?? false}
+                embedded={embeddedRecruitment}
+                onOpenRecruitmentAccounts={showRecruitmentAccounts}
+                onOpenSingleJob={onOpenOpportunitySources}
+                onReviewCard={(card, capturedAt) => onSaveOpportunity({ token: crypto.randomUUID(), title: card.title, description: `[原站搜索列表卡片摘要，非完整 JD；请打开岗位原文核对]\n${card.cardText}`, sourceUrl: card.url, sourcePlatform: card.platform, collectedAt: capturedAt, sourcePublishedText: card.publicationText })}
+                onIndexCard={(card, receipt, provider) => {
+                  if (!connected) { setSettings("connection"); setSourceSearchMessage("请先连接本机岗位索引，再核对卡片入库。"); return; }
+                  const parsed = ReviewedCardsCaptureSchema.safeParse({ provider, pageUrl: receipt.url, capturedAt: receipt.capturedAt, cards: [card] });
+                  if (!parsed.success) { setSourceSearchError("这张卡片的来源或字段证据不足，未加入索引；请打开原岗位核对。"); return; }
+                  setCardReview(parsed.data);
+                }}
+                onIndexCards={(cards, receipt, provider) => {
+                  if (!connected) { setSettings("connection"); setSourceSearchMessage("请先连接本机岗位索引，再核对卡片入库。"); return; }
+                  const parsed = ReviewedCardsCaptureSchema.safeParse({ provider, pageUrl: receipt.url, capturedAt: receipt.capturedAt, cards });
+                  if (!parsed.success) { setSourceSearchError("卡片数据证据不足，未加入索引；请打开原岗位核对。"); return; }
+                  setCardReview(parsed.data);
+                }}
+              />
+            )}
+            </div>
+            {cardReview && connected && liveData && (
+              <Suspense fallback={<p role="status">正在打开卡片核对…</p>}>
+                <AtlasReviewedCardImport key={`${cardReview.capturedAt}:${cardReview.cards[0]!.url}`} endpoint={endpoint} token={token} capture={cardReview} revision={liveData.revision} onClose={() => setCardReview(undefined)} onSnapshot={(snapshot) => {
+                  cancelSourceSearch();
+                  setLiveData((current) => (current && current.revision > snapshot.revision ? current : snapshot));
+                  setDataMode("live");
+                }} />
+              </Suspense>
+            )}
           </section>
         </div>
       </AtlasSettingsDialog>

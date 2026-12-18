@@ -2,6 +2,7 @@
 import { type CSSProperties, memo, useEffect, useState } from "react";
 import { Check, CheckCheck, CircleAlert, Clock3, LoaderCircle, Pause, X } from "lucide-react";
 import type { AtlasAggregateProgress, AtlasAggregateSource } from "./aggregate-search";
+import { localizeAtlasSourceErrorCode } from "./harvest-issue-presentation";
 import "./atlas-search-progress.css";
 
 export type AtlasSearchProgressProps = {
@@ -12,7 +13,8 @@ export type AtlasSearchProgressProps = {
 };
 
 function errorLabel(code: string): string {
-  const labels: Record<string, string> = { timeout: "读取超时，尚未读完", "rate-limited": "原站限流", "needs-auth": "原站需要登录", "source-changed": "原站结构变化，需核对", "budget-exceeded": "已达到本次读取预算" };
+  if (code === "dns-error" || code === "source-changed") return localizeAtlasSourceErrorCode(code).text;
+  const labels: Record<string, string> = { timeout: "读取超时，尚未读完", "rate-limited": "原站限流", "needs-auth": "原站需要登录", "budget-exceeded": "已达到本次读取预算" };
   return labels[code] ?? `读取中断：${code}`;
 }
 
@@ -47,8 +49,8 @@ function SourceRow({ source, onReview }: { source: AtlasAggregateSource; onRevie
     summary?.changed === undefined ? null : `更新 ${summary.changed}`,
     summary?.needsHuman === undefined ? null : `待人工核对 ${summary.needsHuman}`,
   ].filter((value): value is string => value !== null);
-  const warnings = source.receipt?.warnings ?? [];
   const sourceError = source.receipt?.sourceError;
+  const warnings = source.receipt?.warnings.filter(warning => warning !== sourceError?.code) ?? [];
   const issueCount = warnings.length + Number(Boolean(sourceError)) + Number(Boolean(source.error));
   const tone = source.outcomeUnknown ? "unknown" : source.status;
   return <li className={`atlas-acquisition-source is-${tone}`}>
@@ -64,7 +66,7 @@ function SourceRow({ source, onReview }: { source: AtlasAggregateSource; onRevie
         <summary>查看来源提示 <span>{issueCount}</span></summary>
         <ul>
           {source.error && <li>{source.error.message}{source.error.code && <> <code>{source.error.code}</code></>}{source.error.status !== undefined && <> · HTTP {source.error.status}</>}</li>}
-          {sourceError && <li>来源返回：<code>{sourceError.code}</code>{sourceError.retryAfterSeconds !== undefined && <> · 来源建议 {sourceError.retryAfterSeconds} 秒后重试</>}</li>}
+          {sourceError && <li>采集诊断：<code>{sourceError.code}</code>{sourceError.retryAfterSeconds !== undefined && <> · 来源建议 {sourceError.retryAfterSeconds} 秒后重试</>}</li>}
           {warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}
         </ul>
       </details>}
@@ -90,9 +92,10 @@ export const AtlasSearchProgress = memo(function AtlasSearchProgress({ progress,
   const settled = progress?.settled ?? 0;
   const hasIssues = progress?.sources.some((source) => source.outcomeUnknown || source.status === "running" && source.settled || ["failed", "partial", "superseded"].includes(source.status));
   const incomplete = progress?.sources.filter((source) => source.outcomeUnknown || source.status !== "completed").length ?? 0;
+  const allFailed = total > 0 && progress?.sources.every(source => source.status === "failed" && source.receipt && !source.outcomeUnknown);
   const stage = busy
     ? !total || settled === 0 && !progress?.running ? "正在准备来源搜索" : settled === total ? "正在更新岗位索引" : "正在读取真实岗位"
-    : progress?.cancelled ? "本轮等待已取消" : hasIssues ? "本轮仅完成部分读取" : "本轮来源读取已结束";
+    : progress?.cancelled ? "本轮等待已取消" : allFailed ? "全部来源读取失败" : hasIssues ? "本轮仅完成部分读取" : "本轮来源读取已结束";
   const completion = total > 0 ? Math.min(100, Math.max(0, settled / total * 100)) : 0;
   return <section className={`atlas-acquisition ${busy ? "is-busy" : "is-settled"}`} aria-label="真实来源读取进度">
     <div className="atlas-acquisition-heading">

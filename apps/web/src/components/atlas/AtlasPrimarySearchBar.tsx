@@ -12,6 +12,7 @@ import { countryName } from "./atlas-filter-presets";
 import { getChinaProvinces, type ChinaRegionFilter, type ChinaRegionSelection } from "./china-regions";
 import type { AtlasDataMode } from "./connection-session";
 import { parseAtlasSourceSearchBanner } from "./harvest-issue-presentation";
+import { readRuntimeConnection } from "../../lib/runtime-connection";
 
 type RegionOption = { code: string; label: string };
 type SourceOption = {
@@ -198,7 +199,9 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
   const sourceCount = searchSourceId ? Number(searchableSources.some(entry => entry.sourceId === searchSourceId)) : searchableSources.length;
   const keyword = (collectionKeyword ?? text).trim();
   const singlePlatform = selectedPlatforms?.length === 1 ? PLATFORM_SEARCH_PROVIDERS.find(item => item.id === selectedPlatforms[0]) : undefined;
-  const canCollect = (collectionChannel === 'platforms' || sourceCount > 0) && (collectionChannel === 'configured' || (platformReady && Boolean(keyword)));
+  const hosted = readRuntimeConnection()?.mode === "docker";
+  const platformCanCollect = platformReady && !hosted;
+  const canCollect = (collectionChannel === 'platforms' || sourceCount > 0) && (collectionChannel === 'configured' || (platformCanCollect && Boolean(keyword)));
   const effectiveLocale = locale ?? (t("zh", "en") === "en" ? "en" : "zh");
   const sourceStatusBanner = !commandOpen && sourceSearchError && !sourceErrorDismissed
     ? parseAtlasSourceSearchBanner(sourceSearchError, effectiveLocale)
@@ -240,7 +243,7 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
             </button>
           </div>
           <div className="atlas-search-utilities">
-            <span id="atlas-search-help" className="atlas-search-hint">仅筛选已收录岗位 · Enter 不启动采集</span>
+            <span id="atlas-search-help" className="atlas-search-hint">{t("仅筛选已收录岗位", "Filters indexed jobs only")}</span>
             <div className="atlas-search-tools">
               {compact && <AtlasToolbarMenu className="atlas-mobile-region" label={<><MapPin size={14} /><span title={compactRegion}>{compactRegion}</span></>}>
                 <div className="atlas-mobile-region-fields">
@@ -248,36 +251,66 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
                   <button type="button" data-close-menu>{t("完成", "Done")}</button>
                 </div>
               </AtlasToolbarMenu>}
-              {onOpenJobSearch && <button type="button" className="atlas-official-discovery atlas-open-agent-search"
-                aria-haspopup="dialog" title={t("带入当前条件，由你确认后发送", "Review these search criteria before sending")}
-                onClick={() => onOpenJobSearch()}><MessagesSquare size={15} aria-hidden />{t("对话寻岗", "Find jobs in chat")}</button>}
               <button type="button" onClick={onOpenSettings} aria-controls="atlas-settings-dialog" aria-expanded={commandOpen} aria-haspopup="dialog">
-                <SlidersHorizontal size={15} />
-                {compact ? t("设置", "Settings") : t("筛选与设置", "Filters & settings")}
+                <SlidersHorizontal size={15} aria-hidden />
+                {compact ? t("筛选", "Filters") : t("筛选与设置", "Filters & settings")}
                 {searchFilterCount > 0 && <span className="atlas-filter-count">{searchFilterCount}</span>}
               </button>
-              <AtlasToolbarMenu className="atlas-operations-menu" label={compact ? t("工具", "Tools") : t("采集工具", "Collection tools")}>
-                {onDiscoverOfficialJobs && <button type="button" data-close-menu className="atlas-official-discovery" aria-haspopup="dialog" onClick={onDiscoverOfficialJobs}>
-                  <Search size={15} />{t("按简历发现官网岗位", "Discover employer jobs")}
+              <AtlasToolbarMenu className="atlas-operations-menu" label={t("更多", "More")}>
+                <button type="button" data-close-menu aria-haspopup="dialog" className="atlas-platform-trigger" onClick={onOpenPlatformSearch}>
+                  {hosted ? t("查看原站搜索", "View platform links") : t("全网平台", "Job platforms")}
+                </button>
+                <button type="button" data-close-menu className="atlas-auth-hub-trigger" onClick={onOpenAuthHub}>
+                  <KeyRound size={15} aria-hidden />{hosted ? t("粘贴岗位正文", "Paste job description") : t("招聘账号", "Recruitment accounts")}
+                </button>
+                {onOpenJobSearch && <button type="button" data-close-menu className="atlas-official-discovery atlas-open-agent-search"
+                  aria-haspopup="dialog" title={t("带入当前条件，由你确认后发送", "Review the search criteria before sending")}
+                  onClick={onOpenJobSearch}><MessagesSquare size={15} aria-hidden />{t("对话寻岗", "Find jobs in chat")}</button>}
+                {!hosted && onDiscoverOfficialJobs && <button type="button" data-close-menu className="atlas-official-discovery" aria-haspopup="dialog" onClick={onDiscoverOfficialJobs}>
+                  <Search size={15} aria-hidden />{t("按简历发现官网岗位", "Discover employer jobs")}
                 </button>}
-                <AtlasToolbarMenu className="atlas-fetch-options" label="获取方式">
-                  {searchableSources.length > 0 && (
-                    <select aria-label="搜索原始来源" value={searchSourceId} onChange={(e) => { cancelSourceSearch(); setSearchSourceId(e.target.value); }}>
+              </AtlasToolbarMenu>
+            </div>
+          </div>
+        </form>
+      </div>
+      {collectionOpen && active && (
+        <AtlasSettingsDialog className="atlas-collection-dialog" title={singlePlatform ? `采集新岗位 · 仅 ${singlePlatform.name}` : "采集新岗位"} onClose={() => { setAllowVisualFallback(false); setCollectionOpen(false); }} closeLabel="取消岗位采集">
+          <dl className="atlas-collection-scope">
+            <div><dt>{t("关键词", "Keywords")}</dt><dd>{keyword || t("不限关键词", "Any keyword")}</dd></div>
+            <div><dt>{t("地区", "Location")}</dt><dd>{collectionRegion || (mode === "domestic" ? "中国" : country ? countryName(country) : t("不限地区", "Any location"))}</dd></div>
+            <div><dt>{t("来源", "Sources")}</dt><dd>
+              {singlePlatform ? singlePlatform.name
+                : !hosted && platformCanCollect && keyword
+                  ? <select aria-label={t("采集来源", "Collection source")} id="atlas-collection-channel" value={collectionChannel} onChange={event => setCollectionChannel(event.target.value as AtlasPrimarySearchBarProps["collectionChannel"])}>
+                      <option value="configured">{t(`企业公开来源（${sourceCount}）`, `Public employer sources (${sourceCount})`)}</option>
+                      <option value="platforms">{t("招聘平台", "Job platforms")}</option>
+                      <option value="both" disabled={sourceCount === 0}>{t("企业来源 + 招聘平台", "Public sources + job platforms")}</option>
+                    </select>
+                  : !connected ? t("尚未连接岗位索引", "Job index not connected")
+                    : searchableSources.find(entry => entry.sourceId === searchSourceId)?.attribution.label
+                      || t(`企业公开来源（${sourceCount}）`, `Public employer sources (${sourceCount})`)}
+            </dd></div>
+          </dl>
+          {canCollect && <details className="atlas-collection-advanced">
+            <summary><ChevronDown size={14} aria-hidden />{t("采集选项与预算", "Collection options and limits")}</summary>
+            <div className="atlas-collection-options">
+                  {!selectedPlatforms && collectionChannel !== "platforms" && searchableSources.length > 1 && (
+                    <label>{t("本轮来源", "Source for this run")}<select aria-label="搜索原始来源" value={searchSourceId} onChange={(e) => { cancelSourceSearch(); setSearchSourceId(e.target.value); }}>
                       <option value="">已配置岗位来源（{searchableSources.length}）</option>
                       {searchableSources.map((entry) => (
                         <option key={entry.sourceId} value={entry.sourceId}>
                           {entry.attribution.label}{entry.remoteFilters.includes("roles") ? " · 实时关键词" : " · 来源岗位"}
                         </option>
                       ))}
-                    </select>
+                    </select></label>
                   )}
-                  <select aria-label="来源读取范围" value={searchDepth} onChange={(e) => setSearchDepth(e.target.value as "quick" | "standard" | "deep")}>
+                  <label>{t("读取范围", "Reading depth")}<select aria-label="来源读取范围" value={searchDepth} onChange={(e) => setSearchDepth(e.target.value as "quick" | "standard" | "deep")}>
                     <option value="deep">深度采集</option>
                     <option value="standard">标准采集</option>
                     <option value="quick">快速采集</option>
-                  </select>
-                  <small>各平台读取上限见采集确认。并发数量仅适用于已配置来源。</small>
-                  <select
+                  </select></label>
+                  {!selectedPlatforms && collectionChannel !== "platforms" && sourceCount > 1 && <label>{t("并发数", "Concurrent sources")}<select
                     aria-label="并发同步数量"
                     value={searchConcurrency}
                     onChange={(e) => {
@@ -286,67 +319,45 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
                       try { localStorage.setItem("better-me:atlas-concurrency", String(val)); } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
                     }}
                   >
-                    <option value={16}>全源同时并发（极速）</option>
+                    <option value={16}>最多 16 源并发</option>
                     <option value={6}>6 源并发</option>
                     <option value={4}>4 源并发</option>
                     <option value={2}>2 源并发（排队）</option>
-                  </select>
-                </AtlasToolbarMenu>
-                <button type="button" data-close-menu className="atlas-auth-hub-trigger" onClick={onOpenAuthHub}>
-                  <KeyRound size={15} />{t("招聘账号", "Recruitment accounts")}
-                </button>
-                <button type="button" data-close-menu aria-haspopup="dialog" aria-controls="atlas-settings-platforms" className="atlas-platform-trigger" onClick={onOpenPlatformSearch}>
-                  全网平台
-                </button>
-              </AtlasToolbarMenu>
+                  </select></label>}
             </div>
-          </div>
-        </form>
-      </div>
-      {collectionOpen && active && (
-        <AtlasSettingsDialog className="atlas-collection-dialog" title={singlePlatform ? `采集新岗位 · 仅 ${singlePlatform.name}` : "采集新岗位"} onClose={() => { setAllowVisualFallback(false); setCollectionOpen(false); }} closeLabel="取消岗位采集">
-          {!selectedPlatforms && platformReady && collectionChannel !== "configured" && <HarvestVisualConsent checked={allowVisualFallback} onChange={setAllowVisualFallback} />}
-          <p>按关键词和地区读取招聘来源。收录后会继续按你的筛选条件显示，原站卡片可单独查看。</p>
-          <dl className="atlas-collection-scope">
-            <div><dt>关键词</dt><dd>{keyword || "未指定（来源默认范围）"}</dd></div>
-            <div><dt>地区</dt><dd>{collectionRegion || (mode === "domestic" ? "中国" : country ? countryName(country) : "所有国家 / 地区")}</dd></div>
-            <div><dt><label htmlFor="atlas-collection-channel">来源</label></dt><dd>
-              <select disabled={Boolean(selectedPlatforms)} id="atlas-collection-channel" value={collectionChannel} onChange={event => setCollectionChannel(event.target.value as AtlasPrimarySearchBarProps["collectionChannel"])}>
-                <option value="configured">已配置来源（{searchSourceId ? Number(searchableSources.some(entry => entry.sourceId === searchSourceId)) : searchableSources.length}）</option>
-                <option value="platforms" disabled={!platformReady || !keyword}>招聘平台</option>
-                <option value="both" disabled={!platformReady || !keyword || !searchableSources.length}>已配置来源与招聘平台</option>
-              </select>
-              {collectionChannel !== "platforms" && searchSourceId && <small>{searchableSources.find(entry => entry.sourceId === searchSourceId)?.attribution.label}</small>}
-            </dd></div>
-            {!connected && <div><dt>预算上限</dt><dd>连接岗位索引后显示各来源的读取上限</dd></div>}
-            {connected && collectionChannel !== "configured" && <div><dt>预算上限</dt><dd className="atlas-platform-budgets">
-              <small>每个检索词单独计页或计滚动次数。各平台按本轮去重后的卡片数入库。</small>
-              {(selectedPlatforms ?? HARVEST_PROVIDERS).map(provider => {
+            {connected && platformCanCollect && keyword && collectionChannel !== "configured" && <dl className="atlas-collection-budgets">
+              <dt>{t("预算上限", "Limits")}</dt>
+              <dd className="atlas-platform-budgets">{(selectedPlatforms ?? HARVEST_PROVIDERS).map(provider => {
                 const name = PLATFORM_SEARCH_PROVIDERS.find(item => item.id === provider)?.name ?? provider;
                 const budget = embeddedRecruitment && provider !== "linkedin" ? embeddedSearchBudget(provider, searchDepth) : {
                   pageLimit: liveBatchProviderPageBudget(provider, searchDepth), scrollLimit: liveBatchScrollBudget(provider, searchDepth), cardLimit: liveBatchCardBudget(searchDepth),
                 };
-                return <span key={provider}><strong>{name}</strong> {budget.scrollLimit ? `滚动 ${budget.scrollLimit} 步` : `${budget.pageLimit} 页`} · 最多入库 {budget.cardLimit} 张</span>;
-              })}
-            </dd></div>}
-            {collectionChannel !== "platforms" && sourceCount > 0 && <div><dt>配置来源</dt><dd>最多 {Math.min(sourceCount, searchConcurrency, 16)} 源并发，按各来源上限读取</dd></div>}
-          </dl>
-          {platformCapabilityMessage && <p role="status" className="atlas-small">{platformCapabilityMessage}</p>}
-          {platformReady && !keyword && <p className="atlas-small">填写关键词后可读取招聘平台。</p>}
-          {collectionChannel !== "platforms" && !searchableSources.length && <p className="atlas-small">{dataMode === "live" && liveData ? "尚未配置已启用的岗位来源。" : "连接本机岗位服务后可读取配置来源。"}</p>}
-          <p className="atlas-small">登录、验证或来源限制会提前停止。取消后保留已收到的结果。</p>
-          {sourceSearching && <p role="status">上一次采集还在进行，结束后才能开始新一轮。</p>}
-          {checkingRecovery && canCollect && <p role="status">正在检查本机采集断点，请稍候…</p>}
+                return <span key={provider}><strong>{name}</strong> {budget.scrollLimit ? `滚动 ${budget.scrollLimit} 步` : `${budget.pageLimit} 页`} · 最多 ${budget.cardLimit} 张</span>;
+              })}</dd>
+            </dl>}
+            {!selectedPlatforms && platformCanCollect && collectionChannel !== "configured" && <HarvestVisualConsent checked={allowVisualFallback} onChange={setAllowVisualFallback} />}
+          </details>}
+          <div id="atlas-collection-platform-state" className="atlas-collection-platform-state">
+            {checkingRecovery && canCollect ? <p role="status">正在检查上次采集进度…</p>
+              : sourceSearching ? <p role="status">上一次采集还在进行。</p>
+                : hosted && connected && !sourceCount ? <p role="status">{t("尚未启用企业公开来源。可粘贴岗位正文，或查看原站。", "No public employer sources are enabled. Paste a job description or view platform links.")}</p>
+                  : !hosted && !platformCanCollect && !sourceCount && platformCapabilityMessage ? <p role="status">{platformCapabilityMessage}</p>
+                    : platformCanCollect && !keyword && !sourceCount ? <p role="status">{t("填写关键词后可搜索招聘平台。", "Enter a keyword to search job platforms.")}</p> : null}
+          </div>
           <div className="atlas-collection-actions">
-            <button type="button" onClick={() => switchPanel(onOpenSettings)}>调整范围</button>
-            <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); }}>暂不采集</button>
-            {!connected ? <button type="button" onClick={() => switchPanel(onOpenConnectionSettings)}>连接岗位索引</button>
-              : dataMode !== "live" ? <button type="button" disabled={sourceSearching || connecting} onClick={onSwitchToIndex}>切换到本机采集索引</button>
-              : canCollect ? <button type="button" disabled={sourceSearching || connecting || checkingRecovery} onClick={() => { setCollectionOpen(false); void onSearchSourceJobs(); }}>确认开始采集</button>
-              : <>
-                <button type="button" onClick={() => switchPanel(onManageSources)}>配置岗位来源</button>
-                {onDiscoverOfficialJobs && <button type="button" onClick={() => switchPanel(onDiscoverOfficialJobs)}>查找官网岗位</button>}
-              </>}
+            <div className="atlas-collection-alternatives">
+              <button type="button" onClick={() => switchPanel(onOpenSettings)}>{t("调整范围", "Adjust scope")}</button>
+              {hosted && <button type="button" onClick={() => switchPanel(onOpenPlatformSearch)}>{t("查看原站", "View platform links")}</button>}
+              {!hosted && connected && !sourceCount && !canCollect && onDiscoverOfficialJobs && <button type="button" onClick={() => switchPanel(onDiscoverOfficialJobs)}>{t("查找官网岗位", "Find employer jobs")}</button>}
+            </div>
+            <div className="atlas-collection-commit">
+              <button type="button" onClick={() => { setAllowVisualFallback(false); setCollectionOpen(false); }}>{t("暂不采集", "Cancel")}</button>
+              {!connected ? <button data-primary="true" type="button" disabled={connecting} onClick={hosted ? onRetryConnection : () => switchPanel(onOpenConnectionSettings)}>{hosted ? t(connecting ? "正在连接…" : "重试连接索引", connecting ? "Connecting…" : "Reconnect to index") : "连接岗位索引"}</button>
+                : dataMode !== "live" ? <button data-primary="true" type="button" disabled={sourceSearching || connecting} onClick={onSwitchToIndex}>{hosted ? t("切换到云端索引", "Use hosted index") : "切换到本机采集索引"}</button>
+                : canCollect ? <button data-primary="true" type="button" disabled={sourceSearching || connecting || checkingRecovery} onClick={() => { setCollectionOpen(false); void onSearchSourceJobs(); }}>{t("确认开始采集", "Start collection")}</button>
+                : hosted || !embeddedRecruitment ? <button data-primary="true" type="button" onClick={() => switchPanel(onOpenAuthHub)}>{t("粘贴岗位正文", "Paste job description")}</button>
+                : <button data-primary="true" type="button" onClick={() => switchPanel(onManageSources)}>{t("配置岗位来源", "Configure sources")}</button>}
+            </div>
           </div>
         </AtlasSettingsDialog>
       )}

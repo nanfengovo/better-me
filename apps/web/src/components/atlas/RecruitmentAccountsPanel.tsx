@@ -3,6 +3,7 @@ import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useSta
 import { Link2, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
 import { AtlasSettingsDialog } from "./AtlasSettingsDialog";
 import { useUiPreferences } from "../../lib/ui-preferences";
+import { readRuntimeConnection } from "../../lib/runtime-connection";
 import {
   recruitmentProviderNames, recruitmentProviders, requestRecruitmentAccounts,
   type RecruitmentAccount, type RecruitmentBounds, type RecruitmentOverview, type RecruitmentProvider,
@@ -75,7 +76,8 @@ export function RecruitmentAccountsPanel({ onClose, onImportText, onCollect, col
   const visibleProvider = useRef<RecruitmentProvider | undefined>(undefined);
   const openedBounds = useRef<string>("");
   const openedRequest = useRef<RecruitmentProvider | undefined>(undefined);
-  const available = overview?.available;
+  const hosted = readRuntimeConnection()?.mode === "docker";
+  const available = hosted ? false : overview?.available;
   const accounts: RecruitmentAccount[] = recruitmentProviders.map(provider => overview?.accounts.find(entry => entry.provider === provider) ?? { provider, state: "not_connected" });
   const needsAttention = accounts.filter(entry => blocked?.includes(entry.provider) || entry.pending
     || entry.state === "login_required" || entry.state === "verification_required").map(entry => entry.provider);
@@ -125,7 +127,7 @@ export function RecruitmentAccountsPanel({ onClose, onImportText, onCollect, col
   useEffect(() => {
     mounted.current = true;
     const abort = new AbortController();
-    void requestRecruitmentAccounts({ action: "list" }, AbortSignal.any([abort.signal, AbortSignal.timeout(6_000)])).then(value => {
+    if (!hosted) void requestRecruitmentAccounts({ action: "list" }, AbortSignal.any([abort.signal, AbortSignal.timeout(6_000)])).then(value => {
       if (!abort.signal.aborted) setOverview(value);
     }).catch((cause: unknown) => {
       if (!abort.signal.aborted) setError(cause instanceof Error ? cause.message : "未能读取招聘账号状态，请重试。");
@@ -136,7 +138,7 @@ export function RecruitmentAccountsPanel({ onClose, onImportText, onCollect, col
       operation.current?.abort();
       void hide()?.catch(() => {});
     };
-  }, [hide]);
+  }, [hide, hosted]);
 
   useLayoutEffect(() => {
     const content = slot.current;
@@ -275,8 +277,8 @@ export function RecruitmentAccountsPanel({ onClose, onImportText, onCollect, col
   return <AtlasSettingsDialog title={t("招聘账号", "Recruitment accounts")} onClose={() => dismiss()}
     closeLabel={t("关闭招聘账号", "Close recruitment accounts")}
     className={`recruitment-accounts-dialog${available ? " recruitment-accounts-dialog-embedded" : ""}`}>
-    {!overview && !error && <p role="status">{t("正在核对桌面招聘能力…", "Checking desktop recruitment support…")}</p>}
-    {available === false && <LocalRecruitmentImport onReview={text => dismiss(() => onImportText(text))} />}
+    {!hosted && !overview && !error && <p role="status">{t("正在核对桌面招聘能力…", "Checking desktop recruitment support…")}</p>}
+    {(available === false || (error && !available)) && <LocalRecruitmentImport onReview={text => dismiss(() => onImportText(text))} />}
     {available && <div className="recruitment-accounts-layout recruitment-accounts-layout-embedded">
       <div className="recruitment-accounts-providers" role="group" aria-label={t("招聘平台", "Recruitment platforms")}>
         {accounts.map(entry => <button type="button" key={entry.provider} aria-pressed={current === entry.provider}
@@ -323,7 +325,7 @@ export function RecruitmentAccountsPanel({ onClose, onImportText, onCollect, col
         </div>
       </footer>
     </div>}
-    {error && !available && <div className="recruitment-accounts-controls">
+    {!hosted && error && !available && <div className="recruitment-accounts-controls">
       <p role="alert">{error}</p>
       {!overview && <button type="button" disabled={busy} onClick={() => run(async signal => apply(await requestRecruitmentAccounts({ action: "list" }, signal)))}>{t("重试", "Retry")}</button>}
     </div>}

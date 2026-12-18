@@ -9,6 +9,7 @@ import type { AtlasDataMode } from "../connection-session";
 import { finishedProviderRead, type HarvestCheckpoint, type HarvestProvider, type HarvestRunInput } from "../harvest-checkpoint";
 import { executeOpportunityHarvestChainedPipeline, type ClientPipelineProgress } from "../harvest-pipeline";
 import { mergeLiveCommitTotals, toHarvestProgressState, type HarvestProgressState } from "../harvest-progress-presentation";
+import { formatAtlasSourceDetailProgress } from "../harvest-issue-presentation";
 import { harvestMarketScope } from "../harvest-scope";
 import type { LivePlatformImportSummary } from "../live-platform-auto-import";
 import {
@@ -470,6 +471,10 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
     ctx.setSourceSearchError([
       liveCommercialError?.message,
       ...aggregate.sources.filter((entry) => entry.error || entry.status === "failed").map((entry) => `${entry.label}：${entry.error?.message ?? entry.receipt?.sourceError?.code ?? "来源读取失败"}`),
+      ...receipts.flatMap(entry => {
+        const detail = formatAtlasSourceDetailProgress(entry.receipt?.run.summary?.detailProgress);
+        return detail ? [`${entry.label} · ${detail}`] : [];
+      }),
       refreshStillFailed ? "部分来源已返回，但索引展示刷新未完成，请点击“重新读取索引”核对。来源回执已保留。" : undefined,
       aggregate.notificationErrors.some((entry) => entry.phase === "progress") ? "部分来源进度展示未完整更新；来源回执已保留，请展开逐源状态核对。" : undefined,
     ].filter(Boolean).join("；"));

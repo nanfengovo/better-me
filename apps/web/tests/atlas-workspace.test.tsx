@@ -20,6 +20,8 @@ import type { HarvestCheckpoint, HarvestCheckpointSnapshot, HarvestJournal, Harv
 
 // Exercise the real React workspace and shared queries. The map probe only replaces WebGL/network rendering.
 const dom = new Window({ url: "http://atlas-workspace-fixture.invalid" });
+// This fixture substitutes the healthy MapLibre renderer in a DOM without a GPU.
+Object.defineProperty(dom, "WebGL2RenderingContext", { configurable: true, value: class {} });
 // Layout scrolling is supplied by the real browser; keep this fixture local to happy-dom.
 Object.defineProperty(dom.HTMLElement.prototype, "scrollIntoView", { configurable: true, writable: true, value: () => {} });
 const React = await import("react");
@@ -368,7 +370,7 @@ test("experience controls hide inactive filters, clear search immediately and sw
   assert.equal(dom.document.querySelectorAll('[aria-label="岗位工作区并行状态"] [data-lane]').length, 4);
 });
 
-test("settings open the filters and keep the other sections directly reachable", async () => {
+test("settings show one task at a time while preserving filter state and focus", async () => {
   await render();
   const mounts = mapMounts;
   await act(async () => { button("筛选与设置").focus(); button("筛选与设置").click(); });
@@ -379,14 +381,21 @@ test("settings open the filters and keep the other sections directly reachable",
   assert.equal(filters.querySelector('[aria-label="筛选关键词"]')?.closest("dialog"), dialog);
   assert.ok(filters.querySelector('[aria-label="设置中的工作国家或地区"]'));
   assert.ok(filters.querySelector(".atlas-filters"));
-  assert.ok(dialog.querySelector("#atlas-settings-status .atlas-activity-rail"));
-  assert.ok(dialog.querySelector("#atlas-settings-platforms .atlas-platform-search-inline"));
-  assert.equal(dialog.querySelectorAll('.atlas-settings-navigation button').length, 4);
+  assert.equal(filters.hasAttribute("hidden"), false);
+  assert.equal(dialog.querySelector("#atlas-settings-status")?.hasAttribute("hidden"), true);
+  assert.equal(dialog.querySelector("#atlas-settings-platforms")?.hasAttribute("hidden"), true);
+  assert.ok(dialog.querySelector('[aria-controls="atlas-settings-status"]'));
+  assert.ok(dialog.querySelector('[aria-controls="atlas-settings-platforms"]'));
   await flush(() => changeInput(filters.querySelector<HTMLInputElement>('[aria-label="筛选关键词"]')!, "C#"));
   assert.equal(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')?.value, "C#");
   await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-controls="atlas-settings-platforms"]')!.click());
   assert.equal((dom.document.activeElement as { id?: string } | null)?.id, "atlas-settings-platforms");
-  assert.equal(dialog.querySelector("#atlas-settings-filters"), filters, "section navigation keeps controls mounted");
+  assert.equal(filters.hasAttribute("hidden"), true, "the inactive filter form is not a second visible pane");
+  assert.equal(dialog.querySelector("#atlas-settings-platforms")?.hasAttribute("hidden"), false);
+  assert.ok(dialog.querySelector("#atlas-settings-platforms .atlas-platform-search-inline"));
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-controls="atlas-settings-filters"]')!.click());
+  assert.equal((dom.document.activeElement as { id?: string } | null)?.id, "atlas-settings-filters");
+  assert.equal(dialog.querySelector<HTMLInputElement>('#atlas-settings-filters [aria-label="筛选关键词"]')?.value, "C#");
   await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click());
   assert.equal(button("筛选与设置").getAttribute("aria-expanded"), "false");
   assert.equal(dom.document.activeElement, button("筛选与设置"));
@@ -470,15 +479,46 @@ test("the toolbar and zero-match shortcuts open the same platform section", asyn
   const dialog = () => dom.document.querySelector<HTMLDialogElement>("dialog#atlas-settings-dialog[open]")!;
   const close = () => dialog().querySelector<HTMLButtonElement>('[aria-label="关闭筛选与设置"]')!.click();
   assert.equal((dom.document.activeElement as { id?: string } | null)?.id, "atlas-settings-platforms");
-  assert.ok(dialog().querySelector("#atlas-settings-filters .atlas-filters"));
+  assert.ok(dialog().querySelector("#atlas-settings-filters[hidden] .atlas-filters"));
+  assert.ok(dialog().querySelector("#atlas-settings-status[hidden]"));
+  assert.ok(dialog().querySelector('[aria-controls="atlas-settings-platforms"][aria-pressed="true"]'));
+  await act(async () => button("运行详情").click());
+  assert.ok(dialog().querySelector("#atlas-settings-platforms[hidden]"));
+  assert.ok(dialog().querySelector('#atlas-settings-status:not([hidden]) .atlas-activity-rail'));
+  await act(async () => button("筛选岗位").click());
+  assert.ok(dialog().querySelector('#atlas-settings-filters:not([hidden]) .atlas-filters'));
   await act(async () => close());
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "no-test-match-489-058"));
   await waitFor(() => Boolean(dom.document.querySelector(".atlas-live-quick-search button")), "zero-match platform actions");
-  await act(async () => button("打开采集面板，按平台读取").click());
+  await act(async () => {
+    const action = dom.document.querySelector<HTMLButtonElement>(".atlas-live-quick-search .atlas-live-btn-batch-secondary");
+    assert.ok(action);
+    assert.match(action.textContent!, /打开采集面板|查看原站搜索/);
+    action.click();
+  });
   assert.equal((dom.document.activeElement as { id?: string } | null)?.id, "atlas-settings-platforms");
   assert.match(dialog().querySelector(".atlas-platform-search-scope")?.textContent ?? "", /no-test-match-489-058/);
 });
 
+
+test("hosted keyword results route the refresh shortcut to platform links instead of unavailable budgets", async () => {
+  await render();
+  const previousUrl = dom.location.href;
+  dom.happyDOM.setURL("https://atlas-workspace-fixture.invalid");
+  Object.assign(dom, { __BETTER_ME_RUNTIME__: { mode: "docker", origin: dom.location.origin, sessionAuth: true } });
+  try {
+    await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "synthetic-hosted-no-match"));
+    const refresh = dom.document.querySelector<HTMLButtonElement>(".atlas-local-cache-btn")!;
+    assert.ok(refresh);
+    assert.doesNotMatch(refresh.textContent!, /全网重新抓取/);
+    await act(async () => refresh.click());
+    assert.ok(dom.document.querySelector("dialog#atlas-settings-dialog[open] #atlas-settings-platforms"));
+    assert.equal(dom.document.querySelector("dialog.atlas-collection-dialog[open]"), null);
+  } finally {
+    Reflect.deleteProperty(dom, "__BETTER_ME_RUNTIME__");
+    dom.happyDOM.setURL(previousUrl);
+  }
+});
 
 test("selecting an exact map location filters its jobs while the map keeps the complete search", async () => {
   const location = await renderOfficeMap();
@@ -1074,7 +1114,9 @@ test("Enter, keyword chips and cancelled collection only filter the index; acqui
   assert.equal(fetcher.mock.calls.length, 0);
   await openCollection();
   assert.equal(dom.document.querySelector("dialog")?.getAttribute("aria-modal"), "true");
-  assert.match(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /C#.*地区.*来源.*预算上限/s);
+  assert.match(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /C#.*地区.*来源/s);
+  assert.equal(dom.document.querySelector(".atlas-collection-budgets"), null, "an unconnected index must not show collection budgets");
+  assert.equal(dom.document.querySelectorAll(".atlas-collection-actions [data-primary=true]").length, 1);
   assert.equal(fetcher.mock.calls.length, 0);
   await flush(() => button("暂不采集").click());
   assert.equal(dom.document.querySelector("dialog"), null);
@@ -1306,7 +1348,7 @@ test("cold-start recovery checks keep the scope open until the confirmed platfor
     await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
     await flush(() => button("全网重新抓取").click());
     assert.ok(button("确认开始采集").disabled);
-    assert.match(dom.document.querySelector("dialog[open]")!.textContent!, /正在检查本机采集断点/);
+    assert.match(dom.document.querySelector("dialog[open]")!.textContent!, /正在检查上次采集进度/);
     assert.equal(requests, 0);
     finish();
     await waitFor(() => !button("确认开始采集").disabled, "cold-start recovery read");
@@ -1404,7 +1446,7 @@ test("retrying a single failed provider waits for confirmation and never broaden
   assert.ok(retry && !retry.disabled);
   await flush(() => retry.click());
   assert.equal(fixture.captures(), 1);
-  assert.ok(dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")!.disabled);
+  assert.equal(dom.document.querySelector("#atlas-collection-channel"), null, "single-provider confirmation has no way to widen its scope");
   assert.match(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /猎聘/);
   assert.doesNotMatch(dom.document.querySelector(".atlas-collection-scope")!.textContent!, /BOSS|LinkedIn|51JOB|4 源并发/);
   await flush(() => button("暂不采集").click());
@@ -1414,7 +1456,7 @@ test("retrying a single failed provider waits for confirmation and never broaden
   assert.deepEqual(fixture.requests[1], ["liepin"]);
   await flush(() => button("重新实时抓取").click());
   assert.equal(fixture.captures(), 2);
-  assert.ok(dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")!.disabled);
+  assert.equal(dom.document.querySelector("#atlas-collection-channel"), null, "single-provider confirmation has no way to widen its scope");
   await flush(() => button("确认开始采集").click());
   assert.deepEqual(fixture.requests, [["liepin", "51job", "boss", "linkedin"], ["liepin"], ["liepin"]]);
 });
@@ -1468,9 +1510,9 @@ test("changing country after a failed harvest clears failure flags instead of sh
   assert.equal(fixture.captures(), 1, "changing country alone does not start another collection");
 });
 
-for (const action of ["stop", "source", "reload"] as const) {
+for (const action of ["stop", "reload"] as const) {
 test(`stopping an in-flight live harvest settles platform UI and keeps verified cards via ${action}`, async () => {
-  const data = action === "source" ? searchFixture() : createAtlasDemo();
+  const data = createAtlasDemo();
   const pageUrl = "https://www.liepin.com/zhaopin/?key=Rust";
   const url = "https://www.liepin.com/job/987654321.shtml";
   let captures = 0;
@@ -1527,14 +1569,11 @@ test(`stopping an in-flight live harvest settles platform UI and keeps verified 
   await render(true, false, undefined, undefined, false);
   assert.equal(captures, 1, "returning to the workspace does not restart the active capture");
   await waitFor(() => readingRevision && Boolean(dom.document.querySelector(".atlas-harvest-progress")?.textContent?.includes("待处理卡片1")), "one verified card waiting for an index revision");
+  assert.equal(dom.document.querySelector('[aria-label="搜索原始来源"]'), null, "a running collection does not expose a hidden source switch");
+  assert.ok(button("采集新岗位").disabled, "stop or finish the current collection before changing its scope");
   await act(async () => {
     if (action === "stop") button("停止采集").click();
     if (action === "reload") button("重新读取索引").click();
-    if (action === "source") {
-      const sources = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]')!;
-      sources.value = "atlas-demo";
-      sources.dispatchEvent(new dom.Event("change", { bubbles: true }));
-    }
   });
   await waitFor(() => dom.document.querySelector(".atlas-live-harvest-results")?.getAttribute("aria-busy") === "false", "cancelled platform rows to settle immediately");
   assert.equal(capture.signal.aborted, true, "the stop action must propagate an AbortSignal to the live SSE request");
@@ -1580,11 +1619,15 @@ test("connected main search calls the selected source with exact C# and bounded 
   await render(true, false); await connectFixture();
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 0);
   assert.equal(dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!.disabled, false);
-  const selectedSource = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]')!;
+  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "  C#  "));
+  await openCollection();
+  const advanced = dom.document.querySelector<HTMLDetailsElement>(".atlas-collection-advanced")!;
+  assert.equal(advanced.open, false, "source tuning is opt-in");
+  await flush(() => { advanced.open = true; });
+  const selectedSource = advanced.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]')!;
   assert.equal(selectedSource.value, "", "all enabled sources are the default");
   await flush(() => { selectedSource.value = "atlas-demo"; selectedSource.dispatchEvent(new dom.Event("change", { bubbles: true })); });
-  await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "  C#  "));
-  await openCollection(); await flush(() => button("确认开始采集").click());
+  await flush(() => button("确认开始采集").click());
   await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 3, "source snapshot to replace the empty index and apply C# filtering");
   assert.deepEqual(requests.map((request) => request.path), ["/api/v1/dataset/export", "/api/v1/sources/atlas-demo/sync", "/api/v1/dataset/export"]);
   const request = requests[1]!;
@@ -1676,10 +1719,12 @@ for (const [label, refreshRecovers, twoSources, sourceFails] of [
       return sourceResponse(updated);
     });
     await render(true, false); await connectFixture();
-    const selected = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]')!;
-    await flush(() => { selected.value = twoSources ? "" : "atlas-demo"; selected.dispatchEvent(new dom.Event("change", { bubbles: true })); });
     await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "C#"));
-    await openCollection(); await flush(() => button("确认开始采集").click());
+    await openCollection();
+    const selected = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]');
+    if (twoSources) assert.equal(selected?.value, "", "both enabled sources are selected by default");
+    else assert.equal(selected, null, "a single configured source needs no additional selection");
+    await flush(() => button("确认开始采集").click());
     await waitFor(() => !button("采集新岗位").disabled, "the source run and bounded final snapshot recheck");
     assert.equal(refreshReads, 2, "one failed receipt export permits one final read, never another collection write");
     const errors = [...dom.document.querySelectorAll('[role="alert"]')].map(node => node.textContent).join(" ");
@@ -1755,12 +1800,14 @@ test("searching the configured employer enumerates that company and sends the se
     const body = JSON.parse(String(init!.body)); writes.push(body); return sourceResponse(sourceReceipt(body.scope));
   });
   await render(true, false); await connectFixture();
-  await flush(() => { const selectedSource = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]')!; selectedSource.value = "atlas-demo"; selectedSource.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "  uniqueemployeronly  "));
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
   await flush(() => { country.value = "US"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);
-  await openCollection(); await flush(() => button("确认开始采集").click());
+  await openCollection();
+  await flush(() => { dom.document.querySelector<HTMLDetailsElement>(".atlas-collection-advanced")!.open = true; });
+  await flush(() => { const selectedSource = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]')!; selectedSource.value = "atlas-demo"; selectedSource.dispatchEvent(new dom.Event("change", { bubbles: true })); });
+  await flush(() => button("确认开始采集").click());
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0]!.scope, { roles: [], regions: ["US"], countryCodes: ["US"], companyNames: ["UniqueEmployerOnly"] });
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1);

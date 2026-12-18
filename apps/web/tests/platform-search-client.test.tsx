@@ -352,3 +352,21 @@ test("explicit SSE subsets reject unrequested queued, progress and result events
     fetcher.mock.restore();
   }
 });
+
+test("hosted workspace never requests a workstation browser or guesses its availability", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  const origin = "https://betterme-stage.example";
+  const config = { mode: "docker", origin, sessionAuth: true };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location: new URL(origin), __BETTER_ME_RUNTIME__: config } });
+  const fetcher = t.mock.method(globalThis, "fetch", async () => Response.json({ error: "host_browser_required" }, { status: 501 }));
+  assert.deepEqual(await readPlatformCollectionCapabilities(), { batch: "unavailable", dedicated: false });
+  await assert.rejects(startPlatformSearch(input), /企业公开来源|粘贴/);
+  assert.equal(fetcher.mock.callCount(), 0);
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(readPlatformCollectionCapabilities(controller.signal), { name: "AbortError" });
+});

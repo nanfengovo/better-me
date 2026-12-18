@@ -1,5 +1,6 @@
 import { Component, lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import type { AtlasCamera, AtlasPrototypeProps } from "./prototypes/types";
+import { AtlasSvgOverview } from "./AtlasSvgOverview";
+import type { AtlasCamera, AtlasMode, AtlasPrototypeProps } from "./prototypes/types";
 import type { NativeSceneCamera, SceneStatus } from "./map3d/cesium-runtime";
 import { SCENE_QUALITY, validateSceneSource, type SceneSource, type SceneQuality, type SceneSurface, type SceneSurfaceStatus } from "./map3d/config";
 import { isPerfLiteActive, PERF_ATLAS_DOWNGRADE_EVENT, PERF_LITE_CHANGED_EVENT } from "../../lib/perf-remediation";
@@ -10,9 +11,10 @@ const loadWork = () => import("./prototypes/MapLibrePrototype");
 const loadCesium = () => import("./map3d/CesiumAtlas");
 const GLOBE_SCENE_SOURCE: SceneSource = { kind: "globe" };
 
-class RendererBoundary extends Component<{ children: ReactNode; onRetry: () => void; onWork: () => void; resetRevision?: number }, { failed: boolean }> {
+class RendererBoundary extends Component<{ children: ReactNode; onRetry: () => void; onWork: () => void; onFailure?: () => void; resetRevision?: number }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { this.props.onFailure?.(); }
   componentDidUpdate(previous: Readonly<typeof this.props>) {
     if (this.state.failed && previous.resetRevision !== this.props.resetRevision) this.props.onRetry();
   }
@@ -32,8 +34,21 @@ function sameCameraView(previous: AtlasCamera | undefined, next: AtlasCamera) {
     && angleGap(previous.bearing, next.bearing) < .05;
 }
 
+export type AtlasMapViewportProps = AtlasPrototypeProps & {
+  viewControls?: ReactNode;
+  onOverviewModeChange?: (mode: AtlasMode) => void;
+  overviewDataState?: "loading" | "failed" | "ready";
+};
+
 /** Both real renderers share the query/selection interface. Configuration stays tab-memory only. */
-function AtlasMapViewport({ viewControls, ...props }: AtlasPrototypeProps & { viewControls?: ReactNode }) {
+function AtlasMapViewport({ viewControls, onOverviewModeChange, overviewDataState, ...props }: AtlasMapViewportProps) {
+  // Avoid an extra GPU context on healthy devices. Some browsers expose the
+  // constructor but refuse context creation; handle that in the engine callback.
+  const [overview, setOverview] = useState<"webgl" | "engine" | null>(() =>
+    typeof window !== "undefined" && !window.WebGL2RenderingContext ? "webgl" : null);
+  const handleWorkFailure = useCallback((error: Error) => {
+    setOverview(/webgl|graphics context/i.test(error.message) ? "webgl" : "engine");
+  }, []);
   const latestPropsRef = useRef(props);
   latestPropsRef.current = props;
   const [WorkMap, setWorkMap] = useState(() => lazy(loadWork));
@@ -152,6 +167,17 @@ function AtlasMapViewport({ viewControls, ...props }: AtlasPrototypeProps & { vi
       closeSettings(); setConfigError("");
     } catch (error) { setConfigError(error instanceof Error ? error.message : "配置无效。"); }
   }
+  if (overview) return <div className={`atlas-map-viewport ${props.visual?.theme ?? "light"}`} data-atlas-renderer="viewport">
+    <div className="atlas-scene-sourcebar">
+      <div className="atlas-svg-heading" role="status"><strong>二维概览</strong><span>{overview === "webgl" ? "WebGL2 不可用" : "图形引擎加载失败"}</span></div>
+      {onOverviewModeChange && <div role="group" aria-label="地图范围">
+        <button type="button" aria-pressed={props.mode === "global"} onClick={() => onOverviewModeChange("global")}>全球</button>
+        <button type="button" aria-pressed={props.mode === "domestic"} onClick={() => onOverviewModeChange("domestic")}>国内</button>
+      </div>}
+      <button type="button" onClick={() => { closeSettings(); setEngine("work"); setOverview(null); retryRenderer(); }}>重试完整地图</button>
+    </div>
+    <div className="atlas-scene-stage"><AtlasSvgOverview dataState={overviewDataState} key={`${props.mode}:${props.resetRevision}`} {...props} onViewChange={handleWorkViewChange} /></div>
+  </div>;
   return <div className={`atlas-map-viewport ${props.visual?.theme ?? "light"}`} data-atlas-renderer="viewport" data-settings-open={settingsPresence.mounted} data-settings-phase={settingsPresence.mounted ? settingsPresence.phase : undefined}>
     <div className="atlas-scene-sourcebar" aria-label="地图渲染来源">
       <div role="group" aria-label="选择地图模式">
@@ -181,8 +207,8 @@ function AtlasMapViewport({ viewControls, ...props }: AtlasPrototypeProps & { vi
       <div className="atlas-scene-config-actions"><button type="button" onClick={useRealScene} disabled={flat}>加载实景数据</button><button type="button" onClick={() => { setEngine("work"); setSource(GLOBE_SCENE_SOURCE); setKey(""); setUrl(""); setCredit(""); setConsent(false); setConfigError(""); }}>清除本页凭据并返回工作地图</button></div>
     </section>}
     <div className="atlas-scene-stage">
-      <RendererBoundary key={`${showWork ? "work" : "cesium"}:${attempt}`} onRetry={retryRenderer} resetRevision={props.resetRevision} onWork={() => selectEngine("work")}><Suspense fallback={<div className="atlas-scene-preparing" role="status">正在准备地图引擎，岗位列表可继续使用。</div>}>
-        {showWork ? <WorkMap key={`${props.resetRevision}:${attempt}`} {...props} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} onViewChange={handleWorkViewChange} />
+      <RendererBoundary key={`${showWork ? "work" : "cesium"}:${attempt}`} onFailure={showWork ? () => setOverview("engine") : undefined} onRetry={retryRenderer} resetRevision={props.resetRevision} onWork={() => selectEngine("work")}><Suspense fallback={<div className="atlas-scene-preparing" role="status">正在准备地图引擎，岗位列表可继续使用。</div>}>
+        {showWork ? <WorkMap key={`${props.resetRevision}:${attempt}`} {...props} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} onViewChange={handleWorkViewChange} onError={handleWorkFailure} />
           : <CesiumMap key={attempt} {...props} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} source={engine === "globe" ? GLOBE_SCENE_SOURCE : source} quality={quality} surface={surface} onSurfaceChange={setSurface} onSurfaceStatus={setSurfaceStatus} nativeCamera={sameFrame ? nativeCamera.current : undefined}
               onViewChange={handleCesiumViewChange}
               onNativeCamera={handleNativeCamera} onStatus={setStatus} />}

@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Database, Loader2, RefreshCw, Search, X } from "lucide-react";
 import type { AtlasDataset, SourceDefinition } from "@better-me/opportunities";
 import type { SourceCandidate, SourceCandidateInspection, SourceDiscoveryPage, SourceRegistrationProposal } from "@better-me/source-adapters/browser-contracts";
 import { JsonFieldMappingSchema } from "@better-me/source-adapters/browser-contracts";
 import { useUiPreferences } from "../../lib/ui-preferences";
+import { readRuntimeConnection } from "../../lib/runtime-connection";
 import { AtlasSourceServiceError, createAtlasSourceClient, parseAtlasSourceJson, type AtlasRegisterSource, type AtlasSourceList, type AtlasSourcePreview, type AtlasSourceSync } from "./service-client";
+import { localizeAtlasSourceErrorCode } from "./harvest-issue-presentation";
 import "./sources-panel.css";
 import { CompanyCareersPanel } from "./CompanyCareersPanel";
 import { SourceCatalogPanel } from "./SourceCatalogPanel";
@@ -16,16 +18,25 @@ export type AtlasSourcesPanelProps = {
   token: string;
   onSnapshot: (data: AtlasDataset) => void;
   onClose: () => void;
+  onOpenManualImport?: () => void;
 };
 type PendingWrite = { identity: string; key: string; registration?: AtlasRegisterSource };
 const terms = (value: string) => [...new Set(value.split(/[,，;；\n]/).map((term) => term.trim()).filter(Boolean))];
-const errorText = (error: unknown) => error instanceof Error ? error.message : "来源操作失败。请检查本机服务。";
+const errorText = (error: unknown, locale: "zh" | "en" = "zh") => error instanceof AtlasSourceServiceError && (error.code === "source-changed" || error.code === "dns-error")
+  ? localizeAtlasSourceErrorCode(error.code, locale).text
+  : error instanceof Error ? error.message : "来源操作失败。请检查岗位索引连接。";
 const runnable = (source: SourceDefinition) => source.enabled && source.status === "active" && source.runtime.includes("local-service");
+const withHostedSources = (catalog: AtlasSourceList, hostedSourceIds: readonly string[] | undefined): AtlasSourceList =>
+  hostedSourceIds ? { ...catalog, sources: catalog.sources.filter(source => hostedSourceIds.includes(source.sourceId)) } : catalog;
 
-export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot, onClose }: AtlasSourcesPanelProps) {
-  const { t } = useUiPreferences();
+export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot, onClose, onOpenManualImport }: AtlasSourcesPanelProps) {
+  const { t, locale } = useUiPreferences();
+  const runtime = readRuntimeConnection();
+  const hosted = runtime?.mode === "docker";
+  const hostedSourceIds = runtime?.mode === "docker" ? runtime.hostedSourceIds : undefined;
   const client = useMemo(() => createAtlasSourceClient(endpoint, token), [endpoint, token]);
   const [catalog, setCatalog] = useState<AtlasSourceList>({ sources: [], adapters: [] });
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [sourceId, setSourceId] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -38,6 +49,10 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
   const [preview, setPreview] = useState<{ sourceId: string; value: AtlasSourcePreview }>();
   const [sync, setSync] = useState<AtlasSourceSync>();
   const [jsonText, setJsonText] = useState("");
+  const [jsonFeedback, setJsonFeedback] = useState<{ message: string; kind: "invalid" | "error" | "saved" }>();
+  const jsonInputId = useId();
+  const jsonFeedbackId = useId();
+  const jsonFeedbackRef = useRef<HTMLParagraphElement>(null);
   const [configs, setConfigs] = useState<AtlasRegisterSource[]>([]);
   const [configIndex, setConfigIndex] = useState(0);
   const [reviewed, setReviewed] = useState(false);
@@ -58,7 +73,11 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
   const discoverySources = catalog.sources.filter((entry) => entry.capabilities.includes("discover-sources") && runnable(entry));
   const usable = token.trim().length > 0;
 
-  async function operation(label: string, action: (signal: AbortSignal) => Promise<void>) {
+  useEffect(() => {
+    if (jsonFeedback && jsonFeedback.kind !== "saved") jsonFeedbackRef.current?.focus();
+  }, [jsonFeedback]);
+
+  async function operation(label: string, action: (signal: AbortSignal) => Promise<void>, onFailure: (message: string) => void = setError) {
     if (active.current) return;
     const controller = new AbortController(); active.current = controller;
     setBusy(label); setError(""); setNotice("");
@@ -66,30 +85,31 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
     catch (failure) {
       if (active.current !== controller) return;
       if (controller.signal.aborted) setNotice(t("操作已取消。已提交的部分结果可能仍保留，请重新读取公开快照核对。", "Cancelled. Already committed results may remain; reload the public snapshot to check."));
-      else setError(errorText(failure));
+      else onFailure(errorText(failure, locale));
     } finally { if (active.current === controller) { active.current = null; setBusy(""); } }
   }
   const loadCatalog = async (signal: AbortSignal) => {
-    const next = await client.list({ signal }); signal.throwIfAborted();
-    setCatalog(next);
+    const next = withHostedSources(await client.list({ signal }), hostedSourceIds); signal.throwIfAborted();
+    setCatalog(next); setCatalogLoaded(true);
     setSourceId((previous) => next.sources.some((entry) => entry.sourceId === previous) ? previous : next.sources.find((entry) => entry.capabilities.includes("list-jobs"))?.sourceId ?? "");
     setDiscoverySourceId((previous) => next.sources.some((entry) => entry.sourceId === previous && runnable(entry) && entry.capabilities.includes("discover-sources")) ? previous
       : next.sources.find((entry) => runnable(entry) && entry.capabilities.includes("discover-sources"))?.sourceId ?? "");
   };
   useEffect(() => {
     const controller = new AbortController(); active.current?.abort(); active.current = controller; pending.current.clear();
-    setCatalog({ sources: [], adapters: [] }); setSourceId(""); setDiscoverySourceId(""); setPreview(undefined); setSync(undefined);
-    setDiscovery(undefined); setInspection(undefined); setProposal(undefined); setError(""); setNotice("");
+    setCatalog({ sources: [], adapters: [] }); setCatalogLoaded(false); setSourceId(""); setDiscoverySourceId(""); setPreview(undefined); setSync(undefined);
+    setDiscovery(undefined); setInspection(undefined); setProposal(undefined); setError(""); setNotice(""); setJsonFeedback(undefined);
     if (!token.trim()) { active.current = null; setBusy(""); return () => controller.abort(); }
     setBusy("读取来源");
-    void client.list({ signal: controller.signal }).then((next) => {
-      controller.signal.throwIfAborted(); setCatalog(next);
+    void client.list({ signal: controller.signal }).then((catalog) => {
+      controller.signal.throwIfAborted();
+      const next = withHostedSources(catalog, hostedSourceIds); setCatalog(next); setCatalogLoaded(true);
       setSourceId(next.sources.find((entry) => entry.capabilities.includes("list-jobs"))?.sourceId ?? "");
       setDiscoverySourceId(next.sources.find((entry) => runnable(entry) && entry.capabilities.includes("discover-sources"))?.sourceId ?? "");
     }).catch((failure: unknown) => { if (!controller.signal.aborted) setError(errorText(failure)); })
       .finally(() => { if (active.current === controller) { active.current = null; setBusy(""); } });
     return () => { controller.abort(); active.current?.abort(); active.current = null; };
-  }, [client, token]);
+  }, [client, token, hostedSourceIds]);
 
   function scopeInput() {
     const records = Number(maxRecords); const pages = Number(maxPages);
@@ -114,9 +134,14 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
       throw failure;
     }
     signal.throwIfAborted(); pending.current.delete(identity);
-    setNotice(t(`来源已保存，索引版本 ${receipt.revision}。`, `Source saved at index revision ${receipt.revision}.`));
-    await loadCatalog(signal);
-    const snapshot = await client.browseSnapshot({ signal }); signal.throwIfAborted(); onSnapshot(snapshot);
+    setReviewed(false);
+    setJsonFeedback({ kind: "saved", message: t(`来源已保存，索引版本 ${receipt.revision}。`, `Source saved at index revision ${receipt.revision}.`) });
+    try {
+      await loadCatalog(signal);
+      const snapshot = await client.browseSnapshot({ signal }); signal.throwIfAborted(); onSnapshot(snapshot);
+    } catch {
+      if (!signal.aborted) setJsonFeedback({ kind: "saved", message: t("来源已保存，索引尚未刷新。请重新读取来源。", "The source was saved, but the index did not refresh. Reload the sources.") });
+    }
   }
   async function installCatalogSources(sources: SourceDefinition[], signal: AbortSignal) {
     let added = 0;
@@ -162,11 +187,11 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
     const snapshot = await client.browseSnapshot({ signal }); signal.throwIfAborted(); onSnapshot(snapshot);
     setNotice(nextEnabled ? t(`已启用 ${target.name}。`, `Enabled ${target.name}.`) : t(`已停用 ${target.name}。`, `Disabled ${target.name}.`));
   }
-  function editJson(value: string) { setJsonText(value); setConfigs([]); setConfigIndex(0); setReviewed(false); }
+  function editJson(value: string) { setJsonText(value); setJsonFeedback(undefined); setConfigs([]); setConfigIndex(0); setReviewed(false); }
   function checkJson() {
-    setError(""); setNotice("");
-    try { const parsed = parseAtlasSourceJson(jsonText); setConfigs(parsed); setConfigIndex(0); setReviewed(false); }
-    catch (failure) { setConfigs([]); setError(errorText(failure)); }
+    setJsonFeedback(undefined); setConfigs([]); setConfigIndex(0); setReviewed(false);
+    try { setConfigs(parseAtlasSourceJson(jsonText)); }
+    catch (failure) { setJsonFeedback({ kind: "invalid", message: errorText(failure) }); }
   }
   function discover(cursor?: string) {
     void operation(t("发现来源", "Discover sources"), async (signal) => {
@@ -181,13 +206,16 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
   return <section className="atlas-sources-panel" aria-label={t("岗位来源工具", "Job source tools")} aria-busy={Boolean(busy)}>
     <header><div><span className="atlas-eyebrow">SOURCE TOOLS</span><h2><Database size={19} />{t("岗位来源工具", "Job source tools")}</h2></div>
       <button type="button" onClick={() => { active.current?.abort(); onClose(); }} aria-label={t("关闭来源工具", "Close source tools")}><X size={17} /></button></header>
-    <p>{t("连接本机服务，管理来源、有限预览与手动刷新。岗位、招聘活动和公司线索分别保存；原始来源与覆盖范围会保留。", "Manage real sources, bounded previews and manual refreshes through your local service. Jobs, campaigns and company leads retain their separate identity and provenance.")}</p>
-    {!usable && <p role="status" className="atlas-sources-callout">{t("请先在“本机服务”中填写地址和访问令牌，再使用来源工具。", "Enter the local service address and access token in Connection first.")}</p>}
-    <CompanyCareersPanel initialCompany={initialCompany} endpoint={endpoint} token={token} sources={catalog.sources} onProposal={editJson} onSelectSource={(id, companyName) => { setSourceId(id); const configuredName = catalog.sources.find((entry) => entry.sourceId === id)?.options?.companyName; setCompanies(typeof configuredName === "string" ? configuredName : companyName); setPreview(undefined); setSync(undefined); setNotice("已选择企业招聘来源。可继续填写岗位关键词与地区，预览后手动获取真实岗位。"); }} />
+    {hosted && <p>{t("来源由部署方配置。可预览或刷新已启用的企业公开来源。", "Sources are configured by the deployment owner. Enabled public employer sources can be previewed or refreshed.")}</p>}
+    {!hosted && <p>{t("连接本机服务，管理来源、有限预览与手动刷新。岗位、招聘活动和公司线索分别保存；原始来源与覆盖范围会保留。", "Manage real sources, bounded previews and manual refreshes through your local service. Jobs, campaigns and company leads retain their separate identity and provenance.")}</p>}
+    {!usable && <p role="status" className="atlas-sources-callout">{hosted
+      ? t("尚未连接托管岗位索引。请重试连接后读取来源。", "The hosted job index is not connected. Reconnect before reading sources.")
+      : t("请先在“本机服务”中填写地址和访问令牌，再使用来源工具。", "Enter the local service address and access token in Connection first.")}</p>}
+    {!hosted && <CompanyCareersPanel initialCompany={initialCompany} endpoint={endpoint} token={token} sources={catalog.sources} onProposal={editJson} onSelectSource={(id, companyName) => { setSourceId(id); const configuredName = catalog.sources.find((entry) => entry.sourceId === id)?.options?.companyName; setCompanies(typeof configuredName === "string" ? configuredName : companyName); setPreview(undefined); setSync(undefined); setNotice("已选择企业招聘来源。可继续填写岗位关键词与地区，预览后手动获取真实岗位。"); }} />}
     {busy && <div role="status" className="atlas-sources-actions"><Loader2 size={15} className="animate-spin" /><span>{busy}</span><button type="button" onClick={() => active.current?.abort()}>{t("取消操作", "Cancel operation")}</button></div>}
     {error && <p role="alert" className="atlas-sources-error">{error}</p>}
     {notice && <p role="status" className="atlas-sources-callout">{notice}</p>}
-    <SourceCatalogPanel
+    {!hosted && <SourceCatalogPanel
       installed={catalog.sources}
       busy={Boolean(busy)}
       connected={usable}
@@ -195,7 +223,7 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
         if (meta?.packTag === CHINA_MNC_PACK_TAG && !regions.trim()) setRegions(CHINA_MNC_DEFAULT_REGIONS.join(", "));
         void operation(t("添加来源", "Add sources"), (signal) => installCatalogSources(sources, signal));
       }}
-    />
+    />}
     <div className="atlas-sources-actions">
       <button type="button" disabled={!usable || Boolean(busy)} onClick={() => void operation(t("读取来源", "Read sources"), loadCatalog)}><RefreshCw size={14} />{t("重新读取来源", "Reload sources")}</button>
       <button type="button" disabled={!usable || Boolean(busy)} onClick={() => void operation(t("读取公开快照", "Read public snapshot"), async (signal) => {
@@ -203,7 +231,11 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
       })}>{t("更新地图快照", "Update map snapshot")}</button>
     </div>
 
-    <details open><summary>{t("已保存来源与关注范围", "Saved sources and interests")} <span>{catalog.sources.length}</span></summary>
+    {hosted && catalogLoaded && !busy && !error && !catalog.sources.length && <div className="atlas-sources-callout">
+      <p role="status">{t("暂无已启用的企业公开来源。可联系部署方启用，或手动导入岗位。", "No public employer sources are enabled. Ask the deployment owner to enable one, or import a job manually.")}</p>
+      {onOpenManualImport && <button type="button" onClick={onOpenManualImport}>{t("粘贴岗位正文", "Paste job description")}</button>}
+    </div>}
+    {(!hosted || catalog.sources.length > 0) && <details open><summary>{t("已保存来源与关注范围", "Saved sources and interests")} <span>{catalog.sources.length}</span></summary>
       <p className="atlas-sources-muted">{t("每个来源有自己的能力和抓取上限。关注条件只在已读取的记录内过滤，远程支持范围按实际返回显示。这里不代表 51、Boss、猎聘或 LinkedIn 全站搜索。", "Each source has its own capabilities and limits. Interests filter the fetched records; actual remote filter coverage is reported separately. These tools do not provide a whole-platform search of 51job, Boss, Liepin or LinkedIn.")}</p>
       <div className="atlas-sources-grid"><label>{t("岗位来源", "Job source")}<select value={sourceId} disabled={Boolean(busy)} onChange={(event) => { setSourceId(event.target.value); setPreview(undefined); setSync(undefined); }}>
         <option value="">{t("选择来源", "Select source")}</option>{catalog.sources.map((entry) => <option key={entry.sourceId} value={entry.sourceId}>{entry.name} · {entry.enabled && entry.status === "active" ? t("已启用", "enabled") : entry.status}</option>)}</select></label>
@@ -218,12 +250,12 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
         <span>{t("许可", "License")}: {source.attribution.license ?? t("待核实", "unknown")} · {t("使用范围", "Usage")}: {source.attribution.usage}</span>
         <span>{t("来源策略上限", "Source policy limits")}: {source.refreshPolicy.maxRecords} {t("条", "records")} / {source.refreshPolicy.maxPages} {t("页", "pages")} · {source.refreshPolicy.mode}</span>
         {source.attribution.notes && <p>{source.attribution.notes}</p>}
-        {!runnable(source) && <p>{t("该来源未启用。可先在下方载入配置，核对后显式保存状态；不会自动启用。", "This source is not active. Load its configuration below, review it and explicitly save its state.")}</p>}
-        {runnable(source) && !canEnumerate && <p>{t("当前配置未提供可列举岗位的端点或字段映射，可使用其已配置的来源发现能力。", "This configuration has no usable job-listing endpoint or mapping. Its configured source-discovery tools remain available.")}</p>}
-        <button type="button" disabled={Boolean(busy)} onClick={() => editJson(JSON.stringify(source, null, 2))}>{t("载入配置供编辑", "Load configuration for editing")}</button>
+        {!runnable(source) && <p>{hosted ? t("该来源未启用，需联系部署方。", "This source is disabled. Contact the deployment owner.") : t("该来源未启用。可先在下方载入配置，核对后显式保存状态；不会自动启用。", "This source is not active. Load its configuration below, review it and explicitly save its state.")}</p>}
+        {runnable(source) && !canEnumerate && <p>{hosted ? t("该来源目前不支持预览或刷新岗位。", "This source does not currently support job previews or refreshes.") : t("当前配置未提供可列举岗位的端点或字段映射，可使用其已配置的来源发现能力。", "This configuration has no usable job-listing endpoint or mapping. Its configured source-discovery tools remain available.")}</p>}
+        {!hosted && <button type="button" disabled={Boolean(busy)} onClick={() => editJson(JSON.stringify(source, null, 2))}>{t("载入配置供编辑", "Load configuration for editing")}</button>}
       </div>}
-      {!catalog.sources.length && !busy && <p>{t("本机索引中暂无来源。可在下方导入 config/sources 中的完整 JSON，或自行配置已安装适配器。", "No sources are registered. Import complete JSON from config/sources below, or configure an installed adapter.")}</p>}
-      {catalog.sources.length > 0 && <ul className="atlas-sources-toggle-list" aria-label={t("已安装来源开关", "Installed source switches")}>
+      {!hosted && !catalog.sources.length && !busy && <p>{t("本机索引中暂无来源。可在下方导入 config/sources 中的完整 JSON，或自行配置已安装适配器。", "No sources are registered. Import complete JSON from config/sources below, or configure an installed adapter.")}</p>}
+      {!hosted && catalog.sources.length > 0 && <ul className="atlas-sources-toggle-list" aria-label={t("已安装来源开关", "Installed source switches")}>
         {catalog.sources.map((entry) => <li key={entry.sourceId}>
           <span>{entry.name}</span>
           <button
@@ -257,20 +289,29 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
       </div>}
       {sync && <div className="atlas-sources-result"><strong>{t("刷新回执", "Refresh receipt")}: {sync.run.status}</strong><p>{sync.run.runId} · {sync.run.sourceId}</p>
         <p>{t("记录", "Records")}: {sync.run.summary?.records ?? "—"} · {t("页数", "Pages")}: {sync.run.summary?.pages ?? "—"} · {t("线索", "Leads")}: {sync.run.summary?.leads ?? "—"} · {t("新增岗位", "Jobs added")}: {sync.run.summary?.added ?? "—"}</p>
-        {sync.sourceError && <p>{sync.sourceError.code}{sync.sourceError.retryAfterSeconds !== undefined ? ` · retryAfter ${sync.sourceError.retryAfterSeconds}s` : ""}</p>}
-        <ul>{sync.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
-    </details>
+        {sync.sourceError && <p role="alert">{localizeAtlasSourceErrorCode(sync.sourceError.code, locale).text}{sync.sourceError.retryAfterSeconds !== undefined ? t(` · 建议 ${sync.sourceError.retryAfterSeconds} 秒后重试`, ` · Retry after ${sync.sourceError.retryAfterSeconds}s`) : ""}</p>}
+        <ul>{sync.warnings.filter(warning => warning !== sync.sourceError?.code).map((warning, index) => <li key={index}>{warning}</li>)}</ul></div>}
+    </details>}
 
-    <details><summary>{t("来源 JSON 配置", "Source JSON configuration")}</summary>
+    {!hosted && <><details><summary>{t("来源 JSON 配置", "Source JSON configuration")}</summary>
       <p className="atlas-sources-muted">{t("支持单个来源、{source, expectedRevision} 或来源数组。数组须逐项选择保存。JSON 只声明配置，不能安装适配器代码或保存真实密钥；仅支持本机已安装的适配器。", "Accepts one source, {source, expectedRevision}, or an array. Select and save array members individually. JSON contains configuration only; it cannot install adapter code or store actual credentials.")}</p>
       <p className="atlas-sources-muted">{t("已安装适配器", "Installed adapters")}: {catalog.adapters.map((adapter) => `${adapter.adapterId}@${adapter.version} (${adapter.remoteFilters.join(", ") || t("无远程条件", "no remote filters")})`).join(" · ") || "—"}</p>
-      <label>{t("完整来源 JSON", "Complete source JSON")}<textarea rows={10} spellCheck={false} value={jsonText} disabled={Boolean(busy)} onChange={(event) => editJson(event.target.value)} /></label>
+      <label htmlFor={jsonInputId}>{t("完整来源 JSON", "Complete source JSON")}</label>
+      <textarea id={jsonInputId} rows={10} spellCheck={false} value={jsonText} disabled={Boolean(busy)}
+        aria-invalid={jsonFeedback?.kind === "invalid" || undefined} aria-describedby={jsonFeedback ? jsonFeedbackId : undefined}
+        onChange={(event) => editJson(event.target.value)} />
+      {jsonFeedback && <p id={jsonFeedbackId} ref={jsonFeedbackRef} tabIndex={-1}
+        role={jsonFeedback.kind === "saved" ? "status" : "alert"}
+        className={jsonFeedback.kind === "saved" ? "atlas-sources-callout" : "atlas-sources-error"}>{jsonFeedback.message}</p>}
       <div className="atlas-sources-actions"><button type="button" disabled={!jsonText.trim() || Boolean(busy)} onClick={checkJson}>{t("检查 JSON", "Check JSON")}</button>
         {configs.length > 1 && <label>{t("本次保存项", "Source to save")}<select value={configIndex} disabled={Boolean(busy)} onChange={(event) => { setConfigIndex(Number(event.target.value)); setReviewed(false); }}>
           {configs.map((entry, index) => <option key={index} value={index}>{entry.source.name} · {entry.source.sourceId}</option>)}</select></label>}</div>
       {config && <div className="atlas-sources-result"><strong>{config.source.name}</strong><p>{config.source.sourceId} · {config.source.adapterId}@{config.source.adapterVersion} · {config.source.enabled ? t("将启用", "will be enabled") : t("保持禁用", "will stay disabled")} · {config.source.status}</p>
         <p>{config.source.entryUrl ?? "—"}</p><label className="atlas-sources-check"><input type="checkbox" checked={reviewed} disabled={Boolean(busy)} onChange={(event) => setReviewed(event.target.checked)} />{t("我已核对端点、来源使用范围和启用状态，并确认保存这一项。", "I reviewed the endpoint, usage conditions and enabled state, and confirm saving this source.")}</label>
-        <button type="button" disabled={!usable || !reviewed || Boolean(busy)} onClick={() => void operation(t("保存来源", "Save source"), registerConfig)}>{t("保存所选来源", "Save selected source")}</button>
+        <button type="button" disabled={!usable || !reviewed || Boolean(busy)} onClick={() => {
+          setJsonFeedback(undefined);
+          void operation(t("保存来源", "Save source"), registerConfig, message => setJsonFeedback({ kind: "error", message }));
+        }}>{t("保存所选来源", "Save selected source")}</button>
       </div>}
     </details>
 
@@ -307,6 +348,6 @@ export function AtlasSourcesPanel({ endpoint, token, initialCompany, onSnapshot,
       </div>}
       {proposal && <div className="atlas-sources-result"><strong>{t("禁用提案已放入 JSON 编辑框", "Disabled proposal placed in JSON editor")}</strong><ul>{proposal.reviewRequired.map((item, index) => <li key={index}>{item}</li>)}</ul>
         <p>{t("展开“来源 JSON 配置”检查并显式保存。当前没有注册，也没有启用。", "Open Source JSON configuration to check and explicitly save it. Nothing has been registered or enabled.")}</p></div>}
-    </details>
+    </details></>}
   </section>;
 }

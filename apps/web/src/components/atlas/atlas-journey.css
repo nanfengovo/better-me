@@ -285,9 +285,6 @@
 .atlas-journey.atlas-command-center.atlas-workspace[data-pane-layout=narrow] .atlas-search-tools:has(.atlas-mobile-region) {
   grid-template-columns: minmax(0, 1fr) auto auto;
 }
-.atlas-journey.atlas-command-center.atlas-workspace[data-pane-layout=narrow] .atlas-search-tools:has(.atlas-open-agent-search) {
-  grid-template-columns: minmax(0, 1fr) 1.15fr .8fr .8fr; gap: 5px;
-}
 .atlas-journey[data-pane-layout=narrow] .atlas-search-tools > .atlas-mobile-region { min-width: 0; }
 .atlas-journey[data-pane-layout=narrow] .atlas-mobile-region > summary span {
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0;

@@ -36,7 +36,12 @@ async function render(token = "synthetic-panel-token", onSnapshot = (_data: Atla
   await waitFor(() => dom.document.querySelector("section")?.getAttribute("aria-busy") === "false", "initial source read");
 }
 function button(text: string) { const element = [...dom.document.querySelectorAll("button")].find((node) => node.textContent?.trim() === text); assert.ok(element, `Missing button: ${text}`); return element; }
-function field(label: string) { const element = [...dom.document.querySelectorAll("label")].find((node) => node.childNodes[0]?.textContent === label)?.querySelector("input,textarea,select"); assert.ok(element, `Missing field: ${label}`); return element; }
+function field(label: string) {
+  const wrapper = [...dom.document.querySelectorAll("label")].find(node => node.childNodes[0]?.textContent === label);
+  const element = wrapper?.htmlFor ? dom.document.getElementById(wrapper.htmlFor) : wrapper?.querySelector("input,textarea,select");
+  assert.ok(element, `Missing field: ${label}`);
+  return element;
+}
 async function change(label: string, value: string) {
   const element = field(label); await act(async () => {
     const prototype = element.tagName === "TEXTAREA" ? dom.HTMLTextAreaElement.prototype : element.tagName === "SELECT" ? dom.HTMLSelectElement.prototype : dom.HTMLInputElement.prototype;
@@ -134,6 +139,50 @@ test("scope preview and finite sync use real routes and update the map only with
   const sync = requests.find((entry) => entry.path.endsWith("/sync"))!;
   assert.deepEqual(sync.body, { ...preview.body, maxPages: 2 }); assert.ok(new Headers(sync.init?.headers).get("Idempotency-Key"));
   assert.equal(received?.jobs.length, 22); assert.match(dom.document.body.textContent!, /刷新回执: partial/); assert.match(dom.document.body.textContent!, /Synthetic page limit reached/);
+});
+
+test("hosted sources allow preview and refresh without showing shared configuration writes", async () => {
+  const previousUrl = dom.location.href;
+  dom.happyDOM.setURL("https://atlas-source-fixture.invalid");
+  const allowed = { ...source, name: "合成企业公开源", sourceId: "reviewed-synthetic-official" };
+  Object.assign(dom, { __BETTER_ME_RUNTIME__: { mode: "docker", origin: dom.location.origin, sessionAuth: true, hostedSourceIds: [allowed.sourceId] } });
+  mockLegacyAtlasFetch(async () => response({ sources: [source, allowed], adapters }));
+  try {
+    await render();
+    assert.match(dom.document.body.textContent!, /来源由部署方配置/);
+    assert.equal(dom.document.querySelector('.atlas-catalog, .atlas-sources-panel textarea, .atlas-sources-panel [role="switch"]'), null);
+    const choices = [...(field("岗位来源") as unknown as HTMLSelectElement).options].map(option => option.value);
+    assert.deepEqual(choices, ["", allowed.sourceId]);
+    assert.equal(button("预览一页 · 不写入").disabled, false);
+    assert.equal(button("手动刷新并更新地图").disabled, false);
+    assert.equal(button("重新读取来源").disabled, false);
+  } finally {
+    Reflect.deleteProperty(dom, "__BETTER_ME_RUNTIME__");
+    dom.happyDOM.setURL(previousUrl);
+  }
+});
+
+test("invalid source JSON retains the draft and focuses an error next to its field", async () => {
+  const fetcher = mockLegacyAtlasFetch(async () => response({ sources: [], adapters }));
+  await render();
+  const bad = '{ "source": }';
+  const input = field("完整来源 JSON") as unknown as HTMLTextAreaElement;
+  input.closest("details")!.open = true;
+  await change("完整来源 JSON", bad);
+  await click("检查 JSON");
+  const warning = input.closest("details")!.querySelector('[role="alert"]')!;
+  assert.match(warning?.textContent ?? "", /不是有效 JSON/);
+  assert.equal(input.value, bad);
+  assert.equal(input.getAttribute("aria-invalid"), "true");
+  assert.ok(input.getAttribute("aria-describedby")?.split(" ").includes(warning.id));
+  assert.equal(dom.document.activeElement, warning);
+  assert.equal(dom.document.querySelector(".atlas-sources-panel > [role='alert']"), null);
+  assert.equal(fetcher.mock.callCount(), 1);
+  await change("完整来源 JSON", JSON.stringify(source));
+  assert.equal(input.closest("details")!.querySelector('[role="alert"]'), null);
+  assert.notEqual(input.getAttribute("aria-invalid"), "true");
+  await click("检查 JSON");
+  assert.equal(button("保存所选来源").disabled, true, "valid draft still needs confirmation");
 });
 
 test("JSON array requires per-source review and ambiguous registration retries reuse the exact body and key", async () => {
@@ -261,4 +310,30 @@ test("installed source toggle sends register payload with expectedRevision and h
   assert.equal(writes[2]!.body.source.enabled, true);
   assert.equal(writes[2]!.body.source.status, "active");
   assert.equal(toggleBtn().getAttribute("aria-checked"), "true");
+});
+
+test("preview and confirmed refresh surface DNS failures without blaming the source or replaying a completed failure", async () => {
+  const keys: string[] = [];
+  mockLegacyAtlasFetch(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    if (path.endsWith("/preview")) return new Response(JSON.stringify({ ok: false, requestId: "preview-dns",
+      error: { code: "dns-error", message: "PRIVATE_DNS_DETAILS" } }), { status: 502 });
+    if (path.endsWith("/sync")) {
+      keys.push(new Headers(init!.headers).get("Idempotency-Key")!);
+      return response({ run: { runId: "synthetic-run", sourceId: source.sourceId, actorScope: "local-owner", generation: 1, scope: {}, status: "failed", startedAt: at, summary: { records: 0, pages: 0, added: 0, errorCode: "dns-error" } },
+        localFilters: JSON.parse(String(init!.body)).scope, sourceError: { code: "dns-error" }, warnings: ["dns-error"] });
+    }
+    if (path.endsWith("/dataset/export")) return response(snapshot);
+    return response({ sources: [source], adapters });
+  });
+  await render();
+  await click("预览一页 · 不写入");
+  assert.match(dom.document.querySelector('[role="alert"]')!.textContent!, /域名解析失败.*DNS.*重试/);
+  assert.doesNotMatch(dom.document.body.textContent!, /PRIVATE_DNS_DETAILS|结构变化/);
+  await click("手动刷新并更新地图");
+  assert.match(dom.document.querySelector(".atlas-sources-result")!.textContent!, /域名解析失败.*DNS.*重试/);
+  assert.equal(keys.length, 1);
+  await click("手动刷新并更新地图");
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1], "retry after definitive failure must start a new read");
 });

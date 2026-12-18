@@ -128,9 +128,6 @@ html[data-theme="dark"] .atlas-badge-commute[data-commute-state="remote"] {
 .atlas-workspace.atlas-command-center[data-pane-layout="narrow"] .atlas-search-fields > .atlas-source-search {
   padding-inline: 4px; min-width: 0;
 }
-.atlas-workspace.atlas-command-center[data-pane-layout="narrow"] .atlas-search-tools:has(> .atlas-open-agent-search) {
-  grid-template-columns: 1fr 1.14fr 1fr;
-}
 .atlas-workspace.atlas-experience.atlas-command-center[data-pane-layout="narrow"] .atlas-search-tools :is(button, summary) {
   white-space: normal;
   overflow-wrap: anywhere;

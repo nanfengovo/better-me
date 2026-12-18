@@ -1,0 +1,62 @@
+.atlas-settings-section[hidden], .atlas-platform-primary[hidden] { display: none; }
+.atlas-workspace .atlas-settings-navigation.atlas-settings-switch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-block: 7px;
+  gap: 6px 12px;
+}
+.atlas-settings-primary-nav {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-paper);
+  min-inline-size: 0;
+}
+.atlas-workspace .atlas-settings-switch button {
+  font-size: 13px;
+  border-radius: 7px;
+  padding: 5px 10px;
+  color: var(--color-ink-muted);
+}
+.atlas-workspace .atlas-settings-primary-nav > button {
+  min-block-size: 34px;
+  border: 1px solid transparent;
+  background: transparent;
+}
+.atlas-workspace .atlas-settings-primary-nav > button[aria-pressed="true"] {
+  color: var(--color-ink);
+  background: var(--color-panel);
+  border-color: var(--color-line);
+  font-weight: 600;
+}
+.atlas-workspace .atlas-settings-switch button.atlas-settings-status-link {
+  margin-inline-start: auto;
+  border-color: transparent;
+  background: transparent;
+  text-underline-offset: 3px;
+}
+.atlas-workspace .atlas-settings-switch button.atlas-settings-status-link[aria-pressed="true"],
+.atlas-workspace .atlas-settings-switch button.atlas-settings-status-link:hover {
+  color: var(--color-ink);
+  text-decoration: underline;
+}
+.atlas-source-actions-header {
+  padding-bottom: 10px;
+  border-block-end: 1px solid var(--color-line);
+}
+.atlas-source-actions-header h3 { margin: 0; font-size: 14px; }
+.atlas-workspace .atlas-source-actions-header p.atlas-source-actions-summary {
+  margin: 3px 0 0;
+  color: var(--color-ink-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.atlas-platform-primary { min-width: 0; }
+@media (max-width: 480px) {
+  .atlas-workspace .atlas-settings-navigation.atlas-settings-switch { padding-inline: 10px; gap: 5px; }
+  .atlas-workspace .atlas-settings-switch button { min-block-size: 42px; padding-inline: 7px; }
+}

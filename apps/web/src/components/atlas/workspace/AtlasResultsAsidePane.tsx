@@ -26,6 +26,8 @@ import type { useAtlasCommuteHousing } from "../use-atlas-commute-housing";
 import type { useBackgroundEnrichment } from "../use-background-enrichment";
 import type { useComputedAtlasMetadata } from "../use-computed-metadata";
 import type { useHarvestRecovery } from "../use-harvest-recovery";
+import { readRuntimeConnection } from "../../../lib/runtime-connection";
+import type { PlatformCollectionCapabilities } from "../../../lib/platform-search-client";
 import { AtlasVirtualizedJobRows } from "./AtlasVirtualizedJobRows";
 import type { useAtlasFilterState } from "./useAtlasFilterState";
 
@@ -128,6 +130,8 @@ export interface AtlasResultsAsidePaneProps {
   onOpenPlatformSettings: () => void;
   onOpenOpportunitySources?: () => void;
   onRequestPlatformRefresh: () => void;
+  onOpenManualImport?: () => void;
+  platformCaptureStatus?: PlatformCollectionCapabilities["batch"];
   onLiveCaptureNow: (() => void) | undefined;
   currentSearchPlan: ReturnType<typeof createAtlasSearchPlan>;
   embeddedRecruitment: boolean;
@@ -185,6 +189,12 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
   const [showSort, setShowSort] = useState(false);
   const sortId = useId();
   const matching = Boolean(career?.matches?.loading || career?.matches?.supplementing);
+  const hosted = readRuntimeConnection()?.mode === "docker";
+  // An unknown capability may open confirmation to probe; it never allows a capture.
+  const canPreviewPlatformCapture = !hosted && (!p.platformCaptureStatus || p.platformCaptureStatus === "ready");
+  const refreshPlatform = canPreviewPlatformCapture ? onRequestPlatformRefresh : onOpenPlatformSettings;
+  const platformActionTitle = canPreviewPlatformCapture ? t("核对当前采集范围；不会立即采集", "Review the collection scope before starting") : t("打开平台搜索选项，不自动采集", "See platform links without automatic collection");
+  const manualImport = !canPreviewPlatformCapture && !embeddedRecruitment ? p.onOpenManualImport : undefined;
   const loadingRows = !showLiveCardList && (dataLoading || querying || (p.focusing ? p.focusPending : sourceSearching || (matching && !visibleItems.length)));
   const scopedEmpty = !loadingRows && !showLiveCardList && !visibleItems.length &&
     Boolean(filters.savedOnly || filters.matchProfile || activeLiveHarvest || filters.littleTravel || filters.weekendsOff);
@@ -293,7 +303,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
                 ? `配置来源已结束 ${p.configuredProgress.settled} / ${p.configuredProgress.total}`
                 : "正在刷新配置来源索引…"}</span>}
               <button type="button" className="atlas-city-clear-btn" onClick={p.onCancelSourceSearch}>{p.configuredProgress ? "停止等待" : "停止采集"}</button>
-            </> : <button type="button" className="atlas-city-clear-btn" onClick={onRequestPlatformRefresh}>重新实时抓取</button>)}
+            </> : <button type="button" className="atlas-city-clear-btn" onClick={refreshPlatform}>{canPreviewPlatformCapture ? "重新实时抓取" : t("查看原站搜索", "View platform links")}</button>)}
           <span className="atlas-query-progress-slot" aria-hidden="true">{querying && !showLiveCardList && <Loader2 size={16} className="animate-spin text-emerald-500" />}</span>
           {bucket && (
             <button type="button" className="atlas-city-clear-btn" aria-label="取消位置选择" onClick={() => setBucket(null)} title="返回全部位置">
@@ -445,8 +455,8 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
                 <Sparkles size={11} className="atlas-ai-sparkle-icon" />
                 {aiPenetratedOnly ? t("恢复全部岗位", "Show all jobs") : t(`仅看规则线索 (${penetratedCount})`, `Rule leads only (${penetratedCount})`)}
               </button>
-              <button type="button" className="atlas-compact-refresh-btn" onClick={onRequestPlatformRefresh} title="读取原站分页结果并入库；地图仅显示已有真实地址坐标的岗位">
-                <RefreshCw size={11} />全网重搜
+              <button type="button" className="atlas-compact-refresh-btn" onClick={refreshPlatform} title={platformActionTitle}>
+                <RefreshCw size={11} />{canPreviewPlatformCapture ? "全网重搜" : t("查看原站搜索", "View platform links")}
               </button>
             </div>
           </div>
@@ -457,7 +467,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
           <div className="atlas-local-cache-info">
             <Globe2 size={15} className="text-emerald-500 shrink-0" />
             <div className="atlas-local-cache-text-col">
-              <span>本机索引当前命中 <strong>{bucket ? bucket.jobCount : result?.totalJobs ?? (querying ? "—" : 0)}</strong> 岗 / 库内共 {data?.jobs.length ?? 0} 岗；原站本轮采集数量见实时回执。</span>
+              <span>本机索引当前命中 <strong>{bucket ? bucket.jobCount : result?.totalJobs ?? (querying ? "—" : 0)}</strong> 岗 / 库内共 {data?.jobs.length ?? 0} 岗{canPreviewPlatformCapture ? "；原站本轮采集数量见实时回执。" : "。"}</span>
             </div>
           </div>
           <div className="atlas-local-cache-actions">
@@ -466,9 +476,13 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
                 <Sparkles size={11} className="text-indigo-500" />{t("规则线索", "Rule leads")} ({penetratedCount})
               </button>
             )}
-            <button type="button" className="atlas-local-cache-btn" disabled={sourceSearching || stoppingHarvest} onClick={onRequestPlatformRefresh} title="读取原站分页结果并入库；地图仅显示已有真实地址坐标的岗位">
-              <RefreshCw size={13} />全网重新抓取
+            <button type="button" className="atlas-local-cache-btn" disabled={sourceSearching || stoppingHarvest} onClick={refreshPlatform} title={platformActionTitle}>
+              {canPreviewPlatformCapture ? <RefreshCw size={13} aria-hidden /> : <Globe2 size={13} aria-hidden />}
+              {canPreviewPlatformCapture ? "全网重新抓取" : t("查看原站搜索", "View platform links")}
             </button>
+            {manualImport && <button type="button" className="atlas-compact-refresh-btn" onClick={manualImport}>
+              {t("粘贴岗位正文", "Paste job description")}
+            </button>}
           </div>
         </div>
       )}
@@ -563,8 +577,8 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
           ) : (text.trim() || chinaFilter.selectedProvince || regionText.trim() || filters.region || country) && !emptyIndex && data ? (
             <AtlasLivePlatformQuickSearch
               {...currentSearchPlan.platform}
-              embedded={embeddedRecruitment}
-              onLiveCaptureNow={onLiveCaptureNow}
+              onLiveCaptureNow={canPreviewPlatformCapture ? onLiveCaptureNow : undefined}
+              onOpenManualImport={manualImport}
               liveCapturing={sourceSearching || stoppingHarvest}
               onOpenAggregator={onOpenPlatformSettings}
               onResetFilters={resetFilters}

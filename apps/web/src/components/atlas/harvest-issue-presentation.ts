@@ -1,3 +1,4 @@
+import type { SourceDetailProgress } from "@better-me/source-adapters/browser-contracts";
 import type { HarvestProgressState } from "./harvest-progress-presentation";
 import { finiteProgressStat, stringProgressStat, unconfirmedImportCount } from "./harvest-progress-presentation";
 import type { LiveHarvestProvider } from "./live-harvest-view";
@@ -246,8 +247,8 @@ const ATLAS_SOURCE_ERROR_LABELS: Record<string, { zh: string; en: string }> = {
     en: "Request timed out (slow cross-border response)",
   },
   "source-changed": {
-    zh: "官网数据结构已变更",
-    en: "Official career page structure changed",
+    zh: "未能读取公开来源；请核对网络连接或来源响应",
+    en: "Could not read this source; check connectivity or the source response",
   },
   "rate-limited": {
     zh: "访问频率受限，请稍后重试",
@@ -260,6 +261,10 @@ const ATLAS_SOURCE_ERROR_LABELS: Record<string, { zh: string; en: string }> = {
   "needs-human-verification": {
     zh: "需要完成人机安全验证",
     en: "Human security verification required",
+  },
+  "dns-error": {
+    zh: "采集服务域名解析失败（DNS），请稍后重试",
+    en: "The collection service could not resolve the source domain (DNS). Retry later.",
   },
   "network-error": {
     zh: "网络连接异常，未能读取官网响应",
@@ -429,6 +434,17 @@ export function parseAtlasSourceSearchBanner(
   }
 
   if (items.length > 0) {
+    if (items.every(item => item.code === "dns-error")) {
+      return {
+        summary: locale === "en"
+          ? `DNS lookup failed for ${items.length} ${items.length === 1 ? "source" : "sources"}`
+          : `${items.length} 个官网来源域名解析失败（DNS）`,
+        subtitle: locale === "en"
+          ? "Indexed jobs are still available. Retry later; if the problem persists, check the collection service network."
+          : "已收录的岗位仍可查询。请稍后重试，若持续失败请检查采集服务的网络。",
+        items, notes,
+      };
+    }
     const allTimeout = items.every((item) => item.code === "timeout");
     const summary = locale === "en"
       ? `${items.length} official career ${items.length === 1 ? "source" : "sources"} did not finish; remaining results are preserved`
@@ -449,4 +465,15 @@ export function parseAtlasSourceSearchBanner(
     items: [],
     notes: restNotes,
   };
+}
+
+/** Indexed list counts must not imply that the same number of descriptions was read. */
+export function formatAtlasSourceDetailProgress(progress?: SourceDetailProgress, locale: "zh" | "en" = "zh"): string | undefined {
+  if (!progress || !progress.remaining && !progress.unavailable) return undefined;
+  const { read, remaining, unavailable, retryAfterSeconds } = progress;
+  const total = read + remaining + unavailable;
+  if (locale === "en") {
+    return `Read ${read}/${total} job descriptions${remaining ? `, ${remaining} pending` : ""}${unavailable ? `, ${unavailable} unavailable` : ""}.${remaining ? ` Run the same collection again${retryAfterSeconds ? ` in ${retryAfterSeconds}s` : " later"} to continue.` : ""}`;
+  }
+  return `正文已读取 ${read}/${total}${remaining ? `，${remaining} 条待补` : ""}${unavailable ? `，${unavailable} 条未读到` : ""}。${remaining ? `${retryAfterSeconds ? `${retryAfterSeconds} 秒后` : "稍后"}按相同条件继续采集。` : ""}`;
 }

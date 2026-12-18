@@ -10,6 +10,8 @@ import { ATLAS_CONNECTION_SESSION_KEY } from "../src/components/atlas/connection
 import { ATLAS_DEV_AUTOCONNECT_SUPPRESSED_KEY, type DevJobIndexBootstrap } from "../src/components/atlas/dev-index-bootstrap.ts";
 
 const dom = new Window({ url: "http://atlas-connection-fixture.invalid" });
+// This fixture substitutes the healthy MapLibre renderer in a DOM without a GPU.
+Object.defineProperty(dom, "WebGL2RenderingContext", { configurable: true, value: class {} });
 const React = await import("react");
 const { createElement: h, act } = React;
 const globals = { window: dom, document: dom.document, navigator: dom.navigator, localStorage: dom.localStorage,

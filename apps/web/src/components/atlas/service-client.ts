@@ -4,7 +4,7 @@ import { EntityIdSchema, SourceDefinitionSchema, TimestampSchema, TOOL_ERROR_COD
 import {
   DiscoverSourceCandidatesInputSchema, InspectSourceCandidateInputSchema, ProposeSourceRegistrationInputSchema,
   SourceAdapterMetadataSchema, SourceCandidateInspectionSchema, SourceDiscoveryPageSchema,
-  SourcePageSchema, SourceRegistrationProposalSchema, SourceScopeSchema,
+  SourcePageSchema, SourceDetailProgressSchema, SourceRegistrationProposalSchema, SourceScopeSchema,
   DiscoverCompanyCareersRequestSchema, CompanyCareerDiscoveryResultSchema, CompanyCareerDiscoveryCapabilitiesSchema, type DiscoverCompanyCareersInput,
   type DiscoverSourceCandidatesInput, type InspectSourceCandidateInput, type ProposeSourceRegistrationInput,
   PreviewReviewedCardsInputSchema, ReviewedCardsPreviewSchema, ImportReviewedCardsInputSchema, ReviewedCardCompanyConflictSchema, ReviewedCardStaleEvidenceSchema, reviewedCompanyConflictsMatchCapture, reviewedStaleCardsMatchCapture,
@@ -58,6 +58,7 @@ const RunSchema = z.object({
   requestFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(), status: z.enum(["running", "completed", "partial", "failed", "cancelled", "superseded"]),
   startedAt: TimestampSchema, finishedAt: TimestampSchema.optional(), summary: z.object({
     confirmedJobIds: z.array(EntityIdSchema).max(100_000).optional(),
+    detailProgress: SourceDetailProgressSchema.optional(),
     added: count().optional(), changed: count().optional(), unchanged: count().optional(), closed: count().optional(), failed: count().optional(),
     needsHuman: count().optional(), records: count().optional(), pages: count().optional(), leads: count().optional(), partial: z.boolean().optional(),
     errorCode: z.string().regex(/^[A-Za-z0-9._:-]{1,100}$/).optional(),

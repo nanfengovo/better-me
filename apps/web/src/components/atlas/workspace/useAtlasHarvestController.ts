@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import countryCatalog from "../../../../../../config/geography/countries.json";
 import type { AtlasDataset } from "@better-me/opportunities";
 import type { ReviewedCardsCapture } from "@better-me/source-adapters/browser-contracts";
-import { readPlatformCollectionCapabilities, type PlatformCollectionCapabilities } from "../../../lib/platform-search-client";
+import { hostedPlatformCollectionCapability, readPlatformCollectionCapabilities, type PlatformCollectionCapabilities } from "../../../lib/platform-search-client";
 import { recruitmentProviderForPlatform, type RecruitmentProvider } from "../../../lib/recruitment-accounts-client";
 import { readRuntimeConnection } from "../../../lib/runtime-connection";
 import { useConfirmOrFallback } from "../../ConfirmationDialog";
@@ -72,7 +72,7 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
   const [liveCommitStats, setLiveCommitStats] = useState<{ totalAdded: number; totalUpdated: number }>();
   const [searchSourceId, setSearchSourceId] = useState("");
   const [collectionChannel, setCollectionChannel] = useState<"configured" | "platforms" | "both">();
-  const [platformCapability, setPlatformCapability] = useState<PlatformCollectionCapabilities>();
+  const [platformCapability, setPlatformCapability] = useState<PlatformCollectionCapabilities | undefined>(hostedPlatformCollectionCapability);
   const [sourceSearching, setSourceSearching] = useState(false);
   const [harvestStage, setHarvestStage] = useState<HarvestProgressState | null>(null);
   const [harvestCancelled, setHarvestCancelled] = useState(false);
@@ -116,11 +116,16 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
     showRecruitmentAccounts(embeddedRecruitment ? intervenePlatforms.map(recruitmentProviderForPlatform).find(Boolean) : undefined);
   }
 
+  const runtime = readRuntimeConnection();
+  // An empty hosted list is explicit: a stale cached dataset must not advertise revoked or unapproved sources.
+  const hostedSourceIds = runtime?.mode === "docker" ? runtime.hostedSourceIds : undefined;
   const searchableSources = useMemo(
     () => (connected ? liveData?.sources : [])?.filter(
-      (entry) => entry.enabled && entry.status === "active" && entry.entityType === "job-posting" && entry.runtime.includes("local-service") && entry.capabilities.includes("list-jobs") && entry.entryUrl,
+      (entry) => (!hostedSourceIds || hostedSourceIds.includes(entry.sourceId))
+        && entry.enabled && entry.status === "active" && entry.entityType === "job-posting"
+        && entry.runtime.includes("local-service") && entry.capabilities.includes("list-jobs") && entry.entryUrl,
     ) ?? [],
-    [connected, liveData?.sources],
+    [connected, liveData?.sources, hostedSourceIds],
   );
   const selectedSearchSources = searchSourceId
     ? searchableSources.filter((entry) => entry.sourceId === searchSourceId)
@@ -132,7 +137,7 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
       : capability?.batch === "not-configured"
         ? embeddedRecruitment ? "桌面招聘会话不可用，请重开 BetterMe 后重试。" : "未检测到招聘专用 Chrome 或 Edge。"
         : capability?.batch === "unavailable"
-          ? "当前运行环境未提供招聘浏览器采集。"
+          ? "公网版不能启动本机招聘浏览器。可用已配置的企业公开来源，或粘贴岗位原文。"
           : capability ? "" : "正在检查招聘浏览器能力…";
   const platformCapabilityMessage = capabilityMessage(platformCapability);
   const preferredChannel = collectionChannel ?? (platformReady && Boolean((collectionKeyword ?? text).trim()) && !searchSourceId

@@ -1,11 +1,13 @@
 /** @jsxRuntime automatic */
+import { useState } from "react";
 import type { PlatformSearchRequest } from "@better-me/source-adapters/browser-contracts";
 import { planAtlasPlatformSearch } from "./atlas-search-plan";
 import { useUiPreferences, type UiTranslator } from "../../lib/ui-preferences";
 import "./platform-search-links.css";
 import { PlatformSearchSessionPanel } from "./PlatformSearchSessionPanel";
 import { RealChromeLaunchBar } from "./RealChromeLaunchBar";
-import { openUrlInRealChrome, openUrlsInRealChrome } from "../../lib/real-chrome-client";
+import { openUrlsInRealChrome } from "../../lib/real-chrome-client";
+import { readRuntimeConnection } from "../../lib/runtime-connection";
 import { recruitmentProviders, type RecruitmentProvider } from "../../lib/recruitment-accounts-client";
 import type { PlatformSearchCard, PlatformSearchReceipt } from "../../lib/platform-search-client";
 
@@ -15,6 +17,8 @@ export type PlatformSearchLinksProps = {
   countryCode: string;
   districtCode?: string;
   dedicatedBrowserAvailable?: boolean;
+  standaloneChromeAvailable?: boolean;
+  onOpenManualImport?: () => void;
   zhaopinBatchAvailable?: boolean;
   embedded?: boolean;
   onOpenRecruitmentAccounts?: (provider?: RecruitmentProvider) => void;
@@ -52,8 +56,15 @@ function platformNote(request: PlatformSearchRequest, t: UiTranslator): string |
 }
 
 /** External launch links only; rendering never fetches, imports or updates map results. */
-export function PlatformSearchLinks({ keyword, regionText, countryCode, districtCode, dedicatedBrowserAvailable = true, zhaopinBatchAvailable = false, embedded = false, onOpenRecruitmentAccounts, inline = false, open, onToggleOpen, onOpenSingleJob, onReviewCard, onIndexCard, onIndexCards }: PlatformSearchLinksProps) {
+export function PlatformSearchLinks({ keyword, regionText, countryCode, districtCode, dedicatedBrowserAvailable = true, standaloneChromeAvailable = dedicatedBrowserAvailable, onOpenManualImport, zhaopinBatchAvailable = false, embedded = false, onOpenRecruitmentAccounts, inline = false, open, onToggleOpen, onOpenSingleJob, onReviewCard, onIndexCard, onIndexCards }: PlatformSearchLinksProps) {
   const { t } = useUiPreferences();
+  const hosted = readRuntimeConnection()?.mode === "docker";
+  const canReadBrowser = !hosted && dedicatedBrowserAvailable;
+  const canLaunchChrome = !hosted && !embedded && standaloneChromeAvailable;
+  const openImport = onOpenManualImport ?? (hosted && onOpenRecruitmentAccounts ? () => onOpenRecruitmentAccounts() : undefined);
+  const [opening, setOpening] = useState(false);
+  const [launchFailed, setLaunchFailed] = useState(false);
+  const [showLauncher, setShowLauncher] = useState(false);
   const { region, regionError, searches } = planAtlasPlatformSearch({ keyword, regionText, countryCode, districtCode });
   const inputError = regionError === "unknown" ? t(
     `地区“${regionText.trim() || countryCode.trim()}”尚无明确的平台映射，请修改地区或补充配置后再搜索。`,
@@ -63,100 +74,74 @@ export function PlatformSearchLinks({ keyword, regionText, countryCode, district
     `“${region?.name}” does not match the selected country or region ${countryCode}. Adjust the location filters first.`,
   ) : undefined;
   const availableSearches = searches.filter((s): s is typeof s & { request: PlatformSearchRequest } => Boolean(s.request));
-  const openAllSearches = () => {
-    for (const item of availableSearches) {
-      if (typeof window !== "undefined") {
-        window.open(item.request.url, "_blank", "noopener,noreferrer");
-      }
-    }
-  };
-
-  const reader = <PlatformSearchSessionPanel available={dedicatedBrowserAvailable} embedded={embedded} onOpenRecruitmentAccounts={onOpenRecruitmentAccounts} requests={searches.flatMap((search) => search.request && (!embedded || recruitmentProviders.some(provider => provider === search.provider.id)) && (search.provider.id !== "zhaopin" || zhaopinBatchAvailable && Boolean(search.request.keyword)) ? [search.request] : [])} onReviewCard={onReviewCard} onIndexCard={onIndexCard} onIndexCards={onIndexCards} />;
+  async function openBatch() {
+    setOpening(true); setLaunchFailed(false);
+    try { if (!await openUrlsInRealChrome(availableSearches.map(search => search.request.url))) setLaunchFailed(true); }
+    finally { setOpening(false); }
+  }
+  const reader = <PlatformSearchSessionPanel available={canReadBrowser} embedded={embedded} onOpenRecruitmentAccounts={onOpenRecruitmentAccounts}
+    requests={searches.flatMap(search => search.request && (!embedded || recruitmentProviders.some(provider => provider === search.provider.id))
+      && (search.provider.id !== "zhaopin" || zhaopinBatchAvailable && Boolean(search.request.keyword)) ? [search.request] : [])}
+    onReviewCard={onReviewCard} onIndexCard={onIndexCard} onIndexCards={onIndexCards} />;
   const content = <>
-    {!embedded && <RealChromeLaunchBar />}
-    {!inline && embedded && onOpenRecruitmentAccounts && <button className="atlas-auth-hub-trigger" type="button" onClick={() => onOpenRecruitmentAccounts()}>{t("招聘账号", "Recruitment accounts")}</button>}
-    <p className="atlas-platform-search-disclosure">{embedded ? t("读取结果后，可核对卡片并收录。", "Review cards before adding results to your index.") : t("打开原站搜索；尚未采集到地图。", "Open the original platform search; no jobs have been collected into the map.")}</p>
-    <p className="atlas-platform-search-scope">{t("关键词", "Keyword")}：<strong>{keyword.trim() || "—"}</strong> · {t("地区", "Region")}：{region
-      ? `${region.name} (${region.countryCode})`
-      : regionText.trim() || countryCode.trim() || t("平台默认地区", "Platform default location")}</p>
-    {inputError && <p className="atlas-platform-search-error" role="status">{inputError}</p>}
-    {!keyword.trim() && !inputError && <p className="atlas-platform-search-note">{t("未填写关键词，将按所选地区浏览岗位；也可以在上方输入岗位或企业名称。", "No keyword: browse the selected region, or enter a role or employer above.")}</p>}
-    {!inputError && !region && <p className="atlas-platform-search-note">{t(
-      "未指定地区，原站可能使用默认或上次选择的地区，请打开后确认；这不代表全国或全球搜索。",
-      "No location is specified. The platform may use its default or last selected location; confirm it on the opened page. This is not a nationwide or worldwide search.",
-    )}</p>}
-    {!embedded && availableSearches.length > 1 && (
-      <div className="atlas-platform-quick-actions">
-        <button
-          type="button"
-          className="atlas-platform-open-chrome-all-btn"
-          onClick={async () => {
-            const urls = availableSearches.map((s) => s.request.url);
-            const ok = await openUrlsInRealChrome(urls);
-            if (!ok) openAllSearches();
-          }}
-          title={t("在招聘专用 Chrome 中批量打开平台搜索，登录或验证需本人完成", "Open platform searches in Chrome; complete any login or verification yourself")}
-        >
-          在 Chrome 中打开全部搜索
-        </button>
-        <button
-          type="button"
-          className="atlas-platform-open-all-btn"
-          onClick={openAllSearches}
-          title={t("在新标签页中批量打开所有支持平台的原站搜索", "Open all supported platform searches in new tabs")}
-        >
-          {t(`普通浏览器打开全部（${availableSearches.length} 个）`, `Open All (${availableSearches.length})`)} ↗
-        </button>
+    <div className="atlas-platform-search-header">
+      <div>
+        <strong>{t("原站搜索", "Original job sites")}</strong>
+        <p className="atlas-platform-search-scope">{t("关键词", "Keyword")}：<b>{keyword.trim() || t("不限", "Any")}</b> · {t("地区", "Region")}：{region
+          ? `${region.name} (${region.countryCode})`
+          : regionText.trim() || countryCode.trim() || t("平台默认地区", "Platform default location")}</p>
       </div>
-    )}
-    {inline && reader}
-    <ul className="atlas-platform-search-grid">
+      {openImport && !embedded && <button className="atlas-platform-action" type="button" onClick={openImport}>{t("粘贴岗位正文", "Paste job description")}</button>}
+    </div>
+    <p className="atlas-platform-search-disclosure">{t("打开原站搜索；尚未采集到地图。", "Opening a job site does not collect jobs into your map.")}
+      {hosted && t(" 托管版不接管招聘浏览器。", " The hosted app does not control recruitment browsers.")}</p>
+    {inputError && <p className="atlas-platform-search-error" role="status">{inputError}</p>}
+    <ul className="atlas-platform-search-grid" aria-label={t("招聘平台原站链接", "Original job-site links")}>
       {searches.map(({ provider, request, error }) => <li key={provider.id} data-platform-search={provider.id} tabIndex={-1}>
         <strong>{provider.name}</strong>
         {request ? (
           <div className="atlas-platform-link-actions">
-            {!embedded && <button
-              type="button"
-              className="atlas-platform-btn-real-chrome"
-              onClick={async () => {
-                const ok = await openUrlInRealChrome(request.url);
-                if (!ok && typeof window !== "undefined") {
-                  window.open(request.url, "_blank", "noopener,noreferrer");
-                }
-              }}
-              title={t("在招聘专用 Chrome 中打开，可能需要本人登录或验证", "Open in Chrome; login or verification may be required")}
-            >
-              🛡️ 真实 Chrome 检索
-            </button>}
-            <a href={request.url} target="_blank" rel="noopener noreferrer" aria-label={t(`打开 ${provider.name} 原站搜索`, `Open ${provider.name} search on the original site`)}>
-              {t("原站直达", "Direct link")} <span aria-hidden="true">↗</span>
+            <a href={request.url} target="_blank" rel="noopener noreferrer" aria-label={t(`打开 ${provider.name} 原站搜索（新标签页）`, `Open ${provider.name} search in a new tab`)}>
+              {t("原站直达", "Open site")} <span aria-hidden="true">↗</span>
             </a>
           </div>
-        ) : <span className="atlas-platform-search-unavailable" aria-disabled="true">{t("暂不可搜索", "Search unavailable")}</span>}
-        {request && districtCode && provider.id !== "boss" && <small>{t("原站仅支持城市或地区范围。", "The platform accepts only city or region scope.")}</small>}
-        {request && platformNote(request, t) && <small>{platformNote(request, t)}</small>}
-        {request && provider.id === "zhaopin" && !zhaopinBatchAvailable && <small>{t("智联当前页批量读取尚未启用。", "Zhaopin batch reading is currently disabled.")}</small>}
-        {!inputError && error && <small className="atlas-platform-search-error">{buildError(error, t)}</small>}
+        ) : <span className={`atlas-platform-search-unavailable${!inputError && error ? " atlas-platform-search-error" : ""}`}
+          aria-disabled="true" title={error ? buildError(error, t) : undefined}>
+          {!inputError && error === "unsupported-region" ? t("无地区映射", "Location unsupported") : t("暂不可搜索", "Search unavailable")}
+        </span>}
       </li>)}
-      <li key="company-careers" data-platform-search="company-careers" className="atlas-platform-search-official">
-        <strong>{t("企业官网直聘", "Company Careers")}</strong>
-        <button type="button" onClick={onOpenSingleJob} className="atlas-platform-careers-btn">
-          {t("官网直聘与单岗录入", "Company Careers & Job Reader")} ↗
-        </button>
-        <small>{t("各大企业官网与招聘系统（Workday、Greenhouse 等）直接解析与入库", "Direct parsing and indexing from company career sites and ATS portals.")}</small>
-      </li>
     </ul>
-    {!inline && reader}
-    <div className="atlas-platform-search-followup"><p>{t(
-      "在原站选择具体岗位后，可通过单岗读取核对来源并收藏。打开搜索页不会自动导入岗位。",
-      "After selecting a specific job on the platform, use the single-job reader to review its source and save it. Opening a search page does not import jobs.",
-    )}</p>{onOpenSingleJob && <button type="button" onClick={onOpenSingleJob}>{t("读取 / 收藏单个岗位", "Read / save one job")}</button>}</div>
+    {onOpenSingleJob && <div className="atlas-platform-search-followup">
+      <span>{t("已有具体岗位链接？", "Have a specific role link?")}</span>
+      <button className="atlas-platform-action" type="button" onClick={onOpenSingleJob}>{t("读取 / 收藏单个岗位", "Read / save one job")}</button>
+    </div>}
+    {(!inputError && (Boolean(availableSearches.length) || !keyword.trim())) && <details className="atlas-platform-advanced">
+      <summary>{t("地区与来源说明", "Location and source details")}</summary>
+      {!keyword.trim() && <p>{t("未填写关键词，将按所选地区浏览岗位。", "No keyword: browse roles in the selected region.")}</p>}
+      {!region && <p>{t("未指定地区，原站可能使用默认或上次选择的地区，不代表全国或全球搜索。", "No location is specified. The site may use its default or previous location, not a nationwide or worldwide search.")}</p>}
+      {districtCode && <p>{t("部分原站只按城市搜索，具体区县需打开岗位原文核对。", "Some sites search by city only. Check the original job text for districts.")}</p>}
+      {availableSearches.flatMap(({ provider, request }) => {
+        const note = platformNote(request, t);
+        return note && (provider.id === "boss" || provider.id === "linkedin") ? [<p key={provider.id}>{note}</p>] : [];
+      })}
+      {!hosted && availableSearches.some(search => search.provider.id === "zhaopin") && !zhaopinBatchAvailable && <p>{t("智联当前页批量读取尚未启用。", "Zhaopin batch reading is currently disabled.")}</p>}
+    </details>}
+    {(canReadBrowser || canLaunchChrome || (embedded && onOpenRecruitmentAccounts)) && <details className="atlas-platform-advanced atlas-platform-local-tools"
+      onToggle={event => setShowLauncher(event.currentTarget.open)}>
+      <summary>{t("本机招聘浏览器", "Local recruitment browser")}</summary>
+      {embedded && onOpenRecruitmentAccounts && <button className="atlas-platform-action" type="button" onClick={() => onOpenRecruitmentAccounts()}>{t("招聘账号", "Recruitment accounts")}</button>}
+      {canLaunchChrome && showLauncher && <RealChromeLaunchBar />}
+      {canLaunchChrome && availableSearches.length > 1 && <button type="button" className="atlas-platform-action atlas-platform-open-chrome-all-btn"
+        disabled={opening} onClick={() => void openBatch()}>
+        {opening ? t("正在打开…", "Opening…") : t(`在专用 Chrome 打开 ${availableSearches.length} 个平台`, `Open ${availableSearches.length} sites in dedicated Chrome`)}
+      </button>}
+      {canLaunchChrome && launchFailed && <p className="atlas-platform-search-error" role="alert">{t("专用 Chrome 未打开，可重试连接或使用上方原站链接。", "Dedicated Chrome did not open. Reconnect and retry, or use the original site links above.")}</p>}
+      {reader}
+    </details>}
   </>;
   if (inline) return <div className="atlas-platform-search atlas-platform-search-inline">{content}</div>;
   return <details className="atlas-platform-search" aria-label={t("全网商业平台与官网搜索", "Search commercial platforms and company careers")} {...(typeof open === "boolean" ? { open } : {})} onToggle={(e) => onToggleOpen?.(e.currentTarget.open)}>
-    <summary>{t("51JOB · BOSS · 猎聘 · 智联 · LinkedIn · Seek · Indeed · GradConnection · 官网 全网聚合搜索", "Search on 51JOB · BOSS · Liepin · Zhaopin · LinkedIn · Seek · Indeed · GradConnection · Company Careers")}
-      <span>{t("全网聚合", "Aggregated search")}</span>
-    </summary>
+    <summary>{t("招聘平台与原站链接", "Original job-site links")}</summary>
     {content}
   </details>;
 }

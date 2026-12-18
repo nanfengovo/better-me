@@ -113,3 +113,29 @@ test("refresh-policy rejection is explicit without erasing an earlier uncertain 
   assert.match(dom.document.body.textContent!, /此前未确认的请求继续保留原标识/);
   assert.match(dom.document.querySelector('[role="status"]')!.textContent!, /已返回 0 \/ 1 个来源回执/);
 });
+
+test("all sources with confirmed DNS failures show no partial success and a usable retry message", async () => {
+  const sources = ["one", "two"].map(id => {
+    const failed = receipt(id, "failed");
+    failed.run.summary = { records: 0, pages: 0, added: 0, errorCode: "dns-error" };
+    failed.sourceError = { code: "dns-error" };
+    failed.warnings = ["dns-error"];
+    return state(id, { status: "failed", receipt: failed });
+  });
+  const progress: AtlasAggregateProgress = { total: 2, settled: 2, queued: 0, running: 0, cancelled: false, sources };
+  await render({ progress, busy: false, onCancel() {} });
+  assert.match(dom.document.querySelector('[role="status"]')!.textContent!, /全部来源读取失败/);
+  assert.doesNotMatch(dom.document.body.textContent!, /仅完成部分读取|结构变化|没有匹配/);
+  assert.match(dom.document.querySelector(".atlas-acquisition-summary")!.textContent!, /域名解析失败.*DNS.*重试/);
+  await act(async () => dom.document.querySelector<HTMLButtonElement>('button[aria-controls="atlas-acquisition-details"]')!.click());
+  assert.match(dom.document.querySelector(".atlas-acquisition-sources")!.textContent!, /域名解析失败.*DNS.*重试/);
+  assert.equal(dom.document.querySelectorAll(".atlas-acquisition-notices li").length, 2, "one diagnosis per source, not repeated as a warning");
+  const { parseAtlasSourceSearchBanner } = await import("../src/components/atlas/harvest-issue-presentation.ts");
+  const banner = parseAtlasSourceSearchBanner("Hudl：dns-error；Linear：dns-error");
+  assert.match(banner?.summary ?? "", /DNS/);
+  assert.match(banner?.subtitle ?? "", /重试/);
+  const mixed = parseAtlasSourceSearchBanner("Hudl：dns-error；Linear：timeout");
+  assert.doesNotMatch(mixed?.summary ?? "", /DNS/);
+  assert.match(mixed!.items[0]!.reason, /DNS/);
+  assert.match(parseAtlasSourceSearchBanner("Hudl：dns-error", "en")!.items[0]!.reason, /DNS/);
+});

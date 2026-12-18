@@ -19,6 +19,8 @@ import { jdBrowserCleanupTracker } from "../src/lib/jd-browser-cleanup.ts";
 import type { AtlasPrototypeProps } from "../src/components/atlas/prototypes/types.ts";
 
 const dom = new Window({ url: "http://synthetic-detail-address.invalid" });
+// This fixture substitutes the healthy MapLibre renderer in a DOM without a GPU.
+Object.defineProperty(dom, "WebGL2RenderingContext", { configurable: true, value: class {} });
 const React = await import("react");
 const { act, createElement: h } = React;
 let mapMounts = 0;
