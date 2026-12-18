@@ -26,6 +26,7 @@ export interface CareerLayoutFinalExportRequest extends FinalLayoutExportContext
   candidate?: LayoutCandidate;
   signal: AbortSignal;
 }
+type ExportReadiness = Record<FinalLayoutFormat, "not_configured" | "configured" | "unavailable">;
 export interface CareerLayoutPanelProps {
   resume: ProjectedResume;
   scope: LayoutScope;
@@ -37,6 +38,8 @@ export interface CareerLayoutPanelProps {
   onLocateAnchor?(anchor: string): void;
   operationTimeoutMs?: number;
   exportFinalArtifact?(request: CareerLayoutFinalExportRequest): Promise<FinalLayoutExportArtifact>;
+  /** Probe configuration only. No source text or render consent is sent. */
+  probeFinalExport?(signal: AbortSignal): Promise<ExportReadiness>;
   /** Trusted parser/test seam only. Production defaults to actual PDF.js bytes. */
   finalPdfParser?: FinalPdfParser;
   finalOperationTimeoutMs?: number;
@@ -81,6 +84,20 @@ function LayoutSession(props: CareerLayoutPanelProps) {
   const [adoptionReceipt, setAdoptionReceipt] = useState<CareerLayoutAdoptionReceipt>();
   const [finalChecks, setFinalChecks] = useState(emptyFinalChecks), [finalTarget, setFinalTarget] = useState<"source" | "selection">("source");
   const [finalExportConsent, setFinalExportConsent] = useState(false);
+  const [configuration, setConfiguration] = useState<ExportReadiness | "checking" | "failed">("checking");
+  const [probeGeneration, setProbeGeneration] = useState(0);
+  const probe = props.probeFinalExport;
+  useEffect(() => {
+    if (!probe) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+    void probe(signal).then(result => {
+      if (!controller.signal.aborted) setConfiguration(signal.aborted ? "failed" : result);
+    }, () => { if (!controller.signal.aborted) setConfiguration("failed"); });
+    return () => controller.abort();
+  }, [probe, probeGeneration]);
+  const canExport = (format: FinalLayoutFormat) => Boolean(props.exportFinalArtifact)
+    && (!probe || (typeof configuration === "object" && configuration[format] === "configured"));
   const [renderProjection, setRenderProjection] = useState<ProjectedResume>();
   const [showPreview, setShowPreview] = useState(false);
   const stage = useRef<HTMLDivElement>(null), active = useRef<AbortController | null>(null), alive = useRef(true), adopted = useRef(false);
@@ -181,7 +198,7 @@ function LayoutSession(props: CareerLayoutPanelProps) {
     else setError(outcome.detail);
   }
   async function checkFinalFile(format: FinalLayoutFormat) {
-    if (!input || !props.exportFinalArtifact || !finalExportConsent || adoptionAttempted || (finalTarget === "selection" && !selectionReview)) return;
+    if (!input || !props.exportFinalArtifact || !canExport(format) || !finalExportConsent || adoptionAttempted || (finalTarget === "selection" && !selectionReview)) return;
     const controller = begin(`正在生成并独立检查最终${format.toUpperCase()}文件`); if (!controller) return;
     setFinalExportConsent(false); setFinalChecks(previous => ({ ...previous, [format]: { status: "running" } }));
     try {
@@ -222,7 +239,7 @@ function LayoutSession(props: CareerLayoutPanelProps) {
   return <section className="career-layout-panel" aria-labelledby={titleId}>
     <header className="clp-header"><div><p className="clp-eyebrow">事实不变 · 排版候选编译</p><h2 id={titleId}>排版核对与有界自愈</h2><p>实际渲染当前简历，测量DOM盒与文字行；每一条文案变化仍需独立审查和你的明确确认。</p></div><span>原稿版本 {props.scope.revision}</span></header>
     <p className="clp-boundary">DOM估算不等于打印分页。最终PDF：{finalCheckSummary(finalChecks.pdf)}；最终DOCX：{finalCheckSummary(finalChecks.docx)}。不会为了凑单页删事实、改数字或默认采用。</p>
-    <fieldset className="clp-settings"><legend>候选预算与布局边界</legend><div className="clp-parameter-grid">{parameterKeys.map(key => <label key={key}>{CAREER_LAYOUT_PARAMETER_LABELS[key]}<input type="number" value={parameterDrafts[key]} min={key === "bodyFontPt" && input?.parameters?.bodyFontPt === 8 ? 8 : CAREER_LAYOUT_PARAMETER_BOUNDS[key][0]} max={CAREER_LAYOUT_PARAMETER_BOUNDS[key][1]} step={CAREER_LAYOUT_PARAMETER_BOUNDS[key][2]} disabled={busy} onChange={event => setParameterDrafts(previous => ({ ...previous, [key]: event.target.value }))} /></label>)}</div><p>最多3轮、9个候选；每个候选重新渲染。字号不新降到9磅以下，原有8磅可保留。模板、字段、经历、数字单位和引用不由模型随意更换。</p><label>建议模式<select value={mode} disabled={busy} onChange={event => { setMode(event.target.value as "layout" | "wording"); setModelConsent(false); }}><option value="layout">仅调整布局，不调用改写模型</option><option value="wording">布局与措辞（需固定模型及独立等义审查）</option></select></label>
+    <fieldset className="clp-settings"><legend>候选预算与布局边界</legend><div className="clp-parameter-grid">{parameterKeys.map(key => <label key={key}>{CAREER_LAYOUT_PARAMETER_LABELS[key]}<input type="number" value={parameterDrafts[key]} min={key === "bodyFontPt" && input?.parameters?.bodyFontPt === 8 ? 8 : CAREER_LAYOUT_PARAMETER_BOUNDS[key][0]} max={CAREER_LAYOUT_PARAMETER_BOUNDS[key][1]} step={CAREER_LAYOUT_PARAMETER_BOUNDS[key][2]} disabled={busy} onChange={event => setParameterDrafts(previous => ({ ...previous, [key]: event.target.value }))} /></label>)}</div><p>最多3轮、9个候选；每个候选重新渲染。字号不新降到9磅以下，原有8磅可保留。模板、字段、经历、数字单位和引用不由模型随意更换。</p><label>建议模式<select value={mode} disabled={busy} onChange={event => { setMode(event.target.value as "layout" | "wording"); setModelConsent(false); }}><option value="layout">仅调整布局，不调用改写模型</option><option value="wording" disabled={!props.model}>布局与措辞（需固定模型及独立等义审查）</option></select></label>
       {mode === "wording" && <><p>{props.model ? `固定模型：${props.model.label ?? "宿主授权的改写与独立审查Adapter"} · ${props.model.location === "local" ? "本地推理" : props.model.location === "cloud" ? "云端推理" : "推理位置未证实，可能发送云端"}` : "未接入授权的改写与独立等义审查；不会调用其他付费通道或伪造模型结果。"}</p><label className="clp-checkbox"><input type="checkbox" checked={modelConsent} disabled={!props.model || busy} onChange={event => setModelConsent(event.target.checked)} />允许本次将简历原句、保护实体与排版诊断发送给上述固定Adapter，用于有界改写及独立等义审查</label></>}
       <div className="clp-actions"><button type="button" onClick={runCompiler} disabled={busy || adoptionAttempted || !input || (mode === "wording" && (!props.model || !modelConsent))}><ScanLine size={15} aria-hidden="true" />测量并生成建议</button><button type="button" onClick={createManualCandidate} disabled={busy || adoptionAttempted || !input}>生成手动布局提案</button>{busy && <button type="button" onClick={() => active.current?.abort()}>取消本次操作</button>}</div>
     </fieldset>
@@ -239,8 +256,17 @@ function LayoutSession(props: CareerLayoutPanelProps) {
     </section>}
     <section className="clp-final-files" aria-label="最终导出文件独立诊断"><h3>最终文件独立诊断</h3><p>这里生成实际导出文件并解析其真实页数、文字放置和链接，不接受用户或模型填写的页级指标。PDF与DOCX分别保留结果，绝不把DOM估算改名为最终文件通过。</p>
       <label>最终文件检查对象<select value={finalTarget} disabled={busy || adoptionAttempted} onChange={event => { setFinalTarget(event.target.value as "source" | "selection"); setFinalChecks(emptyFinalChecks()); setFinalExportConsent(false); }}><option value="source">本授权版本的原稿</option><option value="selection" disabled={!selectionReview}>已独立复测的所选候选（尚未采用）</option></select></label>
-      <label className="clp-checkbox"><input type="checkbox" checked={finalExportConsent} disabled={busy || adoptionAttempted || !props.exportFinalArtifact || (finalTarget === "selection" && !selectionReview)} onChange={event => setFinalExportConsent(event.target.checked)} />允许本次调用接入的受信导出器生成所选版本的实际文件；不授权改写事实、采用候选或公开发布</label>
-      <div className="clp-actions">{(["pdf", "docx"] as const).map(format => <button key={format} type="button" disabled={busy || adoptionAttempted || !props.exportFinalArtifact || !finalExportConsent || (finalTarget === "selection" && !selectionReview)} onClick={() => void checkFinalFile(format)}>生成并检查{format.toUpperCase()}</button>)}</div>
+      {probe && <div className="clp-actions">
+        <span role="status">{configuration === "checking" ? "正在检测导出器配置…" : configuration === "failed" ? "无法确认导出器状态，未发送文件。" :
+          (["pdf", "docx"] as const).map(format => `${format.toUpperCase()} ${({ configured: "已配置", not_configured: "未配置", unavailable: "暂不可用" })[configuration[format]]}`).join(" · ")}</span>
+        <button type="button" disabled={busy || adoptionAttempted || configuration === "checking"} onClick={() => {
+          setFinalExportConsent(false); setConfiguration("checking"); setProbeGeneration(value => value + 1);
+        }}>重新检测导出器</button>
+      </div>}
+      {probe && !canExport("pdf") && !canExport("docx") && configuration !== "checking" &&
+        <p>仍可在简历预览中打印或下载 DOCX；普通下载不会完成这里的分页核对。</p>}
+      <label className="clp-checkbox"><input type="checkbox" checked={finalExportConsent} disabled={busy || adoptionAttempted || (!canExport("pdf") && !canExport("docx")) || (finalTarget === "selection" && !selectionReview)} onChange={event => setFinalExportConsent(event.target.checked)} />允许本次调用接入的受信导出器，将所选版本的完整内容发送给当前服务端生成文件；不授权改写事实、采用候选或公开发布</label>
+      <div className="clp-actions">{(["pdf", "docx"] as const).map(format => <button key={format} type="button" disabled={busy || adoptionAttempted || !canExport(format) || !finalExportConsent || (finalTarget === "selection" && !selectionReview)} onClick={() => void checkFinalFile(format)}>生成并检查{format.toUpperCase()}</button>)}</div>
       {!props.exportFinalArtifact && <p>尚未接入本机受信最终文件导出Adapter；PDF与DOCX保持“未核对”，不会用DOM、mammoth正文或自报指标伪造分页。</p>}
       {adoptionAttempted && <p>本授权版本已发出采用请求；请在工作区核对并重新授权新版本，再生成其最终文件。</p>}
       <div className="clp-final-grid">{(["pdf", "docx"] as const).map(format => { const state = finalChecks[format]; return <section key={format} className="clp-final-result" aria-label={`最终${format.toUpperCase()}诊断`}><h4>{format.toUpperCase()} · {finalCheckSummary(state)}</h4>{state.status === "diagnosed" ? <><p>对象：{state.context.renderBinding.candidateId === "original-source" ? "本授权原稿" : "已复测候选（未因此采用）"} · 实际{state.report.pages.length}页。逐页视觉：尚未核对。</p><p>正文：{integrityLabel(state.bodyTextCheck.status)}；链接：{integrityLabel(state.linkCheck.status)}（缺失{state.linkCheck.missingCount} / 额外{state.linkCheck.unexpectedCount}）。</p><dl><div><dt>实际文件SHA-256</dt><dd><code>{state.artifact.sha256}</code></dd></div>{state.renderedPdf && <div><dt>DOCX分页PDF SHA-256</dt><dd><code>{state.renderedPdf.sha256}</code></dd></div>}<div><dt>受信渲染器与回执</dt><dd>{state.receipt.renderer.name} {state.receipt.renderer.version} · {state.receipt.id}</dd></div></dl><div className="clp-actions"><button type="button" disabled={busy || adoptionAttempted} onClick={() => downloadFinalFile(state.artifact, format)}>下载本次实际{format.toUpperCase()}文件</button>{state.renderedPdf && <button type="button" disabled={busy || adoptionAttempted} onClick={() => downloadFinalFile(state.renderedPdf!, "pdf")}>下载本次DOCX分页PDF</button>}</div><LayoutReportView title={`最终${format.toUpperCase()}页级观察`} report={state.report} onLocateAnchor={props.onLocateAnchor} /><details><summary>文件核对边界与正文方法</summary><p>{state.bodyTextCheck.method}</p><p>{state.linkCheck.method}</p><ul>{state.limitations.map(item => <li key={item}>{item}</li>)}</ul></details></> : state.status === "not-run" ? <p>未执行该格式的最终文件检查。</p> : state.status === "running" ? <p role="status">正在生成并读取实际文件；尚无通过结论。</p> : <p role="status">{state.detail}</p>}</section>; })}</div>

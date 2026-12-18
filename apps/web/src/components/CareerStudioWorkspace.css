@@ -32,6 +32,8 @@
 .cs-boundary{padding:6px 12px;border-radius:var(--bm-radius-pill,9999px);background:var(--ui-surface-soft);font-size:var(--workspace-caption-size,12px);color:var(--ui-text-secondary)}
 .cs-setup,.cs-content{padding:20px 0}
 .cs-setup{max-width:none;display:grid;gap:16px}
+.cs-setup-intro button{display:inline-flex;gap:6px;align-items:center;margin-top:12px}
+.cs-setup-intro small{display:block;margin-top:6px;color:var(--cs-muted);font-size:var(--workspace-caption-size,12px);line-height:1.55}
 .cs-setup-intro h2{margin:0 0 4px;font-size:17px;font-weight:640}
 .cs-setup-intro p{margin:0;font-size:13px;color:var(--cs-muted)}
 .cs-step-card,.cs-report,.cs-card,html[data-theme] .career-studio .cs-step-card{position:relative;overflow:hidden;padding:20px 24px;border:1px solid var(--bm-bento-border,var(--cs-border));border-radius:24px;background:var(--bm-bento-bg,var(--cs-surface));box-shadow:inset 0 1px 0 rgba(255,255,255,.88),0 1px 2px rgba(15,23,42,.05),0 14px 34px -12px rgba(15,23,42,.09);transition:border-color 180ms ease,box-shadow 180ms ease}

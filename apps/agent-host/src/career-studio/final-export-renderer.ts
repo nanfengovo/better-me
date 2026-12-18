@@ -4,7 +4,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { crc32 } from "node:zlib";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import type { ChildProcess } from "node:child_process";
 import { chromium } from "playwright-core";
 import type { BrowserContext } from "playwright-core";
@@ -165,6 +166,14 @@ async function configureOfficeFonts(directory: string, env: NodeJS.ProcessEnv): 
   env.FONTCONFIG_FILE = config; env.FONTCONFIG_PATH = directory;
 }
 
+function renderEnvironment(directory: string): NodeJS.ProcessEnv {
+  return { HOME: directory, USERPROFILE: directory, TMPDIR: directory, TMP: directory, TEMP: directory, PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", XDG_CACHE_HOME: path.join(directory, "cache"), XDG_CONFIG_HOME: path.join(directory, "config"), SAL_USE_VCLPLUGIN: "svp", SAL_DISABLE_OPENCL: "1" };
+}
+
+function launchExportBrowser(directory: string, executablePath: string, env: NodeJS.ProcessEnv, timeout: number) {
+  return chromium.launchPersistentContext(path.join(directory, "chromium-profile"), { executablePath, headless: true, chromiumSandbox: true, javaScriptEnabled: false, serviceWorkers: "block", acceptDownloads: false, bypassCSP: false, offline: true, viewport: { width: 794, height: 1123 }, deviceScaleFactor: 1, env: env as Record<string, string>, timeout, args: ["--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-default-apps", "--no-first-run", "--no-default-browser-check"] });
+}
+
 /** A renderer, not a template/compiler or a visual-quality certificate. PDF
  * input must be the current existing ResumeTemplate print-HTML capture supplied
  * by Host/UI; source bytes and caller content binding are retained exactly.
@@ -187,7 +196,54 @@ export function createFinalExportRenderer(options: { chromium?: TrustedExportExe
       pins.set(spec.executablePath, { path: canonical, hash: actual, signature }); return { path: canonical, hash: actual };
     } catch (error) { if (error instanceof FinalExportRenderError) throw error; return fail("final_export_executable_unavailable"); }
   }
+  // Configuration only: never open documents or invoke Office. On Linux,
+  // having the binaries is not enough: containers may deny namespaces. Check
+  // the actual sandbox with a blank, pinned browser or an inert system command.
+  type Readiness = "not_configured" | "configured" | "unavailable";
+  const sandboxChecks = new Map<boolean, { until: number; status: Readiness }>();
+  async function inspectConfiguration(spec: TrustedExportExecutable | undefined, office: boolean): Promise<Readiness> {
+    if (!spec) return "not_configured";
+    if (closed) return "unavailable";
+    try {
+      const trusted = await executable(spec);
+      if (process.platform === "linux" && !office && process.getuid?.() === 0) return "unavailable";
+      const linuxCheck = process.platform === "linux" && !!spec.sha256;
+      const cached = sandboxChecks.get(office);
+      if (linuxCheck && cached && cached.until > Date.now()) return cached.status;
+      if (office || linuxCheck) {
+        const directory = await fs.realpath(await fs.mkdtemp(path.join(specifications.tempRoot ?? os.tmpdir(), "betterme-export-probe-")));
+        const env = renderEnvironment(directory);
+        try {
+          if (office) {
+            await fs.mkdir(path.join(directory, "input"), { mode: 0o700 });
+            const plan = await isolatedOfficePlan(spec, trusted.path, [], directory, env);
+            await fs.access(plan.command, fs.constants.X_OK);
+            if (plan.provider === "linux-bubblewrap") {
+              // Same network/mount isolation as conversion, no user input.
+              await promisify(execFile)(plan.command, [...plan.args.slice(0, -1), "/usr/bin/true"],
+                { cwd: directory, env, timeout: 2_000, maxBuffer: 4096, killSignal: "SIGKILL" });
+            }
+          } else {
+            const browser = await launchExportBrowser(directory, trusted.path, env, 5_000);
+            await browser.close();
+          }
+        } finally { await fs.rm(directory, { recursive: true, force: true }); }
+      }
+      if (linuxCheck) sandboxChecks.set(office, { until: Date.now() + 30_000, status: "configured" });
+      return closed ? "unavailable" : "configured";
+    } catch {
+      if (process.platform === "linux") sandboxChecks.set(office, { until: Date.now() + 3_000, status: "unavailable" });
+      return "unavailable";
+    }
+  }
+  let preflight: Promise<{ pdf: Readiness; docx: Readiness }> | undefined;
   return {
+    capabilities() {
+      return (preflight ??= (async () => ({
+        pdf: await inspectConfiguration(specifications.chromium, false),
+        docx: await inspectConfiguration(specifications.soffice, true),
+      }))().finally(() => { preflight = undefined; }));
+    },
     async render(input: FinalExportRenderInput): Promise<FinalExportRenderResult> {
       if (closed) fail("final_export_renderer_closed");
       if (processRendering) fail("final_export_renderer_busy");
@@ -206,11 +262,11 @@ export function createFinalExportRenderer(options: { chromium?: TrustedExportExe
         if (input.format === "docx") await inspectFinalDocx(sourceBytes, signal);
         const trusted = await executable(spec); await check();
         directory = await fs.realpath(await fs.mkdtemp(path.join(specifications.tempRoot ?? os.tmpdir(), "betterme-final-export-"))); await fs.chmod(directory, 0o700);
-        const env: NodeJS.ProcessEnv = { HOME: directory, USERPROFILE: directory, TMPDIR: directory, TMP: directory, TEMP: directory, PATH: "/usr/bin:/bin", LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", XDG_CACHE_HOME: path.join(directory, "cache"), XDG_CONFIG_HOME: path.join(directory, "config"), SAL_USE_VCLPLUGIN: "svp", SAL_DISABLE_OPENCL: "1" };
+        const env = renderEnvironment(directory);
         let pdfBytes: Buffer, renderer: FinalExportRenderResult["renderer"];
         if (input.format === "pdf") {
           let html: string; try { html = new TextDecoder("utf-8", { fatal: true }).decode(sourceBytes); } catch { return fail("final_export_html_invalid_utf8"); }
-          context = await chromium.launchPersistentContext(path.join(directory, "chromium-profile"), { executablePath: trusted.path, headless: true, chromiumSandbox: true, javaScriptEnabled: false, serviceWorkers: "block", acceptDownloads: false, bypassCSP: false, offline: true, viewport: { width: 794, height: 1123 }, deviceScaleFactor: 1, env: env as Record<string, string>, timeout: Math.min(maxActiveMs, 30_000), args: ["--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-default-apps", "--no-first-run", "--no-default-browser-check"] });
+          context = await launchExportBrowser(directory, trusted.path, env, Math.min(maxActiveMs, 30_000));
           await check(); let blocked = false;
           await context.route("**/*", route => { if (route.request().url().startsWith("data:")) return route.continue(); blocked = true; return route.abort("blockedbyclient"); });
           const page = context.pages()[0] ?? await context.newPage(); page.setDefaultTimeout(Math.min(maxActiveMs, 30_000));

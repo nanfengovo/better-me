@@ -22,11 +22,21 @@ export function createFinalExportHttp(options: {
   sendJson(res: ServerResponse, status: number, body: unknown): void;
 }) {
   return async (req: IncomingMessage, res: ServerResponse, pathname: string, access: StudioAccess): Promise<boolean> => {
-    if (pathname !== "/api/v1/agent/career-studio/layout/export") return false;
+    const route = "/api/v1/agent/career-studio/layout/export";
+    const preflight = pathname === route + "/capabilities";
+    if (!preflight && pathname !== route) return false;
     const controller = new AbortController();
     const abort = () => { if (!res.writableEnded) controller.abort(); };
     req.once("aborted", abort); res.once("close", abort);
     try {
+      if (preflight) {
+        if (req.method !== "GET") throw new StudioError("studio_method_denied", 405);
+        await options.studio.assertAccess(access);
+        const { pdf, docx } = await options.renderer?.capabilities() ?? { pdf: "not_configured", docx: "not_configured" };
+        await options.studio.assertAccess(access);
+        if (!res.destroyed && !res.writableEnded) options.sendJson(res, 200, { pdf, docx });
+        return true;
+      }
       if (req.method !== "POST") throw new StudioError("studio_method_denied", 405);
       const input = inputSchema.parse(await options.readBody(req));
       const context = await options.studio.getContext(input.contextId, access);

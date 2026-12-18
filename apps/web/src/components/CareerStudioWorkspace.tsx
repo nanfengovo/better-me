@@ -35,6 +35,8 @@ const tabs = [{ id: "committee", label: "多角色复核", detail: "01", icon: S
   { id: "spatial", label: "证据星图", detail: "04", icon: Orbit }, { id: "architecture", label: "面试白板", detail: "05", icon: Boxes }, { id: "harvest", label: "高光收件箱", detail: "06", icon: Telescope },
   { id: "forensics", label: "岗位取证", detail: "07", icon: ShieldCheck }, { id: "trust", label: "公开与隐私", detail: "08–10", icon: Share2 }, { id: "replay", label: "面试复盘与回放", detail: "11–12", icon: History }] as const;
 const client = createCareerStudioClient();
+const exportReadiness = z.enum(["not_configured", "configured", "unavailable"]);
+const exportCapabilities = z.object({ pdf: exportReadiness, docx: exportReadiness }).strict();
 const canonicalId = (value: string) => value.replace(/[^A-Za-z0-9_.:-]/g, "-").slice(0, 130) || "selected";
 const validDate = (value: string | undefined) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null;
 const skillList = (value: string) => [...new Set(value.split(/[,，]/).map(s => s.trim()).filter(Boolean))].slice(0, 100);
@@ -161,6 +163,8 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
     getCurrentBinding: getArchitectureBinding, getCurrentEvidence: getArchitectureEvidence, getCurrentRuntime: () => architectureRuntime.current }) : undefined, [context, runtime, scopedRequest, getArchitectureBinding, getArchitectureEvidence]);
   const layoutModel = useMemo(() => context && scope && runtime ? createCareerLayoutModelAdapter({ contextId: context.id, scope, runtime, getCurrentScope: getScope, getCurrentRuntime: () => runtime,
     request: async (body, signal) => { const result = z.object({ output: z.unknown(), contextId: z.string(), inputHash: z.string(), runtime: z.object({ model: z.string(), modelDigest: z.string() }).passthrough(), adopted: z.literal(false) }).parse(await scopedRequest("/model", body, signal)); return { ...result, output: result.output }; }, reviewUsesFreshContext: true }) : undefined, [context, scope, runtime, getScope, scopedRequest]);
+  const probeFinalExport = useCallback(async (signal: AbortSignal) =>
+    exportCapabilities.parse(await scopedRequest("/layout/export/capabilities", undefined, signal)), [scopedRequest]);
   const finalExporter = useMemo(() => context ? async (request: CareerLayoutFinalExportRequest) => {
     const { createCareerFinalExporter } = await import("../services/career-final-export");
     return createCareerFinalExporter({ contextId: context.id, request: scopedRequest, getCurrentScope: getScope })(request);
@@ -211,7 +215,7 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
       return receipt;
     } finally { finishAdoption(adoptionToken); }
   };
-  const createContext = async () => {
+  const createContext = async (layoutOnly = false) => {
     const creationLease = captureIdentityLease(), creationSignal = lifetime.current.signal;
     lease.current = creationLease; creationLease.assert(); sessionGeneration.current++;
     const originalFingerprint = props.sourceFingerprint, originalResume = props.resumeId, originalWorkspace = props.workspaceKey;
@@ -219,19 +223,21 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
       creationLease.assert();
       if (creationSignal.aborted || latest.current.sourceFingerprint !== originalFingerprint || latest.current.resumeId !== originalResume || latest.current.workspaceKey !== originalWorkspace) throw new Error("创建期间原稿或授权变化，未保留旧授权。");
     };
-    const jobs = library.filter(j => jobIds.includes(j.id)).map(j => ({ id: canonicalId(j.id), title: j.title, company: j.company, description: j.description.slice(0, 50_000), sourceUrl: /^https?:\/\//.test(j.sourceUrl) ? j.sourceUrl : null,
+    const jobs = layoutOnly ? [] : library.filter(j => jobIds.includes(j.id)).map(j => ({ id: canonicalId(j.id), title: j.title, company: j.company, description: j.description.slice(0, 50_000), sourceUrl: /^https?:\/\//.test(j.sourceUrl) ? j.sourceUrl : null,
       platform: j.sourcePlatform || "manual", capturedAt: validDate(j.collectedAt) ?? new Date().toISOString(), firstSeenAt: validDate(j.firstDiscoveredAt), lastSeenAt: validDate(j.lastVerifiedAt), publishedAt: validDate(j.sourcePublishedAt),
       availability: j.lastVerificationMethod === "source-read" && j.lastVerifiedAt ? j.status === "open" ? "active" as const : j.status === "closed" ? "closed" as const : "unknown" as const : "unknown" as const,
       verifiedAt: j.lastVerificationMethod === "source-read" ? validDate(j.lastVerifiedAt) : null, skillIds: skillList(jobSkills[j.id] ?? ""), salaryText: j.salaryText,
       ...parseCareerJobObservation(jobObservations[j.id] ?? emptyCareerJobObservation(), skillList(jobSkills[j.id] ?? "")) }));
-    const result = await client.context({ workspaceKey: canonicalId(props.workspaceKey), resumeId: canonicalId(props.resumeId), sourceFingerprint: originalFingerprint, claims: claims.filter(c => selected.includes(c.id)), jobs, consent: true });
+    const result = await client.context({ workspaceKey: canonicalId(props.workspaceKey), resumeId: canonicalId(props.resumeId), sourceFingerprint: originalFingerprint, claims: layoutOnly ? [] : claims.filter(c => selected.includes(c.id)), jobs, consent: true });
     try {
       assertCreationCurrent();
-      await client.request("/runtime/select", { contextId: result.context.id, runtime, consent: true }, creationSignal);
+      if (!layoutOnly) await client.request("/runtime/select", { contextId: result.context.id, runtime, consent: true }, creationSignal);
       // Pinning is a separate asynchronous boundary. A source/owner change may
       // have happened while no active context existed for the invalidation effect.
       assertCreationCurrent();
-      lifetime.current.abort(); lifetime.current = new AbortController(); ownLayoutSave.current = undefined; setOperations({}); setContext(result.context); setNotice("已创建限时只读快照。本地模型固定，修改原稿后须重新授权。");
+      lifetime.current.abort(); lifetime.current = new AbortController(); ownLayoutSave.current = undefined; setOperations({}); setContext(result.context);
+      if (layoutOnly) { setRuntime(undefined); setTab("layout"); }
+      setNotice(layoutOnly ? t("仅检查排版，未调用模型。生成最终文件前会另行征求同意。", "Layout only. No model was called. File generation requires separate permission.") : "已创建限时只读快照。本地模型固定，修改原稿后须重新授权。");
     } catch (cause) {
       try { creationLease.assert(); await client.request("/context/revoke", { contextId: result.context.id }); } catch { /* A retired identity must not send its context under a new owner. */ }
       throw cause;
@@ -249,7 +255,12 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
   return <div className="career-studio" data-testid="career-studio" hidden={isInactive} aria-hidden={isInactive || undefined}><header className="cs-header"><div><h1>{t("演练与证据", "Practice & evidence")}</h1><p>{t("基于简历经历与目标岗位开展模拟演练、项目复盘与证据沉淀。", "Run structured practice, project reviews and evidence collection around your material.")}</p></div></header>
     {notice && <p className="cs-notice" role="status">{notice}</p>}{error && <p className="cs-error" role="alert">{error}</p>}
     {!context ? <section className="cs-setup" aria-label={t("选择本次资料和权限", "Choose material and permissions")}>
-      <div className="cs-setup-intro"><h2>{t("选择本次范围", "Choose this session's scope")}</h2><p>{t("按步骤选择模型与材料，建立限时只读演练范围。", "Choose a local model and material to create a read-only practice scope.")}</p></div>
+      <div className="cs-setup-intro"><h2>{t("选择本次范围", "Choose this session's scope")}</h2><p>{t("按步骤选择模型与材料，建立限时只读演练范围。", "Choose a local model and material to create a read-only practice scope.")}</p>
+        <button type="button" disabled={busy || !props.sourceFingerprint} onClick={() => void run(() => createContext(true))}>
+          <ScanLine size={16} />{t("仅检查排版，不调用模型", "Check layout without a model")}
+        </button>
+        <small>{t("点击仅向服务端登记工作区、简历编号和版本指纹，有效期 30 分钟。不发送简历正文或岗位。", "This registers only workspace, resume ID and revision for 30 minutes. No resume or job text is sent.")}</small>
+      </div>
       <div className={`cs-step-card bm-spotlight-card bm-card-pattern-dots${activeStep === 1 ? " bm-gradient-border" : ""}`} onPointerMove={handleStudioSpotlightMove} onPointerLeave={handleStudioSpotlightLeave}>
         <div className="cs-step-head"><span className="cs-icon-well bm-icon-well" aria-hidden="true"><Cpu size={20} strokeWidth={1.75} /></span><div><h3>{t("1 · 选择模型", "1 · Choose a model")}</h3><p>{runtime ? `${runtime.model}` : t("先读取已安装的本机模型，再明确选择一个。", "Load installed local models, then select one explicitly.")}</p></div></div>
         <hr className="cs-glow-divider bm-glow-divider" aria-hidden="true" />
@@ -267,11 +278,11 @@ export function CareerStudioWorkspace(props: CareerStudioWorkspaceProps) {
         {missingSetup.length > 0 && <div id="career-setup-missing" className="workspace-notice" role="status"><ul>{missingSetup.map(item => <li key={item}>{item}</li>)}</ul></div>}
         <label className="cs-check"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />{t("同意创建当前账号30分钟的冻结内容快照，供下面明确发起的分析使用；不授权自动投递、发布或事实写入", "Create a 30-minute frozen snapshot for explicitly requested analysis. This does not authorize applications, publishing or fact changes.")}</label><button type="button" className="cs-primary" aria-describedby={missingSetup.length ? "career-setup-missing" : undefined} disabled={missingSetup.length > 0} onClick={() => void run(createContext)}>{busy ? <Loader2 size={16} className="animate-spin" /> : <ShieldCheck size={16} />}{t("建立本次演练范围", "Create this practice scope")}</button>
       </div>
-    </section> : <><div className="cs-snapshot-bar"><div><strong>{t("只读快照已锁定", "Read-only snapshot locked")}</strong><span>{t(`${context.claims.length}句 · ${context.jobs.length}岗`, `${context.claims.length} entries · ${context.jobs.length} jobs`)} · {runtime?.model} · {context.sourceFingerprint.slice(0, 12)} · {t(`${new Date(context.expiresAt).toLocaleTimeString()}到期`, `Expires ${new Date(context.expiresAt).toLocaleTimeString()}`)}</span></div><button type="button" onClick={invalidate}>{t("撤销本次范围并重新选择", "Revoke scope and choose again")}</button></div><nav className="cs-tabs" aria-label={t("职业实验能力", "Career practice tools")}>{tabs.map(({ id, label, icon: Icon }) => <button type="button" key={id} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}><Icon size={17} /><span>{t(label, { committee: "Multi-role review", simulation: "Skill practice", layout: "Layout", spatial: "Evidence map", architecture: "Whiteboard", harvest: "Evidence inbox", forensics: "Job research", trust: "Privacy", replay: "Interview review & replay" }[id])}</span></button>)}</nav><main className="cs-content" key={context.id}>
+    </section> : <><div className="cs-snapshot-bar"><div><strong>{t("只读快照已锁定", "Read-only snapshot locked")}</strong><span>{t(`${context.claims.length}句 · ${context.jobs.length}岗`, `${context.claims.length} entries · ${context.jobs.length} jobs`)} · {runtime?.model ?? t("仅排版", "Layout only")} · {context.sourceFingerprint.slice(0, 12)} · {t(`${new Date(context.expiresAt).toLocaleTimeString()}到期`, `Expires ${new Date(context.expiresAt).toLocaleTimeString()}`)}</span></div><button type="button" onClick={invalidate}>{t("撤销本次范围并重新选择", "Revoke scope and choose again")}</button></div><nav className="cs-tabs" aria-label={t("职业实验能力", "Career practice tools")}>{tabs.filter(item => runtime || item.id === "layout").map(({ id, label, icon: Icon }) => <button type="button" key={id} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}><Icon size={17} /><span>{t(label, { committee: "Multi-role review", simulation: "Skill practice", layout: "Layout", spatial: "Evidence map", architecture: "Whiteboard", harvest: "Evidence inbox", forensics: "Job research", trust: "Privacy", replay: "Interview review & replay" }[id])}</span></button>)}</nav><main className="cs-content" key={context.id}>
       {runtime && ["committee", "simulation", "forensics", "spatial"].includes(tab) && <CareerAnalysisPanel key={tab} kind={tab as "committee" | "simulation" | "forensics" | "spatial"} context={context} runtime={runtime} request={scopedRequest} operation={operations[tab === "spatial" ? "badge" : tab]} onOperation={onOperation} claimTargets={targets} onApplyWording={props.onApplyWording} committeeAttempt={committeeAttempt} onCommitteeAttempt={onCommitteeAttempt}
         spatialBinding={{ ownerId: context.ownerId, sessionGeneration: sessionGeneration.current, contextId: context.id, revision: context.sourceFingerprint }} getSpatialBinding={() => { const current = getScope(), ctx = contextRef.current; if (!ctx) throw new Error("星图授权已失效。"); return { ownerId: current.ownerId, sessionGeneration: current.sessionGeneration, contextId: ctx.id, revision: current.revision }; }} />}
       {tab === "harvest" && runtime && <CareerEvidenceInbox runtime={runtime} request={scopedRequest} onAdoptEvidence={props.onAdoptEvidence ? adoptEvidence : undefined} />}
-      {tab === "layout" && scope && layoutSource.current && <CareerLayoutPanel resume={layoutSource.current.resume} scope={scope} getCurrentScope={getScope} model={layoutModel} onAdopt={props.onAdoptLayout ? adoptLayout : undefined} exportFinalArtifact={finalExporter} finalOperationTimeoutMs={120_000} />}
+      {tab === "layout" && scope && layoutSource.current && <CareerLayoutPanel resume={layoutSource.current.resume} scope={scope} getCurrentScope={getScope} model={layoutModel} onAdopt={runtime && props.onAdoptLayout ? adoptLayout : undefined} exportFinalArtifact={finalExporter} probeFinalExport={probeFinalExport} finalOperationTimeoutMs={120_000} />}
       {tab === "architecture" && architectureBinding && <CareerArchitectureLab binding={architectureBinding} getCurrentBinding={getArchitectureBinding} evidence={architectureEvidence.current?.evidence ?? []}
         importEvidence={architecture && operations.committee?.status === "completed" ? (binding, signal) => architecture.importEvidence(binding, operations.committee!.id, signal) : undefined}
         onEvidenceInventoryChanged={updateArchitectureEvidence} interviewer={architecture?.interview} storage={architecture?.storage} onExport={artifact => { const blob = new Blob([artifact.text], { type: artifact.mime }), url = URL.createObjectURL(blob), anchor = document.createElement("a"); anchor.href = url; anchor.download = artifact.filename; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }} />}

@@ -21,3 +21,14 @@ export function careerExportRendererFromEnvironment(environment: NodeJS.ProcessE
   }
   return createFinalExportRenderer({ chromium, soffice, maxInputBytes: 8_000_000, maxPdfBytes: 8_000_000, maxActiveMs: 115_000 });
 }
+
+/** A hosted service must never inherit a developer's implicit first-use trust.
+ * Opt in only to explicitly pinned executables; bad configuration disables
+ * export, not the Agent Host. Never include operator paths in client replies. */
+export function hostedCareerExportRendererFromEnvironment(environment: NodeJS.ProcessEnv = process.env) {
+  if (environment.BETTERME_HOSTED_CAREER_EXPORT !== "1") return undefined;
+  if ((environment.BETTERME_CAREER_EXPORT_CHROMIUM && !environment.BETTERME_CAREER_EXPORT_CHROMIUM_SHA256)
+    || (environment.BETTERME_CAREER_EXPORT_SOFFICE && !environment.BETTERME_CAREER_EXPORT_SOFFICE_SHA256)) return undefined;
+  try { return careerExportRendererFromEnvironment(environment); }
+  catch { return undefined; }
+}

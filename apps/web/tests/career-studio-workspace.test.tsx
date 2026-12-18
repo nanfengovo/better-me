@@ -289,3 +289,32 @@ test("StrictMode does not allow a pending runtime pin to activate an abandoned c
   await waitFor(() => calls.some(call => call.route === "/context/revoke" && call.body.contextId === "context-ui"));
   assert.equal(win.document.body.textContent!.includes("只读快照已锁定"), false); assert.equal(calls.some(call => call.route === "/committee/start"), false);
 });
+
+test("layout-only preflight does not send resume text, dispatch a model, or offer unconfigured file checks", async () => {
+  const base = basicTransport();
+  let config: unknown = { pdf: "configured", docx: "not_configured" };
+  transport = async call => call.route === "/layout/export/capabilities" ? config : base(call);
+  await mounted();
+  await click(/^仅检查排版/);
+  assert.deepEqual(calls.map(call => call.route), ["/context/create", "/layout/export/capabilities"]);
+  assert.deepEqual(calls[0]!.body.claims, []); assert.deepEqual(calls[0]!.body.jobs, []);
+  assert.equal(JSON.stringify(calls).includes(claimText), false);
+  assert.equal(calls[1]!.method, "GET"); assert.deepEqual(calls[1]!.body, {});
+  assert.equal(win.document.querySelectorAll(".cs-tabs button").length, 1);
+  assert.match(win.document.body.textContent ?? "", /DOCX 未配置/);
+  assert.equal(button(/^生成并检查PDF$/).disabled, true);
+  await check(/允许本次调用接入的受信导出器/);
+  assert.equal(button(/^生成并检查PDF$/).disabled, false);
+  assert.equal(button(/^生成并检查DOCX$/).disabled, true);
+  config = { pdf: "unavailable", docx: "not_configured" };
+  await click(/^重新检测导出器$/);
+  assert.equal(button(/^生成并检查PDF$/).disabled, true);
+  assert.match(win.document.body.textContent ?? "", /PDF 暂不可用/);
+  config = { pdf: true, docx: "configured" };
+  await click(/^重新检测导出器$/);
+  assert.match(win.document.body.textContent ?? "", /无法确认导出器状态/);
+  assert.equal(button(/^生成并检查DOCX$/).disabled, true);
+  assert.ok(!calls.some(call => call.route === "/layout/export"));
+  await click(/^撤销本次范围/);
+  assert.ok(button(/^建立本次演练范围$/).disabled);
+});
