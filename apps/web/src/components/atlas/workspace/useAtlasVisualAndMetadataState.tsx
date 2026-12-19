@@ -225,7 +225,7 @@ export function AtlasTopHarvestBanners(p: {
   sourceSearching: boolean;
   harvestCancelled: boolean;
   harvestFailed: boolean;
-  cancelSourceSearch: () => void;
+  cancelSourceSearch?: () => void;
   embeddedRecruitment: boolean;
   openHarvestLogin: () => void;
   canActOnHarvestRecovery: boolean;

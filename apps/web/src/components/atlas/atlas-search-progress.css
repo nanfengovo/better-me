@@ -93,3 +93,21 @@
 }
 html[data-reduce-motion="true"] :is(.atlas-acquisition, .atlas-acquisition *, .atlas-acquisition *::before, .atlas-acquisition *::after),
 .os-desktop[data-reduced-motion="true"] :is(.atlas-acquisition, .atlas-acquisition *, .atlas-acquisition *::before, .atlas-acquisition *::after) { animation: none !important; transition: none !important; }
+
+.atlas-acquisition.is-inline { flex: 0 0 auto; min-width: 0; margin: 0 0 9px; animation: none; box-shadow: none; }
+.atlas-acquisition.is-inline .atlas-acquisition-heading { padding: 8px 12px; gap: 9px; }
+.atlas-acquisition.is-inline .atlas-acquisition-radar { flex-basis: 26px; height: 26px; }
+.atlas-acquisition.is-inline.is-busy .atlas-acquisition-radar::before { inset: 6px; }
+.atlas-acquisition.is-inline.is-busy .atlas-acquisition-radar::after { inset: 11px; }
+.atlas-acquisition.is-inline .atlas-acquisition-heading-actions { gap: 6px; }
+.atlas-acquisition.is-inline .atlas-acquisition-heading-actions > button { min-height: 30px; font-size: 11px; }
+.atlas-acquisition.is-inline .atlas-acquisition-cancel {
+  color: var(--acquisition-warning);
+  border: 1px solid color-mix(in srgb, var(--acquisition-warning) 38%, var(--color-line));
+}
+.atlas-acquisition.is-inline .atlas-acquisition-explanation { padding: 4px 12px 6px; }
+.atlas-acquisition.is-inline .atlas-acquisition-sources { max-height: min(32vh, 260px); }
+@media (max-width: 540px) {
+  .atlas-acquisition.is-inline .atlas-acquisition-heading-actions { padding-left: 0; justify-content: flex-start; flex-wrap: wrap; }
+  .atlas-acquisition.is-inline .atlas-acquisition-heading-actions > button { min-height: 40px; }
+}

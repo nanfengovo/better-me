@@ -89,6 +89,8 @@ export type JobApplicationOptions = {
   jobWatchDatabasePath?: string;
   adapters?: readonly SourceAdapter[];
   transport?: SourceTransport;
+  /** Host-only test seam; leaves the HTTP deadline time to deliver a durable receipt. */
+  sourceSyncDeadline?: () => AbortSignal;
   now?: () => string;
   resolveQueryOptions?: (context: ToolHandlerContext) => QueryOptions | Promise<QueryOptions>;
   /** Host-only dependency; tool requests cannot select a provider, file or endpoint. */
@@ -289,7 +291,19 @@ export function createJobApplication(options: JobApplicationOptions) {
         context.signal.addEventListener("abort", forwardAbort, { once: true });
         if (context.signal.aborted) controller.abort();
         running.set(run.runId, controller);
-        const syncContext: ToolHandlerContext = { ...context, signal: controller.signal, throwIfCancelled: () => { context.throwIfCancelled(); if (controller.signal.aborted) throw new ToolError("cancelled"); } };
+        // Finish the source before the HTTP/worker budget expires. A disconnect
+        // or explicit stop is still cancellation; this deadline is a final
+        // source timeout, with a durable receipt and already projected pages.
+        const sourceDeadline = options.sourceSyncDeadline?.() ?? AbortSignal.timeout(90_000);
+        const syncContext: ToolHandlerContext = {
+          ...context,
+          signal: AbortSignal.any([controller.signal, sourceDeadline]),
+          throwIfCancelled: () => {
+            context.throwIfCancelled();
+            if (controller.signal.aborted) throw new ToolError("cancelled");
+            if (sourceDeadline.aborted) throw new ToolError("timeout");
+          },
+        };
         const summary: PublicRunSummary = { added: 0, changed: 0, unchanged: 0, records: 0, pages: 0, leads: 0, partial: false };
         const confirmedJobIds = new Set<string>();
         const summarize = (): PublicRunSummary => ({ ...summary, ...(confirmedJobIds.size ? { confirmedJobIds: [...confirmedJobIds] } : {}) });
@@ -405,7 +419,7 @@ export function createJobApplication(options: JobApplicationOptions) {
           const finished = await repository.finishRun(run.runId, { actorScope: context.actorScope, status: summary.partial ? "partial" : "completed", summary: summarize() });
           return { run: finished, localFilters: input.scope, warnings: [...new Set(warnings)].slice(0, 100) };
         } catch (error) {
-          const failure = mappedError(error);
+          const failure = sourceDeadline.aborted && !controller.signal.aborted ? new ToolError("timeout") : mappedError(error);
           const current = await repository.getRun(run.runId);
           if (!current) throw failure;
           if (["cancelled", "superseded"].includes(current.status)) return { run: current, localFilters: input.scope, warnings: [failure.code], sourceError: { code: failure.code } };

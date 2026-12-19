@@ -94,7 +94,7 @@ test("partial timeout stays visible in the compact outcome and source details ca
   assert.match(dom.document.querySelector('.atlas-acquisition-explanation')!.textContent!, /原始返回条数不是关键词命中数/);
   const list = dom.document.querySelector<HTMLUListElement>('.atlas-acquisition-sources')!;
   assert.equal(list.hidden, true);
-  const toggle = dom.document.querySelector<HTMLButtonElement>('button[aria-controls="atlas-acquisition-details"]')!;
+  const toggle = dom.document.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded]')!;
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   await act(async () => toggle.click());
   assert.equal(list.hidden, false); assert.equal(toggle.getAttribute('aria-expanded'), 'true');
@@ -127,7 +127,7 @@ test("all sources with confirmed DNS failures show no partial success and a usab
   assert.match(dom.document.querySelector('[role="status"]')!.textContent!, /全部来源读取失败/);
   assert.doesNotMatch(dom.document.body.textContent!, /仅完成部分读取|结构变化|没有匹配/);
   assert.match(dom.document.querySelector(".atlas-acquisition-summary")!.textContent!, /域名解析失败.*DNS.*重试/);
-  await act(async () => dom.document.querySelector<HTMLButtonElement>('button[aria-controls="atlas-acquisition-details"]')!.click());
+  await act(async () => dom.document.querySelector<HTMLButtonElement>('button[aria-controls][aria-expanded]')!.click());
   assert.match(dom.document.querySelector(".atlas-acquisition-sources")!.textContent!, /域名解析失败.*DNS.*重试/);
   assert.equal(dom.document.querySelectorAll(".atlas-acquisition-notices li").length, 2, "one diagnosis per source, not repeated as a warning");
   const { parseAtlasSourceSearchBanner } = await import("../src/components/atlas/harvest-issue-presentation.ts");
@@ -138,4 +138,47 @@ test("all sources with confirmed DNS failures show no partial success and a usab
   assert.doesNotMatch(mixed?.summary ?? "", /DNS/);
   assert.match(mixed!.items[0]!.reason, /DNS/);
   assert.match(parseAtlasSourceSearchBanner("Hudl：dns-error", "en")!.items[0]!.reason, /DNS/);
+});
+
+test("missing source receipts and incomplete refresh offer read-only reconciliation without duplicate notes", async () => {
+  const { parseAtlasSourceSearchBanner, INDEX_REFRESH_NEEDED } = await import("../src/components/atlas/harvest-issue-presentation.ts");
+  const banner = parseAtlasSourceSearchBanner(`ABB：client-receipt-timeout；Bosch：client-receipt-timeout；${INDEX_REFRESH_NEEDED}；${INDEX_REFRESH_NEEDED}`)!;
+  assert.equal(banner.refreshIndexFirst, true);
+  assert.equal(banner.items.length, 2);
+  assert.equal(banner.notes.length, 1);
+  assert.match(banner.subtitle!, /先重新读取索引/);
+  assert.ok(banner.items.every(x=>x.code === "client-receipt-timeout"));
+  assert.equal(parseAtlasSourceSearchBanner("普通来源：timeout")?.refreshIndexFirst, false);
+});
+
+test("main collection panel reveals live source details and offers a single Stop action", async () => {
+  let stops = 0, checks = 0;
+  const sources = [
+    state("running", { status: "running", settled: false }),
+    state("queued", { status: "queued", settled: false }),
+  ];
+  const props = { inline: true, onCancel: () => { stops++; }, onCheckIndex: () => { checks++; } };
+  await render({ ...props, busy: true, progress: { sources, total: 2, settled: 0, running: 1, queued: 1, cancelled: false } });
+  const list = dom.document.querySelector<HTMLUListElement>(".atlas-acquisition-sources")!;
+  const details = dom.document.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  const stop = dom.document.querySelector<HTMLButtonElement>(".atlas-acquisition-cancel")!;
+  assert.equal(stop.textContent, "停止采集");
+  assert.equal(list.hidden, true, "the main map stays compact");
+  assert.equal(details.getAttribute("aria-controls"), list.id);
+  await act(async () => details.click());
+  assert.equal(list.hidden, false);
+  assert.match(list.textContent!, /正在读取/);
+  assert.match(list.textContent!, /排队等待/);
+  await act(async () => stop.click());
+  assert.equal(stops, 1);
+  await render({ ...props, busy: false, progress: { sources: [
+    state("running", { status: "cancelled", outcomeUnknown: true }), state("queued", { status: "cancelled" }),
+  ], total: 2, settled: 2, running: 0, queued: 0, cancelled: true } });
+  assert.equal(dom.document.querySelector(".atlas-acquisition-cancel"), null);
+  assert.match(list.textContent!, /待核对回执/);
+  assert.match(list.textContent!, /已取消等待/);
+  const check = [...dom.document.querySelectorAll("button")].find(button => button.textContent === "重新读取索引")!;
+  await act(async () => check.click());
+  assert.equal(checks, 1);
+  assert.equal(stops, 1);
 });

@@ -31,14 +31,14 @@ function context(key?: string, signal = new AbortController().signal): TrustedTo
 }
 function value<T = any>(result: ToolResult<any>): T { assert.equal(result.ok, true, JSON.stringify(result)); return result.value as T; }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((done) => { resolve = done; }); return { promise, resolve }; }
-async function fixture(handler: SourceAdapter["list"], transport?: SourceTransport) {
+async function fixture(handler: SourceAdapter["list"], transport?: SourceTransport, sourceSyncDeadline?: () => AbortSignal) {
   const directory = await mkdtemp(join(tmpdir(), "better-me-app-test-"));
   const path = join(directory, "test.sqlite");
   const repository = openJobRepository(path, { now: () => at });
   await repository.registerSource(source, { actorScope: "local-owner", idempotencyKey: "seed" });
   const adapter: SourceAdapter = { adapterId: source.adapterId, version: "1", capabilities: ["list-jobs"], remoteFilters: [], entityTypes: ["job-posting", "discovery-lead", "recruitment-campaign"], list: handler };
-  let application = createJobApplication({ repository, adapters: [adapter], now: () => at, transport });
-  return { directory, path, repository, adapter, get application() { return application; }, async restartApplication() { await application.shutdown(); application = createJobApplication({ repository, adapters: [adapter], now: () => at, transport }); },
+  let application = createJobApplication({ repository, adapters: [adapter], now: () => at, transport, sourceSyncDeadline });
+  return { directory, path, repository, adapter, get application() { return application; }, async restartApplication() { await application.shutdown(); application = createJobApplication({ repository, adapters: [adapter], now: () => at, transport, sourceSyncDeadline }); },
     async close() { await application.shutdown(); repository.close(); await rm(directory, { recursive: true, force: true }); } };
 }
 
@@ -671,4 +671,43 @@ test("Greenhouse keyword continuation never reclassifies resolved postings as un
     const finalSnapshot = await repository.readSnapshot();
     assert.equal(finalSnapshot.jobs.length, 1, "unread/known-excluded excerpts did not enter the filtered index");
   } finally { await close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("source deadline returns a durable partial HTTP receipt before the client disconnects", async () => {
+  const deadline = new AbortController();
+  let reads = 0;
+  const f = await fixture(async request => {
+    reads++;
+    if (!request.cursor) return page(request, [record("deadline-kept")], "second-page");
+    // Stop during the second source read without cancelling the HTTP caller.
+    deadline.abort(new DOMException("Synthetic source deadline", "TimeoutError"));
+    request.context.signal.throwIfAborted();
+    throw new Error("The source deadline must abort adapter work");
+  }, undefined, () => deadline.signal);
+  const token = "synthetic-source-deadline-token-1234567890";
+  const server = createJobHttpServer({ registry: f.application.registry, token, allowedOrigins: ["http://localhost:5173"], port: 0 });
+  try {
+    const address = await server.listen();
+    const url = `${address.url}/api/v1/sources/${source.sourceId}/sync`;
+    async function sync() {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": "source-deadline" },
+        body: JSON.stringify({ scope, maxPages: 3 }),
+      });
+      assert.equal(response.status, 200);
+      return value(await response.json() as ToolResult);
+    }
+    const result = await sync();
+    assert.equal(result.run.status, "partial");
+    assert.equal(result.run.summary.pages, 1);
+    assert.equal(result.run.summary.added, 1);
+    assert.equal(result.run.summary.errorCode, "timeout");
+    assert.equal(result.sourceError.code, "timeout");
+    const replay = await sync();
+    assert.equal(replay.run.runId, result.run.runId);
+    assert.equal(replay.sourceError.code, "timeout");
+    assert.equal(reads, 2, "re-reading the same receipt never calls the source again");
+    assert.equal((await f.repository.readSnapshot()).jobs.length, 1);
+  } finally { await server.close(); await f.close(); }
 });

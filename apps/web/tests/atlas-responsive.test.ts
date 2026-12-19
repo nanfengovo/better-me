@@ -95,7 +95,26 @@ test("Atlas responds to embedded window and split pane widths", { timeout: 30_00
               const target = document.elementFromPoint(x + width / 2, y + height / 2);
               return { name: node.className || node.tagName, x, y, right, bottom: y + height, clickable: node.contains(target) };
             }));
-          assert.equal(controls.length, layout === "narrow" ? 6 : mode === "global" ? 8 : 7);
+          assert.ok(await workspace.getByRole("textbox", { name: "搜索地图岗位", exact: true }).isVisible());
+          assert.ok(await workspace.getByRole("button", { name: "采集新岗位", exact: true }).isVisible());
+          assert.ok(await workspace.getByRole("button", { name: layout === "narrow" ? "筛选" : "筛选与设置", exact: true }).isVisible());
+          const operations = workspace.locator(".atlas-operations-menu");
+          await operations.locator("summary").click();
+          for (const name of ["全网平台", "招聘账号", "对话寻岗", "按简历发现官网岗位"]) {
+            await operations.getByRole("button", { name, exact: true }).click({ trial: true });
+          }
+          await operations.locator("summary").click();
+          if (layout !== "narrow") assert.ok(await workspace.getByRole("combobox", { name: "工作市场", exact: true }).isVisible());
+          if (mode === "global" && layout !== "narrow") {
+            assert.ok(await workspace.getByRole("combobox", { name: "工作国家或地区", exact: true }).isVisible());
+            assert.ok(await workspace.getByRole("textbox", { name: "工作城市或地区关键词", exact: true }).isVisible());
+          }
+          if (mode === "domestic" && layout !== "narrow") {
+            const region = workspace.locator(".atlas-region-menu");
+            await region.locator("summary").click();
+            await region.getByRole("combobox", { name: "工作省份", exact: true }).click({ trial: true });
+            await region.locator("summary").click();
+          }
           for (const control of controls) {
             assert.ok(control.clickable && control.x >= 0 && control.right <= width, `${mode} ${width}px ${JSON.stringify(control)}`);
           }
@@ -110,6 +129,15 @@ test("Atlas responds to embedded window and split pane widths", { timeout: 30_00
           if (layout === "narrow") {
             const menu = workspace.locator(".atlas-mobile-region");
             await menu.locator("summary").click();
+            assert.ok(await menu.getByRole("combobox", { name: "工作市场", exact: true }).isVisible());
+            if (mode === "global") {
+              assert.ok(await menu.getByRole("combobox", { name: "工作国家或地区", exact: true }).isVisible());
+              assert.ok(await menu.getByRole("textbox", { name: "工作城市或地区关键词", exact: true }).isVisible());
+            } else {
+              for (const name of ["工作省份", "工作城市", "工作区县"]) {
+                assert.ok(await menu.getByRole("combobox", { name, exact: true }).isVisible());
+              }
+            }
             const fieldWidths = await menu.locator("select:visible, input:visible")
               .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
             assert.ok(fieldWidths.length >= 2 && fieldWidths.every(width => width >= 180),

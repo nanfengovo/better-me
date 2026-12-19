@@ -54,8 +54,6 @@ export interface AtlasResultsAsidePaneProps {
   canActOnHarvestRecovery: boolean;
   discardHarvestRecovery: () => Promise<void>;
   sourceSearching: boolean;
-  onCancelSourceSearch: () => void;
-  configuredProgress?: { settled: number; total: number };
   stoppingHarvest: boolean;
   querying: boolean;
   data: AtlasDataset | null;
@@ -296,16 +294,8 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
             </button>
           )}
           {nearbySelection && <button type="button" className="atlas-city-clear-btn" onClick={() => setNearbySelection(undefined)}>清除附近办公点筛选</button>}
-          {activeLiveHarvest && (stoppingHarvest
-            ? <span role="status" className="atlas-small">正在停止采集…</span>
-            : sourceSearching ? <>
-              {p.configuredProgress && <span className="atlas-small" role="status">{p.configuredProgress.settled < p.configuredProgress.total
-                ? `配置来源已结束 ${p.configuredProgress.settled} / ${p.configuredProgress.total}`
-                : "正在刷新配置来源索引…"}</span>}
-              <button type="button" className="atlas-city-clear-btn" onClick={p.onCancelSourceSearch}>{p.configuredProgress ? "停止等待" : "停止采集"}</button>
-            </> : <button type="button" className="atlas-city-clear-btn" onClick={refreshPlatform}>{canPreviewPlatformCapture ? "重新实时抓取" : t("查看原站搜索", "View platform links")}</button>)}
-          {!activeLiveHarvest && sourceSearching && !stoppingHarvest && (
-            <button type="button" className="atlas-city-clear-btn" onClick={p.onCancelSourceSearch}>停止等待</button>
+          {activeLiveHarvest && !stoppingHarvest && !sourceSearching && (
+            <button type="button" className="atlas-city-clear-btn" onClick={refreshPlatform}>{canPreviewPlatformCapture ? "重新实时抓取" : t("查看原站搜索", "View platform links")}</button>
           )}
           <span className="atlas-query-progress-slot" aria-hidden="true">{querying && !showLiveCardList && <Loader2 size={16} className="animate-spin text-emerald-500" />}</span>
           {bucket && (

@@ -3,6 +3,7 @@ import type { AtlasDataset } from "@better-me/opportunities";
 import { readPlatformCollectionCapabilities, type PlatformCollectionCapabilities } from "../../../lib/platform-search-client";
 import { readRuntimeConnection } from "../../../lib/runtime-connection";
 import { checkAtlasHostedHealth, runAtlasSourceSearch, watchAtlasHostedHealth, type AtlasAggregateProgress, type AtlasAggregateSource } from "../aggregate-search";
+import { interactiveAtlasSourceConcurrency } from "../interactive-collection-budget";
 import { countryName } from "../atlas-filter-presets";
 import { formatLivePlatformNotice } from "../atlas-live-harvest-notice";
 import type { createAtlasSearchPlan } from "../atlas-search-plan";
@@ -10,7 +11,7 @@ import type { AtlasDataMode } from "../connection-session";
 import { finishedProviderRead, type HarvestCheckpoint, type HarvestProvider, type HarvestRunInput } from "../harvest-checkpoint";
 import { executeOpportunityHarvestChainedPipeline, type ClientPipelineProgress } from "../harvest-pipeline";
 import { mergeLiveCommitTotals, toHarvestProgressState, type HarvestProgressState } from "../harvest-progress-presentation";
-import { formatAtlasSourceDetailProgress, HOSTED_COLLECTION_ACCESS, HOSTED_COLLECTION_OUTAGE } from "../harvest-issue-presentation";
+import { formatAtlasSourceDetailProgress, HOSTED_COLLECTION_ACCESS, HOSTED_COLLECTION_OUTAGE, INDEX_REFRESH_NEEDED } from "../harvest-issue-presentation";
 import { harvestMarketScope } from "../harvest-scope";
 import type { LivePlatformImportSummary } from "../live-platform-auto-import";
 import {
@@ -411,7 +412,7 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
   };
   const stopWatching = hostedOrigin ? watchAtlasHostedHealth(hostedOrigin, abort.signal, () => stopForCloudIssue("unavailable")) : undefined;
   try {
-    const activeConcurrency = Math.min(Math.max(1, ctx.searchConcurrency), configuredSources.length, 16);
+    const activeConcurrency = Math.min(interactiveAtlasSourceConcurrency(ctx.searchConcurrency), configuredSources.length);
     const aggregate = await runAtlasSourceSearch({
       sources: configuredSources,
       signal: abort.signal,
@@ -440,9 +441,12 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
       },
       sync: async (id, request, syncOptions) => {
         const timeout = new AbortController();
-        const timer = setTimeout(() => timeout.abort(new Error("该来源等待超过 120 秒，已停止本次等待；可保留回执继续核对。")), 120000);
+        const timer = setTimeout(() => timeout.abort(), 120000);
         try { return await client.sync(id, request, { ...syncOptions, signal: AbortSignal.any([abort.signal, timeout.signal]) }); }
         catch (error) {
+          if (timeout.signal.aborted && !abort.signal.aborted) {
+            throw new AtlasSourceServiceError("client-receipt-timeout", "未收到来源完成回执，可重新读取索引。");
+          }
           if (hostedOrigin && !abort.signal.aborted && error instanceof AtlasSourceServiceError) {
             if (error.code === "gateway-access") stopForCloudIssue("access", error.status);
             else if (error.code === "gateway-unavailable" && error.status === 200) stopForCloudIssue("unavailable", error.status);
@@ -502,12 +506,12 @@ export async function runAggregatedSourceHarvest(ctx: HarvestRunSharedContext, c
     if (ctx.searchAbort.current !== abort) return;
     ctx.setSourceSearchError([
       liveCommercialError?.message,
-      ...aggregate.sources.filter((entry) => entry.error || entry.status === "failed").map((entry) => `${entry.label}：${entry.error?.message ?? entry.receipt?.sourceError?.code ?? "来源读取失败"}`),
+      ...aggregate.sources.filter((entry) => entry.error || entry.status === "failed").map((entry) => `${entry.label}：${(entry.error?.code === "client-receipt-timeout" ? entry.error.code : entry.error?.message) ?? entry.receipt?.sourceError?.code ?? "来源读取失败"}`),
       ...receipts.flatMap(entry => {
         const detail = formatAtlasSourceDetailProgress(entry.receipt?.run.summary?.detailProgress);
         return detail ? [`${entry.label} · ${detail}`] : [];
       }),
-      refreshStillFailed ? "部分来源已返回，但索引展示刷新未完成，请点击“重新读取索引”核对。来源回执已保留。" : undefined,
+      refreshStillFailed ? INDEX_REFRESH_NEEDED : undefined,
       aggregate.notificationErrors.some((entry) => entry.phase === "progress") ? "部分来源进度展示未完整更新；来源回执已保留，请展开逐源状态核对。" : undefined,
     ].filter(Boolean).join("；"));
   } catch (error) {

@@ -480,19 +480,19 @@
   border-radius: 7px;
   list-style: none;
 }
-.atlas-job-list .atlas-background-enrichment-heading::-webkit-details-marker { display: none; }
-.atlas-job-list .atlas-background-enrichment-icon {
+.atlas-workspace.atlas-experience .atlas-job-list .atlas-background-enrichment-heading::-webkit-details-marker { display: none; }
+.atlas-workspace.atlas-experience .atlas-job-list .atlas-background-enrichment-icon {
   display: inline-grid; place-items: center; grid-row: span 2; align-self: center;
   width: 24px; height: 24px; border-radius: 6px;
   color: var(--color-ink-muted); background: var(--color-paper);
 }
-.atlas-job-list [data-state="attention"] .atlas-background-enrichment-icon { color: var(--color-warn); }
-.atlas-job-list [data-state="working"] .atlas-background-enrichment-icon { color: var(--color-accent); }
+.atlas-workspace.atlas-experience .atlas-job-list [data-state="attention"] .atlas-background-enrichment-icon { color: var(--color-warn); }
+.atlas-workspace.atlas-experience .atlas-job-list [data-state="working"] .atlas-background-enrichment-icon { color: var(--color-accent); }
 .atlas-workspace.atlas-experience .atlas-job-list .atlas-background-enrichment-heading strong { font-size: 12px; }
 .atlas-workspace.atlas-experience .atlas-job-list .atlas-background-enrichment-activity {
   grid-column: 2; color: var(--color-ink-muted); font-size: 11px;
 }
-.atlas-job-list .atlas-background-enrichment-heading .atlas-disclosure-chevron { grid-area: 1 / 3 / span 2; }
+.atlas-workspace.atlas-experience .atlas-job-list .atlas-background-enrichment-heading .atlas-disclosure-chevron { grid-area: 1 / 3 / span 2; }
 .atlas-workspace.atlas-experience .atlas-job-list .atlas-background-enrichment-heading:focus-visible { outline-offset: -2px; }
 .atlas-workspace.atlas-experience .atlas-job-list .atlas-background-enrichment-error { font-size: 12px; }
 .atlas-workspace.atlas-experience .atlas-empty-onboarding { padding-block: 14px; gap: 7px; }

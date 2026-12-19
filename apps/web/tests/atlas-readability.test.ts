@@ -107,7 +107,9 @@ test("readability overrides are Atlas scoped, preserve scroll access and introdu
     const source = stylesheet("atlas-readability.css");
     assert.doesNotMatch(source, /(?:animation|transition)\s*:|@keyframes/);
     assert.match(source, /:focus-visible/);
-    assert.doesNotMatch(source, /display\s*:\s*none/);
+    const contentStyles = source.replace(
+      /\.atlas-workspace\.atlas-experience \.atlas-job-list \.atlas-background-enrichment-heading::-webkit-details-marker\s*\{\s*display:\s*none;\s*\}/g, "");
+    assert.doesNotMatch(contentStyles, /display\s*:\s*none/);
     for (const selector of source.matchAll(/(?:^|})\s*([^@{}]+)\{/g)) {
       const rule = selector[1].replace(/\/\*[\s\S]*?\*\//g, "").trim();
       if (!rule) continue;

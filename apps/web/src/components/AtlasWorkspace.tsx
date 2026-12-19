@@ -16,6 +16,7 @@ import { AtlasLiveHarvestResults } from "./atlas/AtlasLiveHarvestResults";
 import { AtlasMapToolbar } from "./atlas/AtlasMapToolbar";
 import { AtlasPrecisionStrip } from "./atlas/AtlasPrecisionStrip";
 import { AtlasPrimarySearchBar } from "./atlas/AtlasPrimarySearchBar";
+import { AtlasSearchProgress } from "./atlas/AtlasSearchProgress";
 import type { AtlasViewMode } from "./atlas/AtlasViewControls";
 import { AtlasWorkbench } from "./atlas/AtlasWorkbench";
 import type { AtlasJobAction } from "./atlas/client";
@@ -457,6 +458,8 @@ export default function AtlasWorkspace({
     ? embeddedRecruitment && !platformReady ? () => showRecruitmentAccounts() : requestPlatformRefresh
     : undefined;
 
+  const showConfiguredProgress = Boolean(harvest.searchProgress || harvest.sourceSearching
+    && (!showCurrentHarvest || harvest.harvestStage?.stage === "completed"));
   const harvestBanner = showHarvestStatus && (
     <AtlasTopHarvestBanners
       active={active} agentConfig={agentConfig} onAskAgentAboutHarvest={onAskAgentAboutHarvest}
@@ -464,7 +467,7 @@ export default function AtlasWorkspace({
       harvestStage={harvest.harvestStage} liveHarvest={harvest.liveHarvest} activeLiveHarvest={activeLiveHarvest}
       harvestImportFailures={harvest.harvestImportFailures} failureMessage={harvest.harvestFailureMessage}
       sourceSearching={harvest.sourceSearching} harvestCancelled={harvest.harvestCancelled} harvestFailed={harvest.harvestFailed}
-      cancelSourceSearch={harvest.cancelSourceSearch} embeddedRecruitment={embeddedRecruitment} openHarvestLogin={harvest.openHarvestLogin}
+      cancelSourceSearch={showConfiguredProgress ? undefined : harvest.cancelSourceSearch} embeddedRecruitment={embeddedRecruitment} openHarvestLogin={harvest.openHarvestLogin}
       canActOnHarvestRecovery={harvest.canActOnHarvestRecovery} harvestRecovery={harvest.harvestRecovery} discardHarvestRecovery={harvest.discardHarvestRecovery}
       addressCoverage={sel.addressCoverage} canReviewLiveAddresses={sel.canReviewLiveAddresses} liveAddressLoading={sel.liveAddressLoading}
       beginLiveAddressEnrichment={sel.beginLiveAddressEnrichment} openLiveCards={openLiveCards}
@@ -517,6 +520,9 @@ export default function AtlasWorkspace({
         sourceErrorDismissed={harvest.sourceErrorDismissed} onDismissSourceError={() => harvest.setSourceErrorDismissed(true)}
         indexError={conn.indexError} locale={locale} t={t}
       />}
+      {showConfiguredProgress && <AtlasSearchProgress inline progress={harvest.searchProgress} busy={harvest.sourceSearching}
+        onCancel={harvest.cancelSourceSearch} onCheckIndex={handleRetryConnection} checkingIndex={conn.connecting}
+        onReviewSource={source => { harvest.setSourceReview(source); setCommandSection("platforms"); }} />}
       {showCurrentHarvest && harvestBanner}
       <AtlasScopeNotice scope={scope} filters={filters} onClearFocus={() => { sel.closeJob(); directedView.clear(); }} onReturnToJob={onViewOpportunity}
         fallback={conn.dataMode !== "local" ? directedView.showPersonalLibrary : undefined} />
@@ -592,8 +598,6 @@ export default function AtlasWorkspace({
             harvestRecovery={harvest.harvestRecovery} canActOnHarvestRecovery={harvest.canActOnHarvestRecovery}
             discardHarvestRecovery={harvest.discardHarvestRecovery} sourceSearching={harvest.sourceSearching}
             stoppingHarvest={harvest.stoppingHarvest} querying={queryEngine.querying}
-            onCancelSourceSearch={harvest.cancelSourceSearch}
-            configuredProgress={harvest.harvestStage?.stage === "completed" || harvest.harvestFailed ? harvest.searchProgress ?? undefined : undefined}
             data={conn.data} resultData={queryEngine.resultData} result={queryEngine.result}
             listPage={queryEngine.listPage} listIdentity={queryEngine.listIdentity} listResultIdentity={queryEngine.listResultIdentity}
             visibleItems={sel.visibleItems} pageIndex={queryEngine.pageIndex} setPageIndex={queryEngine.setPageIndex}

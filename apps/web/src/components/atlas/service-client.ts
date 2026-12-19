@@ -118,7 +118,7 @@ function matchingOfficeProposal(location: JobLocation, proposal: OfficeAddressPr
 }
 
 export class AtlasSourceServiceError extends Error {
-  constructor(readonly code: "invalid-input" | "invalid-response" | "too-large" | "http-error" | "transport-error" | "gateway-unavailable" | "gateway-access" | typeof TOOL_ERROR_CODES[number], message: string, readonly status?: number) {
+  constructor(readonly code: "invalid-input" | "invalid-response" | "too-large" | "http-error" | "transport-error" | "client-receipt-timeout" | "gateway-unavailable" | "gateway-access" | typeof TOOL_ERROR_CODES[number], message: string, readonly status?: number) {
     super(message); this.name = "AtlasSourceServiceError";
   }
 }

@@ -319,10 +319,10 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
                       try { localStorage.setItem("better-me:atlas-concurrency", String(val)); } catch { /* Best-effort operation: preserve the surrounding fallback on failure. */ }
                     }}
                   >
-                    <option value={16}>最多 16 源并发</option>
-                    <option value={6}>6 源并发</option>
-                    <option value={4}>4 源并发</option>
-                    <option value={2}>2 源并发（排队）</option>
+                    <option value={4}>4 源并发（保留查询连接）</option>
+                    <option value={3}>3 源并发</option>
+                    <option value={2}>2 源并发</option>
+                    <option value={1}>逐个采集</option>
                   </select></label>}
             </div>
             {connected && platformCanCollect && keyword && collectionChannel !== "configured" && <dl className="atlas-collection-budgets">
@@ -418,7 +418,7 @@ export const AtlasPrimarySearchBar = memo(function AtlasPrimarySearchBar({
             )}
           </div>
           <div className="atlas-source-status-actions">
-            {sourceStatusBanner.sharedServiceIssue ? (
+            {sourceStatusBanner.sharedServiceIssue || sourceStatusBanner.refreshIndexFirst ? (
               <button
                 type="button"
                 className="atlas-source-status-btn"

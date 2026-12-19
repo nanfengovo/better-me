@@ -7,6 +7,7 @@ import { recruitmentProviderForPlatform, type RecruitmentProvider } from "../../
 import { readRuntimeConnection } from "../../../lib/runtime-connection";
 import { useConfirmOrFallback } from "../../ConfirmationDialog";
 import type { AtlasAggregateProgress, AtlasAggregateSource } from "../aggregate-search";
+import { interactiveAtlasSourceConcurrency } from "../interactive-collection-budget";
 import { createAtlasSearchPlan } from "../atlas-search-plan";
 import type { buildChinaRegionFilter, ChinaRegionSelection } from "../china-regions";
 import type { AtlasDataMode } from "../connection-session";
@@ -87,7 +88,7 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
   const [searchConcurrency, setSearchConcurrency] = useState<number>(() => {
     try {
       const saved = localStorage.getItem("better-me:atlas-concurrency");
-      return saved ? Number(saved) : 4;
+      return interactiveAtlasSourceConcurrency(saved ? Number(saved) : 4);
     } catch { return 4; }
   });
   const [sourceSearchMessage, setSourceSearchMessage] = useState("");
@@ -287,6 +288,9 @@ export function useAtlasHarvestController(options: UseAtlasHarvestControllerOpti
     current.abort();
     searchAbort.current = null;
     setSourceSearching(false);
+    if (!cancellingLiveHarvest) {
+      setSearchProgress(progress => progress ?? { total: 0, settled: 0, running: 0, queued: 0, cancelled: true, sources: [] });
+    }
     if (cancellingLiveHarvest) {
       setHarvestCancelled(true);
       setLiveHarvest((previous) => settleLiveHarvestView(previous, { outcome: "cancelled" }));

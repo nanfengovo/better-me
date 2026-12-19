@@ -1,5 +1,5 @@
 /** @jsxRuntime automatic */
-import { type CSSProperties, memo, useEffect, useState } from "react";
+import { type CSSProperties, memo, useEffect, useId, useState } from "react";
 import { Check, CheckCheck, CircleAlert, Clock3, LoaderCircle, Pause, X } from "lucide-react";
 import type { AtlasAggregateProgress, AtlasAggregateSource } from "./aggregate-search";
 import { localizeAtlasSourceErrorCode } from "./harvest-issue-presentation";
@@ -9,6 +9,9 @@ export type AtlasSearchProgressProps = {
   progress: AtlasAggregateProgress | null;
   busy: boolean;
   onCancel: () => void;
+  inline?: boolean;
+  onCheckIndex?: () => void;
+  checkingIndex?: boolean;
   onReviewSource?: (source: AtlasAggregateSource) => void;
 };
 
@@ -75,8 +78,9 @@ function SourceRow({ source, onReview }: { source: AtlasAggregateSource; onRevie
 }
 
 /** Real source receipts and measured elapsed time; no simulated percentage or remaining ETA. */
-export const AtlasSearchProgress = memo(function AtlasSearchProgress({ progress, busy, onCancel, onReviewSource }: AtlasSearchProgressProps) {
+export const AtlasSearchProgress = memo(function AtlasSearchProgress({ progress, busy, onCancel, onReviewSource, inline = false, onCheckIndex, checkingIndex = false }: AtlasSearchProgressProps) {
   const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
   const [clock, setClock] = useState<{ seconds: number; measured: boolean }>({ seconds: 0, measured: false });
   useEffect(() => {
     if (!busy) return;
@@ -96,18 +100,21 @@ export const AtlasSearchProgress = memo(function AtlasSearchProgress({ progress,
   const stage = busy
     ? !total || settled === 0 && !progress?.running ? "正在准备来源搜索" : settled === total ? "正在更新岗位索引" : "正在读取真实岗位"
     : progress?.cancelled ? "本轮等待已取消" : allFailed ? "全部来源读取失败" : hasIssues ? "本轮仅完成部分读取" : "本轮来源读取已结束";
+  const needsIndexCheck = !busy && progress?.sources.some(source => source.outcomeUnknown || source.settled && source.status === "running");
+  const detailsVisible = expanded || busy && !inline;
   const completion = total > 0 ? Math.min(100, Math.max(0, settled / total * 100)) : 0;
-  return <section className={`atlas-acquisition ${busy ? "is-busy" : "is-settled"}`} aria-label="真实来源读取进度">
+  return <section className={`atlas-acquisition ${busy ? "is-busy" : "is-settled"}${inline ? " is-inline" : ""}`} aria-label="真实来源读取进度">
     <div className="atlas-acquisition-heading">
       <span className="atlas-acquisition-radar" aria-hidden="true">{busy ? <span /> : progress?.cancelled ? <Pause size={17} /> : hasIssues ? <CircleAlert size={19} /> : <CheckCheck size={19} />}</span>
       <div className="atlas-acquisition-heading-copy">
-        <p className="atlas-acquisition-eyebrow">SOURCE ACQUISITION</p>
+        {!inline && <p className="atlas-acquisition-eyebrow">SOURCE ACQUISITION</p>}
         <p className="atlas-acquisition-status" role="status" aria-atomic="true"><strong>{stage}</strong><span>{total > 0 ? `已返回 ${returned} / ${total} 个来源回执` : "正在核对本轮来源与请求范围"}</span></p>
       </div>
       <div className="atlas-acquisition-heading-actions">
         {clock.measured && <span className="atlas-acquisition-elapsed" aria-live="off">已用时 <b>{clock.seconds}</b> 秒</span>}
-        {busy && <button type="button" className="atlas-acquisition-cancel" onClick={onCancel}><X size={13} aria-hidden="true" />取消等待</button>}
-        {!busy && total > 0 && <button type="button" aria-expanded={expanded} aria-controls="atlas-acquisition-details" onClick={() => setExpanded(!expanded)}>{expanded ? "收起逐源明细" : "展开逐源明细"}</button>}
+        {total > 0 && (inline || !busy) && <button type="button" aria-expanded={expanded} aria-controls={detailsId} onClick={() => setExpanded(current => !current)}>{expanded ? "收起逐源明细" : inline ? "查看逐源进度" : "展开逐源明细"}</button>}
+        {busy && <button type="button" className="atlas-acquisition-cancel" onClick={onCancel}><X size={13} aria-hidden="true" />{inline ? "停止采集" : "取消等待"}</button>}
+        {needsIndexCheck && onCheckIndex && <button type="button" onClick={onCheckIndex} disabled={checkingIndex}>{checkingIndex ? "正在读取索引…" : "重新读取索引"}</button>}
       </div>
     </div>
     <div className="atlas-acquisition-track" role="progressbar" aria-label="本轮来源处理进度"
@@ -115,10 +122,10 @@ export const AtlasSearchProgress = memo(function AtlasSearchProgress({ progress,
       aria-valuetext={total ? `已结束等待 ${settled} / ${total} 个来源，包含完成、失败或取消；已返回 ${returned} 个真实回执。` : "正在准备来源，尚无进度回执。"}>
       <span style={{ "--acq-scale": String(completion / 100) } as CSSProperties} />
     </div>
-    <p className="atlas-acquisition-explanation">{busy ? "各来源独立读取，已确认匹配的岗位先更新到索引与列表。" : incomplete ? `${incomplete} 个来源未完整读完或尚待核对；原始返回条数不是关键词命中数。` : "仅统计本轮配置来源，不代表全市场覆盖；原始返回条数不是关键词命中数。"}{total > 0 && <span>已结束等待 {settled} / {total} · 读取中 {progress?.running ?? 0} · 排队 {progress?.queued ?? 0}</span>}</p>
-    {!busy && !expanded && incomplete > 0 && <p className="atlas-acquisition-summary">{progress?.sources.filter((source) => source.outcomeUnknown || source.status !== "completed").map((source) => `${source.label}：${source.receipt?.sourceError ? errorLabel(source.receipt.sourceError.code) : sourceLabel(source)}${source.receipt?.run.summary?.needsHuman ? `，${source.receipt.run.summary.needsHuman} 条要求待核对` : ""}`).join("；")}</p>}
+    <p className="atlas-acquisition-explanation">{busy ? inline ? "采集中仍可浏览岗位和操作地图。" : "各来源独立读取，已确认匹配的岗位先更新到索引与列表。" : progress?.cancelled && inline ? "未下发的来源已停止；已保存的岗位保留，未确认的请求以回执为准。" : incomplete ? `${incomplete} 个来源未完整读完或尚待核对；原始返回条数不是关键词命中数。` : "仅统计本轮配置来源，不代表全市场覆盖；原始返回条数不是关键词命中数。"}{total > 0 && <span>已结束等待 {settled} / {total} · 读取中 {progress?.running ?? 0} · 排队 {progress?.queued ?? 0}</span>}</p>
+    {!inline && !busy && !expanded && incomplete > 0 && <p className="atlas-acquisition-summary">{progress?.sources.filter((source) => source.outcomeUnknown || source.status !== "completed").map((source) => `${source.label}：${source.receipt?.sourceError ? errorLabel(source.receipt.sourceError.code) : sourceLabel(source)}${source.receipt?.run.summary?.needsHuman ? `，${source.receipt.run.summary.needsHuman} 条要求待核对` : ""}`).join("；")}</p>}
     {!busy && !expanded && onReviewSource && <div className="atlas-acquisition-review-actions">{progress?.sources.filter((source) => (source.receipt?.run.summary?.needsHuman ?? 0) > 0).map((source) => <button key={source.sourceId} type="button" onClick={() => onReviewSource(source)}>查看 {source.label} 未核对候选</button>)}</div>}
-    {progress && progress.sources.length > 0 ? <ul id="atlas-acquisition-details" hidden={!busy && !expanded} className="atlas-acquisition-sources" aria-label="逐来源读取状态">{progress.sources.map((source) => <SourceRow key={source.sourceId} source={source} onReview={busy ? undefined : onReviewSource} />)}</ul>
-      : busy && <div className="atlas-acquisition-skeleton" aria-hidden="true"><span /><span /><span /></div>}
+    {progress && progress.sources.length > 0 ? <ul id={detailsId} hidden={!detailsVisible} className="atlas-acquisition-sources" aria-label="逐来源读取状态">{progress.sources.map((source) => <SourceRow key={source.sourceId} source={source} onReview={busy ? undefined : onReviewSource} />)}</ul>
+      : busy && !inline && <div className="atlas-acquisition-skeleton" aria-hidden="true"><span /><span /><span /></div>}
   </section>;
 });

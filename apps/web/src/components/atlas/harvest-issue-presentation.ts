@@ -234,11 +234,13 @@ export type AtlasSourceErrorItem = {
   code?: string;
 };
 
+export const INDEX_REFRESH_NEEDED = "部分来源已返回，但索引刷新未完成。已收到的回执保留。";
 export const HOSTED_COLLECTION_OUTAGE = "云端岗位服务未响应，已停止等待";
 export const HOSTED_COLLECTION_ACCESS = "未通过云端岗位服务的访问校验，已停止等待";
 
 export type AtlasSourceSearchBannerModel = {
   sharedServiceIssue?: "unavailable" | "access";
+  refreshIndexFirst?: boolean;
   summary: string;
   subtitle?: string;
   items: AtlasSourceErrorItem[];
@@ -247,8 +249,12 @@ export type AtlasSourceSearchBannerModel = {
 
 const ATLAS_SOURCE_ERROR_LABELS: Record<string, { zh: string; en: string }> = {
   timeout: {
-    zh: "请求超时（海外官网响应较慢）",
-    en: "Request timed out (slow cross-border response)",
+    zh: "采集服务结束了本次超时读取",
+    en: "The collection service ended this timed-out read",
+  },
+  "client-receipt-timeout": {
+    zh: "等待超时，未收到最终回执",
+    en: "The final receipt did not arrive in time",
   },
   "source-changed": {
     zh: "未能读取公开来源；请核对网络连接或来源响应",
@@ -421,9 +427,15 @@ export function parseAtlasSourceSearchBanner(
   }
 
   const items: AtlasSourceErrorItem[] = [];
-  const notes: string[] = [];
+  const notes = new Set<string>();
+  let refreshIndexFirst = false;
 
   for (const [index, segment] of segments.entries()) {
+    if (segment === INDEX_REFRESH_NEEDED) {
+      refreshIndexFirst = true;
+      notes.add(locale === "zh" ? segment : "Some receipts arrived, but the displayed index was not refreshed. Received receipts are preserved.");
+      continue;
+    }
     const colonIdx = segment.indexOf("：");
     if (colonIdx > 0) {
       const left = segment.slice(0, colonIdx).trim();
@@ -437,6 +449,7 @@ export function parseAtlasSourceSearchBanner(
       if (looksLikeSource) {
         const { sourceName, adapterLabel } = splitSourceDisplayLabel(left);
         const localized = localizeAtlasSourceErrorCode(right, locale);
+        if (localized.code === "client-receipt-timeout") refreshIndexFirst = true;
         items.push({
           key: `${index}:${sourceName}:${adapterLabel ?? ""}`,
           sourceName,
@@ -447,7 +460,7 @@ export function parseAtlasSourceSearchBanner(
         continue;
       }
     }
-    notes.push(localizeAtlasSourceErrorCode(segment, locale).text);
+    notes.add(localizeAtlasSourceErrorCode(segment, locale).text);
   }
 
   if (items.length > 0) {
@@ -459,21 +472,23 @@ export function parseAtlasSourceSearchBanner(
         subtitle: locale === "en"
           ? "Indexed jobs are still available. Retry later; if the problem persists, check the collection service network."
           : "已收录的岗位仍可查询。请稍后重试，若持续失败请检查采集服务的网络。",
-        items, notes,
+        items, notes: [...notes], refreshIndexFirst,
       };
     }
     const allTimeout = items.every((item) => item.code === "timeout");
     const summary = locale === "en"
       ? `${items.length} official career ${items.length === 1 ? "source" : "sources"} did not finish; remaining results are preserved`
       : `${items.length} 个官网来源本次未完成，已保留其余结果`;
-    const subtitle = allTimeout
+    const subtitle = refreshIndexFirst
+      ? locale === "en" ? "Refresh the index before retrying sources. Previously indexed jobs are preserved." : "请先重新读取索引核对，再决定是否重试。已收录岗位保留。"
+      : allTimeout
       ? locale === "en"
-        ? "Cross-border career boards responded slowly; local indexed jobs and other sources remain available."
-        : "海外招聘官网响应较慢，当前已展示本地索引与其余正常来源岗位。"
+        ? "The collection service stopped waiting. Previously indexed jobs are preserved."
+        : "采集服务已结束超时的读取，已收录岗位保留。"
       : locale === "en"
         ? "Current view retains local indexed jobs and healthy sources; retry anytime or adjust source settings."
         : "当前已展示本地索引与其余正常来源岗位，可按需重试或调整启用来源。";
-    return { summary, subtitle, items, notes };
+    return { summary, subtitle, items, notes: [...notes], refreshIndexFirst };
   }
 
   const [primary, ...restNotes] = notes;
@@ -481,6 +496,7 @@ export function parseAtlasSourceSearchBanner(
     summary: primary ?? sanitizeHarvestDiagnostic(trimmed),
     items: [],
     notes: restNotes,
+    refreshIndexFirst,
   };
 }
 

@@ -1027,8 +1027,8 @@ test("background enrichment publishes its newer snapshot without manual actions 
   installWorkspaceFetch(async () => sourceResponse(data));
   await render(true, false); await connectFixture();
   assert.ok(reads > 0, "connecting must automatically discover background work");
-  assert.ok(dom.document.querySelector('[data-workbench-pane="jobs"] .atlas-list-status .atlas-background-enrichment'));
-  assert.equal(dom.document.querySelector(".atlas-results .atlas-background-enrichment"), null);
+  assert.ok(dom.document.querySelector('[data-workbench-pane="jobs"] .atlas-job-list .atlas-background-enrichment'));
+  assert.equal(dom.document.querySelector(".atlas-list-status .atlas-background-enrichment"), null);
   await flush(() => pointerClick(jobCard(data.jobs[0]!.title.value), 0));
   const selectedJobId = mapProps!.selectedJobId;
   assert.equal(dom.document.querySelector<HTMLButtonElement>('.atlas-searchbar .atlas-source-search')?.disabled, false,
@@ -1702,11 +1702,12 @@ for (const [label, refreshRecovers, twoSources, sourceFails] of [
   test(`source refresh rechecks failed receipt notifications and ${label}`, async () => {
     const initial = searchFixture(true), updated = searchFixture();
     if (twoSources) for (const data of [initial, updated]) data.sources.push({ ...data.sources[0]!, sourceId: "synthetic-second-source" });
-    let synced = false, refreshReads = 0;
+    let synced = false, refreshReads = 0, syncWrites = 0;
     installWorkspaceFetch(async (url, init) => {
       const path = new URL(String(url)).pathname;
       if (path.endsWith("/sync")) {
         synced = true;
+        syncWrites++;
         const receipt = sourceReceipt(JSON.parse(String(init?.body)).scope);
         receipt.run.sourceId = path.includes("synthetic-second-source") ? "synthetic-second-source" : "atlas-demo";
         if (sourceFails) { receipt.run.status = "failed"; receipt.sourceError = { code: "synthetic-source-unavailable" }; }
@@ -1724,14 +1725,16 @@ for (const [label, refreshRecovers, twoSources, sourceFails] of [
     const selected = dom.document.querySelector<HTMLSelectElement>('[aria-label="搜索原始来源"]');
     if (twoSources) assert.equal(selected?.value, "", "both enabled sources are selected by default");
     else assert.equal(selected, null, "a single configured source needs no additional selection");
+    assert.equal(syncWrites, 0, "opening the collection dialog must not dispatch");
     await flush(() => button("确认开始采集").click());
     await waitFor(() => !button("采集新岗位").disabled, "the source run and bounded final snapshot recheck");
     assert.equal(refreshReads, 2, "one failed receipt export permits one final read, never another collection write");
+    assert.equal(syncWrites, twoSources ? 2 : 1, "index reconciliation must not repeat source dispatch");
     const errors = [...dom.document.querySelectorAll('[role="alert"]')].map(node => node.textContent).join(" ");
     if (refreshRecovers) {
       assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 3);
-      assert.doesNotMatch(errors, /索引展示刷新未完成/);
-    } else assert.match(errors, /索引展示刷新未完成/);
+      assert.doesNotMatch(errors, /索引刷新未完成/);
+    } else assert.match(errors, /索引刷新未完成/);
     if (sourceFails) assert.match(errors, /synthetic-source-unavailable/, "the display warning must not overwrite the source failure");
   });
 }
@@ -2180,8 +2183,8 @@ test("an empty real opportunity library offers acquisition instead of a vacant r
   await waitFor(() => !!dom.document.querySelector(".atlas-main-grid.is-empty-index"), "empty local projection");
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 0);
   assert.equal(dom.document.querySelector(".atlas-detail-placeholder"), null);
-  assert.match(dom.document.querySelector(".atlas-empty")!.textContent!, /先把真实岗位接入地图/);
-  assert.ok(button("连接真实来源搜索"));
+  assert.match(dom.document.querySelector(".atlas-empty")!.textContent!, /还没有已收录的岗位/);
+  assert.ok(button("查看招聘来源"));
   assert.equal([...dom.document.querySelectorAll(".atlas-empty button")].some(node => node.textContent === "清除筛选"), false);
   await openCollection();
   const collection = dom.document.querySelector("dialog.atlas-settings[open]")!;
@@ -2201,7 +2204,7 @@ test("the live index is selectable before connecting and opens connection settin
   await flush(() => { view.value = "live"; view.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   assert.ok(dom.document.querySelector(".atlas-settings input[type=password]"));
   assert.equal(external.mock.callCount(), 0);
-  assert.match(dom.document.querySelector(".atlas-empty")!.textContent!, /连接本机索引/);
+  assert.match(dom.document.querySelector(".atlas-empty")!.textContent!, /暂未连接本机岗位索引/);
 });
 
 test("desktop batches occupy only the reading column and leave the card's native single and double click targets stable", async () => {
@@ -2496,13 +2499,16 @@ test("live collection keeps office points when index is sorted by distance", asy
 test("after platforms settle a slow configured source can be stopped without cancelling the platform report", async () => {
   const before = searchFixture(true);
   let stopped = false;
-  let captures = 0;
+  let captures = 0, configuredWrites = 0;
   installWorkspaceFetch(async (url, init) => {
     const path = new URL(String(url), dom.location.href).pathname;
     if (path === "/api/v1/dataset/export") return sourceResponse(before);
-    if (path === "/api/v1/sources/atlas-demo/sync") return new Promise((_, reject) => {
-      init!.signal!.addEventListener("abort", () => { stopped = true; reject(init!.signal!.reason); }, { once: true });
-    });
+    if (path === "/api/v1/sources/atlas-demo/sync") {
+      configuredWrites++;
+      return new Promise((_, reject) => {
+        init!.signal!.addEventListener("abort", () => { stopped = true; reject(init!.signal!.reason); }, { once: true });
+      });
+    }
     assert.equal(path, "/api/jd/search-session");
     captures++;
     const result = { provider: "liepin", platform: "猎聘", pageUrl: "https://www.liepin.com/zhaopin/?key=Rust",
@@ -2515,12 +2521,14 @@ test("after platforms settle a slow configured source can be stopped without can
   await flush(() => changeInput(dom.document.querySelector<HTMLInputElement>('[aria-label="搜索地图岗位"]')!, "Rust"));
   await openCollection();
   await waitFor(() => dom.document.querySelector<HTMLSelectElement>("#atlas-collection-channel")?.value === "both", "both collection channels");
+  assert.equal(captures + configuredWrites, 0, "confirming is the first action allowed to dispatch");
   await act(async () => button("确认开始采集").click());
   await waitFor(() => Boolean(dom.document.querySelector(".atlas-harvest-progress.is-settled")?.textContent?.includes("需要安全验证")), "platform finishes before the other source");
-  assert.match(dom.document.querySelector(".atlas-results")!.textContent!, /配置来源已结束 0 \/ 1/);
-  await flush(() => button("停止等待").click());
+  assert.match(dom.document.querySelector(".atlas-acquisition.is-inline")!.textContent!, /已返回 0 \/ 1 个来源回执/);
+  await flush(() => button("停止采集").click());
   assert.ok(stopped);
   assert.equal(captures, 1);
+  assert.equal(configuredWrites, 1);
   assert.equal(button("重新实时抓取").disabled, false);
   assert.match(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /需要安全验证/);
   assert.doesNotMatch(dom.document.querySelector(".atlas-harvest-progress")!.textContent!, /已请求停止本轮采集/);
