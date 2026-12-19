@@ -1,9 +1,12 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessByStdio, type SpawnOptionsWithStdioTuple } from "node:child_process";
+import type { Readable, Writable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { OfficialJobDiscoveryExecution } from "@better-me/source-adapters";
 
 type Render = NonNullable<OfficialJobDiscoveryExecution["renderPublicPage"]>;
+type LaunchBrowser = (command: string, args: readonly string[],
+  options: SpawnOptionsWithStdioTuple<"pipe", "pipe", "ignore">) => ChildProcessByStdio<Writable, Readable, null>;
 const maxBytes = 2 * 1024 * 1024;
 
 const worker = [
@@ -16,7 +19,7 @@ const worker = [
 /** Optional operator-provisioned Playwright/Chromium image. The Host supplies
  * only the already-fetched public document. The guest receives no Host bind
  * mounts, credentials, account context, or network. */
-export function configuredCareerBrowser(env: NodeJS.ProcessEnv = process.env): Render | undefined {
+export function configuredCareerBrowser(env: NodeJS.ProcessEnv = process.env, launchBrowser: LaunchBrowser = spawn): Render | undefined {
   const image = env.BETTERME_CAREER_BROWSER_IMAGE;
   const socket = env.BETTERME_CAREER_BROWSER_DOCKER_SOCKET;
   const docker = env.BETTERME_CAREER_BROWSER_DOCKER_BINARY;
@@ -32,7 +35,7 @@ export function configuredCareerBrowser(env: NodeJS.ProcessEnv = process.env): R
     const subprocessEnv = { PATH: "/usr/bin:/bin", DOCKER_CONFIG: "/nonexistent" };
     try {
       return await new Promise<string | undefined>(resolve => {
-        const child = spawn(docker, [...connection, "run", "--interactive", "--rm", "--pull", "never", "--name", name,
+        const child = launchBrowser(docker, [...connection, "run", "--interactive", "--rm", "--pull", "never", "--name", name,
           "--network", "none", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m",
           "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65532:65532", "--env", "HOME=/tmp",
           "--pids-limit", "128", "--memory", "512m", "--cpus", "1", "--entrypoint", "/bin/sh", image, "-ec", worker],

@@ -43,7 +43,8 @@ test("HTTP API end-to-end: /api/v1/agent/sources/{inspect,credentials,instances,
     else server.once("listening", () => resolve());
   });
   t.after(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    checkpointer.db.close();
     await rm(dir, { recursive: true, force: true });
   });
 

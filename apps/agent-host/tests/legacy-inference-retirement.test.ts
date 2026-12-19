@@ -101,5 +101,11 @@ test("Host close callback drains task writers before storage release; ignored la
     late.resolve(JSON.stringify({kind:"reply",message:"LATE-MUST-NOT-APPLY",readyForConfirmation:true,understanding:{summary:"late",terms:[],claims:[],boundaries:[],unknowns:[]}}));await new Promise(resolve=>setTimeout(resolve,20));assert.equal(await readFile(file,"utf8"),before);
     server=createAgentServer(options);closed=false;await once(server,"listening");address=server.address();assert.ok(address&&typeof address!=="string");origin=`http://127.0.0.1:${address.port}`;
     const restored=await api.task(session.id);assert.equal(restored.status,"interrupted");assert.equal(restored.usage.modelCalls,1);assert.equal(restored.project.understanding,undefined);assert.equal(calls,1);
-  }finally{late.resolve("{}");if(!closed)await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));await rm(directory,{recursive:true,force:true});}
+  } finally {
+    late.resolve("{}");
+    if (!closed) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    // Keep the shutdown and restart assertions above synchronous with the close
+    // callback. Retry only cleanup of this disposable directory for brief OS locks.
+    await rm(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+  }
 });

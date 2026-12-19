@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,10 +13,12 @@ test("the offline browser receives only a public document and bounded isolated c
   const trace = join(directory, "trace.json");
   const html = "<html><body><main>Public synthetic reading</main></body></html>";
   const image = "sha256:" + "a".repeat(64);
-  // Stand-in records the Host's real spawn contract without accessing the daemon.
-  await writeFile(binary, `#!/bin/sh
-exec ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); fs.writeFileSync(process.argv[1], JSON.stringify({ args: process.argv.slice(2), env: process.env })); process.stdout.write(fs.readFileSync(0));' ${JSON.stringify(trace)} "$@"
-`, { mode: 0o700 });
+  // Re-exec Node directly: Windows can't execute a Unix shebang fixture.
+  const script = join(directory, "docker-fixture.cjs");
+  await writeFile(script, `const fs = require("node:fs");
+fs.writeFileSync(process.argv[2], JSON.stringify({ args: process.argv.slice(3), env: process.env }));
+process.stdout.write(fs.readFileSync(0));
+`);
   const env = {
     BETTERME_CAREER_BROWSER_IMAGE: image,
     BETTERME_CAREER_BROWSER_DOCKER_SOCKET: join(directory, "fixture.sock"),
@@ -23,7 +26,10 @@ exec ${JSON.stringify(process.execPath)} -e 'const fs = require("node:fs"); fs.w
     BETTERME_TEST_CREDENTIAL: "SYNTHETIC_DO_NOT_PASS",
   };
   assert.equal(configuredCareerBrowser({ ...env, BETTERME_CAREER_BROWSER_IMAGE: "latest" }), undefined);
-  const render = configuredCareerBrowser(env);
+  const render = configuredCareerBrowser(env, (command, args, options) => {
+    assert.equal(command, binary);
+    return spawn(process.execPath, [script, trace, ...args], { ...options, shell: false });
+  });
   assert.ok(render);
   assert.equal(await render({ html, signal: AbortSignal.abort() }), undefined);
   await assert.rejects(readFile(trace), { code: "ENOENT" });

@@ -399,7 +399,29 @@ test("S8: CompositeEvidenceBroker, CloudNotesAdapter, and GitPlatformAdapter enf
 
 test("S9: one-time cloud egress consent is stripped from Source Library, bound to (taskId, grantId) + TTL, and rejects stale authorizedAt over HTTP", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-s9-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const checkpointer = SqliteSaver.fromConnString(path.join(dir, "cp.sqlite"));
+  const server = createAgentServer({
+    port: 0,
+    host: "127.0.0.1",
+    allowedOrigins: ["http://localhost:5173"],
+    authToken: "s9-http-token",
+    checkpointer,
+    identityDirectory: path.join(dir, "id-s9"),
+    pricingSyncEnabled: false,
+    sourceTransportResolveDns: async () => [{ address: "93.184.216.34", family: 4 }],
+    sourceTransportSend: async () => ({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      bytes: Buffer.from(JSON.stringify({ default_branch: "main", private: true })),
+    }),
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    checkpointer.db.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await once(server, "listening");
 
   const store = new AccountSourceLibraryStore({ ownerId: "owner-s9", directory: path.join(dir, "lib") });
   const saved = await store.save({
@@ -492,27 +514,6 @@ test("S9: one-time cloud egress consent is stripped from Source Library, bound t
   );
 
   // HTTP POST /:id/project/grants rejects stale authorizedAt (> 5 min old) with 422 cloud_egress_consent_expired.
-  const checkpointer = SqliteSaver.fromConnString(path.join(dir, "cp.sqlite"));
-  const server = createAgentServer({
-    port: 0,
-    host: "127.0.0.1",
-    allowedOrigins: ["http://localhost:5173"],
-    authToken: "s9-http-token",
-    checkpointer,
-    identityDirectory: path.join(dir, "id-s9"),
-    pricingSyncEnabled: false,
-    sourceTransportResolveDns: async () => [{ address: "93.184.216.34", family: 4 }],
-    sourceTransportSend: async () => ({
-      status: 200,
-      headers: { "content-type": "application/json" },
-      bytes: Buffer.from(JSON.stringify({ default_branch: "main", private: true })),
-    }),
-  });
-  await once(server, "listening");
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
   const addr = server.address();
   assert.ok(addr && typeof addr === "object");
   const baseUrl = `http://127.0.0.1:${addr.port}`;
