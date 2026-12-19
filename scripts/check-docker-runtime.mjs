@@ -151,9 +151,20 @@ try {
   const understanding = "/api/v1/agent/understanding";
   await request(`${understanding}/capabilities`, {}, 401);
   await request(`${understanding}/capabilities`, { headers: transport }, 401);
-  await request(`${understanding}/capabilities`, { headers: { ...transport, Cookie: alice.headers.Cookie } }, 409);
-  await request(`${understanding}/capabilities`, { headers: { ...bob.headers, "X-BetterMe-Owner": alice.principal.id } }, 409);
-  assert.deepEqual(JSON.parse(await request(`${understanding}/capabilities`, { headers: agentHeaders })).runtimes, [], "Container must not pretend host CLIs are installed");
+  // The public gateway derives the owner from the validated session, not from
+  // the optional client owner header. Native CLI entries can be listed for
+  // diagnostics, but the stock container must not expose any usable CLI.
+  const capabilities = async headers => JSON.parse(await request(`${understanding}/capabilities`, { headers })).runtimes;
+  const runtimes = await capabilities(alice.headers);
+  assert.ok(Array.isArray(runtimes));
+  for (const runtime of runtimes) {
+    assert.equal(runtime.available, false, `${runtime.id} must not detect a stock container CLI`);
+    assert.equal(runtime.supported, false, `${runtime.id} must not be runnable`);
+    assert.notEqual(runtime.authorized, true, `${runtime.id} must not inherit host credentials`);
+  }
+  assert.deepEqual(await capabilities({ ...transport, Cookie: alice.headers.Cookie }), runtimes);
+  const bobWithStaleOwner = { ...bob.headers, "X-BetterMe-Owner": alice.principal.id };
+  assert.deepEqual(await capabilities(bobWithStaleOwner), await capabilities(bob.headers));
   const session = JSON.parse(await request(`${understanding}/sessions`, { method: "POST", headers: agentHeaders,
     body: JSON.stringify({ workspaceKey: "synthetic-docker-smoke", projectKey: "synthetic-project", label: "Synthetic project only", sourceText: "Fictional dispatch orchestration, not personal contribution." }),
   }, 201));
@@ -161,6 +172,7 @@ try {
   assert.equal(session.turnCount, 0, "Creating a session must not start a model or read source files");
   const sessionUrl = `${understanding}/sessions/${session.id}`;
   await request(sessionUrl, { headers: bob.headers }, 404);
+  await request(sessionUrl, { headers: bobWithStaleOwner }, 404);
   // Exercise the hosted capability check, not host files. The path is a nonexistent fixture.
   const grantDenied = JSON.parse(await request(`${sessionUrl}/grants`, { method: "POST", headers: agentHeaders,
     body: JSON.stringify({ path: "/workspace/synthetic-unavailable-source.ts" }),
@@ -172,6 +184,10 @@ try {
     body: JSON.stringify({ expectedRevision: unchanged.revision, sourceText: "Fictional project clarification retained across container recreation." }),
   }));
   assert.equal(JSON.parse(await request("/api/v1/jobs/search", { method: "POST", headers, body: "{}" })).ok, true);
+  const stalePage = JSON.parse(await request("/api/v1/jobs/search", {
+    method: "POST", headers: { ...bob.headers, "X-BetterMe-Expected-Owner": alice.principal.id }, body: "{}",
+  }, 409));
+  assert.equal(stalePage.error, "identity_changed");
   const receipt = JSON.parse(await request("/api/v1/sources", { method: "POST", headers: { ...headers, "Idempotency-Key": "synthetic-docker-smoke" }, body: JSON.stringify({ source }) }, 403));
   assert.equal(receipt.error, "deployment_managed_sources");
   // Unlike a catalog presence check alone, the file identity also detects
@@ -189,7 +205,7 @@ try {
     assert.equal(JSON.parse(await request("/api/v1/agent/identity/session", { headers: agentHeaders })).principal.id, alice.principal.id,
       "The same synthetic account session survives recovery and recreation");
     await request(sessionUrl, { headers: bob.headers }, 404);
-    await request(sessionUrl, { headers: { ...bob.headers, "X-BetterMe-Owner": alice.principal.id } }, 409);
+    await request(sessionUrl, { headers: bobWithStaleOwner }, 404);
     assert.deepEqual(JSON.parse(await request(sessionUrl, { headers: agentHeaders })), savedSession, "Project history and source revision survive recovery without touching the job index");
   };
   await checkPersisted();
