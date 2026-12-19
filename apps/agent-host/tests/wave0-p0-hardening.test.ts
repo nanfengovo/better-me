@@ -204,7 +204,10 @@ describe("Phase 0 Track 2 P0 Security, Multi-Tenant Hardware Lease & Kernel Regr
       else server.once("listening", () => resolve());
     });
     t.after(async () => {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      // This fixture owns its injected saver; the HTTP server does not own the SQLite handle.
+      checkpointer.db.close();
+      assert.equal(checkpointer.db.open, false);
       await fs.rm(tmpDir, { recursive: true, force: true });
     });
 

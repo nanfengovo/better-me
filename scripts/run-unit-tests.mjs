@@ -17,6 +17,7 @@ export const unitTestPatterns = [
   "apps/web/tests/**/*.test.tsx",
 ];
 export const pdfParserTest = "apps/agent-host/tests/learning-pdf.test.ts";
+const studioCommitteeHttpTest = "apps/web/tests/studio-committee-http.test.ts";
 export const isolatedBrowserTests = Object.freeze([
   "apps/web/tests/resume-responsive.test.ts",
   "apps/web/tests/resume-workspace-height.test.ts",
@@ -47,11 +48,12 @@ function parseShard(value) {
 export function planUnitTests(files, shard) {
   if (!files.includes(pdfParserTest)) throw new Error("Missing bounded PDF parser regression");
   if (isolatedBrowserTests.some(file => !files.includes(file))) throw new Error("Missing isolated Chromium regression");
+  if (!files.includes(studioCommitteeHttpTest)) throw new Error("Missing isolated Studio Committee HTTP regression");
   const { index, count } = parseShard(shard);
   const isolated = new Set([pdfParserTest, ...isolatedBrowserTests]);
   const remaining = files.filter(file => !isolated.has(file));
   const selected = remaining.filter((_, offset) => offset % count === index - 1);
-  if (!selected.length) throw new Error("Selected unit-test shard has no files");
+  if (!selected.some(file => file !== studioCommitteeHttpTest)) throw new Error("Selected unit-test shard has no files");
   // Exercise the real parser with its unchanged 20-second production limit,
   // before parallel UI/HTTP fixtures can starve worker startup on Windows.
   return [
@@ -60,7 +62,13 @@ export function planUnitTests(files, shard) {
       // Preserve original timeouts and avoid contending with parallel fixtures for Vite and Chromium startup.
       { name: "Chromium layout and browser continuation (isolated)", concurrency: 1, files: [...isolatedBrowserTests] },
     ] : []),
-    { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: count > 1 ? 2 : 4, files: selected },
+    // Real loopback HTTP, task polling, and durable evidence IO keep the production
+    // deadlines. Run without a competing worker but keep it in its original shard.
+    ...(selected.includes(studioCommitteeHttpTest) ? [
+      { name: "Studio Committee HTTP (isolated)", concurrency: 1, files: [studioCommitteeHttpTest] },
+    ] : []),
+    { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: count > 1 ? 2 : 4,
+      files: selected.filter(file => file !== studioCommitteeHttpTest) },
   ];
 }
 
