@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { normalizeSearchText, type CanonicalJob, type Company } from "@better-me/opportunities";
+import { normalizeSearchText, OfficeAddressDecisionSchema, type CanonicalJob, type Company } from "@better-me/opportunities";
 import {
   APPEND_ONLY_TRIGGERS,
   DEFAULT_OWNER_ID,
@@ -43,6 +43,48 @@ export function ensureOwnerIdColumns(
       db.exec(`CREATE INDEX IF NOT EXISTS ${table}_owner ON ${table}(owner_id);`);
     }
   }
+}
+
+/**
+ * Older imports projected default-owner office confirmations, but stored their
+ * invalidation under the collecting account. Rehome only the unmistakable
+ * legacy shape, without touching job data, other owners or decision IDs.
+ */
+function repairMisplacedOfficeInvalidations(db: DatabaseSync) {
+  const misplaced = db.prepare(`SELECT id, document FROM office_decisions
+    WHERE owner_id <> ? AND json_extract(document,'$.kind')='invalidate'
+    ORDER BY revision`);
+  if (!misplaced.get(DEFAULT_OWNER_ID)) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const original = db.prepare("SELECT owner_id, revision, document FROM office_decisions WHERE id=?");
+    const competing = db.prepare(`SELECT 1 FROM office_decisions WHERE owner_id=?1 AND (
+      (revision < ?2 AND json_extract(document,'$.kind')='revoke' AND json_extract(document,'$.targetDecisionId')=?3)
+      OR (json_extract(document,'$.kind')='invalidate' AND
+        EXISTS (SELECT 1 FROM json_each(document,'$.targetDecisionIds') WHERE value=?3))
+    ) LIMIT 1`);
+    const move = db.prepare("UPDATE office_decisions SET owner_id=?, document=? WHERE id=?");
+    let changed = false;
+    for (const row of misplaced.all(DEFAULT_OWNER_ID) as Array<{ id: string; document: string }>) {
+      const parsed = OfficeAddressDecisionSchema.safeParse(JSON.parse(row.document));
+      if (!parsed.success || parsed.data.kind !== "invalidate" || parsed.data.id !== row.id) continue;
+      const decision = parsed.data;
+      if (!decision.targetDecisionIds.every(id => {
+        const target = original.get(id) as { owner_id: string; revision: number; document: string } | undefined;
+        if (!target || target.owner_id !== DEFAULT_OWNER_ID || target.revision >= decision.revision) return false;
+        const value = OfficeAddressDecisionSchema.safeParse(JSON.parse(target.document));
+        return value.success && value.data.kind === "confirm" && value.data.id === id
+          && !competing.get(DEFAULT_OWNER_ID, decision.revision, id);
+      })) continue;
+      if (!changed) {
+        db.exec("DROP TRIGGER office_decisions_no_update; DROP TRIGGER office_decisions_no_delete;");
+        changed = true;
+      }
+      move.run(DEFAULT_OWNER_ID, JSON.stringify({ ...decision, actorScope: "local-owner" }), row.id);
+    }
+    if (changed) db.exec(OFFICE_DECISION_TRIGGERS);
+    db.exec("COMMIT");
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
 }
 
 export function openAndMigrateRepositoryDatabase(
@@ -114,6 +156,7 @@ export function openAndMigrateRepositoryDatabase(
       }
     }
     if (!readOnly) {
+      repairMisplacedOfficeInvalidations(db);
       const jobCount = (db.prepare("SELECT COUNT(*) AS count FROM jobs").get() as { count: number }).count;
       const ftsCount = (db.prepare("SELECT COUNT(*) AS count FROM jobs_fts").get() as { count: number }).count;
       if (jobCount > 0 && ftsCount === 0) {

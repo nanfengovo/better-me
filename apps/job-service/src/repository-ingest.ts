@@ -132,7 +132,7 @@ export function createRepositoryIngest(store: RepositoryStore, receipts: Reposit
         });
         const invalidatedIds = priorOffice.filter((entry): entry is Extract<OfficeAddressDecision, { kind: "confirm" }> => entry.kind === "confirm" && !inactiveOffice.has(entry.id))
           .filter(entry => !same(sourceBasis(base, entry), sourceBasis(nextBase, entry))).map(entry => entry.id);
-        const invalidation: OfficeAddressDecision | undefined = invalidatedIds.length ? { id: `office-invalidate_${randomUUID()}`, kind: "invalidate", actorScope: importOptions.actorScope,
+        const invalidation: OfficeAddressDecision | undefined = invalidatedIds.length ? { id: `office-invalidate_${randomUUID()}`, kind: "invalidate", actorScope: "local-owner",
           at: now(), revision: current.revision + 1, reason: "source-changed", targetDecisionIds: invalidatedIds } : undefined;
         if (invalidation) nextBase.revision = invalidation.revision;
         const projection = canonicalProjection(nextBase, current, slice.merges, now(), slice.locations, [...priorOffice, ...(invalidation ? [invalidation] : [])]);
@@ -145,7 +145,7 @@ export function createRepositoryIngest(store: RepositoryStore, receipts: Reposit
           ...(importOptions.conflicts ? { conflicts: importOptions.conflicts } : {}),
           ...(importOptions.skippedStaleCards ? { skippedStaleCards: importOptions.skippedStaleCards } : {}) });
         if (changed) {
-          if (invalidation) prep("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(invalidation.id, invalidation.revision, json(invalidation), ownerFor(importOptions.actorScope, importOptions.ownerId));
+          if (invalidation) prep("INSERT INTO office_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)").run(invalidation.id, invalidation.revision, json(invalidation), DEFAULT_OWNER_ID);
           const jobIds = new Set(incoming.jobs.map(job => job.id)), locationIds = new Set(incoming.locations.map(location => location.id));
           writeBaseJobs(nextBase.jobs.filter(job => jobIds.has(job.id)), false, next.revision);
           writeBaseLocations(nextBase.locations.filter(location => locationIds.has(location.id)));

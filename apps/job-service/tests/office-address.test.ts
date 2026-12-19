@@ -391,3 +391,54 @@ test("four office HTTP routes use the authenticated shared tools and writes requ
     assert.equal((await post("revoke", { ...candidateInput, expectedRevision: receipt.revision, decisionId: receipt.decisionId, reason: "Undo HTTP position", reviewed: true }, "http-undo")).status, 200);
   } finally { await server.close(); await app.shutdown(); }
 }));
+
+test("an account collection invalidates the shared office projection without poisoning that account's browse", async () => fixture(async (repo, path) => {
+  const saved = await confirm(repo);
+  const base = await repo.readProjectionSnapshot();
+  const delta = await projectSourcePage(base, source, { records: [record("Beijing, China", { city: "Beijing" })], observedAt: AT,
+    coverage: { complete: true, partial: false, fetchedRecords: 1, appliedFilters: [], ignoredFilters: [] }, warnings: [] }, "account-ingest");
+  await repo.importSnapshot(delta.delta, opts("account-ingest", base.revision, "owner:collecting-account"));
+  const decisions = (await repo.backup()).officeDecisions;
+  const invalidation = decisions.find(value => value.kind === "invalidate");
+  assert.ok(invalidation && invalidation.kind === "invalidate");
+  assert.equal(invalidation.actorScope, "local-owner");
+  assert.deepEqual(invalidation.targetDecisionIds, [saved.decisionId]);
+  const reader = openJobRepository(path, { readOnly: true });
+  try {
+    const view = await reader.captureBrowseSnapshot({ ownerId: "collecting-account" });
+    assert.equal(view.source.jobs.length, 1);
+    assert.ok(view.source.locations.every(loc => !loc.officeResolution));
+  } finally { reader.close(); }
+}));
+
+test("startup repairs the legacy misplaced invalidation while preserving facts, revision and append-only protection", async () => fixture(async (repo, path) => {
+  const saved = await confirm(repo);
+  await ingest(repo, "changed-source", "Beijing, China", { city: "Beijing" });
+  const expected = await repo.backup();
+  const entry = expected.officeDecisions.find(value => value.kind === "invalidate");
+  assert.ok(entry && entry.kind === "invalidate");
+  assert.deepEqual(entry.targetDecisionIds, [saved.decisionId]);
+  const fixtureDb = new DatabaseSync(path);
+  try {
+    const trigger = fixtureDb.prepare("SELECT sql FROM sqlite_schema WHERE name='office_decisions_no_update'").get() as { sql: string };
+    fixtureDb.exec("DROP TRIGGER office_decisions_no_update");
+    fixtureDb.prepare("UPDATE office_decisions SET owner_id=?, document=? WHERE id=?").run(
+      "collecting-account", JSON.stringify({ ...entry, actorScope: "owner:collecting-account" }), entry.id);
+    fixtureDb.exec(trigger.sql);
+  } finally { fixtureDb.close(); }
+  const before = openJobRepository(path, { readOnly: true });
+  try { await assert.rejects(before.captureBrowseSnapshot({ ownerId: "collecting-account" }), code("storage-error")); }
+  finally { before.close(); }
+  for (let i = 0; i < 2; i++) {
+    const restarted = openJobRepository(path, { now: () => AT });
+    try {
+      assert.deepEqual(await restarted.backup(), expected, "repair is precise, durable and idempotent");
+      assert.equal((await restarted.captureBrowseSnapshot({ ownerId: "collecting-account" })).source.jobs.length, 1);
+    } finally { restarted.close(); }
+  }
+  const inspect = new DatabaseSync(path);
+  try {
+    assert.throws(() => inspect.prepare("UPDATE office_decisions SET owner_id=? WHERE id=?").run("other", entry.id), /immutable-office-decision/);
+    assert.throws(() => inspect.prepare("DELETE FROM office_decisions WHERE id=?").run(entry.id), /immutable-office-decision/);
+  } finally { inspect.close(); }
+}));
