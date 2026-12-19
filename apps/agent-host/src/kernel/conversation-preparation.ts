@@ -26,7 +26,7 @@ export async function prepareConversationAttempt(
   count?: TokenCounter,
 ) {
   const planned: {
-    local?: { prompt: string; budget: LocalChatBudgetReceipt; beforeBytes: number; canLoadSkills: boolean };
+    local?: { prompt: string; budget: LocalChatBudgetReceipt; beforeBytes: number; canLoadSkills: boolean; plainReply?: boolean };
     refinement?: ReturnType<typeof localRefinementTurn>;
     reading?: ReturnType<typeof prepareResumeReading>;
     skills?: ChatSkillContext;
@@ -91,8 +91,9 @@ export async function prepareConversationAttempt(
         modelActivity = { stage: "generating", reading: planned.reading.reading };
       }
       if (planned.local) {
-        const { foldedTurns } = chatHistoryProjection(s.task, windowTokens, count);
+        const { foldedTurns, historySelection } = chatHistoryProjection(s.task, windowTokens, count);
         if (foldedTurns) planned.local.budget.foldedTurns = foldedTurns;
+        if (historySelection) planned.local.budget.historySelection = historySelection;
         if (policy) planned.local.budget.runtime = policy.profile;
       }
     }
@@ -150,6 +151,7 @@ export async function prepareConversationAttempt(
         ...(planned.intent ? { assess: true, allowResumeRead: planned.intent.allowResumeRead } : {}),
         ...(planned.reading ? { readingIds: planned.reading.ids, selectSources: planned.reading.select } : {}),
         ...(step ? { delivery: step } : {}),
+        ...(localPlan.plainReply ? { plainReply: true } : {}),
         replyTokens: localPlan.budget.replyTokens, nativeWindow: windowTokens }
     : planned.refinement ? planned.refinement.schema
     : planned.intent ? { mode: "chat_intent", replyOnly }

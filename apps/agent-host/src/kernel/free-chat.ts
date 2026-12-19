@@ -4,7 +4,7 @@ import { scopedLocalChatMessages } from "./chat-history.js";
 import { ChatSkillRequestSchema, chatSkillGuidance, type ChatSkillContext, AgentActionCardSchema, assistantQuoteGuidance, chatTextMaterial, compileLocalChatContext, usesLocalChatBudget, FreeChatReplyDecisionSchema, ResumeShareRequestCardSchema, resumeCandidateSource, resumeCandidateWorkInventory, VisualArtifactCardSchema, type AgentActionCard, type ChatMessage, normalizeClarificationQuestions, type FreeChatTask, type ConversationTask, type ResumeProposalTarget, type VisualArtifactCard } from "@better-me/agent-contracts";
 import type { z } from "zod";
 import {
-  compactResumeContext, estimateChatInput, LOCAL_CHAT_SYSTEM, type TokenCounter, CHAT_DELIVERY_GUIDANCE, LOCAL_CHAT_WINDOW, LOCAL_CHAT_ESTIMATE_MARGIN, LOCAL_CHAT_REPLY_RESERVE, selectedStrategy, isPersonalSkillChartRequest, isPlaceholderScript, chatContextStartId as localContextStartId,
+  compactResumeContext, estimateChatInput, LOCAL_CHAT_SYSTEM, LOCAL_PLAIN_CHAT_SYSTEM, type TokenCounter, CHAT_DELIVERY_GUIDANCE, LOCAL_CHAT_WINDOW, LOCAL_CHAT_ESTIMATE_MARGIN, LOCAL_CHAT_REPLY_RESERVE, selectedStrategy, isPersonalSkillChartRequest, isPlaceholderScript, chatContextStartId as localContextStartId,
 } from "@better-me/agent-contracts";
 import { A2uiCardSchema, a2uiGuidance, chatSkillCatalog, isStandaloneTextContract } from "@better-me/agent-contracts";
 import { chatCheckpoint, deliveryPrompt, deliveryState, resumeIntentInstructions, intentInstructions } from "./chat-delivery.js";
@@ -132,16 +132,35 @@ function deduplicateResume(context: FreeChatTask["conversation"]["context"]) {
   return { ...context, resumeSummary: summary };
 }
 
+/** Plain local chat can consume the Host's assessment without a second
+ * routing decision. Evidence, cards and action requests keep their own path. */
+export function isSourceFreeLocalChat(task: FreeChatTask): boolean {
+  const { context, messages } = task.conversation;
+  const latest = messages.at(-1);
+  return usesLocalChatBudget(task.runtimeBinding) && !task.responseContract && !freeChatImages(task).length
+    && !latest?.requestedAction && !latest?.a2ui && !latest?.interviewBriefing && !latest?.references?.length
+    && !context?.investigation && !context?.currentJob && !context?.resumeSummary && !context?.resumeEditContext
+    && !context?.selectedText && !context?.harvestedProjects?.length;
+}
+
 export function planLocalFreeChat(task: FreeChatTask, recent: unknown[], windowTokens?: number, skills?: ChatSkillContext, count?: TokenCounter) {
   if (task.responseContract || !usesLocalChatBudget(task.runtimeBinding) || freeChatImages(task).length) return undefined;
   const { referenceDate, visualArtifactEvidence, prior, conversation } = freeChatMaterial(task, windowTokens, count);
   const scopeStartId = localContextStartId(task);
+  const checkpoint = chatCheckpoint(recent, task.turn);
+  // The model has already selected ordinary conversation. Restrict this
+  // narrow, source-free branch. Answer criteria (e.g. a correction not to
+  // repeat) and inferred languages are not a new deliverable. Explicit actions,
+  // evidence, item counts and topics still keep their own planning/review path.
+  const constraints = checkpoint?.kind === "chat_conversation" ? checkpoint.constraints : undefined;
+  const plainReply = checkpoint?.kind === "chat_conversation" && !checkpoint.action && !checkpoint.resumeAdvice
+    && constraints?.count === 0 && !constraints.topics?.length && isSourceFreeLocalChat(task);
   const rejection = observationsForModel(recent).reduce<string | undefined>((last, row) => {
     if (!row || typeof row !== "object" || !("kind" in row) || row.kind !== "free_chat_rejected"
       || !("turn" in row) || row.turn !== task.turn || !("code" in row) || typeof row.code !== "string") return last;
     return /^[a-z0-9_]{1,80}$/.test(row.code) ? row.code : last;
   }, undefined);
-  const compile = (context: typeof conversation.context, withCharts: boolean) => compileLocalChatContext({
+  const compile = (context: typeof conversation.context, withCharts: boolean) => ({ ...compileLocalChatContext({
     ...conversation,
     context,
     count,
@@ -152,11 +171,12 @@ export function planLocalFreeChat(task: FreeChatTask, recent: unknown[], windowT
     windowTokens,
     skills,
     retry: Boolean(task.partialOutput),
+    plainReply,
+    plainReplyCriteria: plainReply ? constraints.criteria : undefined,
     rejection,
-    visualEvidence: withCharts && visualArtifactEvidence.length ? visualArtifactEvidence : undefined,
-    previousVisual: prior && !scopeStartId ? { title: prior.title, chart: prior.chart } : undefined,
-  });
-  const checkpoint = chatCheckpoint(recent, task.turn);
+    visualEvidence: !plainReply && withCharts && visualArtifactEvidence.length ? visualArtifactEvidence : undefined,
+    previousVisual: prior && !scopeStartId && !plainReply ? { title: prior.title, chart: prior.chart } : undefined,
+  }), plainReply });
   const action = checkpoint?.kind === "chat_conversation" ? checkpoint.action : conversation.messages.at(-1)?.requestedAction;
   const editable = action === "resume_proposal" || action === "resume_refactor_plan";
   const selected = packSelectedResume(task, recent, editable, context => compile(context, false));
@@ -168,7 +188,7 @@ export function planLocalFreeChat(task: FreeChatTask, recent: unknown[], windowT
   if (result.budget.fits && /简历|履历|经历|résumé|\bresume\b|\bcv\b/iu.test(conversation.messages.at(-1)?.content ?? "")) {
     const policy = resumeWritingMethod("review") + "\n";
     const prompt = policy + result.prompt;
-    const estimatedInputTokens = estimateChatInput(LOCAL_CHAT_SYSTEM, prompt, count);
+    const estimatedInputTokens = estimateChatInput(plainReply ? LOCAL_PLAIN_CHAT_SYSTEM : LOCAL_CHAT_SYSTEM, prompt, count);
     if (estimatedInputTokens <= result.budget.inputLimit) {
       return { ...result, prompt, beforeBytes: result.beforeBytes + Buffer.byteLength(policy),
         budget: { ...result.budget, estimatedInputTokens } };

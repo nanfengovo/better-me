@@ -2,7 +2,7 @@ import { MemoryMount, TaskMemoryReference, WritingMemoryBinding } from "./task-m
 import { z } from "zod";
 import hash from "hash.js";
 import { ConversationActivityDataSchema } from "./agent-execution-stream.js";
-import { LocalInferenceTimingSchema, LocalWindowProfileSchema, ResumeReadingProgressSchema } from "./local-chat-context.js";
+import { ChatHistorySelectionSchema, LocalInferenceTimingSchema, LocalWindowProfileSchema, ResumeReadingProgressSchema } from "./local-chat-context.js";
 import { ResumeProposalTargetSchema, type ResumeProposalTarget } from "./resume-edit-context.js";
 import {
   AntigravityEffortLevelSchema,
@@ -367,6 +367,7 @@ export const CareerTaskEventTraceSchema = z.object({
     budget: z.object({
       windowTokens: traceCount.optional(), estimatedInputTokens: traceCount.optional(), replyTokens: traceCount.optional(),
       inputLimit: traceCount.optional(), foldedReplies: traceCount.optional(), foldedTurns: traceCount.optional(), fits: z.boolean().optional(),
+      historySelection: ChatHistorySelectionSchema.optional(),
       runtime: LocalWindowProfileSchema.optional(),
       counting: z.enum(["tokenizer", "estimate"]).optional(), reading: ResumeReadingProgressSchema.optional(),
     }).optional(),

@@ -65,6 +65,8 @@ export function LiveRunStrip({ events, running, failedRun, elapsedMs, modelCalls
     {shown.length > 0 && <ol className="lrs-steps">
       {shown.map(step => {
         const title = eventTitle(step.event, t);
+        const foldedTurns = step.event.trace?.context?.budget?.foldedTurns;
+        const compaction = step.event.trace?.compaction;
         return <li key={`${step.sequence}-${step.kind}`} data-state={step.state} data-kind={step.kind}>
           <button type="button" onClick={() => onOpen(step.sequence)}>
             <span className="lrs-mark"><StepIcon step={step}/></span>
@@ -74,8 +76,9 @@ export function LiveRunStrip({ events, running, failedRun, elapsedMs, modelCalls
               {step.event.trace?.memory && <span className="lrs-sub">
                 {t(`◎ 召回 ${step.event.trace.memory.recalled} 条记忆`, `◎ Recalled ${step.event.trace.memory.recalled} memories`)}
                 {step.event.trace.memory.omitted > 0 && t(` · 溢出 ${step.event.trace.memory.omitted}`, ` · ${step.event.trace.memory.omitted} omitted`)}</span>}
-              {step.event.trace?.compaction && <span className="lrs-sub">
-                {t(`⊟ 压缩 ${step.event.trace.compaction.beforeBytes.toLocaleString()} → ${step.event.trace.compaction.afterBytes.toLocaleString()} B`, `⊟ Compacted ${step.event.trace.compaction.beforeBytes.toLocaleString()} → ${step.event.trace.compaction.afterBytes.toLocaleString()} B`)}</span>}
+              {!!foldedTurns && <span className="lrs-sub">{t(`⊟ 折叠 ${foldedTurns} 轮较早对话`, `⊟ Folded ${foldedTurns} earlier turns`)}</span>}
+              {compaction && compaction.beforeBytes !== compaction.afterBytes && <span className="lrs-sub">
+                {t(`⊟ 组装 ${compaction.beforeBytes.toLocaleString()} → ${compaction.afterBytes.toLocaleString()} B`, `⊟ Assembled ${compaction.beforeBytes.toLocaleString()} → ${compaction.afterBytes.toLocaleString()} B`)}</span>}
               {step.preview && <span className="lrs-sub lrs-preview"><CornerDownRight size={10}/>{step.preview}</span>}
             </span>
             <time>{step.elapsedMs !== undefined ? formatTime(step.elapsedMs) : ""}</time>

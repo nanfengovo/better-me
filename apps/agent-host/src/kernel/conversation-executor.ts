@@ -22,11 +22,11 @@ import { finishResumePage } from "./resume-reading.js";
 import { traceModelReturn } from "./agent-execution-trace.js";
 import { experienceRefineReply } from "./experience-refine.js";
 import { continueA2ui } from "./a2ui-session.js";
-import { freeChatActions, freeChatImages, parseFreeChatWire, repairFreeChatJsonEnvelope, requestsVisualArtifact } from "./free-chat.js";
+import { freeChatActions, freeChatImages, isSourceFreeLocalChat, normalizeOverEscapedMarkdown, parseFreeChatWire, repairFreeChatJsonEnvelope, requestsVisualArtifact } from "./free-chat.js";
 import { chatCheckpoint, countChatDeliveryGaps, deliveryCheckpoint, DeliveryGap, MAX_CHAT_DELIVERY_GAPS, readDeliveryDraft, readDeliveryPlan, verifyDelivery } from "./chat-delivery.js";
 import { acceptResumeShareInterruption, decideChatStep, inspectChatCards, missingVisualSource, readCardDraft } from "./chat-decision.js";
 import { event, fail, recordToolResult, type AnyChange, type AnyStore } from "./kernel-helpers.js";
-import { modelFinishReason, modelOutputIncomplete, modelOutputText, type CareerTaskModelOutput, type CareerTaskReasoner } from "./model-protocol.js";
+import { modelFinishReason, modelOutputIncomplete, modelOutputText, PlainChatReplySchema, type CareerTaskModelOutput, type CareerTaskReasoner } from "./model-protocol.js";
 import { prepareConversationAttempt } from "./conversation-preparation.js";
 import { recheckRefinementProject, type RefinementProjectLookupDeps } from "./conversation-project.js";
 import { publishConversationReply } from "./conversation-reply.js";
@@ -162,7 +162,11 @@ export async function executeConversationTask(id: string, host: ConversationExec
           // Only a supplemental page already has verified findings to deliver.
           if (!planned.reading?.supplement || !(error instanceof SyntaxError)) throw error;
         }
-        if (planned.intent) {
+        if (localPlan?.plainReply) {
+          const plain = PlainChatReplySchema.safeParse(wire);
+          if (!plain.success) fail("invalid_plain_chat_reply", 422);
+          decision = { kind: "reply", content: normalizeOverEscapedMarkdown(plain.data.content) };
+        } else if (planned.intent) {
           const result = decideChatStep(task, wire, planned.skills!, planned.intent.retry, planned.intent.allowResumeRead);
           if (result.next) {
             await host.checkedAny(async s => {
@@ -181,9 +185,21 @@ export async function executeConversationTask(id: string, host: ConversationExec
                 recordToolResult(s, toolCall.sequence, "ok", selected
                   ? "Read selected résumé sources from the authorized version." : "Read all granted résumé sections.");
               }
-              s.recent.push(result.next);
-              if (result.next.kind === "chat_delivery") {
-                event(s.task, "decision", "Recorded delivery criteria for this turn: " + result.next.state.plan.criteria.length);
+              const intent = result.next;
+              if (intent.kind === "chat_conversation" && !intent.action && !intent.resumeAdvice && intent.constraints
+                && intent.constraints.layout === "literal" && intent.constraints.count > 0
+                && (!intent.constraints.topics?.length || intent.constraints.topics.length === intent.constraints.count)
+                && isSourceFreeLocalChat(task)) {
+                // The literal counted request already has a verified set of
+                // constraints. Skip a second plan, not delivery review.
+                const plan = readDeliveryPlan({ kind: "plan_delivery", ...intent.constraints })!;
+                s.recent.push(deliveryCheckpoint(task.turn, { plan }));
+                event(s.task, "decision", "Recorded delivery criteria for this turn: " + plan.criteria.length);
+              } else {
+                s.recent.push(intent);
+                if (intent.kind === "chat_delivery") {
+                  event(s.task, "decision", "Recorded delivery criteria for this turn: " + intent.state.plan.criteria.length);
+                }
               }
             });
             continue;

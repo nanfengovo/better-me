@@ -115,7 +115,14 @@ export function chatHistoryProjection(task: FreeChatTask, windowTokens = LOCAL_C
   // an assistant turn and is eligible for the existing reply-folding pass.
   const projected = messages.filter((message, index) => message === latest || retained.has(message)
     || message.role === "system" || (message.role === "assistant" && index === messages.length - 2));
-  return { messages: projected, foldedTurns };
+  // Measure the two history selections on the same authorized text basis.
+  // The current input, evidence, attachments and system rules are not history.
+  const textBytes = (rows: ChatMessage[]) => rows.slice(0, -1).reduce((total, row) =>
+    total + (row.role === "system" ? 0 : Buffer.byteLength(row.content)), 0);
+  return { messages: projected, foldedTurns, historySelection: {
+    candidateTextBytes: textBytes(messages),
+    selectedTextBytes: textBytes(projected),
+  } };
 }
 
 export function scopedLocalChatMessages(task: FreeChatTask, windowTokens = LOCAL_CHAT_WINDOW, count?: TokenCounter) {

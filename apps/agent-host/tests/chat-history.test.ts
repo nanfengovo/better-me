@@ -46,6 +46,12 @@ test("a constrained window keeps verbatim user goals, corrections, evidence and 
     "goal", "technical", "ownership", "changed", "annotation", "other-29", "reply", "now",
   ]);
   assert.equal(projected.foldedTurns, 29);
+  const textBytes = (messages: ChatMessage[]) => messages.slice(0, -1)
+    .reduce((total, message) => total + Buffer.byteLength(message.content), 0);
+  assert.deepEqual(projected.historySelection, {
+    candidateTextBytes: textBytes(task.conversation.messages),
+    selectedTextBytes: textBytes(projected.messages),
+  });
   assert.equal(projected.messages.at(-1), last);
   assert.equal(projected.messages[4], cited);
   assert.deepEqual(task, before);

@@ -79,6 +79,8 @@ function Measures({ context, dispatch, t }: { context: Context; dispatch: InputD
   const { beforeBytes, afterBytes, parts, budget } = context;
   const scale = Math.max(beforeBytes, afterBytes, 1);
   const delta = beforeBytes - afterBytes;
+  const foldedTurns = budget?.foldedTurns ?? 0;
+  const history = budget?.historySelection;
   const labels = [
     { name: t("模型窗口", "Window"), value: budget?.windowTokens, color: "var(--ai-muted)" },
     { name: t("输入上限", "Input limit"), value: budget?.inputLimit, color: "var(--ai-blue)" },
@@ -88,9 +90,9 @@ function Measures({ context, dispatch, t }: { context: Context; dispatch: InputD
   const limit = budget?.windowTokens || budget?.inputLimit;
   return <section className="ai-measures">
     <div className="ai-between ai-sub">
-      <span>{t("候选材料 → 已组装", "Candidate material → Prepared")}</span>
+      <span>{foldedTurns ? t("提示词组装（筛选历史后）", "Prompt assembly after history selection") : t("候选材料 → 已组装", "Candidate material → Prepared")}</span>
       <span data-input-dispatch={dispatch}>{status}</span>
-      <span className="ai-context-status">{delta > 0 ? t("已压缩", "Compressed") : delta === 0 ? t("原量保留", "Unchanged") : t("已补充", "Expanded")}</span>
+      <span className="ai-context-status">{delta > 0 ? t("已压缩", "Compressed") : delta === 0 ? (foldedTurns ? t("已筛选历史", "History selected") : t("原量保留", "Unchanged")) : t("已补充", "Expanded")}</span>
     </div>
     <div className="ai-delta">
       {beforeBytes.toLocaleString()} <ArrowRight size={19} aria-hidden="true"/>
@@ -98,6 +100,12 @@ function Measures({ context, dispatch, t }: { context: Context; dispatch: InputD
       <small>{t("字节", "bytes")}</small>
       {delta > 0 && <span title={t(`组装时减少 ${delta.toLocaleString()} 字节`, `${delta.toLocaleString()} fewer prepared bytes`)}>{t("释放", "Saved")} {(delta * 100 / beforeBytes).toFixed(1)}%</span>}
     </div>
+    {foldedTurns > 0 && <div className="ai-window ai-inline" data-history-selection>
+      <span>{t(`已折叠 ${foldedTurns} 轮较早对话`, `Folded ${foldedTurns} earlier turns`)}</span>
+      {history && <span>{t("授权历史正文", "Authorized history text")} <b>{history.candidateTextBytes.toLocaleString()} → {history.selectedTextBytes.toLocaleString()} B</b></span>}
+    </div>}
+    {foldedTurns > 0 && <div className="ai-sub">{dispatch === "response_received"
+      ? t("已送模型的提示词", "Prompt submitted to model") : t("已组装的提示词", "Prepared prompt")} <b>{afterBytes.toLocaleString()} B</b></div>}
     <div className="ai-stack" aria-hidden="true">
       {parts.map(part => <i key={part.kind} data-packed={part.afterBytes < part.beforeBytes}
         style={{ "--ai-tone": sections[part.kind][2], width: `${part.afterBytes * 100 / scale}%`,
@@ -217,6 +225,7 @@ export function ContextView({ current, task, trace, onSelect, onTab, t }: ViewPr
   }
   const result = trace.byId.get(request.sequence)?.result;
   const dispatch = inputDispatchState(request, result);
+  const foldedTurns = context.budget?.foldedTurns ?? 0;
   const receipt = dispatch === "response_received" ? result?.trace : undefined;
   const history = { requests: trace.requests, selected: request.sequence, t, onSelect };
   return <div className="ai-context">
@@ -242,7 +251,7 @@ export function ContextView({ current, task, trace, onSelect, onTab, t }: ViewPr
         const expandable = reason || part.sourceIds.length > 0;
         const fields = <>
           <span><i style={{ background: color }}/>{t(zh, en)}</span>
-          <span>{method(part, t)}</span>
+          <span>{part.kind === "history" && foldedTurns > 0 && part.beforeBytes === part.afterBytes ? t("已筛选", "Selected") : method(part, t)}</span>
           <span>{part.beforeBytes.toLocaleString()}</span>
           <span data-changed={part.afterBytes < part.beforeBytes}>{part.afterBytes.toLocaleString()}</span>
           {expandable && <ChevronRight size={13}/>}

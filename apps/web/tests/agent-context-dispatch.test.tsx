@@ -68,3 +68,25 @@ test("only a paired model receipt supports a returned status; assembled totals a
   assert.match(html, /候选材料 → 已组装/);
   assert.match(html, /55 tokens/);
 });
+
+test("folded turns get a separate history measurement even when assembled bytes are unchanged", () => {
+  const context = info(true);
+  context.beforeBytes = context.afterBytes;
+  context.parts[0]!.beforeBytes = context.parts[0]!.afterBytes;
+  context.budget = { ...context.budget, foldedTurns: 29, historySelection: { candidateTextBytes: 4800, selectedTextBytes: 180 } };
+  const event: CareerTaskEvent = { sequence: 1, at, kind: "model", detail: "", trace: { generation: 1, context } };
+  const received = render([event, {
+    sequence: 2, at, kind: "receipt", detail: "", trace: { generation: 1, resultOf: 1, outcome: "ok", inputTokens: 53 },
+  }]);
+  assert.match(received, /已折叠 29 轮较早对话/);
+  assert.match(received, /授权历史正文.*4,800 → 180 B/);
+  assert.match(received, /已送模型的提示词.*300 B/);
+  assert.doesNotMatch(received, /原量保留/);
+  const pending = render([event]);
+  assert.match(pending, /已组装的提示词.*300 B/);
+  assert.doesNotMatch(pending, /已送模型的提示词/);
+  delete context.budget.historySelection;
+  const legacy = render([event]);
+  assert.match(legacy, /已折叠 29 轮较早对话/);
+  assert.doesNotMatch(legacy, /授权历史正文/);
+});

@@ -1886,3 +1886,125 @@ test(provider + " discards previously shared context projections after owner rev
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("authorized plain local chat cannot reopen delivery planning or accept a card", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-local-conversation-envelope-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("synthetic-plain-local-conversation");
+  data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+    provider: "ollama", model: "synthetic-local", baseUrl: "http://127.0.0.1:11434/v1",
+  } });
+  data.conversation.messages[0]!.content = "你好，打个招呼，不需要查看任何材料。";
+  const task = await kernel.createTask(data, access);
+  const checks: boolean[] = [];
+  let calls = 0;
+  const expected = "你好，今天想聊点什么？";
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "synthetic-plain-local", supportsChatPlanning: true,
+    readLocalChatWindow: async () => 8192,
+    reasoner: async (prompt, _signal, phase, _images, source, contract) => {
+      calls++;
+      if (calls === 1) return JSON.stringify({ ...intent, operation: "对话交互", layout: "with_headings",
+        criteria: ["保持中文，不复述旧名称"], languages: ["zh", "en"] });
+      const protocol = careerTaskProtocol(phase, source, contract);
+      checks.push(contract?.plainReply === true, !prompt.includes("plan_delivery"), prompt.includes("保持中文，不复述旧名称"),
+        protocol.schema.safeParse({ kind: "reply", content: expected }).success,
+        !protocol.schema.safeParse({ kind: "plan_delivery", content: expected }).success,
+        !protocol.schema.safeParse({ kind: "reply", content: expected, actions: [] }).success);
+      if (calls === 2) return JSON.stringify({ kind: "plan_delivery", content: "错误标记不能成为正文。" });
+      return JSON.stringify({ kind: "reply", content: expected });
+    },
+  }, access);
+  const ready = await settled(kernel, task.id);
+  assert.deepEqual(checks, Array.from({ length: 12 }, () => true));
+  assert.equal(ready.status, "awaiting_answer");
+  assert.equal(ready.reply?.content, expected);
+  assert.equal(ready.usage.modelCalls, 3);
+  assert.equal(ready.usage.toolCalls, 0);
+  assert.ok(ready.events.some(e => e.detail.includes("invalid_plain_chat_reply")));
+});
+
+test("a local counted literal request drafts and verifies without asking the model to plan again", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-local-confirmed-delivery-"));
+  const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  t.after(async () => { await kernel.close(); await rm(directory, { recursive: true, force: true }); });
+  const data = input("synthetic-local-confirmed-delivery");
+  data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+    provider: "ollama", model: "synthetic-local", baseUrl: "http://127.0.0.1:11434/v1",
+  } });
+  data.conversation.messages[0]!.content = "给我两条独立的复习建议。";
+  const task = await kernel.createTask(data, access);
+  const names: string[] = [];
+  const responses = [
+    { ...intent, operation: "对话交互", layout: "literal", count: 2, criteria: ["两条独立建议"] },
+    draft(["关书复述概念。", "隔天做同类题。"]),
+    reviewed([1, "关书复述概念。"]),
+  ];
+  await kernel.run(task.id, "start", command(task), {
+    runtimeFingerprint: "synthetic-local-delivery", supportsChatPlanning: true,
+    readLocalChatWindow: async () => 8192,
+    reasoner: async (_prompt, _signal, phase, _images, source, contract) => {
+      names.push(careerTaskProtocol(phase, source, contract).name);
+      assert.notEqual(contract?.plainReply, true);
+      return JSON.stringify(responses.shift());
+    },
+  }, access);
+  const ready = await settled(kernel, task.id);
+  assert.deepEqual(names, ["chat_intent", "chat_delivery_draft", "chat_delivery_review"]);
+  assert.equal(ready.reply?.content, "关书复述概念。\n\n隔天做同类题。");
+  assert.equal(ready.usage.toolCalls, 0);
+});
+
+test("manually resuming a saved ordinary correction uses the strict reply contract without reopening intent", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-local-correction-resume-"));
+  let kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+  const data = input("synthetic-local-correction-resume");
+  data.runtimeBinding = careerRuntimeBinding({ kind: "model", modelSettings: {
+    provider: "ollama", model: "synthetic-local", baseUrl: "http://127.0.0.1:11434/v1",
+  } });
+  const request = "更正当前代号为晚枫；不复述已作废的代号。";
+  data.conversation.messages = [
+    { id: "initial", role: "user", content: "虚构任务代号早松。" },
+    { id: "correction", role: "user", content: request },
+  ];
+  let calls = 0;
+  const runtime: CareerTaskRuntime = {
+    runtimeFingerprint: "synthetic-local-correction-resume", supportsChatPlanning: true,
+    readLocalChatWindow: async () => 8192,
+    reasoner: async (prompt, _signal, phase, _images, source, contract) => {
+      calls++;
+      if (careerTaskProtocol(phase, source, contract).name === "chat_intent") {
+        assert.equal(calls, 1, "restoring a confirmed intent does not ask the model to classify again");
+        return JSON.stringify({ ...intent, operation: "对话交互", criteria: ["使用新代号，不复述旧值"], languages: ["zh", "en"] });
+      }
+      if (calls <= 4) return JSON.stringify({ kind: "plan_delivery", content: "不合格回包" });
+      assert.equal(contract?.plainReply, true);
+      assert.ok(prompt.includes(request));
+      return JSON.stringify({ kind: "reply", content: "当前代号是晚枫。" });
+    },
+  };
+  try {
+    const created = await kernel.createTask(data, access);
+    await kernel.run(created.id, "start", command(created), runtime, access);
+    const failed = await settled(kernel, created.id);
+    assert.equal(failed.error, "decision_repair_exhausted");
+    assert.equal(calls, 4);
+    await kernel.close();
+    kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
+    const restored = await read(kernel, created.id);
+    assert.equal(restored.error, "decision_repair_exhausted");
+    assert.equal(calls, 4);
+    await kernel.run(created.id, "resume", command(restored), runtime, access);
+    const result = await settled(kernel, created.id);
+    assert.equal(result.status, "awaiting_answer", result.error);
+    assert.equal(result.turn, restored.turn);
+    assert.equal(result.usage.modelCalls, restored.usage.modelCalls + 1);
+    assert.equal(result.usage.toolCalls, 0);
+    assert.equal(result.reply?.content, "当前代号是晚枫。");
+    assert.equal(result.conversation.messages.filter(message => message.id === "correction").length, 1);
+  } finally {
+    await kernel.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

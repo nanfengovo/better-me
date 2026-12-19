@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { MemorySaver } from "@langchain/langgraph";
+import { careerRuntimeBinding, FreeChatTaskSchema } from "@better-me/agent-contracts";
+import { createAgentServer } from "../src/server.js";
+import { registerTestIdentity } from "./fixtures/identity.js";
 import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -60,4 +65,84 @@ test("opt-in LIVE: four actual local-model committee roles, bounded cross-review
   t.diagnostic(JSON.stringify({ status: report.status, roles: report.roles.map(role => ({ role: role.role, stage: role.stage, error: role.error, issues: role.issues.map(issue => issue.code) })), usage: report.usage, stopReason: report.stopReason }));
   assert.equal(report.status, "completed"); assert.equal(report.roles.length, 7); assert.equal(report.claims.length, 1);
   assert.ok(report.usage.modelCalls >= 7); assert.ok(report.claims.every(claim => claim.limitations.length > 0));
+});
+
+test("opt-in LIVE: local Gemma plain chat and counted draft over authenticated AG-UI", { skip: !enabled, timeout: 180_000 }, async t => {
+  const local = await client(), binding = await local.binding();
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "betterme-live-local-ag-ui-")));
+  const token = "synthetic-local-ag-ui-token";
+  const server = createAgentServer({ host: "127.0.0.1", port: 0, authToken: token, allowedOrigins: [],
+    identityDirectory: path.join(root, "accounts"), runsDirectory: path.join(root, "runs"), understandingDirectory: path.join(root, "understanding"),
+    checkpointer: new MemorySaver() as never, runtimeDefinitions: [], pricingSyncEnabled: false });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = "http://127.0.0.1:" + address.port;
+  const account = await registerTestIdentity(base, token, "live-local-ag-ui-fixture");
+  const headers = { ...account.headers, Authorization: "Bearer " + token, "Content-Type": "application/json" };
+  const runtime = { kind: "model" as const, modelSettings: {
+    provider: "ollama" as const, model: binding.model, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "",
+  } };
+  const runtimeBinding = careerRuntimeBinding(runtime);
+  const request = (endpoint: string, body?: unknown, timeout = 10_000) => fetch(base + "/api/v1/agent/tasks" + endpoint, {
+    redirect: "error", method: body ? "POST" : "GET", headers, signal: AbortSignal.timeout(timeout),
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  for (const [label, prompt, expectedCalls] of [
+    ["ordinary", "你好，打个招呼，不需要查看任何材料。", 2],
+    ["literal", "请用一句简短中文介绍一只虚构的蓝色机器猫。不要读取任何材料。", 3],
+  ] as const) {
+    const created = await request("", { kind: "free_chat", workspaceKey: "synthetic-live-ag-ui", objective: "合成问答验收",
+      runtimeBinding, consent: true, idempotencyKey: "live-local-ag-ui-" + label,
+      conversation: { messages: [{ id: "synthetic-user", role: "user", content: prompt }] } });
+    assert.equal(created.status, 201);
+    const task = FreeChatTaskSchema.parse((await created.json()).task);
+    const start = performance.now();
+    const dispatch = await request("/" + task.id + "/start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint,
+      runtimeBinding, consent: true, runtime });
+    assert.equal(dispatch.status, 202);
+    const stream = await request("/" + task.id + "/ag-ui", undefined, 65_000);
+    assert.equal(stream.status, 200); assert.ok(stream.body);
+    const reader = stream.body.getReader(), decoder = new TextDecoder();
+    let buffer = "", text = "", close = "", fragments = 0, firstMs: number | undefined;
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() ?? "";
+        for (const frame of events) {
+          if (!frame.startsWith("data: ")) continue;
+          const event = JSON.parse(frame.slice(6));
+          if (event.type === "TEXT_MESSAGE_CONTENT") {
+            firstMs ??= Math.round(performance.now() - start);
+            text += event.delta;
+            fragments++;
+          } else if (event.type === "RUN_FINISHED" || event.type === "RUN_ERROR") close = event.type;
+        }
+      }
+    } finally { void reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    const final = FreeChatTaskSchema.parse((await (await request("/" + task.id)).json()).task);
+    assert.equal(close, "RUN_FINISHED", final.error);
+    assert.equal(final.status, "awaiting_answer");
+    assert.equal(final.usage.modelCalls, expectedCalls);
+    assert.equal(final.usage.toolCalls, 0);
+    assert.ok(final.reply);
+    assert.ok(final.reply.content.trim());
+    if (label === "ordinary") {
+      assert.ok(fragments > 1, "ordinary reply arrives incrementally");
+      assert.equal(text.trim(), final.reply.content.trim());
+    } else {
+      assert.equal(fragments, 0, "unreviewed literal text never becomes a provisional chat reply");
+      assert.ok(final.events.some(event => event.chatActivity?.assessment === "verified"), "verified delivery must not bypass review");
+    }
+    t.diagnostic(JSON.stringify({ model: binding.model, label, modelCalls: final.usage.modelCalls,
+      fragments, firstMs, elapsedMs: Math.round(performance.now() - start), close }));
+  }
 });

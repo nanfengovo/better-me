@@ -94,14 +94,14 @@ export function CompactionCard({ compaction, t }: { compaction: CareerTraceCompa
       <b>{t("⊟ 上下文压缩", "⊟ Context compacted")}</b>
       <span>{compaction.beforeTokens !== undefined && compaction.afterTokens !== undefined
         ? `${compaction.beforeTokens.toLocaleString()} → ${compaction.afterTokens.toLocaleString()} tok`
-        : `${compaction.beforeBytes.toLocaleString()} → ${compaction.afterBytes.toLocaleString()} B`}
+        : saved !== 0 ? `${compaction.beforeBytes.toLocaleString()} → ${compaction.afterBytes.toLocaleString()} B` : null}
         {saved > 0 && <em> · {t(`释放 ${saved.toLocaleString()} B`, `freed ${saved.toLocaleString()} B`)}</em>}</span>
     </header>
     {compaction.summary && <p>{compaction.summary}</p>}
     <ul>
       {compaction.dropped.map((item, index) => <li key={index}>
         <span className="ai-recall-label">{item.label}</span>
-        <small>{item.bytes.toLocaleString()} B · {reasons[item.reason]}</small>
+        <small>{item.bytes > 0 ? `${item.bytes.toLocaleString()} B · ` : ""}{reasons[item.reason]}</small>
       </li>)}
     </ul>
   </section>;

@@ -1,4 +1,4 @@
-import { ChatSkillRequestSchema, LOCAL_CHAT_REPLY_RESERVE, LOCAL_CHAT_SYSTEM } from "@better-me/agent-contracts";
+import { ChatSkillRequestSchema, LOCAL_CHAT_REPLY_RESERVE, LOCAL_CHAT_SYSTEM, LOCAL_PLAIN_CHAT_SYSTEM } from "@better-me/agent-contracts";
 import { readingProtocol } from "./resume-reading.js";
 import { computationProtocol, investigationProtocol, testDesignProtocol } from "./chat-investigation-protocol.js";
 import { ChatIntentSchema, ResumeIntentSchema, resumeIntentInstructions, intentInstructions, DeliveryPlanSchema, DeliveryStepSchema, deliveryProtocol } from "./chat-delivery.js";
@@ -57,6 +57,8 @@ const planOrReply = FreeChatReplyDecisionSchema.extend({
   topics: DeliveryPlanSchema.shape.topics,
   criteria: DeliveryPlanSchema.shape.criteria.removeDefault().optional(),
 });
+export const PlainChatReplySchema = FreeChatReplyDecisionSchema.pick({ kind: true, content: true }).strict()
+  .refine(reply => reply.content.trim().length > 0);
 const replyDecision = planOrReply.refine(value =>
   (value.kind === "plan_delivery" ? DeliveryPlanSchema : FreeChatReplyDecisionSchema).safeParse(value).success);
 const chatDecision = planOrReply.extend({
@@ -116,6 +118,7 @@ export const LocalChatAnalysisSchema = z.object({
   mode: z.literal("local_free_chat_budget"),
   retry: z.boolean(),
   replyOnly: z.boolean().optional(),
+  plainReply: z.literal(true).optional(),
   delivery: DeliveryStepSchema.optional(),
   assess: z.literal(true).optional(),
   allowResumeRead: z.boolean().optional(),
@@ -129,6 +132,9 @@ export const LocalChatAnalysisSchema = z.object({
   replyTokens: z.number().int().positive().max(6144),
   nativeWindow: z.number().int().min(512).max(131072).optional(),
 }).strict().refine(value => {
+  if (value.plainReply && (value.assess || value.allowResumeRead || value.delivery || value.investigation
+    || value.readingIds || value.investigationCompute || value.investigationBuild || value.investigationExamples
+    || value.investigationLabels || value.selectSources)) return false;
   // The transform builder is a separate call from the investigation decision.
   if (value.investigationExamples && value.investigationBuild) return false;
   if (value.investigationBuild || value.investigationExamples) return !value.assess && value.replyTokens <= 1536;
@@ -207,7 +213,8 @@ export function careerTaskProtocol(phase: CareerTaskModelPhase, candidateSource?
     return { name: "chat_intent", schema, instructions: analysisContract.allowResumeRead ? resumeIntentInstructions : intentInstructions };
   }
   if (phase === "free_chat" && candidateSource === undefined && analysisContract?.mode === "local_free_chat_budget") {
-    const { replyOnly, delivery, readingIds, investigation, investigationLabels, investigationCompute, investigationBuild } = LocalChatAnalysisSchema.parse(analysisContract);
+    const { replyOnly, plainReply, delivery, readingIds, investigation, investigationLabels, investigationCompute, investigationBuild } = LocalChatAnalysisSchema.parse(analysisContract);
+    if (plainReply) return { ...protocols.free_chat, schema: PlainChatReplySchema, instructions: LOCAL_PLAIN_CHAT_SYSTEM };
     if (analysisContract.investigationExamples === true) return testDesignProtocol;
     if (investigationBuild) return computationProtocol;
     if (investigation) return investigationProtocol(investigation, investigationLabels, investigationCompute);

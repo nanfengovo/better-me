@@ -337,8 +337,7 @@ export function compactionOf(context: Context | undefined, memory?: CareerTraceM
   if (!context) return;
   const dropped: CareerTraceCompaction["dropped"] = [];
   const budget = context.budget;
-  const folded = budget?.foldedTurns ? `折叠 ${budget.foldedTurns} 轮较早对话`
-    : budget?.foldedReplies ? `折叠 ${budget.foldedReplies} 条较早回复` : undefined;
+  const folded = budget?.foldedReplies ? `折叠 ${budget.foldedReplies} 条较早回复` : undefined;
   let historyFolded = false;
   for (const part of context.parts) {
     const saved = part.beforeBytes - part.afterBytes;
@@ -367,6 +366,12 @@ export function compactionOf(context: Context | undefined, memory?: CareerTraceM
           label: part.kind === "rules" ? `使用精简规则，省去 ${formatBytes(saved)}` : `${label}精简，省去 ${formatBytes(saved)}` });
     }
   }
+  if (budget?.foldedTurns) {
+    const history = budget.historySelection;
+    dropped.push({ kind: "history", reason: "history_window",
+      bytes: history ? history.candidateTextBytes - history.selectedTextBytes : 0,
+      label: `筛选历史：折叠 ${budget.foldedTurns} 轮较早对话` });
+  }
   if (folded && !historyFolded) dropped.push({ kind: "history", bytes: 0, reason: "history_window", label: folded });
   if (memory?.omitted) {
     dropped.push({ kind: "memory", bytes: 0, reason: "budget_overflow",
@@ -378,11 +383,13 @@ export function compactionOf(context: Context | undefined, memory?: CareerTraceM
     dropped: dropped.slice(0, 40).map(item => ({ ...item, label: clip(item.label, 240) })),
   };
   const estimate = budget?.estimatedInputTokens;
-  if (estimate !== undefined) {
+  if (estimate !== undefined && (!budget?.foldedTurns || context.beforeBytes !== context.afterBytes)) {
     result.afterTokens = estimate;
     result.beforeTokens = context.afterBytes > 0 ? Math.round(estimate * context.beforeBytes / context.afterBytes) : estimate;
   }
-  result.summary = clip(`压缩 ${formatBytes(context.beforeBytes)} → ${formatBytes(context.afterBytes)}${
+  result.summary = budget?.foldedTurns && context.beforeBytes === context.afterBytes
+    ? clip(`历史筛选已折叠 ${budget.foldedTurns} 轮；筛选后组装提示词 ${formatBytes(context.afterBytes)}`)
+    : clip(`压缩 ${formatBytes(context.beforeBytes)} → ${formatBytes(context.afterBytes)}${
     result.beforeTokens !== undefined ? ` · 约 ${result.beforeTokens} → ${result.afterTokens} tok（按字节比例估算）` : ""}`);
   return result;
 }
