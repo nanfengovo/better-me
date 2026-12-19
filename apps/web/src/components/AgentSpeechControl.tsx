@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Loader2, RotateCcw, Square, Volume2, VolumeX, X } from "lucide-react";
+import { Loader2, Pause, Play, RotateCcw, Square, Volume2, VolumeX, X } from "lucide-react";
 import type { ChatMessage } from "../services/agent-client";
 import { canReadReply, LocalSpeech, type SpeechIssue } from "../lib/local-speech";
 import { useUiPreferences } from "../lib/ui-preferences";
@@ -32,6 +32,7 @@ export function useAgentSpeech(scope: string, active: boolean) {
     if (active && document.visibilityState !== "hidden") speech.read(scope, message);
   }, [active, scope, speech]);
   const stop = useCallback(() => speech.stop(scope), [scope, speech]);
+  const togglePause = useCallback(() => speech.togglePause(scope), [scope, speech]);
   const dismissIssue = useCallback(() => speech.dismissIssue(scope), [scope, speech]);
   const readText = useCallback(
     (id: string, text: string, authorize?: () => Promise<boolean>) => {
@@ -40,8 +41,8 @@ export function useAgentSpeech(scope: string, active: boolean) {
     [active, scope, speech],
   );
   return useMemo(
-    () => ({ state, read, readText, stop, dismissIssue, scope }),
-    [state, read, readText, stop, dismissIssue, scope],
+    () => ({ state, read, readText, stop, togglePause, dismissIssue, scope }),
+    [state, read, readText, stop, togglePause, dismissIssue, scope],
   );
 }
 
@@ -132,7 +133,8 @@ export function AgentAutoSpeechToggle({ enabled, onToggle, className = "", compa
 
 const issues: Record<SpeechIssue, [string, string]> = {
   unavailable: ["当前环境不支持本机朗读，文字仍可阅读。", "Local speech is unavailable; the text is still here."],
-  voice_missing: ["本机音色尚未就绪，或缺少对应语言。请稍后重试或在系统中安装音色；未改用云端。", "Local voices are not ready or this language is missing. Try again shortly or install a local voice. No cloud fallback was used."],
+  voice_missing: ["本机缺少所需语言的音色。", "A local voice for the required language is missing."],
+  voices_loading: ["本机音色尚未就绪，请稍后重试。", "Local voices are not ready yet. Try again shortly."],
   failed: ["本机朗读未能完成，请重试；未改用云端。", "Local speech could not finish. Try again; no cloud fallback was used."],
   empty: ["这条回复没有可朗读的正文。", "This reply has no readable prose."],
   access_revoked: ["资料权限已撤回或无法核对，朗读已停止。", "Material access was revoked or could not be checked; reading stopped."],
@@ -142,40 +144,51 @@ export function AgentSpeechControl({ message, speech }: { message: ChatMessage; 
   if (!canReadReply(message)) return null;
   const selected = speech.state.key === `${speech.scope}\0${message.id}`;
   const starting = selected && speech.state.phase === "starting";
-  const speaking = selected && speech.state.phase === "speaking";
-  const playing = starting || speaking;
-  const label = playing ? t("停止朗读", "Stop reading") : t("本机朗读", "Read aloud locally");
-  const visibleLabel = starting ? t("准备朗读…", "Starting…") : label;
+  const playing = selected && speech.state.phase !== "idle";
+  const paused = playing && speech.state.phase === "paused";
+  const missing = selected ? speech.state.missingLanguages ?? [] : [];
+  const missingLabel = missing.map(lang => lang === "zh-CN" ? t("中文", "Chinese") : t("英文", "English")).join(t("、", ", "));
+  const label = playing
+    ? paused ? t("继续朗读", "Resume reading") : t("暂停朗读", "Pause reading")
+    : t("本机朗读", "Read aloud locally");
+  const stopLabel = t("停止朗读", "Stop reading");
+  const status = speech.state.waitingForVoices ? t("正在加载音色", "Loading voices")
+    : starting ? t("准备朗读", "Preparing playback")
+    : paused ? t("已暂停", "Paused") : t("朗读中", "Reading");
   const issue = selected && speech.state.issue;
   return (
     <>
-      <span className="agent-speech-control">
+      <span className={playing ? "agent-speech-control is-playing" : "agent-speech-control"}>
+        {playing && (
+          <span className="agent-speech-progress" role="status">
+            {starting ? <Loader2 size={12} className="agent-speech-spin" aria-hidden="true" /> : null}
+            <span title={missingLabel ? t("缺少本机音色：" + missingLabel, "No local voice: " + missingLabel) : undefined}>
+              {status}{speech.state.segment && speech.state.total ? " · " + speech.state.segment + "/" + speech.state.total : ""}
+            </span>
+          </span>
+        )}
         <button
           type="button"
-          className={`agent-speech-button ${speaking ? "is-speaking" : starting ? "is-starting" : ""}`.trim()}
+          className="agent-speech-button"
           aria-label={label}
-          aria-pressed={playing}
-          title={playing ? label : t("只用本机音色朗读这条回复，不发送到云端", "Read this reply using local voices only; nothing is sent to the cloud")}
-          onClick={() => speech.read(message)}
+          title={label}
+          onClick={() => playing ? speech.togglePause() : speech.read(message)}
+          disabled={starting}
         >
-          {starting ? (
-            <Loader2 size={12} className="agent-speech-spin" aria-hidden="true" />
-          ) : speaking ? (
-            <>
-              <span className="agent-speech-bars" aria-hidden="true"><i /><i /><i /></span>
-              <Square size={10} aria-hidden="true" />
-            </>
-          ) : (
-            <Volume2 size={12} aria-hidden="true" />
-          )}
-          <span>{visibleLabel}</span>
+          {playing ? paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />
+            : <Volume2 size={14} aria-hidden="true" />}
         </button>
+        {playing && (
+          <button type="button" className="agent-speech-button" aria-label={stopLabel} title={stopLabel} onClick={speech.stop}>
+            <Square size={11} aria-hidden="true" />
+          </button>
+        )}
       </span>
       {issue && (
         <div className="agent-speech-issue" role="status">
-          <span className="agent-speech-issue-text">{t(...issues[issue])}</span>
+          <span className="agent-speech-issue-text">{issue === "voice_missing" && missingLabel ? t("缺少本机音色：" + missingLabel + "。未使用云端音色。", "Missing local voice: " + missingLabel + ". No cloud voice was used.") : t(...issues[issue])}</span>
           <span className="agent-speech-issue-actions">
-            {(issue === "voice_missing" || issue === "failed") && (
+            {(issue === "voice_missing" || issue === "voices_loading" || issue === "failed") && (
               <button
                 type="button"
                 className="agent-speech-issue-btn"

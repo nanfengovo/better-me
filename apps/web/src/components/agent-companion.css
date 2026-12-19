@@ -53,9 +53,14 @@
 
 .agent-companion-panel-header {
   flex: 0 0 auto;
-  justify-content: space-between;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 10px;
 }
+
+.agent-companion-panel .agent-companion-panel-header h2 { margin: 0; line-height: 1.2; }
+.agent-companion-header-tools { grid-column: 1 / -1; display: flex; min-width: 0; flex-wrap: wrap; gap: 5px; }
+.agent-companion-header-actions { white-space: nowrap; }
 
 .agent-companion-content { display: flex; min-height: 0; flex: 1 1 auto; flex-direction: column; gap: 8px; overflow: hidden; }
 .agent-companion-provider { display: block; flex: 0 0 auto; min-height: 0; padding: 6px 8px; }
@@ -130,17 +135,6 @@
 @keyframes agentTypingCaret { 50% { opacity: 0; } }
 .agent-companion-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .agent-provider-details[hidden], .agent-companion-tools-content[hidden] { display: none; }
-
-.agent-companion-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--ui-accent, #245345);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: .09em;
-  text-transform: uppercase;
-}
 
 .agent-companion-panel h2 {
   margin: 4px 0 0;

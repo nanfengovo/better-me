@@ -46,7 +46,7 @@ test("reading excludes reasoning, code, image text, link URLs and markup; Unicod
   assert.ok(speechChunks("学".repeat(1000)).every(chunk => Array.from(chunk.text).length <= 180));
 });
 test("missing local language/unsupported environment fails closed and never starts remotely", () => {
-  const f = fixture(["en-US"]); f.speech.read("owner", reply());
+  const f = fixture(["en-US"]); f.speech.read("owner", reply("DeepSeek", "你好。"));
   assert.equal(f.utterances.length, 0); assert.equal(f.speech.snapshot().issue, "voice_missing");
   const unsupported = new LocalSpeech({ engine: () => undefined, utterance: () => { throw new Error("must not construct"); } });
   unsupported.read("owner", reply()); assert.equal(unsupported.snapshot().issue, "unavailable");
@@ -161,8 +161,114 @@ test("stopping while awaiting voiceschanged cancels the wait and dismissIssue cl
   assert.equal(utterances.length, 0, "stopping during voice wait must prevent late start");
 
   const f = fixture(["en-US"]);
-  f.speech.read("owner", reply());
+  f.speech.read("owner", reply("DeepSeek", "你好。"));
   assert.equal(f.speech.snapshot().issue, "voice_missing");
   f.speech.dismissIssue("owner");
   assert.equal(f.speech.snapshot().issue, undefined);
+});
+
+test("technical terms and decimals stay intact and sentence language follows the prose", () => {
+  const chunks = speechChunks("用 .NET 8 和 C#，用时 3.5 ms。\n\nVerify the PLC logs.");
+  assert.deepEqual(chunks, [
+    { text: "用 .NET 8 和 C#，用时 3.5 ms。", lang: "zh-CN" },
+    { text: "Verify the PLC logs.", lang: "en-US" },
+  ]);
+});
+
+test("cold voice catalog survives empty/partial notifications and starts on real local voices", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events = new Set<() => void>();
+  let voices: SpeechSynthesisVoice[] = [];
+  const calls: string[] = [];
+  const engine = {
+    getVoices: () => voices, cancel() {}, speak: (u: SpeechSynthesisUtterance) => calls.push(u.text),
+    addEventListener: (_: string, cb: () => void) => events.add(cb),
+    removeEventListener: (_: string, cb: () => void) => events.delete(cb),
+  } as unknown as SpeechSynthesis;
+  const speech = new LocalSpeech({ engine: () => engine, utterance: text => ({ text } as SpeechSynthesisUtterance) });
+  speech.read("owner", reply());
+  for (const callback of [...events]) callback();
+  t.mock.timers.tick(1000);
+  assert.equal(speech.snapshot().phase, "starting");
+  voices = fixture(["en-US"]).voices;
+  for (const callback of [...events]) callback();
+  assert.deepEqual(calls, []);
+  voices = fixture().voices;
+  for (const callback of [...events]) callback();
+  assert.deepEqual(calls, ["先确认目标。"]);
+  assert.equal(events.size, 0);
+  speech.stop();
+});
+
+test("pause and resume keep progress, and a segment ending while paused does not advance early", () => {
+  const calls: SpeechSynthesisUtterance[] = [];
+  let paused = false;
+  const engine = {
+    getVoices: () => fixture().voices,
+    speak: (u: SpeechSynthesisUtterance) => { calls.push(u); u.onstart?.call(u, {} as SpeechSynthesisEvent); },
+    pause: () => { paused = true; }, resume: () => { paused = false; }, cancel() {},
+  } as unknown as SpeechSynthesis;
+  const speech = new LocalSpeech({ engine: () => engine, utterance: text => ({ text } as SpeechSynthesisUtterance) });
+  speech.read("owner", reply());
+  speech.togglePause("other");
+  assert.equal(paused, false);
+  speech.togglePause("owner");
+  assert.equal(speech.snapshot().phase, "paused");
+  assert.equal(speech.snapshot().segment, 1);
+  assert.equal(speech.snapshot().total, 2);
+  calls[0]!.onend?.call(calls[0]!, {} as SpeechSynthesisEvent);
+  assert.equal(calls.length, 1);
+  speech.togglePause("owner");
+  assert.equal(paused, false);
+  assert.equal(calls.length, 2);
+  assert.equal(speech.snapshot().segment, 2);
+  speech.stop();
+});
+
+
+test("a truly missing local language skips only its segments and reports the gap", () => {
+  const f = fixture(["en-US"]);
+  f.speech.read("owner", reply());
+  assert.equal(f.utterances.length, 1);
+  assert.equal(f.utterances[0]!.text, "Save your checkpoint.");
+  assert.equal(f.utterances[0]!.voice?.localService, true);
+  assert.deepEqual(f.speech.snapshot().missingLanguages, ["zh-CN"]);
+  f.finish(0);
+  assert.equal(f.speech.snapshot().issue, "voice_missing");
+});
+
+test("a browser that populates voices without an event still starts the explicit request", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let voices: SpeechSynthesisVoice[] = [];
+  let calls = 0;
+  const engine = {
+    getVoices: () => voices, cancel() {}, speak: () => { calls++; },
+    addEventListener() {}, removeEventListener() {},
+  } as unknown as SpeechSynthesis;
+  const speech = new LocalSpeech({ engine: () => engine, utterance: text => ({ text } as SpeechSynthesisUtterance) });
+  speech.read("owner", reply());
+  t.mock.timers.tick(1200);
+  assert.equal(speech.snapshot().waitingForVoices, true);
+  voices = fixture().voices;
+  t.mock.timers.tick(200);
+  assert.equal(calls, 1);
+  assert.equal(speech.snapshot().waitingForVoices, undefined);
+  speech.stop();
+});
+
+test("an empty catalog times out as not ready, without starting after the attempt", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let voices: SpeechSynthesisVoice[] = [];
+  let calls = 0;
+  const engine = {
+    getVoices: () => voices, cancel() {}, speak: () => { calls++; },
+    addEventListener() {}, removeEventListener() {},
+  } as unknown as SpeechSynthesis;
+  const speech = new LocalSpeech({ engine: () => engine, utterance: text => ({ text } as SpeechSynthesisUtterance) });
+  speech.read("owner", reply());
+  t.mock.timers.tick(3000);
+  assert.equal(speech.snapshot().issue, "voices_loading");
+  voices = fixture().voices;
+  t.mock.timers.tick(1000);
+  assert.equal(calls, 0);
 });

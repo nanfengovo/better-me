@@ -56,10 +56,11 @@ function Lab() {
   return <UiPreferencesProvider initialPreferences={{ locale: "zh", theme: new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light" }}>
     <div style={{ height: "100dvh", display: "flex", flexDirection: "column", color: "var(--ui-text)", background: "var(--ui-canvas)" }}>
       <header style={{ padding: "12px 20px", borderBottom: "1px solid var(--ui-border)", display: "flex", flexWrap: "wrap", gap: 16, fontSize: 12 }}>
-        <strong>本机朗读 · 四种模型模拟回复</strong><button onClick={() => setPane("companion")}>伴侣入口</button><button onClick={() => setPane("advisor")}>工作区入口</button>
+        <strong>朗读验收页（非正式页面）</strong><button onClick={() => setPane("companion")}>伴侣入口</button><button onClick={() => setPane("advisor")}>工作区入口</button>
         <button onClick={() => setMounted(value => !value)}>{mounted ? "卸载会话" : "恢复会话"}</button>
       </header>
       <main style={{ flex: 1, minHeight: 0, position: "relative", display: "flex", flexDirection: "column" }}>
+        {pane === "companion" && <p style={{ margin: "12px 20px", fontSize: 13, color: "var(--ui-text-muted)" }}>只用合成回复验收本机播放。测试模型未连接是预期行为。</p>}
         {mounted && (pane === "companion" ? <AgentCompanion workspaceKey="synthetic-speech" llmConfig={llmConfig} sendChat={noSend} onOpenWorkspace={() => {}} onOpenAiConfig={() => {}} /> :
           <AgentWorkspace workspaceKey="synthetic-speech" llmConfig={llmConfig} job={job} resume={null} sendChat={noSend} onOpenConfig={() => {}} onNavigateToResume={() => {}} onApplyToResume={() => {}} />)}
       </main>

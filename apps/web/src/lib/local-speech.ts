@@ -1,8 +1,13 @@
 import type { ChatMessage } from "../services/agent-client";
 
-export type SpeechPhase = "idle" | "starting" | "speaking";
-export type SpeechIssue = "unavailable" | "voice_missing" | "failed" | "empty" | "access_revoked";
-export type SpeechSnapshot = { phase: SpeechPhase; key?: string; issue?: SpeechIssue };
+export type SpeechPhase = "idle" | "starting" | "speaking" | "paused";
+type SpeechLanguage = "zh-CN" | "en-US";
+export type SpeechIssue = "unavailable" | "voice_missing" | "voices_loading" | "failed" | "empty" | "access_revoked";
+export type SpeechSnapshot = {
+  phase: SpeechPhase; key?: string; issue?: SpeechIssue;
+  waitingForVoices?: boolean; segment?: number; total?: number;
+  missingLanguages?: readonly SpeechLanguage[];
+};
 export type SpeechEnvironment = {
   engine(): SpeechSynthesis | undefined;
   utterance(text: string): SpeechSynthesisUtterance;
@@ -15,25 +20,42 @@ export function canReadReply(message: ChatMessage): boolean {
 }
 
 /** Keep visible prose, not fenced code, link destinations, markup or reasoning. */
-export function speechText(content: string): string {
+function cleanSpeechText(content: string, multiline = false): string {
   const text = content.replace(/<(think|thinking|analysis)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, "")
     .replace(/(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\1[^\n]*(?:\n|$)|$)/g, "")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/<[^>]+>/g, "")
     .replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/gm, "")
-    .replace(/[*_`~|]/g, "").replace(/\s+/g, " ").trim();
+    .replace(/[*_`~|]/g, "").replace(multiline ? /[^\S\n]+/g : /\s+/g, " ").trim();
   try { if (typeof JSON.parse(text) === "object") return ""; } catch { /* Prose is expected. */ }
   return text;
 }
 
-export function speechChunks(content: string): Array<{ text: string; lang: "zh-CN" | "en-US" }> {
-  const sentences = speechText(content).match(/[^。！？.!?\n]+[。！？.!?]?/gu) ?? [];
+export function speechText(content: string): string {
+  return cleanSpeechText(content);
+}
+
+export function speechChunks(content: string): Array<{ text: string; lang: SpeechLanguage }> {
+  // Periods inside .NET, decimals, dotted identifiers, and common abbreviations
+  // are not sentence boundaries. Keep nearby technical terms in their sentence's voice.
+  const sentences = cleanSpeechText(content, true)
+    .split(/\n{2,}|(?<=[。！？!?])\s*|(?<!\be\.g|\bi\.e|\betc|\bvs|\bMr|\bDr)(?<=\.)\s+/iu);
   return sentences.flatMap(sentence => {
-    const points = Array.from(sentence.trim()), chunks = [];
+    const text = sentence.replace(/\s+/g, " ").trim();
+    if (!/[\p{L}\p{N}]/u.test(text)) return [];
+    const lang: SpeechLanguage = /\p{Script=Han}/u.test(text) ? "zh-CN" : "en-US";
+    const points = Array.from(text);
+    const chunks: Array<{ text: string; lang: SpeechLanguage }> = [];
     while (points.length) {
-      const text = points.splice(0, 180).join("").trim();
-      if (text) chunks.push({ text, lang: /\p{Script=Han}/u.test(text) ? "zh-CN" as const : "en-US" as const });
+      let length = Math.min(180, points.length);
+      if (points.length > length) {
+        let boundary = length;
+        while (boundary > 80 && !/[\s，、；;,:：]/u.test(points[boundary - 1]!)) boundary--;
+        if (boundary > 80) length = boundary;
+      }
+      const chunk = points.splice(0, length).join("").trim();
+      if (chunk) chunks.push({ text: chunk, lang });
     }
     return chunks;
   });
@@ -74,6 +96,7 @@ export class LocalSpeech {
   private current?: SpeechSynthesisUtterance;
   private startupTimer?: ReturnType<typeof setTimeout>;
   private voiceWaitCleanup?: () => void;
+  private advanceAfterResume?: () => void;
   constructor(private readonly environment: SpeechEnvironment) {}
   snapshot = (): SpeechSnapshot => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -98,8 +121,35 @@ export class LocalSpeech {
     clearTimeout(this.startupTimer);
     this.clearVoiceWait();
     this.current = undefined;
-    if (this.state.phase !== "idle") this.environment.engine()?.cancel();
+    this.advanceAfterResume = undefined;
+    if (this.state.phase !== "idle" && !this.state.waitingForVoices) {
+      const engine = this.environment.engine();
+      engine?.cancel();
+      // Some implementations keep the global paused flag even after cancel.
+      if (engine?.paused) engine.resume();
+    }
     this.publish({ phase: "idle" });
+  };
+  togglePause = (scope: string): void => {
+    const state = this.state;
+    if (!state.key?.startsWith(`${scope}\0`) || (state.phase !== "speaking" && state.phase !== "paused")) return;
+    const engine = this.environment.engine();
+    if (!engine || typeof engine.pause !== "function" || typeof engine.resume !== "function") return;
+    try {
+      if (state.phase === "speaking") {
+        this.publish({ ...state, phase: "paused" });
+        engine.pause();
+      } else {
+        const advance = this.advanceAfterResume;
+        this.advanceAfterResume = undefined;
+        this.publish({ ...state, phase: "speaking" });
+        engine.resume();
+        advance?.();
+      }
+    } catch {
+      this.stop();
+      this.publish({ phase: "idle", key: state.key, issue: "failed" });
+    }
   };
   read = (scope: string, message: ChatMessage): void => {
     if (!canReadReply(message)) return;
@@ -116,16 +166,23 @@ export class LocalSpeech {
     const chunks = speechChunks(content);
     if (!chunks.length) { this.publish({ phase: "idle", key, issue: "empty" }); return; }
     const generation = this.generation;
-    const readLocalVoices = (): SpeechSynthesisVoice[] | null => {
-      try { return engine.getVoices().filter(voice => voice.localService === true); }
-      catch { return null; }
+    const readVoices = (): SpeechSynthesisVoice[] | null => {
+      try { return engine.getVoices(); } catch { return null; }
+    };
+    const plan = (voices: SpeechSynthesisVoice[]) => {
+      const local = voices.filter(voice => voice.localService === true);
+      return chunks.map(chunk => ({ ...chunk, voice: pickLocalVoice(local, chunk.lang) }));
     };
     const startWithVoices = (voices: SpeechSynthesisVoice[]) => {
       if (generation !== this.generation) return;
-      const planned = chunks.map(chunk => ({ ...chunk, voice: pickLocalVoice(voices, chunk.lang) }));
-      if (planned.some(chunk => !chunk.voice)) {
-        this.publish({ phase: "idle", key, issue: "voice_missing" }); return;
+      const candidates = plan(voices);
+      const missingLanguages = [...new Set(candidates.filter(chunk => !chunk.voice).map(chunk => chunk.lang))];
+      const planned = candidates.filter(chunk => chunk.voice);
+      if (!planned.length) {
+        this.publish({ phase: "idle", key, issue: voices.length ? "voice_missing" : "voices_loading", missingLanguages });
+        return;
       }
+      const progress = { key, total: planned.length, missingLanguages };
       const failed = () => {
         if (generation !== this.generation) return;
         this.stop(); this.publish({ phase: "idle", key, issue: "failed" });
@@ -134,9 +191,14 @@ export class LocalSpeech {
         if (generation !== this.generation) return;
         clearTimeout(this.startupTimer);
         const chunk = planned[index];
-        if (!chunk) { this.current = undefined; this.publish({ phase: "idle" }); return; }
+        if (!chunk) {
+          this.current = undefined;
+          this.publish(missingLanguages.length ? { phase: "idle", key, issue: "voice_missing", missingLanguages } : { phase: "idle" });
+          return;
+        }
+        const segment = { ...progress, segment: index + 1 };
         if (authorize && !authorized) {
-          this.publish({ phase: "starting", key });
+          this.publish({ phase: "starting", ...segment });
           this.startupTimer = setTimeout(failed, 10_000);
           void authorize().then(allowed => {
             if (generation !== this.generation) return;
@@ -149,12 +211,18 @@ export class LocalSpeech {
           const utterance = this.environment.utterance(chunk.text);
           utterance.voice = chunk.voice!; utterance.lang = chunk.voice!.lang; utterance.rate = 1;
           utterance.onstart = () => {
-            if (generation !== this.generation) return;
-            clearTimeout(this.startupTimer); this.publish({ phase: "speaking", key });
+            if (generation !== this.generation || this.current !== utterance) return;
+            clearTimeout(this.startupTimer);
+            if (this.state.phase !== "paused") this.publish({ phase: "speaking", ...segment });
           };
-          utterance.onend = () => { if (this.current === utterance) next(index + 1); };
-          utterance.onerror = failed;
-          this.current = utterance; this.publish({ phase: "starting", key });
+          utterance.onend = () => {
+            if (generation !== this.generation || this.current !== utterance) return;
+            this.current = undefined;
+            if (this.state.phase === "paused") this.advanceAfterResume = () => next(index + 1);
+            else next(index + 1);
+          };
+          utterance.onerror = () => { if (this.current === utterance) failed(); };
+          this.current = utterance; this.publish({ phase: "starting", ...segment });
           this.startupTimer = setTimeout(failed, 10_000);
           engine.speak(utterance);
         } catch { failed(); }
@@ -162,29 +230,38 @@ export class LocalSpeech {
       next(0);
     };
 
-    const initialVoices = readLocalVoices();
-    if (initialVoices === null) { this.publish({ phase: "idle", key, issue: "unavailable" }); return; }
-    let allVoicesCount: number;
-    try { allVoicesCount = engine.getVoices().length; } catch { allVoicesCount = initialVoices.length; }
-    // Real Chromium/WebKit engines populate getVoices() asynchronously after the first call.
-    // Wait briefly for voiceschanged only when the browser returned zero voices total and supports events.
-    if (allVoicesCount === 0 && typeof engine.addEventListener === "function") {
-      this.publish({ phase: "starting", key });
-      const onVoicesChanged = () => {
-        if (generation !== this.generation) return;
-        this.clearVoiceWait();
-        const loaded = readLocalVoices();
-        if (loaded === null) { this.publish({ phase: "idle", key, issue: "unavailable" }); return; }
-        startWithVoices(loaded);
-      };
-      const waitTimer = setTimeout(onVoicesChanged, 750);
-      engine.addEventListener("voiceschanged", onVoicesChanged, { once: true });
-      this.voiceWaitCleanup = () => {
-        clearTimeout(waitTimer);
-        engine.removeEventListener?.("voiceschanged", onVoicesChanged);
-      };
+    const initial = readVoices();
+    if (initial === null) { this.publish({ phase: "idle", key, issue: "unavailable" }); return; }
+    // Some browsers deliver an empty or incomplete first voiceschanged event.
+    // Keep listening and poll within one bounded explicit play attempt.
+    if (plan(initial).every(chunk => chunk.voice) || typeof engine.addEventListener !== "function") {
+      startWithVoices(initial);
       return;
     }
-    startWithVoices(initialVoices);
+    this.publish({ phase: "starting", key, waitingForVoices: true });
+    let poll: ReturnType<typeof setTimeout> | undefined;
+    const check = (deadline = false) => {
+      if (generation !== this.generation) return;
+      const voices = readVoices();
+      if (voices !== null && !deadline && !plan(voices).every(chunk => chunk.voice)) return;
+      this.clearVoiceWait();
+      if (voices === null) this.publish({ phase: "idle", key, issue: "unavailable" });
+      else startWithVoices(voices);
+    };
+    const onVoicesChanged = () => check();
+    const schedule = () => {
+      poll = setTimeout(() => {
+        check();
+        if (this.state.waitingForVoices && generation === this.generation) schedule();
+      }, 200);
+    };
+    const deadline = setTimeout(() => check(true), 3000);
+    this.voiceWaitCleanup = () => {
+      clearTimeout(deadline);
+      clearTimeout(poll);
+      engine.removeEventListener?.("voiceschanged", onVoicesChanged);
+    };
+    engine.addEventListener("voiceschanged", onVoicesChanged);
+    schedule();
   };
 }

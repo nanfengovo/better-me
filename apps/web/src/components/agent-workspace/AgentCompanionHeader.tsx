@@ -1,7 +1,7 @@
 /** @jsxRuntime automatic */
 import { memo } from "react";
 import type { LlmConfig } from "@better-me/core";
-import { Activity, X } from "lucide-react";
+import { X } from "lucide-react";
 import { CoveLauncher, MemoryNebulaLauncher, RunLauncher } from "../agent-runs/RunLauncher";
 import { AgentContinuityButton, AgentMemoryConsent, AgentModelControls } from "../BetterMeAgentCenter";
 import { agentBaseLabel, type useAgentRouting } from "../../lib/agent-routing";
@@ -65,14 +65,8 @@ export const AgentCompanionHeader = memo(function AgentCompanionHeader({
   return (
     <>
       <header className="agent-companion-panel-header">
-        <div>
-          <span className="agent-companion-eyebrow">
-            <Activity size={12} /> {t("本地 Agent 控制台", "Local Agent console")}
-          </span>
-          <h2>{t("Agent 伴侣", "Agent Companion")}</h2>
-        </div>
+        <h2>{t("Agent 伴侣", "Agent Companion")}</h2>
         <div className="agent-companion-header-actions">
-          {!sidebar && <><RunLauncher placement="side"/><CoveLauncher placement="side"/><MemoryNebulaLauncher placement="side"/></>}
           <span className={`agent-companion-live-pill is-${online === false ? "offline" : availableCount ? "ready" : "idle"}`}>
             <span />
             {online === false ? t("离线", "Offline") : availableCount ? t("在线", "Online") : t("待命", "Idle")}
@@ -86,6 +80,11 @@ export const AgentCompanionHeader = memo(function AgentCompanionHeader({
             <X size={16} />
           </button>
         </div>
+        {!sidebar && (
+          <div className="agent-companion-header-tools" role="group" aria-label={t("Agent 工具", "Agent tools")}>
+            <RunLauncher placement="side"/><CoveLauncher placement="side"/><MemoryNebulaLauncher placement="side"/>
+          </div>
+        )}
       </header>
 
       <AgentContinuityButton />
