@@ -36,7 +36,6 @@ import { registerTestIdentity } from "./fixtures/identity.js";
 
 test("P0-1: configured external OIDC fails closed instead of silently starting builtin IdP, and builtin IdP enforces CSRF, POST-only, persistent cookie, and server-minted random subjects", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-p01-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
 
   // 1. Configured unreachable external OIDC MUST fail closed (never auto-failover to builtin IdP).
   await assert.rejects(
@@ -60,7 +59,7 @@ test("P0-1: configured external OIDC fails closed instead of silently starting b
     callbackUrl: "http://127.0.0.1:5173/api/v1/agent/identity/oidc/callback",
     port: 0,
   });
-  t.after(() => handle.close());
+  t.after(async () => { await handle.close(); await rm(dir, { recursive: true, force: true }); });
 
   const startAuth = async (cookie?: string) => {
     const authUrl = new URL("/authorize", handle.issuer);
@@ -155,7 +154,6 @@ test("P0-1: configured external OIDC fails closed instead of silently starting b
 
 test("IdentityService enforces pricing admin guard (owner-only global override) and evicts expired sessions cleanly", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-admin-pricing-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
 
   // 1. Direct IdentityService isPricingAdmin + expired session eviction.
   let now = Date.parse("2026-11-27T00:00:00.000Z");
@@ -186,7 +184,8 @@ test("IdentityService enforces pricing admin guard (owner-only global override) 
   await once(server, "listening");
   t.after(async () => {
     server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    await rm(dir, { recursive: true, force: true });
   });
   const addr = server.address();
   assert.ok(addr && typeof addr === "object");
@@ -228,7 +227,6 @@ test("IdentityService enforces pricing admin guard (owner-only global override) 
 
 test("S8: CompositeEvidenceBroker, CloudNotesAdapter, and GitPlatformAdapter enforce grant scope, Notion ancestry, Yuque single-doc isolation, and Git subpath containment", async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "betterme-s8-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
 
   const rootPageId = "11111111111111111111111111111111";
   const childPageId = "22222222222222222222222222222222";
@@ -315,7 +313,7 @@ test("S8: CompositeEvidenceBroker, CloudNotesAdapter, and GitPlatformAdapter enf
     snapshotStore,
     ephemeralClones,
   });
-  t.after(() => broker.dispose());
+  t.after(async () => { await broker.dispose(); await rm(dir, { recursive: true, force: true }); });
 
   // 1. Notion ancestry enforcement via CompositeEvidenceBroker + CloudNotesAdapter.
   const notionCred = await credentialVault.save({

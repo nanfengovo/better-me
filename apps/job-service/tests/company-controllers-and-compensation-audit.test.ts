@@ -435,6 +435,7 @@ test("compensation audit HTTP routes work end-to-end, pre-audit snapshot re-impo
   } finally {
     await server.close();
     await app.shutdown();
+    repo.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

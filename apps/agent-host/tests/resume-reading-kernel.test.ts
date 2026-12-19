@@ -3,7 +3,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   AgentChatContextSchema, careerRuntimeBinding, conversationActivities, FreeChatTaskSchema,
   type FreeChatTask, type FreeChatTaskCreate,
@@ -71,11 +70,11 @@ async function setup(t: TestContext, customize?: (input: FreeChatTaskCreate) => 
   customize?.(input);
   const task = await kernel.createTask(input, access);
   async function settled() {
-    const deadline = Date.now() + 10_000;
-    while (Date.now() < deadline) {
+    const deadline = AbortSignal.timeout(30_000);
+    while (!deadline.aborted) {
       const result = FreeChatTaskSchema.parse(await kernel.readTask(task.id));
       if (result.status !== "running") return result;
-      await delay(10);
+      await kernel.waitForCommit(task.id, result.revision, deadline);
     }
     throw Error("Résumé task did not settle");
   }

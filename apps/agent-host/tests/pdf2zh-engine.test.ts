@@ -234,6 +234,17 @@ test(
 );
 
 test("concurrent backend() probe preserves admission until failure", async (context) => {
+  if (process.platform === "win32") {
+    // Windows currently has no reviewed PDF2zh sandbox. Verify both concurrent
+    // probes stay unavailable rather than invoking a Unix fixture.
+    const engine = createPdf2zhEngine({ python: process.execPath, assets: os.tmpdir() });
+    assert.ok(engine);
+    for (const result of await Promise.all([engine.backend("local"), engine.backend("local")])) {
+      assert.equal(result.ready, false);
+      assert.equal(result.reason, "translation_windows_isolation_unreviewed");
+    }
+    return;
+  }
   const data = await fixture(context, "success");
   try {
     assert.equal((await data.engine.backend("local")).ready, true);

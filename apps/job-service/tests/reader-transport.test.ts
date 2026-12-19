@@ -17,7 +17,6 @@ const context = (id: string, actorScope = "local-owner") => ({
 
 test("non-default owner sync calls stay on the baseline reader even with overlapping requests", async t => {
   const dir = await mkdtemp(join(tmpdir(), "bm-owner-affinity-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const targets = new Map<string, Worker>();
   const runtime = await startJobApplicationRuntime({
     databasePath: join(dir, "jobs.sqlite"), config: { dataDirectory: dir, allowedOrigins: [] },
@@ -30,7 +29,10 @@ test("non-default owner sync calls stay on the baseline reader even with overlap
     };
     return worker;
   });
-  t.after(() => runtime.shutdown());
+  t.after(async () => {
+    await runtime.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  });
   const tools = ["jobs.browse", "jobs.sync-public", "jobs.sync-pages", "jobs.sync-public"];
   const results = await Promise.all(tools.map((tool, i) => runtime.registry.execute(tool, {}, context("r"+i, "owner:synthetic"))));
   assert.ok(results.every(r => r.ok));

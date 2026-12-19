@@ -69,8 +69,8 @@ function createScriptedAuthor(): TrainingAuthor {
 
 test("TrainingKits binds verified MockInterview answer gaps, rejects clear/missing answers, and preserves provenance across save & list", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-interview-kit-"));
+  const store = new LearningStore("usr_interview_bridge", dir);
   try {
-    const ownerId = "usr_interview_bridge";
     const access = { session: "sess_1", valid: async () => true };
     const verifiedSource: TrainingMockInterviewSource = {
       taskId: TASK_ID,
@@ -83,7 +83,6 @@ test("TrainingKits binds verified MockInterview answer gaps, rejects clear/missi
     };
     let currentSource: TrainingMockInterviewSource | undefined = verifiedSource;
 
-    const store = new LearningStore(ownerId, dir);
     const kits = new TrainingKits(
       store,
       createScriptedAuthor(),
@@ -157,12 +156,14 @@ test("TrainingKits binds verified MockInterview answer gaps, rejects clear/missi
       /training_interview_source_changed/,
     );
   } finally {
+    await store.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
 
 test("English behavioral interview gaps carry their mode through plan, build and list; legacy sources without mode still parse", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-interview-kit-en-"));
+  const store = new LearningStore("usr_interview_bridge_en", dir);
   try {
     const access = { session: "sess_en", valid: async () => true };
     const source: TrainingMockInterviewSource = {
@@ -181,7 +182,7 @@ test("English behavioral interview gaps carry their mode through plan, build and
     delete legacy.interviewTrack;
     assert.equal(TrainingMockInterviewSourceSchema.safeParse(legacy).success, true);
     assert.equal(TrainingMockInterviewSourceSchema.safeParse({ ...source, interviewLanguage: "fr" }).success, false);
-    const kits = new TrainingKits(new LearningStore("usr_interview_bridge_en", dir), createScriptedAuthor(), () => Date.parse("2026-11-26T12:00:00.000Z"), undefined,
+    const kits = new TrainingKits(store, createScriptedAuthor(), () => Date.parse("2026-11-26T12:00:00.000Z"), undefined,
       async ref => (ref.taskId === source.taskId && ref.answerId === source.answerId ? structuredClone(source) : undefined));
     const plan = await kits.plan({
       requestId: randomUUID(),
@@ -201,6 +202,7 @@ test("English behavioral interview gaps carry their mode through plan, build and
     assert.equal(listed[0]?.mockInterviewSource?.interviewLanguage, "en");
     assert.equal(listed[0]?.mockInterviewSource?.interviewTrack, "behavioral");
   } finally {
+    await store.close();
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

@@ -86,7 +86,9 @@ test("all seven retired execution routes reject before dispatch; auth, policy, l
 
 test("Host close callback drains task writers before storage release; ignored late output and restart never replay",async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-task-close-drain-")),entered=Promise.withResolvers<void>(),late=Promise.withResolvers<string>();let calls=0;
-  const options={host:"127.0.0.1",port:0,authToken:"synthetic-close-token",allowedOrigins:["http://fixture.invalid"],identityDirectory:path.join(directory,"identity"),runtimeDefinitions:[],checkpointer:new MemorySaver() as never,
+  // The task ledger still uses the real on-disk writer. This regression does not
+  // depend on a second, unrelated pricing WAL; pricing has its own disk tests.
+  const options={host:"127.0.0.1",port:0,authToken:"synthetic-close-token",allowedOrigins:["http://fixture.invalid"],identityDirectory:path.join(directory,"identity"),pricingDbPath:":memory:",pricingSyncEnabled:false,runtimeDefinitions:[],checkpointer:new MemorySaver() as never,
     careerTaskReasoner:async()=>async()=>{calls++;entered.resolve();return late.promise;}};
   let server=createAgentServer(options),closed=false;
   try{
@@ -104,8 +106,6 @@ test("Host close callback drains task writers before storage release; ignored la
   } finally {
     late.resolve("{}");
     if (!closed) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    // Keep the shutdown and restart assertions above synchronous with the close
-    // callback. Retry only cleanup of this disposable directory for brief OS locks.
-    await rm(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    await rm(directory, { recursive: true, force: true });
   }
 });

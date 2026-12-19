@@ -32,6 +32,7 @@ const access: CareerTaskAccess = { session: "session-e2e", valid: async () => tr
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", args, {
     cwd,
+    timeout: 20_000,
     env: {
       PATH: process.env["PATH"] ?? "/usr/bin:/bin:/usr/local/bin",
       GIT_AUTHOR_NAME: "Test Author",
@@ -131,7 +132,6 @@ function buildVerifiedReply(prompt: string, evidenceIds: string[], summary: stri
 
 async function createE2eHarness(t: test.TestContext) {
   const root = await mkdtemp(path.join(os.tmpdir(), "betterme-remote-e2e-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const intranetRegistry = new TrustedIntranetRegistry({ ownerId: "owner-e2e", directory: path.join(root, "sources") });
   const credentialVault = new SourceCredentialVault({
     ownerId: "owner-e2e",
@@ -162,6 +162,7 @@ async function createE2eHarness(t: test.TestContext) {
   t.after(async () => {
     await kernel.close();
     await broker.dispose();
+    await rm(root, { recursive: true, force: true });
   });
   return { root, broker, snapshotStore, ephemeralClones, kernel };
 }
@@ -567,7 +568,6 @@ test("AC-2, AC-3, AC-4, AC-5: Private egress interception (0 cloud calls), publi
 
 test("P2 & AC-1/AC-6/AC-8: Real Smart-HTTP authenticated private Git server (git-http-backend + Basic Auth) exercises 0o700 GIT_ASKPASS, SourceCredentialVault, and commit-pinned search with allowLocalTestRepos=false", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "betterme-git-smart-http-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
 
   // Create bare repository under `<gitRoot>/nanfengovo/rcs-private.git`
   const gitRoot = path.join(root, "git-srv");
@@ -576,8 +576,8 @@ test("P2 & AC-1/AC-6/AC-8: Real Smart-HTTP authenticated private Git server (git
   const repo = await createBareTestRepo(namespaceDir, "rcs-private");
   await git(repo.bareDir, ["config", "http.uploadpack", "true"]);
 
-  const gitExecPath = (await execFileAsync("git", ["--exec-path"])).stdout.trim();
-  const gitHttpBackend = path.join(gitExecPath, "git-http-backend");
+  const gitExecPath = (await execFileAsync("git", ["--exec-path"], { timeout: 20_000 })).stdout.trim();
+  const gitHttpBackend = path.join(gitExecPath, process.platform === "win32" ? "git-http-backend.exe" : "git-http-backend");
   const expectedSecretPat = "glpat_real_smart_http_secret_2026";
   const expectedBasic = `Basic ${Buffer.from(`nanfengovo:${expectedSecretPat}`).toString("base64")}`;
 
@@ -602,6 +602,7 @@ test("P2 & AC-1/AC-6/AC-8: Real Smart-HTTP authenticated private Git server (git
     }
 
     const cgi = spawn(gitHttpBackend, [], {
+      timeout: 15_000,
       env: {
         PATH: process.env["PATH"] ?? "/usr/bin:/bin",
         GIT_PROJECT_ROOT: gitRoot,
@@ -615,11 +616,19 @@ test("P2 & AC-1/AC-6/AC-8: Real Smart-HTTP authenticated private Git server (git
         REMOTE_ADDR: "127.0.0.1",
       },
     });
+    const failure = () => {
+      if (!res.headersSent) res.writeHead(502);
+      if (!res.writableEnded) res.end("Synthetic Git backend failed");
+    };
+    cgi.once("error", failure);
+    cgi.stdin.once("error", failure);
     req.pipe(cgi.stdin);
 
     const outChunks: Buffer[] = [];
     cgi.stdout.on("data", (chunk: Buffer) => outChunks.push(chunk));
-    cgi.on("close", () => {
+    cgi.on("close", code => {
+      if (res.writableEnded) return;
+      if (code !== 0) { failure(); return; }
       const full = Buffer.concat(outChunks);
       const crlfSep = full.indexOf("\r\n\r\n");
       const lfSep = full.indexOf("\n\n");
@@ -655,7 +664,6 @@ test("P2 & AC-1/AC-6/AC-8: Real Smart-HTTP authenticated private Git server (git
 
   gitServer.listen(0, "127.0.0.1");
   await once(gitServer, "listening");
-  t.after(() => new Promise<void>(resolve => gitServer.close(() => resolve())));
   const addr = gitServer.address();
   assert.ok(addr && typeof addr !== "string");
   const instanceOrigin = `http://127.0.0.1:${addr.port}`;
@@ -697,6 +705,9 @@ test("P2 & AC-1/AC-6/AC-8: Real Smart-HTTP authenticated private Git server (git
   t.after(async () => {
     await kernel.close();
     await broker.dispose();
+    gitServer.closeAllConnections();
+    await new Promise<void>((resolve, reject) => gitServer.close(error => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
   });
 
   // 1. Register exact intranet HTTP Git instance and save OS-encrypted PAT in vault.

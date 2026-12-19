@@ -73,6 +73,26 @@ function writeRate(statement: StatementSync, rate: ModelPriceRate, tier: NonNull
 
 const nativePrepare = DatabaseSync.prototype.prepare;
 
+function pricingDatabaseFile(file: string): string {
+  const resolved = path.resolve(file);
+  // macOS exposes these system directories through /private. Reject links below them.
+  const absolute = process.platform === "darwin" && /^\/(?:tmp|var)(?:\/|$)/.test(resolved)
+    ? "/private" + resolved : resolved;
+  const directory = path.dirname(absolute);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (!fs.lstatSync(directory).isDirectory() || fs.realpathSync(directory) !== directory) {
+    throw new Error("unsafe_pricing_store");
+  }
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) checkFile(absolute + suffix);
+  try {
+    fs.closeSync(fs.openSync(absolute, "wx", 0o600));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    checkFile(absolute);
+  }
+  return absolute;
+}
+
 export class SqlitePricingStore {
   private readonly db: DatabaseSync;
   private readonly statements = new Map<string, StatementSync>();
@@ -91,23 +111,8 @@ export class SqlitePricingStore {
   }
 
   constructor(file: string) {
-    const resolved = path.resolve(file);
-    // macOS exposes these system directories through /private. Reject links below them.
-    const absolute = process.platform === "darwin" && /^\/(?:tmp|var)(?:\/|$)/.test(resolved)
-      ? "/private" + resolved : resolved;
-    const directory = path.dirname(absolute);
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    if (!fs.lstatSync(directory).isDirectory() || fs.realpathSync(directory) !== directory) {
-      throw new Error("unsafe_pricing_store");
-    }
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) checkFile(absolute + suffix);
-    try {
-      fs.closeSync(fs.openSync(absolute, "wx", 0o600));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      checkFile(absolute);
-    }
-    this.db = new DatabaseSync(absolute, { allowExtension: false });
+    const location = file === ":memory:" ? file : pricingDatabaseFile(file);
+    this.db = new DatabaseSync(location, { allowExtension: false });
     try {
       this.dataVersion = this.db.prepare("PRAGMA data_version");
       this.db.exec(`PRAGMA busy_timeout=3000; PRAGMA trusted_schema=OFF;

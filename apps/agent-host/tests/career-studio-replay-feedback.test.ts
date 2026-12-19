@@ -20,9 +20,14 @@ const access: StudioAccess = { session: "session-1", valid: async () => true };
 async function setup(t: test.TestContext, ownerId = "owner-a") {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "betterme-replay-feedback-")));
   const stores: StudioArtifactStore[] = [];
+  const beforeCleanup: Array<() => Promise<void>> = [];
   const open = () => { const store = new StudioArtifactStore(ownerId, directory); stores.push(store); return store; };
-  t.after(async () => { for (const store of stores) store.close(); await fs.rm(directory, { recursive: true, force: true }); });
-  return { directory, open };
+  t.after(async () => {
+    for (const close of beforeCleanup) await close();
+    for (const store of stores) store.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+  return { directory, open, beforeCleanup };
 }
 const createBody = () => ({ contextId: "context-1", consent: true, idempotencyKey: "new-replay-1", runtime, steps: [step(1), step(2), step(3)], assumptions: "原始假设" });
 async function payloadFor(helper: ReturnType<typeof createReplayFeedback>) {
@@ -361,7 +366,7 @@ test("training progress and assessment use the owner store's linked version, due
 });
 
 test("an authorized interview source survives restart, scopes a writing task, and cannot be reused after revocation", async t => {
-  const { directory, open } = await setup(t);
+  const { directory, open, beforeCleanup } = await setup(t);
   const selected = makeContext();
   const goal = "能说明本人负责的边界";
   const version = "f".repeat(64), kitId = "233f72b7-2dbb-44ef-aa5b-390157f0740d";
@@ -391,7 +396,7 @@ test("an authorized interview source survives restart, scopes a writing task, an
   const { writingPlan, writingPrompt } = await import("../src/kernel/resume-text.js");
   const kernel = new AgentTaskKernel({ ownerId: selected.ownerId, directory: path.join(directory, "career-tasks"),
     resolveWritingMemory: async (reference, scope, access) => (await helper.writingOption(reference, scope, access))?.receipt });
-  t.after(() => kernel.close());
+  beforeCleanup.push(() => kernel.close());
   const binding = { id: "fixture", label: "fixture", location: "local" as const };
   const input = { workflow: "text_v1" as const, writingPolicy: "source_rewrite" as const,
     workspaceKey: scope.workspaceKey, objective: "核对履历", job: { title: "合成岗位", company: "", description: "SQLite 测试" },
