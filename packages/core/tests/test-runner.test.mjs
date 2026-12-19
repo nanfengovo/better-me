@@ -85,3 +85,23 @@ test("unit runner propagates every group's failures and never masks child startu
   const failure = new Error("synthetic child startup denied");
   assert.throws(() => runUnitTests(root, () => ({ error: failure })), error => error === failure);
 });
+
+test("per-file watchdog reports a lingering worker as a failure and still executes the next file", async t => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { runBoundedUnitGroup } = await import("../../../scripts/run-bounded-unit-files.mjs");
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const tmp = await mkdtemp(path.join(tmpdir(), "betterme-unit-watchdog-"));
+  t.after(() => rm(tmp, { recursive: true, force: true }));
+  const leaks = path.join(tmp, "leaks.test.mjs"), healthy = path.join(tmp, "healthy.test.mjs");
+  await writeFile(leaks, "import test from 'node:test'; test('assertion passes, handle leaks', () => { setInterval(() => {}, 1000); });");
+  await writeFile(healthy, "import test from 'node:test'; test('the following file still runs', () => {});");
+  const log = [];
+  const result = await runBoundedUnitGroup({ concurrency: 1, files: [leaks, healthy] }, {
+    root, tsconfig: path.join(root, "apps/web/tsconfig.json"), timeoutMs: 5000,
+    log: text => log.push(text), write: text => log.push(text),
+  });
+  assert.deepEqual(result, [{ file: leaks, ok: false, expired: true }, { file: healthy, ok: true, expired: false }]);
+  assert.ok(log.some(line => line.includes("TIMEOUT") && line.includes("leaks.test.mjs")));
+  assert.ok(log.some(line => /ok \d+ - the following file still runs/.test(line)));
+});

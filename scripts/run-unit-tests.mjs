@@ -3,6 +3,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { runBoundedUnitGroup } from "./run-bounded-unit-files.mjs";
 
 export const unitTestPatterns = [
   "packages/core/tests/**/*.test.mjs",
@@ -87,6 +88,25 @@ export function runUnitTests(root, spawn = spawnSync, shard) {
   return 0;
 }
 
+async function runWindowsShard(root, shard) {
+  const tsconfig = path.resolve(root, "apps/web/tsconfig.json");
+  let failures = 0;
+  for (const group of planUnitTests(discoverUnitTests(root), shard)) {
+    console.log(`[unit-tests] ${group.name}: ${group.files.length} files, concurrency ${group.concurrency}`);
+    // A test can finish its assertions yet leak a live handle. Never report
+    // green via force-exit: mark that file failed and let the rest of the shard run.
+    const results = await runBoundedUnitGroup(group, { root, tsconfig, timeoutMs: 180_000 });
+    for (const file of results.filter(result => !result.ok)) {
+      failures++;
+      console.error(`[unit-tests] Shard failure: ${file.file}${file.expired ? " (worker deadline)" : ""}`);
+    }
+  }
+  return failures > 0 ? 1 : 0;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = runUnitTests(fileURLToPath(new URL("../", import.meta.url)), spawnSync, process.env.BETTER_ME_UNIT_TEST_SHARD);
+  const root = fileURLToPath(new URL("../", import.meta.url)), shard = process.env.BETTER_ME_UNIT_TEST_SHARD;
+  process.exitCode = process.platform === "win32" && shard
+    ? await runWindowsShard(root, shard)
+    : runUnitTests(root, spawnSync, shard);
 }
