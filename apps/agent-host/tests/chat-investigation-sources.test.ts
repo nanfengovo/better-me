@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import {
-  careerRuntimeBinding, FreeChatTaskSchema, ProjectUnderstandingTaskSchema,
+  CareerPublicToolInvocationSchema, careerRuntimeBinding, FreeChatTaskSchema, ProjectUnderstandingTaskSchema,
   type FreeChatTask, type ProjectUnderstandingTask,
 } from "@better-me/agent-contracts";
 import { openChatInvestigationSources } from "../src/kernel/chat-investigation-sources.js";
@@ -84,6 +84,11 @@ test("only the selected directories are addressed, paths stay relative and verif
   assert.notEqual(first.evidence[0].id, second.evidence[0].id);
   assert.equal(JSON.stringify([session.roots, entries, first, second, chat.task.events]).includes(base), false);
   assert.doesNotMatch(JSON.stringify(chat.task.events), /logic.ts|alpha|beta|function/);
+  assert.deepEqual(chat.task.events.filter(event => event.kind === "tool_call").map(event => event.trace?.publicTool),
+    ["list", "search", "read"].map(operation => ({ name: "read_project_source", args: { operation } })));
+  assert.equal(CareerPublicToolInvocationSchema.safeParse({
+    name: "read_project_source", args: { operation: "search", query: "internal workspace text" },
+  }).success, false, "native inputs cannot enter the public invocation schema");
   await session.verify([...first.evidence, ...second.evidence, ...first.evidence]);
   assert.equal(chat.task.usage.toolCalls, 5);
   await writeFile(path.join(base, "alpha", "src", "logic.ts"), "function alpha() {\n  return 43;\n}\n");

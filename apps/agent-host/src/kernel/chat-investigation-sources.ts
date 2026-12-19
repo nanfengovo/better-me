@@ -133,6 +133,9 @@ export async function openChatInvestigationSources(
       grant = (await resolve(s))[index];
       await host.reserve(s, "tool");
       event(s.task, "tool_call", "Local project " + (sample ? "survey" : operation) + " · " + root);
+      s.task.events.at(-1)!.trace = { generation: s.runGeneration, publicTool: {
+        name: "read_project_source", args: { operation, ...(sample === true && operation === "search" ? { sample: true } : {}) },
+      } };
     });
     const resultOf = admitted.task.events.at(-1)!.sequence;
     const request: EvidenceRequest = { operation, path, query, startLine, endLine };

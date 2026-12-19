@@ -162,7 +162,10 @@ test("4K diagnosis reopens at the unfinished page, meters attempts and binds eac
   assert.equal(trace.outputTokens, 38);
   assert.equal(finished.usage.modelCalls, 1 + pages.length);
   assert.equal(finished.usage.toolCalls, 1, "resume uses the same scoped read grant");
-  assert.equal(finished.events.filter(e => e.kind === "tool_call" && e.detail.includes("read_resume")).length, 1);
+  const resumeReads = finished.events.filter(e => e.kind === "tool_call" && e.detail.includes("read_resume"));
+  assert.equal(resumeReads.length, 1);
+  assert.deepEqual(resumeReads[0]!.trace?.publicTool, { name: "read_resume", args: { scope: "granted" } });
+  assert.equal(finished.events.find(e => e.kind === "tool_result" && e.trace?.resultOf === resumeReads[0]!.sequence)?.trace?.outcome, "ok");
   const budget = trace.contextBudget!;
   assert.equal(budget.counting, "estimate");
   assert.deepEqual(budget.reading, { page: completed.length, pages: completed.length, covered: 38, total: 38 });

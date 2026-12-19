@@ -14,11 +14,20 @@ import { registerTestIdentity } from "./fixtures/identity.js";
 test("the authenticated unified task entry executes free_chat on the owner kernel and one cumulative ledger",async()=>{
   const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-free-chat-http-"));let server:http.Server|undefined,calls=0;
   const entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
+  const firstProse="合成回答 1；", lastProse="没有读取或写入真实资料。";
   const overflow=JSON.stringify({kind:"reply",content:"完整超长输出，不丢尾部。".repeat(16000)+"HTTP-OUTPUT-END"});
   const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"synthetic-free-chat",baseUrl:"http://127.0.0.1:11434/v1",apiKey:"SYNTHETIC-DO-NOT-PERSIST-CHAT"}},runtimeBinding=careerRuntimeBinding(runtime);
   try{
     server=createAgentServer({host:"127.0.0.1",port:0,authToken:"synthetic-chat-token",allowedOrigins:[],runtimeDefinitions:[],identityDirectory:path.join(directory,"accounts"),runsDirectory:path.join(directory,"runs"),understandingDirectory:path.join(directory,"understanding"),checkpointer:new MemorySaver() as never,
-      careerTaskReasoner:async()=>async(prompt,signal,phase)=>{assert.equal(phase,"free_chat");signal.throwIfAborted();calls++;if(calls===1){entered.resolve();await finish.promise;}return {text:prompt.includes("HTTP-INPUT-REQUEST-OVERFLOW")?overflow:JSON.stringify({kind:"reply",content:`合成回答 ${calls}；没有读取或写入真实资料。`}),finishReason:"stop"};}});
+      careerTaskReasoner:async()=>async(prompt,signal,phase,_images,_source,_contract,_effort,_dispatch,replyDelta)=>{
+        assert.equal(phase,"free_chat");signal.throwIfAborted();calls++;
+        if(calls===1){
+          assert.ok(replyDelta,"ordinary free-chat must enable a bounded prose preview");
+          replyDelta('{"kind":"reply","content":"' + firstProse);
+          entered.resolve();await finish.promise;
+          replyDelta(lastProse + '"}');
+        }
+        return {text:prompt.includes("HTTP-INPUT-REQUEST-OVERFLOW")?overflow:JSON.stringify({kind:"reply",content:`合成回答 ${calls}；没有读取或写入真实资料。`}),finishReason:"stop"};}});
     await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");const base=`http://127.0.0.1:${address.port}`;
     const a=await registerTestIdentity(base,"synthetic-chat-token","free-chat-alice"),b=await registerTestIdentity(base,"synthetic-chat-token","free-chat-bob");
     const headers=(owner:Record<string,string>)=>({...owner,Authorization:"Bearer synthetic-chat-token","Content-Type":"application/json"});
@@ -34,7 +43,45 @@ test("the authenticated unified task entry executes free_chat on the owner kerne
     assert.equal((await call(a.headers,`/${task.id}/start`,run(task))).status,409);assert.equal(calls,1);
     const running=await parsed(await call(a.headers,`/${task.id}`));assert.equal(running.status,"running");assert.equal(running.usage.modelCalls,1);
     const feed=await (await call(a.headers,`/${task.id}/events?after=0`)).json();assert.ok(feed.events.some((event:{kind:string})=>event.kind==="model"));
-    finish.resolve();task=await poll(task.id);assert.equal(task.status,"awaiting_answer");assert.equal(task.reply!.content,"合成回答 1；没有读取或写入真实资料。");assert.equal(calls,1);
+    const observing = (signal: AbortSignal) => fetch(base + "/api/v1/agent/tasks/" + task.id + "/ag-ui", {
+      headers: headers(a.headers), signal,
+    });
+    const provisional = async (res: Response) => {
+      assert.equal(res.status, 200);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let wire = "";
+      while (!wire.includes(firstProse)) {
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false, "prose arrives before provider completes");
+        wire += decoder.decode(chunk.value, { stream: true });
+      }
+      return { wire, reader, decoder };
+    };
+    const firstObserver = new AbortController();
+    const firstLive = await provisional(await observing(AbortSignal.any([firstObserver.signal, AbortSignal.timeout(8000)])));
+    assert.match(firstLive.wire, /TEXT_MESSAGE_START/);
+    assert.match(firstLive.wire, /TEXT_MESSAGE_CONTENT/);
+    assert.doesNotMatch(firstLive.wire, /RUN_FINISHED|"kind":"reply"|我只参与测试/);
+    firstObserver.abort();
+    await firstLive.reader.cancel().catch(() => undefined);
+    firstLive.reader.releaseLock();
+    const reconnected = await provisional(await observing(AbortSignal.timeout(8000)));
+    assert.equal(calls, 1, "reconnecting observes, never redispatches");
+    finish.resolve();
+    for (;;) {
+      const chunk = await reconnected.reader.read();
+      if (chunk.done) break;
+      reconnected.wire += reconnected.decoder.decode(chunk.value, { stream: true });
+    }
+    reconnected.reader.releaseLock();
+    const liveEvents = reconnected.wire.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+    const transcript = liveEvents.filter(frame => frame.type.startsWith("TEXT_MESSAGE_"));
+    assert.deepEqual(transcript.map(frame => frame.type), ["TEXT_MESSAGE_START","TEXT_MESSAGE_CONTENT","TEXT_MESSAGE_CONTENT","TEXT_MESSAGE_END"]);
+    assert.equal(new Set(transcript.map(frame => frame.messageId)).size, 1);
+    assert.equal(transcript.filter(frame => frame.delta).map(frame => frame.delta).join(""), firstProse + lastProse);
+    assert.equal(liveEvents.at(-1).type, "RUN_FINISHED");
+    task=await poll(task.id);assert.equal(task.status,"awaiting_answer");assert.equal(task.reply!.content,"合成回答 1；没有读取或写入真实资料。");assert.equal(calls,1);
     const sent = running.events.find(entry => entry.kind === "model")!;
     const returned = task.events.find(entry => entry.trace?.resultOf === sent.sequence)!;
     assert.ok(sent.trace?.context?.afterBytes);

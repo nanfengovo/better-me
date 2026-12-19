@@ -325,8 +325,22 @@ export const CareerTraceCompactionSchema = z.object({
   summary: traceText.optional(),
 });
 export type CareerTraceCompaction = z.infer<typeof CareerTraceCompactionSchema>;
+/** Allowlisted telemetry, never the native or model-supplied tool arguments. */
+export const CareerPublicToolInvocationSchema = z.discriminatedUnion("name", [
+  z.strictObject({
+    name: z.literal("read_resume"),
+    args: z.strictObject({ scope: z.enum(["selected", "granted"]) }),
+  }),
+  z.strictObject({
+    name: z.literal("read_project_source"),
+    args: z.strictObject({ operation: z.enum(["list", "search", "read", "profile"]), sample: z.boolean().optional() }),
+  }),
+]);
+export type CareerPublicToolInvocation = z.infer<typeof CareerPublicToolInvocationSchema>;
+
 /** Public telemetry plus owner-visible digests. Prompts, credentials and replay state stay on the host. */
 export const CareerTaskEventTraceSchema = z.object({
+  publicTool: CareerPublicToolInvocationSchema.optional(),
   digest: CareerTraceDigestSchema.optional(),
   memory: CareerTraceMemoryRecallSchema.optional(),
   compaction: CareerTraceCompactionSchema.optional(),

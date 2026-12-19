@@ -559,6 +559,25 @@ export class TaskExecutionStreamHub {
     };
   }
 
+  /** In-memory, current managed turn only. The AG-UI observer cannot read
+   * provider thoughts, unclassified text, raw tools or the SQLite journal here. */
+  publicReply(taskId: string) {
+    const channel = this.channels.get(taskId);
+    if (this.closed || !channel?.turn) return undefined;
+    const { turn, firstSeq, seq, events } = channel;
+    return {
+      revision: turn.revision,
+      firstSeq,
+      oldestSeq: events[0]?.seq ?? firstSeq,
+      latestSeq: seq,
+      events: events.flatMap<{ seq: number; text: string } | { seq: number; finished: true }>(event => {
+        if (event.type === "text_delta" && event.provisionalProse === true) return [{ seq: event.seq, text: event.text }];
+        if (event.type === "model_finished") return [{ seq: event.seq, finished: true }];
+        return [];
+      }),
+    };
+  }
+
   subscribe(taskId: string, listener: (event: AgentExecutionEvent) => void): () => void {
     const channel = this.ensureChannel(taskId);
     channel.listeners.add(listener);

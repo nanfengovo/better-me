@@ -408,6 +408,7 @@ export function createCareerTaskHandler(deps:Dependencies){
         }, ({ task, runId }) => {
           void attachAgUiTaskStream({
             res, first: task, runId, after: Number(after), isValidLease: lease.valid, ownerStreams,
+            replySource: deps.executionStreams,
             readTask: () => service.readForObservation(id),
             waitForCommit: (revision, signal) => service.waitForCommit(id, revision, signal),
           });

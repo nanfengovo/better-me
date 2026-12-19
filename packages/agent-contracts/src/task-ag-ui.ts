@@ -36,7 +36,7 @@ export type TaskAgUiProgress = z.infer<typeof TaskAgUiProgressSchema>;
 export function projectTaskProgress(taskId: string, event: CareerTaskEvent): TaskAgUiProgress {
   const { sequence, at, kind, trace } = event;
   if (!trace) return TaskAgUiProgressSchema.parse({ taskId, sequence, at, kind });
-  const { digest: _digest, memory: _memory, compaction: _compaction, sourceIds: _sourceIds, context, ...measurements } = trace;
+  const { digest: _digest, memory: _memory, compaction: _compaction, sourceIds: _sourceIds, publicTool: _publicTool, context, ...measurements } = trace;
   const safeTrace = {
     ...measurements,
     context: context && { ...context, parts: context.parts.map(part => ({ ...part, sourceIds: [] })) },

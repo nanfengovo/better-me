@@ -25,7 +25,7 @@ import { continueA2ui } from "./a2ui-session.js";
 import { freeChatActions, freeChatImages, parseFreeChatWire, repairFreeChatJsonEnvelope, requestsVisualArtifact } from "./free-chat.js";
 import { chatCheckpoint, countChatDeliveryGaps, deliveryCheckpoint, DeliveryGap, MAX_CHAT_DELIVERY_GAPS, readDeliveryDraft, readDeliveryPlan, verifyDelivery } from "./chat-delivery.js";
 import { acceptResumeShareInterruption, decideChatStep, inspectChatCards, missingVisualSource, readCardDraft } from "./chat-decision.js";
-import { event, fail, type AnyChange, type AnyStore } from "./kernel-helpers.js";
+import { event, fail, recordToolResult, type AnyChange, type AnyStore } from "./kernel-helpers.js";
 import { modelFinishReason, modelOutputIncomplete, modelOutputText, type CareerTaskModelOutput, type CareerTaskReasoner } from "./model-protocol.js";
 import { prepareConversationAttempt } from "./conversation-preparation.js";
 import { recheckRefinementProject, type RefinementProjectLookupDeps } from "./conversation-project.js";
@@ -173,7 +173,12 @@ export async function executeConversationTask(id: string, host: ConversationExec
               if (result.next.kind === "chat_conversation" && result.next.resumeAdvice && result.next.scope) {
                 await host.reserve(s, "tool");
                 event(s.task, "tool_call", "read_resume · read granted snapshot");
-                event(s.task, "tool_result", result.next.scope.requested.length
+                const toolCall = s.task.events.at(-1)!;
+                const selected = result.next.scope.requested.length > 0;
+                toolCall.trace = { generation: s.runGeneration, publicTool: {
+                  name: "read_resume", args: { scope: selected ? "selected" : "granted" },
+                } };
+                recordToolResult(s, toolCall.sequence, "ok", selected
                   ? "Read selected résumé sources from the authorized version." : "Read all granted résumé sections.");
               }
               s.recent.push(result.next);
