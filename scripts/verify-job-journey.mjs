@@ -214,8 +214,18 @@ async function checkPreparation() {
   async function prepare(title) {
     await openJob(title);
     await dialog().getByRole("button", { name: /^(继续准备|准备简历)$/ }).click();
+    const sidebar = page.locator(".agent-sidebar");
+    const preferences = sidebar.locator("details.ct-task-preferences");
+    await preferences.locator("summary").first().waitFor();
+    if (await preferences.getAttribute("open") === null) await preferences.locator("summary").first().click();
     await task.waitFor();
-    await page.locator(".agent-sidebar").getByText(new RegExp("允许读取的简历字段.*" + title)).first().waitFor();
+    await sidebar.locator(".ct-fields-legend").filter({ hasText: "选择简历材料" }).waitFor();
+    const collapsedGroups = sidebar.locator(".ct-fields-card .ct-group-toggle[aria-expanded=false]");
+    for (let remaining = await collapsedGroups.count(); remaining > 0; remaining--) {
+      // Each click changes the locator's match list, so always open the first
+      // remaining collapsed group rather than the old indexed locator.
+      await collapsedGroups.first().click();
+    }
   }
   await navigate("opportunities");
   await prepare(jobA);
@@ -337,7 +347,7 @@ async function checkApproval() {
   const consent = sidebar.getByRole("checkbox", { name: /允许本任务将以上资料/ });
   await sidebar.locator(".ct-launch-btn").waitFor();
   if (await consent.count()) await consent.check();
-  await button("授权并启动任务", sidebar).click();
+  await sidebar.getByRole("button", { name: /^授权并(启动任务|开始草拟)$/ }).click();
   const confirm = sidebar.getByRole("button", { name: /继续本机起草/ });
   const acknowledge = sidebar.getByRole("checkbox", { name: /我确认本次选材与回答/ });
   await confirm.or(acknowledge).first().waitFor();

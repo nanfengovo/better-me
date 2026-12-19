@@ -322,10 +322,16 @@ async function main() {
     await page.locator("#resume-preview-panel").waitFor({ state: "visible", timeout: 15_000 });
     await page.locator("section.workspace-boot").waitFor({ state: "detached", timeout: 15_000 }).catch(() => {});
     const guideDialog = page.locator("dialog.first-run-guide[open]");
-    if (await guideDialog.waitFor({ state: "visible", timeout: 4_000 }).then(() => true).catch(() => false)) {
-      await guideDialog.locator('button[aria-label="关闭并跳过引导"], button:has-text("跳过引导"), button:has-text("稍后再说")').first().click();
-      await guideDialog.waitFor({ state: "detached", timeout: 5_000 }).catch(() => {});
+    const skipGuide = () => guideDialog.getByRole("button", {
+      name: /关闭并跳过引导|跳过引导|稍后再说/,
+    }).first().click();
+    // The optional guide loads asynchronously. If it appears after editor
+    // readiness, dismiss it via the same button a user can use, never force a click.
+    if (await guideDialog.isVisible()) {
+      await skipGuide();
+      await guideDialog.waitFor({ state: "hidden" });
     }
+    await page.addLocatorHandler(guideDialog, skipGuide);
 
     // Step 2: Edit the resume Chinese name field specifically and verify preview + filename sync
     const profileTab = page.locator("#resume-editor-panel button", { hasText: /基本信息|基础信息|Profile|个人信息/ }).first();
@@ -380,6 +386,9 @@ async function main() {
 
     const chatInput = page.locator(".cs-advisor-slot textarea.agent-chat-textarea");
     // This smoke exercises delivery and speech, not claims about unshared résumé fields.
+    const started = page.waitForResponse(response => response.status() === 202 &&
+      response.request().method() === "POST" &&
+      /^\/api\/v1\/agent\/tasks\/ct_[a-f0-9]{32}\/(?:start|answer)$/.test(new URL(response.url()).pathname));
     await chatInput.fill("你好，打个招呼，不需要查看任何材料。");
     await chatInput.press("Enter");
 
@@ -387,6 +396,42 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('[data-testid="advisor-live-reply"]')?.textContent?.includes("Golden Flow"),
       undefined, { timeout: 15_000 });
     assert.doesNotMatch(await preview.innerText(), /PRIVATE_FIXTURE|["']kind["']/);
+    // Same isolated account, a second read-only observer on the real HTTP
+    // endpoint. The provider is still held so this cannot match a final reply.
+    const dispatch = await started;
+    const observationPath = new URL(dispatch.url()).pathname.replace(/\/(?:start|answer)$/, "/ag-ui");
+    const authorization = await dispatch.request().headerValue("authorization");
+    const owner = await dispatch.request().headerValue("x-betterme-owner");
+    assert.ok(owner, "the authenticated dispatch binds the current test account");
+    const observed = await page.evaluate(async ({ observationPath, authorization, owner }) => {
+      const response = await fetch(observationPath, {
+        headers: { Accept: "text/event-stream", "X-BetterMe-Owner": owner, ...(authorization ? { Authorization: authorization } : {}) },
+        credentials: "same-origin", signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error("AG-UI observation returned " + response.status);
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "", text = "";
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) throw new Error("AG-UI closed before a provisional fragment");
+          buffer += decoder.decode(chunk.value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() ?? "";
+          for (const frame of parts) {
+            const line = frame.split("\n").find(item => item.startsWith("data: "));
+            if (!line) continue;
+            const event = JSON.parse(line.slice(6));
+            if (event.type === "RUN_FINISHED") throw new Error("AG-UI returned only the final response");
+            if (event.type === "TEXT_MESSAGE_CONTENT") text += event.delta;
+            if (text.includes("Golden Flow")) return text;
+          }
+        }
+      } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
+    }, { observationPath, authorization, owner });
+    assert.match(observed, /Golden Flow/);
+    assert.doesNotMatch(observed, /PRIVATE_FIXTURE|["']kind["']/);
     assert.equal(await page.evaluate(() => window.__goldenSpoken.length), 0, "Draft must not be spoken");
     replyGate.resolve();
     await page.locator(".cs-advisor-slot .advisor-chat-msg-row.items-start")
@@ -427,6 +472,7 @@ async function main() {
         "docx-export-download",
         "model-config-and-source-selection",
         "agent-jd-chat-and-auto-speech",
+        "agent-ag-ui-provisional-before-final",
         "autopilot-reads-summary-only-while-open",
       ],
       downloadedFile: download.suggestedFilename(),

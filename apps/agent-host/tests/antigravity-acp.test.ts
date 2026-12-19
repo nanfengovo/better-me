@@ -1,7 +1,7 @@
 import { syntheticIntent } from "./fixtures/chat-intent.js";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -1292,32 +1292,22 @@ test("extractCatalogFromSessionResult derives official orchestrator plannerLabel
   assert.equal(orchCarbon?.plannerLabel, "Carbon");
 });
 
-test("AntigravityAcpClientProcess with enableWarmSession reuses single-use standby session on turn 2 and cleans up on close", async () => {
+test("AntigravityAcpClientProcess with enableWarmSession reuses single-use standby session on turn 2 and cleans up on close", { timeout: 10_000 }, async () => {
   const { spawnProcess, record } = createMockAcpSpawner();
   const root = await mkdtemp(path.join(os.tmpdir(), "betterme-acp-warm-"));
-  let sessionNewCount = 0;
-  let sessionCloseCount = 0;
-  let setConfigCount = 0;
-  const promptSessionIds: string[] = [];
-  const wrappedSpawn: NonNullable<ConstructorParameters<typeof AntigravityAcpClientProcess>[0]["spawnProcess"]> = (
-    cmd,
-    args,
-    opts,
-  ) => {
+  const sessionDirectories: string[] = [];
+  const closedSessionIds: string[] = [];
+  const promptSessions: Array<{ id: string; opened: number }> = [];
+  const wrappedSpawn: AntigravitySpawnFn = (cmd, args, opts) => {
     const child = spawnProcess(cmd, args, opts);
     const origWrite = child.stdin.write.bind(child.stdin);
     child.stdin.write = ((chunk: unknown, ...rest: unknown[]) => {
-      const text = String(chunk);
-      if (text.includes('"session/new"')) sessionNewCount += 1;
-      if (text.includes('"session/close"')) sessionCloseCount += 1;
-      if (text.includes('"session/set_config_option"')) setConfigCount += 1;
-      if (text.includes('"session/prompt"')) {
-        try {
-          const parsed = JSON.parse(text.trim()) as { params?: { sessionId?: string } };
-          if (parsed.params?.sessionId) promptSessionIds.push(parsed.params.sessionId);
-        } catch {
-          // Ignore non-JSON line.
-        }
+      const rpc = JSON.parse(String(chunk)) as { method?: string; params?: { cwd?: string; sessionId?: string } };
+      const { method, params } = rpc;
+      if (method === "session/new" && params?.cwd) sessionDirectories.push(params.cwd);
+      if (method === "session/close" && params?.sessionId) closedSessionIds.push(params.sessionId);
+      if (method === "session/prompt" && params?.sessionId) {
+        promptSessions.push({ id: params.sessionId, opened: sessionDirectories.length });
       }
       return (origWrite as (...a: unknown[]) => boolean)(chunk, ...rest);
     }) as typeof child.stdin.write;
@@ -1331,39 +1321,40 @@ test("AntigravityAcpClientProcess with enableWarmSession reuses single-use stand
     spawnProcess: wrappedSpawn,
     enableWarmSession: true,
   });
+  const settings = {
+    systemAppend: "system-v1",
+    model: "gemini-4-hydrogen",
+    effort: "low",
+    permissionMode: "plan",
+  } as const;
+  const waitForBackgroundSession = async (expected: number) => {
+    const deadline = performance.now() + 2_000;
+    while (sessionDirectories.length < expected && performance.now() < deadline) await delay(10);
+    assert.equal(sessionDirectories.length, expected, "the prior turn schedules exactly one standby");
+    // Join the already-started background job, including its configuration.
+    await client.warmStandbySession(settings);
+    assert.equal(sessionDirectories.length, expected, "waiting must not create an extra standby");
+  };
 
   try {
-    const first = await client.runPrompt({
-      prompt: "First turn",
-      systemAppend: "system-v1",
-      model: "gemini-4-hydrogen",
-      effort: "low",
-      permissionMode: "plan",
-    });
+    const first = await client.runPrompt({ ...settings, prompt: "First turn" });
     assert.equal(first.resolvedModelSlug, "gemini-4-hydrogen-low");
     assert.ok(record.spawnArgs[0]?.includes("--process-per-session"));
     assert.ok(record.spawnArgs[0]?.includes("--sandbox"));
+    await waitForBackgroundSession(2);
 
-    // Allow post-turn background standby warm-up to finish before turn 2
-    await delay(50);
-    assert.equal(sessionNewCount, 2, "Turn 1 + 1 pre-warmed standby session");
-    const configCountBeforeTurn2 = setConfigCount;
-
-    const second = await client.runPrompt({
-      prompt: "Second turn",
-      systemAppend: "system-v1",
-      model: "gemini-4-hydrogen",
-      effort: "low",
-      permissionMode: "plan",
-    });
+    const second = await client.runPrompt({ ...settings, prompt: "Second turn" });
     assert.equal(second.resolvedModelSlug, "gemini-4-hydrogen-low");
-    assert.equal(promptSessionIds.length, 2);
-    assert.notEqual(promptSessionIds[0], promptSessionIds[1], "Turn 2 uses single-use pre-warmed session ID");
-    // Turn 2 consumed the pre-configured standby session with zero extra set_config_option calls before Turn 2 post-warm
-    assert.ok(setConfigCount >= configCountBeforeTurn2);
-    await delay(50);
-    assert.equal(sessionNewCount, 3, "Only turn 2's post-turn standby created a 3rd session");
-    assert.ok(sessionCloseCount >= 2, "Completed sessions close asynchronously");
+    assert.deepEqual(promptSessions, [{ id: "sess_mock_1", opened: 1 }, { id: "sess_mock_2", opened: 2 }],
+      "turn 2 must use exactly the pre-warmed session without opening a third session to prompt");
+    await waitForBackgroundSession(3);
+
+    await client.close();
+    assert.deepEqual(closedSessionIds.sort(), ["sess_mock_1", "sess_mock_2"],
+      "each completed session closes once");
+    for (const directory of sessionDirectories) {
+      await assert.rejects(stat(directory), { code: "ENOENT" }, "completed and unused standby directories are removed");
+    }
   } finally {
     await client.close();
     await rm(root, { recursive: true, force: true });

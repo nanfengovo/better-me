@@ -67,6 +67,8 @@ test("unit runner propagates every group's failures and never masks child startu
       assert.equal(options.shell, undefined, "paths are passed directly, not through a shell");
       assert.equal(options.stdio, "inherit");
       assert.ok(args.includes("--test-reporter=tap"));
+      assert.equal(args[args.indexOf("--tsconfig") + 1], path.resolve(root, "apps/web/tsconfig.json"),
+        "nested workers must inherit an absolute TypeScript configuration path");
       assert.ok(!args.some(arg => arg.startsWith("--test-skip")));
       return { status: statuses[calls++] };
     }), statuses.at(-1) ?? 1);

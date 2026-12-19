@@ -66,10 +66,12 @@ export function planUnitTests(files, shard) {
 
 export function runUnitTests(root, spawn = spawnSync, shard) {
   const require = createRequire(import.meta.url);
+  // tsx propagates this path to child processes that may change their cwd.
+  const tsconfig = path.resolve(root, "apps/web/tsconfig.json");
   for (const group of planUnitTests(discoverUnitTests(root), shard)) {
     console.log(`[unit-tests] ${group.name}: ${group.files.length} files, concurrency ${group.concurrency}`);
     const result = spawn(process.execPath, [require.resolve("tsx/cli"),
-      "--tsconfig", "apps/web/tsconfig.json", "--test", "--test-reporter=tap",
+      "--tsconfig", tsconfig, "--test", "--test-reporter=tap",
       `--test-concurrency=${group.concurrency}`, ...group.files], { cwd: root, stdio: "inherit" });
     if (result.error) throw result.error;
     if (result.status !== 0) return result.status ?? 1;
