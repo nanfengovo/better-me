@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
+import { afterLocalBuild, markStage } from "./local-retention.mjs";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const desktop = path.join(root, "apps/desktop");
@@ -166,6 +167,7 @@ await cp(path.join(root, "docker/legal.html"), path.join(legal, "index.html"));
 if (pkg.dependencies["better-sqlite3"] !== "13.0.0" || config.npmRebuild !== false) throw new Error("Revisit the native-addon packaging contract before changing SQLite.");
 const platform = process.platform === "darwin" ? Platform.MAC : process.platform === "win32" ? Platform.WINDOWS : Platform.LINUX;
 const targets = platform.createTarget(args.includes("--dir") ? ["dir"] : undefined, arch === "arm64" ? Arch.arm64 : Arch.x64);
+await markStage(root, stage).catch(error => console.warn("Stage receipt skipped:", error.message));
 const artifacts = await build({ targets, projectDir: appDir, publish: "never", config: { ...config, electronVersion: pkg.devDependencies.electron,
   directories: { app: appDir, output, buildResources: path.join(desktop, "resources") },
   // Bundled job modules resolve ../../../config from app.asar/dist/runtime.
@@ -203,4 +205,5 @@ console.log(`Desktop distribution ready: ${output}`);
   // This exact directory was created above by mkdtemp for this invocation only.
   await rm(stage, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
+await afterLocalBuild(root, args.includes("--qa") || args.includes("--dev"));
 }

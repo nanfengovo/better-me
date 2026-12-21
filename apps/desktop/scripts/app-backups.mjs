@@ -36,7 +36,11 @@ export function macBuildID(app, verify = true) {
   return hash;
 }
 
-async function safeContents(app) {
+export function protectedName(item) {
+  return /^(?:\.git|\.env(?:\..*)?|userData)$|\.(?:sqlite\d*|db|backup|bak|docx?|pdf|zip)(?:[.-]|$)|backup[^/]*\.json$/i.test(item);
+}
+
+export async function safeContents(app) {
   const root = await directory(app);
   assert.deepEqual(await readdir(app), ["Contents"]);
   for (const file of ["Info.plist", "MacOS/BetterMe", "Resources/app.asar", "Resources/runtime/web/index.html"]) {
@@ -48,8 +52,7 @@ async function safeContents(app) {
     const parent = pending.pop();
     for (const item of await readdir(parent, { withFileTypes: true })) {
       const file = path.join(parent, item.name);
-      assert(!/(\.sqlite\d*|\.db|\.backup|\.bak|\.docx?|\.pdf)([.-]|$)|^(\.git|\.env|userData)$/i.test(item.name),
-        "Unexpected data in " + app);
+      assert(!protectedName(item.name), "Unexpected data in " + app);
       if (item.isDirectory()) pending.push(file);
       else if (item.isSymbolicLink()) assert((await realpath(file)).startsWith(app + path.sep));
       else assert(item.isFile());

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { macBuildID, maintainBackups } from "./app-backups.mjs";
+import { afterLocalBuild } from "./local-retention.mjs";
 import { withDistributionLock } from "./distribute.mjs";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
@@ -59,8 +60,11 @@ if (report.mirror) {
   console.warn("镜像权限仅为隔离进程预检结果。请以正式工作台实际连接和画面回读为准。");
 }
 if (archive) {
-  const backups = await withDistributionLock(path.join(root, "output/.desktop-distribution"), () =>
-    maintainBackups(root, { app: macApp, id: buildID }, { apply: true }));
+  const backups = await withDistributionLock(path.join(root, "output/.desktop-distribution"), async () => {
+    const result = await maintainBackups(root, { app: macApp, id: buildID }, { apply: true });
+    await afterLocalBuild(root);
+    return result;
+  });
   console.error("Verified BetterMe backup retention", { kept: backups.kept.length, removed: backups.removed.length, skipped: backups.skipped.length });
 }
 console.log(JSON.stringify({ ...report, runtimePid: "exited", origin: "closed", profile, result }, null, 2));
