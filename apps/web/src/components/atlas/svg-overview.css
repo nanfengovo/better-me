@@ -2,16 +2,15 @@
   display: flex; align-items: baseline; flex-wrap: wrap;
   gap: 2px 8px; font-size: 13px;
 }
-.atlas-svg-heading > span { font-size: 12px; color: var(--ui-muted, #60707b); }
+.atlas-svg-heading > span { font-size: 12px; color: var(--ui-text-secondary, #334155); }
 .atlas-svg-overview {
-  --map-water: #f4f7fa; --map-land: #dce7e9; --map-edge: #98acb5; --map-ink: #214052;
-  --map-paper: #ffffffed; --map-dot: #09695e;
+  --map-water: var(--ui-canvas, #eef2f8);
+  --map-land: color-mix(in srgb, var(--ui-accent, #0b5cab) 14%, var(--ui-surface-soft, #e5ecf6));
+  --map-edge: var(--ui-border-strong, #9fb1c9);
+  --map-ink: var(--ui-text, #0f172a);
+  --map-paper: var(--ui-surface, #fff);
+  --map-dot: var(--ui-action, #1364c8);
   color: var(--map-ink); background: var(--map-water); isolation: isolate;
-}
-.atlas-map-viewport.dark .atlas-svg-heading > span { color: var(--ui-muted, #bccbd1); }
-.atlas-map-viewport.dark .atlas-svg-overview {
-  --map-water: #101417; --map-land: #253036; --map-edge: #4f636f;
-  --map-ink: #d7e3e9; --map-paper: #151b20f5; --map-dot: #69dfc6;
 }
 .atlas-svg-surface, .atlas-svg-grid, .atlas-svg-land { position: absolute; inset: 0; }
 .atlas-svg-surface { touch-action: none; user-select: none; cursor: grab; overflow: hidden; }
@@ -32,7 +31,7 @@
   font-size: 12px; line-height: 1; font-weight: 650; font-variant-numeric: tabular-nums;
 }
 .atlas-svg-overview button[data-atlas-pin="cluster"] {
-  background: var(--map-dot); border: 2px solid var(--map-paper); color: var(--map-water);
+  background: var(--map-dot); border: 2px solid var(--map-paper); color: var(--ui-on-action, #fff);
   padding: 0 4px; box-shadow: 0 2px 7px #0002;
 }
 .atlas-svg-overview button[data-atlas-pin] i {
@@ -41,7 +40,7 @@
   box-shadow: 0 1px 4px #0003, 0 0 0 5px color-mix(in srgb, var(--map-dot) 12%, transparent);
 }
 .atlas-svg-overview button[data-atlas-pin="city"] i { border: 2px solid var(--map-dot); background: var(--map-paper); }
-.atlas-svg-overview button[data-atlas-pin]:hover, .atlas-svg-overview button[data-atlas-pin][aria-pressed="true"] { outline: 1px solid var(--map-dot); }
+.atlas-svg-overview button[data-atlas-pin]:hover, .atlas-svg-overview button[data-atlas-pin]:is([aria-pressed="true"], [data-highlighted="true"]) { outline: 1px solid var(--map-dot); }
 .atlas-svg-menu, .atlas-svg-actions, .atlas-svg-caption, .atlas-svg-focus, .atlas-svg-coordinates {
   position: absolute; background: var(--map-paper); border-radius: 10px;
   font-size: 12px; line-height: 1.4; color: var(--map-ink);

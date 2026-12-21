@@ -1,4 +1,5 @@
 import type { Dispatch, MutableRefObject, SetStateAction } from "react";
+import { pickedGround } from "./ground-pick";
 import { CITY_HIT_LAYERS } from "./city-clusters";
 import { OFFICE_DETAIL_ZOOM, OFFICE_HIT_LAYERS, OFFICE_OVERVIEW, officeOverviewHit } from "./office-clusters";
 import type { GeoJSONSource, Map } from "maplibre-gl";
@@ -6,11 +7,11 @@ import type { Building3DController } from "../building-3d-scene";
 import { createAtlasHover, createAtlasProjectionIndex, positionMapPickMenu } from "../map-performance";
 import { regionSelection, type AtlasPrototypeProps, type BoundaryCollection } from "../types";
 import { isValidLngLat, requestReverseGeocode, type UserGeolocationFix } from "../user-location";
+import { attachAtlasPinchZoom, beginAtlasWheelZoom, finishAtlasWheelZoom, interruptAtlasFlight, rememberAtlasPitch } from "./camera-transition";
 import {
   MAP_HIT_RADIUS_PX,
   attachWheelZoomPipeline,
   featureBounds,
-  smoothZoomEase,
   type MapBucketItem,
   type MapHoverCardState,
   type MapHoverNearbyCardState,
@@ -112,7 +113,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       pickUserLocationRef.current = false;
       const canvas = ownedMap.getCanvas();
       if (canvas) canvas.style.cursor = "grab";
-      const lngLat = event.lngLat;
+      const lngLat = pickedGround(ownedMap, event);
       if (lngLat && isValidLngLat(lngLat.lng, lngLat.lat)) {
         applyUserLocationFix({
           longitude: Number(lngLat.lng.toFixed(6)),
@@ -130,7 +131,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     }
     const activeCommutePick = latest.current.commuteOverlay?.pickingMode;
     if (activeCommutePick) {
-      const lngLat = event.lngLat;
+      const lngLat = pickedGround(ownedMap, event);
       if (lngLat && isValidLngLat(lngLat.lng, lngLat.lat)) {
         const longitude = Number(lngLat.lng.toFixed(6));
         const latitude = Number(lngLat.lat.toFixed(6));
@@ -203,9 +204,13 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     // The minimum city badge diameter is 30 px. Add touch slop without grabbing
     // an unrelated office from the much larger proximity search.
     const direct: typeof box = [[x - 7, y - 7], [x + 7, y + 7]];
-    const cityHits = ownedMap.getZoom() < OFFICE_DETAIL_ZOOM && runtime.cityGroups?.size
-      ? ownedMap.queryRenderedFeatures(direct, { layers: CITY_HIT_LAYERS }) : [];
-    const points = ownedMap.queryRenderedFeatures(cityHits.length ? direct : box, { layers: hitLayers });
+    const hasCities = ownedMap.getZoom() < OFFICE_DETAIL_ZOOM && runtime.cityGroups?.size;
+    const exactCities = hasCities ? ownedMap.queryRenderedFeatures(event.point, { layers: CITY_HIT_LAYERS }) : [];
+    const cityHits = hasCities && !exactCities.length
+      ? ownedMap.queryRenderedFeatures(direct, { layers: CITY_HIT_LAYERS }) : exactCities;
+    // An adjacent office's touch tolerance must never steal a direct city hit.
+    const searchArea = exactCities.length ? event.point : cityHits.length ? direct : box;
+    const points = ownedMap.queryRenderedFeatures(searchArea, { layers: hitLayers });
     const summary = overview ? officeOverviewHit(points, event.point, projectLngLat, radius) : undefined;
     if (summary?.group) {
       setPickMenu(null);
@@ -233,7 +238,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       ...(ownedMap.getLayer?.("nearby-company-labels") ? ["nearby-company-labels"] : []),
     ];
     if (nearbyLayers.length > 0 && (latest.current.nearbyCompanies?.length ?? 0) > 0) {
-      const nearbyHits = ownedMap.queryRenderedFeatures(box, { layers: nearbyLayers });
+      const nearbyHits = ownedMap.queryRenderedFeatures(searchArea, { layers: nearbyLayers });
       const hitId = String((nearbyHits[0]?.properties as { companyId?: unknown } | undefined)?.companyId ?? "");
       const matchedCompany = hitId ? latest.current.nearbyCompanies?.find((item) => item.id === hitId) : undefined;
       if (matchedCompany) {
@@ -256,15 +261,9 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       stopRotation();
       if (cities.length === 1) {
         latest.current.onSelectCityReference?.(anchor.id);
-      } else if (groups.size > 1 || ownedMap.getZoom() >= OFFICE_DETAIL_ZOOM - 0.5
-          || cities.every(city => city.longitude === anchor.longitude && city.latitude === anchor.latitude)) {
-        showChoices(cities);
       } else {
-        ownedMap.easeTo({
-          center: [anchor.longitude, anchor.latitude],
-          zoom: Math.min(OFFICE_DETAIL_ZOOM - 0.5, ownedMap.getZoom() + 2),
-          duration: motion.matches ? 0 : 380,
-        });
+        // The anchor only positions the badge. Let the user choose a city before moving.
+        showChoices(cities);
       }
       return;
     }
@@ -285,8 +284,13 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
   });
 
   let hoverResumeTimer: ReturnType<typeof setTimeout> | undefined;
-  let wheelPitchTimer: ReturnType<typeof setTimeout> | undefined;
   let pointerPressed = false;
+  let previewId: number | undefined;
+  function preview(id?: number) {
+    if (previewId === id) return;
+    previewId = id;
+    latest.current.onPreviewCities?.(id ? runtime.cityGroups?.get(id) : undefined);
+  }
   const hover = createAtlasHover<Parameters<Map["queryRenderedFeatures"]>[0]>({
     requestFrame: (callback) => requestAnimationFrame(callback),
     cancelFrame: (id) => cancelAnimationFrame(id),
@@ -301,6 +305,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       || isRotationActive(),
     hit: (point) => {
       if (pickUserLocationRef.current || latest.current.commuteOverlay?.pickingMode) {
+        preview();
         if (ownedMap.getCanvas().style.cursor !== "crosshair") ownedMap.getCanvas().style.cursor = "crosshair";
         if (activeOverlayRef.current.hover) { activeOverlayRef.current.hover = false; setHoverCard(null); }
         if (activeOverlayRef.current.hoverNearby) { activeOverlayRef.current.hoverNearby = false; setHoverNearbyCard(null); }
@@ -355,7 +360,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
       let nearbyCompanyId = "";
       let housingHoverHit = false;
       let sweetSpotHoverHit = false;
-      let cityRefHit = false;
+      let cityRefHit: number | undefined;
       let regionHit = false;
       for (let i = 0; i < hits.length; i++) {
         const feature = hits[i]!;
@@ -373,10 +378,11 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
           } else if (layerId === "housing-sweet-spot-points") {
             sweetSpotHoverHit = true;
           } else if (CITY_HIT_LAYERS.includes(layerId)) {
-            cityRefHit = true;
+            cityRefHit ??= feature.properties?.groupId as number | undefined;
           }
         }
       }
+      preview(cityRefHit);
       const nearbyTarget = !target && nearbyCompanyId
         ? latest.current.nearbyCompanies?.find((item) => item.id === nearbyCompanyId) ?? null
         : null;
@@ -411,6 +417,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
 
   let lastPointer: Parameters<Map["queryRenderedFeatures"]>[0] | null = null;
   const onCanvasPointerDown = (event: MouseEvent | PointerEvent) => {
+    interruptAtlasFlight(ownedMap);
     if (event.button !== 0) return;
     pointerPressed = true;
     if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
@@ -435,6 +442,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     hover.queue(event.point);
   });
   const leave = () => {
+    preview();
     lastPointer = null;
     if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
     hover.cancel();
@@ -445,6 +453,7 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
   ownedMap.getCanvas().addEventListener("mouseleave", leave);
 
   const clearInteractiveOverlays = () => {
+    preview();
     if (activeOverlayRef.current.pick) { activeOverlayRef.current.pick = false; setPickMenu(null); }
     if (activeOverlayRef.current.hover) { activeOverlayRef.current.hover = false; setHoverCard(null); }
     if (activeOverlayRef.current.hoverNearby) { activeOverlayRef.current.hoverNearby = false; setHoverNearbyCard(null); }
@@ -488,9 +497,14 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     runtime.userMoved = true;
     runtime.userMovedForSearch = latest.current.framingKey ?? "__default__";
   };
+  const detachPinch = attachAtlasPinchZoom(ownedMap, () => flatView() || motion.matches || userForcedOverheadRef.current, () => {
+    markUserMovedCamera();
+    nudgeTargetRef.current = null;
+  });
   ownedMap.on("dragstart", () => { markUserMovedCamera(); pauseInteraction(true); });
   ownedMap.on("wheel", () => {
     markUserMovedCamera();
+    beginAtlasWheelZoom(ownedMap, flatView(), motion.matches || userForcedOverheadRef.current);
     nudgeTargetRef.current = null;
     stopRotation();
     if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
@@ -498,34 +512,34 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
     clearInteractiveOverlays();
     building3dRef.current?.setInteracting?.(true);
     if (runtime.wheelSettleTimer) clearTimeout(runtime.wheelSettleTimer);
-    if (wheelPitchTimer) clearTimeout(wheelPitchTimer);
     runtime.wheelSettleTimer = setTimeout(() => {
       runtime.wheelSettleTimer = undefined;
       settleBuildingInteraction();
       syncViewportScanCenter();
       if (ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
+      if (!motionMap.isZooming?.() && !motionMap.isMoving?.()) finishAtlasWheelZoom(ownedMap);
       if (!runtime.stopped && !pointerPressed && !runtime.gestureActive && !scrubbingRef.current && lastPointer) hover.queue(lastPointer);
-    }, 220);
-    wheelPitchTimer = setTimeout(() => {
-      wheelPitchTimer = undefined;
-      if (!runtime.stopped && !flatView() && !userForcedOverheadRef.current && !motion.matches && !runtime.wheelSettleTimer && !motionMap.isZooming?.() && !motionMap.isMoving?.()) {
-        const z = ownedMap.getZoom();
-        const p = ownedMap.getPitch();
-        if (z >= 13.0 && p < 16) {
-          ownedMap.easeTo({ pitch: z >= 15.0 ? 44 : 36, duration: 220, easing: smoothZoomEase });
-        } else if (z <= 3.3 && p > 8) {
-          ownedMap.easeTo({ pitch: 0, bearing: 0, duration: 220, easing: smoothZoomEase });
-        }
-      }
-    }, 420);
+    }, 125);
   });
   ownedMap.on("dragend", () => resumeInteraction(true));
   ownedMap.on("zoomstart", () => { if (!scrubbingRef.current) pauseInteraction(false); });
   ownedMap.on("zoomend", () => resumeInteraction(false));
-  ownedMap.on("rotatestart", () => { markUserMovedCamera(); pauseInteraction(true); });
+  ownedMap.on("rotatestart", e => { if (e.originalEvent) markUserMovedCamera(); pauseInteraction(true); });
   ownedMap.on("rotateend", () => resumeInteraction(true));
-  ownedMap.on("pitchstart", () => { markUserMovedCamera(); pauseInteraction(false); });
-  ownedMap.on("pitchend", () => resumeInteraction(false));
+  let manualPitchGesture = false;
+  ownedMap.on("pitchstart", e => {
+    manualPitchGesture = Boolean(e.originalEvent);
+    if (manualPitchGesture) { markUserMovedCamera(); finishAtlasWheelZoom(ownedMap); }
+    pauseInteraction(false);
+  });
+  ownedMap.on("pitchend", e => {
+    if ((manualPitchGesture || e.originalEvent) && !flatView()) {
+      rememberAtlasPitch(ownedMap, ownedMap.getPitch());
+      userForcedOverheadRef.current = ownedMap.getPitch() < 1;
+    }
+    manualPitchGesture = false;
+    resumeInteraction(false);
+  });
   ownedMap.on("movestart", () => {
     if (scrubbingRef.current) return;
     building3dRef.current?.setInteracting?.(true);
@@ -533,10 +547,12 @@ export function attachMapInteractions(options: AttachMapInteractionsOptions): ()
   });
 
   signal.addEventListener("abort", () => {
+    preview();
     if (runtime.wheelSettleTimer) { clearTimeout(runtime.wheelSettleTimer); runtime.wheelSettleTimer = undefined; }
-    if (wheelPitchTimer) { clearTimeout(wheelPitchTimer); wheelPitchTimer = undefined; }
+    finishAtlasWheelZoom(ownedMap);
     if (hoverResumeTimer) { clearTimeout(hoverResumeTimer); hoverResumeTimer = undefined; }
     projectionIndex.clear();
+    detachPinch();
     detachWheelPipeline();
     ownedMap.getCanvas().removeEventListener("pointerdown", onCanvasPointerDown);
     ownedMap.getCanvas().removeEventListener("mousedown", onCanvasPointerDown);

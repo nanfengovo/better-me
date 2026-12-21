@@ -14,7 +14,7 @@ export const SPLITTER_SIZE = 14;
 export const PANE_MIN_WIDTH: PaneValues = { map: 300, jobs: 280, detail: 320 };
 export const PANE_MIN_HEIGHT: PaneValues = { map: 500, jobs: 340, detail: 380 };
 export const WORKBENCH_PRESETS: Record<"balanced" | "map" | "reading", PaneValues> = {
-  balanced: { map: 44, jobs: 26, detail: 30 },
+  balanced: { map: 46, jobs: 25, detail: 29 },
   map: { map: 64, jobs: 18, detail: 18 },
   reading: { map: 24, jobs: 20, detail: 56 },
 };

@@ -13,7 +13,8 @@ import { countryName, initialColors } from "./atlas/atlas-filter-presets";
 import { AtlasIllustration } from "./atlas/AtlasIllustration";
 import { AtlasJobDetailPane } from "./atlas/AtlasJobDetailPane";
 import { AtlasLiveHarvestResults } from "./atlas/AtlasLiveHarvestResults";
-import { AtlasMapToolbar } from "./atlas/AtlasMapToolbar";
+import { useCardPreview } from "./atlas/distribution-preview";
+import { getDatasetIndex } from "./atlas/dataset-index";
 import { AtlasPrecisionStrip } from "./atlas/AtlasPrecisionStrip";
 import { AtlasPrimarySearchBar } from "./atlas/AtlasPrimarySearchBar";
 import { AtlasSearchProgress } from "./atlas/AtlasSearchProgress";
@@ -61,13 +62,15 @@ import { AtlasScopeBar, AtlasScopeNotice } from "./atlas/AtlasScopeBar";
 import { atlasSearchDraft } from "./atlas/atlas-journey";
 import { useAtlasFocusRequest, useAtlasOpportunityFocus, useAtlasPersonalScope, type AtlasFocusRequest } from "./atlas/workspace/useAtlasPersonalScope";
 import "./atlas/atlas-journey.css";
+import "./atlas/distribution.css";
 import "./atlas/atlas-job-cards.css";
 import "./atlas/atlas-map-focus.css";
 import "./atlas/atlas-reading.css";
 
 const loadAtlasMap = () => import("./atlas/AtlasMapViewport");
-const AtlasMap = memo(function AtlasMap(props: AtlasMapViewportProps) {
-  return <RecoverableModule load={loadAtlasMap} componentProps={props} label="地图引擎" resetRevision={props.resetRevision} />;
+const AtlasMap = memo(function AtlasMap({ workspace, ...props }: AtlasMapViewportProps & { workspace: React.RefObject<HTMLElement | null> }) {
+  const preview = useCardPreview(workspace, props.cityReferences);
+  return <RecoverableModule load={loadAtlasMap} componentProps={{ ...props, ...preview }} label="地图引擎" resetRevision={props.resetRevision} />;
 });
 
 type Props = {
@@ -101,7 +104,7 @@ export default function AtlasWorkspace({
   onOpenOpportunitySources,
   devJobIndex = import.meta.env?.DEV === true || readRuntimeConnection() ? requestDevJobIndex : undefined,
 }: Props) {
-  const { t, theme, locale } = useUiPreferences();
+  const { t, theme, workspaceThemeId, locale } = useUiPreferences();
   const { workspace, layout } = useAtlasPaneLayout(active);
   const [mapAwake, setMapAwake] = useState(IS_HAPPY_DOM_ENV ? active : false);
   const [filtersAwake, setFiltersAwake] = useState(IS_HAPPY_DOM_ENV ? active : false);
@@ -355,6 +358,8 @@ export default function AtlasWorkspace({
   function changeMapMode(next: "global" | "domestic") {
     camera.current = undefined; sel.setFocus(undefined);
     if (next === "domestic" && filters.mncView === "overseas") filters.setMncView("");
+    setMapPresentation({ mode: next === "domestic" ? "flat" : "spatial", animate: false });
+    setRotating(false);
     filters.setMode(next);
     setMapZoom(next === "global" ? 1.65 : 3.1); setMapKey((k) => k + 1);
     filters.setCountry(""); filters.setRegion(""); filters.setRegionText(""); setMapError("");
@@ -397,11 +402,25 @@ export default function AtlasWorkspace({
   const handleCardLocate = useCallback((item: JobSearchItem) => { void locateJobRef.current(item); }, []);
 
   const commuteMap = useStableCommuteMapBindings(sel.commuteHousing);
+  const selectedOfficeId = queryEngine.bucket
+    ? queryEngine.bucket.jobIds.includes(sel.selectedId) && queryEngine.bucket.locationIds.length === 1 ? queryEngine.bucket.locationIds[0] : undefined
+    : sel.focus?.jobId === sel.selectedId ? sel.focus.locationId : undefined;
+  const scopedOfficeId = sel.selected?.locations.find(location => location.id === selectedOfficeId)?.id;
+  const matchingOfficeJobs = queryEngine.bucket?.jobCount;
+  const { activeAnchor, housingCandidates, scopedL2Quotes } = sel.commuteHousing;
+  const officeContext = useMemo(() => {
+    if (!active || !scopedOfficeId || !conn.data || queryEngine.resultData !== conn.data) return;
+    const index = getDatasetIndex(conn.data);
+    const job = index.getJobs().get(sel.selectedId), location = index.getLocations().get(scopedOfficeId);
+    if (!job || job.workMode === "remote" || !job.locationIds.includes(scopedOfficeId) || location?.kind !== "office") return;
+    return { location, dataset: conn.data, companyId: job.companyId, matchingJobs: matchingOfficeJobs, anchor: activeAnchor,
+      housing: housingCandidates, route: scopedL2Quotes.get(scopedOfficeId), onSetOrigin: () => setSettings("home") };
+  }, [active, scopedOfficeId, conn.data, queryEngine.resultData, sel.selectedId, matchingOfficeJobs, activeAnchor, housingCandidates, scopedL2Quotes]);
   const mapVisual = useMemo(() => ({
     viewMode: mapPresentation.mode, animateViewChange: mapPresentation.animate && !visMeta.perfLite,
     autoRotate: rotating && !harvest.sourceSearching && !visMeta.perfLite, maxDpr: visMeta.perfLite || visMeta.softwareWebGl ? 1 : 1.15,
-    pedestal: !visMeta.perfLite, entrance: !visMeta.perfLite && !visMeta.softwareWebGl, theme,
-  }), [mapPresentation.animate, mapPresentation.mode, visMeta.perfLite, rotating, visMeta.softwareWebGl, harvest.sourceSearching, theme]);
+    pedestal: !visMeta.perfLite, entrance: !visMeta.perfLite && !visMeta.softwareWebGl, theme, workspaceThemeId,
+  }), [mapPresentation.animate, mapPresentation.mode, visMeta.perfLite, rotating, visMeta.softwareWebGl, harvest.sourceSearching, theme, workspaceThemeId]);
   const [reframe, setReframe] = useState(0);
   const radarVisible = !focusing && !showLiveCardList && !sel.nearbyRadarCollapsed;
   const resolvedRadarCenter = useMemo(() => {
@@ -418,6 +437,7 @@ export default function AtlasWorkspace({
   const reframeJobs = () => {
     if (resolvedRadarCenter) sel.setNearbyRadarCollapsed(true);
     setRotating(false);
+    sel.setFocus(undefined);
     setReframe(n => n + 1);
   };
 
@@ -427,8 +447,16 @@ export default function AtlasWorkspace({
     });
   }, [filters, harvest]);
   const handleMapError = useCallback((error: Error) => setMapError(error.message), []);
-  const nearbyFilterRef = useRef(sel.handleFilterNearbyCompanyJobs);
-  nearbyFilterRef.current = sel.handleFilterNearbyCompanyJobs;
+  const [jobsRequest, setJobsRequest] = useState(0);
+  function showNearbyJobs(company: NearbyCompanyHit) {
+    if (!sel.handleFilterNearbyCompanyJobs(company)) return;
+    sel.closeJob();
+    sel.setDetailReviewJobId("");
+    sel.setEnrichmentScope(null);
+    setJobsRequest(value => value + 1);
+  }
+  const nearbyFilterRef = useRef(showNearbyJobs);
+  nearbyFilterRef.current = showNearbyJobs;
   const handleHarvestNearbyCompanyJobs = useCallback((company: NearbyCompanyHit) => {
     setCollectionDialog({ type: "default", company });
   }, []);
@@ -482,6 +510,24 @@ export default function AtlasWorkspace({
     preferences: filters.activeFilterPills.filter(pill => !["distance", "salaryRange", "source", "aiPenetrated"].includes(pill.key)).map(pill => pill.label),
     salaryMin: filters.salaryMin, salaryMax: filters.salaryMax,
   })));
+  // Escape belongs to the innermost open UI. Leave city selection intact while reading a JD.
+  const citySelectionActive = Boolean(active && queryEngine.cityPick && !sel.selected && !sel.detailReviewJobId &&
+    !sel.enrichmentScope && !commandOpen && !harvest.authHubOpen && !collectionOpen && !settings && !showingDiscovery);
+  const { setPrecisionPick } = queryEngine;
+  useEffect(() => {
+    if (!citySelectionActive) return;
+    const exitCity = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const root = workspace.current;
+      if (!root || root.querySelector('dialog[open], [role="dialog"], .atlas-map-pick-menu')) return;
+      if (event.target instanceof Element && (!root.contains(event.target) && event.target !== document.body ||
+        event.target.closest('input, textarea, select, [contenteditable="true"], details[open]'))) return;
+      event.preventDefault();
+      setPrecisionPick(undefined);
+    };
+    window.addEventListener("keydown", exitCity);
+    return () => window.removeEventListener("keydown", exitCity);
+  }, [citySelectionActive, setPrecisionPick, workspace]);
   const scopeBar = <AtlasScopeBar scope={scope} filters={filters} dataMode={conn.dataMode} liveScopeActive={liveScopeActive}
     jobs={queryEngine.result?.totalJobs} companies={queryEngine.result?.companyCount} located={queryEngine.mappableJobCount}
     cityOnly={queryEngine.cityOnlyJobCount} unmapped={queryEngine.unmappedJobCount} selected={queryEngine.levelPick} onSelect={queryEngine.pickPrecision}
@@ -526,8 +572,8 @@ export default function AtlasWorkspace({
       {showCurrentHarvest && harvestBanner}
       <AtlasScopeNotice scope={scope} filters={filters} onClearFocus={() => { sel.closeJob(); directedView.clear(); }} onReturnToJob={onViewOpportunity}
         fallback={conn.dataMode !== "local" ? directedView.showPersonalLibrary : undefined} />
-      <AtlasWorkbench
-        scopeBar={scopeBar}
+      <AtlasWorkbench explore jobsRequest={jobsRequest}
+        scopeBar={scopeBar} mobileCity={queryEngine.cityPick}
         paneStatus={<>
           {!showCurrentHarvest && harvestBanner}
           {conn.connectionNotice && <p role="status" className="atlas-pane-connection-notice atlas-small">{conn.connectionNotice}</p>}
@@ -550,19 +596,26 @@ export default function AtlasWorkspace({
               <div className="atlas-scene" ref={scene}>
                 {effectiveMapAwake && (
                   <Suspense fallback={<div className="atlas-map-loading"><span className="atlas-map-loading-stack" aria-hidden="true"><i /><i /><i /></span><strong>正在准备地图</strong><small>岗位列表可先浏览，地图随后就绪。</small></div>}>
-                    <AtlasMap resetRevision={mapKey} onOverviewModeChange={focusing ? undefined : changeMapMode}
+                    <AtlasMap resetRevision={mapKey} workspace={workspace}
+                      selectedCityId={queryEngine.cityPick?.id} onReturnToDistribution={reframeJobs}
+                      onProjection={(mode, animate = false) => { setMapPresentation({ mode, animate }); setRotating(false); }}
+                      sceneControls={<>
+                        {mapMode === "global" && mapPresentation.mode === "spatial" && !visMeta.perfLite &&
+                          <button type="button" aria-pressed={rotating} onClick={() => setRotating(!rotating)}>自动旋转</button>}
+                        <button type="button" aria-label="重置地图视角" onClick={resetCamera}>重置视角</button>
+                      </>} onOverviewModeChange={focusing ? undefined : changeMapMode}
                       overviewDataState={queryEngine.queryError ? "failed" : conn.dataLoading || conn.connecting || queryEngine.querying || harvest.sourceSearching ? "loading" : "ready"}
                       viewControls={!focusing && <>
                       {Boolean(queryEngine.locatedBuckets.length || queryEngine.cityReferences.length) &&
                         <button type="button" className="atlas-map-reframe" aria-label="岗位分布"
                           title={resolvedRadarCenter ? "收起周边雷达，查看筛选结果的分布" : "将地图移回当前筛选结果"}
                           onClick={reframeJobs}><Scan size={14} aria-hidden /><span>岗位分布</span></button>}
-                      <details className="atlas-view-fold">
-                        <summary>视角 · {mapPresentation.mode === "flat" ? "2D" : "3D"}</summary>
-                        <AtlasMapToolbar mode={filters.mode} onModeChange={changeMapMode} viewMode={mapPresentation.mode} onViewChange={(m, animate) => { setMapPresentation({ mode: m, animate }); setRotating(false); }} rotating={rotating} onToggleRotation={() => setRotating(!rotating)} onReset={resetCamera} globalLabel={t("全球", "Global")} domesticLabel={t("国内", "China")} />
-                      </details>
                     </>}
-                      mode={mapMode} basemap={visMeta.resolvedBasemap} buckets={queryEngine.locatedBuckets} cityReferences={queryEngine.cityReferences} onSelectCityReference={queryEngine.pickPrecision} geometry={queryEngine.result ? queryEngine.resultGeometry : undefined} framingKey={framingKey} reframeRequest={reframe} bounds={radarBounds ?? queryEngine.displayFrame?.bounds} boundsMaxZoom={radarBounds ? 16 : queryEngine.displayFrame?.maxZoom} adminBoundary={focusing ? null : filters.adminBoundary} selectedBucketId={queryEngine.bucket?.id} selectedRegionId={focusing ? undefined : filters.mode === "domestic" ? filters.chinaFilter.selectedProvince?.mapId : filters.region || filters.country || undefined} initialView={camera.current} focus={sel.focus} selectedJobId={sel.selectedId} onUserLocationChange={sel.handleUserLocationFixChange} nearbyCompanies={radarVisible ? sel.nearbyCompanies : undefined} selectedNearbyCompanyId={radarVisible ? sel.selectedNearbyCompanyId : undefined} radarCenter={resolvedRadarCenter} focusNearbyCompany={radarVisible ? sel.focusNearbyCompany : undefined} onSelectNearbyCompany={sel.handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={handleSearchNearbyCompanyJobs} onScanViewportArea={focusing || showLiveCardList ? undefined : sel.handleScanViewportArea} commuteOverlay={commuteMap.stableCommuteOverlay} onPickMapCoordinate={commuteMap.handleMapPickCoordinate} onSelectHousingCandidate={commuteMap.handleMapSelectHousingCandidate} onSelectSweetSpot={commuteMap.handleMapSelectSweetSpot} visual={mapVisual} onViewChange={visMeta.handleMapViewChange} onPick={setBucket} onActivateBucket={sel.activateMapBucket} onCountry={focusing ? () => {} : handleMapCountry} onError={handleMapError} />
+                      mode={mapMode} basemap={visMeta.resolvedBasemap} buckets={queryEngine.locatedBuckets} cityReferences={queryEngine.cityReferences} onSelectCityReference={id => {
+                        if (sel.selected) sel.closeJob();
+                        setRotating(false);
+                        queryEngine.pickPrecision(id);
+                      }} geometry={queryEngine.result ? queryEngine.resultGeometry : undefined} framingKey={framingKey} reframeRequest={reframe} bounds={radarBounds ?? queryEngine.displayFrame?.bounds} boundsMaxZoom={radarBounds ? 16 : queryEngine.displayFrame?.maxZoom} adminBoundary={focusing ? null : filters.adminBoundary} selectedBucketId={queryEngine.bucket?.id} selectedRegionId={focusing ? undefined : filters.mode === "domestic" ? filters.chinaFilter.selectedProvince?.mapId : filters.region || filters.country || undefined} initialView={camera.current} focus={sel.focus} selectedJobId={sel.selectedId} onUserLocationChange={sel.handleUserLocationFixChange} nearbyCompanies={radarVisible ? sel.nearbyCompanies : undefined} selectedNearbyCompanyId={radarVisible ? sel.selectedNearbyCompanyId : undefined} radarCenter={resolvedRadarCenter} focusNearbyCompany={radarVisible ? sel.focusNearbyCompany : undefined} onSelectNearbyCompany={sel.handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={handleSearchNearbyCompanyJobs} onScanViewportArea={focusing || showLiveCardList ? undefined : sel.handleScanViewportArea} commuteOverlay={commuteMap.stableCommuteOverlay} onPickMapCoordinate={commuteMap.handleMapPickCoordinate} onSelectHousingCandidate={commuteMap.handleMapSelectHousingCandidate} onSelectSweetSpot={commuteMap.handleMapSelectSweetSpot} visual={mapVisual} onViewChange={visMeta.handleMapViewChange} onPick={setBucket} onActivateBucket={sel.activateMapBucket} onCountry={focusing ? () => {} : handleMapCountry} onError={handleMapError} />
                   </Suspense>
                 )}
                 {!queryEngine.queryError && !conn.dataLoading && !queryEngine.querying && !harvest.sourceSearching && !conn.connecting && !queryEngine.locatedBuckets.length && !queryEngine.cityReferences.length && !sel.nearbyCompanies.length && !resolvedRadarCenter && (queryEngine.result?.totalJobs ?? 0) > 0 && (
@@ -572,12 +625,14 @@ export default function AtlasWorkspace({
               {mapError && <div role="alert" className="atlas-render-error">三维地图暂不可用：{mapError}。岗位列表仍可使用。<button onClick={() => { setMapKey((k) => k + 1); setMapError(""); }}>重试</button></div>}
             </div>
             <div className="atlas-map-footer">
-              <details className="atlas-coordinate-details">
-                <summary aria-label="地图坐标统计">
+              <details className="atlas-coordinate-details" aria-label="地图坐标统计">
+                <summary>
                   <span>位置精度</span>
+                </summary>
+                <div className="atlas-coverage-counts">
                   <span>{queryEngine.result ? `${queryEngine.mappableCoordinateCount} 个办公坐标 · ${queryEngine.mappableLocationCount} 个地点 · 覆盖 ${queryEngine.mappableJobCount} 岗` : "等待读取"}</span>
                   {queryEngine.cityReferences.length > 0 && <span>{queryEngine.cityReferences.length} 个城市参考点 · 涉及 {queryEngine.cityReferenceJobCount} 岗</span>}
-                </summary>
+                </div>
                 <AtlasPrecisionStrip total={queryEngine.result?.totalJobs} grades={queryEngine.grades} selected={queryEngine.levelPick} onSelect={queryEngine.pickPrecision} />
               </details>
             </div>
@@ -624,7 +679,7 @@ export default function AtlasWorkspace({
             onReturnToMyLocation={() => setScannedViewportCenter(null)}
             onUseFixAsJobAnchor={() => { sel.commuteHousing.setSortByCommute(false); sel.useUserLocationAsJobAnchor(); }}
             onSelectNearbyCompany={sel.handleSelectNearbyCompany}
-            onFilterNearbyCompanyJobs={sel.handleFilterNearbyCompanyJobs}
+            onFilterNearbyCompanyJobs={showNearbyJobs}
             onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs}
             onSelectIndexedNearbyBucket={sel.handleSelectIndexedNearbyBucket}
             resetFilters={resetFilters} onViewOpportunities={onViewOpportunities}
@@ -645,6 +700,7 @@ export default function AtlasWorkspace({
             detailReviewJobId={sel.detailReviewJobId} connected={conn.connected} dataMode={conn.dataMode}
             liveData={conn.liveData} data={conn.data} displayedData={queryEngine.displayedData}
             resultData={queryEngine.resultData} selected={sel.selected} selectedEvidence={sel.selectedEvidence}
+            officeContext={officeContext}
             listItems={queryEngine.listItems} endpoint={conn.endpoint} token={conn.token}
             selectionKey={queryEngine.selectionKey} text={filters.text} originalCurrency={filters.originalCurrency}
             presentListing={queryEngine.presentListing} locationReview={sel.locationReview} officeReview={sel.officeReview}

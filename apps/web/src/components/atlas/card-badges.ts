@@ -186,9 +186,20 @@ export function formatCardCommute(
 const enAnnualSalaryFormatter = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
 const formatEnAnnualAmount = (value: number) => enAnnualSalaryFormatter.format(value);
 
-/**
- * 4. 优先显示已归一化人民币薪资，否则保留来源原币种，不猜币种或面议。
- */
+// Only promote a single amount or range. Keep benefits and multi-location text in the disclosure.
+const payCurrency = /(?:[$€£¥￥₹₩]|USD|CNY|RMB|EUR|JPY|GBP|AUD|CAD|SGD|HKD|INR)/i;
+const payAmount = String.raw`(?:${payCurrency.source}\s*)?\d+(?:,\d{3})*(?:\.\d+)?\s*(?:[kw]|[万千]元?|元)?`;
+const compactPay = new RegExp(
+  String.raw`^(?:[年月日时]薪\s*)?${payAmount}(?:\s*(?:[-–—~～至]|to)\s*${payAmount})?\s*(?:${payCurrency.source})?` +
+  String.raw`(?:\s*(?:\/|per)\s*(?:[年月天日时]|小时|years?|yr|months?|mo|hours?|hr|days?))?(?:\s*[·×*x]\s*\d{1,2}薪)?$`, "i",
+);
+
+export function isCompactPay(raw: string) {
+  if (raw.length > 36 || /[%％\n]|bonus|equity|commission|奖金|提成|股权/i.test(raw) || corruptSalary(raw)) return false;
+  if (/^(?:薪资)?(?:面议|协商)$/.test(raw)) return true;
+  return (payCurrency.test(raw) || /\d\s*[kw万千元]/i.test(raw)) && compactPay.test(raw.trim());
+}
+
 export function formatCardSalaryRMB(item: JobSearchItem, locale: "zh" | "en" = "zh"): {
   label: string;
   isNegotiable: boolean;
@@ -208,7 +219,7 @@ export function formatCardSalaryRMB(item: JobSearchItem, locale: "zh" | "en" = "
     if (!raw) return { undisclosed: true, label: "Salary undisclosed", isNegotiable: false, tooltip: "No salary disclosed; this does not mean negotiable" };
     if (corruptSalary(raw) || !/\d|面议|协商/.test(raw)) return { label: "Salary needs review", isNegotiable: false, tooltip: `Unverified source text: ${raw}` };
     if (/面议|协商/.test(raw) && !/\d/.test(raw)) return { label: "Negotiable", isNegotiable: true, tooltip: `Explicit source disclosure: ${raw}` };
-    return { label: raw, isNegotiable: false, tooltip: `Original salary disclosure: ${raw} (${isCnySalary(item, raw) ? "CNY; annual salary not inferred" : "original currency retained; not converted to CNY"})` };
+    return { label: isCompactPay(raw) ? raw : "See source pay", isNegotiable: false, tooltip: `Original salary disclosure: ${raw} (${isCnySalary(item, raw) ? "CNY; annual salary not inferred" : "original currency retained; not converted to CNY"})` };
   }
   if (item.salarySelection === "ambiguous") return { label: "多种薪资待核实", isNegotiable: false, tooltip: "多地或多种薪资披露，没有单一可比较金额；请查看详情中的来源记录" };
   if (item.salary?.verification === "conflicting") return { label: "薪资待核实", isNegotiable: false, tooltip: "薪资证据有冲突；来源原文：" + item.salary.raw };
@@ -237,7 +248,7 @@ export function formatCardSalaryRMB(item: JobSearchItem, locale: "zh" | "en" = "
   if (!raw) return { undisclosed: true, label: "薪资未披露", isNegotiable: false, tooltip: "来源未披露薪资，不能视为面议" };
   if (corruptSalary(raw) || !/\d|面议|协商/.test(raw)) return { label: "薪资待核实", isNegotiable: false, tooltip: "来源薪资原文（待核实）：" + raw };
   if (/面议|协商/.test(raw) && !/\d/.test(raw)) return { label: "薪资面议", isNegotiable: true, tooltip: "来源明确披露：" + raw };
-  return { label: raw, isNegotiable: false, tooltip: "来源薪资原文：" + raw + (isCnySalary(item, raw) ? "（人民币，未据此推算年薪）" : "（保留原币种；未换算人民币）") };
+  return { label: isCompactPay(raw) ? raw : "薪资见原文", isNegotiable: false, tooltip: "来源薪资原文：" + raw + (isCnySalary(item, raw) ? "（人民币，未据此推算年薪）" : "（保留原币种；未换算人民币）") };
 
 }
 

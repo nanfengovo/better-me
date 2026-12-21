@@ -18,7 +18,12 @@ test("5000/15000 jobs: three real ingest/enrichment batches use revision deltas 
     const syncReads: { bytes: number; since?: number }[] = [];
     try {
       const repo = openJobRepository(join(directory, "jobs.sqlite"));
-      try { await repo.importSnapshot(syntheticAtlas(size), { actorScope: "synthetic-seed", idempotencyKey: "seed" }); }
+      try {
+        await repo.importSnapshot(syntheticAtlas(size), { actorScope: "synthetic-seed", idempotencyKey: "seed" });
+        // Finish historical migration before measuring the 48 new records. The
+        // service may otherwise commit a baseline revision between idle polls.
+        while (!repo.backfillAreas({ limit: 512 }).done) { /* persisted cursor advances per batch */ }
+      }
       finally { repo.close(); }
       service = await startLocalJobService({ dataDirectory: directory, port: 0, allowedOrigins: ["http://localhost:5296"] }, {
         // Inspect serialized byte counts without reparsing large responses on the listener.

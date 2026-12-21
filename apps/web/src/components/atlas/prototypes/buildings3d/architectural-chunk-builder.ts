@@ -2,10 +2,7 @@ import {
   CONTACT_AO_WIDTH_M,
   DEFAULT_MAX_BUILDINGS_PER_CHUNK,
   DEG_TO_RAD,
-  DETAIL_PARAPET_DISTANCE_M_SQ,
-  DETAIL_PENTHOUSE_DISTANCE_M_SQ,
-  MAX_BUILDING_HEIGHT_M,
-  MIN_EXPOSED_HEIGHT_M,
+  buildingElevations,
   lngLatToMercatorXY,
   mercatorUnitsPerMeterAtLat,
   type ArchitecturalChunkData,
@@ -14,17 +11,57 @@ import {
 import {
   Float32Builder,
   computeBuildingSeed,
-  dominantOrientationAngle,
-  findInscribedRoofSite,
   parseOptionalHexColor,
   prepareRing,
   triangulatePolygonMeters,
   type ProjectedRing,
 } from "./polygon-triangulator";
+import { landmarkForPolygon, landmarkMaterialSeed, type CityLandmark } from "./city-landmarks";
+import type { StreetProp } from "./street-planting";
+import type { StaticModels } from "./landmark-mesh";
+import { appendModel, type CanopyPlacement } from "./place-model";
+
+const STREET_HEIGHTS: Record<StreetProp["model"], number> = { PlaneTree: 9.97, StreetLamp: 7.33, Bench: .95 };
+
+/** Measure a footprint in its own coordinate frame. Its short span and wall orientation
+ * drive the cladding pattern without asserting an occupancy or changing the geometry. */
+function footprintFrame(points: ProjectedRing["points"], metersScale: number) {
+  let ux = 1, uy = 0, longest = 0;
+  let prev = points.at(-1)!;
+  for (const point of points) {
+    let x = point.mx - prev.mx, y = point.my - prev.my;
+    prev = point;
+    const length = Math.hypot(x, y) * metersScale;
+    if (length < .05) continue;
+    if (x < 0 || (x === 0 && y < 0)) { x = -x; y = -y; }
+    const unit = metersScale / length;
+    x *= unit; y *= unit;
+    if (length > longest + .005 || (Math.abs(length - longest) <= .005 && x > ux)) {
+      longest = length; ux = x; uy = y;
+    }
+  }
+  let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+  const origin = points[0]!;
+  for (const point of points) {
+    const x = (point.mx - origin.mx) * metersScale, y = (point.my - origin.my) * metersScale;
+    const u = x * ux + y * uy, v = x * uy - y * ux;
+    u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+  }
+  const along = u1 - u0, across = v1 - v0;
+  return {
+    width: Math.min(along, across), length: Math.max(along, across),
+    axisX: along >= across ? ux : uy, axisY: along >= across ? uy : -ux,
+    roofUV(point: ProjectedRing["points"][number], seed: number) {
+      const x = (point.mx - origin.mx) * metersScale, y = (point.my - origin.my) * metersScale;
+      return [(seed >= .5 ? .75 : .25) + (x * ux + y * uy - (u0 + u1) / 2) / 72,
+        (seed % .5 >= .25 ? .75 : .25) + (x * uy - y * ux - (v0 + v1) / 2) / 72] as const;
+    },
+  };
+}
 
 /**
  * Triangulate building footprints into three compact GPU meshes:
- * 1. Solid architectural mesh (`14 floats/vertex`: wall facades + raised parapet rim + recessed roof deck)
+ * 1. Solid architectural mesh (`14 floats/vertex`: walls and roof at source elevations)
  * 2. Directional shadow caster volume (`4 floats/vertex`: extruded roof + sides projected along sun ray)
  * 3. Geometric outward contact AO skirt (`3 floats/vertex`: mitered border + bevel corner fans)
  */
@@ -33,6 +70,10 @@ export function buildArchitecturalChunk(
   originLng: number,
   originLat: number,
   maxBuildings = DEFAULT_MAX_BUILDINGS_PER_CHUNK,
+  models?: StaticModels,
+  trees: readonly CanopyPlacement[] = [],
+  street: readonly StreetProp[] = [],
+  view: "map" | "street" = "map",
 ): ArchitecturalChunkData {
   const [originX, originY] = lngLatToMercatorXY(originLng, originLat);
   const mercPerMeter = mercatorUnitsPerMeterAtLat(originLat);
@@ -47,21 +88,22 @@ export function buildArchitecturalChunk(
   }
 
   const candidates: CandidatePoly[] = [];
+  const landmarks = new Set<CityLandmark>();
   for (const feature of features) {
     const props = feature.properties ?? {};
-    if (props.hide_3d === true) continue;
-    const rawH = props.render_height ?? props.height;
-    const heightNum = typeof rawH === "number" ? rawH : Number(rawH);
-    if (!Number.isFinite(heightNum) || heightNum < MIN_EXPOSED_HEIGHT_M) continue;
-
-    const rawMinH = props.render_min_height ?? props.min_height ?? 0;
-    const minHNum = typeof rawMinH === "number" ? rawMinH : Number(rawMinH);
-    const safeMinH = Number.isFinite(minHNum) ? Math.max(0, minHNum) : 0;
+    const elevations = buildingElevations(props);
+    if (!elevations) continue;
+    const { top: heightNum, bottom: safeMinH } = elevations;
     const tint = parseOptionalHexColor(props.colour ?? props.color);
     const geom = feature.geometry;
     if (!geom) continue;
 
     const pushPolyCandidate = (coords: number[][][]) => {
+      const asset = models?.size && landmarkForPolygon(feature.id, coords[0]);
+      if (asset && models?.get(asset.name)?.length) {
+        landmarks.add(asset);
+        return;
+      }
       const sample = coords[0]?.[0];
       let score = heightNum * 22;
       if (sample) {
@@ -86,9 +128,15 @@ export function buildArchitecturalChunk(
   }
 
   const estimatedActive = Math.min(candidates.length, maxBuildings);
-  const solid = new Float32Builder(estimatedActive * 180 * 14);
-  const shadow = new Float32Builder(estimatedActive * 64 * 4);
-  const ao = new Float32Builder(estimatedActive * 56 * 3);
+  const canopy = models?.get("Canopy");
+  const vertices = (name: string) => models?.get(name)?.reduce((size, part) => size + part.indices.length, 0) ?? 0;
+  const furnishing = street.reduce((size, prop) => size + vertices(prop.model), 0);
+  const modelVertices = [...landmarks].reduce((size, site) => size + vertices(site.name), vertices("Canopy") * trees.length + furnishing);
+  const solid = new Float32Builder((estimatedActive * 48 + modelVertices) * 14);
+  // Street sunlight reads the solid mesh directly and contact shade is
+  // painted on the pavement. Only the overhead map draws projected volumes.
+  const shadow = view === "map" ? new Float32Builder((estimatedActive * 64 + modelVertices) * 4) : null;
+  const ao = view === "map" ? new Float32Builder(estimatedActive * 56 * 3) : null;
   const seen = new Set<string>();
   let featureCount = 0;
 
@@ -106,7 +154,7 @@ export function buildArchitecturalChunk(
     bx: number, by: number, bz: number,
     cx: number, cy: number, cz: number,
   ) => {
-    shadow.push12(ax, ay, az, 1, bx, by, bz, 1, cx, cy, cz, 1);
+    shadow?.push12(ax, ay, az, 1, bx, by, bz, 1, cx, cy, cz, 1);
   };
 
   const pushAoTri = (
@@ -114,16 +162,12 @@ export function buildArchitecturalChunk(
     bx: number, by: number, bt: number,
     cx: number, cy: number, ct: number,
   ) => {
-    ao.push9(ax, ay, at, bx, by, bt, cx, cy, ct);
+    ao?.push9(ax, ay, at, bx, by, bt, cx, cy, ct);
   };
 
-  const processPolygon = (ringsCoords: number[][][], rawHeight: number, rawBase: number, tint: [number, number, number] | null) => {
+  const processPolygon = (ringsCoords: number[][][], maxH: number, minH: number, tint: [number, number, number] | null) => {
     const outer = ringsCoords[0] ? prepareRing(ringsCoords[0], originX, originY, mercPerMeter, true) : null;
     if (!outer) return;
-
-    const minH = Math.max(0, Math.min(rawBase, rawHeight - MIN_EXPOSED_HEIGHT_M));
-    const maxH = Math.min(MAX_BUILDING_HEIGHT_M, rawHeight);
-    if (maxH - minH < MIN_EXPOSED_HEIGHT_M) return;
 
     const holes: ProjectedRing[] = [];
     for (let r = 1; r < ringsCoords.length; r++) {
@@ -131,38 +175,46 @@ export function buildArchitecturalChunk(
       if (hole) holes.push(hole);
     }
 
-    let sumMx = 0;
-    let sumMy = 0;
-    let minMx = Infinity;
-    let maxMx = -Infinity;
-    let minMy = Infinity;
-    let maxMy = -Infinity;
-    for (const p of outer.points) {
-      sumMx += p.mx;
-      sumMy += p.my;
-      if (p.mx < minMx) minMx = p.mx;
-      if (p.mx > maxMx) maxMx = p.mx;
-      if (p.my < minMy) minMy = p.my;
-      if (p.my > maxMy) maxMy = p.my;
-    }
-    const dedupKey = `${Math.round(minMx * 4)}:${Math.round(minMy * 4)}:${Math.round(maxMx * 4)}:${Math.round(maxMy * 4)}:${outer.points.length}:${Math.round(maxH * 10)}`;
+    // Source tiles can repeat a footprint. Distinct courtyards or stacked parts may share a bounding box.
+    const dedupKey = `${minH}:${maxH}:${JSON.stringify(ringsCoords)}`;
     if (seen.has(dedupKey)) return;
     seen.add(dedupKey);
     featureCount += 1;
 
-    const cxM = sumMx / outer.points.length;
-    const cyM = sumMy / outer.points.length;
-    const distSqFromOrigin = cxM * cxM + cyM * cyM;
     const heightSpan = maxH - minH;
-    const nearOrHero = heightSpan >= 6.5 || distSqFromOrigin <= DETAIL_PARAPET_DISTANCE_M_SQ;
-    const seed = computeBuildingSeed(cxM, cyM, maxH, outer.points.length);
+    // Anchor material variation to the source footprint across camera-centred chunk rebuilds.
+    const footprint = ringsCoords[0]!;
+    const anchor = footprint.reduce((a, b) => b[0]! < a[0]! || (b[0] === a[0] && b[1]! < a[1]!) ? b : a);
+    // Higher-detail tiles may refine the source height or add collinear vertices.
+    // Keep the finish tied to the footprint's anchor in both cases.
+    const seed = Math.min(.99999, computeBuildingSeed(anchor[0]!, anchor[1]!, 0, 0));
+    const metersScale = mercPerMeter / mercatorUnitsPerMeterAtLat(anchor[1]!);
+    const frame = footprintFrame(outer.points, metersScale);
+    const narrow = frame.width < 26 && frame.length > frame.width * 1.5;
+    const masonry = (maxH <= 96 && narrow) || (maxH <= 44 && frame.width < 26);
+    const wideDeck = maxH <= 58 && heightSpan <= Math.max(15, frame.width * .9);
+    const baseForm = masonry ? 1 : wideDeck ? 3 : 0;
+    // Eight disjoint ranges retain the surveyed color, roof UVs and 14-float stride.
+    // Landmark materials occupy separate seeds >= 2 and bypass this encoding.
+    const roofSeed = (baseForm + seed) / 8;
     const tr = tint ? tint[0] : -1;
     const tg = tint ? tint[1] : -1;
     const tb = tint ? tint[2] : -1;
 
     const { allPts, indices } = triangulatePolygonMeters(outer.points, holes);
+    // Untinted roofs have two unused attributes. Keep the original 14-float
+    // format and preserve all three components when the source supplies colour.
+    const roofUV = tint ? null : allPts.map(point => frame.roofUV(point, seed));
 
-    const radiusScale = Math.max(12, Math.hypot(maxMx - minMx, maxMy - minMy) * 0.5);
+    // A roof edge used by one triangle belongs to the real outline or a courtyard.
+    // Reuse the wall-U slot for a three-bit boundary mask and the triangle corner.
+    const edgeKey = (a: number, b: number) => Math.min(a, b) * allPts.length + Math.max(a, b);
+    const boundary = new Set<number>();
+    for (let i = 0; i < indices.length; i++) {
+      const next = i % 3 === 2 ? i - 2 : i + 1;
+      const edge = edgeKey(indices[i]!, indices[next]!);
+      if (!boundary.delete(edge)) boundary.add(edge);
+    }
     for (let t = 0; t < indices.length; t += 3) {
       const ia = indices[t];
       const ib = indices[t + 1];
@@ -172,96 +224,60 @@ export function buildArchitecturalChunk(
       const pb = allPts[ib];
       const pc = allPts[ic];
       if (!pa || !pb || !pc) continue;
-      const da = Math.hypot(pa.mx - cxM, pa.my - cyM) / radiusScale;
-      const db = Math.hypot(pb.mx - cxM, pb.my - cyM) / radiusScale;
-      const dc = Math.hypot(pc.mx - cxM, pc.my - cyM) / radiusScale;
-      pushSolid(pa.dx, pa.dy, maxH, 0, 0, 1, da, 1.0, minH, maxH, seed, tr, tg, tb);
-      pushSolid(pb.dx, pb.dy, maxH, 0, 0, 1, db, 1.0, minH, maxH, seed, tr, tg, tb);
-      pushSolid(pc.dx, pc.dy, maxH, 0, 0, 1, dc, 1.0, minH, maxH, seed, tr, tg, tb);
+      const edgeMask = Number(boundary.has(edgeKey(ib, ic)))
+        | (Number(boundary.has(edgeKey(ic, ia))) << 1)
+        | (Number(boundary.has(edgeKey(ia, ib))) << 2);
+      pushSolid(pa.dx, pa.dy, maxH, 0, 0, 1, edgeMask * 4, 1.0, minH, maxH, roofSeed, tr, roofUV?.[ia]?.[0] ?? tg, roofUV?.[ia]?.[1] ?? tb);
+      pushSolid(pb.dx, pb.dy, maxH, 0, 0, 1, edgeMask * 4 + 1, 1.0, minH, maxH, roofSeed, tr, roofUV?.[ib]?.[0] ?? tg, roofUV?.[ib]?.[1] ?? tb);
+      pushSolid(pc.dx, pc.dy, maxH, 0, 0, 1, edgeMask * 4 + 2, 1.0, minH, maxH, roofSeed, tr, roofUV?.[ic]?.[0] ?? tg, roofUV?.[ic]?.[1] ?? tb);
 
       pushShadowTri(pa.dx, pa.dy, maxH, pb.dx, pb.dy, maxH, pc.dx, pc.dy, maxH);
-      if (minH < 0.05) {
-        pushShadowTri(pa.dx, pa.dy, 0, pb.dx, pb.dy, 0, pc.dx, pc.dy, 0);
-      } else {
-        pushShadowTri(pa.dx, pa.dy, minH, pb.dx, pb.dy, minH, pc.dx, pc.dy, minH);
-      }
+      pushShadowTri(pa.dx, pa.dy, minH, pb.dx, pb.dy, minH, pc.dx, pc.dy, minH);
     }
 
-    const parapetH = Math.max(0.28, Math.min(0.68, maxH * 0.025));
-    const parapetTop = maxH + parapetH;
-    const insetSpan = Math.max(0.38, Math.min(0.85, 0.35 + maxH * 0.008));
-
-    const emitRingExtrusion = (ring: ProjectedRing, emitContactAo: boolean) => {
+    const emitRingExtrusion = (ring: ProjectedRing) => {
       const pts = ring.points;
       const n = pts.length;
       const edgeNormals: Array<[number, number, number]> = new Array(n);
       let uAccum = 0;
+      let first = 0;
 
       for (let i = 0; i < n; i++) {
         const p0 = pts[i]!;
         const p1 = pts[(i + 1) % n]!;
+        const anchor = pts[first]!;
+        if (p0.mx < anchor.mx || (p0.mx === anchor.mx && p0.my < anchor.my)) first = i;
         const ex = p1.mx - p0.mx;
         const ey = p1.my - p0.my;
         const len = Math.hypot(ex, ey);
         edgeNormals[i] = len > 1e-4 ? [ey / len, -ex / len, len] : [0, 1, 0];
       }
 
-      for (let i = 0; i < n; i++) {
+      for (let edge = 0; edge < n; edge++) {
+        const i = (first + edge) % n;
         const p0 = pts[i]!;
         const p1 = pts[(i + 1) % n]!;
         const [nx, ny, segLen] = edgeNormals[i]!;
         if (segLen < 0.05) continue;
 
         const u0 = uAccum;
-        const u1 = uAccum + segLen;
+        const u1 = uAccum + segLen * metersScale;
+        const endWall = masonry && narrow && Math.abs(nx * frame.axisX + ny * frame.axisY) > .78;
+        const wallSeed = ((endWall ? 2 : baseForm) + seed) / 8;
         uAccum = u1;
 
-        pushSolid(p0.dx, p0.dy, minH, nx, ny, 0, u0, 0.0, minH, maxH, seed, tr, tg, tb);
-        pushSolid(p1.dx, p1.dy, minH, nx, ny, 0, u1, 0.0, minH, maxH, seed, tr, tg, tb);
-        pushSolid(p1.dx, p1.dy, maxH, nx, ny, 0, u1, 0.0, minH, maxH, seed, tr, tg, tb);
+        pushSolid(p0.dx, p0.dy, minH, nx, ny, 0, u0, 0.0, minH, maxH, wallSeed, tr, tg, tb);
+        pushSolid(p1.dx, p1.dy, minH, nx, ny, 0, u1, 0.0, minH, maxH, wallSeed, tr, tg, tb);
+        pushSolid(p1.dx, p1.dy, maxH, nx, ny, 0, u1, 0.0, minH, maxH, wallSeed, tr, tg, tb);
 
-        pushSolid(p0.dx, p0.dy, minH, nx, ny, 0, u0, 0.0, minH, maxH, seed, tr, tg, tb);
-        pushSolid(p1.dx, p1.dy, maxH, nx, ny, 0, u1, 0.0, minH, maxH, seed, tr, tg, tb);
-        pushSolid(p0.dx, p0.dy, maxH, nx, ny, 0, u0, 0.0, minH, maxH, seed, tr, tg, tb);
-
-        if (nearOrHero) {
-          pushSolid(p0.dx, p0.dy, maxH, nx, ny, 0, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-          pushSolid(p1.dx, p1.dy, maxH, nx, ny, 0, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-          pushSolid(p1.dx, p1.dy, parapetTop, nx, ny, 0, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-
-          pushSolid(p0.dx, p0.dy, maxH, nx, ny, 0, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-          pushSolid(p1.dx, p1.dy, parapetTop, nx, ny, 0, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-          pushSolid(p0.dx, p0.dy, parapetTop, nx, ny, 0, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-
-          if (n <= 28) {
-            const maxSafeInset = Math.min(insetSpan, segLen * 0.32);
-            const ix0 = p0.dx - nx * maxSafeInset * mercPerMeter;
-            const iy0 = p0.dy + ny * maxSafeInset * mercPerMeter;
-            const ix1 = p1.dx - nx * maxSafeInset * mercPerMeter;
-            const iy1 = p1.dy + ny * maxSafeInset * mercPerMeter;
-
-            pushSolid(p0.dx, p0.dy, parapetTop, 0, 0, 1, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(p1.dx, p1.dy, parapetTop, 0, 0, 1, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(ix1, iy1, parapetTop, 0, 0, 1, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-
-            pushSolid(p0.dx, p0.dy, parapetTop, 0, 0, 1, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(ix1, iy1, parapetTop, 0, 0, 1, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(ix0, iy0, parapetTop, 0, 0, 1, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-
-            pushSolid(ix0, iy0, parapetTop, -nx, -ny, 0, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(ix1, iy1, parapetTop, -nx, -ny, 0, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(ix1, iy1, maxH, -nx, -ny, 0, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-
-            pushSolid(ix0, iy0, parapetTop, -nx, -ny, 0, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(ix1, iy1, maxH, -nx, -ny, 0, u1, 0.5, minH, maxH, seed, tr, tg, tb);
-            pushSolid(ix0, iy0, maxH, -nx, -ny, 0, u0, 0.5, minH, maxH, seed, tr, tg, tb);
-          }
-        }
+        pushSolid(p0.dx, p0.dy, minH, nx, ny, 0, u0, 0.0, minH, maxH, wallSeed, tr, tg, tb);
+        pushSolid(p1.dx, p1.dy, maxH, nx, ny, 0, u1, 0.0, minH, maxH, wallSeed, tr, tg, tb);
+        pushSolid(p0.dx, p0.dy, maxH, nx, ny, 0, u0, 0.0, minH, maxH, wallSeed, tr, tg, tb);
 
         pushShadowTri(p0.dx, p0.dy, minH, p1.dx, p1.dy, minH, p1.dx, p1.dy, maxH);
         pushShadowTri(p0.dx, p0.dy, minH, p1.dx, p1.dy, maxH, p0.dx, p0.dy, maxH);
 
-        if (emitContactAo && minH < 0.75) {
+        if (ao && minH < 0.75) {
           const aoWidthM = Math.max(1.3, Math.min(CONTACT_AO_WIDTH_M, 1.0 + heightSpan * 0.11));
           const aoBaseT = heightSpan < 10 ? 0.28 : heightSpan < 22 ? 0.12 : 0.0;
           const aoMercX = nx * aoWidthM * mercPerMeter;
@@ -290,122 +306,8 @@ export function buildArchitecturalChunk(
       }
     };
 
-    const hwOffsetX = (ux: number, vx: number, hw: number, hd: number) => ux * hw + vx * hd;
-    const hwOffsetY = (uy: number, vy: number, hw: number, hd: number) => uy * hw + vy * hd;
-
-    const emitOrientedRoofBox = (
-      centerMx: number,
-      centerMy: number,
-      ux: number,
-      uy: number,
-      vx: number,
-      vy: number,
-      halfW: number,
-      halfD: number,
-      baseZ: number,
-      topZ: number,
-      castShadow: boolean,
-    ) => {
-      const c0mx = centerMx - hwOffsetX(ux, vx, halfW, halfD);
-      const c0my = centerMy - hwOffsetY(uy, vy, halfW, halfD);
-      const c1mx = centerMx + ux * halfW - vx * halfD;
-      const c1my = centerMy + uy * halfW - vy * halfD;
-      const c2mx = centerMx + ux * halfW + vx * halfD;
-      const c2my = centerMy + uy * halfW + vy * halfD;
-      const c3mx = centerMx - ux * halfW + vx * halfD;
-      const c3my = centerMy - uy * halfW + vy * halfD;
-
-      const corners = [
-        { mx: c0mx, my: c0my, dx: c0mx * mercPerMeter, dy: -c0my * mercPerMeter },
-        { mx: c1mx, my: c1my, dx: c1mx * mercPerMeter, dy: -c1my * mercPerMeter },
-        { mx: c2mx, my: c2my, dx: c2mx * mercPerMeter, dy: -c2my * mercPerMeter },
-        { mx: c3mx, my: c3my, dx: c3mx * mercPerMeter, dy: -c3my * mercPerMeter },
-      ];
-
-      let uAcc = 0;
-      for (let i = 0; i < 4; i++) {
-        const a = corners[i]!;
-        const b = corners[(i + 1) % 4]!;
-        const ex = b.mx - a.mx;
-        const ey = b.my - a.my;
-        const len = Math.hypot(ex, ey) || 1;
-        const nx = ey / len;
-        const ny = -ex / len;
-        const uNext = uAcc + len;
-
-        pushSolid(a.dx, a.dy, baseZ, nx, ny, 0, uAcc, 0.30, baseZ, topZ, seed, tr, tg, tb);
-        pushSolid(b.dx, b.dy, baseZ, nx, ny, 0, uNext, 0.30, baseZ, topZ, seed, tr, tg, tb);
-        pushSolid(b.dx, b.dy, topZ, nx, ny, 0, uNext, 0.30, baseZ, topZ, seed, tr, tg, tb);
-
-        pushSolid(a.dx, a.dy, baseZ, nx, ny, 0, uAcc, 0.30, baseZ, topZ, seed, tr, tg, tb);
-        pushSolid(b.dx, b.dy, topZ, nx, ny, 0, uNext, 0.30, baseZ, topZ, seed, tr, tg, tb);
-        pushSolid(a.dx, a.dy, topZ, nx, ny, 0, uAcc, 0.30, baseZ, topZ, seed, tr, tg, tb);
-
-        if (castShadow) {
-          pushShadowTri(a.dx, a.dy, baseZ, b.dx, b.dy, baseZ, b.dx, b.dy, topZ);
-          pushShadowTri(a.dx, a.dy, baseZ, b.dx, b.dy, topZ, a.dx, a.dy, topZ);
-        }
-        uAcc = uNext;
-      }
-
-      const ca = corners[0]!;
-      const cb = corners[1]!;
-      const cc = corners[2]!;
-      const cd = corners[3]!;
-      pushSolid(ca.dx, ca.dy, topZ, 0, 0, 1, 0.25, 1.0, baseZ, topZ, seed, tr, tg, tb);
-      pushSolid(cb.dx, cb.dy, topZ, 0, 0, 1, 0.25, 1.0, baseZ, topZ, seed, tr, tg, tb);
-      pushSolid(cc.dx, cc.dy, topZ, 0, 0, 1, 0.25, 1.0, baseZ, topZ, seed, tr, tg, tb);
-
-      pushSolid(ca.dx, ca.dy, topZ, 0, 0, 1, 0.25, 1.0, baseZ, topZ, seed, tr, tg, tb);
-      pushSolid(cc.dx, cc.dy, topZ, 0, 0, 1, 0.25, 1.0, baseZ, topZ, seed, tr, tg, tb);
-      pushSolid(cd.dx, cd.dy, topZ, 0, 0, 1, 0.25, 1.0, baseZ, topZ, seed, tr, tg, tb);
-
-      if (castShadow) {
-        pushShadowTri(ca.dx, ca.dy, topZ, cb.dx, cb.dy, topZ, cc.dx, cc.dy, topZ);
-        pushShadowTri(ca.dx, ca.dy, topZ, cc.dx, cc.dy, topZ, cd.dx, cd.dy, topZ);
-      }
-    };
-
-    emitRingExtrusion(outer, true);
-    for (const hole of holes) emitRingExtrusion(hole, false);
-
-    if (outer.areaM2 >= 180 && heightSpan >= 4.8 && distSqFromOrigin <= DETAIL_PENTHOUSE_DISTANCE_M_SQ) {
-      const site = findInscribedRoofSite(outer, holes, minMx, maxMx, minMy, maxMy);
-      if (site && site.radius >= 3.2) {
-        const theta = dominantOrientationAngle(outer.points);
-        const ux = Math.cos(theta);
-        const uy = Math.sin(theta);
-        const vx = -uy;
-        const vy = ux;
-        const hw = Math.min(site.radius * 0.44, 9.4);
-        const hd = Math.min(site.radius * 0.32, 6.6);
-        if (Math.hypot(hw, hd) < site.radius * 0.90) {
-          const pentH = Math.max(1.8, Math.min(4.6, heightSpan * 0.12));
-          const pentTop = maxH + pentH;
-          emitOrientedRoofBox(site.mx, site.my, ux, uy, vx, vy, hw, hd, maxH, pentTop, heightSpan >= 14);
-
-          if (site.radius >= 6.4 && hw >= 3.8) {
-            const chillOffset = hd + 1.45;
-            const uw = Math.min(hw * 0.44, 2.3);
-            const ud = 0.95;
-            if (Math.hypot(uw + 1.8, chillOffset + ud) < site.radius * 0.92) {
-              const unitBase = maxH;
-              const unitTop = maxH + 1.25;
-              emitOrientedRoofBox(
-                site.mx + vx * chillOffset - ux * (hw * 0.45),
-                site.my + vy * chillOffset - uy * (hw * 0.45),
-                ux, uy, vx, vy, uw, ud, unitBase, unitTop, false,
-              );
-              emitOrientedRoofBox(
-                site.mx + vx * chillOffset + ux * (hw * 0.45),
-                site.my + vy * chillOffset + uy * (hw * 0.45),
-                ux, uy, vx, vy, uw, ud, unitBase, unitTop, false,
-              );
-            }
-          }
-        }
-      }
-    }
+    emitRingExtrusion(outer);
+    for (const hole of holes) emitRingExtrusion(hole);
   };
 
   for (const candidate of candidates) {
@@ -413,17 +315,39 @@ export function buildArchitecturalChunk(
     processPolygon(candidate.coords, candidate.heightNum, candidate.safeMinH, candidate.tint);
   }
 
+  for (const site of landmarks) {
+    appendModel(solid, shadow, models!.get(site.name)!, originX, originY, site.longitude, site.latitude,
+      landmarkMaterialSeed(site), site.height);
+    featureCount++;
+  }
+  if (canopy) for (const tree of trees) {
+    appendModel(solid, shadow, canopy, originX, originY, tree.longitude, tree.latitude,
+      computeBuildingSeed(tree.longitude, tree.latitude, 8, 6), 8.65 * tree.scale, tree.angle, tree.scale);
+  }
+
+  for (const prop of street) {
+    const mesh = models?.get(prop.model);
+    if (mesh) appendModel(solid, shadow, mesh, originX, originY, prop.longitude, prop.latitude,
+      computeBuildingSeed(prop.longitude, prop.latitude, 10, 7),
+      STREET_HEIGHTS[prop.model] * prop.scale, prop.angle, prop.scale);
+  }
+
+  const shadowVertices = shadow?.finish() ?? new Float32Array();
+  const aoVertices = ao?.finish() ?? new Float32Array();
   return {
     originX,
     originY,
     mercPerMeter,
     featureCount,
+    landmarkSeeds: [...landmarks].map(landmarkMaterialSeed),
+    streetModels: street.length ? [...new Set(street.map(item => item.model).filter(id => models?.has(id)))] : undefined,
+    treeCount: canopy ? trees.length : 0,
     solidVertices: solid.finish(),
     solidVertexCount: solid.length / 14,
-    shadowVertices: shadow.finish(),
-    shadowVertexCount: shadow.length / 4,
-    aoVertices: ao.finish(),
-    aoVertexCount: ao.length / 3,
-    signature: `${featureCount}:${solid.length}:${shadow.length}:${ao.length}`,
+    shadowVertices,
+    shadowVertexCount: shadowVertices.length / 4,
+    aoVertices,
+    aoVertexCount: aoVertices.length / 3,
+    signature: `${featureCount}:${solid.length}:${shadowVertices.length}:${aoVertices.length}`,
   };
 }

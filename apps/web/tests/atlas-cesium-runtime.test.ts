@@ -5,6 +5,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { Window } from "happy-dom";
 import * as Cesium from "cesium";
 import type { AtlasPrototypeProps } from "../src/components/atlas/prototypes/types";
+import { WORKSPACE_THEMES } from "../src/themes/workspace-theme";
 
 // Actual Cesium math/coordinates, with deterministic GPU and upstream request seams.
 const dom = new Window({url:"http://synthetic-3d-runtime.invalid"});
@@ -204,4 +205,145 @@ test("nearby radar pins and scan actions remain source-specific and require stre
   assert.equal(points.values.filter(point=>point.id?.atlasNearbyCompany).length,0);
   handle.scanViewport();assert.equal(scans,1);
   handle.dispose();
+});
+
+test("an untouched close-up survives the globe range limit until the user moves", () => {
+  const cameraSession: NonNullable<AtlasPrototypeProps["cameraSession"]> = {};
+  const initialView = { center: [121.47, 31.23] as [number, number], zoom: 21, pitch: 0, bearing: 0 };
+  const views: number[] = [];
+  const globe = createCesiumAtlas(dom.document.createElement("div") as unknown as HTMLElement,
+    { ...props, cameraSession, initialView, restoreInitialView: true, onViewChange: view => views.push(view.zoom) },
+    { status() {}, pick() {}, camera() {} });
+  try {
+    const camera = viewers.at(-1)!.camera;
+    camera.moveEnd.emit();
+    cameraSession.captureView!();
+    assert.equal(views.at(-1), 21);
+    camera.positionWC = Cesium.Cartesian3.fromDegrees(121, 31, 10000);
+    cameraSession.captureView!();
+    assert.ok(views.at(-1)! < 15);
+  } finally { globe.dispose(); }
+});
+
+test("a globe handoff restores the current camera and only flies for a new location request", () => {
+  const cameraSession: NonNullable<AtlasPrototypeProps["cameraSession"]> = {};
+  const focus = { jobId: "job", requestId: "job-1", longitude: 121.47, latitude: 31.23, zoom: 9 };
+  const company = { id: "office", requestId: "office-1", longitude: 120.15, latitude: 30.27 };
+  const current = { ...props, cameraSession, selectedJobId: "job", focus };
+  const mount = (next: AtlasPrototypeProps, native = false) => createCesiumAtlas(
+    dom.document.createElement("div") as unknown as HTMLElement, next,
+    { status() {}, pick() {}, camera() {}, initialCamera: native ?
+      { position: Cesium.Cartesian3.fromDegrees(12.5, 41.9, 1000), heading: 0, pitch: -1, roll: 0 } : undefined });
+  const first = mount(current);
+  try {
+    const viewer = viewers.at(-1)!;
+    assert.equal(viewer.looks, 2, "initial globe position followed by the explicit job location");
+    first.update({ ...current, focusNearbyCompany: company });
+    assert.equal(viewer.looks, 3);
+    assert.equal(typeof cameraSession.captureView, "function");
+  } finally { first.dispose(); }
+  assert.equal(cameraSession.captureView, undefined);
+
+  const panned = { center: [12.5, 41.9] as [number, number], zoom: 9, pitch: 34, bearing: 10 };
+  const restored = { ...current, focusNearbyCompany: company, initialView: panned, restoreInitialView: true };
+  for (const native of [false, true]) {
+    const globe = mount(restored, native);
+    const viewer = viewers.at(-1)!;
+    try {
+      assert.equal(viewer.looks, native ? 0 : 1, "no job or radar flight after restoration");
+      assert.equal(viewer.fits, native ? 1 : 0, "only the native camera restore may call setView");
+    } finally { globe.dispose(); }
+  }
+  const active = mount(restored);
+  try {
+    const viewer = viewers.at(-1)!;
+    const newJob = { ...restored, focus: { ...focus, requestId: "job-2" } };
+    active.update(newJob);
+    assert.equal(viewer.looks, 2);
+    active.update({ ...newJob, focus: { ...newJob.focus, label: "updated label" } });
+    assert.equal(viewer.looks, 2, "presentation updates retain the panned view");
+    const newCompany = { ...newJob, focusNearbyCompany: { ...company, requestId: "office-2" } };
+    active.update(newCompany);
+    assert.equal(viewer.looks, 3);
+    active.update({ ...newCompany, resetRevision: 1 });
+    assert.equal(viewer.fits, 1, "explicit reset fits the query even while an old job remains selected");
+    assert.equal(viewer.looks, 3);
+    active.update({ ...newCompany, resetRevision: 1, focus: undefined, framingKey: "another-query" });
+    assert.equal(viewer.fits, 2);
+  } finally { active.dispose(); }
+});
+
+test("an empty overview request leaves the office camera once, even without bounds", () => {
+  const empty = { ...props, bounds: undefined, buckets: [], reframeRequest: 0 };
+  const handle = createCesiumAtlas(dom.document.createElement("div") as unknown as HTMLElement, empty, { status() {}, pick() {}, camera() {} });
+  const viewer = viewers.at(-1)!;
+  try {
+    const before = viewer.looks;
+    const fly = viewer.camera.flyToBoundingSphere;
+    let flights = 0;
+    viewer.camera.flyToBoundingSphere = () => { flights++; fly(); };
+    handle.update({ ...empty, reframeRequest: 1 });
+    assert.equal(flights, 1);
+    assert.equal(viewer.looks, before + 1);
+    handle.update({ ...empty, reframeRequest: 1 });
+    assert.equal(viewer.looks, before + 1);
+    reduced = true;
+    handle.update({ ...empty, reframeRequest: 2 });
+    assert.equal(viewer.looks, before + 2);
+    assert.equal(flights, 1, "reduced motion restores the view without a second flight");
+  } finally { reduced = false; handle.dispose(); }
+});
+
+test("all eight workspace appearances repaint existing Cesium markers and outlines without replacing the globe or texture", async () => {
+  const first = props.buckets[0]!;
+  const data: AtlasPrototypeProps = {
+    ...props,
+    buckets: [
+      first,
+      { ...first, id: "count", longitude: 123, jobCount: 2, jobIds: ["x", "y"] },
+      { ...first, id: "tag", longitude: 125, categories: [{ ruleId: "rule", label: "Source category", color: "#e61c75", jobCount: 1 }] },
+    ],
+    selectedBucketId: first.id,
+    commuteOverlay: { lens: "commute", anchors: [{ id: "home", label: "Home", kind: "home",
+      coordinates: { latitude: 31, longitude: 122, coordinateSystem: "WGS84" }, updatedAt: "2026-12-20" }] },
+  };
+  const handle = createCesiumAtlas(dom.document.createElement("div") as unknown as HTMLElement, data, { status() {}, pick() {}, camera() {} });
+  try {
+    const viewer = viewers.at(-1)!, collection = collections.at(-1)!;
+    await nextTurn();
+    const imagery = viewer.imagery[0], boundary = viewer.datasources[0];
+    const expectedViewerCount = viewers.length, initialFits = viewer.fits, initialLooks = viewer.looks;
+    const initialUploads = collection.uploads;
+    const byId = (id: string) => collection.values.find(point => point.id?.atlasMarker === id);
+    const office = byId("121,31"), grouped = byId("123,31"), tagged = byId("125,31");
+    const anchor = collection.values.find(point => point.id?.atlasPersonalAnchor === "home");
+    assert.ok(office && grouped && tagged && anchor && imagery && boundary);
+    const countTexture = grouped.image, location = office.position, material = boundary.entities.values[0].polyline.material;
+    const groupColors = new Set<string>();
+    for (const theme of WORKSPACE_THEMES) for (const appearance of ["light", "dark"] as const) {
+      const colors = theme[appearance];
+      handle.update({ ...data, visual: { ...data.visual, workspaceThemeId: theme.id, theme: appearance } });
+      assert.ok(Cesium.Color.equals(viewer.scene.backgroundColor, Cesium.Color.fromCssColorString(colors.canvas)));
+      assert.ok(decodeURIComponent(office.image).includes(colors.accent));
+      assert.ok(decodeURIComponent(tagged.image).includes("#e61c75"), "explicit category colors survive the palette switch");
+      assert.ok(decodeURIComponent(anchor.image).includes(colors.info));
+      assert.ok(Cesium.Color.equals(material.color.getValue(), Cesium.Color.fromCssColorString(colors.railMarker).withAlpha(.5)));
+      assert.equal(office.position, location);
+      assert.equal(office.scale, 1.45);
+      assert.equal(byId("121,31"), office);
+      assert.equal(grouped.image, countTexture, "the glyph atlas is reusable across palettes");
+      groupColors.add(grouped.color.toCssColorString());
+    }
+    assert.equal(groupColors.size, 8);
+    assert.equal(viewers.length, expectedViewerCount);
+    assert.equal(collection.uploads, initialUploads);
+    assert.equal(viewer.fits, initialFits);
+    assert.equal(viewer.looks, initialLooks);
+    assert.deepEqual(viewer.imagery, [imagery]);
+    assert.equal(viewer.imagery[0], imagery);
+    assert.deepEqual(viewer.datasources, [boundary]);
+    assert.equal(boundary.entities.values[0].polyline.material, material);
+  } finally {
+    handle.dispose();
+  }
 });

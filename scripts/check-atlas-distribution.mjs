@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { checkSceneDistribution } from "./atlas-scene-distribution.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const ATLAS_GEO_PUBLIC_FILES = [
@@ -24,7 +25,10 @@ export async function checkAtlasDistribution(directory) {
   const dots = JSON.parse(await readFile(path.join(legal, "dots-manifest.json"), "utf8"));
   const assets = await readdir(path.join(output, "assets"));
   const mapAssets = [];
-  for (const asset of [...manifest.assets, dots]) {
+  // The decorative land dots ship with the geography attribution, outside the map renderer.
+  assert.equal(digest(await readFile(path.join(legal, dots.file))), dots.sha256, "Archived land dots match their manifest");
+  assert.ok(!assets.some(file => file.startsWith("world-land-dots-") && file.endsWith(".geojson")), "No duplicate land-dot payload in the renderer");
+  for (const asset of manifest.assets) {
     const candidates = assets.filter((file) => file.startsWith(`${path.parse(asset.file).name}-`) && file.endsWith(".geojson"));
     const matching = [];
     for (const file of candidates) if (digest(await readFile(path.join(output, "assets", file))) === asset.sha256) matching.push(file);
@@ -37,7 +41,13 @@ export async function checkAtlasDistribution(directory) {
   assert.deepEqual(workerBytes, await readFile(path.join(root, "apps/web/node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs")), "MapLibre worker is the unchanged installed standalone module");
   const chunks = await Promise.all(assets.filter((file) => file.endsWith(".js")).map((file) => readFile(path.join(output, "assets", file), "utf8")));
   assert.ok(chunks.some((chunk) => chunk.includes(worker[0])), "The app references its shipped MapLibre worker");
-  return { result: "passed", geographyPublicFiles: ATLAS_GEO_PUBLIC_FILES.length + 1, mapAssets, maplibreWorker: worker[0], workerBytes: workerBytes.length, scope: "Offline artifact hashes, exact geography allowlist and ESM worker distribution; no online tile requests or visual acceptance." };
+  const prototypes = path.join(root, "apps/web/src/components/atlas/prototypes");
+  const sceneAssets = await checkSceneDistribution(
+    await readFile(path.join(output, "index.html"), "utf8"),
+    file => readFile(path.join(output, file)),
+    name => readFile(path.join(prototypes, name.endsWith(".glb") ? "buildings3d/landmarks" : name.startsWith("orbital-") ? "maplibre" : "buildings3d", name)),
+  );
+  return { result: "passed", geographyPublicFiles: ATLAS_GEO_PUBLIC_FILES.length + 1, mapAssets, maplibreWorker: worker[0], workerBytes: workerBytes.length, sceneAssets, scope: "Offline geography, ESM workers, scene asset integrity and reachable Vite asset references." };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   if (process.argv.length > 3) throw new Error("Usage: node scripts/check-atlas-distribution.mjs [web-dist-directory]");

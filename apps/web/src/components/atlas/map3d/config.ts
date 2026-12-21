@@ -38,6 +38,14 @@ export function describeSceneFailure(error: unknown): SceneFailure {
   return { kind: "unknown", title: "三维场景暂不可用", detail: "可以重试或返回工作地图；岗位列表和已选岗位不受影响。上游错误已脱敏。" };
 }
 
+/** A perspective globe subtends asin(radius / distance). Leave room for
+ * the atmosphere and labels on the shorter side of a Cesium viewport. */
+export function globeOverviewRange(width: number, height: number) {
+  const aspect = width > 0 && height > 0 ? Math.min(width, height) / Math.max(width, height) : 1;
+  const halfAngle = Math.atan(Math.tan(Math.PI / 6) * aspect * 0.81);
+  return Math.min(24_000_000, 6_378_137 * (1 / Math.sin(halfAngle) - 1));
+}
+
 export function zoomToHeight(zoom: number, latitude = 0): number {
   return Math.max(80, Math.min(24_000_000, 40_075_016 * Math.max(.2, Math.cos(latitude * Math.PI / 180)) / 2 ** Math.max(0, zoom)));
 }

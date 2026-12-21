@@ -209,13 +209,14 @@ export function useAtlasNearbyRadarController(options: UseAtlasNearbyRadarOption
   }, [setBucket]);
 
   function handleFilterNearbyCompanyJobs(company: NearbyCompanyHit) {
-    if (!nearbyCompanies.find((place) => place.id === company.id)?.officeJobs?.jobIds.length) return;
+    if (!nearbyCompanies.find((place) => place.id === company.id)?.officeJobs?.jobIds.length) return false;
     handleSelectNearbyCompany(company);
     setNearbySelection({ kind: "company", id: company.id, label: company.name });
     setPreferLiveResults(false);
     setNearbyRadarCollapsed(true);
     setBucket(null);
     clearNarrowRoleFilters("");
+    return true;
   }
 
   function harvestNearbyCompanyJobs(company: NearbyCompanyHit) {

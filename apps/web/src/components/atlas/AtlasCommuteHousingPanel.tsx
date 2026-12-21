@@ -46,6 +46,7 @@ import {
 import { safeHref } from "../../lib/safe-href";
 import { requestSearchLocation, type StreetSearchHit } from "./prototypes/user-location";
 import { AtlasLivingEnvCard } from "./AtlasLivingEnvCard";
+import type { CommuteDestination, CommuteOffice } from "./commute-destinations";
 import "./AtlasCommuteHousingPanel.css";
 
 export type AtlasCommuteHousingPanelProps = {
@@ -68,6 +69,7 @@ export type AtlasCommuteHousingPanelProps = {
   onToggleSortByCommute: () => void;
   activeRouteJobTitle?: string;
   activeRoute?: CommuteRouteQuote | null;
+  destination?: CommuteDestination;
   amapConfigured?: boolean;
   /** Candidate jobs available for Sweet Spot & N×M Housing-Job comparison (from visible/saved jobs with valid office coordinates). */
   mappableJobs: ReadonlyArray<{
@@ -79,6 +81,7 @@ export type AtlasCommuteHousingPanelProps = {
     locationId: string;
     locationLabel: string;
     coordinates: Wgs84Coordinate;
+    routePrecision?: CommuteRouteQuote["precision"];
   }>;
   selectedSweetSpotJobIds: readonly string[];
   onChangeSweetSpotJobIds: (ids: string[]) => void;
@@ -216,10 +219,10 @@ function formatDistanceMeters(meters: number): string {
 }
 
 function providerLabel(quote: CommuteRouteQuote): string {
-  if (quote.provider === "amap") return "高德实测";
+  if (quote.provider === "amap") return "高德路线规划";
   if (quote.provider === "osrm") return "公开路网";
   if (quote.provider === "offline-metro") return "本地地铁拓扑估算";
-  return "本地路网估算";
+  return "距离与速度估算";
 }
 
 function legEmoji(kind: CommuteLeg["kind"]): string {
@@ -233,6 +236,17 @@ function legEmoji(kind: CommuteLeg["kind"]): string {
 function nextCheckState(current: HousingCheckState): HousingCheckState {
   const idx = CHECK_CYCLE.indexOf(current);
   return CHECK_CYCLE[(idx + 1) % CHECK_CYCLE.length] ?? "unchecked";
+}
+
+function OfficePicker({ label, offices, activeId, onChange }: {
+  label: string; offices: readonly CommuteOffice[]; activeId?: string; onChange: (id: string) => void;
+}) {
+  return <label className="atlas-ch-office-picker"><span>{label}</span>
+    <select className="atlas-ch-select" value={activeId ?? ""} onChange={event => onChange(event.target.value)}>
+      <option value="" disabled>选择办公地点</option>
+      {offices.map(office => <option key={office.id} value={office.id} disabled={!office.routable}>{office.label} · {office.detail}</option>)}
+    </select>
+  </label>;
 }
 
 function createId(prefix: string): string {
@@ -266,6 +280,7 @@ export function AtlasCommuteHousingPanel({
   onToggleSortByCommute,
   activeRouteJobTitle,
   activeRoute,
+  destination,
   amapConfigured,
   mappableJobs,
   selectedSweetSpotJobIds,
@@ -287,6 +302,7 @@ export function AtlasCommuteHousingPanel({
   scopedL2Quotes,
   fetchImpl,
 }: AtlasCommuteHousingPanelProps) {
+  const activeOffice = destination?.offices.find(office => office.id === destination.activeId);
   // ── Anchor drawer state ──
   const [anchorDrawerOpen, setAnchorDrawerOpen] = useState(false);
   const [anchorKind, setAnchorKind] = useState<PersonalAnchorKind>("home");
@@ -611,15 +627,16 @@ export function AtlasCommuteHousingPanel({
 
   const economicsRows = useMemo(() => {
     if (!matrixHousing) return [];
-    const jobById = new Map(mappableJobs.map((job) => [job.jobId, job]));
-    const isLocalJob = (job: typeof mappableJobs[number]): boolean => {
-      if (job.workMode === "remote" || !matrixHousing.coordinates) return true;
+    const jobs = [...mappableJobs, ...(destination?.remoteHousingJobs ?? [])];
+    const jobById = new Map(jobs.map((job) => [job.jobId, job]));
+    const isLocalJob = (job: typeof jobs[number]): boolean => {
+      if (job.workMode === "remote" || !matrixHousing.coordinates || !("coordinates" in job)) return true;
       const km = haversineKm(matrixHousing.coordinates, job.coordinates);
       return km !== undefined && km <= MAX_DAILY_COMMUTE_STRAIGHT_KM;
     };
-    const prioritized: typeof mappableJobs[number][] = [];
+    const prioritized: typeof jobs[number][] = [];
     const seenJobIds = new Set<string>();
-    const addCandidate = (job: typeof mappableJobs[number] | undefined) => {
+    const addCandidate = (job: typeof jobs[number] | undefined) => {
       if (!job || seenJobIds.has(job.jobId) || prioritized.length >= 5) return;
       seenJobIds.add(job.jobId);
       prioritized.push(job);
@@ -630,34 +647,38 @@ export function AtlasCommuteHousingPanel({
       if (job && isLocalJob(job)) addCandidate(job);
     }
     // 2. Fill remaining slots with local jobs in the same metro area
-    for (const job of mappableJobs) {
+    for (const job of jobs) {
       if (isLocalJob(job)) addCandidate(job);
     }
     // 3. Fallback to non-local jobs only if fewer than 5 local jobs exist
     for (const id of selectedSweetSpotJobIds) {
       addCandidate(jobById.get(id));
     }
-    for (const job of mappableJobs) {
+    for (const job of jobs) {
       addCandidate(job);
     }
 
-    const useScopedL2 = activeAnchor?.id === `housing-${matrixHousing.id}` && scopedL2Quotes;
+    const useScopedL2 = activeAnchor?.id === `housing-${matrixHousing.id}`
+      && matrixHousing.coordinates?.latitude === activeAnchor.coordinates.latitude
+      && matrixHousing.coordinates?.longitude === activeAnchor.coordinates.longitude && scopedL2Quotes;
     return prioritized.map((job) => {
       const isRemote = job.workMode === "remote";
+      const office = "coordinates" in job && !isRemote ? job : undefined;
       const weeklyOnsiteDays = isRemote ? 0 : job.workMode === "hybrid" ? 3 : 5;
       const straightKm =
-        !isRemote && matrixHousing.coordinates
-          ? haversineKm(matrixHousing.coordinates, job.coordinates)
+        office && matrixHousing.coordinates
+          ? haversineKm(matrixHousing.coordinates, office.coordinates)
           : undefined;
       const isCrossCity =
         !isRemote && straightKm !== undefined && straightKm > MAX_DAILY_COMMUTE_STRAIGHT_KM;
-      const l2Quote = !isRemote && !isCrossCity && useScopedL2 ? scopedL2Quotes.get(job.locationId) : undefined;
+      const l2Quote = office && !isCrossCity && useScopedL2 ? scopedL2Quotes.get(office.locationId) : undefined;
       const quote =
-        !isRemote && !isCrossCity
+        office && !isCrossCity
           ? l2Quote ??
             (matrixHousing.coordinates
-              ? estimateCoordinateCommuteL1(matrixHousing.coordinates, job.coordinates, job.locationId, mode, {
+              ? estimateCoordinateCommuteL1(matrixHousing.coordinates, office.coordinates, office.locationId, mode, {
                   departureSlot,
+                  precision: office.routePrecision,
                 })
               : null)
           : null;
@@ -678,7 +699,7 @@ export function AtlasCommuteHousingPanel({
         economics,
       };
     });
-  }, [matrixHousing, mappableJobs, selectedSweetSpotJobIds, activeAnchor?.id, scopedL2Quotes, mode, departureSlot]);
+  }, [matrixHousing, mappableJobs, destination?.remoteHousingJobs, selectedSweetSpotJobIds, activeAnchor, scopedL2Quotes, mode, departureSlot]);
 
   return (
     <section
@@ -717,9 +738,9 @@ export function AtlasCommuteHousingPanel({
           </div>
         )}
 
-        <span className={`atlas-ch-status-chip${amapConfigured ? " is-live" : ""}`}>
-          {amapConfigured ? "高德路径引擎" : "本地路网拓扑"}
-        </span>
+        {amapConfigured !== undefined && <span className={`atlas-ch-status-chip${amapConfigured ? " is-live" : ""}`}>
+          {amapConfigured ? "高德路线服务可用" : "可用本地估算"}
+        </span>}
       </div>
 
       {pickingMode && (
@@ -1061,6 +1082,10 @@ export function AtlasCommuteHousingPanel({
           </div>
 
           {/* 3. Active Job Route Breakdown */}
+          {destination?.jobId && destination.offices.length > 1 && (
+            <OfficePicker label="通勤终点" offices={destination.offices} activeId={destination.activeId}
+              onChange={id => destination.select(destination.jobId!, id)} />
+          )}
           {activeRoute ? (
             <article className="atlas-ch-route-card" aria-label="当前岗位通勤路线拆解">
               <div className="atlas-ch-route-head">
@@ -1070,13 +1095,17 @@ export function AtlasCommuteHousingPanel({
                 </span>
               </div>
 
+              {activeOffice && <p className="atlas-ch-route-endpoints">
+                {activeAnchor?.label} → {activeOffice.label}
+                <small>{activeOffice.detail}</small>
+              </p>}
               <div className="atlas-ch-route-metrics">
                 <span className="atlas-ch-route-duration">{Math.round(activeRoute.durationMinutes)} 分钟</span>
                 <span>{formatDistanceMeters(activeRoute.distanceMeters)}</span>
-                {activeRoute.transfersCount !== undefined && (
-                  <span>{activeRoute.transfersCount === 0 ? "直达" : `${activeRoute.transfersCount} 次换乘`}</span>
+                {activeRoute.mode === "transit" && activeRoute.provider !== "offline-circuity" && activeRoute.transfersCount !== undefined && (
+                  <span>{activeRoute.provider === "offline-metro" ? "预计" : ""}{activeRoute.transfersCount === 0 ? "直达" : `${activeRoute.transfersCount} 次换乘`}</span>
                 )}
-                {activeRoute.transitCostCny !== undefined && activeRoute.transitCostCny > 0 && (
+                {activeRoute.provider === "amap" && activeRoute.transitCostCny !== undefined && activeRoute.transitCostCny > 0 && (
                   <span>¥{activeRoute.transitCostCny}</span>
                 )}
                 {activeRoute.walkingMeters !== undefined && activeRoute.walkingMeters > 0 && (
@@ -1102,7 +1131,10 @@ export function AtlasCommuteHousingPanel({
               )}
             </article>
           ) : (
-            <p className="atlas-ch-empty-hint">选中任一具备办公坐标的岗位后，在此查看分段换乘与耗时拆解。</p>
+            <div className="atlas-ch-empty-hint" role="status">
+              {activeOffice && <p className="atlas-ch-route-endpoints">{activeOffice.label}<small>{activeOffice.detail}</small></p>}
+              {destination?.emptyReason ?? "选择有办公坐标的岗位以查看通勤路线。"}
+            </div>
           )}
         </>
       )}
@@ -1139,6 +1171,11 @@ export function AtlasCommuteHousingPanel({
               </button>
             </div>
           </div>
+
+          {destination?.housingOffices?.map(group => (
+            <OfficePicker key={group.jobId} label={`${group.title} · 工作地点`}
+              offices={group.offices} activeId={group.activeId} onChange={id => destination.select(group.jobId, id)} />
+          ))}
 
           {/* ── Sub-tab 1: Sweet Spot ── */}
           {housingTab === "sweet-spot" && (
@@ -1195,7 +1232,7 @@ export function AtlasCommuteHousingPanel({
                   })}
                 </div>
               ) : (
-                <p className="atlas-ch-empty-hint">暂无带办公坐标的岗位，请先反查岗位地址或切换到「岗位」视角。</p>
+                <p className="atlas-ch-empty-hint">{destination?.housingOffices?.length ? "选择工作地点后可将岗位加入比较。" : "暂无带办公坐标的岗位，请在岗位详情核对工作地点。"}</p>
               )}
 
               {partnerAnchor && (
@@ -1693,7 +1730,7 @@ export function AtlasCommuteHousingPanel({
               </div>
 
               {/* Worklife Economics N×M Comparison Matrix */}
-              {matrixHousing && mappableJobs.length > 0 && (
+              {matrixHousing && economicsRows.length > 0 && (
                 <div className="atlas-ch-section" aria-label="房源与岗位净值对比矩阵">
                   <span className="atlas-ch-section-title">
                     {matrixHousing.communityName} × 岗位净值对比
@@ -1714,10 +1751,11 @@ export function AtlasCommuteHousingPanel({
                           <tr key={job.jobId}>
                             <td className="atlas-ch-matrix-job" title={`${job.companyName} · ${job.title}`}>
                               {job.companyName} · {job.title}
+                              {!isRemote && "locationLabel" in job && <small className="atlas-ch-matrix-destination">{job.locationLabel}{job.routePrecision === "street-approx" ? " · 街道级估算" : ""}</small>}
                             </td>
                             <td>
                               {isRemote
-                                ? "远程 0m"
+                                ? "无需通勤"
                                 : isCrossCity
                                   ? "跨城"
                                   : quote
@@ -1726,7 +1764,7 @@ export function AtlasCommuteHousingPanel({
                             </td>
                             <td>¥{economics.monthlyHousingTotalCny.toLocaleString("zh-CN")}</td>
                             <td>
-                              {economics.monthlyNetDisposableCny !== undefined
+                              {!isRemote && !quote ? "待核通勤" : economics.monthlyNetDisposableCny !== undefined
                                 ? `¥${economics.monthlyNetDisposableCny.toLocaleString("zh-CN")}`
                                 : "未披露年薪"}
                             </td>

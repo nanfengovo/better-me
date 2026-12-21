@@ -13,13 +13,20 @@ import {
   buildStreetBackgroundPaint,
   type MapLayerMode,
 } from "../maplibre-styles";
+import { citySurface } from "./city-surfaces";
+import { isGroundDetail } from "./ground-detail";
 import { localOverviewLayers } from "./local-overview";
+import { GLOBE_LIGHT_ID, globeLightLayer } from "./globe-light";
 import { cityReferenceLayers } from "./city-clusters";
 import { officeOverviewLayers } from "./office-clusters";
 import { DARK_BASEMAP_PAINT } from "./basemap-layer-refiner";
 
 export const WETLAND_HATCH_LIGHT_ID = "atlas:wetland-hatch-light";
 export const WETLAND_HATCH_DARK_ID = "atlas:wetland-hatch-dark";
+const nativeLowRoofs = new WeakSet<Map>();
+// Atlas replaces the map when the provider changes. Satellite and terrain
+// additions never alter the small set of extrusion and edge layers.
+const nativeBuildingLayers = new WeakMap<Map, string[]>();
 
 function buildWetlandHatchImage(rgba: readonly [number, number, number, number]) {
   const size = 32;
@@ -161,22 +168,30 @@ export function syncNative3dExtrusionLayers(
   effectiveMode: MapLayerMode,
   flat: boolean,
   custom3dActive: boolean,
+  towersOnly = false,
 ) {
+  if (custom3dActive && towersOnly) nativeLowRoofs.add(ownedMap);
+  else nativeLowRoofs.delete(ownedMap);
   const showSat = effectiveMode === "satellite";
   const street = effectiveMode === "street";
   const hideNative = flat || custom3dActive;
   const edgePaint = buildBuildingEdgePaint(effectiveMode);
-  const styleLayers = ownedMap.getStyle?.()?.layers ?? [];
+  let ids = nativeBuildingLayers.get(ownedMap);
+  if (!ids) {
+    ids = (ownedMap.getStyle?.()?.layers ?? []).map(layer => layer.id)
+      .filter(id => id.endsWith(":3d") || id.endsWith(":low-rises") || id.endsWith(":3d-edges"));
+    if (ids.length) nativeBuildingLayers.set(ownedMap, ids);
+  }
   const getLayout = (ownedMap as unknown as { getLayoutProperty?: (id: string, name: string) => unknown }).getLayoutProperty;
-  for (const layer of styleLayers) {
-    const id = layer.id;
-    if (id.endsWith(":3d")) {
+  for (const id of ids) {
+    if (id.endsWith(":3d") || id.endsWith(":low-rises")) {
       if (ownedMap.getLayer?.(id)) {
         const desiredVis = flat ? "none" : "visible";
         if (typeof getLayout !== "function" ? flat : getLayout.call(ownedMap, id, "visibility") !== desiredVis) {
           ownedMap.setLayoutProperty(id, "visibility", desiredVis);
         }
-        ownedMap.setPaintProperty(id, "fill-extrusion-opacity", (hideNative
+        const lowRoofs = id.endsWith(":low-rises") && nativeLowRoofs.has(ownedMap);
+        ownedMap.setPaintProperty(id, "fill-extrusion-opacity", (flat ? 0 : lowRoofs ? 1 : hideNative
           ? 0
           : ["interpolate", ["linear"], ["zoom"], 13.0, 0, 14.0, showSat ? 0.56 : street ? 0.94 : 0.96]) as ExpressionSpecification | number);
       }
@@ -194,6 +209,84 @@ export function syncNative3dExtrusionLayers(
   }
 }
 
+function layerWriters(ownedMap: Map, streetscape = false, day = true) {
+  const setVis = (id: string, visible: boolean) => {
+    if (ownedMap.getLayer?.(id)) ownedMap.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
+  };
+  const setPaint = (id: string, prop: string, value: unknown) => {
+    if (ownedMap.getLayer?.(id)) ownedMap.setPaintProperty(id, prop as Parameters<Map["setPaintProperty"]>[1], (streetscape ? citySurface(id, prop, value, day) : value) as Parameters<Map["setPaintProperty"]>[2]);
+  };
+
+  return { setVis, setPaint };
+}
+
+/** Local boundaries and online streets share projection colors. The local path
+ * must never register satellite or terrain sources just to update its paint. */
+export function applyOverviewPalette(ownedMap: Map, scopeMode: "global" | "domestic", flat: boolean, street: boolean, showSat = false) {
+  const { setVis, setPaint } = layerWriters(ownedMap);
+  const globe = scopeMode === "global" && !flat && street;
+  if (scopeMode === "global" && !flat && !ownedMap.getLayer?.(GLOBE_LIGHT_ID)) {
+    ownedMap.addLayer?.(globeLightLayer(ownedMap), "admin-highlight-fill");
+  }
+  setPaint("ocean", "background-color", buildStreetBackgroundPaint(showSat ? "satellite" : street ? "street" : "dark", globe, !flat && !!ownedMap.getSource?.("basemap:openmaptiles")));
+  setVis("overview-land", !showSat);
+  const localLayers = localOverviewLayers(street);
+  for (const layer of localLayers) setVis(layer.id, !showSat);
+  for (const layer of [...localLayers, ...officeOverviewLayers(street), ...cityReferenceLayers(street)]) {
+    for (const [name, value] of Object.entries(layer.paint ?? {})) {
+      if (name.endsWith("-color")) setPaint(layer.id, name, value);
+    }
+  }
+  if (globe) {
+    // The light street palette is used again as the globe flattens into street view.
+    setPaint("city-reference-labels", "text-color", ["interpolate", ["linear"], ["zoom"], 3.5, "#eaffff", 5.8, "#143c46"]);
+    setPaint("city-reference-labels", "text-halo-color", ["interpolate", ["linear"], ["zoom"], 3.5, "#102b47", 5.8, "#ffffff"]);
+  }
+  if (!showSat) {
+    setPaint("overview-land", "fill-color", globe ? ["interpolate", ["linear"], ["zoom"], 3.5, "#416885", 5.8, "#f2f1eb"] : street ? "#f2f1eb" : scopeMode === "global" ? "#3a5b6e" : "#173a50");
+    setPaint("overview-land", "fill-opacity", street ? 0.94 : scopeMode === "global" ? 0.24 : 0.85);
+  }
+  if (scopeMode === "domestic") {
+    setVis("regions", !showSat && !flat);
+    if (!showSat && !flat) {
+      setPaint("regions", "fill-extrusion-color", street ? "#dde2da" : "#184864");
+      setPaint("regions", "fill-extrusion-opacity", street
+        ? ["interpolate", ["linear"], ["zoom"], 3, 0.58, 4.6, 0.52, 6.5, 0]
+        : ["interpolate", ["linear"], ["zoom"], 3, 0.80, 4.6, 0.74, 6.5, 0]);
+    }
+  } else {
+    setPaint("regions", "fill-color", globe ? "#6898ae" : street ? "#e4dfd3" : showSat ? "#38bdf8" : "#6b9aad");
+    setPaint("regions", "fill-opacity", showSat
+      ? ["interpolate", ["linear"], ["zoom"], 0, 0.015, 3, 0.03, 6, 0]
+      : street
+        ? ["interpolate", ["linear"], ["zoom"], 0, 0.08, 3, 0.12, 6, 0]
+        : ["interpolate", ["linear"], ["zoom"], 0, 0.03, 3, 0.06, 6, 0]);
+  }
+  setPaint("boundaries", "line-color", globe ? "#96b6c9" : street ? "#8295a3" : showSat ? "#38bdf8" : "#7dd3fc");
+  setPaint("boundary-casing", "line-color", globe ? "#263f5c" : street ? "#f8fafc" : "#06131c");
+  applyCommutePalette(ownedMap, street);
+}
+
+export function applyCommutePalette(ownedMap: Map, street: boolean) {
+  const { setPaint } = layerWriters(ownedMap);
+  const overlayHalo = street ? "#f5f6f4" : "#08111b";
+  setPaint("commute-route-casing", "line-color", street ? "#ffffff" : "#07131e");
+  setPaint("commute-route-stop-labels", "text-color", street ? "#0f172a" : "#e2f3ff");
+  setPaint("commute-route-stop-labels", "text-halo-color", overlayHalo);
+  setPaint("housing-sweet-spot-stroke", "line-color", [
+    "case",
+    ["boolean", ["get", "withinTargetLimit"], true],
+    street ? "#059669" : "#34D399",
+    street ? "#D97706" : "#FBBF24",
+  ]);
+  setPaint("housing-sweet-spot-labels", "text-color", street ? "#065f46" : "#a7f3d0");
+  setPaint("housing-sweet-spot-labels", "text-halo-color", overlayHalo);
+  setPaint("housing-candidate-labels", "text-color", street ? "#831843" : "#fbcfe8");
+  setPaint("housing-candidate-labels", "text-halo-color", overlayHalo);
+  setPaint("personal-anchor-labels", "text-color", street ? "#0c4a6e" : "#e0f2fe");
+  setPaint("personal-anchor-labels", "text-halo-color", overlayHalo);
+}
+
 export function applyMapLayerMode(
   ownedMap: Map,
   nextMode: MapLayerMode,
@@ -206,47 +299,10 @@ export function applyMapLayerMode(
   ensureSatelliteAndTerrain(ownedMap, nextMode, terrainBlocked, satelliteBlocked);
   const showSat = nextMode === "satellite" && !satelliteBlocked;
   const street = nextMode === "street";
-  const setVis = (id: string, visible: boolean) => {
-    if (ownedMap.getLayer?.(id)) ownedMap.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
-  };
-  const setPaint = (id: string, prop: string, value: unknown) => {
-    if (ownedMap.getLayer?.(id)) ownedMap.setPaintProperty(id, prop as Parameters<Map["setPaintProperty"]>[1], value as Parameters<Map["setPaintProperty"]>[2]);
-  };
-
+  const { setVis, setPaint } = layerWriters(ownedMap, !showSat && !flat, street);
   setVis("basemap:satellite-layer", showSat);
   setVis("basemap:hillshade-layer", !terrainBlocked && showSat);
-  setPaint("ocean", "background-color", buildStreetBackgroundPaint(showSat ? "satellite" : street ? "street" : "dark"));
-  setVis("overview-land", !showSat);
-  const localLayers = localOverviewLayers(street);
-  for (const layer of localLayers) setVis(layer.id, !showSat);
-  for (const layer of [...localLayers, ...officeOverviewLayers(street), ...cityReferenceLayers(street)]) {
-    for (const [name, value] of Object.entries(layer.paint ?? {})) {
-      if (name.endsWith("-color")) setPaint(layer.id, name, value);
-    }
-  }
-  if (!showSat) {
-    setPaint("overview-land", "fill-color", street ? "#f2efe8" : scopeMode === "global" ? "#3a5b6e" : "#173a50");
-    setPaint("overview-land", "fill-opacity", street ? 0.94 : scopeMode === "global" ? 0.24 : 0.85);
-  }
-  setVis("land-dots", !showSat && !street);
-  if (scopeMode === "domestic") {
-    setVis("regions", !showSat && !flat);
-    if (!showSat && !flat) {
-      setPaint("regions", "fill-extrusion-color", street ? "#d5cfc1" : "#184864");
-      setPaint("regions", "fill-extrusion-opacity", street
-        ? ["interpolate", ["linear"], ["zoom"], 3, 0.58, 4.6, 0.52, 6.5, 0]
-        : ["interpolate", ["linear"], ["zoom"], 3, 0.80, 4.6, 0.74, 6.5, 0]);
-    }
-  } else {
-    setPaint("regions", "fill-color", street ? "#e4dfd3" : showSat ? "#38bdf8" : "#6b9aad");
-    setPaint("regions", "fill-opacity", showSat
-      ? ["interpolate", ["linear"], ["zoom"], 0, 0.015, 3, 0.03, 6, 0]
-      : street
-        ? ["interpolate", ["linear"], ["zoom"], 0, 0.08, 3, 0.12, 6, 0]
-        : ["interpolate", ["linear"], ["zoom"], 0, 0.03, 3, 0.06, 6, 0]);
-  }
-  setPaint("boundaries", "line-color", street ? "#64748b" : showSat ? "#38bdf8" : "#7dd3fc");
-  setPaint("boundary-casing", "line-color", street ? "#f8fafc" : "#06131c");
+  applyOverviewPalette(ownedMap, scopeMode, flat, street, showSat);
 
   const effectiveMode: MapLayerMode = showSat ? "satellite" : street ? "street" : "dark";
   const buildingColorExpr = buildBuildingColorExpr(effectiveMode);
@@ -255,10 +311,15 @@ export function applyMapLayerMode(
   const styleLayers = ownedMap.getStyle?.()?.layers ?? [];
   for (const layer of styleLayers) {
     const id = layer.id;
-    if (id.endsWith(":3d")) {
+    if (isGroundDetail(id)) {
+      setVis(id, street && !flat);
+      continue;
+    }
+    if (id.endsWith(":3d") || id.endsWith(":low-rises")) {
       setVis(id, !flat);
       setPaint(id, "fill-extrusion-color", buildingColorExpr);
-      setPaint(id, "fill-extrusion-opacity", flat || custom3dActive
+      const lowRoofs = id.endsWith(":low-rises") && nativeLowRoofs.has(ownedMap);
+      setPaint(id, "fill-extrusion-opacity", flat ? 0 : lowRoofs ? 1 : custom3dActive
         ? 0
         : ["interpolate", ["linear"], ["zoom"], 13.0, 0, 14.0, showSat ? 0.56 : street ? 0.94 : 0.96]);
       continue;
@@ -272,8 +333,8 @@ export function applyMapLayerMode(
       continue;
     }
     if (id.endsWith(":street-accent")) {
-      setPaint(id, "line-color", street ? "#0284c7" : "#38bdf8");
-      setPaint(id, "line-opacity", ["interpolate", ["linear"], ["zoom"], 13.2, 0, 15.2, showSat ? 0.14 : street ? 0.07 : 0.14, 18, showSat ? 0.22 : street ? 0.11 : 0.2]);
+      setPaint(id, "line-color", street ? (flat ? "#0284c7" : "#fff0c5") : "#38bdf8");
+      setPaint(id, "line-opacity", ["interpolate", ["linear"], ["zoom"], 13.2, 0, 15.2, showSat ? 0.14 : street ? (flat ? 0.07 : 0.32) : 0.14, 18, showSat ? 0.22 : street ? (flat ? 0.11 : 0.64) : 0.2]);
       continue;
     }
     if (id === "user-location-accuracy-fill") {
@@ -333,6 +394,8 @@ export function applyMapLayerMode(
           } else if (rawId === "inject:landuse-civic") {
             setPaint(id, "fill-color", buildCivicLanduseColorExpr(true));
             setPaint(id, "fill-opacity", 0.68);
+          } else if (rawId === "road_area_pier") {
+            setPaint(id, "fill-color", "#f2eee9");
           } else if (STREET_FILL_COLORS[rawId]) {
             setPaint(id, "fill-color", STREET_FILL_COLORS[rawId]);
           }
@@ -388,6 +451,9 @@ export function applyMapLayerMode(
         setPaint(id, "line-opacity", showSat ? 0.82 : street ? 0.72 : 0.74);
         continue;
       }
+      if (rawId === "boundary_3" || rawId === "railway_transit_dashline" || rawId === "tunnel_motorway_inner" || rawId === "tunnel_motorway_casing") {
+        setPaint(id, "line-opacity", 1);
+      }
       const roadMap = showSat ? SATELLITE_ROAD_PAINTS[rawId] : street ? STREET_ROAD_PAINTS[rawId] : DARK_BASEMAP_PAINT[rawId];
       if (roadMap) Object.entries(roadMap).forEach(([k, v]) => setPaint(id, k, v));
       continue;
@@ -415,28 +481,6 @@ export function applyMapLayerMode(
       }
     }
   }
-
-  for (const bucketLabelId of ["bucket-labels", "bucket-detail-labels", "bucket-stack-labels"]) {
-    setPaint(bucketLabelId, "text-color", street ? "#0f172a" : bucketLabelId === "bucket-stack-labels" ? "#e6fff9" : "#f0f7fa");
-    setPaint(bucketLabelId, "text-halo-color", street ? "#f5f6f4" : "#08111b");
-  }
-
-  const overlayHalo = street ? "#f5f6f4" : "#08111b";
-  setPaint("commute-route-casing", "line-color", street ? "#ffffff" : "#07131e");
-  setPaint("commute-route-stop-labels", "text-color", street ? "#0f172a" : "#e2f3ff");
-  setPaint("commute-route-stop-labels", "text-halo-color", overlayHalo);
-  setPaint("housing-sweet-spot-stroke", "line-color", [
-    "case",
-    ["boolean", ["get", "withinTargetLimit"], true],
-    street ? "#059669" : "#34D399",
-    street ? "#D97706" : "#FBBF24",
-  ]);
-  setPaint("housing-sweet-spot-labels", "text-color", street ? "#065f46" : "#a7f3d0");
-  setPaint("housing-sweet-spot-labels", "text-halo-color", overlayHalo);
-  setPaint("housing-candidate-labels", "text-color", street ? "#831843" : "#fbcfe8");
-  setPaint("housing-candidate-labels", "text-halo-color", overlayHalo);
-  setPaint("personal-anchor-labels", "text-color", street ? "#0c4a6e" : "#e0f2fe");
-  setPaint("personal-anchor-labels", "text-halo-color", overlayHalo);
 
   applyCameraLightAndSky(ownedMap, effectiveMode, scopeMode);
   syncTerrainForLayerState(ownedMap, nextMode, flat, terrainBlocked);

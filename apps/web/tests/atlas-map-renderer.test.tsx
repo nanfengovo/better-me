@@ -13,7 +13,7 @@ const dom = new Window({ url: "http://synthetic-map-performance.invalid" });
 const frames = new Map<number, FrameRequestCallback>(); let frameId = 0, reduced = false;
 const flushCameraFrames = () => { const callbacks = [...frames.values()]; frames.clear(); callbacks.forEach(callback => callback(16)); };
 const instances: SyntheticMap[] = [], markerEvents: string[] = [], markers: SyntheticMarker[] = [], workerCounts: number[] = [];
-type CityUpload = { features: Array<{ properties: { label: string; countText: string; cityCount: number; jobCount: number } }> };
+type CityUpload = { features: Array<{ id: number; properties: { groupId: number; label: string; countText: string; cityCount: number; jobCount: number } }> };
 class SyntheticMap {
   visibleTiles = [{ canonical: { z: 10, x: 807, y: 435 } }];
   coveringTiles() { return this.visibleTiles; }
@@ -100,7 +100,7 @@ globalThis.fetch = async input => new Response(JSON.stringify(String(input).ends
   version: 8, sources: { openmaptiles: { type: "vector", url: "https://synthetic.invalid/planet" } },
   layers: [
     { id: "building", type: "fill", source: "openmaptiles", "source-layer": "building", minzoom: 12, filter: ["==", ["get", "class"], "building"], paint: { "fill-color": "#123456" } },
-    { id: "building-secondary", type: "fill", source: "openmaptiles", "source-layer": "building", minzoom: 13, filter: ["==", ["get", "class"], "building-part"], paint: { "fill-color": "#654321" } },
+    { id: "building-secondary", type: "fill", source: "openmaptiles", "source-layer": "building", minzoom: 13, filter: ["==", "class", "building-part"], paint: { "fill-color": "#654321" } },
   ],
   glyphs: "https://synthetic.invalid/{fontstack}/{range}.pbf",
 } : { type: "FeatureCollection", features: [] }), { headers: { "content-type": "application/json" } });
@@ -126,7 +126,7 @@ function syntheticCity(label: string, longitude: number, ...jobIds: string[]): A
     displayGrade: "city", precision: "city", positionBasis: "city-reference" };
 }
 
-test("city references collapse in screen space, deduplicate jobs, expand, then filter only the chosen city", async () => {
+test("city references deduplicate jobs and offer every member before any zoom or selection", async () => {
   const host = dom.document.createElement("div"); dom.document.body.append(host);
   const root = createRoot(host as unknown as HTMLElement);
   const selected: string[] = [];
@@ -145,9 +145,14 @@ test("city references collapse in screen space, deduplicate jobs, expand, then f
     await act(async () => { map.emit("load"); map.emit("moveend"); });
     const initial = map.cityUploads.at(-1)!.features;
     assert.equal(initial.length, 2, "nearby cities share one visible marker");
+    for (const marker of initial) {
+      assert.ok(Number.isSafeInteger(marker.id) && marker.id > 0, "vector tiles require positive integer feature IDs");
+      assert.equal(marker.id, marker.properties.groupId);
+    }
+    assert.equal(new Set(initial.map(feature => feature.id)).size, initial.length);
     const group = initial.find(feature => feature.properties?.cityCount === 2)!;
     assert.equal(group.properties?.countText, "3");
-    assert.match(group.properties?.label, /[甲乙]城.*2 处/);
+    assert.equal(group.properties?.label, "2 个城市", "a cluster must not assign all jobs to its anchor city");
     assert.equal(JSON.stringify(initial).includes("shared"), false, "worker payloads omit raw job IDs");
     const uploads = map.cityUploads.length;
     await act(async () => map.emit("moveend"));
@@ -156,9 +161,32 @@ test("city references collapse in screen space, deduplicate jobs, expand, then f
       map.queryResults = features.map(feature => ({ ...feature, layer: { id: "city-reference-halos" } }));
       await act(async () => map.emit("click", { point: { x: 100, y: 100 } }));
     };
+    const initialEases = map.eases.length;
     await hit(group, group);
-    assert.ok((map.eases.at(-1) as unknown as { zoom: number }).zoom > map.zoom);
+    const members = () => [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-pick-menu-list button")];
+    assert.deepEqual(members().map(item => item.title).sort(), ["乙城", "甲城"]);
+    assert.equal(dom.document.activeElement, members()[0]);
+    await act(async () => { members()[0]!.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    assert.equal(members().length, 0);
     assert.deepEqual(selected, []);
+    const getSource = map.getSource.bind(map);
+    const query = map.queryRenderedFeatures.bind(map);
+    map.getSource = id => id === "office-overview" ? Object.assign(getSource(id)!, { getClusterExpansionZoom: async () => 5 }) : getSource(id);
+    const adjacent = { layer: { id: "office-groups" }, properties: { point_count: 2 },
+      geometry: { type: "Point", coordinates: [100 + 19 / 2 ** map.zoom, 30] } };
+    map.queryRenderedFeatures = (area, filters) => {
+      const { layers } = filters as { layers: string[] };
+      if (layers.includes("office-groups")) return Array.isArray(area) ? [adjacent] : [];
+      return query(area, filters);
+    };
+    await hit(group);
+    assert.equal(members().length, 2, "a nearby office cluster inside touch tolerance must not steal the exact city hit");
+    map.queryRenderedFeatures = query;
+    map.getSource = getSource;
+    await act(async () => members().find(item => item.title === "乙城")!.click());
+    assert.deepEqual(selected, ["乙城"]);
+    assert.equal(map.eases.length, initialEases, "a city choice must not fly to the badge anchor");
+    selected.length = 0;
     map.zoom = 5;
     await act(async () => { map.emit("move"); flushCameraFrames(); });
     assert.equal(map.cityUploads.at(-1)!.features.length, 3, "clusters expand while the gesture is in progress");
@@ -173,6 +201,10 @@ test("city references collapse in screen space, deduplicate jobs, expand, then f
     const a = expanded.find(feature => feature.properties?.label === "甲城")!;
     const b = expanded.find(feature => feature.properties?.label === "乙城")!;
     assert.ok(a && b);
+    assert.notEqual(a.id, b.id);
+    assert.ok(!expanded.some(feature => feature.id === group.id), "a stale cluster must not select a new marker");
+    assert.equal(expanded.find(feature => feature.properties.label === "丙城")?.id,
+      initial.find(feature => feature.properties.label === "丙城")?.id, "unaffected cities preserve feature state");
     await hit(a, b, a);
     const choices = [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-pick-menu-list button")];
     assert.equal(choices.length, 2, "overlapping hits need an explicit choice without duplicate entries");
@@ -188,11 +220,60 @@ test("city references collapse in screen space, deduplicate jobs, expand, then f
     await act(async () => map.emit("moveend"));
     const preset = [...host.querySelectorAll<HTMLButtonElement>(".atlas-zoom-presets button")].find(button => button.textContent === "城市")!;
     await act(async () => preset.click());
-    map.zoom = (map.eases.at(-1) as unknown as { zoom: number }).zoom;
+    const flight = map.flights.at(-1) as { center: number[]; zoom: number };
+    assert.deepEqual(flight.center, [140, 30], "return to the remaining city, not the previous cluster");
+    map.zoom = flight.zoom;
     assert.ok(map.zoom < 12);
     await act(async () => map.emit("moveend"));
     await hit(map.cityUploads.at(-1)!.features[0]!);
     assert.equal(selected.at(-1), "丙城", "city preset restores city picks after a street view");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+test("job view shortcuts respect the explicit location precision even with a city filter", async () => {
+  const host = dom.document.createElement("div"); dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const props: AtlasPrototypeProps = { mode: "global", basemap: null, buckets: [], onReturnToDistribution() {},
+    selectedCityId: "甲城", cityReferences: [syntheticCity("甲城", 100, "a")] };
+  const shortcuts = () => [...host.querySelectorAll<HTMLButtonElement>(".atlas-zoom-presets button")];
+  try {
+    await act(async () => { root.render(h(MapLibrePrototype, props)); for (let i = 0; i < 4; i++) await nextTurn(); });
+    const map = instances.at(-1)!;
+    await act(async () => map.emit("load"));
+    assert.deepEqual(shortcuts().filter(item => !item.hidden).map(item => item.textContent), ["全景", "城市"]);
+    for (const precision of ["country", "region", "unknown", "city", "street", "address", "manual"] as const) {
+      const focus = { precision, longitude: 121.48, latitude: 31.21, requestId: precision, jobId: "a" };
+      await act(async () => root.render(h(MapLibrePrototype, { ...props, selectedJobId: "a", focus })));
+      const visible = shortcuts().filter(item => !item.hidden);
+      const count = precision === "address" || precision === "manual" ? 4 : precision === "street" ? 3 : precision === "city" ? 2 : 1;
+      assert.deepEqual(visible.map(item => item.textContent), ["全景", "城市", "街道", "楼宇"].slice(0, count), precision);
+      const flights = map.flights.length;
+      await act(async () => shortcuts()[3]!.click());
+      assert.equal(map.flights.length, flights + Number(count === 4), "hidden controls cannot force a building zoom");
+      if (count === 4) assert.deepEqual((map.flights.at(-1) as {center: number[]}).center, [121.48, 31.21]);
+      assert.ok(host.querySelector(".atlas-zoom-slider"), "manual exploration remains available");
+    }
+    const street = { ...syntheticCity("路口", 110, "a"), positionBasis: undefined, precision: undefined, displayGrade: "street" as const };
+    await act(async () => root.render(h(MapLibrePrototype, { ...props, selectedCityId: undefined, selectedBucketId: street.id, buckets: [street] })));
+    assert.deepEqual(shortcuts().filter(item => !item.hidden).map(item => item.textContent), ["全景", "城市", "街道"]);
+    const building = { ...street, displayGrade: "building" as const };
+    const second = { ...building, id: "office2", label: "另一处办公楼", longitude: 115 };
+    await act(async () => root.render(h(MapLibrePrototype, { ...props, selectedCityId: undefined, cityReferences: [],
+      buckets: [building, second], onActivateBucket: () => assert.fail("the city shortcut must not open job details") })));
+    await act(async () => shortcuts()[1]!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[role="option"][title="另一处办公楼"]')!.click());
+    assert.deepEqual((map.flights.at(-1) as {center: number[]}).center, [115, 30]);
+    assert.equal((map.flights.at(-1) as {zoom: number}).zoom, 11.8);
+    assert.equal(host.querySelector(".atlas-map-location-browser"), null);
+    for (const selectedBucketId of [undefined, building.id]) {
+      await act(async () => root.render(h(MapLibrePrototype, { ...props, selectedCityId: undefined, cityReferences: [],
+        buckets: [building], selectedJobId: "unlocated", selectedBucketId })));
+      assert.deepEqual(shortcuts().filter(item => !item.hidden).map(item => item.textContent), ["全景"],
+        "a different job's only plotted office cannot be used for the selected job");
+      const flights = map.flights.length;
+      await act(async () => shortcuts()[3]!.click());
+      assert.equal(map.flights.length, flights);
+    }
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
@@ -475,11 +556,19 @@ test("real map effects keep one renderer and unchanged worker data across camera
   try {
     await render(); const map = instances.at(-1)!; assert.ok(map); await act(async () => { map.emit("load"); map.emit("render"); });
     assert.deepEqual(map.projection, { type: "globe" }); assert.equal(map.options.maxZoom, 22); assert.equal(map.uploads, 0);
+    // The initial style may already have applied its palette during load.
+    // Measure subsequent writes relative to that renderer, including address selection.
+    const paintsAfterLoad = map.paints;
     const building3d = (map.options.style as { layers: Array<Record<string, unknown>> }).layers.find(layer => layer.id === "basemap:building:3d");
     assert.ok(building3d, `vector OSM building footprints receive a 3D extrusion layer; got: ${JSON.stringify(((map.options.style as { layers: Array<Record<string, unknown>> }).layers).map(layer => layer.id))}; UI: ${host.textContent}`);
     assert.equal(building3d!.type, "fill-extrusion"); assert.equal(building3d!.source, "basemap:openmaptiles");
-    assert.deepEqual(building3d!.filter, ["all", ["any", ["==", ["get", "class"], "building"], ["==", ["get", "class"], "building-part"]], ["any", ["has", "render_height"], ["has", "height"]]], "extruded buildings retain base-style visibility and require a height attribute");
-    assert.deepEqual(building3d!.paint && (building3d!.paint as Record<string, unknown>)["fill-extrusion-height"], ["case", ["has", "render_height"], ["to-number", ["get", "render_height"], 0], ["to-number", ["get", "height"], 0]], "rendered height remains tied to the source's actual height field");
+    const buildingFilter = building3d!.filter as unknown[];
+    assert.deepEqual(buildingFilter.slice(0, 2), ["all", ["any", ["==", ["get", "class"], "building"], ["==", ["get", "class"], "building-part"]]]);
+    assert.match(JSON.stringify(buildingFilter[2]), /hide_3d/);
+    const paint = building3d!.paint as Record<string, unknown[]>;
+    assert.deepEqual(paint["fill-extrusion-height"], ["interpolate", ["linear"], ["zoom"], 13, 0, 15,
+      ["to-number", ["coalesce", ["get", "render_height"], ["get", "height"], 0], 0]]);
+    assert.deepEqual(paint["fill-extrusion-base"]!.slice(0, 6), ["interpolate", ["linear"], ["zoom"], 13, 0, 15]);
     const styleLayers = (map.options.style as { layers: Array<Record<string, any>> }).layers;
     const buildingEdges = styleLayers.find(layer => layer.id === "basemap:building:3d-edges");
     assert.ok(buildingEdges, "height-backed building extrusions have a fine footprint edge layer");
@@ -510,17 +599,18 @@ test("real map effects keep one renderer and unchanged worker data across camera
     const mounted = instances.length;
     const boundaryUploads = map.boundaryUploads;
     for (let i = 0; i < 30; i++) await render({ initialView: { zoom: 2 + i / 10, center: [104, 26], pitch: 0, bearing: 0 }, visual: { autoRotate: false }, onViewChange: () => { views++; } });
-    assert.equal(instances.length, mounted); assert.equal(map.uploads, 0); assert.equal(map.paints, 0); assert.equal(map.filters.length, 3, "initial boundary filters are initialized once");
+    assert.equal(instances.length, mounted); assert.equal(map.uploads, 0); assert.equal(map.paints, paintsAfterLoad, "camera and UI updates do not repaint the base style"); assert.equal(map.filters.length, 3, "initial boundary filters are initialized once");
     assert.equal(map.boundaryUploads, boundaryUploads, "camera/UI progress does not retransmit unchanged administrative geometry");
     await render({ selectedBucketId: "synthetic-0", selectedRegionId: "CN" });
-    assert.equal(map.uploads, 0); assert.equal(map.paints, 1); assert.equal(map.filters.length, 5);
+    assert.equal(map.uploads, 0); assert.equal(map.paints, paintsAfterLoad + 1, "only the selected region is repainted"); assert.equal(map.filters.length, 5);
     assert.equal(map.boundaryUploads, boundaryUploads, "changing a selected job or region only changes highlights, not the unchanged boundary source");
     assert.match(JSON.stringify(map.filters.find(entry => entry.id === "bucket-labels")!.filter), /synthetic-0/);
     const focus: AtlasMapFocus = { jobId: "synthetic-job", locationId: "synthetic-office", longitude: 121.123456, latitude: 31.234567, precision: "address", zoom: 16.5, requestId: "focus-one" };
+    const markersBeforeFocus = markerEvents.filter(value => value === "create").length;
     await render({ selectedJobId: "synthetic-job", focus });
-    assert.equal(markerEvents.filter(value => value === "create").length, 1); assert.equal(map.flights.length, 1); assert.equal((map.flights[0] as { zoom: number }).zoom, 16.5);
+    assert.equal(markerEvents.filter(value => value === "create").length, markersBeforeFocus + 1); assert.equal(map.flights.length, 1); assert.equal((map.flights[0] as { zoom: number }).zoom, 16.5);
     for (let i = 0; i < 10; i++) await render({ onViewChange: () => { views++; } });
-    assert.equal(markerEvents.filter(value => value === "create").length, 1); assert.equal(map.uploads, 0); assert.equal(map.flights.length, 1); assert.equal(map.filters.length, 5, "camera/UI rerenders do not rewrite boundary filters");
+    assert.equal(markerEvents.filter(value => value === "create").length, markersBeforeFocus + 1); assert.equal(map.uploads, 0); assert.equal(map.flights.length, 1); assert.equal(map.filters.length, 5, "camera/UI rerenders do not rewrite boundary filters");
     await render({ selectedJobId: "another-job" }); assert.equal(markerEvents.at(-1), "remove");
     await render({ buckets: buckets.map((bucket, index) => index ? bucket : { ...bucket, longitude: 120 }) }); assert.equal(map.uploads, 1);
     map.queryResults = [{ properties: { bucketId: "synthetic-0" } }];
@@ -670,7 +760,8 @@ test("continuous zooming causes zero React re-renders or style-layer storms, def
     assert.equal(styleSources.includes("basemap:satellite"), false, "default dark theme does not eagerly mount satellite raster tiles");
     assert.equal(styleSources.includes("basemap:terrain"), false, "default dark theme does not eagerly mount AWS terrain DEM tiles");
     assert.equal(styleSourcesObj.boundaries?.maxzoom, 7, "bounds static country/province GeoJSON tiling to overview zooms");
-    assert.equal(styleSourcesObj["land-dots"]?.maxzoom, 4, "bounds global dot GeoJSON tiling to globe overview zoom");
+    assert.equal(styleSourcesObj["land-dots"], undefined, "the globe does not fetch a hidden decorative point source");
+    assert.ok(!(map.options.style as { layers: { id: string }[] }).layers.some(layer => layer.id === "land-dots"));
     assert.equal(styleSourcesObj.buckets?.maxzoom, 15, "bounds office bucket GeoJSON tiling so deep street zoom scales GPU points without extra tiling");
     await act(async () => { map.emit("load"); });
     const rendersAfterLoad = parentRenders;
@@ -715,7 +806,10 @@ test("continuous zooming causes zero React re-renders or style-layer storms, def
     }
     assert.equal(map.jumps.length, 0, "rapid slider drag does not invoke synchronous jumpTo per event");
     flushFrames();
-    assert.deepEqual(map.jumps, [{ zoom: 14.5 }], "rapid slider ticks coalesce into one jumpTo per animation frame");
+    assert.equal(map.jumps.length, 1, "rapid slider ticks coalesce into one jumpTo per animation frame");
+    const sliderPose = map.jumps[0] as { zoom: number; pitch: number };
+    assert.equal(sliderPose.zoom, 14.5);
+    assert.ok(sliderPose.pitch > 32 && sliderPose.pitch < 44, "street zoom and tilt update in the same frame");
     assert.equal(host.querySelector(".atlas-zoom-telemetry strong")?.textContent, "街道");
 
     const satButton = [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-layer-switcher button")].find(b => b.textContent?.includes("卫星实景"))!;
@@ -756,7 +850,7 @@ test("bilingual label deduplication strips semicolon repeats and map overlays av
   assert.match(interactCss, /\.atlas-zoom-slider::-webkit-slider-thumb\s*\{[^}]*transition:\s*none/, "zoom slider thumb tracks zoom directly without transition lag");
 });
 
-test("3D buildings sit between roads and labels with height-graded color, street ground blends #9ecae6->#f3f1ec, and focus suppresses duplicate canvas labels", async () => {
+test("street labels stay under 3D buildings with height-graded color, street ground blends #bedbe6->#f3f1ec, and focus suppresses duplicate canvas labels", async () => {
   const prevFetch = globalThis.fetch;
   const host = dom.document.createElement("div"); dom.document.body.append(host);
   const root = createRoot(host as unknown as HTMLElement);
@@ -833,7 +927,7 @@ test("3D buildings sit between roads and labels with height-graded color, street
     const labelIdx = style.layers.findIndex(layer => layer.id === "basemap:road_label");
     assert.ok(roadIdx >= 0 && extrudeIdx > roadIdx, "3D buildings render above surface roads");
     assert.ok(edgesIdx > extrudeIdx, "3D edge lines render above extrusion fill");
-    assert.ok(labelIdx > edgesIdx, "street/place symbols render above 3D buildings");
+    assert.ok(roadIdx < labelIdx && labelIdx < extrudeIdx, "street names stay on the road beneath 3D facades");
 
     const extrudeLayer = style.layers[extrudeIdx]!;
     const colorExpr = JSON.stringify(extrudeLayer.paint?.["fill-extrusion-color"]);
@@ -851,6 +945,11 @@ test("3D buildings sit between roads and labels with height-graded color, street
 
     const status = host.querySelector(".atlas-focus-status");
     assert.ok(status);
+    const details = status.closest("details");
+    assert.ok(details);
+    assert.ok(details.closest(".atlas-map-notices"), "focus shares one corner with basemap notices");
+    assert.equal(details.open, false);
+    assert.ok(details.querySelector(".atlas-focus-description")?.textContent?.includes("西北旺东路10号院"));
     assert.match(status.textContent!, /腾讯北京总部大楼 · 地址坐标 · 待核实$/);
 
     const locationTrigger = host.querySelector<HTMLButtonElement>(".atlas-map-location-trigger");
@@ -868,7 +967,7 @@ test("3D buildings sit between roads and labels with height-graded color, street
     assert.ok(streetBtn);
     await act(async () => { streetBtn.click(); await nextTurn(); });
     const oceanBgPaint = [...map.paintProps].reverse().find(entry => entry.id === "ocean" && entry.name === "background-color");
-    assert.deepEqual(oceanBgPaint?.value, ["interpolate", ["linear"], ["zoom"], 6.4, "#9ecae6", 7.8, "#f3f1ec"]);
+    assert.deepEqual(oceanBgPaint?.value, ["interpolate", ["linear"], ["zoom"], 6.4, "#bedbe6", 7.8, "#f3f1ec", 12.5, "#f3f1ec", 15, "#b6b4a9"]);
     assert.ok(map.lights.length >= 2 && map.skies.length >= 2, "switching to street mode updates directional light and sky fog");
 
     // Clearing focus restores canvas label via feature-state focused=false.
@@ -936,6 +1035,10 @@ test("3D buildings sit between roads and labels with height-graded color, street
       map.emit("idle");
     });
     assert.ok(host.querySelector(".atlas-map-basemap-warning"), "an adjacent successful tile cannot conceal a visible failed tile");
+    const satellite = [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-layer-switcher button")].find(btn => /卫星实景/.test(btn.textContent ?? ""))!;
+    await act(async () => { satellite.click(); await nextTurn(); });
+    assert.ok(host.querySelector('button[aria-label="重试加载街区图层"]'), "available satellite imagery cannot conceal a vector tile failure");
+    await act(async () => { streetBtn.click(); await nextTurn(); });
     await act(async () => map.emit("sourcedata", { ...success, tile }));
     assert.equal(host.querySelector(".atlas-map-basemap-warning"), null);
     await act(async () => {
@@ -1037,7 +1140,7 @@ test("map detail clarity enhancements remove low maxzoom caps, keep crisp halos/
     assert.ok(byId("basemap:inject:highway-minor-casing"), "adds minor road casing so crossing side streets pop");
     assert.ok(byId("basemap:inject:metro-rail"), "surfaces metro corridors from z11 instead of z16");
     assert.ok(byId("basemap:inject:landuse-residential"), "retains residential urban blocks at high zoom");
-    assert.equal(byId("basemap:inject:housenumber")?.minzoom, 15.2, "reveals house numbers at street detail zoom");
+    assert.equal(byId("basemap:inject:housenumber")?.minzoom, 18.1, "keeps house numbers off the skyline");
     assert.equal(byId("basemap:highway_minor:street-accent")?.minzoom, 13.2, "defers highway street accent overlay until urban road zoom");
 
     // 2. Verify layer ordering invariants.
@@ -1278,7 +1381,8 @@ test("browser timeout automatically recovers via /api/network/geolocate, plots I
     });
 
     assert.equal(geolocateFetches, 1, "falls back cleanly to /api/network/geolocate after browser timeouts");
-    assert.match(geoBtn.textContent ?? "", /我的位置 · 网络定位 · 上海 · ±5\.0km/);
+    assert.equal(geoBtn.textContent, "我的位置 · 城市级");
+    assert.match(geoBtn.getAttribute("aria-label") ?? "", /网络定位 · 上海 · ±5\.0km/);
     assert.match(host.textContent ?? "", /上海网络定位（城市级），可微调位置/);
     assert.ok(
       host.querySelector(".atlas-user-location-notice.is-approximate .atlas-geolocate-pick-btn"),
@@ -1433,7 +1537,8 @@ test("supports macOS CoreLocation street fix, inline street search refinement, a
     const geoBtn = host.querySelector<HTMLButtonElement>(".atlas-map-geolocate-btn")!;
     await act(async () => { geoBtn.click(); await nextTurn(); await nextTurn(); });
     assert.ok(requestedUrls.some((url) => url === "/api/network/geolocate?authorize=1"));
-    assert.match(geoBtn.textContent ?? "", /静安区 · 南京西路街道 · 南京西路 1266号/);
+    assert.equal(geoBtn.textContent, "我的位置 · 已定位", "do not disclose addresses on the resting map");
+    assert.match(geoBtn.getAttribute("aria-label") ?? "", /静安区 · 南京西路街道 · 南京西路 1266号/);
     assert.equal(host.querySelector(".atlas-user-location-notice.is-approximate"), null);
     const macFlight = map.flights.at(-1) as { zoom?: number } | undefined;
     assert.ok(macFlight && (macFlight.zoom ?? 0) >= 16, `expected street zoom >= 16, got ${macFlight?.zoom}`);
@@ -1462,7 +1567,8 @@ test("supports macOS CoreLocation street fix, inline street search refinement, a
     const candidateBtn = host.querySelector<HTMLButtonElement>(".atlas-street-candidate-btn")!;
     assert.ok(candidateBtn, "shows street candidates");
     await act(async () => { candidateBtn.click(); await nextTurn(); });
-    assert.match(geoBtn.textContent ?? "", /静安区 · 南京西路街道 · 南京西路 · 街道定位/);
+    assert.equal(geoBtn.textContent, "我的位置 · 已定位", "do not disclose addresses on the resting map");
+    assert.match(geoBtn.getAttribute("aria-label") ?? "", /静安区 · 南京西路街道 · 南京西路 · 街道定位/);
     const searchFlight = map.flights.at(-1) as { zoom?: number } | undefined;
     assert.ok(searchFlight && (searchFlight.zoom ?? 0) >= 16, `expected street zoom >= 16, got ${searchFlight?.zoom}`);
 
@@ -1477,7 +1583,8 @@ test("supports macOS CoreLocation street fix, inline street search refinement, a
       await nextTurn();
     });
     assert.ok(requestedUrls.some((url) => url.startsWith("/api/network/reverse-geocode?lon=121.48&lat=31.23")));
-    assert.match(geoBtn.textContent ?? "", /黄浦区 · 延安东路街道 · 延安东路 · 手动标点/);
+    assert.equal(geoBtn.textContent, "我的位置 · 已定位", "do not disclose addresses on the resting map");
+    assert.match(geoBtn.getAttribute("aria-label") ?? "", /黄浦区 · 延安东路街道 · 延安东路 · 手动标点/);
   } finally {
     if (geoDescriptor) Object.defineProperty(dom.navigator, "geolocation", geoDescriptor);
     else Reflect.deleteProperty(dom.navigator, "geolocation");
@@ -1933,4 +2040,214 @@ test("zooming across z1.6..z17 never snaps projection or re-layouts 3D building 
     host.remove();
     globalThis.fetch = prevFetch;
   }
+});
+
+test("work map restores a panned camera and accepts fresh job and company requests across renderer mounts", async () => {
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const cameraSession: NonNullable<AtlasPrototypeProps["cameraSession"]> = {};
+  const focus: AtlasMapFocus = { jobId: "job", requestId: "job-1", latitude: 31.23, longitude: 121.47, zoom: 9 };
+  const company = { id: "company", requestId: "company-1", latitude: 30.27, longitude: 120.15 };
+  type ReportedView = Parameters<NonNullable<AtlasPrototypeProps["onViewChange"]>>[0];
+  const views: ReportedView[] = [];
+  let current: AtlasPrototypeProps = { mode: "global", buckets: [], basemap: null, selectedJobId: "job", focus,
+    bounds: [110, 20, 123, 34], framingKey: "query", cameraSession, onViewChange: view => views.push(view) };
+  async function render(key: number, changes: Partial<AtlasPrototypeProps> = {}) {
+    current = { ...current, ...changes };
+    await act(async () => {
+      root.render(h(MapLibrePrototype, { ...current, key }));
+      for (let i = 0; i < 5; i++) await nextTurn();
+    });
+    return instances.at(-1)!;
+  }
+  try {
+    const first = await render(1);
+    await act(async () => first.emit("load"));
+    assert.deepEqual((first.flights[0] as { center: number[] }).center, [121.47, 31.23], "an initial explicit request wins over result bounds");
+    await render(1, { focusNearbyCompany: company });
+    assert.deepEqual((first.flights[1] as { center: number[] }).center, [120.15, 30.27]);
+    first.center = { lng: 12.5, lat: 41.9 }; first.zoom = 2.4;
+    cameraSession.captureView!();
+    const panned = views.at(-1)!;
+    assert.deepEqual(panned.center, [12.5, 41.9]);
+
+    const restored = await render(2, { initialView: panned, restoreInitialView: true, focus: { ...focus } });
+    await act(async () => restored.emit("load"));
+    assert.equal(restored.options.bounds, undefined, "viewport readback bounds must never override the MapLibre constructor camera");
+    assert.deepEqual(restored.options.center, panned.center);
+    assert.equal(restored.flights.length, 0);
+    assert.equal(restored.fits, 0);
+    assert.equal(host.querySelector(".atlas-focus-status")?.textContent?.includes("已定位"), true);
+    await render(2, { focusNearbyCompany: undefined });
+    await render(2, { focusNearbyCompany: { ...company } });
+    assert.equal(restored.flights.length, 0, "showing the radar again keeps the panned position");
+
+    const loading = await render(3);
+    await render(3, { focus: { ...focus, requestId: "job-2" } });
+    await act(async () => loading.emit("load"));
+    assert.deepEqual((loading.flights[0] as { center: number[] }).center, [121.47, 31.23], "new request during load takes priority over camera restoration");
+    await render(3, { focusNearbyCompany: { ...company, requestId: "company-2" } });
+    assert.deepEqual((loading.flights[1] as { center: number[] }).center, [120.15, 30.27]);
+    await render(3, { focus: { ...focus, requestId: "job-2", label: "更新后的岗位名称" } });
+    assert.equal(loading.flights.length, 2);
+    const fits = loading.fits;
+    await render(3, { focus: { ...focus, requestId: "job-3", precision: "address", zoom: 16.5 },
+      bounds: [33, 40, 35, 42], framingKey: "new-query" });
+    assert.equal(loading.fits, fits, "new result bounds cannot start a competing camera move before explicit location");
+    assert.deepEqual((loading.flights.at(-1) as {center: number[]}).center, [121.47, 31.23]);
+    const jobLast = await render(4, { focusNearbyCompany: { ...company, requestId: "company-3" } });
+    await render(4, { focus: { ...focus, requestId: "job-3" } });
+    await act(async () => jobLast.emit("load"));
+    assert.deepEqual(jobLast.flights.map(flight => (flight as {center: number[]}).center), [[121.47, 31.23]]);
+    const companyLast = await render(5, { focus: { ...focus, requestId: "job-4" } });
+    await render(5, { focusNearbyCompany: { ...company, requestId: "company-4" } });
+    await act(async () => companyLast.emit("load"));
+    assert.deepEqual(companyLast.flights.map(flight => (flight as {center: number[]}).center), [[120.15, 30.27]]);
+
+    const overviewLast = await render(6, { bounds: undefined, reframeRequest: 0, focus: { ...focus, requestId: "job-5" } });
+    await render(6, { focus: undefined, reframeRequest: 1 });
+    await act(async () => overviewLast.emit("load"));
+    assert.deepEqual(overviewLast.flights.map(flight => (flight as {center: number[]}).center), [[105, 28]]);
+    const afterOverview = await render(7, { reframeRequest: 2 });
+    await render(7, { focus: { ...focus, requestId: "job-6" } });
+    await act(async () => afterOverview.emit("load"));
+    assert.deepEqual(afterOverview.flights.map(flight => (flight as {center: number[]}).center), [[121.47, 31.23]]);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+test("a requested overview with no result bounds flies home on the existing map and honours reduced motion", async () => {
+  const host = dom.document.createElement("div"); dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const props: AtlasPrototypeProps = { mode: "global", basemap: null, buckets: [], reframeRequest: 0,
+    initialView: {center:[121.5,31.23],zoom:15,pitch:58,bearing:-23} };
+  try {
+    await act(async () => { root.render(h(MapLibrePrototype, props)); for (let i = 0; i < 4; i++) await nextTurn(); });
+    const map = instances.at(-1)!;
+    await act(async () => { map.emit("load"); flushCameraFrames(); });
+    map.center = {lng:121.5,lat:31.23};
+    map.zoom = 15;
+    const jumps = map.jumps.length, flights = map.flights.length;
+    await act(async () => root.render(h(MapLibrePrototype, {...props,reframeRequest:1})));
+    assert.equal(instances.at(-1),map);
+    assert.equal(map.flights.length,flights+1);
+    const flight = map.flights.at(-1) as {center:number[]; zoom:number; pitch:number; bearing:number; duration:number};
+    assert.deepEqual(flight.center,[105,28]);
+    assert.equal(flight.pitch,0); assert.equal(flight.bearing,0);
+    assert.ok(flight.zoom<4 && flight.duration>1600);
+    await act(async () => root.render(h(MapLibrePrototype, {...props,reframeRequest:1,buckets:[]})));
+    assert.equal(map.flights.length,flights+1);
+    reduced=true;
+    await act(async () => root.render(h(MapLibrePrototype, {...props,reframeRequest:2})));
+    assert.equal((map.flights.at(-1) as {duration:number}).duration,0);
+    assert.equal(map.jumps.length,jumps);
+  } finally { reduced=false; await act(async () => root.unmount()); host.remove(); }
+});
+
+test("one overview click during style loading supersedes the saved street view, exactly once", async () => {
+  const host = dom.document.createElement("div"); dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const cameraSession = {};
+  function App({ attempt }: { attempt: number }) {
+    const [request, setRequest] = React.useState(4);
+    return h(MapLibrePrototype, { key: attempt, mode: "global", basemap: null, buckets: [], cameraSession,
+      initialView: { center: [121.5, 31.23], zoom: 15, pitch: 58, bearing: -23 }, restoreInitialView: true,
+      framingKey: "empty|" + request, reframeRequest: request, onReturnToDistribution: () => setRequest(n => n + 1) });
+  }
+  async function mount(attempt: number) {
+    await act(async () => {
+      root.render(h(App, { attempt }));
+      for (let i = 0; i < 5; i++) await nextTurn();
+    });
+    return instances.at(-1)!;
+  }
+  try {
+    const map = await mount(1);
+    const overview = [...host.querySelectorAll("button")].find(b => b.textContent === "全景");
+    assert.ok(overview && !overview.hidden && !overview.disabled);
+    await act(async () => overview.click());
+    await act(async () => { map.emit("load"); flushCameraFrames(); });
+    assert.equal(instances.at(-1), map);
+    assert.equal(map.flights.length, 1);
+    const flight = map.flights[0] as { center: number[]; zoom: number };
+    assert.deepEqual(flight.center, [105, 28]);
+    assert.ok(flight.zoom < 4);
+    const reopened = await mount(2);
+    await act(async () => reopened.emit("load"));
+    assert.equal(reopened.flights.length, 0, "an already consumed request cannot replay on the next map");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+test("workspace accents and day/night changes repaint the same map, including changes before load and over satellite", async () => {
+  const { getWorkspaceTheme } = await import("../src/themes/workspace-theme.ts");
+  const host = dom.document.createElement("div"); dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLDivElement);
+  const props: AtlasPrototypeProps = { mode: "global", buckets: [], selectedRegionId: "CN" };
+  const render = async (workspaceThemeId: "atelier" | "plum" | "graphite" | "navy", theme: "light" | "dark") => {
+    await act(async () => {
+      root.render(h(MapLibrePrototype, { ...props, visual: { workspaceThemeId, theme, entrance: false } }));
+      for (let i = 0; i < 4; i++) await nextTurn();
+    });
+  };
+  try {
+    await render("atelier", "light");
+    const map = instances.at(-1)!;
+    const paint = (id: string, name: string) => [...map.paintProps].reverse().find(item => item.id === id && item.name === name)?.value;
+    const surface = () => host.querySelector("[data-atlas-renderer=maplibre]")?.getAttribute("data-surface-theme");
+    await render("plum", "dark");
+    await act(async () => { map.emit("load"); map.emit("render"); });
+    assert.equal(instances.at(-1), map);
+    assert.equal(paint("city-selection-ring", "circle-color"), getWorkspaceTheme("plum").dark.focus);
+    assert.equal(surface(), "dark");
+    const uploads = map.uploads, fits = map.fits;
+    await render("graphite", "dark");
+    assert.equal(paint("office-groups", "circle-color"), getWorkspaceTheme("graphite").dark.action);
+    await render("navy", "light");
+    assert.equal(surface(), "light");
+    assert.equal(paint("bucket-selection", "circle-color"), getWorkspaceTheme("navy").light.accent);
+    assert.equal(paint("admin-highlight-casing", "line-color"), getWorkspaceTheme("navy").light.canvas);
+    assert.ok(JSON.stringify(paint("bucket-cores", "circle-stroke-color")).includes(getWorkspaceTheme("navy").light.text));
+    assert.ok(JSON.stringify(paint("regions", "fill-color")).includes("CN"));
+    const satellite = [...host.querySelectorAll<HTMLButtonElement>(".atlas-map-layer-switcher button")].find(b => b.textContent?.includes("卫星"));
+    assert.ok(satellite);
+    await act(async () => satellite.click());
+    await render("atelier", "dark");
+    assert.equal(satellite.getAttribute("aria-pressed"), "true");
+    assert.equal(map.uploads, uploads);
+    assert.equal(map.fits, fits);
+    assert.equal(instances.at(-1), map);
+    props.basemap = null;
+    await render("plum", "light");
+    const offline = instances.at(-1)!;
+    assert.notEqual(offline, map);
+    await act(async () => { offline.emit("load"); offline.emit("render"); });
+    assert.equal([...offline.paintProps].reverse().find(entry => entry.id === "city-selection-ring" && entry.name === "circle-color")?.value,
+      getWorkspaceTheme("plum").light.focus);
+    assert.equal(host.querySelector(".atlas-map-layer-switcher"), null);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+test("offline 3D light and sky follow the global appearance without a new renderer", async () => {
+  const host = dom.document.createElement("div"); dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLDivElement);
+  const props: AtlasPrototypeProps = { mode: "domestic", buckets: [], basemap: null };
+  const render = async (theme: "light" | "dark") => {
+    await act(async () => {
+      root.render(h(MapLibrePrototype, { ...props, visual: { theme } }));
+      for (let i = 0; i < 4; i++) await nextTurn();
+    });
+  };
+  try {
+    await render("dark");
+    const map = instances.at(-1)!;
+    await act(async () => { map.emit("load"); map.emit("render"); });
+    const light = map.lights.at(-1), sky = map.skies.at(-1);
+    await render("light");
+    assert.notDeepEqual(map.lights.at(-1), light);
+    assert.notDeepEqual(map.skies.at(-1), sky);
+    await render("dark");
+    assert.deepEqual(map.lights.at(-1), light);
+    assert.deepEqual(map.skies.at(-1), sky);
+    assert.equal(instances.at(-1), map);
+  } finally { await act(async () => root.unmount()); host.remove(); }
 });

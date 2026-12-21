@@ -647,3 +647,16 @@ html[data-reduce-motion="true"] :is(.atlas-job-detail button, .atlas-job-detail-
   color: var(--ui-text, var(--color-ink));
   overflow-wrap: anywhere;
 }
+
+.atlas-office-context h3 { margin-bottom: 2px; overflow-wrap: anywhere; }
+.atlas-office-comparisons { display: grid; gap: 7px; margin: 10px 0; }
+.atlas-office-comparisons > div { display: grid; grid-template-columns: minmax(62px, auto) minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.atlas-office-comparisons dt, .atlas-office-neighbors small { color: var(--ui-text-muted, var(--color-ink-muted)); font-size: 11px; }
+.atlas-office-comparisons dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.atlas-office-comparisons dd small { display: block; color: var(--ui-text-muted, var(--color-ink-muted)); }
+.atlas-office-comparisons dd button { min-height: 24px; padding: 1px 7px; }
+.atlas-office-neighbors { margin: 7px 0; }
+.atlas-office-neighbors summary { cursor: pointer; font-weight: 600; }
+.atlas-office-neighbors ul { list-style: none; margin: 6px 0; padding: 0; }
+.atlas-office-neighbors li { display: flex; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
+.atlas-office-neighbors small { flex: none; }

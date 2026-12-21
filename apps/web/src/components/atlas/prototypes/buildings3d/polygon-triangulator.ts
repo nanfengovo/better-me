@@ -1,3 +1,4 @@
+import { Earcut } from "three/src/extras/Earcut.js";
 import { lngLatToMercatorXY } from "./mercator-camera-math";
 
 export function parseOptionalHexColor(raw: unknown): [number, number, number] | null {
@@ -69,128 +70,9 @@ export function prepareRing(
   return { points, areaM2: area };
 }
 
-export function computeBuildingSeed(mx: number, my: number, height: number, count: number): number {
-  const raw = Math.sin(mx * 0.137 + my * 0.293 + height * 1.71 + count * 0.53) * 43758.5453;
+export function computeBuildingSeed(longitude: number, latitude: number, height: number, count: number): number {
+  const raw = Math.sin(Math.round(longitude * 1e6) * 0.137 + Math.round(latitude * 1e6) * 0.293 + height * 1.71 + count * 0.53) * 43758.5453;
   return raw - Math.floor(raw);
-}
-
-function pointInRingMeters(px: number, py: number, pts: ProjectedRing["points"]): boolean {
-  let inside = false;
-  const n = pts.length;
-  for (let i = 0, j = n - 1; i < n; j = i++) {
-    const a = pts[i];
-    const b = pts[j];
-    if (!a || !b) continue;
-    const intersects = (a.my > py) !== (b.my > py)
-      && px < ((b.mx - a.mx) * (py - a.my)) / ((b.my - a.my) || 1e-12) + a.mx;
-    if (intersects) inside = !inside;
-  }
-  return inside;
-}
-
-function minDistToRingEdgesMeters(px: number, py: number, pts: ProjectedRing["points"]): number {
-  let minSq = Infinity;
-  const n = pts.length;
-  for (let i = 0; i < n; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % n];
-    if (!a || !b) continue;
-    const vx = b.mx - a.mx;
-    const vy = b.my - a.my;
-    const lenSq = vx * vx + vy * vy;
-    const t = lenSq > 1e-8 ? Math.max(0, Math.min(1, ((px - a.mx) * vx + (py - a.my) * vy) / lenSq)) : 0;
-    const dx = px - (a.mx + vx * t);
-    const dy = py - (a.my + vy * t);
-    const dSq = dx * dx + dy * dy;
-    if (dSq < minSq) minSq = dSq;
-  }
-  return Math.sqrt(minSq);
-}
-
-export function findInscribedRoofSite(
-  outer: ProjectedRing,
-  holes: ProjectedRing[],
-  minMx: number,
-  maxMx: number,
-  minMy: number,
-  maxMy: number,
-): { mx: number; my: number; radius: number } | null {
-  const spanX = maxMx - minMx;
-  const spanY = maxMy - minMy;
-  if (spanX < 8 || spanY < 8) return null;
-
-  const isInside = (x: number, y: number): boolean => {
-    if (!pointInRingMeters(x, y, outer.points)) return false;
-    for (const h of holes) {
-      if (pointInRingMeters(x, y, h.points)) return false;
-    }
-    return true;
-  };
-
-  const clearanceAt = (x: number, y: number): number => {
-    let minD = minDistToRingEdgesMeters(x, y, outer.points);
-    for (const h of holes) {
-      const hd = minDistToRingEdgesMeters(x, y, h.points);
-      if (hd < minD) minD = hd;
-    }
-    return minD;
-  };
-
-  let bestX = (minMx + maxMx) * 0.5;
-  let bestY = (minMy + maxMy) * 0.5;
-  let bestR = isInside(bestX, bestY) ? clearanceAt(bestX, bestY) : -1;
-
-  const steps = 5;
-  for (let gx = 1; gx <= steps; gx++) {
-    const x = minMx + (spanX * gx) / (steps + 1);
-    for (let gy = 1; gy <= steps; gy++) {
-      const y = minMy + (spanY * gy) / (steps + 1);
-      if (!isInside(x, y)) continue;
-      const r = clearanceAt(x, y);
-      if (r > bestR) {
-        bestR = r;
-        bestX = x;
-        bestY = y;
-      }
-    }
-  }
-  if (bestR <= 0) return null;
-
-  const fineStep = Math.min(spanX, spanY) / (steps * 2.5);
-  for (const dx of [-fineStep, 0, fineStep]) {
-    for (const dy of [-fineStep, 0, fineStep]) {
-      if (dx === 0 && dy === 0) continue;
-      const cx = bestX + dx;
-      const cy = bestY + dy;
-      if (!isInside(cx, cy)) continue;
-      const r = clearanceAt(cx, cy);
-      if (r > bestR) {
-        bestR = r;
-        bestX = cx;
-        bestY = cy;
-      }
-    }
-  }
-  return { mx: bestX, my: bestY, radius: bestR };
-}
-
-export function dominantOrientationAngle(pts: ProjectedRing["points"]): number {
-  let maxLenSq = 0;
-  let angle = 0;
-  const n = pts.length;
-  for (let i = 0; i < n; i++) {
-    const a = pts[i];
-    const b = pts[(i + 1) % n];
-    if (!a || !b) continue;
-    const ex = b.mx - a.mx;
-    const ey = b.my - a.my;
-    const lenSq = ex * ex + ey * ey;
-    if (lenSq > maxLenSq) {
-      maxLenSq = lenSq;
-      angle = Math.atan2(ey, ex);
-    }
-  }
-  return angle;
 }
 
 export class Float32Builder {
@@ -264,18 +146,7 @@ function cross2D(ax: number, ay: number, bx: number, by: number, cx: number, cy:
   return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 }
 
-function pointInTriStrict(
-  ax: number, ay: number, bx: number, by: number, cx: number, cy: number, px: number, py: number,
-): boolean {
-  const c1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
-  if (c1 < -1e-9) return false;
-  const c2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
-  if (c2 < -1e-9) return false;
-  const c3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
-  return c3 >= -1e-9;
-}
-
-/** Fast zero-dep 2D polygon triangulation supporting convex quads and rings with courtyard holes. */
+/** Keep the common triangle and convex-quad paths allocation-free. Earcut preserves concavities and courtyard holes. */
 export function triangulatePolygonMeters(
   outerPts: RingPt[],
   holes: ProjectedRing[],
@@ -297,138 +168,13 @@ export function triangulatePolygonMeters(
     }
   }
 
-  const allPts: RingPt[] = outerPts.slice();
-  const poly: number[] = new Array(outerLen);
-  for (let i = 0; i < outerLen; i++) poly[i] = i;
-
-  if (holes.length > 0) {
-    const holeEntries = holes.map((hole) => {
-      const start = allPts.length;
-      const hPts = hole.points;
-      let maxOffset = 0;
-      let maxX = -Infinity;
-      for (let i = 0; i < hPts.length; i++) {
-        const pt = hPts[i]!;
-        allPts.push(pt);
-        if (pt.mx > maxX) {
-          maxX = pt.mx;
-          maxOffset = i;
-        }
-      }
-      return { start, len: hPts.length, maxIdx: start + maxOffset, maxX };
-    });
-    holeEntries.sort((a, b) => b.maxX - a.maxX);
-
-    for (const hole of holeEntries) {
-      const m = allPts[hole.maxIdx]!;
-      let bestRayX = Infinity;
-      let bestEdgeVertexPolyPos = -1;
-
-      for (let i = 0; i < poly.length; i++) {
-        const ai = poly[i]!;
-        const bi = poly[(i + 1) % poly.length]!;
-        const a = allPts[ai]!;
-        const b = allPts[bi]!;
-        if (a.my > m.my && b.my > m.my) continue;
-        if (a.my < m.my && b.my < m.my) continue;
-        const dy = b.my - a.my;
-        let xInt: number;
-        if (Math.abs(dy) < 1e-12) {
-          if (a.mx < m.mx - 1e-9 && b.mx < m.mx - 1e-9) continue;
-          xInt = Math.max(m.mx, Math.min(a.mx, b.mx));
-        } else {
-          xInt = a.mx + ((m.my - a.my) * (b.mx - a.mx)) / dy;
-          if (xInt < m.mx - 1e-9) continue;
-        }
-        if (xInt < bestRayX) {
-          bestRayX = xInt;
-          bestEdgeVertexPolyPos = a.mx >= b.mx ? i : (i + 1) % poly.length;
-        }
-      }
-
-      if (bestEdgeVertexPolyPos < 0) continue;
-      let visiblePos = bestEdgeVertexPolyPos;
-      const pEnd = allPts[poly[visiblePos]!]!;
-      let minSlope = Math.abs(pEnd.my - m.my) / Math.max(1e-9, pEnd.mx - m.mx);
-
-      for (let i = 0; i < poly.length; i++) {
-        if (i === bestEdgeVertexPolyPos) continue;
-        const r = allPts[poly[i]!]!;
-        if (r.mx < m.mx - 1e-9) continue;
-        const insideRayTri = pEnd.my >= m.my
-          ? pointInTriStrict(m.mx, m.my, bestRayX, m.my, pEnd.mx, pEnd.my, r.mx, r.my)
-          : pointInTriStrict(m.mx, m.my, pEnd.mx, pEnd.my, bestRayX, m.my, r.mx, r.my);
-        if (!insideRayTri) continue;
-        if (r.mx === pEnd.mx && r.my === pEnd.my) continue;
-        const slope = Math.abs(r.my - m.my) / Math.max(1e-9, r.mx - m.mx);
-        if (slope < minSlope) {
-          minSlope = slope;
-          visiblePos = i;
-        }
-      }
-
-      const vIdx = poly[visiblePos]!;
-      const localMax = hole.maxIdx - hole.start;
-      const bridge: number[] = [];
-      for (let k = 0; k <= hole.len; k++) {
-        bridge.push(hole.start + ((localMax + k) % hole.len));
-      }
-      bridge.push(vIdx);
-      poly.splice(visiblePos + 1, 0, ...bridge);
-    }
+  const allPts = outerPts.slice();
+  const offsets: number[] = [];
+  for (const hole of holes) {
+    offsets.push(allPts.length);
+    for (const pt of hole.points) allPts.push(pt);
   }
-
-  const indices: number[] = [];
-  let guard = 0;
-  const maxSteps = Math.max(32, poly.length * poly.length + 16);
-  let i = 0;
-  while (poly.length >= 3 && guard < maxSteps) {
-    guard++;
-    const n = poly.length;
-    i = i % n;
-    const prevPos = (i - 1 + n) % n;
-    const nextPos = (i + 1) % n;
-    const ia = poly[prevPos]!;
-    const ib = poly[i]!;
-    const ic = poly[nextPos]!;
-    if (ia === ic) {
-      poly.splice(Math.max(i, nextPos), 1);
-      poly.splice(Math.min(i, nextPos), 1);
-      i = Math.max(0, prevPos);
-      continue;
-    }
-    const pa = allPts[ia]!;
-    const pb = allPts[ib]!;
-    const pc = allPts[ic]!;
-    const area2 = cross2D(pa.mx, pa.my, pb.mx, pb.my, pc.mx, pc.my);
-    if (area2 < 1e-8) {
-      if (area2 > -1e-8 && n > 3) {
-        poly.splice(i, 1);
-        i = prevPos % (n - 1);
-        continue;
-      }
-      i++;
-      continue;
-    }
-
-    let containsPoint = false;
-    for (let j = 0; j < n; j++) {
-      if (j === prevPos || j === i || j === nextPos) continue;
-      const idx = poly[j]!;
-      if (idx === ia || idx === ib || idx === ic) continue;
-      const pt = allPts[idx]!;
-      if (pointInTriStrict(pa.mx, pa.my, pb.mx, pb.my, pc.mx, pc.my, pt.mx, pt.my)) {
-        containsPoint = true;
-        break;
-      }
-    }
-    if (!containsPoint) {
-      indices.push(ia, ib, ic);
-      poly.splice(i, 1);
-      i = prevPos % (n - 1);
-    } else {
-      i++;
-    }
-  }
-  return { allPts, indices };
+  const coords: number[] = [];
+  for (const pt of allPts) coords.push(pt.mx, pt.my);
+  return { allPts, indices: Earcut.triangulate(coords, offsets) };
 }

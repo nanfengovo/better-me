@@ -1,3 +1,4 @@
+import type { WorkspaceThemeId } from "../../../themes/workspace-theme";
 import type { CSSProperties } from "react";
 import type {
   CommuteRouteQuote,
@@ -8,6 +9,7 @@ import type {
   SweetSpotZone,
 } from "@better-me/opportunities";
 import type { AtlasBasemapConfig } from "./basemaps";
+import type { AtlasCameraSession } from "./camera-session";
 import type { AtlasMapFocus } from "../map-focus";
 import type { AdminBoundaryHighlight } from "../admin-boundary-service";
 import type { AtlasMapGeometry } from "./map-performance";
@@ -35,6 +37,10 @@ export type AtlasPrototypeProps = {
   mode: AtlasMode;
   buckets: readonly MapBucket[];
   cityReferences?: readonly MapBucket[];
+  selectedCityId?: string;
+  highlightedJobId?: string;
+  onPreviewCities?: (cities?: readonly MapBucket[]) => void;
+  onReturnToDistribution?: () => void;
   onSelectCityReference?: (id: string) => void;
   /** Same-version compute projection, never synthesized coordinates. */
   geometry?: AtlasMapGeometry;
@@ -84,6 +90,8 @@ export type AtlasPrototypeProps = {
   initialView?: AtlasCamera;
   /** A renderer switch within the same query retains the already-framed camera. */
   restoreInitialView?: boolean;
+  /** Shared by the viewport's mounted renderer and its successor for a camera handoff. */
+  cameraSession?: AtlasCameraSession;
   onViewChange?: (view: AtlasCamera & { bounds: [west: number, south: number, east: number, north: number] }) => void;
   onPick?: (bucket: MapBucket) => void;
   /** Called after a real map interaction selects an address, so the host can open its first matching job. */
@@ -108,6 +116,7 @@ export type AtlasPrototypeProps = {
   style?: CSSProperties;
   visual?: {
     theme?: "light" | "dark";
+    workspaceThemeId?: WorkspaceThemeId;
     pedestal?: boolean;
     entrance?: boolean;
     autoRotate?: boolean;
@@ -129,7 +138,12 @@ export type BoundaryProperties = {
 };
 export type BoundaryFeature = { type: "Feature"; id: string; properties: BoundaryProperties; geometry: BoundaryGeometry };
 export type BoundaryCollection = { type: "FeatureCollection"; features: BoundaryFeature[] };
-export type PrototypeHandle = { update: (props: AtlasPrototypeProps) => void; fit: (bounds?: AtlasPrototypeProps["bounds"]) => void; focus?: (target: NonNullable<AtlasPrototypeProps["focus"]>) => void; dispose: () => void };
+export type PrototypeHandle = {
+  update: (props: AtlasPrototypeProps) => void;
+  fit: (bounds?: AtlasPrototypeProps["bounds"]) => void;
+  syncFocus: (props: AtlasPrototypeProps) => void;
+  dispose: () => void;
+};
 
 export const NATURAL_EARTH_CREDIT = "Made with Natural Earth · 概略边界";
 export const CHINA_BOUNDS = [73.602256, 15.775377, 134.772579, 53.569444] as const;

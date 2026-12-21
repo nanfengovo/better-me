@@ -3,9 +3,10 @@ import { Crosshair, Minus, Plus, X } from "lucide-react";
 import { activeMapFocus, mapFocusCameraOptions, mapFocusCompactPrecisionLabel } from "./map-focus";
 import { frameSearchMap } from "./map-frame";
 import { mapBucketPrecisionLabel, mappableOfficeBuckets } from "./prototypes/map-performance";
-import { loadBoundary, NATURAL_EARTH_CREDIT, validBuckets, type AtlasPrototypeProps, type BoundaryFeature } from "./prototypes/types";
+import { loadBoundary, NATURAL_EARTH_CREDIT, type AtlasPrototypeProps, type BoundaryFeature } from "./prototypes/types";
 import { frameOverview, groupOverviewPoints, moveOverview, overviewPath, pixelsPerDegree, projectY, unprojectY,
   zoomOverview, type OverviewPoint, type OverviewView } from "./svg-overview";
+import { mappableCities, matchesCity } from "./city-distribution";
 import "./svg-overview.css";
 
 const MapShapes = memo(function MapShapes({ features, selected }: { features: BoundaryFeature[]; selected?: string }) {
@@ -50,7 +51,7 @@ export function AtlasSvgOverview(props: AtlasPrototypeProps & { dataState?: "loa
 
   const { points, frame } = useMemo(() => {
     const offices = mappableOfficeBuckets(props.buckets);
-    const cities = validBuckets(props.cityReferences ?? []);
+    const cities = mappableCities(props.cityReferences);
     const project = (bucket: OverviewPoint["bucket"], city: boolean) =>
       ({ bucket, city, x: bucket.longitude, y: projectY(bucket.latitude) });
     return {
@@ -150,10 +151,17 @@ export function AtlasSvgOverview(props: AtlasPrototypeProps & { dataState?: "loa
       <div className="atlas-svg-grid" style={{ backgroundSize: `${grid}px ${grid}px`, backgroundPosition: `${originX % grid}px ${originY % grid}px` }} />
       {positions.map(group => {
         const point = group.points[0]!, count = group.points.length;
-        const selected = group.points.some(p => p.bucket.id === props.selectedBucketId);
+        const selected = group.points.some(({ bucket, city }) =>
+          city ? bucket.id === props.selectedCityId : bucket.id === props.selectedBucketId);
+        const job = props.highlightedJobId || props.selectedJobId;
+        const highlighted = job && group.points.some(({ bucket, city }) =>
+          city ? matchesCity(bucket, undefined, job) : bucket.jobIds.includes(job));
+        const preview = () => props.onPreviewCities?.(group.points.filter(p => p.city).map(p => p.bucket));
+        const clear = () => props.onPreviewCities?.();
         const label = count === 1 ? describe(point) : `${count} 个位置，展开选择`;
         return <button key={point.bucket.id + ":" + point.city} data-atlas-pin={count > 1 ? "cluster" : point.city ? "city" : "office"}
-          type="button" title={label} aria-label={label} aria-pressed={selected}
+          type="button" title={label} aria-label={label} aria-pressed={selected} data-highlighted={highlighted || undefined}
+          onMouseEnter={preview} onFocus={preview} onMouseLeave={clear} onBlur={clear}
           style={{ left: group.x, top: group.y }}
           onClick={event => {
             if (count === 1) { choose(point); return; }

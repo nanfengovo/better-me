@@ -9,12 +9,11 @@ export type SceneMarker = {
   bucketIds: string[];
   jobCount: number;
   coordinateCount: number;
-  color: string;
+  color?: string;
   label: string;
 };
 
 const exactZoom = 15;
-const defaultColor = "#3a9e85";
 
 /** A little hysteresis avoids rebuilding marker groups at a camera zoom boundary. */
 export function sceneDetailForZoom(zoom: number, previous?: SceneDetail): SceneDetail {
@@ -54,7 +53,7 @@ export function sceneMarkers(buckets: readonly MapBucket[], detail: SceneDetail 
     const distance = cellSize
       ? (normalizedLongitude - ((x + .5) * cellSize - 180)) ** 2 + (latitude - ((y + .5) * cellSize - 90)) ** 2
       : 0;
-    const color = bucket.categories.find(category => /^#[a-f\d]{6}$/i.test(category.color))?.color ?? defaultColor;
+    const color = bucket.categories.find(category => /^#[a-f\d]{6}$/i.test(category.color))?.color;
     let group = groups.get(cell);
     if (!group) {
       group = {
@@ -65,7 +64,7 @@ export function sceneMarkers(buckets: readonly MapBucket[], detail: SceneDetail 
     }
     const { marker } = group;
     marker.bucketIds.push(bucket.id);
-    if (marker.color !== color) marker.color = defaultColor;
+    if (marker.color !== color) marker.color = undefined;
     if (distance < group.anchorDistance || (distance === group.anchorDistance && coordinate < `${marker.longitude},${marker.latitude}`)) {
       marker.longitude = longitude; marker.latitude = latitude; marker.label = bucket.label;
       group.anchorDistance = distance;

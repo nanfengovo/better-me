@@ -1,41 +1,43 @@
 import * as C from "cesium";
+import { getWorkspaceTheme, type WorkspacePalette } from "../../../themes/workspace-theme";
+import { createSceneSymbols } from "./scene-symbols";
+import { attachCityLayer } from "./city-layer";
+import type { MapBucket } from "@better-me/opportunities";
 import type { AtlasPrototypeProps } from "../prototypes/types";
 import { loadBoundary } from "../prototypes/types";
 import { ATLAS_BASEMAPS, attributionHtml } from "../prototypes/basemaps";
 import { haversineDistanceMeters } from "../prototypes/user-location";
 import { activeMapFocus } from "../map-focus";
+import { takeCameraRequests } from "../prototypes/camera-session";
 import { createSceneReconciler, isSceneOffice, sceneDetailForZoom, type SceneDetail, type SceneMarker } from "./scene-model";
 import { boundaryRings } from "./boundary-lines";
-import { SCENE_QUALITY, describeSceneFailure, heightToZoom, validateSceneSource, zoomToHeight, type SceneFailure, type SceneQuality, type SceneSource, type SceneSurface, type SceneSurfaceStatus } from "./config";
+import { SCENE_QUALITY, describeSceneFailure, globeOverviewRange, heightToZoom, validateSceneSource, zoomToHeight, type SceneFailure, type SceneQuality, type SceneSource, type SceneSurface, type SceneSurfaceStatus } from "./config";
 
 export type NativeSceneCamera = { position: C.Cartesian3; heading: number; pitch: number; roll: number };
 export type SceneStatus = { phase: "loading" | "ready" | "error"; rootRequests: number; failure?: SceneFailure; tiles?: { pending: number; processing: number; visible: boolean } };
 export type SceneStats = { detail: SceneDetail; markers: number; coordinates: number; nearby: number; canScan: boolean };
 export type CesiumAtlasHandle = { update: (props: AtlasPrototypeProps) => void; source: (source: SceneSource) => void; surface: (surface: SceneSurface) => void; quality: (quality: SceneQuality) => void; navigate: (action: "in" | "out" | "north" | "overhead" | "tilt") => void; fitBuckets: (ids: readonly string[]) => void; scanViewport: () => void; dispose: () => void };
-type Callbacks = { status: (status: SceneStatus) => void; pick: (ids: string[]) => void; camera: (view: NativeSceneCamera) => void; stats?: (stats: SceneStats) => void; surfaceStatus?: (status: SceneSurfaceStatus) => void; initialCamera?: NativeSceneCamera };
-const markerImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="13" fill="white" fill-opacity=".95"/><circle cx="16" cy="16" r="9" fill="white"/><circle cx="16" cy="16" r="3" fill="#123c32"/></svg>')}`;
-const nearbyImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><path d="M18 2 34 18 18 34 2 18Z" fill="white" stroke="#f4e7be" stroke-width="2"/><path d="M12 24V12h12v12ZM16 15v3m4-3v3m-4 3v2m4-2v2" stroke="#4a391b" stroke-width="1.5" fill="none"/></svg>')}`;
-const radarImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><circle cx="18" cy="18" r="15" stroke="#c3e8ff" stroke-width="2" fill="#307aa340"/><circle cx="18" cy="18" r="8" stroke="#c3e8ff" stroke-width="2" fill="#307aa3"/><circle cx="18" cy="18" r="2" fill="white"/></svg>')}`;
-const housingImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><circle cx="18" cy="18" r="15" fill="white" stroke="#fb7185" stroke-width="2.5"/><path d="M10 18.5 18 11l8 7.5v8a1 1 0 0 1-1 1h-4.5v-5h-5v5H11a1 1 0 0 1-1-1z" fill="#f97316"/></svg>')}`;
-const sweetSpotImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="38" height="38"><circle cx="19" cy="19" r="16" fill="#fef3c7" fill-opacity=".28" stroke="#fbbf24" stroke-width="2.2"/><path d="M19 8.5 21.9 14.8l6.9.8-5.1 4.7 1.4 6.8L19 23.8l-6.1 3.3 1.4-6.8-5.1-4.7 6.9-.8z" fill="#fbbf24" stroke="#ffffff" stroke-width="1.2"/></svg>')}`;
-const anchorImage = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><circle cx="18" cy="18" r="15" fill="#e0f2fe" stroke="#0284c7" stroke-width="2.6"/><circle cx="18" cy="18" r="7" fill="#0284c7"/><circle cx="18" cy="18" r="2.8" fill="white"/></svg>')}`;
-function anchorKindColor(kind: string) {
-  if (kind === "rental-candidate") return "#F59E0B";
-  if (kind === "partner-work") return "#A855F7";
-  if (kind === "custom") return "#14B8A6";
-  return "#38BDF8";
+type Callbacks = { chooseCities?: (cities: MapBucket[]) => void; status: (status: SceneStatus) => void; pick: (ids: string[]) => void; camera: (view: NativeSceneCamera) => void; stats?: (stats: SceneStats) => void; surfaceStatus?: (status: SceneSurfaceStatus) => void; initialCamera?: NativeSceneCamera };
+function scenePalette(visual: AtlasPrototypeProps["visual"]) {
+  return getWorkspaceTheme(visual?.workspaceThemeId)[visual?.theme ?? "dark"];
 }
-function routeModeColor(mode: NonNullable<NonNullable<AtlasPrototypeProps["commuteOverlay"]>["activeRoute"]>["mode"]) {
-  if (mode === "cycling") return "#10B981";
-  if (mode === "driving") return "#6366F1";
-  if (mode === "walking") return "#64748B";
-  return "#0EA5E9";
+function anchorKindColor(kind: string, colors: WorkspacePalette) {
+  if (kind === "rental-candidate") return colors.warning;
+  if (kind === "partner-work") return colors.accent;
+  if (kind === "custom") return colors.textSecondary;
+  return colors.info;
 }
-function housingStatusColor(status: string) {
-  if (status === "signed") return "#10B981";
-  if (status === "visited") return "#F59E0B";
-  if (status === "eliminated") return "#94A3B8";
-  return "#EC4899";
+function routeModeColor(mode: NonNullable<NonNullable<AtlasPrototypeProps["commuteOverlay"]>["activeRoute"]>["mode"], colors: WorkspacePalette) {
+  if (mode === "cycling") return colors.accent;
+  if (mode === "driving") return colors.action;
+  if (mode === "walking") return colors.textMuted;
+  return colors.info;
+}
+function housingStatusColor(status: string, colors: WorkspacePalette) {
+  if (status === "signed") return colors.accent;
+  if (status === "visited") return colors.warning;
+  if (status === "eliminated") return colors.textMuted;
+  return colors.danger;
 }
 function validPosition(latitude: number, longitude: number) {
   return Number.isFinite(latitude) && Number.isFinite(longitude) && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
@@ -47,7 +49,7 @@ function countMarkerImage(count: number) {
   const label = count > 999 ? "999+" : String(count);
   const cached = countMarkerImageCache.get(label);
   if (cached) return cached;
-  const uri = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="29" fill="#163f38" fill-opacity=".94" stroke="#d2f4e9" stroke-width="3"/><circle cx="32" cy="32" r="24" fill="none" stroke="#77c3ae" stroke-opacity=".65" stroke-width="1.5"/><text x="32" y="34" dominant-baseline="middle" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="${label.length > 3 ? 19 : 24}" fill="white">${label}</text></svg>`)}`;
+  const uri = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><circle cx="32" cy="32" r="29" fill="white" stroke="#191919" stroke-width="3"/><circle cx="32" cy="32" r="24" fill="none" stroke="#292929" stroke-opacity=".45" stroke-width="1.5"/><text x="32" y="34" dominant-baseline="middle" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="${label.length > 3 ? 19 : 24}" fill="#111111">${label}</text></svg>`)}`;
   if (countMarkerImageCache.size >= MAX_COUNT_MARKER_CACHE) {
     const oldestKey = countMarkerImageCache.keys().next().value;
     if (oldestKey !== undefined) countMarkerImageCache.delete(oldestKey);
@@ -67,24 +69,38 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   const { scene, camera } = viewer;
   const cleanup: Array<() => void> = [];
   try {
-  scene.globe.baseColor = C.Color.fromCssColorString("#0e3547");
-  scene.globe.enableLighting = false;
+  let colors = scenePalette(initial.visual);
+  let symbols = createSceneSymbols(colors);
+  const boundaryInk = new C.ConstantProperty();
+  const boundaryMaterial = new C.ColorMaterialProperty(boundaryInk);
+  let groupInk = new C.Color();
+  function paintGlobe() {
+    scene.backgroundColor = C.Color.fromCssColorString(colors.canvas);
+    scene.globe.baseColor = C.Color.lerp(C.Color.fromCssColorString(colors.rail), C.Color.fromCssColorString(colors.accent), .26, new C.Color());
+    boundaryInk.setValue(C.Color.fromCssColorString(colors.railMarker).withAlpha(.50));
+    // One neutral texture per count stays in the atlas across theme changes.
+    groupInk = C.Color.lerp(C.Color.fromCssColorString(colors.accent), C.Color.fromCssColorString(colors.railMarker), .62, new C.Color());
+  }
+  paintGlobe();
+  // A fixed diffuse key keeps all hemispheres legible without a real-time night side.
+  scene.globe.enableLighting = true;
+  scene.globe.lambertDiffuseMultiplier = 0.68;
+  scene.light = new C.DirectionalLight({ direction: new C.Cartesian3(-0.22, -0.62, -0.75), intensity: 1.6 });
   scene.globe.showGroundAtmosphere = true;
-  scene.globe.atmosphereLightIntensity = 12.5;
+  scene.globe.atmosphereLightIntensity = 8.8;
   scene.globe.tileCacheSize = 256;
   scene.globe.preloadSiblings = true;
   if (scene.skyAtmosphere) {
     scene.skyAtmosphere.show = true;
     scene.skyAtmosphere.hueShift = -0.02;
-    scene.skyAtmosphere.saturationShift = 0.12;
-    scene.skyAtmosphere.brightnessShift = 0.04;
+    scene.skyAtmosphere.saturationShift = 0.04;
+    scene.skyAtmosphere.brightnessShift = -0.05;
   }
   if (scene.fog) {
     scene.fog.enabled = true;
     scene.fog.density = 0.00015;
   }
   if (scene.postProcessStages?.fxaa) scene.postProcessStages.fxaa.enabled = false;
-  scene.backgroundColor = C.Color.fromCssColorString("#07131f");
   scene.screenSpaceCameraController.minimumZoomDistance = 40;
   scene.screenSpaceCameraController.maximumZoomDistance = 30_000_000;
   scene.screenSpaceCameraController.zoomFactor = 7.5;
@@ -102,6 +118,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   const anchorPoints = new Map<string, C.Billboard>();
   let commutePolylines: C.PolylineCollection | undefined;
   let isochronePolylines: C.PolylineCollection | undefined;
+  const uncoloredIsochrones: C.Polyline[] = [];
   let lastCommuteOverlay: AtlasPrototypeProps["commuteOverlay"] | undefined;
   cleanup.push(() => {
     for (const point of housingPoints.values()) billboards.remove(point);
@@ -128,9 +145,10 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   let highlightInput: AtlasPrototypeProps["adminBoundary"];
   let highlightGeneration = 0, sourceGeneration = 0, rootRequests = 0;
   let customCredit: C.Credit | undefined;
-  let framed: string | undefined, hasFramed = false, focusId: string | undefined;
+  const cameraSession = initial.cameraSession ?? {};
+  let hasFramed = Boolean(callbacks.initialCamera || initial.initialView);
+  let framed = hasFramed ? initial.framingKey : undefined;
   let pickedMarker: string | undefined;
-  let lastTheme: string | undefined;
   let resetRevision = initial.resetRevision;
   let boundaryMode: string | undefined;
   let boundaryAbort: AbortController | undefined;
@@ -139,7 +157,6 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   let surface: SceneSurface = "local";
   let streetLayer: C.ImageryLayer | undefined, streetCleanup: (() => void) | undefined, streetFailed = false;
   const nativeView = callbacks.initialCamera;
-  let restored = Boolean(nativeView || initial.initialView);
   const requestRender = () => { if (!disposed) scene.requestRender(); };
   const status = (phase: SceneStatus["phase"], failure?: SceneFailure) => { if (!disposed && (!renderFailed || phase === "error")) callbacks.status({ phase, rootRequests, ...(failure ? { failure } : {}), ...(tilesProgress ? { tiles: { ...tilesProgress } } : {}) }); };
 
@@ -160,30 +177,34 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     if (id && points.has(id)) points.get(id)!.scale = 1.45;
     pickedMarker = id;
   }
+  function paintOffice(point: C.Billboard, marker: SceneMarker) {
+    const counted = marker.coordinateCount > 1 || marker.jobCount > 1;
+    const image = counted ? countMarkerImage(marker.jobCount) : symbols("office", marker.color ?? colors.accent);
+    const tint = counted ? groupInk : C.Color.WHITE;
+    if (point.image !== image) point.image = image;
+    if (!C.Color.equals(point.color, tint)) point.color = tint;
+  }
   const reconcile = createSceneReconciler({
     upsert(marker: SceneMarker) {
       const counted = marker.coordinateCount > 1 || marker.jobCount > 1;
-      const image = counted ? countMarkerImage(marker.jobCount) : markerImage;
       const size = counted ? 37 : 23;
       const position = C.Cartesian3.fromDegrees(marker.longitude, marker.latitude);
-      const nextColor = counted ? C.Color.WHITE : C.Color.fromCssColorString(marker.color);
       let point = points.get(marker.id);
       if (!point) {
-        point = billboards.add({ id: { atlasMarker: marker.id }, image,
+        point = billboards.add({ id: { atlasMarker: marker.id },
           position,
           heightReference: activeHeightReference(), width: size, height: size,
-          color: nextColor,
           scaleByDistance: new C.NearFarScalar(150, 1.12, 24_000_000, .82),
           pixelOffset: new C.Cartesian2(0, -4), verticalOrigin: C.VerticalOrigin.BOTTOM,
         });
         points.set(marker.id, point);
+        paintOffice(point, marker);
         return;
       }
       if (!C.Cartesian3.equals(point.position, position)) point.position = position;
-      if (point.image !== image) point.image = image;
+      paintOffice(point, marker);
       if (point.width !== size) point.width = size;
       if (point.height !== size) point.height = size;
-      if (!point.color || !C.Color.equals(point.color, nextColor)) point.color = nextColor;
     },
     remove(id) { const point = points.get(id); if (point) billboards.remove(point); points.delete(id); },
     select: setSelected, render: requestRender,
@@ -194,13 +215,12 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   let radarKey: string | undefined;
   let nearbySelection: string | undefined;
   let radarVisible = false, radarPoint: C.Billboard | undefined, canScan = false;
-  let nearbyFocusId: string | undefined;
   let stats: SceneStats | undefined;
-  function syncNearby() {
+  function syncNearby(paletteChanged: boolean) {
     const visible = detail === "exact" || (typeof detail === "number" && detail >= 10);
     const radarInput = props.radarCenter;
     const nextRadarKey = radarInput ? `${radarInput.longitude},${radarInput.latitude}` : undefined;
-    if (visible === radarVisible && nearbyInput === props.nearbyCompanies && radarKey === nextRadarKey && nearbySelection === props.selectedNearbyCompanyId) return;
+    if (!paletteChanged && visible === radarVisible && nearbyInput === props.nearbyCompanies && radarKey === nextRadarKey && nearbySelection === props.selectedNearbyCompanyId) return;
     radarVisible = visible; nearbyInput = props.nearbyCompanies; radarKey = nextRadarKey; nearbySelection = props.selectedNearbyCompanyId;
     const companies = visible ? (nearbyInput ?? []).filter(company => validPosition(company.latitude, company.longitude)) : [];
     const nextIds = new Set(companies.map(company => company.id));
@@ -208,30 +228,55 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     for (const company of companies) {
       let point = nearbyPoints.get(company.id);
       const position = C.Cartesian3.fromDegrees(company.longitude, company.latitude);
-      const nextColor = C.Color.fromCssColorString(/^#[a-f\d]{6}$/i.test(company.ownershipColor) ? company.ownershipColor : "#d5ad65");
+      const image = symbols("nearby", /^#[a-f\d]{6}$/i.test(company.ownershipColor) ? company.ownershipColor : colors.warning);
       const nextScale = company.id === nearbySelection ? 1.45 : 1;
       if (!point) {
-        point = billboards.add({ id: { atlasNearbyCompany: company.id }, image: nearbyImage, position,
+        point = billboards.add({ id: { atlasNearbyCompany: company.id }, image, position,
           heightReference: activeHeightReference(), width: 25, height: 25,
-          color: nextColor, scale: nextScale,
+          scale: nextScale,
           verticalOrigin: C.VerticalOrigin.BOTTOM, pixelOffset: new C.Cartesian2(0, -3) });
         nearbyPoints.set(company.id, point);
       } else {
         if (!C.Cartesian3.equals(point.position, position)) point.position = position;
-        if (!point.color || !C.Color.equals(point.color, nextColor)) point.color = nextColor;
+        if (point.image !== image) point.image = image;
         if (point.scale !== nextScale) point.scale = nextScale;
       }
     }
     if (visible && radarInput && validPosition(radarInput.latitude, radarInput.longitude)) {
       const position = C.Cartesian3.fromDegrees(radarInput.longitude, radarInput.latitude);
-      if (!radarPoint) radarPoint = billboards.add({ image: radarImage, position, width: 29, height: 29, heightReference: activeHeightReference() });
-      else if (!C.Cartesian3.equals(radarPoint.position, position)) radarPoint.position = position;
+      const image = symbols("radar", colors.info);
+      if (!radarPoint) radarPoint = billboards.add({ image, position, width: 29, height: 29, heightReference: activeHeightReference() });
+      else {
+        if (!C.Cartesian3.equals(radarPoint.position, position)) radarPoint.position = position;
+        if (radarPoint.image !== image) radarPoint.image = image;
+      }
     } else if (radarPoint) { billboards.remove(radarPoint); radarPoint = undefined; }
     requestRender();
   }
-  function syncCommuteOverlay() {
+  function paintCommuteOverlay(overlay: AtlasPrototypeProps["commuteOverlay"]) {
+    for (const item of overlay?.housingCandidates ?? []) {
+      const point = housingPoints.get(item.id);
+      if (point) point.image = symbols("housing", housingStatusColor(item.status, colors));
+    }
+    for (const zone of overlay?.sweetSpots ?? []) {
+      const point = sweetSpotPoints.get(zone.id);
+      if (point) point.image = symbols("sweetSpot", zone.withinTargetLimit ? colors.accent : colors.warning);
+    }
+    for (const item of overlay?.anchors ?? []) {
+      const point = anchorPoints.get(item.id);
+      if (point) point.image = symbols("anchor", anchorKindColor(item.kind, colors));
+    }
+    if (overlay?.activeRoute && commutePolylines?.length) {
+      commutePolylines.get(0).material.uniforms.color = C.Color.fromCssColorString(routeModeColor(overlay.activeRoute.mode, colors));
+    }
+    for (const line of uncoloredIsochrones) line.material.uniforms.color = C.Color.fromCssColorString(colors.info).withAlpha(0.85);
+  }
+  function syncCommuteOverlay(paletteChanged: boolean) {
     const overlay = props.commuteOverlay;
-    if (overlay === lastCommuteOverlay) return;
+    if (overlay === lastCommuteOverlay) {
+      if (paletteChanged) paintCommuteOverlay(overlay);
+      return;
+    }
     lastCommuteOverlay = overlay;
 
     const route = overlay?.activeRoute;
@@ -248,7 +293,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
         positions: C.Cartesian3.fromDegreesArrayHeights(flatDegrees),
         width: 4,
         material: C.Material.fromType("Color", {
-          color: C.Color.fromCssColorString(routeModeColor(route.mode)),
+          color: C.Color.fromCssColorString(routeModeColor(route.mode, colors)),
         }),
       });
     } else if (commutePolylines) {
@@ -272,7 +317,6 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       if (!point) {
         point = billboards.add({
           id: { atlasHousingCandidate: item.id },
-          image: housingImage,
           position,
           heightReference: activeHeightReference(),
           width: 26,
@@ -284,7 +328,6 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       } else if (!C.Cartesian3.equals(point.position, position)) {
         point.position = position;
       }
-      point.color = C.Color.fromCssColorString(housingStatusColor(item.status));
       point.scale = item.id === overlay?.selectedHousingId ? 1.4 : 1;
     }
 
@@ -304,7 +347,6 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       if (!point) {
         point = billboards.add({
           id: { atlasSweetSpot: zone.id },
-          image: sweetSpotImage,
           position,
           heightReference: activeHeightReference(),
           width: 28,
@@ -315,7 +357,6 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       } else if (!C.Cartesian3.equals(point.position, position)) {
         point.position = position;
       }
-      point.color = C.Color.fromCssColorString(zone.withinTargetLimit ? "#FBBF24" : "#F59E0B");
       point.scale = zone.id === overlay?.selectedSweetSpotId ? 1.4 : 1;
     }
 
@@ -335,7 +376,6 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       if (!point) {
         point = billboards.add({
           id: { atlasPersonalAnchor: item.id },
-          image: anchorImage,
           position,
           heightReference: activeHeightReference(),
           width: 26,
@@ -346,11 +386,11 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       } else if (!C.Cartesian3.equals(point.position, position)) {
         point.position = position;
       }
-      point.color = C.Color.fromCssColorString(anchorKindColor(item.kind));
       point.scale = item.id === overlay?.activeAnchorId ? 1.35 : 1;
     }
 
     const isoFeatures = overlay?.isochrones?.features ?? [];
+    uncoloredIsochrones.length = 0;
     if (isoFeatures.length > 0) {
       if (!isochronePolylines) {
         isochronePolylines = scene.primitives.add(new C.PolylineCollection()) as C.PolylineCollection;
@@ -364,22 +404,24 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
         );
         if (validRing.length < 3) continue;
         const flatDegrees = validRing.flatMap(([lng, lat]) => [lng, lat, 8]);
-        const strokeHex = feature.properties?.strokeColor || "#0EA5E9";
-        isochronePolylines.add({
+        const strokeHex = feature.properties?.strokeColor;
+        const line = isochronePolylines.add({
           positions: C.Cartesian3.fromDegreesArrayHeights(flatDegrees),
           width: 2,
           material: C.Material.fromType("Color", {
-            color: C.Color.fromCssColorString(strokeHex).withAlpha(0.85),
+            color: C.Color.fromCssColorString(strokeHex || colors.info).withAlpha(0.85),
           }),
         });
+        if (!strokeHex) uncoloredIsochrones.push(line);
       }
     } else if (isochronePolylines) {
       isochronePolylines.removeAll();
     }
 
+    paintCommuteOverlay(overlay);
     requestRender();
   }
-  function syncMarkers(zoom?: number) {
+  function syncMarkers(zoom?: number, paletteChanged = false) {
     const nextDetail = zoom === undefined && detail !== undefined ? detail : sceneDetailForZoom(zoom ?? projectedCamera().zoom, detail);
     const next = reconcile(props.buckets, props.selectedBucketId, nextDetail);
     const coordinates = next !== markers ? [...next.values()].reduce((sum, marker) => sum + marker.coordinateCount, 0) : stats?.coordinates ?? 0;
@@ -388,7 +430,13 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     if (zoom !== undefined || !stats || radarKey !== nextRadarKey) {
       canScan = Boolean(scanTarget());
     }
-    syncNearby();
+    if (paletteChanged) {
+      for (const marker of markers.values()) {
+        const point = points.get(marker.id);
+        if (point) paintOffice(point, marker);
+      }
+    }
+    syncNearby(paletteChanged);
     const current = { detail, markers: markers.size, coordinates, nearby: nearbyPoints.size, canScan };
     if (!stats || stats.detail !== current.detail || stats.markers !== current.markers || stats.coordinates !== current.coordinates || stats.nearby !== current.nearby || stats.canScan !== current.canScan) {
       stats = current; callbacks.stats?.(current);
@@ -397,7 +445,14 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   // SDK-bundled Natural Earth imagery is local and needs neither ion nor Google.
   // Avoid tessellating every country's filled polygon just to draw an overview.
   void C.TileMapServiceImageryProvider.fromUrl(C.buildModuleUrl("Assets/Textures/NaturalEarthII")).then(provider => {
-    if (!disposed) { viewer.imageryLayers.addImageryProvider(provider, 0); requestRender(); }
+    if (!disposed) {
+      const image = viewer.imageryLayers.addImageryProvider(provider, 0);
+      image.saturation = .45;
+      image.contrast = 1.18;
+      image.brightness = .9;
+      image.gamma = .92;
+      requestRender();
+    }
   }).catch(() => { /* Local outline/point navigation remains usable if an overview image is absent. */ });
 
   function removeStreetLayer() {
@@ -458,14 +513,19 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   }
   function look(longitude: number, latitude: number, zoom: number, animate = false, bearing = 0, pitch = zoom >= 11 ? 44 : zoom >= 5 ? 30 : 16) {
     const target = C.Cartesian3.fromDegrees(longitude, latitude);
-    const offset = new C.HeadingPitchRange(C.Math.toRadians(bearing), C.Math.toRadians(Math.min(80, Math.max(0, pitch)) - 90), zoomToHeight(zoom, latitude));
+    const wholeGlobe = initial.mode === "global" && zoom <= 2.15 && currentSource.kind === "globe" && surface === "local";
+    const range = wholeGlobe ? globeOverviewRange(scene.canvas.clientWidth, scene.canvas.clientHeight) : zoomToHeight(zoom, latitude);
+    const angle = wholeGlobe ? 0 : Math.min(80, Math.max(0, pitch));
+    const offset = new C.HeadingPitchRange(C.Math.toRadians(bearing), C.Math.toRadians(angle - 90), range);
     if (animate && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) camera.flyToBoundingSphere(new C.BoundingSphere(target, 1), { offset, duration: .65 });
     else { camera.lookAt(target, offset); camera.lookAtTransform(C.Matrix4.IDENTITY); }
     requestRender();
   }
   if (nativeView) camera.setView({ destination: nativeView.position, orientation: nativeView });
   else if (initial.initialView) {
-    const pullBackOverview = currentSource.kind === "globe" && surface === "local" && initial.initialView.zoom > 10.5;
+    const pullBackOverview = !initial.restoreInitialView && !activeMapFocus(initial.focus, initial.selectedJobId) &&
+      !initial.selectedBucketId && !initial.selectedCityId && currentSource.kind === "globe" &&
+      surface === "local" && initial.initialView.zoom > 10.5;
     look(
       ...initial.initialView.center,
       pullBackOverview ? (initial.mode === "domestic" ? 3.8 : 2.15) : initial.initialView.zoom,
@@ -476,6 +536,16 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   }
   else look(initial.mode === "domestic" ? 104 : 105, initial.mode === "domestic" ? 35 : 28, initial.mode === "domestic" ? 3.4 : 1.85, false, initial.mode === "domestic" ? -8 : 0, initial.mode === "domestic" ? 34 : 18);
 
+  // Cesium's safe range clamps close-up views. Retain the original work camera
+  // for a round trip until the globe's camera has actually moved.
+  let entry = initial.restoreInitialView && initial.initialView ? {
+    view: initial.initialView, position: C.Cartesian3.clone(camera.positionWC),
+    heading: camera.heading, pitch: camera.pitch, roll: camera.roll,
+  } : undefined;
+
+  if (callbacks.chooseCities) {
+    cleanup.push(attachCityLayer(element, scene, () => props, () => projectedCamera().zoom, callbacks.chooseCities));
+  }
   const input = new C.ScreenSpaceEventHandler(scene.canvas);
   cleanup.push(() => input.destroy());
   input.setInputAction((event: { position: C.Cartesian2 }) => {
@@ -546,7 +616,7 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
     rotationActive = enabled; cancelAnimationFrame(rotationFrame); rotationFrame = 0; orbit = undefined; previousFrame = 0;
     if (enabled) rotationFrame = requestAnimationFrame(rotate);
   }
-  const interacted = () => { framed = props.framingKey; hasFramed = true; restored = false; interactionUntil = performance.now() + 2000; orbit = undefined; };
+  const interacted = () => { framed = props.framingKey; hasFramed = true; interactionUntil = performance.now() + 2000; orbit = undefined; };
   scene.canvas.addEventListener("pointerdown", interacted, { passive: true });
   const drag = (event: PointerEvent) => { if (event.buttons) interacted(); };
   scene.canvas.addEventListener("pointermove", drag, { passive: true });
@@ -556,15 +626,24 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   cleanup.push(camera.moveStart.addEventListener(() => {
     if (!disposed && !moving) { moving = true; applyQuality(); }
   }));
+  function reportView() {
+    callbacks.camera({ position: C.Cartesian3.clone(camera.positionWC), heading: camera.heading, pitch: camera.pitch, roll: camera.roll });
+    const rectangle = camera.computeViewRectangle();
+    if (entry && (C.Cartesian3.distance(camera.positionWC, entry.position) > .001 ||
+      Math.abs(camera.pitch - entry.pitch) > 1e-7 || Math.abs(camera.heading - entry.heading) > 1e-7 ||
+      Math.abs(camera.roll - entry.roll) > 1e-7)) entry = undefined;
+    const view = entry?.view ?? projectedCamera();
+    props.onViewChange?.({ ...view,
+      bounds: rectangle ? [rectangle.west, rectangle.south, rectangle.east, rectangle.north].map(C.Math.toDegrees) as [number, number, number, number] : [-180, -90, 180, 90] });
+    return view;
+  }
+  const captureView = () => { if (!disposed && !renderFailed) reportView(); };
+  cameraSession.captureView = captureView;
+  cleanup.push(() => { if (cameraSession.captureView === captureView) delete cameraSession.captureView; });
   const moveEnd = camera.moveEnd.addEventListener(() => {
     if (disposed) return;
     if (moving) { moving = false; applyQuality(); }
-    callbacks.camera({ position: C.Cartesian3.clone(camera.positionWC), heading: camera.heading, pitch: camera.pitch, roll: camera.roll });
-    const rectangle = camera.computeViewRectangle();
-    const view = projectedCamera();
-    syncMarkers(view.zoom);
-    props.onViewChange?.({ ...view,
-      bounds: rectangle ? [rectangle.west, rectangle.south, rectangle.east, rectangle.north].map(C.Math.toDegrees) as [number, number, number, number] : [-180, -90, 180, 90] });
+    syncMarkers(reportView().zoom);
   });
   cleanup.push(moveEnd);
   const lost = (event: Event) => { event.preventDefault(); renderFailed = true; status("error", describeSceneFailure("WebGL context lost")); };
@@ -585,9 +664,12 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
       if (disposed || abort.signal.aborted) return;
       const lines = { type: "FeatureCollection", features: data.features.map(feature => ({type:"Feature", id:feature.id, properties:feature.properties,
         geometry:{type:"MultiLineString",coordinates:boundaryRings(feature).map(ring => Array.from({length:ring.length / 2},(_,i)=>[ring[i*2],ring[i*2+1]]))} })) };
-      const loaded = await C.GeoJsonDataSource.load(lines, { stroke: C.Color.fromCssColorString("#67e8f9").withAlpha(0.72), strokeWidth: 1.4, clampToGround: false });
+      const loaded = await C.GeoJsonDataSource.load(lines, { stroke: boundaryInk.getValue(), strokeWidth: 1, clampToGround: false });
       if (disposed || abort.signal.aborted) return;
-      for (const entity of loaded.entities.values) if (entity.polyline) entity.polyline.arcType = new C.ConstantProperty(C.ArcType.GEODESIC);
+      for (const entity of loaded.entities.values) if (entity.polyline) {
+        entity.polyline.arcType = new C.ConstantProperty(C.ArcType.GEODESIC);
+        entity.polyline.material = boundaryMaterial;
+      }
       if (boundary) viewer.dataSources.remove(boundary, true);
       boundary = loaded; boundary.show = currentSource.kind === "globe";
       await viewer.dataSources.add(loaded); requestRender();
@@ -616,32 +698,54 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
   }
   function update(next: AtlasPrototypeProps) {
     if (disposed) return;
-    const requested = next.reframeRequest !== props.reframeRequest;
+    if (props.cityReferences !== next.cityReferences || props.selectedCityId !== next.selectedCityId ||
+        props.highlightedJobId !== next.highlightedJobId || props.selectedJobId !== next.selectedJobId ||
+        props.commuteOverlay?.pickingMode !== next.commuteOverlay?.pickingMode) requestRender();
     const oldBasemap = props.basemap;
     props = next;
+    const nextColors = scenePalette(next.visual);
+    const paletteChanged = nextColors !== colors;
+    if (paletteChanged) {
+      colors = nextColors;
+      symbols = createSceneSymbols(colors);
+      paintGlobe();
+      requestRender();
+    }
     if (oldBasemap?.id !== next.basemap?.id || (oldBasemap === null) !== (next.basemap === null)) {
       removeStreetLayer(); streetFailed = false; updateSurface();
     }
     let cameraChanged = false;
     syncRotation();
-    if (resetRevision !== next.resetRevision) { resetRevision = next.resetRevision; hasFramed = false; framed = undefined; restored = false; focusId = undefined; if (!next.bounds) { look(next.mode === "domestic" ? 104 : 105, next.mode === "domestic" ? 35 : 28, next.mode === "domestic" ? 3.1 : 1.65); cameraChanged = true; } }
-    void localBoundary(next.mode); void updateHighlight(next.adminBoundary);
-    if (lastTheme !== next.visual?.theme) {
-      lastTheme = next.visual?.theme;
-      scene.backgroundColor = C.Color.fromCssColorString(lastTheme === "light" ? "#0f2436" : "#07131f"); requestRender();
+    const reset = resetRevision !== next.resetRevision;
+    const { job, company, overview: requested } = takeCameraRequests(cameraSession, next);
+    if (reset || (requested && !next.bounds)) {
+      resetRevision = next.resetRevision;
+      orbit = undefined;
+      hasFramed = false;
+      framed = undefined;
+      camera.cancelFlight?.();
+      if (!next.bounds) {
+        look(next.mode === "domestic" ? 104 : 105, next.mode === "domestic" ? 35 : 28, next.mode === "domestic" ? 3.1 : 1.65, requested);
+        cameraChanged = true;
+      }
     }
+    void localBoundary(next.mode); void updateHighlight(next.adminBoundary);
     const focus = activeMapFocus(next.focus, next.selectedJobId);
-    const identity = focus ? `${focus.requestId ?? ""}:${focus.jobId ?? ""}:${focus.longitude}:${focus.latitude}:${focus.zoom}` : undefined;
-    if (focus && identity !== focusId) { focusId = identity; restored = false; hasFramed = true; framed = next.framingKey; look(focus.longitude, focus.latitude, focus.zoom ?? 14, next.visual?.animateViewChange); cameraChanged = true; }
-    else if (!focus) focusId = undefined;
-    if (next.bounds && (requested || (!focus && !moving && (!hasFramed || next.framingKey !== framed)))) {
+    const target = company ?? job;
+    const explicitFit = requested && Boolean(next.bounds);
+    if (target && !explicitFit) {
+      hasFramed = true;
+      framed = next.framingKey;
+      look(target.longitude, target.latitude, company ? 16 : job?.zoom ?? 14, next.visual?.animateViewChange);
+      cameraChanged = true;
+    }
+    const shouldFrameQuery = !focus && !moving && (!hasFramed || next.framingKey !== framed);
+    if (next.bounds && (explicitFit || (reset && !target) || shouldFrameQuery)) {
       if (requested) {
-        restored = false;
         orbit = undefined;
         camera.cancelFlight?.();
       }
       hasFramed = true; framed = next.framingKey;
-      if (restored) { restored = false; syncMarkers(); return; }
       const [west, south, east, north] = next.bounds;
       if ([west, south, east, north].every(Number.isFinite) && east > west && north > south) {
         const rectangle = C.Rectangle.fromDegrees(west, south, east, north);
@@ -655,16 +759,13 @@ export function createCesiumAtlas(element: HTMLElement, initial: AtlasPrototypeP
         requestRender();
       }
     }
-    const nearbyFocus = next.focusNearbyCompany;
-    if (nearbyFocus && nearbyFocus.requestId !== nearbyFocusId && validPosition(nearbyFocus.latitude, nearbyFocus.longitude)) {
-      nearbyFocusId = nearbyFocus.requestId; hasFramed = true; framed = next.framingKey;
-      look(nearbyFocus.longitude, nearbyFocus.latitude, 16, next.visual?.animateViewChange); cameraChanged = true;
-    } else if (!nearbyFocus) nearbyFocusId = undefined;
-    syncMarkers(cameraChanged ? projectedCamera().zoom : undefined);
-    syncCommuteOverlay();
+    if (cameraChanged) entry = undefined;
+    syncMarkers(cameraChanged ? projectedCamera().zoom : undefined, paletteChanged);
+    syncCommuteOverlay(paletteChanged);
   }
   function applyQuality() {
     const profile = SCENE_QUALITY[quality];
+    if (scene.postProcessStages?.fxaa) scene.postProcessStages.fxaa.enabled = quality !== "economy";
     const nativeDpr = window.devicePixelRatio || 1;
     // Keep resolutionScale constant across moveStart/moveEnd so Cesium never
     // destroys and reallocates its WebGL SceneFramebuffer & GlobeDepth on Frame 1 of drag.

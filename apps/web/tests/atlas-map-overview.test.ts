@@ -72,6 +72,38 @@ test("only transient street tiles wait for a stable zoom, never style, glyph, ra
   assert.equal(second.transform(tile, "Tile"), undefined);
 });
 
+test("street gestures release parent tiles immediately without bypassing the flight gate", async () => {
+  const { createZoomTileGate } = await import("../src/components/atlas/prototypes/maplibre/zoom-tiles.ts");
+  const controller = new AbortController();
+  let flying = false;
+  const gate = createZoomTileGate(controller.signal, () => flying);
+  const url = "https://tiles.openfreemap.org/planet/v1/14/13722/6694.pbf";
+  gate.noteZoom(13.6);
+  const pending = gate.transform(url, "Tile");
+  assert.ok(pending instanceof Promise);
+  gate.noteZoom(14);
+  assert.equal(gate.transform(url, "Tile"), undefined);
+  assert.deepEqual(await pending, { url });
+  flying = true;
+  gate.noteZoom(17.5);
+  const flight = gate.transform(url, "Tile");
+  assert.ok(flight instanceof Promise);
+  controller.abort();
+  assert.deepEqual(await flight, { url });
+});
+
+test("a long programmed flight does not stream each intermediate zoom on the wheel deadline", async () => {
+  const { createZoomTileGate } = await import("../src/components/atlas/prototypes/maplibre/zoom-tiles.ts");
+  let flying = true, sent = false;
+  const gate = createZoomTileGate(new AbortController().signal, () => flying);
+  const url = "https://tiles.openfreemap.org/planet/v1/11/20/31.pbf";
+  const request = gate.transform(url, "Tile")!.then(result => { sent = true; return result; });
+  await new Promise(resolve => setTimeout(resolve, 290));
+  assert.equal(sent, false);
+  flying = false;
+  assert.deepEqual(await request, { url });
+});
+
 test("a buffered local grid survives short pans without uploading on every camera change or extending beyond valid latitude", async () => {
   const { bufferedGrid } = await import("../src/components/atlas/prototypes/maplibre/local-overview.ts");
   const grid = bufferedGrid([110, 24, 111, 24.4]);

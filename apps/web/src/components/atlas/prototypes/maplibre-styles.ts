@@ -7,10 +7,10 @@ export const ZOOM_PRESET_SPECS = [
   { key: "building", label: "楼宇", domesticZoom: 17.2, globalZoom: 17.2, pitch: 44 },
 ] as const;
 
-export function resolveZoomTelemetry(zoom: number, minZoom: number, maxZoom: number) {
+export function resolveZoomTelemetry(zoom: number, minZoom: number, maxZoom: number, flat = false) {
   const tier = zoom >= 16 ? "楼宇" : zoom >= 14.2 ? "街道" : zoom >= 12 ? "街区" : zoom >= 8 ? "城市" : zoom >= 4 ? "省域" : "全球";
   const hint = zoom >= 16
-    ? "3D 建筑与门牌"
+    ? (flat ? "建筑轮廓与门牌" : "3D 建筑与门牌")
     : zoom >= 14.2
       ? "街巷路名与门店"
       : zoom >= 12
@@ -46,10 +46,7 @@ export function buildPoiColorExpr(daylight: boolean): ExpressionSpecification {
 }
 
 export const BUILDING_HEIGHT_EXPR = [
-  "case",
-  ["has", "render_height"],
-  ["to-number", ["get", "render_height"], 0],
-  ["to-number", ["get", "height"], 0],
+  "to-number", ["coalesce", ["get", "render_height"], ["get", "height"], 0], 0,
 ] as unknown as ExpressionSpecification;
 
 export function buildBuildingColorExpr(mode: MapLayerMode): ExpressionSpecification {
@@ -87,8 +84,10 @@ export function buildBuildingEdgePaint(mode: MapLayerMode) {
   return { color: "#7cc4f2", opacity: 0.52 };
 }
 
-export function buildStreetBackgroundPaint(mode: MapLayerMode): unknown {
-  if (mode === "street") return ["interpolate", ["linear"], ["zoom"], 6.4, "#9ecae6", 7.8, "#f3f1ec"];
+export function buildStreetBackgroundPaint(mode: MapLayerMode, globe = false, streetscape = false): unknown {
+  const pavement = streetscape ? [12.5, "#f3f1ec", 15, "#b6b4a9"] : [];
+  if (mode === "street" && globe) return ["interpolate", ["linear"], ["zoom"], 3.5, "#102b47", 5.8, "#bedbe6", 7.8, "#f3f1ec", ...pavement];
+  if (mode === "street") return ["interpolate", ["linear"], ["zoom"], 6.4, "#bedbe6", 7.8, "#f3f1ec", ...pavement];
   if (mode === "satellite") return "#030914";
   return ["interpolate", ["linear"], ["zoom"], 6.4, "#050d17", 7.8, "#0b141f"];
 }
@@ -134,13 +133,13 @@ export function applyCameraLightAndSky(ownedMap: Map, mode: MapLayerMode, scopeM
   ownedMap.setSky?.(
     street
       ? {
-          "sky-color": scopeMode === "global" ? "#2d5a8c" : "#b8d9f8",
+          "sky-color": scopeMode === "global" ? "#0a1c32" : "#b8d9f8",
           "horizon-color": "#93c5fd",
           "fog-color": "#f3f1ec",
           "fog-ground-blend": fogGroundExpr(0.32),
           "horizon-fog-blend": horizonFogExpr(0.46),
           "sky-horizon-blend": 0.52,
-          "atmosphere-blend": atmosphereExpr(0.10, 0.16),
+          "atmosphere-blend": atmosphereExpr(0.14, 0.16),
         }
       : showSat
         ? {

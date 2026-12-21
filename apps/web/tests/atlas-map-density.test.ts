@@ -11,7 +11,7 @@ function stylesheet(name: string): string {
     (_match, imported: string) => stylesheet(resolve(dirname(path), imported)));
 }
 
-test("map settings take a side column rather than consuming the map's height, with bounded desktop typography", async () => {
+test("map settings use a bounded dialog outside the canvas grid, with desktop and touch controls", async () => {
   const dom = new Window({ width: 1451, height: 900 });
   try {
     const style = dom.document.createElement("style");
@@ -20,14 +20,18 @@ test("map settings take a side column rather than consuming the map's height, wi
     dom.document.body.innerHTML = `<main class="atlas-workspace atlas-experience" data-pane-layout="wide">
       <div class="atlas-map-viewport" data-settings-open="true">
         <div class="atlas-scene-sourcebar"><button>实景 3D</button></div>
-        <section class="atlas-scene-config"><header><strong>实景数据与画质</strong><button>关闭</button></header>
+        <dialog open class="atlas-scene-config"><header><strong>实景数据与画质</strong><button>关闭</button></header>
           <label>三维画质<select><option>均衡</option></select></label><p>计费与覆盖说明</p>
-        </section><div class="atlas-scene-stage"></div><div class="atlas-scene-caption">数据来源</div>
+        </dialog><div class="atlas-scene-stage"></div><div class="atlas-scene-caption">数据来源</div>
       </div></main>`;
     const css = (selector: string) => dom.getComputedStyle(dom.document.querySelector(selector)!);
     assert.equal(css(".atlas-map-viewport").display, "grid");
-    assert.equal(css(".atlas-scene-config").gridColumn, "2", "settings must not insert another row above the map");
-    assert.equal(css(".atlas-scene-config").gridRow, "2");
+    assert.equal(css(".atlas-scene-config").position, "fixed", "settings cannot take a grid track");
+    assert.equal(css(".atlas-map-viewport").gridTemplateColumns, "minmax(0, 1fr)");
+    const dialog = dom.document.querySelector("dialog")!;
+    dialog.removeAttribute("open");
+    assert.equal(css(".atlas-scene-config").display, "none");
+    dialog.setAttribute("open", "");
     assert.equal(css(".atlas-scene-stage").gridRow, "2", "settings and canvas share the full remaining height");
     assert.equal(Number.parseFloat(css(".atlas-scene-stage").minHeight), 0);
     assert.equal(css(".atlas-scene-config").overflow, "auto", "long permission/help text scrolls inside settings");

@@ -5,6 +5,7 @@ import {setImmediate as nextTurn} from "node:timers/promises";
 import {Window} from "happy-dom";
 import type {AtlasPrototypeProps} from "../src/components/atlas/prototypes/types";
 import type {AtlasMapViewportProps} from "../src/components/atlas/AtlasMapViewport";
+import { PERF_ATLAS_DOWNGRADE_EVENT } from "../src/lib/perf-remediation";
 
 const dom = new Window({url:"http://synthetic-map-viewport.invalid"});
 Object.defineProperty(dom, "WebGL2RenderingContext", { configurable: true, value: class {} });
@@ -72,7 +73,10 @@ test("real viewport/React effects gate paid data, survive progress/reset, restor
     await flush(()=>button("实景 3D").click());assert.equal(instances.length,3,"switching globe and previously authorized tiles uses the same viewer");
     assert.equal(instances[2]!.sources.at(-1).apiKey,"synthetic-memory-canary");
     await flush(()=>button("数据与画质").click());await flush(()=>button("清除本页凭据并返回工作地图").click());
+    assert.equal(host.querySelector(".atlas-scene-config"), null, "returning to the map dismisses configuration");
+    await flush(()=>button("数据与画质").click());
     assert.equal(host.querySelector<HTMLInputElement>('input[type="password"]')!.value,"");
+    await flush(()=>button("关闭").click());
     assert.equal(dom.localStorage.length,0);assert.equal(dom.sessionStorage.length,0,"keys and source config never persist to web storage");
     await render({visual:{viewMode:"flat"}});assert.equal(button("三维地球").disabled,true);assert.equal(button("实景 3D").disabled,true);assert.ok(host.querySelector("[data-test-work-map]"));
   }finally{await flush(()=>root.unmount());host.remove();}
@@ -150,4 +154,40 @@ test("without WebGL2 the working map uses local boundaries, separates estimates,
     Object.defineProperty(dom, "WebGL2RenderingContext", previous);
     globalThis.fetch = original;
   }
+});
+
+test("each engine captures the in-progress view before switching and hands off the same location requests", async () => {
+  const host = dom.document.createElement("div");
+  dom.document.body.append(host);
+  const root = createRoot(host as unknown as HTMLElement);
+  const focus = { longitude: 121.47, latitude: 31.23, requestId: "job-1", jobId: "job" };
+  const props: AtlasPrototypeProps = { mode: "global", buckets: [], focus, selectedJobId: "job", framingKey: "query" };
+  const flatPan = { center: [12.5, 41.9], zoom: 8, pitch: 0, bearing: 0, bounds: [11, 40, 14, 43] };
+  const globePan = { center: [10.7, 59.9], zoom: 7, pitch: 20, bearing: 4, bounds: [8, 57, 14, 63] };
+  const flush = (action: () => void) => React.act(async () => { action(); for (let i = 0; i < 5; i++) await nextTurn(); });
+  const select = (name: string) => flush(() => [...host.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === name)!.click());
+  try {
+    await flush(() => root.render(React.createElement(Viewport, props)));
+    const work = (globalThis as any).__atlasWorkMapProps;
+    const session: NonNullable<AtlasPrototypeProps["cameraSession"]> = work.cameraSession;
+    session.lastJob = focus;
+    session.captureView = () => work.onViewChange(flatPan);
+    await select("三维地球");
+    const globe = instances.at(-1)!.props;
+    assert.equal(globe.cameraSession, session);
+    assert.equal(globe.restoreInitialView, true);
+    assert.deepEqual(globe.initialView, flatPan);
+    session.captureView = () => globe.onViewChange(globePan);
+    await select("工作地图");
+    const resumed = (globalThis as any).__atlasWorkMapProps;
+    assert.equal(resumed.cameraSession, session);
+    assert.equal(resumed.focus.jobId, "job");
+    assert.deepEqual(resumed.initialView, globePan);
+    session.captureView = () => resumed.onViewChange(flatPan);
+    await select("三维地球");
+    const latest = instances.at(-1)!.props;
+    session.captureView = () => latest.onViewChange(globePan);
+    await flush(() => { dom.dispatchEvent(new dom.Event(PERF_ATLAS_DOWNGRADE_EVENT)); });
+    assert.deepEqual((globalThis as any).__atlasWorkMapProps.initialView, globePan);
+  } finally { await flush(() => root.unmount()); host.remove(); }
 });

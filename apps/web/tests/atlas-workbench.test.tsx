@@ -138,6 +138,15 @@ test("narrow atlas workspaces start on the map and switch without remounting or 
   assert.equal(host.querySelector('[aria-label="调整地图高度"]'), null);
 });
 
+test("a narrow city filter shows the destination and number of jobs on the list switch", async () => {
+  await mount({ layout: "narrow", hasDetail: false, mobileCity: { label: "上海", jobCount: 17 } });
+  const jobs = host.querySelector<HTMLButtonElement>(".atlas-mobile-views button")!;
+  assert.equal(jobs.textContent, "上海 · 17 个岗位");
+  await click(jobs);
+  assert.equal(pane("jobs").hidden, false);
+  assert.equal(jobs.textContent, "岗位列表");
+});
+
 test("a narrow map without a selected job does not scan for dialogs on unrelated DOM updates", async t => {
   const selector = "dialog[open]:not(.atlas-mobile-detail)";
   const queries = t.mock.method(document, "querySelector");
@@ -434,4 +443,61 @@ test("medium two-column map keeps late recovery and coverage actions in its own 
   await click(action);
   assert.equal(reviewed, 1);
   assert.ok(!pane("jobs").contains(action));
+});
+
+test("ending coordinate picking, opening a job or switching panes releases a full-window map without remounting it", async t => {
+  const { MapWindowButton } = await import("../src/components/atlas/MapWindowButton");
+  const prototype = dom.HTMLElement.prototype;
+  const show = Object.getOwnPropertyDescriptor(prototype, "showPopover");
+  Object.defineProperty(prototype, "showPopover", { configurable: true, value() {} });
+  t.after(() => { if (show) Object.defineProperty(prototype, "showPopover", show); else Reflect.deleteProperty(prototype, "showPopover"); });
+  const map = <div className="atlas-map-viewport"><MapWindowButton /><canvas /></div>;
+  const render = async (layout: "wide" | "narrow", picking: boolean, jobs: number, detail?: number, suspended = false) => {
+    await React.act(async () => {
+      root!.render(<AtlasWorkbench layout={layout} map={map} jobs={<p>Jobs</p>} detail={<p>Details</p>}
+        scopeBar={<span>Scope</span>} hasDetail={!!detail} detailKey={detail}
+        pickingOnMap={picking} jobsRequest={jobs} modalSuspended={suspended} />);
+    });
+  };
+  await mount({ map, layout: "narrow", hasDetail: false });
+  await render("narrow", false, 0);
+  const canvas = host.querySelector("canvas");
+  const expand = async () => {
+    await click(button("地图铺满窗口"));
+    assert.ok(pane("jobs").inert);
+    assert.ok(host.querySelector(".atlas-map-viewport[aria-modal=true]"));
+  };
+  const released = () => {
+    assert.ok(!pane("jobs").inert);
+    assert.ok(!host.querySelector<HTMLElement>(".atlas-mobile-views")?.inert);
+    assert.ok(!host.querySelector(".atlas-map-viewport[aria-modal=true]"));
+    assert.ok(canvas && canvas === host.querySelector("canvas"));
+  };
+  await render("narrow", true, 0);
+  await expand();
+  await render("narrow", false, 0);
+  released();
+  assert.ok(pane("map").hidden && !pane("jobs").hidden);
+  await click(host.querySelector(".atlas-mobile-views button:last-child")!);
+  await expand();
+  await render("narrow", false, 1);
+  released();
+  assert.ok(pane("map").hidden && !pane("jobs").hidden);
+  await render("wide", false, 1);
+  await expand();
+  await render("narrow", false, 1);
+  released();
+  await render("wide", false, 1);
+  await click(button("放大地图模块"));
+  await expand();
+  await render("wide", false, 2);
+  released();
+  assert.ok(!pane("jobs").hidden);
+  await expand();
+  await render("wide", false, 2, 1);
+  released();
+  assert.ok(!pane("detail").hidden);
+  await expand();
+  await render("wide", false, 2, 1, true);
+  released();
 });

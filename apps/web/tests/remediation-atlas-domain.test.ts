@@ -280,7 +280,7 @@ test("D-13b: resume prefill handles Remote/远程, anchors HK/MO/TW, and isolate
 });
 
 // ---------------------------------------------------------------------------
-// A2: Deterministic idempotency keys & resilient 2-step office confirmation
+// A2: Deterministic idempotency keys & atomic office confirmation
 // ---------------------------------------------------------------------------
 
 const sampleCandidate: ReverseOfficeCandidate = {
@@ -339,7 +339,7 @@ test("A2: buildReverseOfficeIdempotencyKeys is deterministic, schema-safe, and s
   assert.notEqual(k1.locationKey, diffJob.locationKey);
 });
 
-test("A2: confirmReversedOfficeCandidate retries Step 2 on stale-version after Step 1 succeeds without re-running Step 1, using deterministic keys", async () => {
+test("A2: a stale combined office save retries the same target without any separate area write", async () => {
   let revision = 10;
   let locationState: JobLocation = {
     id: "loc-1",
@@ -353,10 +353,9 @@ test("A2: confirmReversedOfficeCandidate retries Step 2 on stale-version after S
     evidence: [{ observationId: "obs-1", sourceUrl: "https://www.zhipin.com/job_detail/demo-1.html", observedAt: "2026-11-26T10:00:00.000Z" }],
   };
 
-  const step1Keys: string[] = [];
-  const step2Keys: string[] = [];
-  const step2ExpectedRevisions: number[] = [];
-  let failStep2Once = true;
+  const keys: string[] = [];
+  const expectedRevisions: number[] = [];
+  let firstAttempt = true;
 
   const makeSnapshot = (): AtlasDataset => ({
     schemaVersion: 1,
@@ -379,28 +378,23 @@ test("A2: confirmReversedOfficeCandidate retries Step 2 on stale-version after S
     async browseSnapshot() {
       return makeSnapshot();
     },
-    async previewLocationConfirmation() {
-      return { previewFingerprint: "fp-loc" };
-    },
-    async confirmLocation(_input: unknown, options: { idempotencyKey: string }) {
-      step1Keys.push(options.idempotencyKey);
-      revision += 1;
-      locationState = { ...locationState, kind: "office" };
-      return { revision, jobId: "job-1", locationId: "loc-1", location: structuredClone(locationState) };
-    },
+    async confirmLocation() { assert.fail("area must not be written separately"); },
     async previewOfficeConfirmation(input: { expectedRevision: number }) {
       return { previewFingerprint: `fp-office-${input.expectedRevision}` };
     },
-    async confirmOfficeAddress(input: { expectedRevision: number }, options: { idempotencyKey: string }) {
-      step2Keys.push(options.idempotencyKey);
-      step2ExpectedRevisions.push(input.expectedRevision);
-      if (failStep2Once) {
-        failStep2Once = false;
-        // Simulate concurrent writer bumping revision between Step 1 and Step 2
+    async confirmOfficeAddress(input: { expectedRevision: number; areaProposal?: unknown }, options: { idempotencyKey: string }) {
+      assert.equal(locationState.kind, "unknown");
+      assert.deepEqual(input.areaProposal, { locationKind: "office", countryCode: "CN",
+        area: { kind: "manual-area", region: "上海市", city: "上海市", district: "浦东新区" } });
+      keys.push(options.idempotencyKey);
+      expectedRevisions.push(input.expectedRevision);
+      if (firstAttempt) {
+        firstAttempt = false;
+        // Unrelated index change between preview and save
         revision += 1;
         throw new AtlasSourceServiceError("stale-version", "索引版本已变化", 409);
       }
-      revision += 1;
+      revision += 2;
       locationState = {
         ...locationState,
         kind: "office",
@@ -431,10 +425,9 @@ test("A2: confirmReversedOfficeCandidate retries Step 2 on stale-version after S
     client: fakeClient,
   });
 
-  assert.equal(step1Keys.length, 1, "Step 1 must NOT re-run after promoting kind to office");
-  assert.equal(step2Keys.length, 2, "Step 2 retries cleanly after stale-version conflict");
-  assert.equal(step2Keys[0], step2Keys[1], "Step 2 retry reuses the exact same deterministic idempotency key");
-  assert.deepEqual(step2ExpectedRevisions, [11, 12], "Step 2 retry refreshes expectedRevision from browseSnapshot");
+  assert.equal(keys.length, 2);
+  assert.notEqual(keys[0], keys[1], "a new version and preview must not reuse the rejected request body’s key");
+  assert.deepEqual(expectedRevisions, [10, 11]);
   assert.equal(result.location.kind, "office");
   assert.equal(result.location.precision, "address");
   assert.equal(result.revision, 13);
@@ -448,8 +441,7 @@ test("A2: confirmReversedOfficeCandidate retries Step 2 on stale-version after S
     candidate: sampleCandidate,
     client: fakeClient,
   });
-  assert.equal(step1Keys.length, 1);
-  assert.equal(step2Keys.length, 2);
+  assert.equal(keys.length, 2);
   assert.equal(repeat.revision, 13);
 });
 

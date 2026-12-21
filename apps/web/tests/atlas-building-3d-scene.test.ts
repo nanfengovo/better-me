@@ -13,7 +13,13 @@ import {
   mercatorUnitsPerMeterAtLat,
   sunDirectionENU,
   sunShadowMercatorPerMeter,
+  type BuildingFeatureInput,
 } from "../src/components/atlas/prototypes/building-3d-scene.ts";
+
+import { buildingElevations, buildingHeightScale } from "../src/components/atlas/prototypes/buildings3d/mercator-camera-math.ts";
+import { createStreetRenderer } from "../src/components/atlas/prototypes/buildings3d/street-renderer.ts";
+import { createStreetTileWindow } from "../src/components/atlas/prototypes/buildings3d/street-tiles.ts";
+import { createBuildingGlState, extractSerializableBuildings } from "../src/components/atlas/prototypes/buildings3d/building-gl-resources.ts";
 
 function matMul4(a: ArrayLike<number>, b: ArrayLike<number>): Float64Array {
   const out = new Float64Array(16);
@@ -78,6 +84,7 @@ test("Mercator projection helpers and sun shadow vectors follow MapLibre coordin
   const [dx, dy] = sunShadowMercatorPerMeter(222, 36, mercPerM);
   assert.ok(dx > 0, "southwest sun casts shadow eastward (+mercatorX)");
   assert.ok(dy < 0, "southwest sun casts shadow northward (-mercatorY)");
+  assert.ok(Math.abs(Math.hypot(dx, dy) / mercPerM - 1 / Math.tan(36 * Math.PI / 180)) < 1e-10);
 
   const sun = sunDirectionENU(222, 36);
   const norm = Math.hypot(sun[0], sun[1], sun[2]);
@@ -119,7 +126,7 @@ test("composeLocalMvpFloat32 and extractCameraLocalPositionMeters recover camera
   assert.ok(Math.abs(recovered[2] - eyeENU[2]) < 1e-2, `height mismatch: ${recovered[2]} vs ${eyeENU[2]}`);
 });
 
-test("buildArchitecturalChunk builds oriented walls, parapet rims, roof decks, shadow casters, and AO skirts", () => {
+test("buildArchitecturalChunk preserves the surveyed footprint, courtyard and height in its walls, roof and shadows", () => {
   const originLng = 116.458;
   const originLat = 39.910;
   // ~40m x 40m box in CW order plus an inner courtyard hole in CW order to verify automatic orientation normalization.
@@ -153,44 +160,40 @@ test("buildArchitecturalChunk builds oriented walls, parapet rims, roof decks, s
     geometry: towerFeature.geometry,
   };
   const flatFeature = {
-    properties: { height: 0.4 },
+    properties: { height: 0 },
     geometry: towerFeature.geometry,
   };
 
   const chunk = buildArchitecturalChunk([towerFeature, hiddenFeature, flatFeature], originLng, originLat);
-  assert.equal(chunk.featureCount, 1, "excludes hide_3d and sub-threshold buildings while deduplicating cleanly");
-  assert.ok(chunk.solidVertexCount > 100);
+  assert.equal(chunk.featureCount, 1, "excludes hide_3d and flat features");
+  assert.equal(chunk.solidVertexCount, 72, "eight roof triangles and sixteen wall triangles");
   assert.ok(chunk.shadowVertexCount > 24);
   assert.ok(chunk.aoVertexCount >= 24, "generates perimeter contact AO skirt and corner bevel fans");
 
-  let sawWall = false;
-  let sawPenthouse = false;
-  let sawParapet = false;
-  let sawRoof = false;
-  const holeHalfMerc = Math.abs(lngLatToMercatorXY(originLng + h, originLat)[0] - lngLatToMercatorXY(originLng, originLat)[0]);
+  let roofArea = 0;
+  const xs = (lng: number) => lngLatToMercatorXY(lng, originLat)[0]!;
+  const ys = (lat: number) => lngLatToMercatorXY(originLng, lat)[1]!;
+  const area = (half: number) => Math.abs((xs(originLng + half) - xs(originLng - half)) * (ys(originLat + half) - ys(originLat - half)));
   for (let i = 0; i < chunk.solidVertexCount; i++) {
-    const base = i * 14;
-    const vx = chunk.solidVertices[base]!;
-    const vy = chunk.solidVertices[base + 1]!;
-    const nx = chunk.solidVertices[base + 3]!;
-    const ny = chunk.solidVertices[base + 4]!;
-    const nz = chunk.solidVertices[base + 5]!;
-    const nLen = Math.hypot(nx, ny, nz);
-    assert.ok(Math.abs(nLen - 1) < 1e-4, `unit surface normal at vertex ${i}`);
-    const role = chunk.solidVertices[base + 7]!;
-    if (role < 0.25) sawWall = true;
-    else if (role < 0.45) {
-      sawPenthouse = true;
-      assert.ok(Math.max(Math.abs(vx), Math.abs(vy)) >= holeHalfMerc * 0.99, "rooftop penthouse stays clear of courtyard hole");
-    } else if (role < 0.75) sawParapet = true;
-    else {
-      sawRoof = true;
-      assert.equal(nz, 1);
+    const offset = i * 14;
+    const v = chunk.solidVertices;
+    const top = v[offset + 2]!;
+    assert.ok(top === 0 || top === 84, "surfaces stay at the source elevations");
+    assert.ok(Math.abs(Math.hypot(v[offset + 3]!, v[offset + 4]!, v[offset + 5]!) - 1) < 1e-4);
+    assert.ok(Math.abs(v[offset + 11]! - 0xc2 / 255) < 1e-3, "source building tint reaches the shader");
+    const role = v[offset + 7]!;
+    assert.ok(role === 0 || role === 1, "only source walls and roofs appear");
+    if (role === 1 && i % 3 === 0) {
+      const a = offset, b = offset + 14, c = offset + 28;
+      const abX = v[b]! - v[a]!, abY = v[b + 1]! - v[a + 1]!;
+      const acX = v[c]! - v[a]!, acY = v[c + 1]! - v[a + 1]!;
+      roofArea += Math.abs(abX * acY - abY * acX) / 2;
     }
-    // Check optional hex colour propagation.
-    assert.ok(Math.abs(chunk.solidVertices[base + 11]! - 0xc2 / 255) < 1e-3);
   }
-  assert.ok(sawWall && sawPenthouse && sawParapet && sawRoof, "chunk includes walls, mechanical penthouse, parapet rims, and roof deck");
+  const expectedRoofArea = area(d) - area(h);
+  assert.ok(Math.abs(roofArea - expectedRoofArea) / expectedRoofArea < 1e-6, "roof area exactly excludes the courtyard");
+  const recentered = buildArchitecturalChunk([towerFeature], originLng + d, originLat + d);
+  assert.equal(recentered.solidVertices[10], chunk.solidVertices[10], "facade material stays anchored to the building on pan");
 
   // Duplicate identical footprint is deduplicated.
   const deduped = buildArchitecturalChunk([towerFeature, towerFeature], originLng, originLat);
@@ -199,6 +202,37 @@ test("buildArchitecturalChunk builds oriented walls, parapet rims, roof decks, s
 
   assert.ok(ARCHITECTURAL_LIGHT_PRESETS.dark.nightEmissive > 0.5);
   assert.equal(ARCHITECTURAL_LIGHT_PRESETS.street.nightEmissive, 0);
+});
+
+test("raised parts, hidden outlines and zoom scaling match vector-tile elevations", () => {
+  assert.deepEqual(buildingElevations({ render_height: "632", render_min_height: "617" }), { top: 632, bottom: 617 });
+  for (const hide_3d of [true, 1, "true", "1"]) {
+    assert.equal(buildingElevations({ render_height: 632, hide_3d }), null);
+  }
+  assert.equal(buildingElevations({}), null);
+  assert.equal(buildingElevations({ render_height: 8, render_min_height: 9 }), null);
+  assert.equal(buildingElevations({ height: 0.4 })?.top, 0.4);
+  assert.deepEqual([5, 13, 14, 15, 18].map(buildingHeightScale), [0, 0, 0.5, 1, 1]);
+});
+
+test("grouped tiles retain every nearby footprint and invalidate caches for height, material and shape", () => {
+  const near = [[[10, 10], [10.002, 10], [10.002, 10.002], [10, 10.002], [10, 10]]];
+  const far = [[[15, 15], [16, 15], [16, 16], [15, 16], [15, 15]]];
+  const grouped = { geometry: { type: "MultiPolygon" as const, coordinates: [near, far] }, properties: { render_height: 36 } };
+  const included = extractSerializableBuildings([grouped], 10, 10, 1, [9.9, 9.9, 10.1, 10.1]);
+  assert.deepEqual(included.features[0]?.geometry, { type: "Polygon", coordinates: near });
+  assert.equal(extractSerializableBuildings([grouped], 10, 10, 1).features.length, 0, "custom pass leaves dense views to native buildings");
+  const base = { geometry: { type: "Polygon" as const, coordinates: near }, properties: { render_height: 36 } };
+  const fingerprint = (feature: Parameters<typeof extractSerializableBuildings>[0][number]) => extractSerializableBuildings([feature], 10, 10, 1).fingerprint;
+  const initial = fingerprint(base);
+  for (const change of [{ render_height: 42 }, { render_min_height: 9 }, { colour: "#cc7766" }]) {
+    assert.notEqual(fingerprint({ ...base, properties: { ...base.properties, ...change } }), initial);
+  }
+  const inset = structuredClone(near);
+  inset[0]![2]![0] = 10.0015;
+  assert.notEqual(fingerprint({ ...base, geometry: { type: "Polygon", coordinates: inset } }), initial);
+  const distinct = buildArchitecturalChunk([base, { ...base, geometry: { type: "Polygon", coordinates: inset } }], 10, 10);
+  assert.equal(distinct.featureCount, 2, "distinct footprints can share vertex counts, extents and height");
 });
 
 function createMockWebGL2() {
@@ -299,6 +333,7 @@ function createMockWebGL2() {
     disable: () => {},
     depthMask: () => {},
     depthFunc: () => {},
+    polygonOffset: () => {},
     stencilMask: () => {},
     stencilFunc: () => {},
     stencilOp: () => {},
@@ -318,6 +353,79 @@ function createMockWebGL2() {
   };
   return { fakeGl, draws, deletedResources, texImageSizes, viewportCalls, getViewportQueries: () => viewportQueries };
 }
+
+function triangle() {
+  return { ...buildArchitecturalChunk([], 121, 31), solidVertexCount: 3, solidVertices: new Float32Array(3 * 14) };
+}
+
+test("street initialization rejects a missing vertex array, missing buffer or unsuccessful allocation", () => {
+  for (const missing of ["buffer", "solid", "screen", "bytes"] as const) {
+    const { fakeGl, deletedResources } = createMockWebGL2();
+    let arrays = 0;
+    const gl = { ...fakeGl, createBuffer: () => missing === "buffer" ? null : {},
+      createVertexArray: () => (++arrays === (missing === "solid" ? 1 : missing === "screen" ? 2 : 0)) ? null : {},
+      getBufferParameter: () => 0,
+    } as unknown as WebGL2RenderingContext;
+    const state = createBuildingGlState(undefined, "street");
+    assert.equal(state.ensurePrograms(gl), missing === "bytes");
+    assert.equal(state.uploadChunkIfNeeded(gl, triangle()), false);
+    assert.equal(state.chunkUploaded, false);
+    state.disposeGlResources();
+    assert.equal(deletedResources.filter(item => item === "program").length, 1);
+  }
+});
+
+test("leaving during street setup cancels the next GPU step and releases the temporary context", async () => {
+  for (const stop of ["before", "programs", "mesh", "lost"] as const) {
+    const controller = new AbortController();
+    const { fakeGl, deletedResources } = createMockWebGL2();
+    let uploads = 0, lost = false, released = 0, opened = 0;
+    const gl = {
+      ...fakeGl,
+      getBufferParameter: () => 168,
+      getExtension: () => ({ loseContext: () => { released++; } }),
+      isContextLost: () => lost,
+      createProgram() {
+        if (stop === "programs") queueMicrotask(() => controller.abort());
+        return fakeGl.createProgram();
+      },
+      bufferData() {
+        uploads++;
+        queueMicrotask(() => { if (stop === "lost") lost = true; else controller.abort(); });
+      },
+    };
+    const canvas = { getContext() { opened++; return gl; } } as unknown as HTMLCanvasElement;
+    const scene = { chunk: triangle() } as Parameters<typeof createStreetRenderer>[2];
+    const render = createStreetRenderer({} as never, canvas, scene, () => assert.fail("never draw a partial scene"), false, controller.signal);
+    if (stop === "before") controller.abort();
+    await assert.rejects(render, stop === "lost" ? /图形资源已释放/ : { name: "AbortError" });
+    assert.equal(opened, stop === "before" ? 0 : 1);
+    assert.equal(uploads, stop === "mesh" || stop === "lost" ? 1 : 0);
+    assert.equal(released, stop === "programs" || stop === "mesh" ? 1 : 0);
+    assert.equal(deletedResources.filter(item => item === "program").length, released * 2);
+  }
+});
+
+test("street lighting binds only the solid mesh while the map retains its projected passes", () => {
+  const chunk = triangle();
+  for (const view of ["street", "map"] as const) {
+    const { fakeGl, deletedResources } = createMockWebGL2();
+    const uploads: Float32Array[] = [];
+    const gl = { ...fakeGl, bufferData: (_target: number, data: Float32Array) => uploads.push(data),
+      getBufferParameter: () => { assert.equal(view, "street"); return uploads[0]?.byteLength; },
+    } as unknown as WebGL2RenderingContext;
+    const state = createBuildingGlState(undefined, view);
+    assert.equal(state.ensurePrograms(gl), true);
+    assert.ok(state.buildingProgram && state.solidVao);
+    assert.equal(Boolean(state.shadowCasterProgram && state.aoProgram && state.shadowCompositeProgram), view === "map");
+    assert.ok(state.uploadChunkIfNeeded(gl, chunk));
+    assert.equal(state.uploadChunkIfNeeded(gl, chunk), false);
+    assert.equal(uploads[0], chunk.solidVertices);
+    assert.equal(uploads.length, view === "map" ? 3 : 1);
+    state.disposeGlResources();
+    assert.equal(deletedResources.filter(resource => resource === "program").length, view === "map" ? 4 : 1);
+  }
+});
 
 test("createBuilding3DController no-ops gracefully without WebGL2 and drives render passes when WebGL2 is present", () => {
   // 1. No-WebGL2 stub (node synthetic DOM)
@@ -724,4 +832,208 @@ test("createBuilding3DController recovers programs, FBOs, and uploaded geometry 
 
   controller.dispose();
   assert.ok(ctx2.deletedResources.includes("program") && ctx2.deletedResources.includes("fbo"));
+});
+
+
+test("the native layer covers incomplete tiles and pans outside the cached mesh while stale workers are discarded", async () => {
+  const { fakeGl } = createMockWebGL2();
+  const listeners = new Map<string, () => void>();
+  let loaded = false;
+  let lng = 10;
+  const feature = (height: number, x = lng): BuildingFeatureInput => ({
+    geometry: { type: "Polygon", coordinates: [[[x, 10], [x + 0.001, 10], [x, 10.001], [x, 10]]] },
+    properties: { render_height: height },
+  });
+  let features = [feature(40)];
+  const map = {
+    getCanvas: () => ({ getContext: () => fakeGl, clientWidth: 800 }),
+    getStyle: () => ({ layers: [{ id: "basemap:building:3d" }] }),
+    getLayer: () => false,
+    addLayer: () => {},
+    on: (event: string, listener: () => void) => { listeners.set(event, listener); },
+    off: (event: string) => { listeners.delete(event); },
+    getZoom: () => 16,
+    getCenter: () => ({ lng, lat: 10 }),
+    getBounds: () => ({
+      getWest: () => lng - 0.005, getEast: () => lng + 0.005,
+      getSouth: () => 9.995, getNorth: () => 10.005,
+    }),
+    isSourceLoaded: () => loaded,
+    querySourceFeatures: () => features,
+    triggerRepaint: () => {},
+  };
+  let requestId = 0;
+  let resolveRequest: (() => void) | undefined;
+  const waitForWorker = () => new Promise<void>((resolve) => { resolveRequest = resolve; });
+  const captured: { worker?: PendingWorker } = {};
+  class PendingWorker {
+    onerror?: () => void;
+    onmessage?: (e: { data: { requestId: number; chunk: ReturnType<typeof buildArchitecturalChunk> } }) => void;
+    constructor() { captured.worker = this; }
+    postMessage(req: { requestId: number }) { requestId = req.requestId; resolveRequest?.(); }
+    terminate() {}
+  }
+  const originalWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  Object.defineProperty(globalThis, "Worker", { value: PendingWorker, configurable: true });
+  const controller = createBuilding3DController(map as never, { sourceId: "vector", initialMode: "street", initialFlat: false });
+  try {
+    controller.attach();
+    assert.equal(controller.isRenderingCustom(), false, "partial tile coverage remains native");
+    loaded = true;
+    controller.scheduleSync(true);
+    assert.equal(controller.isRenderingCustom(), true);
+    lng = 10.0025;
+    listeners.get("move")?.();
+    features.push(feature(72, 10.0095));
+    controller.notifyTileData?.();
+    const secondDistrict = waitForWorker();
+    controller.scheduleSync(false);
+    await secondDistrict;
+    assert.equal(controller.isRenderingCustom(), true, "the old mesh still covers east 10.0075");
+    lng = 10.0055;
+    listeners.get("move")?.();
+    assert.equal(controller.isRenderingCustom(), false, "east 10.0105 exceeds the displayed mesh at 10.0082");
+    const expanded = buildArchitecturalChunk(features, lng, 10);
+    captured.worker?.onmessage?.({ data: { requestId: requestId - 1, chunk: expanded } });
+    assert.equal(controller.isRenderingCustom(), false, "an outdated worker cannot commit coverage");
+    captured.worker?.onmessage?.({ data: { requestId, chunk: expanded } });
+    assert.equal(controller.isRenderingCustom(), true, "the latest mesh reaches 10.0107 and contains the 10.0095 building");
+    lng += 1;
+    listeners.get("move")?.();
+    assert.equal(controller.isRenderingCustom(), false, "a flight leaving the cached district restores full native coverage");
+    features = [feature(82)];
+    const thirdDistrict = waitForWorker();
+    controller.scheduleSync(false);
+    await thirdDistrict;
+    const stale = buildArchitecturalChunk(features, lng, 10);
+    features = [];
+    controller.scheduleSync(true);
+    captured.worker?.onmessage?.({ data: { requestId, chunk: stale } });
+    assert.equal(controller.isRenderingCustom(), false, "late worker results cannot revive the departed district");
+
+    features = Array.from({ length: 150 }, (_, i) => feature(50 + i, lng + i / 100000));
+    controller.scheduleSync(true);
+    captured.worker?.onerror?.();
+    assert.equal(controller.isRenderingCustom(), false, "dense worker fallback leaves native buildings visible");
+    features = [feature(28)];
+    controller.scheduleSync(true);
+    assert.equal(controller.isRenderingCustom(), true, "small districts still render after worker failure");
+  } finally {
+    controller.dispose();
+    if (originalWorker) Object.defineProperty(globalThis, "Worker", originalWorker);
+    else Reflect.deleteProperty(globalThis, "Worker");
+  }
+});
+
+test("a staged tower can draw over incomplete tiles without claiming viewport coverage", () => {
+  const { fakeGl, draws } = createMockWebGL2();
+  const states: boolean[] = [];
+  let loaded = false, request = 0;
+  const home: BuildingFeatureInput = {
+    properties: { render_height: 80 },
+    geometry: { type: "Polygon", coordinates: [[[0, 0], [0, .001], [.001, .001], [.001, 0], [0, 0]]] },
+  };
+  const mesh = buildArchitecturalChunk([home], 0, 0);
+  type Result = { data: { requestId: number; chunk: typeof mesh } };
+  let resolve: ((event: Result) => void) | undefined;
+  class TestWorker {
+    onmessage?: (event: Result) => void;
+    postMessage(req: { requestId: number }) { request = req.requestId; resolve = this.onmessage; }
+    terminate() {}
+  }
+  type Layer = { id: string; render?: (gl: unknown, args: unknown) => void };
+  const layers: Layer[] = [];
+  const map = {
+    getCanvas: () => ({ getContext: () => fakeGl, clientWidth: 900 }),
+    getStyle: () => ({ layers: [{ id: "basemap:building:3d" }, { id: "basemap:building:low-rises" }] }),
+    getLayer: () => false, addLayer: (layer: Layer) => layers.push(layer),
+    getZoom: () => 15, getCenter: () => ({ lng: 0, lat: 0 }),
+    isSourceLoaded: () => loaded,
+    querySourceFeatures: (_: string, options: { sourceLayer: string }) => options.sourceLayer === "building" ? [home] : [],
+    triggerRepaint: () => {},
+  };
+  const abort = new AbortController();
+  const tiles = createStreetTileWindow(abort.signal);
+  tiles.remember("https://tiles.openfreemap.org/planet/test/14/8192/8192.pbf", new ArrayBuffer(3));
+  tiles.attach(map);
+  const original = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  Object.defineProperty(globalThis, "Worker", { value: TestWorker, configurable: true });
+  const controller = createBuilding3DController(map as never, { sourceId: "vector", initialMode: "street", initialFlat: false,
+    onCustomStateChange: active => states.push(active) });
+  try {
+    controller.attach();
+    const leave = controller.stageApproach?.([0, 0]);
+    assert.ok(leave);
+    assert.ok(resolve);
+    resolve({ data: { requestId: request, chunk: mesh } });
+    const mainMatrix = new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    layers.find(layer => layer.id === controller.buildingLayerId)?.render?.(fakeGl, {
+      defaultProjectionData: { mainMatrix, fallbackMatrix: mainMatrix, projectionTransition: 0 },
+    });
+    assert.ok(draws.includes(mesh.solidVertexCount), "overlay actually rendered");
+    assert.equal(controller.isRenderingCustom(), false);
+    assert.deepEqual(states, [], "native low rises and distant towers remain enabled");
+    leave();
+    loaded = true;
+    controller.scheduleSync(true);
+    assert.deepEqual(states, [], "worker has not returned the district yet");
+    resolve({ data: { requestId: request, chunk: mesh } });
+    assert.deepEqual(states, [true]);
+    assert.equal(controller.isRenderingCustom(), true);
+  } finally {
+    controller.dispose();
+    abort.abort();
+    if (original) Object.defineProperty(globalThis, "Worker", original);
+    else Reflect.deleteProperty(globalThis, "Worker");
+  }
+});
+
+test("rapid zoom reversals reuse the uploaded district only inside its verified tile extent", () => {
+  const { fakeGl } = createMockWebGL2();
+  const listeners = new Map<string, () => void>();
+  let center = 10, span = .005, reads = 0, zoom = 16;
+  const building = {
+    geometry: { type: "Polygon", coordinates: [[[10, 10], [10.001, 10], [10, 10.001], [10, 10]]] },
+    properties: { render_height: 16 }, tile: { x: 34588, y: 30938, z: 16 },
+  };
+  const map = {
+    getCanvas: () => ({ getContext: () => fakeGl, clientWidth: 800 }),
+    getStyle: () => ({ layers: [{ id: "basemap:building:3d" }] }),
+    getLayer: () => false, addLayer() {}, triggerRepaint() {},
+    on: (event: string, fn: () => void) => listeners.set(event, fn),
+    off: (event: string) => listeners.delete(event),
+    getZoom: () => zoom,
+    getCenter: () => ({ lng: center, lat: 10 }),
+    getBounds: () => ({
+      getWest: () => center - span, getEast: () => center + span,
+      getSouth: () => 10 - span, getNorth: () => 10 + span,
+    }),
+    isSourceLoaded: () => true,
+    querySourceFeatures: () => { reads++; return [building]; },
+  };
+  const controller = createBuilding3DController(map as never, { sourceId: "vector", initialMode: "street", initialFlat: false, disableWorker: true });
+  try {
+    controller.attach();
+    assert.ok(controller.isRenderingCustom());
+    for (let i = 0; i < 12; i++) {
+      zoom = 15.8; span = .006;
+      listeners.get("move")!();
+      assert.equal(controller.isRenderingCustom(), false, "padding alone cannot certify an unqueried tile");
+      zoom = 16.5; span = .004;
+      listeners.get("move")!();
+      assert.ok(controller.isRenderingCustom(), "return inside the previous coverage immediately restores detail");
+    }
+    assert.equal(reads, 1);
+    span = .006;
+    listeners.get("move")!();
+    controller.notifyTileData?.(true);
+    span = .004;
+    listeners.get("move")!();
+    assert.equal(controller.isRenderingCustom(), false, "a replaced source cannot revive an old GPU mesh");
+    controller.scheduleSync(true);
+    assert.ok(controller.isRenderingCustom());
+    center = 12; listeners.get("move")!();
+    center = 10; listeners.get("move")!();
+    assert.equal(controller.isRenderingCustom(), false, "a different district releases the mesh");
+  } finally { controller.dispose(); }
 });

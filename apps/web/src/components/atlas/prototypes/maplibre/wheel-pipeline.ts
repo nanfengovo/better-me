@@ -70,9 +70,17 @@ export interface MapInteractionRuntimeState {
   wheelSettleTimer: ReturnType<typeof setTimeout> | undefined;
   rotationResume: ReturnType<typeof setTimeout> | undefined;
   focusedFeatureIds: string[];
-  cityGroups?: globalThis.Map<string, MapBucketItem[]>;
+  cityGroups?: globalThis.Map<number, MapBucketItem[]>;
   hostWidth: number;
   hostHeight: number;
+}
+
+// MapLibre applies log2(2 / (1 + exp(-delta * rate))) once per render.
+// Invert it for the pending frame so two coalesced notches travel exactly
+// as far as two separate ones. Keep extreme deltas below one level.
+export function frameZoomRate(pixels: number, levelsPerPixel: number) {
+  const levels = Math.min(0.98, pixels * levelsPerPixel);
+  return -Math.log(2 ** (1 - levels) - 1) / pixels;
 }
 
 export function attachWheelZoomPipeline(
@@ -84,6 +92,8 @@ export function attachWheelZoomPipeline(
       setZoomRate?: (rate: number) => void;
       setWheelZoomRate?: (rate: number) => void;
       _type?: "wheel" | "trackpad" | null;
+      _delta?: number;
+      _needsRerender?: boolean;
       _lastWheelEventTime?: number;
       _timeout?: ReturnType<typeof setTimeout> | null;
     };
@@ -109,9 +119,12 @@ export function attachWheelZoomPipeline(
     }
   };
   let wheelSessionKind: "pinch" | "trackpad" | "wheel" | null = null;
+  let levelsPerPixel = 0.00325;
   let lastRawWheelTs = -Infinity;
   const preclassifyWheel = (event: WheelEvent) => {
-    if (!scrollZoomCtrl || !("_type" in scrollZoomCtrl)) return;
+    // MapLibre initializes _delta in its constructor, but creates _type
+    // lazily on the first wheel input in production builds.
+    if (!scrollZoomCtrl || (!("_delta" in scrollZoomCtrl) && !("_type" in scrollZoomCtrl))) return;
     if (scrollZoomCtrl._timeout) {
       clearTimeout(scrollZoomCtrl._timeout);
       scrollZoomCtrl._timeout = null;
@@ -123,6 +136,7 @@ export function attachWheelZoomPipeline(
     const isMouseWheelMultiple = absDelta > 0 && (absDelta % 4.000244140625) === 0;
     if (event.ctrlKey) {
       wheelSessionKind = "pinch";
+      levelsPerPixel = 0.014;
       ensureDefaultZoomRate(TRACKPAD_PINCH_ZOOM_RATE);
       scrollZoomCtrl._type = "trackpad";
     } else if (
@@ -136,24 +150,63 @@ export function attachWheelZoomPipeline(
       )
     ) {
       wheelSessionKind = "trackpad";
+      levelsPerPixel = 0.006;
       ensureDefaultZoomRate(TRACKPAD_SCROLL_ZOOM_RATE);
       scrollZoomCtrl._type = "trackpad";
     } else {
       wheelSessionKind = "wheel";
-      ensureWheelZoomRate(absDelta > 0 && absDelta < 64 ? MACOS_WHEEL_ZOOM_RATE : STANDARD_WHEEL_ZOOM_RATE);
+      // Use the device signature, never the size of a coalesced packet.
+      const fineWheel = event.deltaMode === 0 && isMouseWheelMultiple;
+      levelsPerPixel = fineWheel ? 0.008 : 0.00325;
+      ensureWheelZoomRate(fineWheel ? MACOS_WHEEL_ZOOM_RATE : STANDARD_WHEEL_ZOOM_RATE);
       scrollZoomCtrl._type = "wheel";
     }
     scrollZoomCtrl._lastWheelEventTime = now;
   };
+  // A busy compositor can batch four or more notches into one render.
+  // Carry at most one extra frame into the existing mouse easing cycle.
+  // A reversal before that render supersedes the pending remainder.
+  let overflow = 0;
+  let queued = false;
+  const carryWheel = () => {
+    queued = false;
+    if (!overflow || !scrollZoomCtrl?._needsRerender || scrollZoomCtrl._type !== "wheel" || scrollZoomCtrl._delta !== 0) return;
+    scrollZoomCtrl._delta = overflow;
+    overflow = 0;
+    tuneFrame();
+  };
+  const tuneFrame = () => {
+    overflow = 0;
+    if (!scrollZoomCtrl) return;
+    const delta = scrollZoomCtrl._delta ?? 0;
+    const pixels = Math.abs(delta);
+    if (!Number.isFinite(pixels) || !pixels) return;
+    if (scrollZoomCtrl._type === "wheel" && pixels * levelsPerPixel > 0.98) {
+      const limit = 0.98 / levelsPerPixel;
+      overflow = Math.sign(delta) * Math.min(limit, pixels - limit);
+      if (!queued) {
+        queued = true;
+        ownedMap.once("render", carryWheel);
+      }
+    }
+    // Single small ticks follow MapLibre's default-rate branch too.
+    const apply = scrollZoomCtrl._type === "wheel" && pixels > 4.000244140625
+      ? ensureWheelZoomRate : ensureDefaultZoomRate;
+    apply(frameZoomRate(pixels, levelsPerPixel));
+  };
   const postWheelLeadIn = () => {
-    if (!scrollZoomCtrl || scrollZoomCtrl._type !== "wheel") return;
+    if (!scrollZoomCtrl || !wheelSessionKind) return;
+    tuneFrame();
+    if (scrollZoomCtrl._type !== "wheel") return;
+    // Prime about one frame of the easing curve on each tick.
     if (typeof scrollZoomCtrl._lastWheelEventTime === "number" && scrollZoomCtrl._lastWheelEventTime > 0) {
-      scrollZoomCtrl._lastWheelEventTime = Math.max(1, scrollZoomCtrl._lastWheelEventTime - 68);
+      scrollZoomCtrl._lastWheelEventTime = Math.max(1, scrollZoomCtrl._lastWheelEventTime - 22);
     }
   };
   element.addEventListener("wheel", preclassifyWheel, { capture: true, passive: true });
   element.addEventListener("wheel", postWheelLeadIn, { passive: true });
   return () => {
+    if (queued) ownedMap.off("render", carryWheel);
     element.removeEventListener("wheel", preclassifyWheel, true);
     element.removeEventListener("wheel", postWheelLeadIn);
   };

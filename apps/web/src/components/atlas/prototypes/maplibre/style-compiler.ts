@@ -1,4 +1,5 @@
 import type { FilterSpecification, GeoJSONSource, LayerSpecification, SourceSpecification, StyleSpecification } from "maplibre-gl";
+import { convertFilter } from "@maplibre/maplibre-gl-style-spec";
 import { attributionHtml, type AtlasBasemapConfig } from "../basemaps";
 import {
   EMPTY_FEATURE_COLLECTION,
@@ -12,9 +13,9 @@ import { EMPTY_OVERVIEW, LOCAL_OVERVIEW, LOCAL_REGIONS, localOverviewLayers } fr
 import { OFFICE_DETAIL_ZOOM, OFFICE_OVERVIEW, officeOverviewLayers, officeOverviewSource } from "./office-clusters";
 import { atlasBucketData } from "../map-performance";
 import {
-  BUILDING_HEIGHT_EXPR,
   SATELLITE_IMAGERY_TILES,
   TERRAIN_DEM_TILES,
+  BUILDING_HEIGHT_EXPR,
   buildBuildingColorExpr,
   buildBuildingEdgePaint,
   type MapLayerMode,
@@ -22,8 +23,11 @@ import {
 import { loadBoundary, type AtlasPrototypeProps } from "../types";
 import { EMPTY_NEARBY_COMPANIES_GEOJSON, EMPTY_USER_LOCATION_GEOJSON } from "../user-location";
 import { cityReferenceLayers } from "./city-clusters";
-import { refineBasemapLayer } from "./basemap-layer-refiner";
+import { refineBasemapLayer, streetLabelsBelowBuildings } from "./basemap-layer-refiner";
+import { readVectorStyle } from "./vector-style";
+import { OFFICE_GROUND, OFFICE_VOLUME, selectionHeight, volumeBase, volumeFilter, volumeHeight } from "./building-depth";
 import { buildOpenMapTilesSupplements } from "./openmaptiles-supplements";
+import { DISTRICT_HEIGHT, LANDMARK_PARTS } from "../buildings3d/city-landmarks";
 
 export interface CompileMapLibreStyleOptions {
   mode: "global" | "domestic";
@@ -82,15 +86,12 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
     "personal-anchors": { type: "geojson", data: buildPersonalAnchorsGeoJson(initialCommuteOverlay?.anchors, initialCommuteOverlay?.activeAnchorId) as GeoJsonData },
   };
 
-  const remoteLayers: LayerSpecification[] = [];
+  let remoteLayers: LayerSpecification[] = [];
   let remote: Partial<StyleSpecification> = {};
 
   if (provider?.type === "vector-style") {
     try {
-      const response = await fetch(provider.styleUrl, { signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), credentials: "omit" });
-      if (!response.ok) throw new Error("Basemap style unavailable.");
-      const style = (await response.json()) as StyleSpecification;
-      if (style.version !== 8 || !style.sources || !Array.isArray(style.layers)) throw new Error("Invalid vector style.");
+      const style = await readVectorStyle(provider, light, signal);
       // Without a remote glyph URL MapLibre draws glyphs with local fonts.
       // A stalled font request must never block an entire tile of job counts.
       remote = style.sprite ? { sprite: style.sprite } : {};
@@ -99,6 +100,7 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
       });
       const renderedBuildingLayers = new Set<string>();
       const renderedStreetAccent = new Set<string>();
+      const roadAccents: LayerSpecification[] = [];
       const extrudedBuildingLayers: LayerSpecification[] = [];
       const initialVisualMode: MapLayerMode = light ? "street" : "dark";
       const initialBuildingColor = buildBuildingColorExpr(initialVisualMode);
@@ -109,7 +111,7 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
         if (layer.type !== "fill" || !("source" in layer) || !("source-layer" in layer) || layer["source-layer"] !== "building") continue;
         const key = `basemap:${layer.source}\u0000${layer["source-layer"]}`;
         const entry = buildingVisibilityFilters.get(key) ?? { filters: [], hasUnfilteredLayer: false };
-        if (layer.filter) entry.filters.push(layer.filter);
+        if (layer.filter !== undefined) entry.filters.push(convertFilter(layer.filter));
         else entry.hasUnfilteredLayer = true;
         buildingVisibilityFilters.set(key, entry);
       }
@@ -118,21 +120,28 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
         if (layer.type === "background") return;
         const source = "source" in layer ? `basemap:${layer.source}` : undefined;
         const sourceLayer = "source-layer" in layer ? layer["source-layer"] : undefined;
-        const minzoom = Math.max(layer.minzoom ?? 0, mode === "global" ? 2.4 : 0);
-        remoteLayers.push(refineBasemapLayer(layer as LayerSpecification, minzoom, source, light));
+        // At regional scales, names and numbers belong to the job layer.
+        const minzoom = Math.max(layer.minzoom ?? 0, layer.type === "symbol" ? 5.5 : mode === "global" ? 4.6 : 0);
+        const refined = refineBasemapLayer(layer as LayerSpecification, minzoom, source, light);
+        // The globe already has local geography. Low-zoom country/water labels
+        // alone would otherwise occupy the tile queue ahead of the destination.
+        if (mode === "global" && source === "basemap:openmaptiles") refined.minzoom = Math.max(4.6, refined.minzoom ?? 0);
+        remoteLayers.push(refined);
         if (layer.type === "line" && source && sourceLayer === "transportation" && !renderedStreetAccent.has(source)) {
           renderedStreetAccent.add(source);
-          remoteLayers.push({
+          roadAccents.push({
             id: `basemap:${layer.id}:street-accent`,
             type: "line",
             source,
             "source-layer": sourceLayer,
             minzoom: Math.max(minzoom, 13.2),
-            filter: ["match", ["get", "class"], ["motorway", "trunk", "primary", "secondary"], true, false],
+            filter: ["all", ["!=", ["get", "brunnel"], "tunnel"],
+              ["match", ["get", "class"], ["motorway", "trunk", "primary", "secondary"], true, false]],
             layout: { "line-join": "miter", "line-cap": "butt" },
             paint: {
               "line-color": light ? "#0284c7" : "#38bdf8",
-              "line-width": ["interpolate", ["linear"], ["zoom"], 13.2, 0.3, 15.5, 0.85, 19, 1.4],
+              "line-dasharray": [5, 5],
+              "line-width": ["interpolate", ["linear"], ["zoom"], 13.2, 0.3, 15.5, 0.65, 19, 1.4],
               "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.2, 0, 15.2, light ? 0.07 : 0.14, 18, light ? 0.11 : 0.2],
             },
           } as LayerSpecification);
@@ -140,28 +149,51 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
         const buildingKey = source && sourceLayer === "building" ? `${source}\u0000${sourceLayer}` : "";
         if (layer.type === "fill" && source && sourceLayer === "building" && !renderedBuildingLayers.has(buildingKey)) {
           renderedBuildingLayers.add(buildingKey);
-          const heightFilter = ["any", ["has", "render_height"], ["has", "height"]];
           const visibility = buildingVisibilityFilters.get(buildingKey);
           const styleFilter = visibility?.hasUnfilteredLayer || !visibility?.filters.length
             ? undefined
             : visibility.filters.length === 1 ? visibility.filters[0] : ["any", ...visibility.filters];
-          const buildingFilter = (styleFilter ? ["all", styleFilter, heightFilter] : heightFilter) as FilterSpecification;
-          extrudedBuildingLayers.push({
+          const buildingFilter = (styleFilter !== undefined ? ["all", styleFilter, volumeFilter] : volumeFilter) as FilterSpecification;
+          if (source === "basemap:openmaptiles") {
+            // Satellite mode hides the basemap's visible ground fills. Keep the same
+            // eligibility filter available for exact ground-point queries in both themes.
+            extrudedBuildingLayers.push({
+              id: OFFICE_GROUND, type: "fill", source, "source-layer": sourceLayer,
+              minzoom: Math.max(minzoom, 13.5), ...(layer.maxzoom !== undefined ? { maxzoom: layer.maxzoom } : {}),
+              filter: buildingFilter, paint: { "fill-opacity": 0 },
+            });
+          }
+          // Keep a disjoint native pass for low roofs. At the horizon the worker can
+          // then retain tall facades without dropping thousands of small buildings.
+          const split = source === "basemap:openmaptiles";
+          const high: FilterSpecification = ["any", [">=", BUILDING_HEIGHT_EXPR, DISTRICT_HEIGHT],
+            ["in", ["id"], ["literal", LANDMARK_PARTS]]];
+          const towerFilter = !split ? buildingFilter : (styleFilter !== undefined
+            ? ["all", styleFilter, volumeFilter, high]
+            : ["all", volumeFilter, high]) as FilterSpecification;
+          const native = {
             id: `basemap:${layer.id}:3d`,
             type: "fill-extrusion",
             source,
             "source-layer": sourceLayer,
             minzoom: Math.max(minzoom, 13.0),
             ...(layer.maxzoom !== undefined ? { maxzoom: layer.maxzoom } : {}),
-            filter: buildingFilter,
+            filter: towerFilter,
             paint: {
               "fill-extrusion-color": initialBuildingColor,
-              "fill-extrusion-height": BUILDING_HEIGHT_EXPR,
-              "fill-extrusion-base": ["case", ["has", "render_min_height"], ["to-number", ["get", "render_min_height"], 0], ["to-number", ["get", "min_height"], 0]],
+              "fill-extrusion-height": volumeHeight,
+              "fill-extrusion-base": volumeBase,
+              "fill-extrusion-opacity-transition": { duration: 0, delay: 0 },
               "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 13.0, 0, 14.0, light ? 0.94 : 0.96],
               "fill-extrusion-vertical-gradient": true,
             },
+          } as Extract<LayerSpecification, { type: "fill-extrusion" }>;
+          if (split) extrudedBuildingLayers.push({
+            ...native, id: `basemap:${layer.id}:low-rises`,
+            filter: ["all", buildingFilter, ["!", high]],
+            paint: { ...native.paint },
           } as LayerSpecification);
+          extrudedBuildingLayers.push(native);
           extrudedBuildingLayers.push({
             id: `basemap:${layer.id}:3d-edges`,
             type: "line",
@@ -169,10 +201,11 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
             "source-layer": sourceLayer,
             minzoom: Math.max(minzoom, 13.0),
             ...(layer.maxzoom !== undefined ? { maxzoom: layer.maxzoom } : {}),
-            filter: buildingFilter,
+            filter: towerFilter,
             layout: { "line-join": "miter", "line-cap": "butt" },
             paint: {
               "line-color": initialEdgePaint.color,
+              "line-opacity-transition": { duration: 0, delay: 0 },
               "line-width": ["interpolate", ["linear"], ["zoom"], 13.0, 0.3, 16, 0.65, 20, 1.05],
               "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.0, 0, 14.0, initialEdgePaint.opacity],
             },
@@ -180,24 +213,43 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
         }
       });
 
-      if (extrudedBuildingLayers.length) {
+      if (extrudedBuildingLayers.length || roadAccents.length) {
+        if (extrudedBuildingLayers.some(layer => "source" in layer && layer.source === "basemap:openmaptiles")) {
+          sources[OFFICE_VOLUME] = { type: "geojson", data: { type: "FeatureCollection", features: [] }, maxzoom: 18, tolerance: 0 };
+          extrudedBuildingLayers.push({
+            id: OFFICE_VOLUME, type: "fill-extrusion", source: OFFICE_VOLUME, minzoom: 13.5,
+            paint: {
+              "fill-extrusion-color": light ? "#008475" : "#41eacb",
+              "fill-extrusion-height": selectionHeight, "fill-extrusion-base": volumeBase,
+              "fill-extrusion-opacity-transition": { duration: 0, delay: 0 },
+              "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0, 14.5, light ? 0.13 : 0.19],
+            },
+          });
+        }
         let lastRoadIdx = -1;
         remoteLayers.forEach((item, idx) => {
           if (item.type === "line" && "source-layer" in item && item["source-layer"] === "transportation") lastRoadIdx = idx;
         });
         const insertBuildingAt = remoteLayers.findIndex((item, idx) => item.type === "symbol" && idx > lastRoadIdx);
-        if (insertBuildingAt >= 0) remoteLayers.splice(insertBuildingAt, 0, ...extrudedBuildingLayers);
-        else remoteLayers.push(...extrudedBuildingLayers);
+        if (insertBuildingAt >= 0) remoteLayers.splice(insertBuildingAt, 0, ...roadAccents, ...extrudedBuildingLayers);
+        else remoteLayers.push(...roadAccents, ...extrudedBuildingLayers);
       }
 
       if (sources["basemap:openmaptiles"]) {
-        const { underlayLayers, plazaLayers, minorRoadCasingLayers, transitLayers, overlaySymbolLayers } = buildOpenMapTilesSupplements(
+        const { underlayLayers, plazaLayers, minorRoadCasingLayers, groundLineLayers, overlaySymbolLayers } = buildOpenMapTilesSupplements(
           "basemap:openmaptiles",
           style.layers as LayerSpecification[],
           true,
           Boolean(remote.sprite),
           light,
         );
+        // A residential polygon often encloses gardens, school grounds and
+        // courts. Keep their actual outlines visible inside the neighborhood.
+        const residentialIdx = remoteLayers.findIndex(item => item.id === "basemap:landuse_residential");
+        const surfaceIdx = remoteLayers.findIndex(item => /^(?:basemap:)(?:park|landuse_park|landcover_(?:wood|grass)|water)$/.test(item.id));
+        if (surfaceIdx >= 0 && residentialIdx > surfaceIdx) {
+          remoteLayers.splice(surfaceIdx, 0, ...remoteLayers.splice(residentialIdx, 1));
+        }
         let waterIndexAfterUnderlay = -1;
         if (underlayLayers.length) {
           const waterIdx = remoteLayers.findIndex((item) => item.id === "basemap:water");
@@ -223,22 +275,25 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
           if (insertAt >= 0) remoteLayers.splice(insertAt, 0, ...minorRoadCasingLayers);
           else remoteLayers.push(...minorRoadCasingLayers);
         }
-        if (transitLayers.length) {
+        if (groundLineLayers.length) {
           let lastRoadIdx = -1;
           remoteLayers.forEach((item, idx) => {
             if (item.type === "line" && "source-layer" in item && item["source-layer"] === "transportation") lastRoadIdx = idx;
           });
-          const buildingIdx = remoteLayers.findIndex((item) => item.id.endsWith(":3d"));
-          const insertTransitAt = buildingIdx >= 0
+          const buildingIdx = remoteLayers.findIndex(item => item.id.endsWith(":3d") || item.id.endsWith(":low-rises"));
+          const insertGroundLineAt = buildingIdx >= 0
             ? buildingIdx
             : lastRoadIdx >= 0
               ? lastRoadIdx + 1
               : remoteLayers.findIndex((item, idx) => item.type === "symbol" && idx > lastRoadIdx);
-          if (insertTransitAt >= 0) remoteLayers.splice(insertTransitAt, 0, ...transitLayers);
-          else remoteLayers.push(...transitLayers);
+          const bridgeIdx = remoteLayers.findIndex(item => item.type === "line" && item["source-layer"] === "transportation" && item.id.includes("bridge"));
+          const before = bridgeIdx >= 0 && insertGroundLineAt >= 0 ? Math.min(bridgeIdx, insertGroundLineAt) : insertGroundLineAt;
+          if (before >= 0) remoteLayers.splice(before, 0, ...groundLineLayers);
+          else remoteLayers.push(...groundLineLayers);
         }
         if (overlaySymbolLayers.length) remoteLayers.push(...overlaySymbolLayers);
       }
+      remoteLayers = streetLabelsBelowBuildings(remoteLayers);
     } catch (error) {
       if (signal.aborted) throw error;
       onWarnTiles();
@@ -253,10 +308,6 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
     sources["basemap:satellite"] = { type: "raster", tiles: SATELLITE_IMAGERY_TILES, tileSize: 256, maxzoom: 18, attribution: "© Esri" };
     sources["basemap:terrain"] = { type: "raster-dem", tiles: TERRAIN_DEM_TILES, tileSize: 256, maxzoom: 15, encoding: "terrarium", attribution: "© Mapzen" };
     sources["basemap:hillshade-dem"] = { type: "raster-dem", tiles: TERRAIN_DEM_TILES, tileSize: 256, maxzoom: 15, encoding: "terrarium", attribution: "© Mapzen" };
-  }
-  if (mode === "global") {
-    const dots = await import("../../geo/world-land-dots.geojson?url");
-    sources["land-dots"] = { type: "geojson", data: dots.default, maxzoom: 4, tolerance: 0.75 };
   }
 
   const imageryUnderlayLayers: LayerSpecification[] = initialSatVisible
@@ -292,7 +343,6 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
     ...localOverviewLayers(light),
     ...imageryUnderlayLayers,
     ...remoteLayers,
-    ...(mode === "global" && maxDpr > 1 ? [{ id: "land-dots", type: "circle" as const, source: "land-dots", maxzoom: 3.7, paint: { "circle-color": light ? "#455459" : "#9ec6d6", "circle-radius": ["interpolate", ["linear"], ["zoom"], 0, 0.65, 3, 1.15], "circle-opacity": ["interpolate", ["linear"], ["zoom"], 0, 0.72, 2.7, 0.72, 3.6, 0], "circle-pitch-alignment": "map" } } as LayerSpecification] : []),
     ...(mode === "global"
       ? [{ id: "regions", type: "fill" as const, source: "boundaries", paint: { "fill-color": light ? "#769696" : "#6b9aad", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 0, 0.03, 3, 0.06, 6, 0] } } as LayerSpecification]
       : [{ id: "regions", type: "fill-extrusion" as const, source: "boundaries", maxzoom: 6.6, paint: { "fill-extrusion-color": light ? "#c8d4d9" : "#184864", "fill-extrusion-height": ["interpolate", ["linear"], ["zoom"], 3, 18_000, 4.6, 16_000, 6.5, 0], "fill-extrusion-base": 0, "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 3, light ? 0.62 : 0.80, 4.6, light ? 0.56 : 0.74, 6.5, 0], "fill-extrusion-vertical-gradient": true } } as LayerSpecification]),
@@ -335,7 +385,7 @@ export async function compileMapLibreStyleAndSources(options: CompileMapLibreSty
   }
 
   const reliefLayers = layers.filter(
-    (layer) => (layer.type === "fill-extrusion" && (layer.id === "regions" || layer.id.endsWith(":3d"))) || layer.id.endsWith(":3d-edges"),
+    (layer) => (layer.type === "fill-extrusion" && (layer.id === "regions" || layer.id === OFFICE_VOLUME || layer.id.endsWith(":3d") || layer.id.endsWith(":low-rises"))) || layer.id.endsWith(":3d-edges"),
   );
 
   return {

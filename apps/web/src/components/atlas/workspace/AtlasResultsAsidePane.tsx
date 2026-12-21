@@ -239,6 +239,7 @@ export function AtlasResultsAsidePane(p: AtlasResultsAsidePaneProps) {
             sortByCommute={commuteHousing.sortByCommute}
             onToggleSortByCommute={commuteHousing.toggleSortByCommute}
             activeRouteJobTitle={selectedJobTitle}
+            destination={commuteHousing.destination}
             activeRoute={commuteHousing.activeRoute}
             amapConfigured={commuteHousing.amapConfigured}
             mappableJobs={commuteHousing.mappableJobs}

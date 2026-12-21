@@ -1,4 +1,6 @@
-export type BuildingLayerVisualMode = "dark" | "street" | "satellite";
+import type { CanopyPlacement } from "./place-model";
+
+export type BuildingLayerVisualMode = "dark" | "street" | "satellite" | "evening";
 
 export interface ArchitecturalLightPreset {
   sunAzimuthDeg: number;
@@ -20,35 +22,51 @@ export interface ArchitecturalLightPreset {
 /** Physically tuned mode presets aligning directional shadows, sky reflections, and facade materials. */
 export const ARCHITECTURAL_LIGHT_PRESETS: Record<BuildingLayerVisualMode, ArchitecturalLightPreset> = {
   street: {
-    sunAzimuthDeg: 222,
-    sunElevationDeg: 40,
-    sunColor: [1.0, 0.96, 0.89],
-    sunIntensity: 1.34,
-    skyZenithColor: [0.26, 0.54, 0.90],
-    skyHorizonColor: [0.80, 0.90, 0.98],
-    groundBounceColor: [0.76, 0.73, 0.68],
-    fogColor: [0.84, 0.88, 0.93],
+    sunAzimuthDeg: 236,
+    sunElevationDeg: 36,
+    sunColor: [1.0, 0.91, 0.79],
+    sunIntensity: 1.19,
+    skyZenithColor: [0.30, 0.49, 0.69],
+    skyHorizonColor: [0.69, 0.80, 0.89],
+    groundBounceColor: [0.60, 0.57, 0.49],
+    fogColor: [0.62, 0.72, 0.80],
     shadowColor: [0.09, 0.15, 0.26],
-    dirShadowAlpha: 0.27,
-    contactAoAlpha: 0.32,
+    dirShadowAlpha: 0.37,
+    contactAoAlpha: 0.38,
     nightEmissive: 0.0,
-    glassBoost: 1.32,
+    glassBoost: 0.98,
     opacity: 1.0,
+  },
+  evening: {
+    sunAzimuthDeg: 286,
+    sunElevationDeg: 9.84,
+    sunColor: [1.0, .57, .27],
+    sunIntensity: 1.64,
+    skyZenithColor: [.22, .25, .42],
+    skyHorizonColor: [.81, .50, .41],
+    groundBounceColor: [.23,.19,.23],
+    fogColor: [.89,.66,.54],
+    shadowColor: [.14,.15,.25],
+    dirShadowAlpha: .48,
+    contactAoAlpha: .43,
+    nightEmissive: .28,
+    glassBoost: 1.20,
+    opacity: 1,
   },
   dark: {
     sunAzimuthDeg: 214,
     sunElevationDeg: 38,
     sunColor: [0.72, 0.88, 1.0],
-    sunIntensity: 1.42,
+    sunIntensity: 0.31,
     skyZenithColor: [0.05, 0.14, 0.30],
     skyHorizonColor: [0.16, 0.38, 0.64],
     groundBounceColor: [0.04, 0.09, 0.18],
-    fogColor: [0.008, 0.018, 0.036],
+    fogColor: [0.084, 0.133, 0.242],
     shadowColor: [0.005, 0.012, 0.028],
-    dirShadowAlpha: 0.60,
-    contactAoAlpha: 0.62,
-    nightEmissive: 1.05,
-    glassBoost: 1.36,
+    dirShadowAlpha: 0.41,
+    contactAoAlpha: 0.48,
+    nightEmissive: 0.78,
+    glassBoost: 1.04,
     opacity: 1.0,
   },
   satellite: {
@@ -63,22 +81,18 @@ export const ARCHITECTURAL_LIGHT_PRESETS: Record<BuildingLayerVisualMode, Archit
     shadowColor: [0.02, 0.05, 0.11],
     dirShadowAlpha: 0.42,
     contactAoAlpha: 0.38,
-    nightEmissive: 0.12,
-    glassBoost: 1.22,
-    opacity: 0.95,
+    nightEmissive: 0.0,
+    glassBoost: 0.96,
+    opacity: 1.0,
   },
 };
 
 export const EARTH_CIRCUMFERENCE_M = 2 * Math.PI * 6378137;
 export const MAX_MERCATOR_LAT = 85.05112878;
 export const DEG_TO_RAD = Math.PI / 180;
-export const MIN_EXPOSED_HEIGHT_M = 1.2;
-export const MAX_BUILDING_HEIGHT_M = 850;
 export const CONTACT_AO_WIDTH_M = 3.4;
 export const MAX_SHADOW_PROJ_TAN = 2.15;
 export const DEFAULT_MAX_BUILDINGS_PER_CHUNK = 750;
-export const DETAIL_PARAPET_DISTANCE_M_SQ = 420 * 420;
-export const DETAIL_PENTHOUSE_DISTANCE_M_SQ = 520 * 520;
 
 export interface BuildingFeatureInput {
   id?: string | number;
@@ -88,11 +102,32 @@ export interface BuildingFeatureInput {
   properties?: Record<string, unknown> | null;
 }
 
+/** Only source-supplied heights with an exposed wall can produce an extrusion. */
+export function buildingElevations(properties: BuildingFeatureInput["properties"]) {
+  const hidden = properties?.hide_3d;
+  if (hidden === true || hidden === 1 || hidden === "true" || hidden === "1") return null;
+  const meters = (value: unknown) => typeof value === "number" || typeof value === "string" ? Number(value) : NaN;
+  const top = meters(properties?.render_height ?? properties?.height);
+  const bottom = Math.max(0, meters(properties?.render_min_height ?? properties?.min_height ?? 0));
+  if (!Number.isFinite(top) || !Number.isFinite(bottom) || top <= bottom) return null;
+  return { top, bottom };
+}
+
+/** Matches the native MapLibre fill-extrusion height and base expressions. */
+export function buildingHeightScale(zoom: number) {
+  return Math.max(0, Math.min(1, (zoom - 13) / 2));
+}
+
 export interface ArchitecturalChunkData {
   originX: number;
   originY: number;
   mercPerMeter: number;
   featureCount: number;
+  landmarkSeeds?: number[];
+  streetModels?: string[];
+  groveContacts?: CanopyPlacement[];
+  treeCount?: number;
+  waterVertices?: Float32Array;
   solidVertices: Float32Array;
   solidVertexCount: number;
   shadowVertices: Float32Array;
@@ -132,8 +167,8 @@ export function sunShadowMercatorPerMeter(
   mercPerMeter: number,
 ): [number, number] {
   const [sx, sy, sz] = sunDirectionENU(azimuthDeg, elevationDeg);
-  const cotEl = Math.min(MAX_SHADOW_PROJ_TAN, 1 / Math.max(0.26, sz));
   const lenXY = Math.hypot(sx, sy) || 1;
+  const cotEl = Math.min(MAX_SHADOW_PROJ_TAN, lenXY / Math.max(1e-6, sz));
   const eastFactor = (-sx / lenXY) * cotEl;
   const southFactor = (sy / lenXY) * cotEl;
   return [eastFactor * mercPerMeter, southFactor * mercPerMeter];

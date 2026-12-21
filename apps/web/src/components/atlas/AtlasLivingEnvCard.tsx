@@ -75,14 +75,19 @@ export function AtlasLivingEnvCard({
   const [radiusMeters, setRadiusMeters] = useState<number>(800);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
-  const [result, setResult] = useState<LivingAmenitiesClientResult | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; value: LivingAmenitiesClientResult } | null>(null);
+  const requestKey = `${longitude},${latitude},${radiusMeters}`;
+  const result = loaded?.key === requestKey ? loaded.value : null;
+  const station = result?.nearestMetro && result.nearestMetro.distanceMeters <= radiusMeters ? result.nearestMetro : undefined;
+  const metroOnly = result?.provider === "offline-metro-only";
+  const transitCountLabel = result && `${metroOnly ? "离线轨道站点记录" : "公共交通点"} ${result.counts.transit} 处`;
   const [reloadNonce, setReloadNonce] = useState(0);
   const forceRefreshRef = useRef(false);
 
   const coordsReady = hasUsableCoords(longitude, latitude);
 
   useEffect(() => {
-    setResult(null);
+    setLoaded(null);
     setError(false);
     forceRefreshRef.current = false;
   }, [longitude, latitude]);
@@ -99,10 +104,10 @@ export function AtlasLivingEnvCard({
       setLoading(false);
       if (!data) {
         setError(true);
-        setResult(null);
+        setLoaded(null);
         return;
       }
-      setResult(data);
+      setLoaded({ key: `${lon},${lat},${radius}`, value: data });
     },
     [fetchImpl],
   );
@@ -134,9 +139,7 @@ export function AtlasLivingEnvCard({
         </button>
         {result && !loading && (
           <span className="atlas-ch-status-chip">
-            {result.nearestMetro
-              ? `${result.nearestMetro.name} ${formatMeters(result.nearestMetro.distanceMeters)}`
-              : `${result.counts.transit} 轨交`}
+            {station ? `${station.name} · 约 ${formatMeters(station.distanceMeters)}` : transitCountLabel}
           </span>
         )}
       </div>
@@ -193,13 +196,10 @@ export function AtlasLivingEnvCard({
                     <span className="atlas-living-env-stat">
                       <TrainFront size={12} aria-hidden="true" />
                       <span>
-                        最近地铁{" "}
-                        {result.nearestMetro
-                          ? `${result.nearestMetro.name} (${formatMeters(result.nearestMetro.distanceMeters)})`
-                          : `${result.counts.transit}`}
+                        {station ? `轨道站点 · ${station.name} (${formatMeters(station.distanceMeters)})` : transitCountLabel}
                       </span>
                     </span>
-                    <span className="atlas-living-env-stat">
+                    {!metroOnly && <><span className="atlas-living-env-stat">
                       <Utensils size={12} aria-hidden="true" />
                       <span>餐饮 {result.counts.dining}</span>
                     </span>
@@ -214,10 +214,10 @@ export function AtlasLivingEnvCard({
                     <span className="atlas-living-env-stat">
                       <Cross size={12} aria-hidden="true" />
                       <span>医疗药店 {result.counts.medical}</span>
-                    </span>
+                    </span></>}
                   </div>
 
-                  <div className="atlas-living-env-signals">
+                  {!metroOnly && <div className="atlas-living-env-signals">
                     {result.envSignals.length > 0 ? (
                       result.envSignals.map((sig) => (
                         <div key={sig.id} className="atlas-living-env-signal">
@@ -234,7 +234,7 @@ export function AtlasLivingEnvCard({
                         <span>未检出紧邻高架/铁路/施工要素</span>
                       </div>
                     )}
-                  </div>
+                  </div>}
 
                   {result.highlights.length > 0 && (
                     <div className="atlas-ch-pill-row">

@@ -12,12 +12,18 @@ import {
 import {
   computeHousingSweetSpots,
   estimateCoordinateCommuteL1,
+  normalizeCompensation,
+  queryJobPage,
+  type JobLocation,
+  type JobSearchItem,
   type CommuteMode,
   type CommuteRouteQuote,
   type DepartureSlot,
   type HousingCandidate,
   type PersonalAnchor,
 } from "@better-me/opportunities";
+import { syntheticAtlas, SYNTHETIC_AT } from "../../../packages/opportunities/tests/synthetic-atlas";
+import type { AtlasMapFocus } from "../src/components/atlas/map-focus";
 
 const dom = new Window({ url: "http://atlas-commute-housing.invalid" });
 const React = await import("react");
@@ -54,6 +60,7 @@ const { activatePrincipal, privateStorage } = await import("../src/lib/identity.
 const storage = await import("../src/components/atlas/commute-housing-storage.ts");
 const { AtlasLivingEnvCard } = await import("../src/components/atlas/AtlasLivingEnvCard.tsx");
 const { AtlasCommuteHousingPanel } = await import("../src/components/atlas/AtlasCommuteHousingPanel.tsx");
+const { useAtlasCommuteHousing, useAtlasCommuteState } = await import("../src/components/atlas/use-atlas-commute-housing");
 type PanelProps = import("../src/components/atlas/AtlasCommuteHousingPanel.tsx").AtlasCommuteHousingPanelProps;
 
 let root: ReturnType<typeof createRoot> | undefined;
@@ -132,6 +139,157 @@ after(() => {
   for (const [key, descriptor] of descriptors) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+test("map focus, route choice, housing analysis and office precision use the same destination", async () => {
+  const data = syntheticAtlas(5, "commute-ui");
+  const template = (await queryJobPage(data, {}, { now: SYNTHETIC_AT })).page.items[0]!;
+  const coordinates = { latitude: 31.23, longitude: 121.47, coordinateSystem: "WGS84" as const };
+  const near: JobLocation = { ...data.locations[0]!, id: "building", raw: "示例 A 楼", kind: "office", precision: "address", coordinates };
+  const street: JobLocation = { ...near, id: "street", raw: "示例 B 路", precision: "street", coordinates: { ...coordinates, longitude: 121.52 } };
+  const city: JobLocation = { ...near, id: "city", raw: "示例城市", precision: "city" };
+  const conflict: JobLocation = { ...near, id: "conflict", raw: "冲突办公点", verification: "conflicting" };
+  const pay = normalizeCompensation({ id: "building-only-pay", raw: "合成 A 楼固定年薪 31 万元", currency: "CNY", period: "year",
+    min: 310000, tax: "gross", kind: "base", verification: "verified", evidence: near.evidence, locationIds: [near.id] }, { now: SYNTHETIC_AT });
+  const item: JobSearchItem = { ...template, job: { ...template.job, workMode: "on-site", locationIds: [near.id, street.id, city.id, conflict.id] },
+    salary: pay, salaryCandidates: [pay], salarySelection: "single", locations: [near, street, city, conflict] };
+  const noop = () => {};
+  const initialAnchor: PersonalAnchor = { id: "home-a", label: "合成住处", kind: "home", coordinates, updatedAt: SYNTHETIC_AT };
+  storage.saveAnchors([initialAnchor]);
+  const mapRequests: { target: AtlasMapFocus; job?: JobSearchItem }[] = [];
+  const requestFocus = (target: AtlasMapFocus, job?: JobSearchItem) => { mapRequests.push({ target, job }); };
+  let model!: ReturnType<typeof useAtlasCommuteHousing>;
+  function Harness({ job, focus }: { job: JobSearchItem; focus?: { requestId: string; locationId: string } }) {
+    const state = useAtlasCommuteState();
+    model = useAtlasCommuteHousing({ state, active: false, locale: "zh", anchor: undefined,
+      setAnchor: noop, setLatitude: noop, setLongitude: noop, visibleItems: [job], selectedJob: job, focusedOffice: focus,
+      data, onFocusCoordinate: requestFocus });
+    if (model.lens === "jobs") return null;
+    return h(AtlasCommuteHousingPanel, { ...model, lens: model.lens,
+      activeRouteJobTitle: job.job.title.value, onChangeLens: model.setLens, onChangeMode: model.setMode,
+      onChangeDepartureSlot: model.setDepartureSlot, onChangeMaxCommuteMinutes: model.setMaxCommuteMinutes,
+      onToggleIsochrones: model.setShowIsochrones, onToggleSortByCommute: model.toggleSortByCommute,
+      onUpsertAnchor: model.handleUpsertAnchor, onDeleteAnchor: model.handleDeleteAnchor, onSelectAnchor: model.handleSelectAnchor,
+      onSelectSweetSpot: model.handleSelectSweetSpot, onChangeSweetSpotJobIds: model.setSelectedSweetSpotJobIds,
+      onTogglePartnerInSweetSpot: model.setIncludePartnerInSweetSpot, onSelectHousingCandidate: model.handleSelectHousingCandidate,
+      onDeleteHousingCandidate: model.handleDeleteHousingCandidate, onUpsertHousingCandidate: model.handleUpsertHousingCandidate,
+      onRequestMapPick: model.setPickingMode });
+  }
+  root = createRoot(mountContainer());
+  const render = async (job: JobSearchItem, focus?: { requestId: string; locationId: string }) =>
+    act(async () => root!.render(h(Harness, { job, focus })));
+  await render(item);
+  await act(async () => model.setLens("commute"));
+  assert.equal(model.activeRoute, null);
+  assert.match(dom.document.body.textContent!, /请选择本次通勤的办公地点/);
+  const picker = dom.document.querySelector<HTMLSelectElement>(".atlas-ch-office-picker select")!;
+  assert.equal(picker.querySelector('option[value="city"]')?.hasAttribute("disabled"), true);
+  assert.equal(picker.querySelector('option[value="conflict"]')?.hasAttribute("disabled"), true);
+  await act(async () => {
+    model.destination.select(item.job.id, city.id);
+    model.destination.select(item.job.id, conflict.id);
+  });
+  assert.equal(mapRequests.length, 0);
+  await act(async () => setReactInputValue(picker, "street"));
+  const currentRoute = () => model.activeRoute;
+  assert.equal(currentRoute()?.destinationId, street.id);
+  assert.match(dom.document.querySelector(".atlas-ch-route-endpoints")!.textContent!, /B 路街道级估算/);
+  assert.equal(model.commuteOverlay.activeRoute?.precision, "street-approx");
+  const streetTarget = mapRequests[0]!.target;
+  assert.equal(mapRequests[0]!.job, item);
+  assert.equal(streetTarget.jobId, item.job.id);
+  assert.equal(streetTarget.locationId, street.id);
+  assert.equal(streetTarget.longitude, street.coordinates!.longitude);
+  assert.equal(streetTarget.precision, "street");
+  assert.equal(streetTarget.estimated, true);
+  await render(item, { requestId: streetTarget.requestId!, locationId: street.id });
+  assert.equal(mapRequests.length, 1, "applying a camera request must not reissue it");
+  await render(item, { requestId: "new-map-request", locationId: near.id });
+  assert.equal(currentRoute()?.destinationId, near.id);
+  await render(item);
+  assert.equal(currentRoute()?.destinationId, near.id, "moving the map away preserves the selected office");
+  await render(item, { requestId: "new-map-request", locationId: near.id });
+  await act(async () => setReactInputValue(picker, "street"));
+  assert.equal(currentRoute()?.destinationId, street.id, "a later panel choice takes precedence");
+  await act(async () => model.setLens("housing"));
+  assert.deepEqual(model.mappableJobs.map(job => job.locationId), [street.id]);
+  assert.equal(model.mappableJobs[0]!.routePrecision, "street-approx");
+  assert.equal(model.mappableJobs[0]!.annualGrossCny, undefined, "housing at B must not use the annual pay published only for A");
+  await render(item, { requestId: "housing-at-building", locationId: near.id });
+  assert.equal(model.mappableJobs[0]!.annualGrossCny, 310000);
+  await render(item, { requestId: "housing-at-street", locationId: street.id });
+  await act(async () => model.handleSelectSweetSpot(model.sweetSpots[0]!));
+  const zoneTarget = mapRequests.at(-1)!.target;
+  assert.deepEqual([zoneTarget.positionBasis, zoneTarget.precision, zoneTarget.estimated, zoneTarget.verification, zoneTarget.jobId],
+    ["housing-zone", "region", true, "unverified", undefined]);
+  await act(async () => findButton("候选房源本").click());
+  assert.equal(dom.document.querySelector<HTMLSelectElement>(".atlas-ch-office-picker select")?.value, street.id);
+  const other = { ...street, coordinates: { ...coordinates, latitude: 40 } };
+  await render({ ...item, locations: [other, city] });
+  await act(async () => model.setLens("commute"));
+  assert.equal(model.activeRoute, null);
+  assert.match(dom.document.body.textContent!, /跨城/);
+  await render({ ...item, locations: [city, conflict] });
+  assert.equal(model.activeRoute, null);
+  assert.match(dom.document.body.textContent!, /核对办公地址/);
+  const remote = { ...item, job: { ...item.job, workMode: "remote" as const } };
+  await render(remote);
+  assert.equal(model.activeRoute, null);
+  assert.match(dom.document.body.textContent!, /无需日常通勤/);
+  await act(async () => model.setLens("housing"));
+  assert.deepEqual(model.sweetSpots, []);
+  assert.deepEqual(model.destination.remoteHousingJobs?.map(r => r.jobId), [item.job.id]);
+});
+
+test("route quotes expire when the selected office or origin moves under the same ID", async () => {
+  const data = syntheticAtlas(1, "route-cache");
+  const item = (await queryJobPage(data, {}, { now: SYNTHETIC_AT })).page.items[0]!;
+  const office = item.locations[0]!;
+  const origin: PersonalAnchor = { id: "home", kind: "home", label: "合成住处", updatedAt: SYNTHETIC_AT,
+    coordinates: { ...office.coordinates!, longitude: office.coordinates!.longitude + 0.02 } };
+  storage.saveAnchors([origin]);
+  const noop = () => {};
+  let model!: ReturnType<typeof useAtlasCommuteHousing>;
+  function Harness({ job }: { job: JobSearchItem }) {
+    const state = useAtlasCommuteState();
+    const visibleItems = React.useMemo(() => [job], [job]);
+    model = useAtlasCommuteHousing({ state, active: true, locale: "zh", setAnchor: noop, setLatitude: noop,
+      setLongitude: noop, anchor: undefined, visibleItems, selectedJob: job, data: null, onFocusCoordinate: noop });
+    return null;
+  }
+  const originalFetch = globalThis.fetch;
+  let routes = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === "/api/network/amap-key") return Response.json({ configured: false });
+    assert.equal(String(url), "/api/network/commute-routes");
+    const req: import("@better-me/opportunities").CommuteBatchRequest = JSON.parse(String(init!.body));
+    const dest = req.destinations[0]!;
+    const quote = estimateCoordinateCommuteL1(req.origin, dest.coordinates, dest.id, req.mode, { departureSlot: req.departureSlot });
+    routes++;
+    return Response.json({ ok: true, amapAvailable: false, originGridKey: "synthetic", mode: req.mode,
+      departureSlot: req.departureSlot, warnings: [], quotes: [{ ...quote, provider: "osrm", confidence: "road-network" }] });
+  };
+  const waitForQuote = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 280)); });
+  try {
+    root = createRoot(mountContainer());
+    await act(async () => root!.render(h(Harness, { job: item })));
+    await act(async () => model.setLens("commute"));
+    await waitForQuote();
+    assert.equal(model.activeRoute?.provider, "osrm");
+    const moved = { ...office, coordinates: { ...office.coordinates!, longitude: office.coordinates!.longitude + 0.04 } };
+    await act(async () => root!.render(h(Harness, { job: { ...item, locations: [moved] } })));
+    assert.notEqual(model.activeRoute?.provider, "osrm");
+    await waitForQuote();
+    assert.equal(model.activeRoute?.provider, "osrm");
+    await act(async () => model.handleUpsertAnchor({ ...origin, coordinates: { ...origin.coordinates, latitude: origin.coordinates.latitude + 0.03 } }));
+    assert.notEqual(model.activeRoute?.provider, "osrm");
+    await act(async () => root!.render(h(Harness, { job: { ...item, job: { ...item.job, workMode: "remote" } } })));
+    await waitForQuote();
+    assert.equal(routes, 2);
+    assert.equal(model.activeRoute, null);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
@@ -740,4 +898,62 @@ test("AtlasLivingEnvCard stays zero-overhead when collapsed, lazy-loads on expan
   assert.match(text, /餐饮 42/);
   assert.match(text, /中环高架/);
   assert.match(text, /距 165m/);
+});
+
+
+test("amenities distinguish counted transport stops from named rail stations and suppress offline coverage gaps", async () => {
+  const mockFetch: typeof fetch = async input => {
+    const radius = Number(new URL(String(input), "http://localhost").searchParams.get("radius"));
+    return Response.json({ ok: true, center: { longitude: 121.4, latitude: 31.2, radiusMeters: radius, gridKey: "fixture" },
+      counts: { transit: 3, dining: 0, groceries: 0, fitnessPark: 0, medical: 0 }, highlights: [], envSignals: [],
+      ...(radius === 500 ? { nearestMetro: { name: "半径外的合成站", distanceMeters: 600 } } : {}),
+      provider: radius === 500 ? "offline-metro-only" : "osm-overpass", cached: false, attribution: "Synthetic map", warnings: [] });
+  };
+  root = createRoot(mountContainer());
+  await act(async () => root!.render(h(AtlasLivingEnvCard, { longitude: 121.4, latitude: 31.2, defaultExpanded: true, fetchImpl: mockFetch })));
+  assert.match(dom.document.body.textContent!, /公共交通点 3 处/);
+  assert.doesNotMatch(dom.document.body.textContent!, /最近地铁|3 轨交/);
+  await act(async () => findButton("500m").click());
+  assert.match(dom.document.body.textContent!, /离线轨道站点记录 3 处/);
+  assert.doesNotMatch(dom.document.body.textContent!, /半径外的合成站|餐饮 0|未检出紧邻/);
+});
+
+test("a single advertised workplace keeps job-wide pay and merged postings retain their own office disclosures", async () => {
+  const { compensationAtOffice } = await import("../src/components/atlas/office-compensation.ts");
+  const data = syntheticAtlas(2, "office-pay");
+  const first = data.locations[0]!, second = data.locations[1]!, job = data.jobs[0]!;
+  const listing = data.listings[0]!, extra = data.listings[1]!;
+  const pay = normalizeCompensation({ id: "flat-pay", currency: "CNY", raw: "合成年薪 20 万", period: "year", min: 200000,
+    tax: "gross", kind: "base", verification: "verified", evidence: first.evidence }, { now: SYNTHETIC_AT });
+  const template = (await queryJobPage(data, { jobIds: [job.id] }, { now: SYNTHETIC_AT })).page.items[0]!;
+  const item = { ...template, salary: pay, salaryCandidates: [pay] };
+  assert.equal(compensationAtOffice(item, first, data).pay?.cnyAnnual?.min, 200000);
+
+  extra.canonicalJobId = job.id;
+  listing.compensationIds = [pay.compensationId];
+  extra.compensationIds = [];
+  const merged = { ...item, job: { ...job, locationIds: [first.id, second.id], listingIds: [listing.id, extra.id] },
+    locations: [first, second], sources: [...item.sources, { listingId: extra.id, sourceId: extra.sourceId, label: "第二个来源" }] };
+  assert.equal(compensationAtOffice(merged, first, data).pay?.compensationId, pay.compensationId);
+  assert.deepEqual(compensationAtOffice(merged, second, data).candidates, []);
+  assert.equal(compensationAtOffice(merged, second, data).pay, undefined);
+  listing.locationIds = [first.id, second.id];
+  assert.equal(compensationAtOffice(merged, first, data).pay, undefined, "one amount shared by multiple offices is not a location-specific offer");
+
+  const { AtlasJobDetail } = await import("../src/components/atlas/AtlasJobDetail.tsx");
+  const foreign = normalizeCompensation({ id: "foreign-office-pay", raw: "USD 100,000", currency: "USD", period: "year",
+    min: 100000, tax: "gross", kind: "base", verification: "verified", evidence: first.evidence, locationIds: [first.id] }, {
+    now: SYNTHETIC_AT, fx: { id: "fx-test", date: "2026-10-28", provider: "Synthetic FX", ratesToCny: { USD: 2 } } });
+  const domestic = { ...pay, locationIds: [second.id] };
+  const equivalent = { ...merged, salary: foreign, salarySelection: "equivalent" as const, salaryCandidates: [foreign, domestic] };
+  const noop = () => {};
+  root = createRoot(mountContainer());
+  const showOffice = async (location: JobLocation) => {
+    await act(async () => root!.render(h(AtlasJobDetail, { item: equivalent, data, active: false, demo: false, originalCurrency: false,
+      presentations: [], onSave: noop, onAnalyze: noop, onClose: noop, onLocate: noop,
+      officeContext: { location, companyId: job.companyId, dataset: data, housing: [], onSetOrigin: noop } })));
+    return dom.document.querySelector(".atlas-job-detail-opening")!.textContent!;
+  };
+  assert.match(await showOffice(first), /Synthetic FX \/ 2026-10-28/);
+  assert.doesNotMatch(await showOffice(second), /Synthetic FX|汇率/);
 });

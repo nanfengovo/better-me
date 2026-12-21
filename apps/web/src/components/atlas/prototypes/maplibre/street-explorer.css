@@ -1,0 +1,156 @@
+/* Keep the actual map and provider attribution visible until the first
+   street frame. The dormant map buttons would overlap the back button. */
+.atlas-street-scene ~ :is(.atlas-map-notices, .atlas-map-zoom-hud, .atlas-map-layer-switcher,
+    .atlas-map-geolocate-bar, .atlas-user-location-notice, .atlas-map-hover-card,
+    .atlas-nearby-selected-card, .atlas-map-pick-menu) {
+  visibility: hidden;
+}
+.atlas-street-scene {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  color: var(--ui-text, #0f172a);
+  font-size: 13px;
+  overflow: hidden;
+  touch-action: none;
+  isolation: isolate;
+  container-type: inline-size;
+  user-select: none;
+}
+.atlas-street-scene > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  opacity: 0;
+}
+.atlas-street-scene > canvas:focus-visible { outline: 2px solid var(--ui-focus, #137cef); outline-offset: -3px; }
+.atlas-street-scene > canvas:active { cursor: grabbing; }
+.atlas-street-scene[data-phase=error] { background: rgb(10 23 31 / 52%); }
+.atlas-street-scene[data-phase=loading] .atlas-street-wait {
+  top: 16px;
+  left: auto;
+  right: 16px;
+  transform: none;
+  pointer-events: none;
+  max-width: calc(100% - 132px);
+}
+.atlas-street-top,
+.atlas-street-caption {
+  display: flex;
+  justify-content: space-between;
+  position: absolute;
+  align-items: center;
+  inset-inline: 16px;
+  gap: 8px;
+  pointer-events: none;
+}
+.atlas-street-top { top: 16px; }
+.atlas-street-caption { bottom: 32px; }
+.atlas-street-scene .atlas-street-top > *,
+.atlas-street-scene .atlas-street-caption > *,
+.atlas-street-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  pointer-events: auto;
+  background: var(--ui-surface, #fff);
+  border: 1px solid var(--ui-border, #d5dfec);
+  box-shadow: var(--workspace-panel-shadow);
+  border-radius: 13px;
+  backdrop-filter: blur(16px);
+  padding: 9px 12px;
+  color: var(--ui-text, #0f172a);
+}
+.atlas-street-scene button {
+  line-height: 1.25;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  min-height: 40px;
+  white-space: nowrap;
+}
+.atlas-street-scene .atlas-street-light { gap: 2px; padding: 3px; }
+.atlas-street-scene .atlas-street-light button {
+  background: transparent;
+  color: inherit;
+  border: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  min-height: 32px;
+}
+.atlas-street-scene button:hover { background: var(--ui-hover, #e1eaf6); }
+.atlas-street-scene button:focus-visible { outline: 3px solid var(--ui-focus, #137cef); outline-offset: 1px; }
+.atlas-street-scene .atlas-street-light button[aria-pressed=true] { background: var(--ui-accent-soft, #e0eeff); color: var(--ui-accent, #0b5cab); }
+.atlas-street-place, .atlas-street-place > div { min-width: 0; }
+.atlas-street-place > svg { flex: none; color: var(--ui-accent, #0b5cab); }
+.atlas-street-place strong, .atlas-street-place span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.atlas-street-place span { color: var(--ui-text-secondary, #334155); margin-top: 3px; font-size: 11px; }
+.atlas-street-wait { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content; max-width: 78%; }
+.atlas-street-source { position: absolute; bottom: 0; right: 0; background: var(--ui-surface, #fff); color: var(--ui-text, #0f172a); padding: 2px 6px; font-size: 10px; }
+.atlas-street-source a { color: inherit; text-decoration: underline; }
+@media (prefers-reduced-motion: no-preference) {
+  .atlas-street-wait svg { animation: street-load 1s linear infinite; }
+}
+@keyframes street-load { to { transform: rotate(360deg); } }
+@container (max-width: 430px) {
+  .atlas-street-top, .atlas-street-caption { inset-inline: 8px; }
+  .atlas-street-top { top: 8px; }
+  .atlas-street-scene .atlas-street-light button { padding-inline: 7px; font-size: 12px; }
+  .atlas-street-scene .atlas-street-top > button, .atlas-street-scene .atlas-street-caption > * { padding-inline: 9px; font-size: 12px; }
+  .atlas-street-place span { white-space: normal; }
+}
+@container (max-width: 348px) {
+  .atlas-street-light svg { display: none; }
+}
+
+.atlas-street-place span.atlas-street-hint { display: inline; }
+.atlas-street-scene .atlas-street-caption > .atlas-street-navigation {
+  padding: 3px;
+  gap: 2px;
+  flex: none;
+}
+.atlas-street-navigation :is(button, .atlas-street-track, label) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.atlas-street-navigation button {
+  background: transparent;
+  padding: 5px 10px;
+  min-width: 36px;
+  gap: 6px;
+  border-radius: 9px;
+  border: none;
+  color: inherit;
+}
+.atlas-street-navigation button:disabled {
+  cursor: default;
+  opacity: .36;
+  background: transparent;
+}
+.atlas-street-track { border-inline-end: 1px solid var(--ui-border, #d5dfec); }
+.atlas-street-track label { white-space: nowrap; gap: 9px; color: var(--ui-text-secondary, #334155); font-size: 12px; }
+.atlas-street-track input[type="range"] {
+  accent-color: var(--ui-action, #1364c8);
+  width: 100px;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  margin: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+@container (max-width: 660px) {
+  .atlas-street-place span.atlas-street-hint { display: none; }
+  .atlas-street-track input[type="range"] { display: none; }
+  .atlas-street-navigation:has(.atlas-street-track) button > span { display: none; }
+}
+@container (max-width: 390px) {
+  .atlas-street-place > svg { display: none; }
+  .atlas-street-navigation button { padding-inline: 6px; min-width: 33px; }
+  .atlas-street-place strong { font-size: 12px; }
+}

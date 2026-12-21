@@ -1,5 +1,7 @@
 import { Marker, type FilterSpecification, type GeoJSONSource, type LayerSpecification, type Map } from "maplibre-gl";
 import { activeMapFocus, createMapFocusMarker, mapFocusCameraOptions } from "../../map-focus";
+import { takeCameraRequests, type AtlasCameraSession } from "../camera-session";
+import { atlasFlightDuration, moveAtlasCamera } from "./camera-transition";
 import type { AtlasBasemapConfig } from "../basemaps";
 import type { Building3DController } from "../building-3d-scene";
 import {
@@ -16,21 +18,20 @@ import type { AtlasPrototypeProps, PrototypeHandle } from "../types";
 import { radarArea } from "../radar-area";
 import { buildNearbyCompaniesGeoJson, type UserGeolocationFix } from "../user-location";
 import { createCityReferenceUpdater } from "./city-clusters";
-import { applyMapLayerMode } from "./layer-mode-controller";
+import { applyAtlasAppearance, paintRegion } from "./workspace-palette";
 import { globeFillZoom, wideGlobeBounds, type MapInteractionRuntimeState } from "./wheel-and-picking";
 import type { MutableRefObject } from "react";
 
 export interface CreateMapLibreHandleOptions {
   ownedMap: Map;
   mode: "global" | "domestic";
-  light: boolean;
   entrance: boolean;
   provider: AtlasBasemapConfig | null;
   supportsRealImagery: boolean;
   motion: MediaQueryList;
   runtime: MapInteractionRuntimeState;
   latest: MutableRefObject<AtlasPrototypeProps>;
-  openingFocus: AtlasPrototypeProps["focus"];
+  cameraSession: AtlasCameraSession;
   openingFramingKey: string | undefined;
   restoreOpeningView: boolean | undefined;
   savedView: AtlasPrototypeProps["initialView"];
@@ -64,14 +65,13 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   const {
     ownedMap,
     mode,
-    light,
     entrance,
     provider,
     supportsRealImagery,
     motion,
     runtime,
     latest,
-    openingFocus,
+    cameraSession,
     openingFramingKey,
     restoreOpeningView,
     savedView,
@@ -102,31 +102,30 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   let focusMarker: Marker | undefined;
   let markerSignature = "";
 
-  const frameWideGlobe = (target?: [number, number, number, number]) => {
+  const frameWideGlobe = (target?: [number, number, number, number], animate = false) => {
     const zoom = globeFillZoom(runtime.hostWidth, runtime.hostHeight);
     const center: [number, number] = target
       ? [(target[0] + target[2]) / 2, Math.max(-46, Math.min(52, (target[1] + target[3]) / 2))]
       : [105, 28];
-    ownedMap.stop();
-    ownedMap.jumpTo({ center, zoom, pitch: 0, bearing: 0 });
+    if (animate) moveAtlasCamera(ownedMap, { center, zoom, pitch: 0, bearing: 0 }, flatView(), motion.matches);
+    else { ownedMap.stop(); ownedMap.jumpTo({ center, zoom, pitch: 0, bearing: 0 }); }
   };
   const keepInitialFrame = Boolean(savedView && restoreOpeningView && latest.current.framingKey === openingFramingKey);
   let framedSearch: string | undefined = keepInitialFrame ? openingFramingKey : undefined;
   let lastFitSignature = "";
-  let lastRequest = latest.current.reframeRequest;
-  const fit = (bounds = latest.current.bounds) => {
+  const fit = (bounds = latest.current.bounds, requested = false) => {
     const search = latest.current.framingKey;
     const searchToken = search ?? "__default__";
     if (runtime.userMovedForSearch !== undefined && runtime.userMovedForSearch !== searchToken) {
       runtime.userMovedForSearch = undefined;
     }
-    const requested = bounds && latest.current.reframeRequest !== lastRequest;
+    // The overview button is also available when there are no mapped
+    // results. Keep that explicit return on this camera, even after a pan.
     if (requested) {
-      lastRequest = latest.current.reframeRequest;
       stopRotation();
       options.takeOverCamera();
       runtime.userMovedForSearch = undefined;
-    } else if (runtime.gestureActive || runtime.userMovedForSearch === searchToken || (search !== undefined && framedSearch === search)) {
+    } else if (cameraSession.pending || runtime.gestureActive || runtime.userMovedForSearch === searchToken || (search !== undefined && framedSearch === search)) {
       return;
     }
     const fitSignature = `${searchToken}|${bounds ? `${bounds[0]},${bounds[1]},${bounds[2]},${bounds[3]}` : "none"}|${latest.current.boundsMaxZoom ?? ""}`;
@@ -134,24 +133,47 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
     lastFitSignature = fitSignature;
     if (bounds) framedSearch = search;
     if (!bounds) {
-      if (userFixRef.current && userFixRef.current.source !== "ip") return;
-      ownedMap.stop();
-      if (mode === "domestic") ownedMap.jumpTo({ center: [104, 35], zoom: 3.1, ...perspective() });
-      else frameWideGlobe();
+      if (!requested && userFixRef.current && userFixRef.current.source !== "ip") return;
+      if (mode === "domestic") {
+        const view = { center: [104, 35] as [number, number], zoom: 3.1, ...perspective() };
+        if (requested) moveAtlasCamera(ownedMap, view, flatView(), motion.matches);
+        else { ownedMap.stop(); ownedMap.jumpTo(view); }
+      } else frameWideGlobe(undefined, requested);
       return;
     }
     const cap = Number.isFinite(latest.current.boundsMaxZoom) ? latest.current.boundsMaxZoom! : 16;
     const mutableBounds: [number, number, number, number] = [bounds[0], bounds[1], bounds[2], bounds[3]];
-    if (mode === "global" && !flatView() && wideGlobeBounds(mutableBounds)) { frameWideGlobe(mutableBounds); return; }
+    if (mode === "global" && !flatView() && wideGlobeBounds(mutableBounds)) { frameWideGlobe(mutableBounds, requested); return; }
+    let duration = 900;
+    if (requested) {
+      const c = ownedMap.getCenter();
+      const center: [number, number] = [(bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2];
+      const pose = ownedMap.cameraForBounds?.([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { maxZoom: cap });
+      if (pose?.zoom !== undefined) duration = atlasFlightDuration(ownedMap.getZoom(), pose.zoom, [c.lng, c.lat], center);
+    }
     ownedMap.stop();
-    ownedMap.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: { top: 76, bottom: 78, left: 42, right: 48 }, duration: motion.matches || !entrance ? 0 : 900, maxZoom: Math.min(16, Math.max(1, cap)), ...perspective(true) });
+    ownedMap.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: { top: 76, bottom: 78, left: 42, right: 48 }, duration: motion.matches || !entrance && !requested ? 0 : duration, maxZoom: Math.min(16, Math.max(1, cap)), ...perspective(true) });
   };
   const focus = (target: NonNullable<AtlasPrototypeProps["focus"]>) => {
     const camOpts = mapFocusCameraOptions(target, provider?.maxZoom ?? 22, motion.matches);
     if (!camOpts) return;
     stopRotation();
-    ownedMap.stop();
-    ownedMap.flyTo({ ...camOpts, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
+    options.takeOverCamera();
+    moveAtlasCamera(ownedMap, { center: camOpts.center, zoom: camOpts.zoom, offset: camOpts.offset }, flatView(), motion.matches);
+  };
+  let focusedSinceMount = false;
+  const syncFocus = (current: AtlasPrototypeProps) => {
+    const { job, company, overview } = takeCameraRequests(cameraSession, current);
+    if (!job && !company && !overview) return;
+    focusedSinceMount = true;
+    if (overview) { fit(current.bounds, true); return; }
+    framedSearch = current.framingKey;
+    if (company) {
+      stopRotation();
+      options.takeOverCamera();
+      const zoom = Math.min(provider?.maxZoom ?? 22, Math.max(ownedMap.getZoom(), 16.2));
+      moveAtlasCamera(ownedMap, { center: [company.longitude, company.latitude], zoom }, flatView(), motion.matches);
+    } else if (job) focus(job);
   };
   const syncFocusedBucketLabels = (target: ReturnType<typeof activeMapFocus>, current: AtlasPrototypeProps) => {
     const setter = (ownedMap as { setFeatureState?: (feature: { source: string; id: string }, state: Record<string, unknown>) => void }).setFeatureState;
@@ -171,14 +193,14 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   };
   const highlight = (current: AtlasPrototypeProps) => {
     const target = activeMapFocus(current.focus, current.selectedJobId);
-    const signature = target ? JSON.stringify(target) : "";
+    const signature = target ? JSON.stringify([target, current.visual?.theme]) : "";
     syncFocusedBucketLabels(target, current);
     if (signature === markerSignature) return;
     focusMarker?.remove();
     focusMarker = undefined;
     markerSignature = signature;
     if (target) {
-      focusMarker = new Marker({ element: createMapFocusMarker(document, target, light), anchor: "center", pitchAlignment: "viewport", rotationAlignment: "viewport" })
+      focusMarker = new Marker({ element: createMapFocusMarker(document, target, current.visual?.theme === "light"), anchor: "center", pitchAlignment: "viewport", rotationAlignment: "viewport" })
         .setLngLat([target.longitude, target.latitude]).addTo(ownedMap);
     }
     onFocusMarkerChanged(focusMarker);
@@ -193,10 +215,7 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
       ownedMap.setFilter("bucket-selection", ["all", ["==", ["get", "kind"], "core"], ["==", ["get", "bucketId"], id]]);
       if (ownedMap.getLayer("bucket-labels")) ownedMap.setFilter("bucket-labels", ["all", ["==", ["get", "kind"], "core"], ["any", ["==", ["get", "labelVisible"], true], ["==", ["get", "bucketId"], id]]]);
     },
-    regionSelection: (id) => {
-      const color: ["case", ["==", ["get", "id"], string], string, string] = ["case", ["==", ["get", "id"], id], light ? "#5d929b" : "#4d97ac", mode === "global" ? (light ? "#769696" : "#6b9aad") : (light ? "#829fa8" : "#153f57")];
-      ownedMap.setPaintProperty("regions", mode === "global" ? "fill-color" : "fill-extrusion-color", color);
-    },
+    regionSelection: (id) => paintRegion(ownedMap, latest.current, layerModeRef.current, id),
   }, initialGeometrySignature);
 
   let rotating = latest.current.visual?.autoRotate === true;
@@ -267,13 +286,14 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
       ownedMap.stop();
       ownedMap.setProjection(projection());
       for (const layer of reliefLayers) ownedMap.setLayoutProperty(layer.id, "visibility", flatView() ? "none" : "visible");
-      const activeMode = layerModeRef.current === "satellite" && (!supportsRealImagery || satelliteBlockedRef.current) ? (light ? "street" : "dark") : layerModeRef.current;
+      const activeMode = layerModeRef.current === "satellite" && (!supportsRealImagery || satelliteBlockedRef.current) ? (current.visual?.theme === "light" ? "street" : "dark") : layerModeRef.current;
       building3dRef.current?.setVisualState(activeMode, flatView());
       if (!flatView()) building3dRef.current?.scheduleSync(true);
-      if (supportsRealImagery) applyMapLayerMode(ownedMap, layerModeRef.current, mode, flatView(), terrainBlockedRef.current, satelliteBlockedRef.current, building3dRef.current?.isRenderingCustom() ?? false);
+      applyAtlasAppearance(ownedMap, current, activeMode, supportsRealImagery, terrainBlockedRef.current,
+        satelliteBlockedRef.current, building3dRef.current?.isRenderingCustom() ?? false);
       ownedMap.easeTo({ ...perspective(), duration: motion.matches || current.visual?.animateViewChange !== true ? 0 : 240 });
     }
-    updateCityReferences(current.cityReferences);
+    updateCityReferences(current.cityReferences, current.selectedCityId, current.highlightedJobId || current.selectedJobId);
     const highlightSource = ownedMap.getSource("admin-highlight") as GeoJSONSource | undefined;
     const nextBoundaryGeometry = current.adminBoundary?.geoJson ?? null;
     if (highlightSource && boundaryGeometry !== nextBoundaryGeometry) {
@@ -296,11 +316,11 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   let initialCityTimer: ReturnType<typeof setTimeout> | undefined;
   const runInitialFit = () => {
     if (runtime.stopped) return;
-    if (latest.current.focus && latest.current.focus !== openingFocus) focus(latest.current.focus);
-    else if (keepInitialFrame && savedView) ownedMap.jumpTo({ ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
+    syncFocus(latest.current);
+    if (focusedSinceMount || runtime.userMoved) return;
+    if (keepInitialFrame && savedView) ownedMap.jumpTo({ ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
     else if (latest.current.bounds) fit();
     else if (savedView) ownedMap.jumpTo({ ...savedView, ...(flatView() ? { pitch: 0, bearing: 0 } : {}) });
-    else if (latest.current.focus) focus(latest.current.focus);
     else fit();
   };
   if (latest.current.buckets.length > 300) {
@@ -323,7 +343,7 @@ export function mountMapLibreHandleAndInitialFrame(options: CreateMapLibreHandle
   return {
     fit,
     update,
-    focus,
+    syncFocus,
     dispose: () => {
       if (initialSyncTimer !== undefined) { clearTimeout(initialSyncTimer); initialSyncTimer = undefined; }
       if (initialFitTimer !== undefined) { clearTimeout(initialFitTimer); initialFitTimer = undefined; }

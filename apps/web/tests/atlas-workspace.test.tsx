@@ -320,6 +320,20 @@ function unresolvedOfficeFixture() {
 }
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; mapProps = undefined; detailData = undefined; officeProps = undefined; pauseRecovery = undefined; pauseSnapshotQuery = undefined; sourcePanelProps = undefined; backgroundStatusReply = undefined; baselineReadFixture = undefined; recoveryFixture = undefined; recoveryLocked = false; dom.localStorage.clear(); dom.sessionStorage.clear(); mock.restoreAll(); });
 
+function changeMarket(mode: "global" | "domestic") {
+  const markets = dom.document.querySelectorAll<HTMLSelectElement>('select[aria-label="工作市场"]');
+  assert.equal(markets.length, 1, "the search bar owns the only market selector");
+  const market = markets[0]!;
+  market.value = mode;
+  market.dispatchEvent(new dom.Event("change", { bubbles: true }));
+}
+
+async function enableComparison() {
+  const menu = dom.document.querySelector<HTMLDetailsElement>(".atlas-layout-menu")!;
+  menu.open = true;
+  await act(async () => button("并排比较列表与详情").click());
+}
+
 test("presentation-only controls do not reformat unchanged country options and job content", async () => {
   await render();
   const formatRegion = Intl.DisplayNames.prototype.of;
@@ -535,7 +549,7 @@ test("selecting an exact map location filters its jobs while the map keeps the c
 
 test("domestic mode exposes only province-city-district controls and never invents a district for a city-only job", async () => {
   await render();
-  await flush(() => button("国内").click());
+  await flush(() => changeMarket("domestic"));
   assert.equal(dom.document.querySelector('[aria-label="工作国家或地区"]'), null);
   assert.equal(dom.document.querySelector('[aria-label="工作城市或地区关键词"]'), null);
   const province = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作省份"]')!;
@@ -555,7 +569,7 @@ test("domestic mode exposes only province-city-district controls and never inven
   await flush(() => { province.value = "11"; province.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   assert.equal(city.value, ""); assert.equal(district.value, ""); assert.equal(district.disabled, true);
   assert.ok(![...city.options].some((option) => option.value === "4403"));
-  await flush(() => button("全球").click());
+  await flush(() => changeMarket("global"));
   assert.ok(dom.document.querySelector('[aria-label="工作国家或地区"]'));
   assert.equal(dom.document.querySelector('[aria-label="国内省市区筛选"]'), null);
 });
@@ -594,7 +608,7 @@ test("changing from an overseas location to domestic mode clears the foreign foc
   await flush(() => card.click());
   await flush(() => button("地图定位").click());
   assert.equal(mapProps!.focus!.longitude, -122.33);
-  await flush(() => button("国内").click());
+  await flush(() => changeMarket("domestic"));
   assert.equal(mapProps!.mode, "domestic");
   assert.equal(mapProps!.focus, undefined);
 });
@@ -907,6 +921,7 @@ for (const kind of ["remote", "unknown"] as const) test(`${kind} location facts 
   await flush(() => pointerDoubleClick(jobCard(job.title.value)));
   assert.equal(mapProps!.focus, undefined); assert.equal(dom.document.querySelector('[aria-label="选择要定位的工作地点"]'), null);
   assert.match(dom.document.querySelector('[aria-label="城市定位候选"]')!.textContent!, /不能将远程资格或未知地点标成办公地址/);
+  assert.equal(dom.document.querySelector(".atlas-office-context, .atlas-job-detail .atlas-living-env-card"), null);
 });
 
 
@@ -957,7 +972,7 @@ function confirmedAreaFixture(confirmed: boolean): AtlasDataset {
 }
 
 async function selectConfirmedDomesticCard() {
-  await render(true, false); await connectFixture(); await flush(() => button("国内").click());
+  await render(true, false); await connectFixture(); await flush(() => changeMarket("domestic"));
   const province = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作省份"]')!;
   const city = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作城市"]')!;
   const district = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作区县"]')!;
@@ -1013,7 +1028,7 @@ test("revoking the selected area closes a now-excluded domestic detail and retai
   assert.equal(Boolean(dom.document.querySelector('[aria-label="地图岗位详情"]')), false, "cached selectedCard must not retain the revoked confirmation after its current query excludes the job");
   assert.equal(dom.document.querySelector('.atlas-job-card[aria-expanded="true"]'), null); assert.equal(mapProps!.selectedJobId, "");
   assert.match(dom.document.querySelector(".atlas-search-notice")!.textContent!, /已读取地区记录.*索引版本 26/);
-  await flush(() => button("全球").click());
+  await flush(() => changeMarket("global"));
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1, "the real source record still exists globally");
   await flush(() => pointerClick(dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!, 0));
   const freshDetail = dom.document.querySelector('[aria-label="地图岗位详情"]'); assert.ok(freshDetail);
@@ -1149,7 +1164,7 @@ test("AI penetration counts follow Shanghai and overseas filters and include mat
   await waitFor(() => penetrationCount() === 5, "all five synthetic implicit matches in the global scope");
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 6, "title matches remain distinct from implicit JD matches");
 
-  await flush(() => button("国内").click());
+  await flush(() => changeMarket("domestic"));
   const province = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作省份"]')!;
   await flush(() => { province.value = "31"; province.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   await waitFor(() => penetrationCount() === 2, "only Shanghai implicit matches, including its unlocated job");
@@ -1162,7 +1177,7 @@ test("AI penetration counts follow Shanghai and overseas filters and include mat
   assert.ok(jobCard("合成软件工程师 1"), "Shanghai's unlocated match must remain in the AI-filtered list");
 
   await flush(() => button("恢复全部岗位").click());
-  await flush(() => button("全球").click());
+  await flush(() => changeMarket("global"));
   const country = dom.document.querySelector<HTMLSelectElement>('[aria-label="工作国家或地区"]')!;
   await flush(() => { country.value = "US"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   await waitFor(() => penetrationCount() === 2, "only the two US implicit matches");
@@ -1297,7 +1312,7 @@ for (const change of ["country", "market mode"] as const) test(`a live harvest r
   if (change === "country") {
     await flush(() => { country.value = "DE"; country.dispatchEvent(new dom.Event("change", { bubbles: true })); });
   } else {
-    await flush(() => button("国内").click());
+    await flush(() => changeMarket("domestic"));
   }
   assert.equal(captures, 1, "changing scope does not silently launch another external search");
   assert.equal(Boolean(dom.document.querySelector(".atlas-live-harvest-results")), false,
@@ -1660,7 +1675,7 @@ test("connected main search calls the selected source with exact C# and bounded 
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 1, "saved city text really filters without pretending it has coordinates");
   assert.match(dom.document.querySelector(".atlas-job-card")!.textContent!, /上海/);
   await flush(() => { region.value = ""; region.dispatchEvent(new dom.Event("change", { bubbles: true })); });
-  await flush(() => button("国内").click());
+  await flush(() => changeMarket("domestic"));
   assert.equal(dom.document.querySelectorAll(".atlas-job-card").length, 2, "unknown country is excluded from domestic by default");
   const unknown = dom.document.querySelector<HTMLInputElement>('.atlas-unknown-toggle input[type="checkbox"]')!;
   assert.equal(unknown.checked, false);
@@ -1867,8 +1882,9 @@ test("switching data view during a source request prevents its late response fro
 });
 
 
-test("details occupy a third grid pane while the list, map instance and keyboard focus remain available", async () => {
+test("opt-in comparison keeps the list, map instance and keyboard focus available in three panes", async () => {
   await render();
+  await enableComparison();
   const card = dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!;
   const grid = dom.document.querySelector(".atlas-main-grid")!;
   await waitFor(() => Boolean(grid.querySelector("[data-map-probe]")), "the deferred map mount");
@@ -1900,12 +1916,19 @@ test("desktop keeps the reading pane collapsed until a job is selected", async (
   const [first, second] = [...dom.document.querySelectorAll<HTMLButtonElement>(".atlas-job-card")];
   assert.deepEqual([...grid.querySelectorAll<HTMLElement>('[data-workbench-pane]:not([hidden])')].map(element => element.dataset.workbenchPane), ["map", "jobs"]);
   const mounts = mapMounts; first!.focus();
+  const before = grid.getAttribute("style");
   await act(async () => pointerClick(first!, 0));
   assert.ok(dom.document.querySelector('[aria-label="地图岗位详情"]'), "keyboard reading opens immediately");
-  assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 3); assert.equal(grid.querySelector("[data-map-probe]"), map); assert.equal(grid.querySelector(".atlas-results"), list);
-  assert.equal(dom.document.querySelector(".atlas-job-card"), first); assert.equal(dom.document.activeElement, first); assert.equal(mapProps!.focus, undefined);
-  await act(async () => { pointerClick(first!, 2); first!.dispatchEvent(new dom.MouseEvent("dblclick", { bubbles: true, detail: 2 })); });
-  assert.equal(mapProps!.selectedJobId, mapProps!.focus!.jobId); assert.equal(mapMounts, mounts);
+  assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 2); assert.equal(grid.querySelector("[data-map-probe]"), map); assert.equal(grid.querySelector(".atlas-results"), list);
+  const back = grid.querySelector<HTMLButtonElement>(".atlas-return-jobs")!;
+  assert.equal(dom.document.activeElement, back);
+  assert.equal(grid.querySelector<HTMLElement>('[data-workbench-pane="jobs"]')!.hidden, true);
+  assert.equal(mapProps!.focus, undefined);
+  assert.equal(grid.getAttribute("style"), before, "the JD inherits the list's column width");
+  await act(async () => back.click());
+  assert.equal(dom.document.activeElement, first);
+  assert.equal(dom.document.querySelector(".atlas-job-card"), first);
+  assert.equal(mapMounts, mounts);
   await act(async () => pointerClick(second!, 1));
   assert.equal(second!.getAttribute("aria-expanded"), "true"); assert.equal(first!.getAttribute("aria-expanded"), "false");
   await act(async () => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" })));
@@ -2071,6 +2094,9 @@ test("unresolved office double-click queries once, requires explicit city choice
   assert.equal(mapProps!.focus!.jobId, data.jobs[0]!.id); assert.equal(mapProps!.focus!.locationId, data.locations[0]!.id);
   assert.equal(mapProps!.focus!.latitude, 31.2); assert.equal(mapProps!.focus!.longitude, 121.2);
   assert.equal(mapProps!.focus!.precision, "city"); assert.equal(mapProps!.focus!.estimated, true); assert.equal(mapProps!.focus!.verification, "unverified");
+  const workplace = dom.document.querySelector('[aria-label="所选工作地点"]');
+  assert.match(workplace?.textContent ?? "", /核对办公坐标后/);
+  assert.equal(workplace?.querySelector(".atlas-office-comparisons, .atlas-living-env-card, .atlas-office-neighbors"), null);
   assert.deepEqual(detailData, canonical, "transient choice must not alter coordinates, precision, evidence or other canonical facts");
   assert.equal(mapProps!.buckets.length, 0, "an estimated focus is not an indexed job marker");
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="重置地图视角"]')!.click());
@@ -2215,6 +2241,7 @@ test("desktop batches occupy only the reading column and leave the card's native
   const grid = dom.document.querySelector(".atlas-main-grid")!, map = grid.querySelector("[data-map-probe]");
   const list = grid.querySelector<HTMLElement>(".atlas-job-list")!, listPane = grid.querySelector(".atlas-results");
   const first = dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!, mounts = mapMounts;
+  await enableComparison();
   const readCount = routes.length; list.scrollTop = 87;
   await flush(() => button("补全当前页办公地点").click());
   await waitFor(() => !!dom.document.querySelector('[aria-label="关闭批量地址核对"]'), "batch reading column");
@@ -2312,7 +2339,7 @@ test("a batch's exact saved office is rechecked and highlighted while its readin
   assert.equal(mapProps!.focus!.latitude, officeProposal.coordinates.latitude);
   assert.equal(mapProps!.focus!.longitude, officeProposal.coordinates.longitude);
   assert.ok(dom.document.querySelector('[aria-label="岗位办公地点批量核对面板"]'));
-  assert.equal(grid.querySelector("[data-map-probe]"), map); assert.equal(mapMounts, mounts); assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 3);
+  assert.equal(grid.querySelector("[data-map-probe]"), map); assert.equal(mapMounts, mounts); assert.equal(grid.querySelectorAll('[data-workbench-pane]:not([hidden])').length, 2);
 });
 
 test("resume prefill bar displays smart keywords from active resume and pre-fills search criteria", async () => {
@@ -2395,7 +2422,7 @@ test("a live index with no exact office coordinates shows the coverage gap and a
   assert.ok(coverage.closest(".atlas-workbench-pane:not([hidden])"));
   assert.match(coverage.textContent!, /22 个岗位/);
   assert.match(coverage.textContent!, /缺少办公坐标/);
-  assert.ok(coverage.querySelector("button")?.textContent?.includes("补全当前页办公地点"));
+  assert.ok(coverage.querySelector("button")?.textContent?.includes("核对本页地址"));
 });
 
 test("publication filters the full index before pagination and maps only matched jobs", async () => {
@@ -2641,6 +2668,58 @@ test("an office selection disappears with its pin after a newer index removes it
   assert.doesNotMatch(resultsHeading(), /浦东办公园区/);
 });
 
+test("a selected office ties pay, saved rentals, nearby hiring and transport to the same workplace", async () => {
+  const data = syntheticAtlas(5, "decision"), job = data.jobs[0]!, first = data.locations[0]!;
+  first.streetAddress = "合成园区东门";
+  const second = { ...structuredClone(first), id: "decision-west", streetAddress: "合成园区西址",
+    coordinates: { latitude: 39.9, longitude: 116.4, coordinateSystem: "WGS84" as const } };
+  data.locations.push(second);
+  job.locationIds.push(second.id);
+  const listing = data.listings[0]!;
+  listing.locationIds = [...job.locationIds];
+  const basePay = createAtlasDemo().compensations[0]!;
+  data.compensations = [first, second].map((office, index) => ({ ...basePay, id: `decision-pay-${index}`,
+    raw: `合成薪资记录 ${index}`, evidence: first.evidence, locationIds: [office.id] }));
+  job.compensationIds = data.compensations.map(pay => pay.id);
+  listing.compensationIds = [...job.compensationIds];
+  const neighbor = data.jobs[4]!;
+  neighbor.status = "open";
+  data.companies[4]!.names = ["合成近邻企业"];
+  Object.assign(data.observations[4]!, { availability: "open", availabilityMethod: "detail-explicit", availabilityVerifiedAt: neighbor.updatedAt });
+  dom.localStorage.setItem("better-me:atlas-anchor:v1", JSON.stringify({ ref: "synthetic-home", ...first.coordinates }));
+  dom.localStorage.setItem("better-me:atlas-housing-shortlist:v1", JSON.stringify([
+    { id: "east", title: "东房源", communityName: "东房源", coordinates: first.coordinates, monthlyRentCny: 5100, createdAt: job.updatedAt, updatedAt: job.updatedAt },
+    { id: "west", title: "西房源", communityName: "西房源", coordinates: second.coordinates, monthlyRentCny: 6200, createdAt: job.updatedAt, updatedAt: job.updatedAt },
+    { id: "missing", title: "无坐标房源", communityName: "无坐标房源", monthlyRentCny: 1, createdAt: job.updatedAt, updatedAt: job.updatedAt },
+  ]));
+  installWorkspaceFetch(async () => sourceResponse(AtlasDatasetSchema.parse(data)));
+  await render(true, false); await connectFixture();
+  const context = () => dom.document.querySelector<HTMLElement>('[aria-label="所选工作地点"]');
+  const openOffice = async (locationId: string) => {
+    const bucket = mapProps!.buckets.find(entry => entry.locationIds.includes(locationId))!;
+    await flush(() => { mapProps!.onPick!(bucket); mapProps!.onActivateBucket!(bucket); });
+    await waitFor(() => context()?.querySelector("h3")?.textContent === bucket.label, "matching office decision details");
+  };
+  const nearby = async () => {
+    const details = context()!.querySelector<HTMLDetailsElement>(".atlas-office-neighbors")!;
+    await flush(() => { details.open = true; details.dispatchEvent(new dom.Event("toggle")); });
+    return details.textContent!;
+  };
+  await openOffice(first.id);
+  assert.match(context()!.textContent!, /当前筛选 1 个岗位.*我的住处.*直线 0 m.*东房源.*5,100/);
+  assert.doesNotMatch(context()!.textContent!, /无坐标房源|西房源|6,200/);
+  assert.match(dom.document.querySelector(".atlas-job-detail-opening")!.textContent!, /合成薪资记录 0/);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-job-detail-opening")!.textContent!, /合成薪资记录 1/);
+  assert.match(await nearby(), /合成近邻企业/);
+  assert.ok(context()!.querySelector('[aria-label="查看公共交通与生活配套"]'));
+  await openOffice(second.id);
+  assert.match(context()!.textContent!, /西房源.*6,200/);
+  assert.doesNotMatch(context()!.textContent!, /东房源|5,100/);
+  assert.match(dom.document.querySelector(".atlas-job-detail-opening")!.textContent!, /合成薪资记录 1/);
+  assert.doesNotMatch(dom.document.querySelector(".atlas-job-detail-opening")!.textContent!, /合成薪资记录 0/);
+  assert.doesNotMatch(await nearby(), /合成近邻企业/);
+});
+
 test("a nearby company's open-office action scopes the query to confirmed job and location IDs", async () => {
   const data = syntheticAtlas(4, "nearby-office");
   const office = data.locations[0]!;
@@ -2831,6 +2910,14 @@ test("map coverage distinguishes city coordinates, unmapped text, and remote wor
   assert.match(dom.document.querySelector('[aria-label="地图地址覆盖"]')!.textContent!, /1 岗有街道地址待定位/);
   const sort = dom.document.querySelector<HTMLSelectElement>('[aria-label="岗位排序"]')!;
   assert.equal(sort.querySelector<HTMLOptionElement>('option[value="distance"]')!.disabled, true);
+  await flush(() => mapProps!.onSelectCityReference!(mapProps!.cityReferences![0]!.id));
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 1, "city selection narrows the list");
+  await flush(() => dom.document.querySelector<HTMLButtonElement>(".atlas-job-card")!.click());
+  await flush(() => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" })));
+  assert.equal(mapProps!.selectedCityId, mapProps!.cityReferences![0]!.id);
+  assert.equal(dom.document.querySelector('[aria-label="地图岗位详情"]'), null);
+  await flush(() => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape" })));
+  await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 4, "second Escape restores the full set");
   await flush(() => mapProps!.onSelectCityReference!(mapProps!.cityReferences![0]!.id));
   await waitFor(() => dom.document.querySelectorAll(".atlas-job-card").length === 1, "source city reference opens its jobs");
   await flush(() => { sort.value = "updated"; sort.dispatchEvent(new dom.Event("change", { bubbles: true })); });
@@ -3095,7 +3182,7 @@ test("combined filters apply the domestic hierarchy in either order and do not d
   await renderCombinedFilterFixture();
   await flush(() => button("在华外企").click());
   await flush(() => button("美企").click());
-  await flush(() => button("国内").click());
+  await flush(() => changeMarket("domestic"));
   assert.equal(button("在华外企").getAttribute("aria-pressed"), "true");
   await chooseCombinedField("工作省份", "44");
   await chooseCombinedField("工作城市", "4403");
@@ -3318,7 +3405,7 @@ test("city name matching prioritizes the disclosed city over a road and distingu
   await flush(() => changeInput(combinedCity(), "上海路"));
   assert.equal(combinedCards().length, 1, "free-form disclosed address search remains literal");
   assert.match(combinedCards()[0]!.textContent!, /南京市鼓楼区上海路/);
-  await flush(() => button("国内").click());
+  await flush(() => changeMarket("domestic"));
   await chooseCombinedField("工作省份", "31");
   assert.equal(combinedCards().length, 2, "the municipality uses the same city evidence as the global city input");
   assert.doesNotMatch(combinedCards().map(node => node.textContent).join(""), /上海路/);

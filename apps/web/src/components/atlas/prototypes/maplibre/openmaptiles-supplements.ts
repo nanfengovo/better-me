@@ -1,10 +1,21 @@
-import type { LayerSpecification } from "maplibre-gl";
+import type { FilterSpecification, LayerSpecification } from "maplibre-gl";
 import {
   MINOR_ROAD_CASING_WIDTH_EXPR,
   buildCivicLanduseColorExpr,
   buildPoiColorExpr,
 } from "../maplibre-styles";
 import { bilingualTextField } from "./basemap-layer-refiner";
+
+// OMT commonly stores a sidewalk as class=path, subclass=footway. The line
+// already follows the surveyed path, including offsets from the carriageway.
+const walkingLines = ["pedestrian", "footway", "sidewalk", "path", "steps", "cycleway"];
+const walkingAreas = ["pedestrian", "footway", "sidewalk", "square", "plaza"];
+const atGrade: FilterSpecification = ["all",
+  ["!", ["match", ["get", "brunnel"], ["bridge", "tunnel", "ford"], true, false]],
+  ["==", ["to-number", ["get", "layer"], 0], 0],
+  ["==", ["to-number", ["get", "level"], 0], 0],
+  ["!", ["match", ["to-string", ["get", "indoor"]], ["yes", "true", "1"], true, false]],
+];
 
 export function buildOpenMapTilesSupplements(
   source: string,
@@ -18,7 +29,7 @@ export function buildOpenMapTilesSupplements(
   const underlayLayers: LayerSpecification[] = [];
   const plazaLayers: LayerSpecification[] = [];
   const minorRoadCasingLayers: LayerSpecification[] = [];
-  const transitLayers: LayerSpecification[] = [];
+  const groundLineLayers: LayerSpecification[] = [];
   const overlaySymbolLayers: LayerSpecification[] = [];
   const haloColor = light ? "rgba(255,255,255,0.96)" : "rgba(6,14,22,0.96)";
 
@@ -53,6 +64,16 @@ export function buildOpenMapTilesSupplements(
     } as LayerSpecification);
   }
 
+  if (!hasLayer("landcover_wood")) {
+    underlayLayers.push({
+      id: "basemap:landcover_wood", type: "fill", source, "source-layer": "landcover",
+      minzoom: 10,
+      filter: ["all", ["match", ["geometry-type"], ["Polygon", "MultiPolygon"], true, false],
+        ["match", ["get", "class"], ["wood", "forest"], true, false]],
+      paint: { "fill-color": light ? "#b8dca6" : "#0f2e24", "fill-opacity": 0.76 },
+    });
+  }
+
   if (!hasLayer("landcover_wetland")) {
     underlayLayers.push({
       id: "basemap:inject:landcover-wetland",
@@ -68,14 +89,18 @@ export function buildOpenMapTilesSupplements(
     } as LayerSpecification);
   }
 
-  if (!hasLayer("landuse_school", undefined) && !hasLayer("landuse_hospital", undefined)) {
+  const education = ["school", "university", "college", "kindergarten"];
+  const civicClasses = [...(hasLayer("landuse_school") ? [] : education), "hospital", "commercial", "retail",
+    "industrial", "parking", "recreation_ground", "pitch", "track", "playground", "stadium", "cemetery"]
+    .filter(kind => !hasLayer("landuse_" + kind));
+  if (civicClasses.length) {
     underlayLayers.push({
       id: "basemap:inject:landuse-civic",
       type: "fill",
       source,
       "source-layer": "landuse",
       minzoom: 10.8,
-      filter: ["match", ["get", "class"], ["school", "university", "college", "hospital", "commercial", "retail", "industrial", "parking", "recreation_ground", "pitch", "stadium", "cemetery"], true, false],
+      filter: ["match", ["get", "class"], civicClasses, true, false],
       paint: {
         "fill-color": buildCivicLanduseColorExpr(light),
         "fill-opacity": light ? 0.68 : 0.88,
@@ -121,7 +146,8 @@ export function buildOpenMapTilesSupplements(
       source,
       "source-layer": "transportation",
       minzoom: 13.5,
-      filter: ["all", ["match", ["geometry-type"], ["MultiPolygon", "Polygon"], true, false], ["match", ["get", "class"], ["pedestrian", "path", "minor"], true, false]],
+      filter: ["all", atGrade, ["match", ["geometry-type"], ["Polygon", "MultiPolygon"], true, false],
+        ["match", ["coalesce", ["get", "subclass"], ["get", "class"]], walkingAreas, true, false]],
       paint: {
         "fill-color": light ? "#e3ddd1" : "#17293c",
         "fill-opacity": light ? 0.84 : 0.82,
@@ -147,26 +173,27 @@ export function buildOpenMapTilesSupplements(
   }
 
   if (!hasLayer("road_path_pedestrian")) {
-    minorRoadCasingLayers.push({
+    groundLineLayers.push({
       id: "basemap:inject:road-pedestrian",
       type: "line",
       source,
       "source-layer": "transportation",
       minzoom: 13.5,
-      filter: ["all", ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false], ["match", ["get", "class"], ["pedestrian", "footway", "cycleway", "steps"], true, false]],
+      filter: ["all", atGrade, ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
+        ["match", ["coalesce", ["get", "subclass"], ["get", "class"]], walkingLines, true, false]],
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-color": light ? "#cbd5e1" : "#355a7d",
-        "line-dasharray": [2, 1.5],
-        "line-width": ["interpolate", ["linear"], ["zoom"], 13.5, 0.9, 16, 1.9, 19, 3.8],
-        "line-opacity": 0.9,
+        "line-width": ["interpolate", ["exponential", 1.6], ["zoom"], 13.5, 0.7, 15.5, 1.3, 17.5, 3.2, 19, 7],
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0, 15, 0.5, 16.5, 0.92],
+        "line-blur": 0.2,
       },
     } as LayerSpecification);
   }
 
   const existingTransit = existingLayers.find((layer) => layer.id === "railway_transit");
   if (!existingTransit || (existingTransit.minzoom ?? 0) > 13) {
-    transitLayers.push({
+    groundLineLayers.push({
       id: "basemap:inject:metro-rail",
       type: "line",
       source,
@@ -184,7 +211,7 @@ export function buildOpenMapTilesSupplements(
     } as LayerSpecification);
   }
 
-  if (!hasGlyphs) return { underlayLayers, plazaLayers, minorRoadCasingLayers, transitLayers, overlaySymbolLayers };
+  if (!hasGlyphs) return { underlayLayers, plazaLayers, minorRoadCasingLayers, groundLineLayers, overlaySymbolLayers };
 
   if (!hasLayer("waterway_line_label")) {
     overlaySymbolLayers.push({
@@ -264,14 +291,17 @@ export function buildOpenMapTilesSupplements(
       source,
       "source-layer": "poi",
       minzoom: 11,
-      filter: ["match", ["get", "class"], ["airport", "bus", "rail", "subway", "railway", "ferry"], true, false],
+      filter: ["any",
+        ["match", ["get", "class"], ["airport", "rail", "subway", "railway", "ferry"], true, false],
+        ["all", [">=", ["zoom"], 17], ["==", ["get", "class"], "bus"]],
+      ],
       layout: {
         ...transitIconLayout,
         "text-field": bilingualTextField(false),
         "text-font": ["Noto Sans Regular"],
         "text-size": ["interpolate", ["linear"], ["zoom"], 11, 11, 15.5, 13],
         "text-max-width": 9,
-        "text-padding": 3,
+        "text-padding": 9,
       },
       paint: {
         "text-color": light ? "#0369a1" : "#67e8f9",
@@ -316,7 +346,7 @@ export function buildOpenMapTilesSupplements(
       type: "symbol",
       source,
       "source-layer": "poi",
-      minzoom: 12.5,
+      minzoom: 16,
       filter: [
         "all",
         ["match", ["geometry-type"], ["MultiPoint", "Point"], true, false],
@@ -332,6 +362,8 @@ export function buildOpenMapTilesSupplements(
         "text-padding": 3.5,
       },
       paint: {
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 16, 0, 16.6, 0.94],
+        "icon-opacity": ["interpolate", ["linear"], ["zoom"], 16, 0, 16.6, 0.94],
         "text-color": poiColorExpr,
         "text-halo-color": haloColor,
         "text-halo-width": 1.9,
@@ -344,7 +376,7 @@ export function buildOpenMapTilesSupplements(
       type: "symbol",
       source,
       "source-layer": "poi",
-      minzoom: 14.2,
+      minzoom: 17.4,
       filter: [
         "all",
         ["match", ["geometry-type"], ["MultiPoint", "Point"], true, false],
@@ -360,6 +392,8 @@ export function buildOpenMapTilesSupplements(
         "text-padding": 4,
       },
       paint: {
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 17.4, 0, 18.0, 0.94],
+        "icon-opacity": ["interpolate", ["linear"], ["zoom"], 17.4, 0, 18.0, 0.94],
         "text-color": poiColorExpr,
         "text-halo-color": haloColor,
         "text-halo-width": 1.8,
@@ -374,7 +408,7 @@ export function buildOpenMapTilesSupplements(
       type: "symbol",
       source,
       "source-layer": "housenumber",
-      minzoom: 15.2,
+      minzoom: 18.1,
       layout: {
         "text-field": ["to-string", ["get", "housenumber"]],
         "text-font": ["Noto Sans Regular"],
@@ -382,6 +416,7 @@ export function buildOpenMapTilesSupplements(
         "text-padding": 3,
       },
       paint: {
+        "text-opacity": ["interpolate", ["linear"], ["zoom"], 18.1, 0, 18.7, 0.94],
         "text-color": light ? "#334155" : "#bae6fd",
         "text-halo-color": haloColor,
         "text-halo-width": 1.8,
@@ -390,5 +425,5 @@ export function buildOpenMapTilesSupplements(
     } as LayerSpecification);
   }
 
-  return { underlayLayers, plazaLayers, minorRoadCasingLayers, transitLayers, overlaySymbolLayers };
+  return { underlayLayers, plazaLayers, minorRoadCasingLayers, groundLineLayers, overlaySymbolLayers };
 }

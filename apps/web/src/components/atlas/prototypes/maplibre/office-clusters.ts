@@ -2,7 +2,8 @@ import type { LayerSpecification, MapGeoJSONFeature, SourceSpecification } from 
 import type { BucketGeoJSON } from "../map-performance";
 
 /** The summary counts distinct marked positions, never rings, repeated addresses or invented jobs. */
-export const OFFICE_DETAIL_ZOOM = 12;
+export { CITY_DETAIL_ZOOM as OFFICE_DETAIL_ZOOM } from "../../city-distribution";
+import { CITY_DETAIL_ZOOM as OFFICE_DETAIL_ZOOM } from "../../city-distribution";
 export const OFFICE_OVERVIEW = "office-overview";
 export const OFFICE_HIT_LAYERS = ["office-groups", "office-points"];
 

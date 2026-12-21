@@ -1,0 +1,71 @@
+/* The interface follows the workspace even when the user picks a different
+   map surface. These colors are independent of the canvas and its features. */
+:where(.atlas-map-card, .atlas-map-viewport, [data-atlas-renderer="maplibre"]) {
+  --hud-bg: var(--ui-surface, #fff);
+  --hud-border: var(--ui-border, #d5dfec);
+  --hud-text: var(--ui-text, #0f172a);
+  --hud-muted: var(--ui-text-secondary, #334155);
+  --hud-accent: var(--ui-accent, #0b5cab);
+  --hud-accent-soft: var(--ui-accent-soft, #e0eeff);
+  --hud-shadow: var(--workspace-panel-shadow, 0 2px 10px #10253328);
+}
+
+html[data-workspace-theme] .atlas-map-viewport [data-atlas-renderer="maplibre"] {
+  & :is(.atlas-map-hover-card, .atlas-map-pick-menu, .atlas-map-location-browser, .atlas-map-location-trigger,
+      .atlas-map-zoom-hud, .atlas-map-layer-switcher, .atlas-map-geolocate-pill, .atlas-nearby-selected-card,
+      .atlas-map-scan-area-btn, .atlas-natural-earth-credit) {
+    color: var(--hud-text); background: var(--hud-bg); border-color: var(--hud-border); box-shadow: var(--hud-shadow);
+  }
+  & :is(.atlas-map-hover-card span, .atlas-map-location-main small, .atlas-map-location-precision, .atlas-map-location-sub,
+      .atlas-map-location-search, .atlas-map-location-empty, .atlas-map-location-note, .atlas-map-pick-menu-heading small, .atlas-map-pick-menu > p,
+      .atlas-map-pick-main small, .atlas-map-pick-precision, .atlas-zoom-detail, .atlas-map-location-heading small) {
+    color: var(--hud-muted);
+  }
+  & :is(.atlas-map-location-trigger > svg, .atlas-zoom-telemetry strong, .atlas-map-scan-area-btn) { color: var(--hud-accent); }
+  & .atlas-map-location-trigger strong,
+  & .atlas-nearby-selected-card button.atlas-nearby-primary-action {
+    background: var(--ui-action); color: var(--ui-on-action); border-color: var(--ui-action);
+  }
+  & :is(.atlas-map-location-search input, .atlas-street-search-input) {
+    background: var(--ui-input); border-color: var(--hud-border); color: var(--hud-text);
+  }
+  & :is(.atlas-map-location-search input, .atlas-street-search-input)::placeholder { color: var(--hud-muted); }
+  & :is(.atlas-map-location-heading, .atlas-map-pick-menu-heading, .atlas-map-location-list, .atlas-map-pick-menu-list) > button,
+  & .atlas-nearby-selected-card button.atlas-nearby-secondary-action,
+  & .atlas-map-geolocate-bar .atlas-user-location-notice button {
+    background: var(--ui-surface-raised); border-color: var(--hud-border); color: var(--hud-text);
+  }
+  & :is(.atlas-zoom-presets, .atlas-map-layer-switcher) button,
+  & .atlas-map-geolocate-pill button { color: var(--hud-text); }
+  & .atlas-map-zoom-hud :is(.atlas-zoom-step, .atlas-zoom-pitch-btn),
+  & .atlas-map-geolocate-bar .atlas-user-location-notice button.atlas-street-candidate-btn {
+    color: var(--hud-text); border-color: var(--hud-border); background: var(--ui-surface-soft);
+  }
+  & :is(.atlas-map-location-list, .atlas-map-pick-menu-list, .atlas-map-layer-switcher, .atlas-zoom-presets,
+      .atlas-map-geolocate-pill, .atlas-map-zoom-hud) button:is(:hover:not(:disabled), .is-active, .is-selected, .is-tilted, .atlas-fit-building),
+  & .atlas-map-geolocate-bar .atlas-user-location-notice button:is(.atlas-geolocate-pick-btn, :hover:not(:disabled)) {
+    background: var(--hud-accent-soft); color: var(--hud-accent); border-color: var(--ui-border-strong);
+  }
+  & .atlas-map-zoom-hud.is-zooming,
+  & :is(.atlas-map-location-search input, .atlas-street-search-input):focus { border-color: var(--ui-focus); }
+  & :is(button, input, summary, a):focus-visible { outline-color: var(--ui-focus); }
+  & .atlas-zoom-slider {
+    background: linear-gradient(to right, var(--ui-action) var(--zoom-progress,20%), var(--hud-border) var(--zoom-progress,20%));
+  }
+  & .atlas-zoom-slider::-webkit-slider-thumb { background: var(--ui-action); border-color: var(--hud-bg); box-shadow: var(--hud-shadow); }
+  & .atlas-map-geolocate-bar .atlas-user-location-notice {
+    background: var(--ui-warning-soft); color: var(--ui-warning); border-color: var(--ui-warning-border); box-shadow: var(--hud-shadow);
+  }
+  & .atlas-map-geolocate-bar .atlas-user-location-notice:is(.is-approximate, .is-picking) {
+    background: var(--ui-info-soft); color: var(--ui-info); border-color: var(--ui-info-border);
+  }
+  & .atlas-user-location-dot { background: var(--ui-info); border-color: var(--hud-bg); }
+  & .atlas-user-location-halo {
+    border-color: var(--ui-info);
+    background: color-mix(in srgb, var(--ui-info) 14%, transparent);
+  }
+  & .atlas-user-location-heading {
+    background: conic-gradient(from -32deg at 50% 100%, color-mix(in srgb, var(--ui-info) 48%, transparent),
+      color-mix(in srgb, var(--ui-info) 5%, transparent) 64deg, transparent 65deg);
+  }
+}

@@ -198,6 +198,12 @@ importers:
       '@better-me/storage':
         specifier: workspace:*
         version: link:../../packages/storage
+      '@mapbox/vector-tile':
+        specifier: 3.0.0
+        version: 3.0.0
+      '@maplibre/maplibre-gl-style-spec':
+        specifier: 26.4.4
+        version: 26.4.4
       '@mermaid-js/tiny':
         specifier: 12.4.1
         version: 12.4.1
@@ -231,6 +237,9 @@ importers:
       maplibre-gl:
         specifier: 6.15.0
         version: 6.15.0
+      pbf:
+        specifier: 5.1.2
+        version: 5.1.2
       pdfjs-dist:
         specifier: ^6.4.299
         version: 6.4.299

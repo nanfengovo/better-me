@@ -35,6 +35,12 @@
   max-height: min(60dvh, 520px);
 }
 
+.atlas-ch-office-picker { display: grid; gap: 4px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.atlas-ch-office-picker select { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.atlas-ch-route-endpoints { margin: 0; overflow-wrap: anywhere; }
+.atlas-ch-route-endpoints small, .atlas-ch-matrix-destination { display: block; color: var(--color-ink-muted); font-weight: normal; }
+.atlas-ch-matrix-destination { white-space: normal; overflow-wrap: anywhere; }
+
 /* Override broad .atlas-workspace button padding/radius cleanly */
 .atlas-workspace .atlas-ch-panel button,
 .atlas-ch-panel button {

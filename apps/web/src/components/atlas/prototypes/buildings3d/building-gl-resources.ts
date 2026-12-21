@@ -1,5 +1,6 @@
+import { createBuildingSunMap } from "./building-sun-map";
 import {
-  MIN_EXPOSED_HEIGHT_M,
+  buildingElevations,
   type ArchitecturalChunkData,
   type BuildingFeatureInput,
 } from "./mercator-camera-math";
@@ -40,22 +41,6 @@ function isRingOutsideBounds(
   return rMaxLng < minLng || rMinLng > maxLng || rMaxLat < minLat || rMinLat > maxLat;
 }
 
-function isGeometryOutsideBounds(
-  geom: BuildingFeatureInput["geometry"],
-  bounds: readonly [minLng: number, minLat: number, maxLng: number, maxLat: number],
-): boolean {
-  const [minLng, minLat, maxLng, maxLat] = bounds;
-  if (geom.type === "Polygon") {
-    return isRingOutsideBounds(geom.coordinates[0], minLng, minLat, maxLng, maxLat);
-  }
-  for (let i = 0; i < geom.coordinates.length; i++) {
-    if (!isRingOutsideBounds(geom.coordinates[i]?.[0], minLng, minLat, maxLng, maxLat)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /** Extract compact structuredClone-safe building payloads + O(N) fingerprint to skip redundant rebuilds. */
 export function extractSerializableBuildings(
   rawFeatures: readonly BuildingFeatureInput[],
@@ -63,8 +48,11 @@ export function extractSerializableBuildings(
   originLat: number,
   maxBuildings: number,
   cullBounds?: readonly [minLng: number, minLat: number, maxLng: number, maxLat: number],
+  maxPoints = maxBuildings * 16,
 ): { features: BuildingFeatureInput[]; fingerprint: string } {
   const features: BuildingFeatureInput[] = [];
+  let polygonCount = 0;
+  let pointCount = 0;
   let hash = 2166136261;
   const mix = (n: number) => {
     hash ^= n | 0;
@@ -74,28 +62,44 @@ export function extractSerializableBuildings(
     const raw = rawFeatures[i];
     if (!raw) continue;
     const props = raw.properties;
-    if (props && (props.hide_3d === true || props.hide_3d === "true" || props.hide_3d === 1)) continue;
-    const hRaw = props?.render_height ?? props?.height;
-    const h = typeof hRaw === "number" ? hRaw : typeof hRaw === "string" ? Number(hRaw) : 0;
-    if (!Number.isFinite(h) || h < MIN_EXPOSED_HEIGHT_M) continue;
+    const elevations = buildingElevations(props);
+    if (!elevations) continue;
+    const { top: h, bottom: minH } = elevations;
     const geom = raw.geometry;
     if (!geom || (geom.type !== "Polygon" && geom.type !== "MultiPolygon")) continue;
-    if (cullBounds && isGeometryOutsideBounds(geom, cullBounds)) continue;
-    const minHRaw = props?.render_min_height ?? props?.min_height;
-    const minH = typeof minHRaw === "number" ? minHRaw : typeof minHRaw === "string" ? Number(minHRaw) : 0;
+    const sourcePolygons = geom.type === "Polygon" ? [geom.coordinates] : geom.coordinates;
+    // OpenMapTiles groups disjoint, equally tall footprints in a single MultiPolygon.
+    const polygons = cullBounds
+      ? sourcePolygons.filter((polygon) => !isRingOutsideBounds(polygon[0], ...cullBounds))
+      : sourcePolygons;
+    if (!polygons.length) continue;
+    polygonCount += polygons.length;
+    // The native extrusion layer can cover a dense district without omitting its shorter neighbours.
+    if (polygonCount > maxBuildings) return { features: [], fingerprint: "" };
     const colour = typeof props?.colour === "string" ? props.colour : typeof props?.color === "string" ? props.color : undefined;
-    const firstRing = geom.type === "Polygon" ? geom.coordinates[0] : geom.coordinates[0]?.[0];
-    const p0 = firstRing?.[0];
-    if (p0 && p0.length >= 2) {
-      mix(Math.round(p0[0]! * 1e4));
-      mix(Math.round(p0[1]! * 1e4));
+    for (const polygon of polygons) {
+      mix(polygon.length);
+      for (const ring of polygon) {
+        pointCount += ring.length;
+        // Wall, roof and shadow vertices grow with ring complexity, including holes.
+        if (pointCount > maxPoints) return { features: [], fingerprint: "" };
+        mix(ring.length);
+        for (const point of ring) {
+          mix(Math.round(point[0]! * 1e7));
+          mix(Math.round(point[1]! * 1e7));
+        }
+      }
     }
-    mix(Math.round(h * 10));
+    mix(Math.round(h * 100));
+    // An OMT part id change can add or retire a local landmark without changing its height.
+    if (raw.id !== undefined) mix(Number(raw.id));
+    mix(Math.round(minH * 100));
+    if (colour) for (let j = 0; j < colour.length; j++) mix(colour.charCodeAt(j));
     features.push({
       ...(raw.id !== undefined ? { id: raw.id } : {}),
-      geometry: geom.type === "Polygon"
-        ? { type: "Polygon", coordinates: geom.coordinates }
-        : { type: "MultiPolygon", coordinates: geom.coordinates },
+      geometry: polygons.length === 1
+        ? { type: "Polygon", coordinates: polygons[0]! }
+        : { type: "MultiPolygon", coordinates: polygons },
       properties: {
         render_height: h,
         ...(Number.isFinite(minH) && minH > 0 ? { render_min_height: minH } : {}),
@@ -127,6 +131,7 @@ export interface BuildingUniformLocations {
   bldgInvMercPerM: WebGLUniformLocation | null;
   bldgCamPosM: WebGLUniformLocation | null;
   bldgSunDir: WebGLUniformLocation | null;
+  bldgSunFilter: WebGLUniformLocation | null;
   bldgSunColor: WebGLUniformLocation | null;
   bldgSunIntensity: WebGLUniformLocation | null;
   bldgSkyZenith: WebGLUniformLocation | null;
@@ -136,8 +141,8 @@ export interface BuildingUniformLocations {
   bldgNightEmissive: WebGLUniformLocation | null;
   bldgGlassBoost: WebGLUniformLocation | null;
   bldgOpacity: WebGLUniformLocation | null;
+  bldgOfficeSeed: WebGLUniformLocation | null;
   bldgIsStreetMode: WebGLUniformLocation | null;
-  bldgMotionLod: WebGLUniformLocation | null;
 }
 
 export function isWebGlContextLost(gl: WebGL2RenderingContext | null): boolean {
@@ -146,7 +151,7 @@ export function isWebGlContextLost(gl: WebGL2RenderingContext | null): boolean {
   return typeof maybe.isContextLost === "function" ? Boolean(maybe.isContextLost()) : false;
 }
 
-export function createBuildingGlState() {
+export function createBuildingGlState(fragment = BUILDING_FRAG, view: "map" | "street" = "map") {
   let glRef: WebGL2RenderingContext | null = null;
   let programsReady = false;
   let programsFailed = false;
@@ -166,6 +171,10 @@ export function createBuildingGlState() {
   let solidVao: WebGLVertexArrayObject | null = null;
   let emptyVao: WebGLVertexArrayObject | null = null;
 
+  let sunMap: ReturnType<typeof createBuildingSunMap> = null;
+  let sunMapUnavailable = false;
+  let water: ReturnType<typeof import("./city-water").createCityWater> | null = null;
+  let atmosphere: ReturnType<typeof import("./city-atmosphere").createCityAtmosphere> | null = null;
   let shadowFbo: WebGLFramebuffer | null = null;
   let shadowTex: WebGLTexture | null = null;
   let shadowDepthStencil: WebGLRenderbuffer | null = null;
@@ -177,6 +186,12 @@ export function createBuildingGlState() {
   const clearRefsOnly = () => {
     shadowCasterProgram = aoProgram = shadowCompositeProgram = buildingProgram = null;
     uniforms = null;
+    sunMap = null;
+    sunMapUnavailable = false;
+    water?.dispose(true);
+    water = null;
+    atmosphere?.dispose(true);
+    atmosphere = null;
     shadowBuffer = aoBuffer = solidBuffer = null;
     shadowVao = aoVao = solidVao = emptyVao = null;
     shadowTex = null;
@@ -205,6 +220,11 @@ export function createBuildingGlState() {
       clearRefsOnly();
       return;
     }
+    sunMap?.dispose();
+    water?.dispose(false);
+    water = null;
+    atmosphere?.dispose(false);
+    atmosphere = null;
     if (shadowCasterProgram) gl.deleteProgram(shadowCasterProgram);
     if (aoProgram) gl.deleteProgram(aoProgram);
     if (shadowCompositeProgram) gl.deleteProgram(shadowCompositeProgram);
@@ -237,11 +257,13 @@ export function createBuildingGlState() {
       return false;
     }
     if (programsReady || programsFailed) return programsReady;
-    shadowCasterProgram = linkProgram(gl, SHADOW_CASTER_VERT, SHADOW_CASTER_FRAG);
-    aoProgram = linkProgram(gl, CONTACT_AO_VERT, CONTACT_AO_FRAG);
-    shadowCompositeProgram = linkProgram(gl, SHADOW_COMPOSITE_VERT, SHADOW_COMPOSITE_FRAG);
-    buildingProgram = linkProgram(gl, BUILDING_VERT, BUILDING_FRAG);
-    if (!shadowCasterProgram || !aoProgram || !shadowCompositeProgram || !buildingProgram) {
+    if (view === "map") {
+      shadowCasterProgram = linkProgram(gl, SHADOW_CASTER_VERT, SHADOW_CASTER_FRAG);
+      aoProgram = linkProgram(gl, CONTACT_AO_VERT, CONTACT_AO_FRAG);
+      shadowCompositeProgram = linkProgram(gl, SHADOW_COMPOSITE_VERT, SHADOW_COMPOSITE_FRAG);
+    }
+    buildingProgram = linkProgram(gl, BUILDING_VERT, fragment);
+    if (!buildingProgram || (view === "map" && (!shadowCasterProgram || !aoProgram || !shadowCompositeProgram))) {
       if (!isWebGlContextLost(gl)) {
         programsFailed = true;
       }
@@ -249,22 +271,24 @@ export function createBuildingGlState() {
       return false;
     }
 
+    const mapUniform = (program: WebGLProgram | null, name: string) => program ? gl.getUniformLocation(program, name) : null;
     uniforms = {
-      casterMvp: gl.getUniformLocation(shadowCasterProgram, "u_local_mvp"),
-      casterProjPerM: gl.getUniformLocation(shadowCasterProgram, "u_shadow_proj_per_m"),
-      casterHeightScale: gl.getUniformLocation(shadowCasterProgram, "u_height_scale"),
-      aoMvp: gl.getUniformLocation(aoProgram, "u_local_mvp"),
-      compShadowTex: gl.getUniformLocation(shadowCompositeProgram, "u_shadow_tex"),
-      compTexelSize: gl.getUniformLocation(shadowCompositeProgram, "u_texel_size"),
-      compShadowColor: gl.getUniformLocation(shadowCompositeProgram, "u_shadow_color"),
-      compDirShadowAlpha: gl.getUniformLocation(shadowCompositeProgram, "u_dir_shadow_alpha"),
-      compAoAlpha: gl.getUniformLocation(shadowCompositeProgram, "u_ao_alpha"),
-      compFadeOpacity: gl.getUniformLocation(shadowCompositeProgram, "u_fade_opacity"),
+      casterMvp: mapUniform(shadowCasterProgram, "u_local_mvp"),
+      casterProjPerM: mapUniform(shadowCasterProgram, "u_shadow_proj_per_m"),
+      casterHeightScale: mapUniform(shadowCasterProgram, "u_height_scale"),
+      aoMvp: mapUniform(aoProgram, "u_local_mvp"),
+      compShadowTex: mapUniform(shadowCompositeProgram, "u_shadow_tex"),
+      compTexelSize: mapUniform(shadowCompositeProgram, "u_texel_size"),
+      compShadowColor: mapUniform(shadowCompositeProgram, "u_shadow_color"),
+      compDirShadowAlpha: mapUniform(shadowCompositeProgram, "u_dir_shadow_alpha"),
+      compAoAlpha: mapUniform(shadowCompositeProgram, "u_ao_alpha"),
+      compFadeOpacity: mapUniform(shadowCompositeProgram, "u_fade_opacity"),
       bldgMvp: gl.getUniformLocation(buildingProgram, "u_local_mvp"),
       bldgHeightScale: gl.getUniformLocation(buildingProgram, "u_height_scale"),
       bldgInvMercPerM: gl.getUniformLocation(buildingProgram, "u_inv_merc_per_meter"),
       bldgCamPosM: gl.getUniformLocation(buildingProgram, "u_camera_pos_m"),
       bldgSunDir: gl.getUniformLocation(buildingProgram, "u_sun_dir"),
+      bldgSunFilter: gl.getUniformLocation(buildingProgram, "u_sun_filter"),
       bldgSunColor: gl.getUniformLocation(buildingProgram, "u_sun_color"),
       bldgSunIntensity: gl.getUniformLocation(buildingProgram, "u_sun_intensity"),
       bldgSkyZenith: gl.getUniformLocation(buildingProgram, "u_sky_zenith"),
@@ -273,27 +297,34 @@ export function createBuildingGlState() {
       bldgFogColor: gl.getUniformLocation(buildingProgram, "u_fog_color"),
       bldgNightEmissive: gl.getUniformLocation(buildingProgram, "u_night_emissive"),
       bldgGlassBoost: gl.getUniformLocation(buildingProgram, "u_glass_boost"),
+      bldgOfficeSeed: gl.getUniformLocation(buildingProgram, "u_office_seed"),
       bldgOpacity: gl.getUniformLocation(buildingProgram, "u_opacity"),
       bldgIsStreetMode: gl.getUniformLocation(buildingProgram, "u_is_street_mode"),
-      bldgMotionLod: gl.getUniformLocation(buildingProgram, "u_motion_lod"),
     };
 
-    shadowBuffer = gl.createBuffer();
-    shadowVao = gl.createVertexArray();
-    gl.bindVertexArray(shadowVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, shadowBuffer);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
+    if (view === "map") {
+      shadowBuffer = gl.createBuffer();
+      shadowVao = gl.createVertexArray();
+      gl.bindVertexArray(shadowVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, shadowBuffer);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
 
-    aoBuffer = gl.createBuffer();
-    aoVao = gl.createVertexArray();
-    gl.bindVertexArray(aoVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, aoBuffer);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
-
+      aoBuffer = gl.createBuffer();
+      aoVao = gl.createVertexArray();
+      gl.bindVertexArray(aoVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, aoBuffer);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+    }
     solidBuffer = gl.createBuffer();
     solidVao = gl.createVertexArray();
+    emptyVao = gl.createVertexArray();
+    if (!solidBuffer || !solidVao || !emptyVao) {
+      programsFailed = !isWebGlContextLost(gl);
+      disposeGlResources();
+      return false;
+    }
     gl.bindVertexArray(solidVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, solidBuffer);
     const stride = 14 * 4;
@@ -306,10 +337,17 @@ export function createBuildingGlState() {
     gl.enableVertexAttribArray(3);
     gl.vertexAttribPointer(3, 4, gl.FLOAT, false, stride, 10 * 4);
 
-    emptyVao = gl.createVertexArray();
     gl.bindVertexArray(null);
     programsReady = true;
     return true;
+  };
+
+  const ensureSunMap = (gl: WebGL2RenderingContext, focus?: Parameters<typeof createBuildingSunMap>[3]) => {
+    if (!sunMap && !sunMapUnavailable && buildingProgram) {
+      sunMap = createBuildingSunMap(gl, buildingProgram, linkProgram, focus);
+      sunMapUnavailable = !sunMap;
+    }
+    return sunMap;
   };
 
   const ensureShadowFbo = (gl: WebGL2RenderingContext, width: number, height: number, terrainActive: boolean): boolean => {
@@ -352,10 +390,19 @@ export function createBuildingGlState() {
     if (!chunk || chunkUploaded || !programsReady) return false;
     gl.bindBuffer(gl.ARRAY_BUFFER, solidBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, chunk.solidVertices, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, shadowBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, chunk.shadowVertices, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, aoBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, chunk.aoVertices, gl.STATIC_DRAW);
+    // WebGL can reject an allocation without throwing. Check the one-off
+    // street upload before covering the live map with a missing building.
+    if (view === "street" && (!chunk.solidVertices.byteLength ||
+        gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE) !== chunk.solidVertices.byteLength)) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      return false;
+    }
+    if (view === "map") {
+      gl.bindBuffer(gl.ARRAY_BUFFER, shadowBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, chunk.shadowVertices, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, aoBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, chunk.aoVertices, gl.STATIC_DRAW);
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     chunkUploaded = true;
     shadowBufferFresh = false;
@@ -368,7 +415,10 @@ export function createBuildingGlState() {
     get programsReady() { return programsReady; },
     get programsFailed() { return programsFailed; },
     get chunkUploaded() { return chunkUploaded; },
-    set chunkUploaded(v: boolean) { chunkUploaded = v; },
+    set chunkUploaded(v: boolean) {
+      chunkUploaded = v;
+      if (!v) sunMap?.releaseChunk();
+    },
     get shadowCasterProgram() { return shadowCasterProgram; },
     get aoProgram() { return aoProgram; },
     get shadowCompositeProgram() { return shadowCompositeProgram; },
@@ -378,6 +428,11 @@ export function createBuildingGlState() {
     get aoVao() { return aoVao; },
     get solidVao() { return solidVao; },
     get emptyVao() { return emptyVao; },
+    get sunMap() { return sunMap; },
+    get water() { return water; },
+    set water(value) { water = value; },
+    get atmosphere() { return atmosphere; },
+    set atmosphere(value) { atmosphere = value; },
     get shadowFbo() { return shadowFbo; },
     get shadowTex() { return shadowTex; },
     get fboWidth() { return fboWidth; },
@@ -390,6 +445,7 @@ export function createBuildingGlState() {
     resetLostContext,
     disposeGlResources,
     ensurePrograms,
+    ensureSunMap,
     ensureShadowFbo,
     uploadChunkIfNeeded,
   };

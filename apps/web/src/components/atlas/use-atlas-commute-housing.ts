@@ -6,7 +6,6 @@ import {
   estimateCoordinateCommuteL1,
   evaluateJobCommute,
   haversineKm,
-  normalizeCompensation,
   type AtlasDataset,
   type CommuteDestinationInput,
   type CommuteMode,
@@ -25,6 +24,9 @@ import {
 import { captureIdentityLease, currentPrincipal } from "../../lib/identity";
 import { formatCardCommute, type CardCommuteBadge } from "./card-badges";
 import { getDatasetIndex } from "./dataset-index";
+import { compensationAtOffice } from "./office-compensation";
+import { createJobMapFocus, type AtlasMapFocus } from "./map-focus";
+import { describeCommuteOffice, usableCommuteOfficeLocation, type CommuteDestination, type HousingOfficeGroup, type RemoteHousingJob } from "./commute-destinations";
 import {
   clearCommuteHousingClientCache,
   fetchCommuteRoutesBatch,
@@ -49,19 +51,8 @@ export type MappableJobSummary = {
   locationId: string;
   locationLabel: string;
   coordinates: Wgs84Coordinate;
+  routePrecision?: CommuteRouteQuote["precision"];
 };
-
-function usableCommuteOfficeLocation(location: JobLocation): location is JobLocation & { coordinates: Wgs84Coordinate } {
-  if (location.kind !== "office" || location.verification === "conflicting" || !location.coordinates || location.coordinates.coordinateSystem !== "WGS84") {
-    return false;
-  }
-  const { latitude, longitude } = location.coordinates;
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
-    return false;
-  }
-  if (location.officeResolution) return true;
-  return location.precision === "address" || location.precision === "manual" || location.precision === "street";
-}
 
 function normalizeJobWorkMode(
   mode: JobSearchItem["job"]["workMode"] | undefined,
@@ -71,9 +62,11 @@ function normalizeJobWorkMode(
   return "unknown";
 }
 
-const EMPTY_MAPPABLE_JOBS: MappableJobSummary[] = [];
+function officePointKey(loc: JobLocation & { coordinates: Wgs84Coordinate }) {
+  return `${loc.coordinates.latitude},${loc.coordinates.longitude}|${loc.officeResolution ? "address" : loc.precision}`;
+}
 
-export function filterDatasetJobIdsByCommute(
+export function filterDatasetCommuteLocations(
   data: AtlasDataset,
   origin: Wgs84Coordinate,
   mode: CommuteMode,
@@ -81,32 +74,19 @@ export function filterDatasetJobIdsByCommute(
   maxMinutes: number,
 ): string[] {
   const locById = getDatasetIndex(data).getLocations();
-  const matched: string[] = [];
+  const matched = new Set<string>();
   for (const job of data.jobs) {
-    if (job.status === "closed") continue;
-    if (job.workMode === "remote") {
-      matched.push(job.id);
-      continue;
-    }
-    const locations = job.locationIds
-      .map((id) => locById.get(id))
-      .filter((loc): loc is JobLocation => Boolean(loc));
-    if (locations.length > 0 && locations.every((loc) => loc.kind === "remote-region")) {
-      matched.push(job.id);
-      continue;
-    }
-    for (const loc of locations) {
-      if (!usableCommuteOfficeLocation(loc)) continue;
+    if (job.status === "closed" || job.workMode === "remote") continue;
+    for (const id of job.locationIds) {
+      const loc = locById.get(id);
+      if (!loc || matched.has(id) || !usableCommuteOfficeLocation(loc)) continue;
       const straightKm = haversineKm(origin, loc.coordinates);
       if (straightKm === undefined || straightKm > MAX_DAILY_COMMUTE_STRAIGHT_KM) continue;
       const quote = estimateCoordinateCommuteL1(origin, loc.coordinates, loc.id, mode, { departureSlot });
-      if (Math.round(quote.durationMinutes) <= maxMinutes) {
-        matched.push(job.id);
-        break;
-      }
+      if (Math.round(quote.durationMinutes) <= maxMinutes) matched.add(loc.id);
     }
   }
-  return matched;
+  return [...matched];
 }
 
 function subscribeCommuteOwner(notify: () => void): () => void {
@@ -223,8 +203,9 @@ export type UseAtlasCommuteHousingOptions = {
   setLongitude: (val: string) => void;
   visibleItems: readonly JobSearchItem[];
   selectedJob: JobSearchItem | undefined;
+  focusedOffice?: { locationId?: string; requestId?: string };
   data: AtlasDataset | null;
-  onFocusCoordinate: (coord: { longitude: number; latitude: number; label: string }) => void;
+  onFocusCoordinate: (target: AtlasMapFocus, job?: JobSearchItem) => void;
 };
 
 export function useAtlasCommuteHousing({
@@ -237,6 +218,7 @@ export function useAtlasCommuteHousing({
   setLongitude,
   visibleItems,
   selectedJob,
+  focusedOffice,
   data,
   onFocusCoordinate,
 }: UseAtlasCommuteHousingOptions) {
@@ -256,6 +238,29 @@ export function useAtlasCommuteHousing({
   const [sortByCommute, setSortByCommute] = useState(false);
   const [housingCandidates, setHousingCandidates] = useState<HousingCandidate[]>(() => loadHousingShortlist());
   const [selectedHousingId, setSelectedHousingId] = useState<string | undefined>(undefined);
+  const [officeChoices, setOfficeChoices] = useState<ReadonlyMap<string, { id: string; focusKey?: string }>>(() => new Map());
+  const selectedJobId = selectedJob?.job.id;
+  const focusId = focusedOffice?.locationId;
+  const focusKey = focusedOffice?.requestId ?? focusId;
+  const chooseOffice = useCallback((jobId: string, id: string) => {
+    const job = selectedJob?.job.id === jobId ? selectedJob : visibleItems.find(item => item.job.id === jobId);
+    const location = job?.locations.find(loc => loc.id === id);
+    if (!job || !location || !usableCommuteOfficeLocation(location)) return;
+    const target = createJobMapFocus(job, crypto.randomUUID(), { locationId: id });
+    if (!target) return;
+    setOfficeChoices(previous => new Map(previous).set(jobId, { id, focusKey: jobId === selectedJobId ? focusKey : undefined }));
+    onFocusCoordinate(target, job);
+  }, [selectedJob, selectedJobId, visibleItems, focusKey, onFocusCoordinate]);
+  useEffect(() => {
+    if (!selectedJobId || !focusId) return;
+    setOfficeChoices(previous => previous.get(selectedJobId)?.focusKey === focusKey
+      ? previous : new Map(previous).set(selectedJobId, { id: focusId, focusKey }));
+  }, [selectedJobId, focusId, focusKey]);
+  const preferredOfficeId = useCallback((jobId: string) => {
+    const choice = officeChoices.get(jobId);
+    if (jobId === selectedJobId && focusId && choice?.focusKey !== focusKey) return focusId;
+    return choice?.id;
+  }, [officeChoices, selectedJobId, focusId, focusKey]);
   const [selectedSweetSpotId, setSelectedSweetSpotId] = useState<string | undefined>(undefined);
   const [pickingMode, setPickingMode] = useState<{ kind: "anchor" | "housing"; label: string } | null>(null);
   const [lastMapPickedCoord, setLastMapPickedCoord] = useState<{
@@ -271,7 +276,7 @@ export function useAtlasCommuteHousing({
   } | null>(null);
   const pickSeqRef = useRef(0);
 
-  const [l2QuotesMap, setL2QuotesMap] = useState<ReadonlyMap<string, CommuteRouteQuote>>(() => new Map());
+  const [l2QuotesMap, setL2QuotesMap] = useState<ReadonlyMap<string, { context: string; point: string; quote: CommuteRouteQuote }>>(() => new Map());
   const [amapConfigured, setAmapConfigured] = useState<boolean | undefined>(undefined);
 
   const setLens = useCallback((next: AtlasMapLens) => {
@@ -346,6 +351,7 @@ export function useAtlasCommuteHousing({
     staleForeignAnchorKeyRef.current = currentKey && currentKey !== nextKey ? currentKey : undefined;
     setHousingCandidates(loadHousingShortlist());
     setSelectedHousingId(undefined);
+    setOfficeChoices(new Map());
     setSelectedSweetSpotId(undefined);
     setPickingMode(null);
     setLastMapPickedCoord(null);
@@ -432,6 +438,9 @@ export function useAtlasCommuteHousing({
         longitude: target.coordinates.longitude,
         latitude: target.coordinates.latitude,
         label: target.label,
+        precision: "manual",
+        verification: "unverified",
+        zoom: 13.8,
       });
     },
     [anchors, applyActiveAnchorToWorkspace, onFocusCoordinate, setActiveAnchorId],
@@ -464,6 +473,10 @@ export function useAtlasCommuteHousing({
           longitude: item.coordinates.longitude,
           latitude: item.coordinates.latitude,
           label: `${item.communityName} · ¥${item.monthlyRentCny}/月`,
+          precision: item.coordinateSource === "manual" ? "manual" : item.coordinateSource ? "address" : "unknown",
+          verification: "unverified",
+          estimated: item.coordinateSource !== "manual",
+          zoom: 13.8,
         });
       }
     },
@@ -493,36 +506,38 @@ export function useAtlasCommuteHousing({
     [],
   );
 
-  // Scoped L2 quotes map for current anchor + mode + departureSlot
+  const routeContext = activeAnchor ? JSON.stringify([ownerScope, activeAnchor.id, activeAnchor.coordinates.latitude,
+    activeAnchor.coordinates.longitude, prefs.mode, prefs.departureSlot]) : "";
+  // Validate both endpoints after an anchor edit, office confirmation or revocation.
   const scopedL2Quotes = useMemo(() => {
     const out = new Map<string, CommuteRouteQuote>();
-    if (!activeAnchor) return out;
-    const prefix = `${activeAnchor.id}|${prefs.mode}|${prefs.departureSlot}|`;
-    for (const [key, quote] of l2QuotesMap) {
-      if (key.startsWith(prefix)) {
-        out.set(key.slice(prefix.length), quote);
+    if (!routeContext || !l2QuotesMap.size) return out;
+    for (const item of selectedJob ? [...visibleItems, selectedJob] : visibleItems) {
+      if (item.job.workMode === "remote") continue;
+      for (const loc of item.locations) {
+        const cached = l2QuotesMap.get(loc.id);
+        if (cached?.context === routeContext && usableCommuteOfficeLocation(loc) && cached.point === officePointKey(loc)) out.set(loc.id, cached.quote);
       }
     }
     return out;
-  }, [activeAnchor, prefs.mode, prefs.departureSlot, l2QuotesMap]);
+  }, [routeContext, selectedJob, visibleItems, l2QuotesMap]);
 
   // Fetch L2 exact routes on demand for selected job + top visible jobs when Commute lens is active
   useEffect(() => {
     if (!active || !activeAnchor || (lens !== "commute" && !(selectedJob && sortByCommute))) return;
-    const prefix = `${activeAnchor.id}|${prefs.mode}|${prefs.departureSlot}|`;
     const candidateItems = [
       ...(selectedJob ? [selectedJob] : []),
       ...visibleItems.slice(0, 12),
     ];
     const destinations: CommuteDestinationInput[] = [];
-    const seenLocIds = new Set<string>();
+    const requestPoints = new Map<string, string>();
     for (const item of candidateItems) {
+      if (item.job.workMode === "remote") continue;
       for (const loc of item.locations) {
-        if (seenLocIds.has(loc.id) || !usableCommuteOfficeLocation(loc)) continue;
-        if (l2QuotesMap.has(`${prefix}${loc.id}`)) continue;
+        if (requestPoints.has(loc.id) || !usableCommuteOfficeLocation(loc) || scopedL2Quotes.has(loc.id)) continue;
         const straightKm = haversineKm(activeAnchor.coordinates, loc.coordinates);
         if (straightKm === undefined || straightKm > MAX_DAILY_COMMUTE_STRAIGHT_KM) continue;
-        seenLocIds.add(loc.id);
+        requestPoints.set(loc.id, officePointKey(loc));
         destinations.push({
           id: loc.id,
           coordinates: {
@@ -558,12 +573,15 @@ export function useAtlasCommuteHousing({
       ).then((res) => {
         if (!res || abort.signal.aborted) return;
         setAmapConfigured(res.amapAvailable && !res.amapInvalidKey);
-        if (res.quotes.length > 0) {
+        const accepted = res.quotes.flatMap(quote => {
+          const point = requestPoints.get(quote.destinationId);
+          return point && quote.mode === prefs.mode && quote.departureSlot === prefs.departureSlot
+            ? [[quote.destinationId, { quote, point, context: routeContext }] as const] : [];
+        });
+        if (accepted.length > 0) {
           setL2QuotesMap((prev) => {
             const next = new Map(prev);
-            for (const quote of res.quotes) {
-              next.set(`${prefix}${quote.destinationId}`, quote);
-            }
+            for (const [id, entry] of accepted) next.set(id, entry);
             return next;
           });
         }
@@ -574,7 +592,7 @@ export function useAtlasCommuteHousing({
       clearTimeout(timer);
       abort.abort();
     };
-  }, [active, activeAnchor, lens, sortByCommute, selectedJob, visibleItems, prefs.mode, prefs.departureSlot, l2QuotesMap]);
+  }, [active, activeAnchor, lens, sortByCommute, selectedJob, visibleItems, prefs.mode, prefs.departureSlot, routeContext, scopedL2Quotes]);
 
   const commuteActive = lens === "commute" || sortByCommute || prefs.maxCommuteMinutes !== undefined;
 
@@ -585,17 +603,24 @@ export function useAtlasCommuteHousing({
       ? [...visibleItems, selectedJob]
       : visibleItems;
     for (const item of pool) {
+      const preferred = item.locations.find(loc => loc.id === preferredOfficeId(item.job.id));
+      const offices = (preferred ? [preferred] : item.locations).filter(usableCommuteOfficeLocation);
+      const remote = item.job.workMode === "remote" || (!!item.locations.length && item.locations.every(loc => loc.kind === "remote-region"));
+      if (!offices.length && !remote) {
+        map.set(item.job.id, { status: "needs-office-lookup", reason: "办公坐标待核对" });
+        continue;
+      }
       map.set(
         item.job.id,
-        evaluateJobCommute(activeAnchor.coordinates, item.locations, prefs.mode, {
+        evaluateJobCommute(activeAnchor.coordinates, offices, prefs.mode, {
           departureSlot: prefs.departureSlot,
           l2QuotesByLocationId: scopedL2Quotes,
-          workMode: normalizeJobWorkMode(item.job.workMode),
+          workMode: remote ? "remote" : normalizeJobWorkMode(item.job.workMode),
         }),
       );
     }
     return map;
-  }, [activeAnchor, commuteActive, selectedJob, visibleItems, prefs.mode, prefs.departureSlot, scopedL2Quotes]);
+  }, [activeAnchor, commuteActive, selectedJob, visibleItems, prefs.mode, prefs.departureSlot, scopedL2Quotes, preferredOfficeId]);
 
   const commuteBadgesByJobId = useMemo(() => {
     const map = new Map<string, CardCommuteBadge>();
@@ -637,78 +662,81 @@ export function useAtlasCommuteHousing({
     return filtered;
   }, [activeAnchor, sortByCommute, lens, prefs.maxCommuteMinutes, visibleItems, commuteByJobId]);
 
-  const activeRoute = useMemo<CommuteRouteQuote | null>(() => {
-    if (!selectedJob || !activeAnchor || lens === "jobs") return null;
-    const summary = commuteByJobId.get(selectedJob.job.id);
-    return summary?.status === "available" ? summary.quote : null;
-  }, [selectedJob, activeAnchor, lens, commuteByJobId]);
+  const routeSelection = useMemo((): { destination: CommuteDestination; activeRoute: CommuteRouteQuote | null } => {
+    const dest: CommuteDestination = { jobId: selectedJob?.job.id, offices: [], select: chooseOffice };
+    const empty = (reason: string) => ({ destination: { ...dest, emptyReason: reason }, activeRoute: null });
+    if (!selectedJob || lens === "jobs") return empty("选择岗位以查看通勤路线。");
+    if (selectedJob.job.workMode === "remote" || (selectedJob.locations.length && selectedJob.locations.every(loc => loc.kind === "remote-region"))) {
+      return empty("远程岗位，无需日常通勤。");
+    }
+    const offices = selectedJob.locations.filter(loc => loc.kind === "office");
+    dest.offices = offices.map(describeCommuteOffice);
+    const preferred = preferredOfficeId(selectedJob.job.id);
+    const location = offices.find(loc => loc.id === preferred) ?? (offices.length === 1 ? offices[0] : undefined);
+    dest.activeId = location?.id;
+    if (!offices.length || !offices.some(usableCommuteOfficeLocation)) return empty("请在岗位详情核对办公地址和坐标后再计算通勤。");
+    if (!location) return empty("请选择本次通勤的办公地点。");
+    if (!usableCommuteOfficeLocation(location)) return empty("此办公地点的坐标待核对，核对后可计算通勤。");
+    if (!activeAnchor) return empty("请先添加通勤起点。");
+    const summary = evaluateJobCommute(activeAnchor.coordinates, [location], prefs.mode, {
+      departureSlot: prefs.departureSlot, l2QuotesByLocationId: scopedL2Quotes,
+      workMode: normalizeJobWorkMode(selectedJob.job.workMode),
+    });
+    return summary.status === "available" ? { destination: dest, activeRoute: summary.quote }
+      : empty(summary.status === "remote" ? summary.label : summary.reason);
+  }, [activeAnchor, selectedJob, lens, prefs.mode, prefs.departureSlot, scopedL2Quotes, preferredOfficeId, chooseOffice]);
+  const { destination, activeRoute } = routeSelection;
 
   const isochrones = useMemo(() => {
     if (lens !== "commute" || !prefs.showIsochrones || !activeAnchor) return null;
     return buildCommuteIsochroneGeoJson(activeAnchor.coordinates, prefs.mode, [15, 30, 45, 60], prefs.departureSlot);
   }, [lens, prefs.showIsochrones, activeAnchor, prefs.mode, prefs.departureSlot]);
 
-  const mappableJobs = useMemo<MappableJobSummary[]>(() => {
-    if (lens !== "housing") return EMPTY_MAPPABLE_JOBS;
+  const { mappableJobs, housingOffices, remoteHousingJobs } = useMemo(() => {
     const out: MappableJobSummary[] = [];
+    const groups: HousingOfficeGroup[] = [];
+    const remote: RemoteHousingJob[] = [];
+    if (lens !== "housing") return { mappableJobs: out, housingOffices: groups, remoteHousingJobs: remote };
     const seen = new Set<string>();
-    for (const item of visibleItems) {
+    const select = (id: string, title: string, locations: readonly JobLocation[]): (JobLocation & { coordinates: Wgs84Coordinate }) | undefined => {
+      const offices = locations.filter(loc => loc.kind === "office");
+      const first = offices[0];
+      if (offices.length === 1 && first) return usableCommuteOfficeLocation(first) ? first : undefined;
+      const choice = offices.find(loc => loc.id === preferredOfficeId(id));
+      const selected = choice && usableCommuteOfficeLocation(choice) ? choice : undefined;
+      if (groups.length < 30 && offices.some(usableCommuteOfficeLocation)) groups.push({ jobId: id, title, offices: offices.map(describeCommuteOffice), activeId: selected?.id });
+      return selected;
+    };
+    for (const item of selectedJob ? [selectedJob, ...visibleItems] : visibleItems) {
       if (seen.has(item.job.id)) continue;
-      const office = item.locations.find(usableCommuteOfficeLocation);
-      if (!office) continue;
       seen.add(item.job.id);
-      const annual = item.salary?.cnyAnnual?.min ?? item.salary?.cnyAnnual?.max;
-      out.push({
+      const remoteJob = item.job.workMode === "remote" || (item.locations.length > 0 && item.locations.every(loc => loc.kind === "remote-region"));
+      const office = remoteJob ? undefined : select(item.job.id, item.job.title.value, item.locations);
+      const annualPay = compensationAtOffice(item, office, data).pay?.cnyAnnual;
+      const annual = annualPay?.min ?? annualPay?.max;
+      const info = {
         jobId: item.job.id,
         title: item.job.title.value,
         companyName: item.company.names[0] ?? "企业",
         ...(annual !== undefined ? { annualGrossCny: annual } : {}),
+      };
+      if (remoteJob) {
+        if (remote.length < 30) remote.push({ ...info, workMode: "remote" });
+        continue;
+      }
+      if (!office) continue;
+      out.push({
+        ...info,
         workMode: normalizeJobWorkMode(item.job.workMode),
         locationId: office.id,
         locationLabel: office.officeResolution?.formattedAddress ?? office.streetAddress ?? office.raw,
         coordinates: office.coordinates,
+        routePrecision: office.precision === "street" && !office.officeResolution ? "street-approx" : "exact-office",
       });
-      if (out.length >= 30) return out;
+      if (out.length >= 30) break;
     }
-    if (data && out.length < 24) {
-      const idx = getDatasetIndex(data);
-      const locById = idx.getLocations();
-      const compById = idx.getCompanies();
-      const salaryById = idx.getCompensations();
-      for (const job of data.jobs) {
-        if (seen.has(job.id) || job.status === "closed") continue;
-        const office = job.locationIds
-          .map((id) => locById.get(id))
-          .find((l): l is JobLocation & { coordinates: Wgs84Coordinate } => Boolean(l && usableCommuteOfficeLocation(l)));
-        if (!office) continue;
-        seen.add(job.id);
-        const company = compById.get(job.companyId);
-        let annual: number | undefined;
-        for (const compId of job.compensationIds) {
-          const record = salaryById.get(compId);
-          if (!record) continue;
-          const normalized = normalizeCompensation(record, { allowMonthlyEstimate: true });
-          const candidate = normalized.cnyAnnual?.min ?? normalized.cnyAnnual?.max;
-          if (candidate !== undefined) {
-            annual = candidate;
-            break;
-          }
-        }
-        out.push({
-          jobId: job.id,
-          title: job.title.value,
-          companyName: company?.names[0] ?? "企业",
-          ...(annual !== undefined ? { annualGrossCny: annual } : {}),
-          workMode: normalizeJobWorkMode(job.workMode),
-          locationId: office.id,
-          locationLabel: office.officeResolution?.formattedAddress ?? office.streetAddress ?? office.raw,
-          coordinates: office.coordinates,
-        });
-        if (out.length >= 30) break;
-      }
-    }
-    return out;
-  }, [lens, visibleItems, data]);
+    return { mappableJobs: out, housingOffices: groups, remoteHousingJobs: remote };
+  }, [lens, visibleItems, selectedJob, preferredOfficeId, data]);
 
   const effectiveSweetSpotIds = useMemo(() => {
     const validSet = new Set(mappableJobs.map((j) => j.jobId));
@@ -763,6 +791,10 @@ export function useAtlasCommuteHousing({
           longitude: zone.coordinates.longitude,
           latitude: zone.coordinates.latitude,
           label: zone.name,
+          positionBasis: "housing-zone",
+          precision: "region",
+          estimated: true,
+          verification: "unverified",
         });
       }
     },
@@ -837,6 +869,7 @@ export function useAtlasCommuteHousing({
     sortByCommute,
     setSortByCommute,
     toggleSortByCommute,
+    destination: { ...destination, housingOffices, remoteHousingJobs },
     activeRoute,
     scopedL2Quotes,
     amapConfigured,

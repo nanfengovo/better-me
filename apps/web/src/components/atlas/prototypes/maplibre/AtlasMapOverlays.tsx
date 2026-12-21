@@ -1,9 +1,12 @@
-import type { CSSProperties, Dispatch, FormEvent, MutableRefObject, RefObject, SetStateAction } from "react";
-import { Compass, LoaderCircle, LocateFixed, MapPinned, Moon, Satellite, Sun, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { CITY_DETAIL_ZOOM } from "../../city-distribution";
+import type { ReactNode, CSSProperties, Dispatch, FormEvent, MutableRefObject, RefObject, SetStateAction } from "react";
+import { ChevronDown, Compass, LoaderCircle, LocateFixed, MapPinned, Moon, Satellite, Sun, Sunset, X } from "lucide-react";
 import { formatAtlasAddress, splitAtlasAddressDisplay } from "../../address-format";
 import { mapBucketGrade } from "../../map-frame";
+import { fitOfficeZoom, officeFrame, type OfficeVolume } from "./building-depth";
 import type { activeMapFocus } from "../../map-focus";
-import { mapFocusCompactPrecisionLabel } from "../../map-focus";
+import { mapFocusCompactPrecisionLabel, mapFocusPrecisionLabel } from "../../map-focus";
 import { errorStyle, type AtlasPrototypeProps } from "../types";
 import { mapBucketPrecisionLabel } from "../map-performance";
 import { ZOOM_PRESET_SPECS, type MapLayerMode } from "../maplibre-styles";
@@ -18,6 +21,7 @@ import {
 } from "../user-location";
 import type { BasemapStatus } from "./local-overview";
 import type { MapBucketItem, MapHoverCardState, MapHoverNearbyCardState, MapPickMenuState } from "./wheel-and-picking";
+import "./skyline-controls.css";
 
 export interface AtlasMapOverlaysProps {
   props: AtlasPrototypeProps;
@@ -28,7 +32,8 @@ export interface AtlasMapOverlaysProps {
   flatViewMode: boolean;
   supportsRealImagery: boolean;
   layerMode: MapLayerMode;
-  switchLayerMode: (mode: MapLayerMode) => void;
+  evening: boolean;
+  switchLayerMode: (mode: MapLayerMode, atSunset?: boolean) => void;
   locations: MapBucketItem[];
   cityCount: number;
   visibleLocations: MapBucketItem[];
@@ -49,6 +54,9 @@ export interface AtlasMapOverlaysProps {
   setPickMenu: Dispatch<SetStateAction<MapPickMenuState | null>>;
   firstPickRef: RefObject<HTMLButtonElement | null>;
   visibleFocus: ReturnType<typeof activeMapFocus>;
+  tour?: { notice: ReactNode; ready: boolean; close: () => void; frame: () => void };
+  officeVolume: OfficeVolume | null;
+  enterStreet: () => void;
   basemapWarning: BasemapStatus;
   retryBasemap: () => void;
   failure: string | null;
@@ -86,10 +94,10 @@ export interface AtlasMapOverlaysProps {
   zoomPitchBtnRef: RefObject<HTMLButtonElement | null>;
   zoomSliderRef: RefObject<HTMLInputElement | null>;
   zoomPresetsRef: RefObject<HTMLDivElement | null>;
-  togglePitch: () => void;
+  togglePitch: (mode?: "skyline", office?: OfficeVolume | null) => void;
   nudgeZoom: (delta: number) => void;
   scrubZoom: (nextZoom: number) => void;
-  flyToZoomPreset: (targetZoom: number, targetPitch: number, visibleFocus: ReturnType<typeof activeMapFocus>) => void;
+  flyToZoomPreset: (targetZoom: number, targetPitch: number, visibleFocus: { longitude: number; latitude: number } | undefined) => void;
 }
 
 export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
@@ -102,6 +110,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
     flatViewMode,
     supportsRealImagery,
     layerMode,
+    evening,
     switchLayerMode,
     locations,
     cityCount,
@@ -123,6 +132,9 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
     setPickMenu,
     firstPickRef,
     visibleFocus,
+    officeVolume,
+    tour,
+    enterStreet,
     basemapWarning,
     retryBasemap,
     failure,
@@ -213,14 +225,69 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
     </>
   );
 
-  const selectedCompany: NearbyCompanyHit | undefined = props.selectedNearbyCompanyId
+  const selectedCompany: NearbyCompanyHit | undefined = !tour && props.selectedNearbyCompanyId
     ? props.nearbyCompanies?.find((item) => item.id === props.selectedNearbyCompanyId)
     : undefined;
 
   const locationLabel = !cityCount ? "办公地址" : cityCount === locations.length ? "城市参考" : "地图地点";
   const locationPrecision = (bucket: MapBucketItem) => mapBucketGrade(bucket) === "city" ? "城市参考 · 非办公地址" : mapBucketPrecisionLabel(bucket);
   const pickingCity = pickMenu && mapBucketGrade(pickMenu.candidates[0]!) === "city";
+  const streetWarning = layerMode === "satellite" && basemapWarning !== "offline";
+  const warningText = basemapWarning === "partial" ? "部分街区未加载"
+    : basemapWarning === "failed" ? (streetWarning ? "街区图层未加载" : "底图未加载")
+    : basemapWarning === "loading" ? (streetWarning ? "街区图层加载中" : "底图加载中")
+    : "本地概览";
   const cityFocus = visibleFocus?.precision === "city" || visibleFocus?.positionBasis === "city-reference";
+  const selectedPlaceId = props.selectedBucketId ?? props.selectedCityId;
+  const candidate = selectedPlaceId ? locations.find(location => location.id === selectedPlaceId)
+    : locations.length === 1 ? locations[0] : undefined;
+  // Unlocated jobs remain in the list. A lone plotted place may belong to a different job.
+  const place = props.selectedJobId && !candidate?.jobIds?.includes(props.selectedJobId) ? undefined : candidate;
+  // A city's filter can outlive a subsequent explicit job location.
+  const anchor = tour && officeVolume ? officeVolume : visibleFocus ?? place;
+  const precision = tour ? "building" : visibleFocus ? (cityFocus ? "city" : visibleFocus.precision) : place && mapBucketGrade(place);
+  const cityOnly = !tour && !visibleFocus && cityCount > 0 && cityCount === locations.length;
+  const atCity = precision === "city";
+  function allowsPreset(key: typeof ZOOM_PRESET_SPECS[number]["key"]) {
+    if (key === "overview") return true;
+    if (!anchor) {
+      if (props.selectedJobId) return false;
+      return props.onReturnToDistribution ? key === "city" && locations.length > 0 : true;
+    }
+    if (precision === "city") return key === "city";
+    if (precision === "street") return key !== "building";
+    return precision === "address" || precision === "building" || precision === "manual";
+  }
+  const pendingPreset = useRef<typeof ZOOM_PRESET_SPECS[number] | null>(null);
+  useEffect(() => { if (!locationBrowserOpen) pendingPreset.current = null; }, [locationBrowserOpen]);
+  function visit(preset: typeof ZOOM_PRESET_SPECS[number]) {
+    if (!allowsPreset(preset.key)) return;
+    if (preset.key === "overview" && tour) tour.close();
+    if (props.onReturnToDistribution && preset.key === "overview") {
+      props.onReturnToDistribution();
+      return;
+    }
+    if (!anchor && locations.length && preset.key !== "overview") {
+      pendingPreset.current = preset;
+      setLocationBrowserOpen(true);
+      return;
+    }
+    flyToZoomPreset(mode === "domestic" ? preset.domesticZoom : preset.globalZoom, preset.pitch, preset.key === "overview" && tour ? undefined : anchor);
+  }
+  function chooseFromList(candidate: MapBucketItem) {
+    tour?.close();
+    const preset = pendingPreset.current;
+    pendingPreset.current = null;
+    if (preset) {
+      flyToZoomPreset(mode === "domestic" ? preset.domesticZoom : preset.globalZoom, preset.pitch, candidate);
+      if (mapBucketGrade(candidate) !== "city") {
+        setLocationBrowserOpen(false);
+        setLocationSearch("");
+        return;
+      }
+    }
+    chooseLocation(candidate);
+  }
   const activeGeoLabel = userLocation.phase === "locating"
     ? "定位中…"
     : userLocation.phase === "picking"
@@ -228,7 +295,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
       : userLocation.phase === "active"
         ? (() => {
             const dist = distanceToMapFocusMeters(userLocation.fix, visibleFocus);
-            const acc = formatFixPrecisionLabel(userLocation.fix);
+            const acc = userLocation.fix.source === "ip" ? "城市级" : "已定位";
             return dist !== null ? `我的位置 · 距此 ${formatDistanceLabel(dist)}` : `我的位置 · ${acc}`;
           })()
         : "我的定位";
@@ -252,7 +319,14 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
             <strong>{locations.length}</strong>
           </button>
           {locationBrowserOpen && (
-            <div id="atlas-map-location-browser" className={`atlas-map-location-browser${surfaceLight ? " light" : ""}`} role="dialog" aria-label={`选择可点${locationLabel}`} onWheel={(event) => event.stopPropagation()}>
+            <div id="atlas-map-location-browser" className={`atlas-map-location-browser${surfaceLight ? " light" : ""}`} role="dialog" aria-label={`选择可点${locationLabel}`}
+              onWheel={event => event.stopPropagation()}
+              onKeyDown={event => {
+                if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setLocationBrowserOpen(false);
+              }}>
               <div className="atlas-map-location-heading">
                 <div>
                   <strong>{locationLabel}</strong>
@@ -269,7 +343,6 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
                   placeholder={cityCount ? "输入城市或地址" : "输入街道、楼宇或园区"}
                   aria-label={`筛选${locationLabel}`}
                   onKeyDown={(event) => {
-                    if (event.key === "Escape") { event.preventDefault(); setLocationBrowserOpen(false); }
                     if (event.key === "ArrowDown" && visibleLocations.length > 0) { event.preventDefault(); focusLocationOption(0); }
                   }}
                 />
@@ -282,20 +355,19 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
                       key={candidate.id}
                       type="button"
                       role="option"
-                      aria-selected={candidate.id === props.selectedBucketId}
+                      aria-selected={candidate.id === (props.selectedCityId ?? props.selectedBucketId)}
                       id={`atlas-map-location-${index}`}
                       data-location-index={index}
-                      className={candidate.id === props.selectedBucketId ? "is-selected" : ""}
+                      className={candidate.id === (props.selectedCityId ?? props.selectedBucketId) ? "is-selected" : ""}
                       title={candidate.label}
                       aria-label={`${candidate.label}，${candidate.jobCount.toLocaleString()} 个岗位，${locationPrecision(candidate)}`}
                       onFocus={() => setLocationCursor(index)}
-                      onClick={() => chooseLocation(candidate)}
+                      onClick={() => chooseFromList(candidate)}
                       onKeyDown={(event) => {
                         if (event.key === "ArrowDown") { event.preventDefault(); focusLocationOption(index + 1); }
                         else if (event.key === "ArrowUp") { event.preventDefault(); focusLocationOption(index - 1); }
                         else if (event.key === "Home") { event.preventDefault(); focusLocationOption(0); }
                         else if (event.key === "End") { event.preventDefault(); focusLocationOption(visibleLocations.length - 1); }
-                        else if (event.key === "Escape") { event.preventDefault(); setLocationBrowserOpen(false); }
                       }}
                     >
                       <span className="atlas-map-location-main"><strong>{addrParts.primary}</strong><small>{candidate.jobCount.toLocaleString()} 个岗位</small></span>
@@ -322,7 +394,7 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
           </div>
         );
       })()}
-      {hoverNearbyCard && !hoverCard && !pickMenu && (
+      {!tour && hoverNearbyCard && !hoverCard && !pickMenu && (
         <div className={`atlas-map-hover-card is-nearby-company${light ? " light" : ""}`} style={{ left: hoverNearbyCard.left, top: hoverNearbyCard.top }}>
           <strong>
             <i className="atlas-nearby-dot" style={{ background: hoverNearbyCard.company.ownershipColor }} aria-hidden="true" />
@@ -366,42 +438,93 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
         </div>
       )}
       {pickMenu && (
-        <div className={`atlas-map-pick-menu${surfaceLight ? " light" : ""}`} role="dialog" aria-label={pickingCity ? "选择城市参考" : "选择附近地点"} style={{ left: pickMenu.left, top: pickMenu.top }} onWheel={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setPickMenu(null); } }}>
-          <div className="atlas-map-pick-menu-heading"><div><strong>{pickingCity ? `共 ${pickMenu.candidates.length} 个城市参考点` : `附近有 ${pickMenu.candidates.length} 个地点`}</strong><small>{pickingCity ? "选择城市筛选岗位" : "选择要查看的岗位位置"}</small></div><button type="button" aria-label="关闭地点选择" onClick={() => setPickMenu(null)}><X aria-hidden="true" size={14} /></button></div>
+        <div className={`atlas-map-pick-menu${surfaceLight ? " light" : ""}`} data-cities={pickingCity} role="dialog" aria-label={pickingCity ? "选择城市参考" : "选择附近地点"}
+          style={{ left: pickMenu.left, top: pickMenu.top }} onWheel={(event) => event.stopPropagation()}
+          onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setPickMenu(null); } }}>
+          <div className="atlas-map-pick-menu-heading">
+            <div>
+              <strong>{pickingCity ? `按城市查看岗位 · ${pickMenu.candidates.length}` : `附近有 ${pickMenu.candidates.length} 个地点`}</strong>
+              {!pickingCity && <small>选择要查看的岗位位置</small>}
+            </div>
+            <button type="button" aria-label="关闭地点选择" onClick={() => setPickMenu(null)}><X aria-hidden="true" size={14} /></button>
+          </div>
           <div className="atlas-map-pick-menu-list">
             {pickMenu.candidates.map((candidate, index) => (
               <button key={candidate.id} ref={index === 0 ? firstPickRef : undefined} type="button" title={candidate.label} aria-label={`${candidate.label}，${candidate.jobCount.toLocaleString()} 个岗位，${locationPrecision(candidate)}`} onClick={() => chooseLocation(candidate)}>
                 <span className="atlas-map-pick-main"><strong>{candidate.label}</strong><small>{candidate.jobCount.toLocaleString()} 个岗位</small></span>
-                <span className="atlas-map-pick-precision">{locationPrecision(candidate)}</span>
+                {!pickingCity && <span className="atlas-map-pick-precision">{locationPrecision(candidate)}</span>}
               </button>
             ))}
           </div>
           <p>{pickingCity ? "城市参考不代表办公地址。" : "本机记录未经招聘方或企业认证。"}</p>
         </div>
       )}
-      {props.adminBoundary && (
-        <div
-          className={`atlas-admin-boundary-badge${surfaceLight ? " light" : ""}`}
-          role="status"
-          aria-live="polite"
-          style={{
-            position: "absolute", top: "var(--atlas-boundary-top, 14px)", left: "var(--atlas-boundary-left, 14px)", zIndex: 3,
-            display: "inline-flex", alignItems: "center", gap: 7, padding: "var(--atlas-boundary-padding, 5px 12px)",
-            borderRadius: "var(--atlas-boundary-radius, 9999px)", fontSize: "var(--atlas-boundary-font-size, 12px)", fontWeight: 600, letterSpacing: "0.02em",
-            background: surfaceLight ? "#ffffff" : "#0a141e", color: props.adminBoundary.color, border: `1.5px solid ${props.adminBoundary.color}`,
-            boxShadow: `0 4px 14px rgba(0, 0, 0, 0.24), 0 0 10px ${props.adminBoundary.glowColor}33`, pointerEvents: "none",
-          }}
-        >
-          <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: props.adminBoundary.color, boxShadow: `0 0 8px ${props.adminBoundary.glowColor}` }} />
-          <span>{props.adminBoundary.levelLabel}：{props.adminBoundary.name}</span>
+      {(tour || props.adminBoundary || visibleFocus || basemapWarning) && (
+        <div className="atlas-map-notices">
+          {tour?.notice}
+          {!tour && props.adminBoundary && (
+            <div
+              className={`atlas-admin-boundary-badge${surfaceLight ? " light" : ""}`}
+              role="status"
+              aria-live="polite"
+              style={{
+                maxWidth: "100%",
+                display: "inline-flex", alignItems: "center", gap: 7, padding: "var(--atlas-boundary-padding, 5px 12px)",
+                borderRadius: "var(--atlas-boundary-radius, 9999px)", fontSize: "var(--atlas-boundary-font-size, 12px)", fontWeight: 600, letterSpacing: "0.02em",
+                background: "var(--workspace-surface)", color: "var(--workspace-text)", border: `1.5px solid ${props.adminBoundary.color}`,
+                boxShadow: `0 4px 14px rgba(0, 0, 0, 0.24), 0 0 10px ${props.adminBoundary.glowColor}33`, pointerEvents: "none",
+              }}
+            >
+              <span style={{ display: "inline-block", width: 8, height: 8, borderRadius: "50%", background: props.adminBoundary.color, boxShadow: `0 0 8px ${props.adminBoundary.glowColor}` }} />
+              <span>{props.adminBoundary.levelLabel}：{props.adminBoundary.name}</span>
+            </div>
+          )}
+          {visibleFocus && (() => {
+            const focusSubject = visibleFocus.label ? formatAtlasAddress(visibleFocus.label).conciseLabel || visibleFocus.label : "";
+            const focusPlace = visibleFocus.locationLabel ? formatAtlasAddress(visibleFocus.locationLabel).conciseLabel : "";
+            const placeSegment = focusPlace && focusPlace !== focusSubject ? ` · ${focusPlace}` : "";
+            const summary = focusSubject ? focusSubject + placeSegment : focusPlace;
+            return <details key={visibleFocus.requestId} className="atlas-focus-card" onKeyDown={event => {
+              if (event.key !== "Escape" || !event.currentTarget.open) return;
+              event.stopPropagation();
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector("summary")?.focus({ preventScroll: true });
+            }}>
+              <summary>
+                <span className={`atlas-focus-status${surfaceLight ? " light" : ""}${basemapWarning ? " has-warning" : ""}`} role="status" aria-live="polite">
+                  <strong>{cityFocus ? "查看城市" : "已定位"}{summary && ` · ${summary}`}</strong>
+                  <span className="atlas-focus-separator"> · </span>
+                  <span>{mapFocusCompactPrecisionLabel(visibleFocus)}</span>
+                </span>
+                <ChevronDown size={14} aria-hidden="true" />
+              </summary>
+              <div className="atlas-focus-description">
+                {visibleFocus.label && <strong>{visibleFocus.label}</strong>}
+                {visibleFocus.locationLabel && visibleFocus.locationLabel !== visibleFocus.label && <span>{visibleFocus.locationLabel}</span>}
+                <span>{mapFocusPrecisionLabel(visibleFocus)}</span>
+              </div>
+            </details>;
+          })()}
+          {basemapWarning && (
+            <div className="atlas-map-basemap-warning" role="status"
+              title={streetWarning ? "卫星影像与街区图层分别加载，部分道路或楼宇可能暂时缺失。" : "本地概览仅供参考，虚线表示经纬网。在线街道与楼宇可能暂时缺失。"}
+              style={{ display: "flex", alignItems: "center", gap: 6, maxWidth: "100%",
+                color: "var(--workspace-warning)", background: "var(--workspace-warning-soft)",
+                border: "1px solid var(--workspace-warning-border)", borderRadius: 8, padding: "2px 8px", font: "500 12px/1.5 system-ui" }}>
+              <div className="atlas-map-status-copy" ref={p.bindOverviewCenter}>
+                <svg aria-hidden="true" viewBox="0 0 48 48" className="atlas-map-locator">
+                  <path fill="currentColor" fillOpacity=".12" fillRule="evenodd" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
+                  <circle r="3.2" fill="currentColor" stroke="var(--journey-paper, white)" strokeWidth="1.5" />
+                </svg>
+                <span>{warningText}</span>
+                <span aria-live="off" title="视野中心 · 本地概略位置" className="atlas-map-center-label" />
+              </div>
+              {basemapWarning !== "offline" && <button type="button" aria-label={streetWarning ? "重试加载街区图层" : "重试加载在线底图"} onClick={retryBasemap}
+                style={{ minHeight: 28, color: "inherit", whiteSpace: "nowrap", padding: "0 3px", font: "inherit", fontWeight: 700, background: "none", border: 0, cursor: "pointer", textDecoration: "underline" }}>重试</button>}
+            </div>
+          )}
         </div>
       )}
-      {visibleFocus && (() => {
-        const focusSubject = visibleFocus.label ? formatAtlasAddress(visibleFocus.label).conciseLabel || visibleFocus.label : "";
-        const focusPlace = visibleFocus.locationLabel ? formatAtlasAddress(visibleFocus.locationLabel).conciseLabel : "";
-        const placeSegment = focusPlace && focusPlace !== focusSubject ? ` · ${focusPlace}` : "";
-        return <div className={`atlas-focus-status${surfaceLight ? " light" : ""}${basemapWarning ? " has-warning" : ""}`} role="status" aria-live="polite">{cityFocus ? "查看城市" : "已定位"}{focusSubject ? `：${focusSubject}${placeSegment} · ` : focusPlace ? `：${focusPlace} · ` : " · "}{mapFocusCompactPrecisionLabel(visibleFocus)}</div>;
-      })()}
       {props.commuteOverlay?.pickingMode && (
         <div
           className={`atlas-user-location-notice is-picking atlas-commute-picking-banner${surfaceLight ? " light" : ""}`}
@@ -410,8 +533,8 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
           style={{
             position: "absolute", top: 14, left: "50%", transform: "translateX(-50%)", zIndex: 8, pointerEvents: "none",
             padding: "6px 14px", borderRadius: 9999, fontSize: 12, fontWeight: 600,
-            background: surfaceLight ? "#eff6ff" : "#0b1b29", color: surfaceLight ? "#1e3a8a" : "#e0f2fe",
-            border: surfaceLight ? "1px solid rgba(37, 99, 235, 0.38)" : "1px solid rgba(56, 189, 248, 0.5)",
+            background: "var(--workspace-accent-soft)", color: "var(--workspace-accent)",
+            border: "1px solid var(--workspace-border-strong)",
             boxShadow: "0 8px 22px rgba(0, 0, 0, 0.28)", whiteSpace: "nowrap",
           }}
         >
@@ -515,31 +638,56 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
           <button type="button" className={layerMode === "satellite" ? "is-active" : ""} aria-pressed={layerMode === "satellite"} onClick={() => switchLayerMode("satellite")}>
             <Satellite size={12} aria-hidden="true" />卫星实景
           </button>
-          <button type="button" className={layerMode === "street" ? "is-active" : ""} aria-pressed={layerMode === "street"} onClick={() => switchLayerMode("street")}>
+          <button type="button" className={layerMode === "street" && !evening ? "is-active" : ""} aria-pressed={layerMode === "street" && !evening} onClick={() => switchLayerMode("street")}>
             <Sun size={12} aria-hidden="true" />高清街区
           </button>
+          {!flatViewMode && <button type="button" className={`atlas-sunset${evening ? " is-active" : ""}`}
+            aria-pressed={evening} title="切换街区夕照光线" onClick={() => switchLayerMode("street", !evening)}>
+            <Sunset size={13} aria-hidden="true" />夕照
+          </button>}
           <button type="button" className={layerMode === "dark" ? "is-active" : ""} aria-pressed={layerMode === "dark"} onClick={() => switchLayerMode("dark")}>
             <Moon size={12} aria-hidden="true" />深色雷达
           </button>
         </div>
       )}
-      <div ref={zoomHudElRef} className={`atlas-map-zoom-hud${surfaceLight ? " light" : ""}`} role="group" aria-label="缩放尺度与快捷视野">
+      <div ref={zoomHudElRef} data-detail={currentZoom >= CITY_DETAIL_ZOOM} data-orbit={mode === "global" && !flatViewMode && currentZoom < 4.5} className={`atlas-map-zoom-hud${surfaceLight ? " light" : ""}`} role="group" aria-label="缩放尺度与快捷视野">
+        {(cityOnly || atCity) && props.onReturnToDistribution && <button type="button" className="atlas-back-distribution" onClick={props.onReturnToDistribution}>{cityOnly ? "暂无办公点 · 返回城市分布" : "返回城市分布"}</button>}
         <div className="atlas-zoom-hud-row">
           <span className="atlas-zoom-telemetry" aria-live="polite">
-            <strong ref={zoomTierRef}>{initialTelemetry.tier}</strong>
+            <strong ref={zoomTierRef}>{mode === "domestic" && initialTelemetry.tier === "全球" ? "全国" : initialTelemetry.tier}</strong>
             <small ref={zoomValueRef}>z{currentZoom.toFixed(1)}</small>
             <span ref={zoomDetailRef} className="atlas-zoom-detail">{initialTelemetry.hint}</span>
           </span>
+          {officeVolume && !flatViewMode && (
+            <button type="button" className="atlas-zoom-pitch-btn atlas-fit-building" title={tour ? "按地标模型高度调整取景" : "坐标落在高亮轮廓内，楼高取自地图数据，可能为估算值"}
+              onClick={() => {
+                if (tour) { tour.frame(); return; }
+                const viewport = zoomHudElRef.current?.parentElement;
+                flyToZoomPreset(fitOfficeZoom(officeVolume, viewport?.clientWidth || 320, viewport?.clientHeight || 480), 49, officeFrame(officeVolume));
+              }}>
+              看整栋 · 约 {Math.round(officeVolume.height)} 米
+            </button>
+          )}
+          {officeVolume && !flatViewMode && layerMode !== "satellite" && (
+            <button type="button" className="atlas-zoom-pitch-btn atlas-enter-street"
+              disabled={tour && !tour.ready}
+              title={tour && !tour.ready ? "需要近距离查看已加载的地标，可先点看整栋" : "从附近街道环顾楼宇"} aria-label="进入街头视角" onClick={enterStreet}>街头</button>
+          )}
+          {!flatViewMode && (
+            <button type="button" data-atlas-camera="skyline" className="atlas-zoom-pitch-btn atlas-skyline-toggle"
+              aria-label="天际线视角" aria-pressed={false} title="在当前地图中心观看天际线"
+              onClick={() => togglePitch("skyline", officeVolume)}>天际线</button>
+          )}
           <button
             ref={zoomPitchBtnRef}
             type="button"
             className={`atlas-zoom-pitch-btn${!flatViewMode && currentPitch > 12 ? " is-tilted" : ""}`}
             disabled={flatViewMode}
             aria-pressed={!flatViewMode && currentPitch > 12}
-            title={flatViewMode ? "当前为平面视角" : "切换 2.5D 倾斜与垂直俯视"}
-            onClick={togglePitch}
+            title={flatViewMode ? "当前为平面视角" : "切换斜视与俯视"}
+            onClick={() => togglePitch()}
           >
-            {flatViewMode ? "平面" : currentPitch > 12 ? `2.5D · ${Math.round(currentPitch)}°` : "俯视"}
+            {flatViewMode ? "平面" : currentPitch > 12 ? "斜视" : "俯视"}
           </button>
         </div>
         <div className="atlas-zoom-hud-row">
@@ -566,7 +714,8 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
                 type="button"
                 className={initialTelemetry.presetIndex === index ? "is-active" : ""}
                 aria-pressed={initialTelemetry.presetIndex === index}
-                onClick={() => flyToZoomPreset(mode === "domestic" ? preset.domesticZoom : preset.globalZoom, preset.pitch, visibleFocus)}
+                hidden={!allowsPreset(preset.key)}
+                onClick={() => visit(preset)}
               >
                 {preset.label}
               </button>
@@ -574,25 +723,6 @@ export function AtlasMapOverlays(p: AtlasMapOverlaysProps) {
           </div>
         </div>
       </div>
-      {basemapWarning && (
-        <div className="atlas-map-basemap-warning" role="status"
-          title="本地概览仅供参考，虚线表示经纬网。在线街道与楼宇可能暂时缺失。"
-          style={{ position: "absolute", left: 10, top: props.adminBoundary ? 54 : 10, zIndex: 3,
-            display: "flex", alignItems: "center", gap: 6, maxWidth: "calc(100% - 160px)",
-            color: surfaceLight ? "#73530b" : "#ffdf96", background: surfaceLight ? "#fffbebf5" : "#14232af2",
-            border: "1px solid #8b80504d", borderRadius: 8, padding: "2px 8px", font: "500 12px/1.5 system-ui" }}>
-          <div className="atlas-map-status-copy" ref={p.bindOverviewCenter}>
-            <svg aria-hidden="true" viewBox="0 0 48 48" className="atlas-map-locator">
-              <path fill="currentColor" fillOpacity=".12" fillRule="evenodd" stroke="currentColor" strokeWidth="1" strokeLinejoin="round" />
-              <circle r="3.2" fill="currentColor" stroke="var(--journey-paper, white)" strokeWidth="1.5" />
-            </svg>
-            <span>{basemapWarning === "failed" ? "底图未加载" : basemapWarning === "loading" ? "底图加载中" : "本地概览"}</span>
-            <span aria-live="off" title="视野中心 · 本地概略位置" className="atlas-map-center-label" />
-          </div>
-          {basemapWarning !== "offline" && <button type="button" aria-label="重试加载在线底图" onClick={retryBasemap}
-            style={{ minHeight: 28, color: "inherit", whiteSpace: "nowrap", padding: "0 3px", font: "inherit", fontWeight: 700, background: "none", border: 0, cursor: "pointer", textDecoration: "underline" }}>重试</button>}
-        </div>
-      )}
       {failure && <div role="alert" style={errorStyle}>{failure}</div>}
     </>
   );

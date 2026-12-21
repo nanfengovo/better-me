@@ -1,11 +1,15 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap } from "maplibre-gl";
 import {
   ARCHITECTURAL_LIGHT_PRESETS,
+  buildingHeightScale,
   composeLocalMvpFloat32,
   extractCameraLocalPositionMeters,
   type ArchitecturalChunkData,
   type BuildingLayerVisualMode,
 } from "./mercator-camera-math";
+import { createCityWater } from "./city-water";
+import { renderFacades } from "./render-facades";
+import { createCityAtmosphere } from "./city-atmosphere";
 import type { createBuildingGlState } from "./building-gl-resources";
 
 export const CUSTOM_BUILDING_SHADOW_LAYER_ID = "basemap:building:ground-shadows";
@@ -18,6 +22,7 @@ export interface BuildingRenderLayersInput {
   isFlat: () => boolean;
   getVisualMode: () => BuildingLayerVisualMode;
   getChunk: () => ArchitecturalChunkData | null;
+  getOfficeSeed?: () => number;
   getCachedClientWidth: () => number;
   refreshCanvasClientWidth: () => void;
   isMapInteracting: () => boolean;
@@ -27,6 +32,7 @@ export interface BuildingRenderLayersInput {
 }
 
 export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
+  waterLayer: CustomLayerInterface;
   shadowLayer: CustomLayerInterface;
   architecturalLayer: CustomLayerInterface;
 } {
@@ -50,12 +56,10 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
   const invScratch64 = new Float64Array(16);
   const camPosScratch: [number, number, number] = [0, -280, 420];
 
-  const zoomHeightScale = () => {
-    const z = map.getZoom?.() ?? 0;
-    if (z <= 13.0) return 0;
-    const t = Math.max(0, Math.min(1, (z - 13.0) / 0.85));
-    return t * t * (3 - 2 * t);
-  };
+  const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  let shadowPaused = false;
+  let shadowResumedAt = -Infinity;
+  const zoomHeightScale = () => buildingHeightScale(map.getZoom?.() ?? 0);
 
   const computeLocalProjection = (chunk: ArchitecturalChunkData, renderOpts: CustomRenderMethodInput): Float32Array | null => {
     if (!renderOpts.defaultProjectionData?.mainMatrix) return null;
@@ -63,6 +67,27 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
       ? renderOpts.defaultProjectionData.fallbackMatrix
       : renderOpts.defaultProjectionData.mainMatrix;
     return composeLocalMvpFloat32(rawMatrix, chunk.originX, chunk.originY, chunk.mercPerMeter, localMvp64, localMvp32);
+  };
+
+  // Use the same uploaded scene for the mirrored pass. Draw it directly
+  // over water, below roads and piers, to preserve the host's layer order.
+  const waterLayer: CustomLayerInterface = {
+    id: "basemap:building:water",
+    type: "custom",
+    renderingMode: "2d",
+    render(gl, frame) {
+      if (isDisposed() || isFlat() || map.getTerrain?.() || !glState.chunkUploaded || !glState.solidVao) return;
+      const chunk = getChunk(), mode = getVisualMode();
+      if (!chunk?.waterVertices || mode === "satellite") return;
+      const heightScale = zoomHeightScale();
+      if (heightScale < .05) return;
+      const mvp = computeLocalProjection(chunk, frame);
+      if (!mvp) return;
+      const camera = extractCameraLocalPositionMeters(localMvp64, chunk.mercPerMeter, invScratch64, camPosScratch);
+      glState.water ??= createCityWater(gl);
+      glState.water.draw({ chunk, vertices: chunk.waterVertices, mvp, camera, solidVao: glState.solidVao,
+        mode, heightScale, moving: isMapInteracting(), width: gl.drawingBufferWidth, height: gl.drawingBufferHeight });
+    },
   };
 
   const shadowLayer: CustomLayerInterface = {
@@ -88,13 +113,8 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
       if (glState.uploadChunkIfNeeded(gl, chunk)) {
         notifyCustomActive();
       }
-      if (isMapInteracting()) {
-        glState.shadowBufferFresh = false;
-        glState.lastShadowRenderKey = "";
-        return;
-      }
       const heightScale = zoomHeightScale();
-      if (!chunk || !glState.chunkUploaded || heightScale <= 0.005 || (!chunk.shadowVertexCount && !chunk.aoVertexCount)) {
+      if (!chunk || !glState.chunkUploaded || heightScale <= 0.005 || !chunk.solidVertexCount) {
         glState.shadowBufferFresh = false;
         glState.lastShadowRenderKey = "";
         return;
@@ -105,17 +125,31 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
         return;
       }
 
+      const visualMode = getVisualMode();
+      const terrainActive = Boolean(map.getTerrain?.());
+      if (isMapInteracting()) {
+        shadowPaused = true;
+        glState.shadowBufferFresh = false;
+        glState.lastShadowRenderKey = "";
+        return;
+      }
+      const sunMap = terrainActive ? null : glState.ensureSunMap(gl);
+      sunMap?.prepare(chunk, visualMode, getCachedSunDir(visualMode), heightScale, glState.solidVao);
+      const worldShadow = sunMap?.strength(chunk, visualMode, heightScale) ?? 0;
+      const needsProjectedCaster = worldShadow < 1 && chunk.shadowVertexCount > 0;
+      if (!needsProjectedCaster && !chunk.aoVertexCount) {
+        glState.shadowBufferFresh = false;
+        return;
+      }
       const localMvp = computeLocalProjection(chunk, renderOpts);
       if (!localMvp) return;
       const targetShadowW = Math.max(2, Math.round(gl.drawingBufferWidth * 0.5));
       const targetShadowH = Math.max(2, Math.round(gl.drawingBufferHeight * 0.5));
-      const terrainActive = Boolean((map as unknown as { getTerrain?: () => unknown }).getTerrain?.());
       if (!glState.ensureShadowFbo(gl, targetShadowW, targetShadowH, terrainActive)) return;
 
-      const visualMode = getVisualMode();
       const fboW = glState.fboWidth;
       const fboH = glState.fboHeight;
-      const nextShadowKey = `${chunk.signature}|${visualMode}|${fboW}x${fboH}|${heightScale.toFixed(4)}|${localMvp[0]!.toFixed(5)},${localMvp[1]!.toFixed(5)},${localMvp[3]!.toFixed(5)},${localMvp[4]!.toFixed(5)},${localMvp[5]!.toFixed(5)},${localMvp[7]!.toFixed(5)},${localMvp[12]!.toFixed(5)},${localMvp[13]!.toFixed(5)},${localMvp[14]!.toFixed(5)},${localMvp[15]!.toFixed(5)}`;
+      const nextShadowKey = `${chunk.signature}|${visualMode}|${worldShadow}|${fboW}x${fboH}|${heightScale.toFixed(4)}|${localMvp[0]!.toFixed(5)},${localMvp[1]!.toFixed(5)},${localMvp[3]!.toFixed(5)},${localMvp[4]!.toFixed(5)},${localMvp[5]!.toFixed(5)},${localMvp[7]!.toFixed(5)},${localMvp[12]!.toFixed(5)},${localMvp[13]!.toFixed(5)},${localMvp[14]!.toFixed(5)},${localMvp[15]!.toFixed(5)}`;
       if (glState.shadowBufferFresh && nextShadowKey === glState.lastShadowRenderKey) {
         return;
       }
@@ -137,7 +171,7 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
       gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
       const uniforms = glState.uniforms;
-      if (chunk.shadowVertexCount > 0 && glState.shadowCasterProgram && uniforms) {
+      if (needsProjectedCaster && glState.shadowCasterProgram && uniforms) {
         gl.colorMask(true, false, false, false);
         gl.disable(gl.BLEND);
         gl.enable(gl.STENCIL_TEST);
@@ -167,15 +201,23 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
       gl.bindVertexArray(null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
       gl.viewport(0, 0, restoreW, restoreH);
+      if (shadowPaused) {
+        shadowPaused = false;
+        shadowResumedAt = performance.now();
+      }
       glState.shadowBufferFresh = true;
       glState.lastShadowRenderKey = nextShadowKey;
     },
     render(gl, renderOpts) {
+      if (isDisposed() || isFlat()) return;
+      if (glState.buildingProgram && map.getZoom() >= 11.8 && typeof Image === "function" && typeof map.getPitch === "function") {
+        glState.atmosphere ??= createCityAtmosphere(gl, map, glState.buildingProgram);
+        glState.atmosphere.draw(getVisualMode(), glState.emptyVao);
+      }
       const uniforms = glState.uniforms;
       const chunk = getChunk();
       if (
-        isDisposed() || isFlat() || !glState.programsReady || !chunk || !glState.chunkUploaded ||
-        !glState.shadowCompositeProgram || !glState.shadowTex || !uniforms || !glState.shadowBufferFresh || isMapInteracting()
+        isDisposed() || isFlat() || !glState.programsReady || !chunk || !glState.chunkUploaded || !uniforms
       ) {
         return;
       }
@@ -185,6 +227,16 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
 
       const visualMode = getVisualMode();
       const preset = ARCHITECTURAL_LIGHT_PRESETS[visualMode];
+      const sunMap = glState.sunMap;
+      const worldShadow = sunMap && !map.getTerrain?.() ? sunMap.strength(chunk, visualMode, heightScale) : 0;
+      if (worldShadow > 0 && sunMap) {
+        const mvp = computeLocalProjection(chunk, renderOpts);
+        if (mvp) sunMap.drawGround(chunk, mvp, getCachedSunDir(visualMode), preset.shadowColor,
+          preset.dirShadowAlpha * heightScale * preset.opacity, worldShadow, glState.emptyVao);
+      }
+      // AO is screen-space. Its cached image is valid only for the stationary camera.
+      if (!glState.shadowCompositeProgram || !glState.shadowTex || !glState.shadowBufferFresh || isMapInteracting()) return;
+
       gl.disable(gl.DEPTH_TEST);
       gl.depthMask(false);
       gl.disable(gl.CULL_FACE);
@@ -199,9 +251,11 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
       const dprScale = Math.max(1, gl.drawingBufferWidth / Math.max(1, clientW || gl.drawingBufferWidth));
       gl.uniform2f(uniforms.compTexelSize, (dprScale * 0.65) / Math.max(1, glState.fboWidth), (dprScale * 0.65) / Math.max(1, glState.fboHeight));
       gl.uniform3f(uniforms.compShadowColor, preset.shadowColor[0], preset.shadowColor[1], preset.shadowColor[2]);
-      gl.uniform1f(uniforms.compDirShadowAlpha, preset.dirShadowAlpha * heightScale);
+      gl.uniform1f(uniforms.compDirShadowAlpha, preset.dirShadowAlpha * heightScale * (1 - worldShadow));
       gl.uniform1f(uniforms.compAoAlpha, preset.contactAoAlpha * Math.min(1, heightScale * 1.15));
-      gl.uniform1f(uniforms.compFadeOpacity, preset.opacity);
+      const fade = reducedMotion ? 1 : Math.min(1, (performance.now() - shadowResumedAt) / 160);
+      gl.uniform1f(uniforms.compFadeOpacity, preset.opacity * fade);
+      if (fade < 1) map.triggerRepaint?.();
       gl.bindVertexArray(glState.emptyVao);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindVertexArray(null);
@@ -233,40 +287,13 @@ export function createBuildingRenderLayers(input: BuildingRenderLayersInput): {
       notifyCustomActive();
 
       const visualMode = getVisualMode();
-      const preset = ARCHITECTURAL_LIGHT_PRESETS[visualMode];
       const sunDir = getCachedSunDir(visualMode);
       const camPos = extractCameraLocalPositionMeters(localMvp64, chunk.mercPerMeter, invScratch64, camPosScratch);
 
-      gl.enable(gl.DEPTH_TEST);
-      gl.depthMask(true);
-      gl.depthFunc(gl.LEQUAL);
-      gl.disable(gl.CULL_FACE);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-
-      gl.useProgram(glState.buildingProgram);
-      gl.uniformMatrix4fv(uniforms.bldgMvp, false, localMvp);
-      gl.uniform1f(uniforms.bldgHeightScale, heightScale);
-      gl.uniform1f(uniforms.bldgInvMercPerM, 1 / chunk.mercPerMeter);
-      gl.uniform3f(uniforms.bldgCamPosM, camPos[0], camPos[1], camPos[2]);
-      gl.uniform3f(uniforms.bldgSunDir, sunDir[0], sunDir[1], sunDir[2]);
-      gl.uniform3f(uniforms.bldgSunColor, preset.sunColor[0], preset.sunColor[1], preset.sunColor[2]);
-      gl.uniform1f(uniforms.bldgSunIntensity, preset.sunIntensity);
-      gl.uniform3f(uniforms.bldgSkyZenith, preset.skyZenithColor[0], preset.skyZenithColor[1], preset.skyZenithColor[2]);
-      gl.uniform3f(uniforms.bldgSkyHorizon, preset.skyHorizonColor[0], preset.skyHorizonColor[1], preset.skyHorizonColor[2]);
-      gl.uniform3f(uniforms.bldgGroundBounce, preset.groundBounceColor[0], preset.groundBounceColor[1], preset.groundBounceColor[2]);
-      gl.uniform3f(uniforms.bldgFogColor, preset.fogColor[0], preset.fogColor[1], preset.fogColor[2]);
-      gl.uniform1f(uniforms.bldgNightEmissive, preset.nightEmissive);
-      gl.uniform1f(uniforms.bldgGlassBoost, preset.glassBoost);
-      gl.uniform1f(uniforms.bldgOpacity, preset.opacity);
-      gl.uniform1f(uniforms.bldgIsStreetMode, visualMode === "street" ? 1.0 : visualMode === "satellite" ? 0.68 : 0.0);
-      gl.uniform1f(uniforms.bldgMotionLod, isMapInteracting() ? 1.0 : 0.0);
-
-      gl.bindVertexArray(glState.solidVao);
-      gl.drawArrays(gl.TRIANGLES, 0, chunk.solidVertexCount);
-      gl.bindVertexArray(null);
+      renderFacades(gl, glState, chunk, localMvp, camPos, visualMode, sunDir,
+        heightScale, input.getOfficeSeed?.() ?? -1, Boolean(map.getTerrain?.()));
     },
   };
 
-  return { shadowLayer, architecturalLayer };
+  return { waterLayer, shadowLayer, architecturalLayer };
 }

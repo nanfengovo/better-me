@@ -241,3 +241,13 @@ test("controller chip exposes verified control and joint origins without guessin
   const unknown = await withControl({ status: "unknown", jurisdictions: ["US"] });
   assert.equal(unknown.querySelector(".atlas-card-controller"), null);
 });
+
+test("compact salary headlines require an amount and do not promote benefits or multi-location text", async () => {
+  const { isCompactPay } = await import("../src/components/atlas/card-badges");
+  for (const pay of ["15-25K·14薪", "1.5万–2万元/月", "USD 120,000 – 135,000 / year", "$28.50/hr", "面议"]) {
+    assert.ok(isCompactPay(pay), pay);
+  }
+  for (const pay of ["13薪", "带薪休假 10 天", "3 weeks paid leave", "$10k SF / $20k NY", "USD 12,000 bonus", "20% 提成", "2026"]) {
+    assert.equal(isCompactPay(pay), false, pay);
+  }
+});

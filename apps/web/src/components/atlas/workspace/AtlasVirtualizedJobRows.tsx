@@ -94,7 +94,7 @@ const AtlasJobCardRow = memo(function AtlasJobCardRow({
   onLocate,
 }: AtlasJobCardRowProps) {
   return (
-    <div className="atlas-job-card-row">
+    <div className="atlas-job-card-row" data-atlas-job={item.job.id}>
       <button
         type="button"
         className={`atlas-job-card ${selected ? "selected" : ""}`}

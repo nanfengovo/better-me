@@ -304,7 +304,7 @@ export function AtlasMapCoverageStatus(p: {
             <strong>{p.noPreciseLocationJobCount.toLocaleString("zh-CN")} 个岗位缺少办公坐标</strong>
             {!!p.result.officeCoverage?.unmappedStreetJobs && <span>{p.result.officeCoverage.unmappedStreetJobs.toLocaleString("zh-CN")} 岗有街道地址待定位</span>}
           </div>
-          <button type="button" disabled={!p.hasUnlocatedPageItems} onClick={p.beginAddressEnrichment}><MapPin size={14} />补全当前页办公地点</button>
+          <button type="button" disabled={!p.hasUnlocatedPageItems} onClick={p.beginAddressEnrichment}><MapPin size={14} />核对本页地址</button>
         </div>
       )}
     </>

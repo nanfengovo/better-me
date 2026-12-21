@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { prewarm, setWorkerCount, setWorkerUrl, type Map } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -10,11 +10,14 @@ import { ATLAS_BASEMAPS, DEFAULT_ATLAS_BASEMAP, parseAtlasBasemap } from "./base
 import type { Building3DController } from "./building-3d-scene";
 import { atlasCoordinateStacks, mappableOfficeBuckets } from "./map-performance";
 import { resolveZoomTelemetry, type MapLayerMode } from "./maplibre-styles";
+import { StreetExplorer, type StreetVisit } from "./maplibre/StreetExplorer";
 import { AtlasMapOverlays } from "./maplibre/AtlasMapOverlays";
-import { mappableCities } from "./maplibre/city-clusters";
-import { applyMapLayerMode } from "./maplibre/layer-mode-controller";
+import { mappableCities } from "../city-distribution";
+import { applyAtlasAppearance, mapPalette } from "./maplibre/workspace-palette";
 import type { BasemapStatus } from "./maplibre/local-overview";
+import { useLandmarkTour, type LandmarkPicker } from "./maplibre/LandmarkTour";
 import { useMapLibreEngine } from "./maplibre/useMapLibreEngine";
+import type { OfficeVolume } from "./maplibre/building-depth";
 import { useMapUserLocationController } from "./maplibre/useMapUserLocationController";
 import { useMapZoomHudController } from "./maplibre/useMapZoomHudController";
 import type { MapBucketItem, MapHoverCardState, MapHoverNearbyCardState, MapPickMenuState } from "./maplibre/wheel-and-picking";
@@ -28,8 +31,8 @@ setWorkerCount?.(typeof navigator !== "undefined"
   : 2);
 if (typeof window !== "undefined") prewarm?.();
 
-/** One continuous WGS84 camera: dotted globe → countries → vector streets/buildings. */
-export function MapLibrePrototype(props: AtlasPrototypeProps) {
+/** One WGS84 camera follows the globe, vector streets and detailed buildings. */
+export function MapLibrePrototype(props: AtlasPrototypeProps & { landmarkPicker?: LandmarkPicker }) {
   const host = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   const cities = useMemo(() => mappableCities(props.cityReferences), [props.cityReferences]);
@@ -43,6 +46,9 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const locationWasOpen = useRef(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [basemapWarning, setBasemapWarning] = useState<BasemapStatus>("");
+  const [officeVolume, setOfficeVolume] = useState<OfficeVolume | null>(null);
+  const [visit, setVisit] = useState<StreetVisit | null>(null);
+  const syncOffice = useRef<(() => void) | null>(null);
   const [retryCamera, setRetryCamera] = useState<AtlasCamera>();
   const [pickMenu, setPickMenu] = useState<MapPickMenuState | null>(null);
   const [hoverCard, setHoverCard] = useState<MapHoverCardState | null>(null);
@@ -52,17 +58,19 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const [locationCursor, setLocationCursor] = useState(0);
   const mapInstanceRef = useRef<Map | null>(null);
   const building3dRef = useRef<Building3DController | null>(null);
-  const lastFocusedCompanyReqRef = useRef<string | null>(null);
   const activeOverlayRef = useRef({ pick: false, hover: false, hoverNearby: false });
 
   const mode = props.mode;
   const light = props.visual?.theme === "light";
-  const background = props.visual?.background ?? (light ? "#f5f6f4" : "#080f18");
+  const palette = mapPalette(props.visual);
+  const background = props.visual?.background ?? palette.canvas;
   const maxDpr = Math.min(2, Math.max(1, props.visual?.maxDpr ?? 2));
   const maxDprRef = useRef(maxDpr);
   maxDprRef.current = maxDpr;
   const entrance = props.visual?.entrance !== false;
-  const basemap = props.basemap === null ? null : parseAtlasBasemap(props.basemap ?? (light ? ATLAS_BASEMAPS.find((item) => item.id === "openfreemap-positron") : DEFAULT_ATLAS_BASEMAP));
+  // Both default styles use the same vector tiles. Only a provider change needs a new map.
+  const [autoProvider] = useState(() => light ? ATLAS_BASEMAPS.find(item => item.id === "openfreemap-positron")! : DEFAULT_ATLAS_BASEMAP);
+  const basemap = props.basemap === null ? null : parseAtlasBasemap(props.basemap ?? autoProvider);
   const basemapKey = JSON.stringify(basemap);
   const supportsRealImagery = Boolean(basemap?.type === "vector-style" && basemap.id.startsWith("openfreemap"));
   const initialZoomValue = props.initialView?.zoom ?? (mode === "global" ? 1.65 : 3.1);
@@ -72,16 +80,10 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const maxSliderZoom = Math.min(18.5, basemap?.maxZoom ?? 18.5);
 
   const [layerMode, setLayerMode] = useState<MapLayerMode>(light ? "street" : "dark");
+  const [evening, setEvening] = useState(false);
+  const eveningRef = useRef(false);
   const layerModeRef = useRef<MapLayerMode>(layerMode);
   layerModeRef.current = layerMode;
-  useEffect(() => {
-    if (layerModeRef.current === "satellite") return;
-    const desired: MapLayerMode = light ? "street" : "dark";
-    if (layerModeRef.current === desired) return;
-    layerModeRef.current = desired;
-    setLayerMode(desired);
-  }, [light]);
-
   const terrainBlockedRef = useRef(false);
   const satelliteBlockedRef = useRef(false);
   const mapLoadedRef = useRef(false);
@@ -114,31 +116,65 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     setHoverCard,
   });
 
-  const switchLayerMode = (nextMode: MapLayerMode) => {
+  const switchLayerMode = (nextMode: MapLayerMode, atSunset = false) => {
+    eveningRef.current = atSunset;
+    setEvening(atSunset);
     layerModeRef.current = nextMode;
     setLayerMode(nextMode);
     const ownedMap = mapInstanceRef.current;
-    if (ownedMap && supportsRealImagery && mapLoadedRef.current) {
+    if (ownedMap && mapLoadedRef.current) {
       const effectiveMode: MapLayerMode = nextMode === "satellite" && satelliteBlockedRef.current
         ? (light ? "street" : "dark")
         : nextMode;
       const flat = latest.current.visual?.viewMode === "flat";
       building3dRef.current?.setVisualState(effectiveMode, flat);
-      applyMapLayerMode(
-        ownedMap,
-        nextMode,
-        mode,
-        flat,
-        terrainBlockedRef.current,
-        satelliteBlockedRef.current,
-        building3dRef.current?.isRenderingCustom() ?? false,
-      );
+      applyAtlasAppearance(ownedMap, latest.current, effectiveMode, supportsRealImagery, terrainBlockedRef.current,
+        satelliteBlockedRef.current, building3dRef.current?.isRenderingCustom() ?? false);
       if (userLoc.userFixRef.current) {
         userLoc.syncUserLocationOnMap(ownedMap, userLoc.userFixRef.current, activeMapFocus(latest.current.focus, latest.current.selectedJobId));
       }
     }
   };
 
+  const themeKey = `${props.visual?.workspaceThemeId}:${light}`;
+  const appliedTheme = useRef(themeKey);
+  useEffect(() => {
+    const layer = layerModeRef.current;
+    const desired = light ? "street" : "dark";
+    const unsupportedPreview = !supportsRealImagery && (layer !== desired || eveningRef.current);
+    if (appliedTheme.current === themeKey && !unsupportedPreview) return;
+    appliedTheme.current = themeKey;
+    // Keep explicitly selected imagery. Day/night previews follow the next global change.
+    switchLayerMode(layer === "satellite" && supportsRealImagery && !satelliteBlockedRef.current ? "satellite" : desired);
+  });
+
+  const [district, setDistrict] = useState(-1);
+  const resumeSatellite = useRef(false);
+  const tour = useLandmarkTour(supportsRealImagery ? props.landmarkPicker : undefined, mode, mapInstanceRef,
+    mapLoadedRef, building3dRef, first => {
+      // The gallery also opens from the toolbar above an active street view.
+      // Release the previous ground camera when the user picks a new target.
+      setVisit(null);
+      setLocationBrowserOpen(false);
+      setPickMenu(null);
+      setHoverCard(null);
+      setHoverNearbyCard(null);
+      if (first) resumeSatellite.current = false;
+      if (layerModeRef.current === "satellite") {
+        resumeSatellite.current = true;
+        switchLayerMode(light ? "street" : "dark");
+      }
+    }, () => {
+      if (resumeSatellite.current && supportsRealImagery && !satelliteBlockedRef.current) switchLayerMode("satellite");
+      resumeSatellite.current = false;
+    }, enterStreet, !flatViewMode && layerMode !== "satellite" && !props.focus && !props.selectedBucketId &&
+      !props.selectedJobId && !props.commuteOverlay?.pickingMode ? district : -1);
+  const { clear: clearTour } = tour;
+  const clearScene = useCallback(() => {
+    setVisit(null);
+    clearTour();
+  }, [clearTour]);
+  const framingVolume = tour.site?.volume ?? officeVolume;
   const officeBuckets = useMemo(() => {
     if (!props.geometry) return mappableOfficeBuckets(props.buckets);
     const byId = new globalThis.Map(props.buckets.map((bucket) => [bucket.id, bucket]));
@@ -182,6 +218,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     building3dRef,
     layerModeRef,
     setLayerMode,
+    eveningRef,
     terrainBlockedRef,
     satelliteBlockedRef,
     maxDprRef,
@@ -191,13 +228,15 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     activeOverlayRef,
     retryCamera,
     setBasemapWarning,
+    setOfficeVolume,
+    onMapRelease: clearScene,
+    setDistrict,
+    syncOffice,
     setFailure,
     setPickMenu,
     setHoverCard,
     setHoverNearbyCard,
     mode,
-    light,
-    background,
     entrance,
     basemapKey,
     supportsRealImagery,
@@ -214,24 +253,16 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   const { userFixRef, syncUserLocationRef } = userLoc;
   useEffect(() => {
     handle.current?.update(latest.current);
+    syncOffice.current?.();
     if (userFixRef.current && mapInstanceRef.current && mapLoadedRef.current) {
       syncUserLocationRef.current(mapInstanceRef.current, userFixRef.current, activeMapFocus(props.focus, props.selectedJobId));
     }
-  }, [props.buckets, props.geometry, props.cityReferences, props.selectedBucketId, props.selectedRegionId, props.focus, props.selectedJobId, props.visual?.autoRotate, props.visual?.viewMode, props.visual?.animateViewChange, props.adminBoundary, props.radarCenter, props.nearbyCompanies, props.selectedNearbyCompanyId, props.commuteOverlay, userFixRef, syncUserLocationRef]);
+  }, [props.buckets, props.geometry, props.cityReferences, props.selectedCityId, props.highlightedJobId, props.selectedBucketId, props.selectedRegionId, props.focus, props.selectedJobId, themeKey, props.visual?.autoRotate, props.visual?.viewMode, props.visual?.animateViewChange, props.adminBoundary, props.radarCenter, props.nearbyCompanies, props.selectedNearbyCompanyId, props.commuteOverlay, userFixRef, syncUserLocationRef]);
 
   useEffect(() => { handle.current?.fit(props.bounds); }, [props.bounds, props.boundsMaxZoom, props.framingKey, props.reframeRequest]);
-  useEffect(() => { if (props.focus) handle.current?.focus?.(props.focus); }, [props.focus]);
   useEffect(() => {
-    const target = props.focusNearbyCompany;
-    const ownedMap = mapInstanceRef.current;
-    if (!target || !ownedMap || target.requestId === lastFocusedCompanyReqRef.current) return;
-    lastFocusedCompanyReqRef.current = target.requestId;
-    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const maxZoom = basemap?.maxZoom ?? 22;
-    const targetZoom = Math.min(maxZoom, Math.max(ownedMap.getZoom?.() ?? 0, 16.2));
-    ownedMap.stop();
-    ownedMap.flyTo({ center: [target.longitude, target.latitude], zoom: targetZoom, pitch: flatViewMode ? 0 : 44, curve: 1.35, duration: reduced ? 0 : 650 });
-  }, [props.focusNearbyCompany, basemap?.maxZoom, flatViewMode]);
+    handle.current?.syncFocus(latest.current);
+  }, [props.focus, props.selectedJobId, props.focusNearbyCompany, props.reframeRequest]);
 
   useEffect(() => {
     if (pickMenu) { firstPickRef.current?.focus(); return; }
@@ -256,7 +287,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
   useEffect(() => { if (!locations.length) setLocationBrowserOpen(false); }, [locations.length]);
   useEffect(() => { setPickMenu(null); setHoverCard(null); }, [props.buckets, props.cityReferences, props.selectedBucketId]);
   useEffect(() => {
-    if (!props.selectedNearbyCompanyId || typeof window === "undefined") return;
+    if (!props.selectedNearbyCompanyId || tour.site || props.landmarkPicker?.open || visit || pickMenu || locationBrowserOpen || typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -265,10 +296,21 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [props.selectedNearbyCompanyId]);
+  }, [props.selectedNearbyCompanyId, tour.site, props.landmarkPicker?.open, visit, pickMenu, locationBrowserOpen]);
 
+  useEffect(() => { clearScene(); }, [props.visual?.viewMode, props.selectedJobId, props.selectedBucketId, props.focus?.longitude,
+    props.focus?.latitude, props.focus?.requestId, props.focusNearbyCompany?.requestId, props.mode, basemapKey,
+    props.selectedCityId, props.reframeRequest, props.framingKey, props.commuteOverlay?.pickingMode?.kind, clearScene]);
   const visibleFocus = activeMapFocus(props.focus, props.selectedJobId);
-  const initialTelemetry = resolveZoomTelemetry(zoomHud.zoomStateRef.current.zoom, minSliderZoom, maxSliderZoom);
+  function enterStreet() {
+    tour.stopLanding();
+    const map = mapInstanceRef.current;
+    if (!map || !framingVolume || flatViewMode || layerMode === "satellite") return;
+    map.stop();
+    setVisit({ map, maxDpr, volume: framingVolume, grid: tour.grid, light: layerMode === "street" && evening ? "evening" : layerMode,
+      address: tour.site ? tour.site.city + " · " + tour.site.name : visibleFocus?.locationLabel || visibleFocus?.label || props.buckets.find(item => item.id === props.selectedBucketId)?.label || "" });
+  }
+  const initialTelemetry = resolveZoomTelemetry(zoomHud.zoomStateRef.current.zoom, minSliderZoom, maxSliderZoom, flatViewMode);
   const surfaceLight = supportsRealImagery ? layerMode === "street" : light;
 
   return (
@@ -280,7 +322,8 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
       data-atlas-basemap={basemap?.id ?? "offline"}
       data-surface-theme={surfaceLight ? "light" : "dark"}
       data-atlas-office-controls={locations.length > 0}
-      style={{ ...prototypeFrameStyle, background, ...props.style }}
+      style={{ ...prototypeFrameStyle, background: mode === "global" && !flatViewMode && !props.visual?.background
+        ? `radial-gradient(ellipse at 47% 40%, ${palette.accentSoft}, ${palette.canvas} 70%)` : background, ...props.style }}
     >
       <div
         ref={host}
@@ -292,11 +335,14 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         href={`${import.meta.env.BASE_URL}legal/geography/`}
         target="_blank"
         rel="noopener noreferrer"
-        title={NATURAL_EARTH_CREDIT}
+        title={`${NATURAL_EARTH_CREDIT} · NASA 地球影像 · CNBH 周边楼高估算 · 街区与建筑来源`}
       >
-        {NATURAL_EARTH_CREDIT}
+        {tour.grid ? "背景楼高估算 · CNBH 2020 · Natural Earth" : NATURAL_EARTH_CREDIT}
       </a>
+      {tour.gallery}
+      {visit && <StreetExplorer visit={visit} themeKey={themeKey} day={light} onClose={() => setVisit(null)} />}
       <AtlasMapOverlays
+        enterStreet={enterStreet}
         props={props}
         latest={latest}
         mode={mode}
@@ -305,7 +351,11 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         flatViewMode={flatViewMode}
         supportsRealImagery={supportsRealImagery}
         layerMode={layerMode}
-        switchLayerMode={switchLayerMode}
+        evening={evening && !flatViewMode && layerMode === "street"}
+        switchLayerMode={(next, sunset) => {
+          resumeSatellite.current = false;
+          switchLayerMode(next, sunset);
+        }}
         locations={locations}
         cityCount={cities.length}
         visibleLocations={visibleLocations}
@@ -325,8 +375,10 @@ export function MapLibrePrototype(props: AtlasPrototypeProps) {
         pickMenu={pickMenu}
         setPickMenu={setPickMenu}
         firstPickRef={firstPickRef}
-        visibleFocus={visibleFocus}
-        basemapWarning={layerMode === "satellite" && !satelliteBlockedRef.current ? "" : basemapWarning}
+        tour={tour.site ? { notice: tour.notice, ready: tour.streetReady, close: tour.clear, frame: tour.frame } : undefined}
+        visibleFocus={tour.site ? undefined : visibleFocus}
+        officeVolume={framingVolume}
+        basemapWarning={basemapWarning}
         retryBasemap={() => {
           const map = mapInstanceRef.current;
           if (!map) return;

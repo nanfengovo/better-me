@@ -1,6 +1,6 @@
+import { CITY_DETAIL_ZOOM } from "../../city-distribution";
 import { useEffect, useRef, type MutableRefObject } from "react";
 import type { Map } from "maplibre-gl";
-import type { activeMapFocus } from "../../map-focus";
 import type { Building3DController } from "../building-3d-scene";
 import { writeFrameText } from "../map-performance";
 import { resolveZoomTelemetry, type MapLayerMode } from "../maplibre-styles";
@@ -8,6 +8,8 @@ import type { AtlasPrototypeProps } from "../types";
 import type { OverviewLocator } from "./local-overview";
 import { syncTerrainForLayerState } from "./layer-mode-controller";
 import { smoothZoomEase } from "./wheel-and-picking";
+import { atlasZoomPitch, finishAtlasWheelZoom, interruptAtlasFlight, isAtlasSkyline, leaveAtlasSkyline, moveAtlasCamera, rememberAtlasPitch, toggleAtlasSkyline } from "./camera-transition";
+import type { OfficeVolume } from "./building-depth";
 
 export interface UseMapZoomHudOptions {
   initialZoomValue: number;
@@ -42,6 +44,8 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
 
   const zoomStateRef = useRef({ zoom: initialZoomValue, pitch: initialPitchValue, zooming: false });
   const zoomHudElRef = useRef<HTMLDivElement>(null);
+  const prefersReducedMotion = () => Boolean(zoomHudElRef.current?.closest('[data-reduce-motion="true"], [data-reduced-motion="true"]'))
+    || (typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true);
   const zoomTierRef = useRef<HTMLElement>(null);
   const zoomValueRef = useRef<HTMLElement>(null);
   const zoomDetailRef = useRef<HTMLSpanElement>(null);
@@ -93,7 +97,26 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
   const syncZoomHudDomRef = useRef<(zoom: number, pitch: number, zooming: boolean) => void>(() => {});
   syncZoomHudDomRef.current = (zoom: number, pitch: number, zooming: boolean) => {
     zoomStateRef.current = { zoom, pitch, zooming };
-    const { tier, hint, clamped, progress, presetIndex } = resolveZoomTelemetry(zoom, minSliderZoom, maxSliderZoom);
+    const telemetry = resolveZoomTelemetry(zoom, minSliderZoom, maxSliderZoom, flatViewMode);
+    const { hint, clamped, progress, presetIndex } = telemetry;
+    const tier = latest.current.mode === "domestic" && telemetry.tier === "全球" ? "全国" : telemetry.tier;
+    const hud = zoomHudElRef.current;
+    if (hud && hud.dataset.detail !== String(zoom >= CITY_DETAIL_ZOOM)) hud.dataset.detail = String(zoom >= CITY_DETAIL_ZOOM);
+    const streetscape = String(!flatViewMode && supportsRealImagery && zoom >= 12.5);
+    if (hud && hud.dataset.streetscape !== streetscape) hud.dataset.streetscape = streetscape;
+    const skyline = !flatViewMode && mapInstanceRef.current && isAtlasSkyline(mapInstanceRef.current);
+    const skylinePressed = String(Boolean(skyline));
+    if (hud && hud.dataset.skyline !== skylinePressed) {
+      hud.dataset.skyline = skylinePressed;
+      const button = hud.querySelector<HTMLButtonElement>('[data-atlas-camera="skyline"]');
+      if (button) {
+        button.setAttribute("aria-pressed", skylinePressed);
+        button.classList.toggle("is-tilted", Boolean(skyline));
+        button.title = skyline ? "退出天际线，回到俯视" : "在当前地图中心观看天际线";
+      }
+    }
+    const orbit = latest.current.mode === "global" && !flatViewMode && zoom < 4.5;
+    if (hud && hud.dataset.orbit !== String(orbit)) hud.dataset.orbit = String(orbit);
     const cache = lastHudCacheRef.current;
     if (zoomHudElRef.current && cache.zooming !== zooming) {
       cache.zooming = zooming;
@@ -133,7 +156,7 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
         zoomPitchBtnRef.current.classList.toggle("is-tilted", tilted);
         zoomPitchBtnRef.current.setAttribute("aria-pressed", String(tilted));
       }
-      const pitchText = isFlat ? "平面" : tilted ? `2.5D · ${Math.round(pitch)}°` : "俯视";
+      const pitchText = isFlat ? "平面" : tilted ? "斜视" : "俯视";
       if (cache.pitchText !== pitchText) {
         cache.pitchText = pitchText;
         writeFrameText(zoomPitchBtnRef.current, pitchText);
@@ -150,8 +173,9 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
   };
 
   useEffect(() => {
+    if (flatViewMode && mapInstanceRef.current) leaveAtlasSkyline(mapInstanceRef.current);
     syncZoomHudDomRef.current(zoomStateRef.current.zoom, flatViewMode ? 0 : zoomStateRef.current.pitch, zoomStateRef.current.zooming);
-  }, [flatViewMode]);
+  }, [flatViewMode, mapInstanceRef]);
 
   const cleanupZoomScrub = () => {
     if (scrubFrameRef.current) {
@@ -169,42 +193,21 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
   const flyToZoomPreset = (
     targetZoom: number,
     targetPitch: number,
-    visibleFocus: ReturnType<typeof activeMapFocus>,
+    visibleFocus: { longitude: number; latitude: number } | undefined,
   ) => {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap) return;
-    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = prefersReducedMotion();
     cleanupZoomScrub();
     nudgeTargetRef.current = null;
     const maxZoom = basemapMaxZoom ?? 22;
     const clampedTargetZoom = Math.min(maxZoom, targetZoom);
-    const zoomSpan = Math.abs(clampedTargetZoom - ownedMap.getZoom());
-    const duration = reduced ? 0 : Math.round(Math.min(620, Math.max(220, 180 + zoomSpan * 28)));
     const curCenter = ownedMap.getCenter();
     const center = visibleFocus
       ? ([visibleFocus.longitude, visibleFocus.latitude] as [number, number])
       : ([curCenter.lng, curCenter.lat] as [number, number]);
-    const lateralDeg = Math.hypot(center[0] - curCenter.lng, center[1] - curCenter.lat);
-    userForcedOverheadRef.current = targetPitch === 0 && clampedTargetZoom >= 12;
     building3dRef.current?.setInteracting?.(true);
-    ownedMap.stop();
-    if (lateralDeg < 0.01) {
-      ownedMap.easeTo({
-        center,
-        zoom: clampedTargetZoom,
-        pitch: flatViewMode ? 0 : targetPitch,
-        duration,
-        easing: smoothZoomEase,
-      });
-    } else {
-      ownedMap.flyTo({
-        center,
-        zoom: clampedTargetZoom,
-        pitch: flatViewMode ? 0 : targetPitch,
-        curve: 1.35,
-        duration,
-      });
-    }
+    moveAtlasCamera(ownedMap, { center, zoom: clampedTargetZoom, pitch: targetPitch }, flatViewMode, reduced);
   };
 
   const finishZoomScrub = () => {
@@ -237,7 +240,7 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
     const wasScrubbing = scrubbingRef.current;
     scrubbingRef.current = true;
     building3dRef.current?.setInteracting?.(true);
-    if (!wasScrubbing) ownedMap.stop();
+    if (!wasScrubbing) { finishAtlasWheelZoom(ownedMap); interruptAtlasFlight(ownedMap); ownedMap.stop(); }
     scrubTargetRef.current = targetZoom;
     syncZoomHudDomRef.current(targetZoom, zoomStateRef.current.pitch, true);
     const applyScrub = () => {
@@ -245,7 +248,7 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
       const queuedZoom = scrubTargetRef.current;
       scrubTargetRef.current = null;
       if (queuedZoom === null || mapInstanceRef.current !== ownedMap) return;
-      ownedMap.jumpTo({ zoom: queuedZoom }, { atlasScrub: true });
+      ownedMap.jumpTo({ zoom: queuedZoom, pitch: atlasZoomPitch(ownedMap, queuedZoom, flatViewMode) }, { atlasScrub: true });
     };
     if (!scrubFrameRef.current) {
       if (typeof requestAnimationFrame === "function") scrubFrameRef.current = requestAnimationFrame(applyScrub);
@@ -265,7 +268,7 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
   const nudgeZoom = (delta: number) => {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap) return;
-    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = prefersReducedMotion();
     const now = performance.now();
     const sliderZoom = scrubTargetRef.current;
     cleanupZoomScrub();
@@ -273,24 +276,37 @@ export function useMapZoomHudController(options: UseMapZoomHudOptions) {
       ? nudgeTargetRef.current.zoom
       : sliderZoom ?? ownedMap.getZoom();
     const targetZoom = Math.max(minSliderZoom, Math.min(maxSliderZoom, baseZoom + delta));
+    interruptAtlasFlight(ownedMap);
+    finishAtlasWheelZoom(ownedMap);
     const duration = reduced ? 0 : 140;
     nudgeTargetRef.current = duration > 0 ? { zoom: targetZoom, expiresAt: now + duration + 60 } : null;
     building3dRef.current?.setInteracting?.(true);
     syncZoomHudDomRef.current(targetZoom, zoomStateRef.current.pitch, true);
-    ownedMap.easeTo({ zoom: targetZoom, duration, easing: smoothZoomEase });
+    ownedMap.easeTo({ zoom: targetZoom, pitch: atlasZoomPitch(ownedMap, targetZoom, flatViewMode), duration, easing: smoothZoomEase });
   };
 
-  const togglePitch = () => {
+  const togglePitch = (mode?: "skyline", office?: OfficeVolume | null) => {
     const ownedMap = mapInstanceRef.current;
     if (!ownedMap || flatViewMode) return;
-    const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const reduced = prefersReducedMotion();
     cleanupZoomScrub();
     nudgeTargetRef.current = null;
-    const tilted = ownedMap.getPitch() > 12;
+    if (mode === "skyline") {
+      userForcedOverheadRef.current = false;
+      building3dRef.current?.setInteracting?.(true);
+      const sync = () => {
+        if (mapInstanceRef.current === ownedMap) syncZoomHudDomRef.current(ownedMap.getZoom(), ownedMap.getPitch(), false);
+      };
+      toggleAtlasSkyline(ownedMap, flatViewMode, reduced, office, sync);
+      sync();
+      return;
+    }
+    const tilted = isAtlasSkyline(ownedMap) || ownedMap.getPitch() > 12;
     userForcedOverheadRef.current = tilted;
     const nextPitch = tilted ? 0 : ownedMap.getZoom() >= 14.5 ? 46 : 38;
+    rememberAtlasPitch(ownedMap, nextPitch);
     ownedMap.stop();
-    ownedMap.easeTo({ pitch: nextPitch, bearing: tilted ? 0 : -12, duration: reduced ? 0 : 320 });
+    ownedMap.easeTo({ pitch: nextPitch, duration: reduced ? 0 : 320 });
   };
 
   return {

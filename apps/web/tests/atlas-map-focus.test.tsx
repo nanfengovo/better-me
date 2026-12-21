@@ -140,6 +140,16 @@ test("city and country camera requests cannot imply a building-level location", 
   assert.equal(mapFocusCameraOptions({ longitude: 120, latitude: 30, zoom: Number.NaN }, 22, false)!.zoom, 16);
 });
 
+test("an estimated housing zone frames its neighbourhood without claiming an office address", () => {
+  const zone = { longitude: 120, latitude: 30, positionBasis: "housing-zone", precision: "region",
+    estimated: true, verification: "unverified", zoom: 22 } as const;
+  assert.equal(mapFocusCameraOptions(zone, 22, true)!.zoom, 13);
+  assert.equal(mapFocusCameraOptions({ ...zone, positionBasis: undefined }, 22, false)!.zoom, 7.5);
+  assert.equal(mapFocusCameraOptions(zone, 11, false)!.zoom, 11);
+  assert.match(mapFocusPrecisionLabel(zone), /居住区域.*估算/);
+  assert.match(mapFocusCompactPrecisionLabel(zone), /居住区域.*估算/);
+});
+
 test("reduced motion reaches the same target immediately and never declares animation essential", () => {
   const target = { longitude: -122, latitude: 47, precision: "address" as const };
   const normal = mapFocusCameraOptions(target, 22, false)!;
@@ -163,7 +173,7 @@ test("marker content is safe text with precision and configurable validated comp
   assert.equal(marker.classList.contains("estimated"), true); assert.equal(marker.classList.contains("light"), true);
   assert.equal(marker.getAttribute("aria-hidden"), "true");
   const invalid = createMapFocusMarker(dom.document as unknown as Document, { longitude: 120, latitude: 30, color: "red;position:fixed" }, false);
-  assert.equal(invalid.style.getPropertyValue("--atlas-focus-color"), "#b6f1da");
+  assert.equal(invalid.style.getPropertyValue("--atlas-focus-color"), "var(--workspace-accent, #0b5cab)");
   assert.match(invalid.textContent!, /位置精度未说明.*待核实/);
   dom.happyDOM.abort();
 });

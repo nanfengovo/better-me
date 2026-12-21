@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
+import { captureOfficeScope, needsOfficeLookup, type OfficeScope } from "../office-scope";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import type {
   AtlasDataset,
   GeocodingCandidate,
@@ -121,7 +122,7 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
     active, locale, connected, dataMode, endpoint, token, liveData, data, displayedData,
     resultData, rawResult, result, listPage, listItems, listIdentity, listResultIdentity,
     selectionKey, effectiveSelectedJobIds, selectedLocationIds, query, queryOptions, queryIdentity, locatedBuckets,
-    mappableJobIds, mappableJobCount, noPreciseLocationJobCount, liveIndexJobIds, scopedMatchingCards,
+    mappableJobCount, noPreciseLocationJobCount, liveIndexJobIds, scopedMatchingCards,
     showingLiveRun, sourceSearching, querying, showLiveCardList, anchor, setAnchor, setLatitude,
     setLongitude, setSort, setDirection, setRotating, setBucket, setPreferLiveResults,
     setCommandSection, setSourceSearchMessage, setSourceSearchError, clearNarrowRoleFilters,
@@ -137,7 +138,7 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
   const [locationReview, setLocationReview] = useState<{ jobId: string; location: JobLocation }>();
   const [officeReview, setOfficeReview] = useState<{ jobId: string; location: JobLocation }>();
   const [detailReviewJobId, setDetailReviewJobId] = useState("");
-  const [enrichmentScope, setEnrichmentScope] = useState<string[] | null>(null);
+  const [enrichmentScope, setEnrichmentScope] = useState<OfficeScope | null>(null);
   const [locationChoices, setLocationChoices] = useState<string>();
   const [locationSearch, setLocationSearch] = useState<{ jobId: string; locationId: string; result?: GeocodingResult; loading: boolean; error?: string }>();
   const [focus, setFocus] = useState<AtlasMapFocus>();
@@ -227,15 +228,27 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
 
   const matchingPageItems = result && listResultIdentity === listIdentity ? listItems : [];
   const visibleItems = showLiveCardList ? [] : matchingPageItems;
-  const unlocatedPageItems = matchingPageItems.filter((item) => item.job.workMode !== "remote" && !mappableJobIds.has(item.job.id));
+  const unlocatedPageItems = matchingPageItems.filter((item) => item.job.workMode !== "remote" && item.locations.some(needsOfficeLookup));
 
   // Only the captured page or the filtered harvest may enter a continuous batch.
-  const enrichmentBatchJobIds = enrichmentScope ?? undefined;
+  const enrichmentBatchJobIds = enrichmentScope?.map(row => row.jobId);
   const currentLiveResult = active && connected && dataMode === "live" && data !== null && data === liveData && resultData === data;
   const addressCoverage = showingLiveRun && !sourceSearching && !querying && result && resultData === data
     ? { indexedJobs: result.totalJobs, mappableJobs: mappableJobCount }
     : undefined;
-  const canReviewLiveAddresses = currentLiveResult && Boolean(addressCoverage && noPreciseLocationJobCount > 0);
+  const partialOfficeCoverage = useMemo(() => {
+    if (!currentLiveResult || !showingLiveRun || !data) return false;
+    const index = getDatasetIndex(data);
+    const jobs = index.getJobs(), locations = index.getLocations();
+    return liveIndexJobIds.some(id => {
+      const job = jobs.get(id);
+      return job && job.workMode !== "remote" && job.locationIds.length > 1 && job.locationIds.some(locationId => {
+        const location = locations.get(locationId);
+        return location && needsOfficeLookup(location);
+      });
+    });
+  }, [currentLiveResult, showingLiveRun, data, liveIndexJobIds]);
+  const canReviewLiveAddresses = currentLiveResult && Boolean(addressCoverage && (noPreciseLocationJobCount > 0 || unlocatedPageItems.length || partialOfficeCoverage));
   useLayoutEffect(() => {
     setLiveAddressError("");
     setLiveAddressLoading(false);
@@ -245,16 +258,16 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
     };
   }, [data, listIdentity, queryIdentity, showingLiveRun, sourceSearching, currentLiveResult]);
 
-  function openAddressEnrichment(jobIds: string[]) {
+  function openAddressEnrichment(targets: OfficeScope) {
     cancelMapActivation();
     cancelOfficeFocus();
     setCommandSection(null);
     setDetailReviewJobId("");
-    setEnrichmentScope(jobIds.slice(0, 200));
+    setEnrichmentScope(targets.slice(0, 200));
   }
   async function beginLiveAddressEnrichment() {
     if (!data || !canReviewLiveAddresses || liveAddressAbort.current) return;
-    const jobIds = intersectAtlasScopes(liveIndexJobIds, query.jobIds, effectiveSelectedJobIds)?.filter(id => !mappableJobIds.has(id));
+    const jobIds = intersectAtlasScopes(liveIndexJobIds, query.jobIds, effectiveSelectedJobIds);
     if (!jobIds?.length) {
       setLiveAddressError("本轮当前范围没有可补全的岗位。");
       return;
@@ -265,11 +278,11 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
     setLiveAddressLoading(true);
     setLiveAddressError("");
     try {
-      const { page } = await queryAtlasPage(data, { ...query, jobIds, page: { limit: 200 } }, queryOptions, { signal: abort.signal });
+      const locationIds = intersectAtlasScopes(query.locationIds, selectedLocationIds, data.locations.filter(needsOfficeLookup).map(l => l.id));
+      const { page } = await queryAtlasPage(data, { ...query, jobIds, locationIds, page: { limit: 200 } }, queryOptions, { signal: abort.signal });
       if (abort.signal.aborted || liveAddressAbort.current !== abort) return;
       const requested = new Set(jobIds);
-      const eligible = page.items.filter(item => item.job.workMode !== "remote" && !mappableJobIds.has(item.job.id))
-        .map(item => item.job.id).filter(id => requested.has(id));
+      const eligible = captureOfficeScope(page.items.filter(item => requested.has(item.job.id)), false);
       if (!eligible.length) {
         setLiveAddressError("本轮当前范围没有可补全的岗位。");
         return;
@@ -289,11 +302,13 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
     liveAddressAbort.current?.abort();
     const candidates = includeLocated ? matchingPageItems.filter(item => item.job.workMode !== "remote") : unlocatedPageItems;
     const jobIds = intersectAtlasScopes(candidates.map(item => item.job.id), query.jobIds, effectiveSelectedJobIds, showingLiveRun ? liveIndexJobIds : undefined) ?? [];
-    if (!jobIds.length) {
+    const requested = new Set(jobIds);
+    const targets = captureOfficeScope(candidates.filter(item => requested.has(item.job.id)), includeLocated);
+    if (!targets.length) {
       setSourceSearchMessage("当前页岗位已有来源坐标，或尚未完成列表读取；没有可补全的岗位。");
       return;
     }
-    openAddressEnrichment(jobIds);
+    openAddressEnrichment(targets);
   }
   const beginAddressEnrichment = () => openPageAddressReview(false);
   const beginAddressReview = () => openPageAddressReview(true);
@@ -465,19 +480,21 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
     }
   }
 
-  const handleFocusCommuteCoordinate = useCallback((coord: { longitude: number; latitude: number; label: string }) => {
-    setFocus({
-      requestId: crypto.randomUUID(),
-      longitude: coord.longitude,
-      latitude: coord.latitude,
-      zoom: 13.8,
-      label: coord.label,
-      precision: "manual",
-      verification: "verified",
-      viewportOffset: [0, 0],
-    });
+  function handleFocusCommuteCoordinate(target: AtlasMapFocus, job?: JobSearchItem) {
+    if (job) {
+      openJob(job);
+      cancelOfficeFocus();
+      locationAbort.current?.abort();
+      locationAbort.current = null;
+      setLocationSearch(undefined);
+      setLocationChoices(undefined);
+      setOfficeReview(undefined);
+      flyToJob(target);
+      return;
+    }
+    setFocus({ ...target, requestId: crypto.randomUUID(), viewportOffset: [0, 0] });
     setRotating(false);
-  }, [setRotating]);
+  }
 
   const commuteHousing = useAtlasCommuteHousing({
     state: commuteState,
@@ -489,6 +506,7 @@ export function useAtlasSelectionAndRadar(options: UseAtlasSelectionAndRadarOpti
     setLongitude,
     visibleItems,
     selectedJob: selected,
+    focusedOffice: focus?.jobId === selected?.job.id ? focus : undefined,
     data,
     onFocusCoordinate: handleFocusCommuteCoordinate,
   });

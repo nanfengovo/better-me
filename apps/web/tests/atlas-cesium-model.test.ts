@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { MapBucket } from "@better-me/opportunities";
 import { createSceneReconciler, sceneDetailForZoom, sceneMarkers } from "../src/components/atlas/map3d/scene-model";
-import { describeSceneFailure, heightToZoom, SCENE_QUALITY, validateSceneSource, zoomToHeight } from "../src/components/atlas/map3d/config";
+import { describeSceneFailure, globeOverviewRange, heightToZoom, SCENE_QUALITY, validateSceneSource, zoomToHeight } from "../src/components/atlas/map3d/config";
 import { boundaryRings } from "../src/components/atlas/map3d/boundary-lines";
 
 test("ground boundary lines preserve WGS84 outer rings, holes and island geometry without snapping", () => {
@@ -107,4 +107,14 @@ test("city-scale aggregation drops GPU uploads and preserves every source bucket
   assert.equal(exact.size,input.length);
   assert.ok(removed>0);
   t.diagnostic(JSON.stringify({exact:exact.size,coarse:groups.size,coarseMs}));
+});
+
+
+test("a local globe fits the short edge of a landscape or portrait map", () => {
+  for (const [width, height] of [[1400, 855], [390, 789], [960, 960]] as const) {
+    const distance = globeOverviewRange(width, height) + 6_378_137;
+    const projectedDiameter = Math.tan(Math.asin(6_378_137 / distance)) * Math.max(width, height) / Math.tan(Math.PI / 6);
+    assert.ok(projectedDiameter < Math.min(width, height) * 0.85);
+    assert.ok(projectedDiameter > Math.min(width, height) * 0.78);
+  }
 });

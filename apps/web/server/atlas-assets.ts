@@ -24,6 +24,12 @@ const index = `<!doctype html>
 <ul>${ATLAS_PUBLIC_GEOGRAPHY_FILES.map((file) => `<li><a href="${file}">${file}</a></li>`).join("")}</ul>
 <p>Natural Earth 上游数据为公有领域。国内范围保留当前上游子集，缺少完整南海岛屿及相关线层，不是官方完整标准地图。详见 NOTICE 与 manifest。</p>
 <p>在线街道详情由独立配置的地图服务提供，其瓦片、字体和图标不在本目录离线分发。默认服务 <a href="https://openfreemap.org/">OpenFreeMap</a> 需要保留 OpenMapTiles / OpenStreetMap 署名；<a href="https://openfreemap.org/tos/">服务条款</a>另行适用。可选 OpenStreetMap 标准瓦片遵循其<a href="https://operations.osmfoundation.org/policies/tiles/">瓦片使用政策</a>。服务覆盖和岗位位置精度分别记录，放大地图不提升城市估算坐标的证据精度。</p>
+<h2>地球影像与光照</h2>
+<p>地球表面及东亚、北美东部两处区域底图取自 NASA Earth Observatory 的 Blue Marble Next Generation 2004 年 8 月<a href="https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/">陆地底图</a>和<a href="https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-topography-bathymetry/">地形与海底地貌</a>。夜间灯光来自 NASA Earth Observatory 的 <a href="https://science.nasa.gov/earth/earth-observatory/earth-at-night/maps/">Black Marble 2016</a>。云层透明度由 NASA Scientific Visualization Studio 的 <a href="https://svs.gsfc.nasa.gov/30763/">Blue Marble 2015</a> 合成图估算，使用 Suomi NPP VIIRS 数据，制作人员为 Amy Moran、Jesse Allen。影像经裁色、缩放和合成处理，光照与云量用于场景表现，不反映实时天气。</p>
+<p>上海、深圳的地标漫游在部分没有单体楼高标注的建筑组上使用 Wanben Wu 的 <a href="https://doi.org/10.5281/zenodo.7923866">CNBH-10 m</a>（2020 年估算，2023 年 4 月版，<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>）。本地副本裁切了四个街区，经重投影、取整后采样楼体轮廓内的中位数。数值只影响漫游显示，不作为实测楼高、岗位地址或通勤依据。</p>
+<p>天空与玻璃反射使用 Poly Haven 的 <a href="https://polyhaven.com/a/kloppenheim_06_puresky">Kloppenheim 06 (Pure Sky)</a>（Greg Zaal、Jarod Guest）和 <a href="https://polyhaven.com/a/evening_road_01_puresky">Evening Road 01 (Pure Sky)</a>（Sergej Majboroda、Jarod Guest）。两张环境图均按 <a href="https://polyhaven.com/license">CC0</a> 发布。</p>
+<h2>街区与建筑</h2>
+<p>在线矢量街区使用 <a href="https://openfreemap.org/">OpenFreeMap</a> 和 <a href="https://openmaptiles.org/">OpenMapTiles</a>。地标部件标识和地理锚点依据 © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap 贡献者</a>的数据核对，适用 <a href="https://opendatacommons.org/licenses/odbl/1-0/">ODbL</a>。建筑轮廓和高程可能存在缺漏或估算。地标模型、树木、玻璃、立面、街灯和阴影为建模表现。街头视角使用已加载地图数据选取观察点，不提供现场照片或通行保证。地标漫游仅供浏览，不写入岗位、路线或地址。</p>
 <p><a href="https://github.com/nanfengovo/better-me">项目源码与完整文档</a></p></html>\n`;
 
 /** Exact public allowlist; never walks a workspace, private directory or runtime index. */

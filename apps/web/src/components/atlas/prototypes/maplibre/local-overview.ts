@@ -31,7 +31,7 @@ async function loadArea(area: Area) {
   });
 }
 
-export type BasemapStatus = "" | "failed" | "loading" | "offline";
+export type BasemapStatus = "" | "failed" | "partial" | "loading" | "offline";
 export const LOCAL_REGIONS = "local-regions";
 export const LOCAL_OVERVIEW = "local-overview";
 export const EMPTY_OVERVIEW = { type: "FeatureCollection" as const, features: [] };

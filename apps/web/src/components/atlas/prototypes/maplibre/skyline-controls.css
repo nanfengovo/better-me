@@ -1,0 +1,25 @@
+.atlas-map-zoom-hud button.atlas-skyline-toggle,
+.atlas-workspace .atlas-map-viewport .atlas-map-zoom-hud:not([data-detail=true]) button.atlas-skyline-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: auto;
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  .atlas-map-zoom-hud button.atlas-skyline-toggle {
+    min-height: 32px;
+    padding-inline: 8px;
+  }
+}
+
+.atlas-map-layer-switcher:not(:has(~ .atlas-map-zoom-hud[data-streetscape=true])) button.atlas-sunset {
+  display: none;
+}
+.atlas-map-layer-switcher button.atlas-sunset.is-active,
+.atlas-map-layer-switcher.light button.atlas-sunset.is-active {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  box-shadow: inset 0 0 0 1px var(--ui-border-strong);
+}

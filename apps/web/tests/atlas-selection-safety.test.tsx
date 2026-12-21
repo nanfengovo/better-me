@@ -216,7 +216,7 @@ test("continuous address review never fills a short page from unrelated jobs or 
   await act(async () => { pending = selection.beginLiveAddressEnrichment(); });
   assert.deepEqual(requests[0]?.query.jobIds, [third.job.id]);
   await act(async () => { requests[0]!.finish(result.items); await pending; });
-  assert.deepEqual(selection.enrichmentScope, [third.job.id]);
+  assert.deepEqual(selection.enrichmentScope, [{ jobId: third.job.id, locationIds: third.locations.map(place => place.id) }]);
   assert.deepEqual(selection.enrichmentBatchJobIds, [third.job.id]);
   await update({ liveIndexJobIds: [], listIdentity: {} });
   await act(async () => selection.beginLiveAddressEnrichment());

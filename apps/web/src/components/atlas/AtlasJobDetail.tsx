@@ -1,3 +1,4 @@
+import { isCompactPay } from "./card-badges";
 /** @jsxRuntime automatic */
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, type ReactNode } from "react";
 import { ArrowDown, ArrowUpRight, BookmarkPlus, Building2, FileSearch, Languages, Loader2, MapPin, Navigation, Search, Sparkles, X } from "lucide-react";
@@ -23,6 +24,9 @@ import { getDatasetIndex } from "./dataset-index";
 import type { LlmConfig } from "@better-me/core";
 import { useJdReading } from "./use-jd-reading";
 import { AtlasOriginalPosting } from "./AtlasOriginalPosting";
+import { usableCommuteOfficeLocation } from "./commute-destinations";
+import { compensationAtOffice } from "./office-compensation";
+import { AtlasJobDetailOfficeContext, type OfficeDecisionContext } from "./AtlasJobDetailOfficeContext";
 import "./AtlasJobDetail.css";
 
 const displayNamesCache = new Map<string, Intl.DisplayNames | null>();
@@ -65,6 +69,7 @@ export type AtlasJobDetailProps = {
   active?: boolean;
   agentConfig?: LlmConfig;
   item: JobSearchItem;
+  officeContext?: OfficeDecisionContext;
   data: AtlasDataset;
   demo: boolean;
   originalCurrency: boolean;
@@ -149,7 +154,7 @@ function JobDescription({ text }: { text: string }) {
   return <>{content}</>;
 }
 
-export function AtlasJobDetail({ item, data, demo, active = true, agentConfig, originalCurrency, presentations, searchQuery, evidenceLoading, evidenceError, onClose, onLocate, onSave, onAnalyze, onConfirmLocation, onConfirmOffice, onReverseLookupOffice, onReadLocations, children }: AtlasJobDetailProps) {
+export function AtlasJobDetail({ item, officeContext, data, demo, active = true, agentConfig, originalCurrency, presentations, searchQuery, evidenceLoading, evidenceError, onClose, onLocate, onSave, onAnalyze, onConfirmLocation, onConfirmOffice, onReverseLookupOffice, onReadLocations, children }: AtlasJobDetailProps) {
   const { t, locale } = useUiPreferences();
   const career = useAtlasCareer();
   const titleId = useId();
@@ -213,15 +218,11 @@ export function AtlasJobDetail({ item, data, demo, active = true, agentConfig, o
   } else if (completeness === "excerpt" || completeness === "lead") {
     copyLabel = reading.translation ? t("摘录译文", "Translated excerpt") : t("来源摘录", "Source excerpt");
   }
-  const salary = originalCurrency ? item.salary?.originalAnnual : item.salary?.cnyAnnual;
-  const compMap = idx.getCompensations();
-  const rawPay: string[] = [];
-  for (let i = 0; i < item.job.compensationIds.length; i++) {
-    const raw = compMap.get(item.job.compensationIds[i]!)?.raw;
-    if (raw) rawPay.push(raw);
-  }
-  if (item.salary?.raw && !rawPay.includes(item.salary.raw)) rawPay.unshift(item.salary.raw);
-  const originalPayOnly = !salary && rawPay.length === 1 && item.salarySelection !== "ambiguous";
+  const office = officeContext?.location;
+  const { pay, candidates, ambiguous: ambiguousPay } = compensationAtOffice(item, office, data);
+  const salary = originalCurrency ? pay?.originalAnnual : pay?.cnyAnnual;
+  const rawPay = [...new Set([pay?.raw, ...candidates.map(candidate => candidate.raw)].filter((raw): raw is string => Boolean(raw)))];
+  const originalPayOnly = !salary && rawPay.length === 1 && isCompactPay(rawPay[0]!) && !ambiguousPay && pay?.verification !== "conflicting";
   const regionNames = getRegionDisplayNames(locale);
   const origins = item.color.classification.jurisdictions.map((code: string) => {
     if (code === "unknown") return t("待核实", "Unverified");
@@ -331,13 +332,15 @@ export function AtlasJobDetail({ item, data, demo, active = true, agentConfig, o
       {evidenceLoading && <p role="status">{t("正在按需读取这条岗位的完整来源与历史…", "Loading this job’s complete sources and history…")}</p>}
       {sourceExcluded ? <p role="alert">{t("当前来源没有提供这份 JD 的原文。请清除平台或来源筛选，再核对正文和链接。", "The current source does not contain this JD. Clear the platform or source filter to review it.")}</p>
         : evidenceError && <p role="alert">{evidenceError}</p>}
+      {officeContext && <AtlasJobDetailOfficeContext key={officeContext.location.id} {...officeContext} precisionLabel={locationPrecision(officeContext.location, t)} />}
       <section className="atlas-job-detail-section atlas-job-detail-opening" aria-label={t("薪资与岗位原文", "Salary and original posting")}>
         <div className="atlas-job-detail-salary">{originalPayOnly ? rawPay[0] : !salary && rawPay.length ? t("来源薪资已披露 · 年薪口径待核实", "Source pay disclosed · annual comparison unverified") : annual(salary, t, locale)}</div>
-        {salary && <p className="atlas-job-detail-caption">{originalCurrency ? t("原币 · 税前固定年薪", "Original currency · annual gross base pay") : t("统一口径 · 人民币税前固定年薪", "Comparable annual gross base pay in CNY")}{item.salary?.estimated && t(" · 含估算", " · estimated")}</p>}
+        {salary && <p className="atlas-job-detail-caption">{originalCurrency ? t("原币 · 税前固定年薪", "Original currency · annual gross base pay") : t("统一口径 · 人民币税前固定年薪", "Comparable annual gross base pay in CNY")}{pay?.estimated && t(" · 含估算", " · estimated")}</p>}
+        {office && pay && !pay.locationIds?.length && <p className="atlas-job-detail-caption">{t("岗位薪资未按办公地点区分。", "The posting does not break down pay by workplace.")}</p>}
         {originalPayOnly && <p className="atlas-job-detail-caption">{t("来源薪资已披露 · 年薪口径待核实", "Source pay disclosed · annual comparison unverified")}</p>}
-        {!originalPayOnly && rawPay.length > 0 && <div className="atlas-job-detail-raw-pay">{rawPay.map((raw, index) => <p key={`${index}:${raw}`}>{raw}</p>)}</div>}
-        {item.salarySelection === "ambiguous" && <p className="atlas-job-detail-caption">{t("多地或多种薪资披露，当前没有单一可比较金额。", "Multiple pay disclosures have no single comparable amount.")}</p>}
-        {item.salary?.fx && <p className="atlas-job-detail-caption">{t("汇率", "Exchange rate")}：{item.salary.fx.provider} / {item.salary.fx.date}</p>}
+        {!originalPayOnly && rawPay.length > 0 && <details key={item.job.id} className="atlas-job-detail-raw-pay"><summary>{t("查看来源薪资原文", "View source pay disclosure")}</summary>{rawPay.map((raw, index) => <p key={`${index}:${raw}`}>{raw}</p>)}</details>}
+        {ambiguousPay && <p className="atlas-job-detail-caption">{t("多地或多种薪资披露，当前没有单一可比较金额。", "Multiple pay disclosures have no single comparable amount.")}</p>}
+        {pay?.fx && <p className="atlas-job-detail-caption">{t("汇率", "Exchange rate")}：{pay.fx.provider} / {pay.fx.date}</p>}
         {!demo && primary?.url ? <AtlasOriginalPosting key={primary.url} source={primary.url} label={primary.label} title={item.job.title.value} active={active} t={t} />
           : <p className="atlas-job-detail-source-missing">{demo ? t("演示内容没有真实招聘原文。", "Synthetic demo has no real job posting.") : t("当前来源尚未提供可核对的岗位原文链接。", "No verifiable original job link is available.")}</p>}
         <div className="atlas-job-detail-sources"><AtlasListingBadges presentations={sources} link={!demo} /></div>
@@ -398,12 +401,12 @@ export function AtlasJobDetail({ item, data, demo, active = true, agentConfig, o
               {!demo && onConfirmOffice && location.kind === "office" && location.evidence.length > 0 && <button type="button" onClick={() => onConfirmOffice(location)}>{t("核对办公地址", "Review office address")}</button>}
               {query && <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`} target="_blank" rel="noopener noreferrer">Google {t("地图", "Maps")}<ArrowUpRight size={12} /></a>}
             </div>
-            {coordinates && (Boolean(location.officeResolution) || ["address", "manual", "street"].includes(location.precision)) && (
+            {item.job.workMode !== "remote" && office?.id !== location.id && usableCommuteOfficeLocation(location) && (
               <Suspense fallback={null}>
                 <AtlasLivingEnvCard
                   title={t("周边生活与环境配套", "Surrounding amenities & environment")}
-                  longitude={coordinates.longitude}
-                  latitude={coordinates.latitude}
+                  longitude={location.coordinates.longitude}
+                  latitude={location.coordinates.latitude}
                 />
               </Suspense>
             )}

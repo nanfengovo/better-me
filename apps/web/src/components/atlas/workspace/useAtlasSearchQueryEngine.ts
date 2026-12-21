@@ -29,7 +29,7 @@ import { createAtlasListingPresenter } from "../presentation";
 import { buildAtlasMapCoverage, mapScopeLabels, type MapScope } from "../atlas-map-coverage";
 import { type AtlasMapGeometry } from "../prototypes/map-performance";
 import type { UserGeolocationFix } from "../prototypes/user-location";
-import { filterDatasetJobIdsByCommute, useAtlasCommuteState } from "../use-atlas-commute-housing";
+import { filterDatasetCommuteLocations, useAtlasCommuteState } from "../use-atlas-commute-housing";
 import type { useAtlasMapReferences } from "../use-atlas-map-references";
 import { customTerms, type useAtlasFilterState } from "./useAtlasFilterState";
 import { IS_HAPPY_DOM_ENV } from "./AtlasVirtualizedJobRows";
@@ -173,11 +173,11 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
       (anchor ? { latitude: anchor.latitude, longitude: anchor.longitude, coordinateSystem: "WGS84" as const } : undefined),
     [commuteState.activeAnchor?.coordinates, anchor],
   );
-  const commuteFilteredJobIds = useMemo(() => {
+  const commuteLocationIds = useMemo(() => {
     if (commuteState.lens !== "commute" || commuteState.prefs.maxCommuteMinutes === undefined || !commuteFilterOrigin || !data) {
       return undefined;
     }
-    return filterDatasetJobIdsByCommute(
+    return filterDatasetCommuteLocations(
       data,
       commuteFilterOrigin,
       commuteState.prefs.mode,
@@ -211,10 +211,9 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
   const scopedJobIds = useMemo(() => intersectAtlasScopes(
     liveScopeActive ? liveIndexJobIds : undefined,
     nearbySelection ? nearbyScope?.jobIds ?? [] : undefined,
-    commuteFilteredJobIds,
     personalJobIds,
     customJobIds,
-  ), [nearbySelection, nearbyScope, liveScopeActive, liveIndexJobIds, commuteFilteredJobIds, personalJobIds, customJobIds]);
+  ), [nearbySelection, nearbyScope, liveScopeActive, liveIndexJobIds, personalJobIds, customJobIds]);
 
   const distancePresetKm = distanceFilter.endsWith("km") ? Number(distanceFilter.slice(0, -2)) : undefined;
   const cityText = mode === "global" ? regionText.trim() : "";
@@ -248,6 +247,7 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     const aliases = cityText && cityAliases.get(normalizeGeographicName(cityText));
     return {
       jobIds: sourceIds?.length === 0 || conflictingOrigin || conflictingWorkMode || conflictingStatus ? [] : scopedJobIds,
+      commuteLocationIds,
       locationIds: intersectAtlasScopes(nearbySelection ? nearbyScope?.locationIds ?? [] : undefined, cityLocations),
       statuses: openOnly ? ["open"] : statuses.length ? statuses : undefined,
       employmentTypes,
@@ -297,7 +297,7 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
       ...(liveScopeActive && mode === "domestic" ? { disclosedChinaScope: true } : {}),
     };
   }, [
-    text, mode, mncView, country, region, cityText, cityLocations, chinaFilter, origin, foreignOrigins, ownership, source, platformFilter,
+    text, mode, mncView, country, region, cityText, cityLocations, commuteLocationIds, chinaFilter, origin, foreignOrigins, ownership, source, platformFilter,
     data?.sources, salaryMin, salaryMax, salaryBand, publicationFilter, anchor, distanceLimit, distanceFilter,
     sort, direction, includeUnclassified, pageSize, liveScopeActive, scopedJobIds, focusJobIds, nearbySelection, nearbyScope, aiPenetratedOnly,
     employmentSignalFilter, hybridOnly, englishEnvOnly, rndCenterOnly, weekendsOff, littleTravel, searchMode, workModes, statuses, employmentTypes,

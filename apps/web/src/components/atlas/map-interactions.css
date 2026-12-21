@@ -438,6 +438,25 @@
   margin: 0;
 }
 
+.atlas-map-pick-menu[data-cities="true"] .atlas-map-pick-menu-heading {
+  align-items: center;
+}
+.atlas-map-pick-menu[data-cities="true"] .atlas-map-pick-menu-heading strong {
+  font-size: 14px;
+}
+.atlas-map-pick-menu[data-cities="true"] .atlas-map-pick-menu-list > button {
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  min-height: 44px;
+}
+.atlas-map-pick-menu[data-cities="true"] .atlas-map-pick-main {
+  align-items: center;
+  width: 100%;
+}
+.atlas-map-pick-menu[data-cities="true"] .atlas-map-pick-main strong { font-size: 13px; }
+.atlas-map-pick-menu[data-cities="true"] .atlas-map-pick-main small,
+.atlas-map-pick-menu[data-cities="true"] > p { font-size: 12px; padding-top: 0; }
+
 .atlas-map-pick-menu button:focus-visible {
   outline: 2px solid #9fe0ce;
   outline-offset: 2px;
@@ -954,6 +973,12 @@
     bottom: 28px;
     padding: 4px 6px;
     gap: 4px;
+  }
+  /* Keep the overview scale alongside its controls, clear of southern city labels. */
+  .atlas-workspace .atlas-map-viewport .atlas-map-zoom-hud:not([data-detail=true]) {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: flex-end;
   }
   .atlas-zoom-slider {
     display: none;

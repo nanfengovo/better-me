@@ -14,7 +14,7 @@ export type AtlasMapFocus = {
   precision?: LocationPrecision;
   verification?: JobLocation["verification"];
   estimated?: boolean;
-  positionBasis?: "city-reference" | "office-confirmation";
+  positionBasis?: "city-reference" | "office-confirmation" | "housing-zone";
   color?: string;
   /** Temporary screen offset supplied by the workspace to keep the pin beside its detail panel. */
   viewportOffset?: [number, number];
@@ -85,6 +85,7 @@ export function createJobMapFocus(item: FocusJob, requestId: string, options: Fo
 }
 
 export function mapFocusPrecisionLabel(target: AtlasMapFocus): string {
+  if (target.positionBasis === "housing-zone") return "推荐居住区域 · 通勤网格估算";
   const precision: Record<LocationPrecision, string> = {
     country: "国家级概略位置", region: "地区级概略位置", city: "城市估算 · 非办公地址",
     street: "街道 · 非精确办公地址", address: "地址级坐标", manual: "手动设置位置", unknown: "位置精度未说明",
@@ -96,6 +97,7 @@ export function mapFocusPrecisionLabel(target: AtlasMapFocus): string {
 }
 
 export function mapFocusCompactPrecisionLabel(target: AtlasMapFocus): string {
+  if (target.positionBasis === "housing-zone") return "居住区域 · 估算";
   const precision: Record<LocationPrecision, string> = {
     country: "国家概略", region: "地区概略", city: "城市估算",
     street: "街道坐标", address: "地址坐标", manual: "手动定位", unknown: "精度未明",
@@ -112,7 +114,9 @@ export function mapFocusCompactPrecisionLabel(target: AtlasMapFocus): string {
 export function mapFocusCameraOptions(target: AtlasMapFocus, maxZoom: number, reducedMotion: boolean) {
   if (!validMapFocus(target)) return null;
   const limit = Number.isFinite(maxZoom) ? Math.max(1, maxZoom) : 22;
-  const precisionLimit = target.positionBasis === "city-reference" ? 9 : target.precision ? precisionZoom[target.precision] : 22;
+  const precisionLimit = target.positionBasis === "city-reference" ? 9
+    : target.positionBasis === "housing-zone" && !target.jobId && target.precision === "region" && target.estimated ? 13
+      : target.precision ? precisionZoom[target.precision] : 22;
   const requestedZoom = target.zoom !== undefined && Number.isFinite(target.zoom) ? target.zoom : target.precision ? precisionLimit : 16;
   return {
     center: [target.longitude, target.latitude] as [number, number],
@@ -129,7 +133,7 @@ export function createMapFocusMarker(document: Document, target: AtlasMapFocus, 
   root.className = `atlas-focus-marker${light ? " light" : ""}${target.estimated ? " estimated" : ""}`;
   root.setAttribute("aria-hidden", "true");
   root.dataset.jobId = target.jobId ?? "";
-  root.style.setProperty("--atlas-focus-color", target.color && /^#[a-fA-F0-9]{6}$/.test(target.color) ? target.color : light ? "#286b60" : "#b6f1da");
+  root.style.setProperty("--atlas-focus-color", target.color && /^#[a-fA-F0-9]{6}$/.test(target.color) ? target.color : "var(--workspace-accent, #0b5cab)");
   const pin = document.createElement("span"); pin.className = "atlas-focus-pin";
   pin.appendChild(document.createElement("i"));
   const label = document.createElement("span"); label.className = "atlas-focus-label";

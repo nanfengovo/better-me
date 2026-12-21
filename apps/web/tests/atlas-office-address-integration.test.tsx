@@ -77,7 +77,9 @@ test("React explicitly queries, previews, confirms and revokes an office through
   await repository.importSnapshot(projection.delta, { actorScope: "synthetic-seeder", idempotencyKey: "synthetic-seed", expectedRevision: 0 });
   let providerReads = 0;
   const providerInputs: Array<Record<string, unknown>> = [];
-  const application = createJobApplication({ repository, now: () => AT, officeAddressProvider: { providerId: "synthetic-provider", async search(input, context) {
+  // This fixture compares exact revisions and source bytes. The enrichment
+  // worker has its own concurrent-write tests and can otherwise race the form.
+  const application = createJobApplication({ repository, backgroundEnrichment: false, now: () => AT, officeAddressProvider: { providerId: "synthetic-provider", async search(input, context) {
     providerInputs.push({ ...input });
     providerReads++; context.consumeRequests(); assert.equal(input.query, proposal.formattedAddress);
     assert.equal(input.location.raw, record.locations[0]!.raw);

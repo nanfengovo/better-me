@@ -20,7 +20,12 @@ async function fixture(size: number) {
   let service: Awaited<ReturnType<typeof startLocalJobService>> | undefined;
   try {
     const repo = openJobRepository(join(directory, "jobs.sqlite"));
-    try { await repo.importSnapshot(syntheticAtlas(size), { actorScope: "synthetic-seed", idempotencyKey: "seed" }); } finally { repo.close(); }
+    try {
+      await repo.importSnapshot(syntheticAtlas(size), { actorScope: "synthetic-seed", idempotencyKey: "seed" });
+      // The export is a live read, whereas the paged baseline pins its first
+      // revision. Finish migrating seed locations before comparing those two.
+      while (!repo.backfillAreas({ limit: 512 }).done) { /* persisted cursor advances per batch */ }
+    } finally { repo.close(); }
     service = await startLocalJobService({ dataDirectory: directory, port: 0, allowedOrigins: ["http://localhost:5296"] }, {
       createHttpServer(options) {
         const registry = options.registry;
@@ -215,6 +220,8 @@ test("5000/15000 first-entry baseline: bounded network pages, progressive list/m
       assert.ok(Math.max(...delays) < 150, `caller blocked for ${Math.round(Math.max(...delays))}ms`);
       // Exact full-export comparison is outside the responsiveness measurement.
       const full = (await (await fetch(`${f.endpoint}/api/v1/dataset/export`, { headers: f.headers })).json()).value;
+      // Diagnose revision drift before formatting a multi-megabyte object diff.
+      assert.equal(data.revision, full.revision);
       assert.deepEqual(data, full);
       const legacy = compute(); f.useLegacy();
       const legacyAt = performance.now();
@@ -223,6 +230,7 @@ test("5000/15000 first-entry baseline: bounded network pages, progressive list/m
         const reference = await legacy.client.readSnapshot(f.endpoint, f.token, { maxBytes: 256 * 1024 * 1024 });
         const page = await legacy.client.queryPage(reference, { search: { text: "C#" }, page: { limit: 30 } }, queryOptions);
         legacyReadyMs = Math.round(performance.now() - legacyAt);
+        assert.equal(reference.revision, data.revision);
         assert.deepEqual(reference, data); assert.deepEqual(page.summary, result.summary);
       } finally { legacy.client.dispose(); }
       const fullBytes = f.calls.findLast(call => call.tool === "jobs.sync-public")!.bytes;

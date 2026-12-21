@@ -1,10 +1,11 @@
+import type { OfficeScope } from "./office-scope";
 import { lazy, memo, Suspense, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { Loader2, MapPin } from "lucide-react";
 import type { AtlasDataset, GeocodingCandidate, GeocodingResult, JobLocation, JobSearchItem } from "@better-me/opportunities";
 import type { AtlasDataMode } from "./connection-session";
 import { resolveAtlasReading } from "./atlas-journey";
 import type { LlmConfig } from "@better-me/core";
-import { AtlasJobDetail } from "./AtlasJobDetail";
+import { AtlasJobDetail, type AtlasJobDetailProps } from "./AtlasJobDetail";
 import { getDatasetIndex } from "./dataset-index";
 import type { AtlasListingPresentation } from "./presentation";
 
@@ -37,7 +38,7 @@ export type AtlasOfficeFocusRequest = {
 interface AtlasJobDetailPaneProps {
   active: boolean;
   agentConfig?: LlmConfig;
-  enrichmentScope: string[] | null;
+  enrichmentScope: OfficeScope | null;
   enrichmentBatchJobIds?: string[];
   detailReviewJobId: string;
   connected: boolean;
@@ -47,6 +48,7 @@ interface AtlasJobDetailPaneProps {
   displayedData: AtlasDataset | null;
   resultData: AtlasDataset | null;
   selected?: JobSearchItem;
+  officeContext?: AtlasJobDetailProps["officeContext"];
   selectedEvidence: { data: AtlasDataset | null; detailData?: AtlasDataset | null; loading: boolean; error?: string };
   listItems: JobSearchItem[];
   endpoint: string;
@@ -62,7 +64,7 @@ interface AtlasJobDetailPaneProps {
   countryName: (code: string) => string;
   cancelOfficeFocus: () => void;
   abortSearch: () => void;
-  setEnrichmentScope: Dispatch<SetStateAction<string[] | null>>;
+  setEnrichmentScope: Dispatch<SetStateAction<OfficeScope | null>>;
   setLiveData: Dispatch<SetStateAction<AtlasDataset | null>>;
   setDataMode: Dispatch<SetStateAction<AtlasDataMode>>;
   setDetailReviewJobId: Dispatch<SetStateAction<string>>;
@@ -91,6 +93,7 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
   displayedData,
   resultData,
   selected,
+  officeContext,
   selectedEvidence,
   listItems,
   endpoint,
@@ -167,7 +170,8 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
                 endpoint={endpoint}
                 token={token}
                 data={liveData}
-                jobIds={enrichmentScope}
+                jobIds={enrichmentScope.map(row => row.jobId)}
+                officeScope={enrichmentScope}
                 batchJobIds={enrichmentBatchJobIds}
                 onClose={() => {
                   cancelOfficeFocus();
@@ -248,6 +252,7 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
           active={active}
           agentConfig={agentConfig}
           item={selected}
+          officeContext={officeContext}
           data={evidenceData ?? displayedData ?? data}
           evidenceLoading={selectedEvidence.loading}
           evidenceError={selectedEvidence.error}

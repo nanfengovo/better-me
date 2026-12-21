@@ -4,6 +4,23 @@ import { WATERWAY_WIDTH_EXPR } from "../maplibre-styles";
 
 export const MAP_HIT_RADIUS_PX = 28;
 
+/** Road text is painted on the ground. Custom facades also attach immediately
+ * before the native building extrusion, so both renderers cover the same text. */
+export function streetLabelsBelowBuildings(layers: LayerSpecification[]): LayerSpecification[] {
+  const building = layers.findIndex(layer => layer.type === "fill-extrusion" && layer["source-layer"] === "building");
+  if (building < 0) return layers;
+  const ground = layers.slice(0, building);
+  const above: LayerSpecification[] = [];
+  for (const layer of layers.slice(building)) {
+    if (layer.type === "symbol" && (layer["source-layer"] === "transportation_name" || layer["source-layer"] === "transportation")) {
+      ground.push(layer);
+    } else {
+      above.push(layer);
+    }
+  }
+  return ground.length === building ? layers : ground.concat(above);
+}
+
 export function featureBounds(feature: BoundaryFeature): [number, number, number, number] {
   const positions = feature.geometry.type === "Polygon" ? feature.geometry.coordinates.flat() : feature.geometry.coordinates.flat(2);
   const longitudes = [...new Set(positions.map((point) => (point[0] + 360) % 360))].sort((a, b) => a - b);
@@ -131,8 +148,12 @@ export function refineBasemapLayer(
 
   if (layer.type === "symbol" && sourceLayer === "transportation_name") {
     const isMotorway = layer.id.includes("motorway") || layer.id.includes("shield");
+    // A reference length is optional on unnamed roads. Do not evaluate a
+    // numeric comparison against null when the provider omits it.
+    const guardShield = layer.id.includes("shield") && JSON.stringify(layer.filter ?? []).includes('"ref_length"');
     return {
       ...base,
+      ...(guardShield ? { filter: ["all", ["has", "ref_length"], layer.filter] } : {}),
       layout: {
         ...layer.layout,
         "text-field": isMotorway ? layer.layout?.["text-field"] : bilingualTextField(true),
