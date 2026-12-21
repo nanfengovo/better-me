@@ -147,7 +147,21 @@ export function createRepositoryDecisions(store: RepositoryStore, receipts: Repo
   function prepareOffice(input: PreviewOfficeConfirmationInput, slice: OwnerReviewSlice) {
     const { current } = slice;
     if (current.revision !== input.expectedRevision) throw new RepositoryError("stale-version");
-    const target = officeTarget(slice, input.jobId, input.locationId);
+    const promotion = input.areaProposal && prepareLocation({
+      jobId: input.jobId, locationId: input.locationId, expectedRevision: input.expectedRevision,
+      proposal: input.areaProposal, reason: input.reason,
+    }, slice);
+    if (promotion) {
+      const original = promotion.preview.current;
+      if (original.kind !== "unknown" || promotion.target.job.workMode === "remote" ||
+          original.verification === "conflicting" || original.coordinates ||
+          promotion.area.countryCode !== input.proposal.countryCode ||
+          (["countryCode", "region", "city", "district"] as const).some(key =>
+            original[key] && original[key] !== promotion.area[key])) throw new RepositoryError("conflict");
+    }
+    const target = promotion
+      ? { ...promotion.target, sourceLocation: promotion.preview.proposed }
+      : officeTarget(slice, input.jobId, input.locationId);
     try { resolveLocationArea({ countryCode: input.proposal.countryCode, locationKind: "office", area: { kind: "manual-area" } }); } catch { throw new RepositoryError("invalid-data"); }
     const simple = (value: string | undefined) => value?.normalize("NFKC").replace(/\s/gu, "").toLowerCase();
     if ([target.sourceLocation.city, target.sourceLocation.region, target.sourceLocation.countryCode].some(value => value && simple(value) === simple(input.proposal.streetAddress))) throw new RepositoryError("invalid-data");
@@ -158,17 +172,24 @@ export function createRepositoryDecisions(store: RepositoryStore, receipts: Repo
     let proposed: JobLocation;
     try { proposed = applyOfficeAddressConfirmation(target.sourceLocation, entry); } catch { throw new RepositoryError("invalid-data"); }
     const currentLocation = current.locations.find(value => value.id === input.locationId)!;
+    // The projected area's preview timestamp is ephemeral. Bind the command to
+    // the durable source, owning listing and resolved area instead.
+    const previewFingerprint = promotion
+      ? signature({ input, areaPreview: promotion.preview.previewFingerprint, currentLocation,
+          ownerJobId: target.owner.id, listingId: target.listing.id })
+      : signature({ input, sourceLocation: target.sourceLocation });
     const preview = checked(OfficeAddressPreviewSchema, {
-      expectedRevision: current.revision, previewFingerprint: signature({ input, sourceLocation: target.sourceLocation }), jobId: input.jobId,
+      expectedRevision: current.revision, previewFingerprint, jobId: input.jobId,
       locationId: input.locationId, current: currentLocation, sourceLocation: target.sourceLocation, proposed,
       ...(currentLocation.officeResolution ? { activeDecisionId: currentLocation.officeResolution.decisionId } : {}),
       warnings: [
+        ...(promotion ? ["工作地区和办公地址将一起保存，之后可以分别撤销。"] : []),
         "这是本人核对的具体街址与WGS84点，仍为待核实；不代表原站、地图provider或雇主认证办公地址。",
         "来源原文与证据保持不变。来源地点或有效地区确认变化后，本次办公位置不再自动采用；历史可撤销。",
         "楼宇、入口或园区点不代表具体楼层；离家直线距离仍为估算，不是通勤路线。",
       ],
     });
-    return { preview, target };
+    return { preview, target, promotion };
   }
 
   function commitOffice(slice: OwnerReviewSlice, entry: Exclude<OfficeAddressDecision, { kind: "invalidate" }>, options: ReconciliationWriteOptions, tool: string, requestSignature: string, requestedJobId: string): OfficeAddressReceipt {
@@ -224,11 +245,24 @@ export function createRepositoryDecisions(store: RepositoryStore, receipts: Repo
         if (cached) return checked(OfficeAddressReceiptSchema, cached);
         const slice = locationSlice(parsed, targetOwner), { current } = slice; assertWriteVersion(options, current);
         const { reviewed: _reviewed, previewFingerprint, ...previewInput } = parsed;
-        const { preview, target } = prepareOffice(previewInput, slice);
+        const { preview, target, promotion } = prepareOffice(previewInput, slice);
         if (preview.previewFingerprint !== previewFingerprint) throw new RepositoryError("stale-version");
-        const entry: OfficeAddressDecision = { id: `office-confirm_${randomUUID()}`, kind: "confirm", jobId: target.owner.id, listingId: target.listing.id, locationId: parsed.locationId,
-          sourceLocation: target.sourceLocation, proposal: parsed.proposal, actorScope: options.actorScope, at: now(), revision: current.revision + 1, reason: parsed.reason };
-        return commitOffice(slice, entry, options, "locations.confirm-office-address", requestSignature, parsed.jobId);
+        const common = { kind: "confirm" as const, jobId: target.owner.id, listingId: target.listing.id, locationId: parsed.locationId,
+          actorScope: options.actorScope, at: now(), reason: parsed.reason };
+        // Separate revisions keep the existing ledgers replayable and independently
+        // revocable. Only the final projection and one command receipt are published.
+        let effective = slice, sourceLocation = target.sourceLocation;
+        if (promotion) {
+          const areaEntry: LocationConfirmationDecision = { ...common, id: `location-confirm_${randomUUID()}`,
+            sourceLocation: target.original, area: promotion.area, revision: current.revision + 1 };
+          sourceLocation = applyLocationConfirmation(target.original, areaEntry);
+          effective = { ...slice, locations: [...slice.locations, areaEntry] };
+          prep("INSERT INTO location_decisions(id,revision,document,owner_id) VALUES (?,?,?,?)")
+            .run(areaEntry.id, areaEntry.revision, json(areaEntry), targetOwner);
+        }
+        const entry: OfficeAddressDecision = { ...common, id: `office-confirm_${randomUUID()}`, sourceLocation,
+          proposal: parsed.proposal, revision: current.revision + (promotion ? 2 : 1) };
+        return commitOffice(effective, entry, options, "locations.confirm-office-address", requestSignature, parsed.jobId);
       });
     },
     async revokeOfficeAddress(input: RevokeOfficeAddressInput, options: ReconciliationWriteOptions): Promise<OfficeAddressReceipt> {

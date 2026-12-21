@@ -5,6 +5,7 @@ type BatchResult = {
 
 type Processor = {
   processEnrichmentBatch(options?: { limit?: number; actorScope?: string; signal?: AbortSignal }): Promise<BatchResult>;
+  backfillAreas?(options: { signal: AbortSignal }): { scanned: number; done: boolean };
   listActiveEnrichmentScopes?(): Promise<string[]>;
 };
 
@@ -57,6 +58,7 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
   let stopped = false;
   let wakeRequested = false;
   let idleStreak = 0;
+  let backfillDone = false;
   let roundRobinIndex = 0;
 
   function queue(delayMs: number): void {
@@ -104,6 +106,17 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
           break;
         }
       }
+      if (!totalProcessed && !backfillDone && !fixedActorScope && repository.backfillAreas) {
+        const backfill = repository.backfillAreas;
+        const processAreas = async () => {
+          controller.signal.throwIfAborted();
+          const batch = backfill({ signal: controller.signal });
+          backfillDone = batch.done;
+          return { processed: batch.scanned, status: {} };
+        };
+        const result = await (options.runLocalBatch ? options.runLocalBatch(processAreas) : processAreas());
+        totalProcessed += result.processed;
+      }
       state = { workerState: "idle" };
       if (totalProcessed > 0) {
         idleStreak = 0;
@@ -134,6 +147,8 @@ export function startBackgroundEnrichmentWorker(repository: Processor, options: 
   const worker: BackgroundEnrichmentWorker = {
     wake() {
       if (stopped) return;
+      // A restore clears the persisted cursor, even in an already running worker.
+      backfillDone = false;
       idleStreak = 0;
       if (inFlight) { wakeRequested = true; return; }
       cancelScheduled?.();

@@ -36,6 +36,7 @@ export function resolveLocationArea(input: LocationConfirmationProposal): Resolv
 
 export type SourceNormalizationArea = { countryCode: string; region: string; regionId?: string; city?: string; aliases: readonly string[];
   regionAliases?: readonly string[]; parentRequiredAliases?: readonly string[]; districtNames?: readonly string[] };
+export function areaCatalogVersion() { return catalog().version; }
 let normalizationAreas: readonly SourceNormalizationArea[] | undefined;
 /** Public administrative labels only; no geocoding, coordinates or user data. */
 export function listSourceNormalizationAreas(): readonly SourceNormalizationArea[] {

@@ -1,3 +1,4 @@
+import { AREA_CURSOR } from "./historical-areas.js";
 import {
   AtlasDatasetSchema, JobAliasEventSchema, LocationConfirmationReceiptSchema, OfficeAddressReceiptSchema,
   applyLocationConfirmation, applyOfficeAddressConfirmation, compatibleSourceLocation,
@@ -166,6 +167,7 @@ export function createRepositoryBackup(store: RepositoryStore, receipts: Reposit
         write(dataset, true);
         writeBaseJobs(baseJobs, true);
         writeBaseLocations(baseLocations, true);
+        prep("DELETE FROM metadata WHERE key=?").run(AREA_CURSOR);
         db.exec("DELETE FROM enrichment_tasks;");
         for (const task of backup.enrichmentTasks) saveEnrichmentTask(task.state === "running" ? releaseEnrichment(task, "pending", now()) : task);
         db.exec("DROP TRIGGER location_decisions_no_update; DROP TRIGGER location_decisions_no_delete; DELETE FROM location_decisions;");

@@ -562,3 +562,46 @@ test("synthetic bounded-batch latency probe", { skip: process.env.BETTER_ME_ENRI
     } finally { repo.close(); }
   }
 });
+
+test("historical areas preview, restart and replay leave ambiguous, remote and verified addresses alone", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "synthetic-atlas-areas-"));
+  const path = join(directory, "jobs.sqlite");
+  let repo = openJobRepository(path, { now: () => AT });
+  try {
+    const inputs = [fixture("a", "上海·浦东新区·张江"), fixture("b", "上海-静安区"),
+      fixture("c", "上海·静安区·浦东新区"), fixture("d", "上海·普陀区"),
+      fixture("e", "上海·长宁区"), fixture("f", "上海·静安区路12号")];
+    for (const source of inputs) Object.assign(source.locations[0]!, {
+      countryCode: "CN", region: "上海市", city: "上海市", precision: "city", verification: "unverified",
+    });
+    inputs[3]!.jobs[0]!.workMode = "remote";
+    inputs[4]!.locations[0]!.verification = "verified";
+    for (const [i, source] of inputs.entries()) await repo.importSnapshot(source, opts("seed-" + i, i));
+    const before = await repo.readSnapshot();
+    assert.equal(repo.backfillAreas({ preview: true }).changed, 2);
+    assert.deepEqual(await repo.readSnapshot(), before);
+    assert.throws(() => repo.backfillAreas({ signal: AbortSignal.abort() }));
+    const first = repo.backfillAreas({ limit: 1 });
+    assert.equal(first.changed, 1);
+    assert.equal(first.done, false);
+    repo.close();
+    repo = openJobRepository(path, { now: () => AT });
+    const rest = repo.backfillAreas();
+    assert.equal(rest.scanned, 5);
+    assert.equal(rest.changed, 1);
+    assert.equal(rest.done, true);
+    assert.equal(repo.backfillAreas().scanned, 0);
+    assert.equal(repo.backfillAreas({ preview: true }).changed, 0);
+    const after = await repo.readSnapshot();
+    assert.equal(after.revision, before.revision + 2);
+    for (const old of before.locations) {
+      const location = after.locations.find(value => value.id === old.id)!;
+      assert.equal(location.district, old.id === "location-a" ? "浦东新区" : old.id === "location-b" ? "静安区" : undefined);
+      assert.deepEqual(location.evidence, old.evidence);
+      assert.equal(location.coordinates, undefined);
+      if (!location.district) assert.deepEqual(location, old);
+    }
+    assert.deepEqual(after.snapshots, before.snapshots);
+    assert.deepEqual(after.observations, before.observations);
+  } finally { repo.close(); await rm(directory, { recursive: true, force: true }); }
+});

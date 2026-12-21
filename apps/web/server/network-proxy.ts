@@ -638,14 +638,14 @@ export function createNetworkMiddleware(
       if (pathname === "/api/network/reverse-office-lookup" && request.method === "POST") {
         const body = await readJson(request, 256 * 1024);
         const fetcher = await runtime.getFetch();
-        const result = await reverseLookupJobOffice(body, { fetch: fetcher });
+        const result = await reverseLookupJobOffice(body, { fetch: fetcher, schedulerScope: runtime });
         send(200, { ok: true, result });
         return;
       }
       if (pathname === "/api/network/reverse-office-lookup-batch" && request.method === "POST") {
         const body = await readJson(request, 512 * 1024);
         const fetcher = await runtime.getFetch();
-        const result = await reverseLookupJobOfficesBatch(body, { fetch: fetcher });
+        const result = await reverseLookupJobOfficesBatch(body, { fetch: fetcher, schedulerScope: runtime });
         send(200, { ok: true, ...result });
         return;
       }

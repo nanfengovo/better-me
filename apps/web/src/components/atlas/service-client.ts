@@ -105,6 +105,13 @@ function matchingMergeReceipt(receipt: ReconciliationReceipt, query: z.output<ty
     && (pair.includes(query.sourceJobId) ? decision.sourceJobId === query.sourceJobId : alias(query.sourceJobId) === decision.targetJobId);
 }
 
+function matchesOfficeArea(location: JobLocation, area: PreviewOfficeConfirmationInput["areaProposal"]) {
+  if (!area) return true;
+  return area.area.kind === "manual-area" && location.userResolution?.basis.kind === "manual-area"
+    && location.userResolution.originalLocationId === location.id && location.countryCode === area.countryCode
+    && location.region === area.area.region && location.city === area.area.city && location.district === area.area.district;
+}
+
 function matchingOfficeProposal(location: JobLocation, proposal: OfficeAddressProposal) {
   const resolution = location.officeResolution;
   return location.kind === "office" && location.precision === "address" && location.verification === "unverified"
@@ -360,6 +367,7 @@ export function createAtlasSourceClient(endpoint: string, token: string, ownerId
         || [result.current.id, result.sourceLocation.id, result.proposed.id].some(id => id !== query.locationId)
         || result.sourceLocation.officeResolution || !result.sourceLocation.evidence.length
         || result.activeDecisionId !== result.current.officeResolution?.decisionId
+        || (query.areaProposal && (result.current.kind !== "unknown" || !matchesOfficeArea(result.proposed, query.areaProposal)))
         || !matchingOfficeProposal(result.proposed, query.proposal)
         || result.proposed.raw !== result.sourceLocation.raw || !sameLocationValue(result.proposed.evidence, result.sourceLocation.evidence))
         throw new AtlasSourceServiceError("invalid-response", "办公地址预览与本次输入、岗位或版本不一致，请重新核对。");
@@ -369,7 +377,8 @@ export function createAtlasSourceClient(endpoint: string, token: string, ownerId
       const query = input(ConfirmOfficeAddressInputSchema, value);
       const result = await request("locations/office-address/confirmations", OfficeAddressReceiptSchema, options, query, input(KeySchema, options.idempotencyKey));
       if (result.jobId !== query.jobId || result.locationId !== query.locationId || result.location.id !== query.locationId
-        || result.revision !== query.expectedRevision + 1 || result.activeDecisionId !== result.decisionId
+        || result.revision !== query.expectedRevision + (query.areaProposal ? 2 : 1) || result.activeDecisionId !== result.decisionId
+        || !matchesOfficeArea(result.location, query.areaProposal)
         || result.location.officeResolution?.decisionId !== result.decisionId || !matchingOfficeProposal(result.location, query.proposal))
         throw new AtlasSourceServiceError("invalid-response", "办公地址写入回执与本次输入不一致，请沿用原请求核对回执。");
       return result;

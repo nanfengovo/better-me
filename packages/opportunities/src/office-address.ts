@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AtlasDatasetSchema, CoordinatesSchema, CountryCodeSchema, EntityIdSchema, HttpUrlSchema, JobLocationSchema, RevisionSchema, TimestampSchema, type AtlasDataset, type JobLocation } from "./schema.js";
-import { sameLocationValue } from "./location-confirmation.js";
+import { LocationConfirmationProposalSchema, sameLocationValue } from "./location-confirmation.js";
 
 const text = (max: number) => z.string().trim().min(1).max(max).refine(value => !/[\p{Cc}\p{Cs}]/u.test(value), "Use plain address text.");
 const lookupConstraintText = (max: number) => z.string().refine(value => !/[\p{Cc}\p{Cs}]/u.test(value), "Use plain address text.").transform(value => value.trim()).pipe(z.string().min(1).max(max));
@@ -29,7 +29,13 @@ export const OfficeAddressCandidatesResultSchema = z.object({ revision: Revision
   candidates: z.array(OfficeAddressCandidateSchema).max(20), warnings: z.array(text(3000)).max(20),
 }).strict();
 export type OfficeAddressCandidatesResult = z.infer<typeof OfficeAddressCandidatesResultSchema>;
-const command = { jobId: EntityIdSchema, locationId: EntityIdSchema, expectedRevision: RevisionSchema, proposal: OfficeAddressProposalSchema, reason: text(500) };
+// An unknown work site may be confirmed in the same action as its address.
+const command = {
+  jobId: EntityIdSchema, locationId: EntityIdSchema, expectedRevision: RevisionSchema,
+  proposal: OfficeAddressProposalSchema, reason: text(500),
+  areaProposal: LocationConfirmationProposalSchema.refine(value =>
+    value.locationKind === "office" && value.area.kind === "manual-area").optional(),
+};
 export const PreviewOfficeConfirmationInputSchema = z.object(command).strict();
 export type PreviewOfficeConfirmationInput = z.infer<typeof PreviewOfficeConfirmationInputSchema>;
 export const ConfirmOfficeAddressInputSchema = z.object({ ...command, previewFingerprint: z.string().regex(/^[a-f0-9]{64}$/), reviewed: z.literal(true) }).strict();

@@ -377,7 +377,7 @@ test("an interrupted office tool recovers only the committed durable receipt wit
 }));
 
 test("four office HTTP routes use the authenticated shared tools and writes require an idempotency key", async () => fixture(async repo => {
-  const app = createJobApplication({ repository: repo, now: () => AT }), token = "synthetic-office-token-only-1234567890", server = createJobHttpServer({ registry: app.registry, token, allowedOrigins: ["http://localhost:5173"], port: 0 });
+  const app = createJobApplication({ repository: repo, backgroundEnrichment: false, now: () => AT }), token = "synthetic-office-token-only-1234567890", server = createJobHttpServer({ registry: app.registry, token, allowedOrigins: ["http://localhost:5173"], port: 0 });
   const { url } = await server.listen(); const value = input(await repo.readSnapshot()); const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   const post = (path: string, body: unknown, key?: string) => fetch(`${url}/api/v1/locations/office-address/${path}`, { method: "POST", headers: { ...headers, ...(key ? { "Idempotency-Key": key } : {}) }, body: JSON.stringify(body) });
   try {
@@ -441,4 +441,104 @@ test("startup repairs the legacy misplaced invalidation while preserving facts, 
     assert.throws(() => inspect.prepare("UPDATE office_decisions SET owner_id=? WHERE id=?").run("other", entry.id), /immutable-office-decision/);
     assert.throws(() => inspect.prepare("DELETE FROM office_decisions WHERE id=?").run(entry.id), /immutable-office-decision/);
   } finally { inspect.close(); }
+}));
+
+test("a reviewed unknown site commits both ledger entries together, with stable preview, replay and separate revocation", async () => fixture(async repo => {
+  const data = await repo.readProjectionSnapshot();
+  data.locations[0]!.kind = "unknown";
+  const target = openJobRepository(":memory:", { now: () => AT }), restored = openJobRepository(":memory:");
+  try {
+    await target.importSnapshot(data, opts("seed-unknown", 0));
+    const before = await target.backup();
+    const command = { ...input(before.dataset), areaProposal: {
+      locationKind: "office" as const, countryCode: "CN", area: { kind: "manual-area" as const, city: "Shanghai", district: "Pudong" },
+    } };
+    const preview = await target.previewOfficeConfirmation(command);
+    assert.equal(preview.current.kind, "unknown");
+    assert.equal(preview.proposed.district, "Pudong");
+    assert.equal(preview.proposed.precision, "address");
+    assert.equal((await target.previewOfficeConfirmation(command)).previewFingerprint, preview.previewFingerprint);
+    const request = { ...command, previewFingerprint: preview.previewFingerprint, reviewed: true as const };
+    const options = opts("atomic-review", command.expectedRevision);
+    const otherArea = { ...command.areaProposal, area: { ...command.areaProposal.area, district: "Minhang" } };
+    await assert.rejects(target.confirmOfficeAddress({ ...request, areaProposal: otherArea }, options), code("stale-version"));
+    await assert.rejects(target.previewOfficeConfirmation({ ...command, proposal: { ...proposal, streetAddress: "Shanghai" } }), code("invalid-data"));
+    await assert.rejects(target.previewOfficeConfirmation({ ...command, areaProposal: { ...command.areaProposal, countryCode: "US" } }));
+    await assert.rejects(target.previewOfficeConfirmation({ ...command, areaProposal: { ...command.areaProposal, locationKind: "remote-region" } }));
+    await assert.rejects(repo.previewOfficeConfirmation({ ...command, expectedRevision: (await repo.readSnapshot()).revision }), code("conflict"));
+    assert.deepEqual(await target.backup(), before);
+
+    const saved = await target.confirmOfficeAddress(request, options);
+    assert.equal(saved.revision, command.expectedRevision + 2);
+    assert.equal(saved.location.userResolution?.method, "explicit-user-confirmation");
+    assert.equal(saved.location.officeResolution?.decisionId, saved.decisionId);
+    assert.equal(saved.location.district, "Pudong");
+    assert.deepEqual(saved.location.coordinates, proposal.coordinates);
+    const after = await target.backup();
+    assert.equal(after.locationDecisions.length, 1);
+    assert.equal(after.officeDecisions.length, 1);
+    assert.equal(after.locationDecisions[0]!.revision, saved.revision - 1);
+    assert.equal(after.receipts.length, before.receipts.length + 1);
+    assert.deepEqual(await target.confirmOfficeAddress(request, options), saved);
+    assert.deepEqual(await target.findOfficeAddressReceipt("locations.confirm-office-address", request, options), saved);
+    assert.deepEqual(await target.backup(), after);
+    await restored.restore(after, opts("restore-atomic", 0));
+    assert.deepEqual((await restored.readSnapshot()).locations, after.dataset.locations);
+    const revoke = { jobId: command.jobId, locationId: command.locationId, reviewed: true as const, reason: "Undo synthetic review" };
+    const areaOnly = await target.revokeOfficeAddress({ ...revoke, expectedRevision: saved.revision, decisionId: saved.decisionId }, opts("undo-office", saved.revision));
+    assert.equal(areaOnly.location.coordinates, undefined);
+    assert.equal(areaOnly.location.district, "Pudong");
+    const original = await target.revokeLocationConfirmation({ ...revoke, expectedRevision: areaOnly.revision,
+      decisionId: saved.location.userResolution!.decisionId }, opts("undo-area", areaOnly.revision));
+    assert.deepEqual(original.location, before.dataset.locations[0]);
+  } finally { restored.close(); target.close(); }
+}));
+
+test("a SQLite error on the office insert rolls back the area, revision, projection and receipt", async () => fixture(async (repo, path) => {
+  const data = await repo.readProjectionSnapshot();
+  data.locations[0]!.kind = "unknown";
+  const file = join(path, "..", "rollback.sqlite"), target = openJobRepository(file, { now: () => AT });
+  const db = new DatabaseSync(file);
+  try {
+    await target.importSnapshot(data, opts("seed", 0));
+    const before = await target.backup();
+    const command = { ...input(before.dataset), areaProposal: {
+      locationKind: "office" as const, countryCode: "CN", area: { kind: "manual-area" as const, city: "Shanghai" },
+    } };
+    db.exec("CREATE TRIGGER fail_office BEFORE INSERT ON office_decisions WHEN EXISTS (SELECT 1 FROM location_decisions) BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    await assert.rejects(confirm(target, "atomic-retry", command), code("storage-error"));
+    assert.deepEqual(await target.backup(), before);
+    db.exec("DROP TRIGGER fail_office");
+    const saved = await confirm(target, "atomic-retry", command);
+    assert.equal(saved.revision, before.dataset.revision + 2);
+    assert.equal(saved.location.precision, "address");
+  } finally { db.close(); target.close(); }
+}));
+
+test("a combined office review stays in the reviewing account and cannot promote a remote job", async () => fixture(async repo => {
+  const data = await repo.readProjectionSnapshot();
+  data.locations[0]!.kind = "unknown";
+  const actorScope = "owner:reviewer";
+  for (const mode of ["remote", "on-site"] as const) {
+    const target = openJobRepository(":memory:", { now: () => AT });
+    try {
+      data.jobs[0]!.workMode = mode;
+      await target.importSnapshot(data, opts("seed", 0));
+      const base = await target.readSnapshot();
+      const command = { ...input(base), areaProposal: {
+        locationKind: "office" as const, countryCode: "CN", area: { kind: "manual-area" as const, city: "Shanghai" },
+      } };
+      if (mode === "remote") {
+        await assert.rejects(target.previewOfficeConfirmation(command, { actorScope }), code("conflict"));
+        continue;
+      }
+      const preview = await target.previewOfficeConfirmation(command, { actorScope });
+      const body = { ...command, previewFingerprint: preview.previewFingerprint, reviewed: true as const };
+      const saved = await target.confirmOfficeAddress(body, opts("account-site", base.revision, actorScope));
+      assert.equal((await target.readSnapshot({ actorScope })).locations[0]!.officeResolution?.decisionId, saved.decisionId);
+      assert.deepEqual((await target.readSnapshot({ actorScope: "owner:reader" })).locations, base.locations);
+      assert.deepEqual((await target.readSnapshot()).locations, base.locations);
+      assert.equal(await target.findOfficeAddressReceipt("locations.confirm-office-address", body, opts("account-site", base.revision, "owner:reader")), undefined);
+    } finally { target.close(); }
+  }
 }));

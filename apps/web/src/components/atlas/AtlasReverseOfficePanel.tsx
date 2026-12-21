@@ -311,7 +311,7 @@ function ReverseOfficeSession({
               <p>
                 {result.status === "remote-only"
                   ? "该岗位标明远程办公，无需固定办公地址。"
-                  : "暂未匹配到可验证的楼宇/园区坐标（不会伪造行政区中心点）。"}
+                  : result.status === "failed" ? "地址查询未完成，请查看失败原因后重试。" : "暂未匹配到可验证的楼宇或园区坐标。"}
               </p>
               {result.addressLeads.length > 0 && (
                 <div className="atlas-reverse-leads">

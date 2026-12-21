@@ -1,6 +1,7 @@
 import { DATASET_TABLES as TABLES } from "./dataset-tables.js";
 import { openAndMigrateRepositoryDatabase } from "./repository-migrations.js";
 import { createOfficialDiscoveryStore } from "./official-discovery-store.js";
+import { createAreaBackfill } from "./historical-areas.js";
 import { createRepositoryStore } from "./repository-store.js";
 import { createRepositoryReceipts } from "./repository-receipts.js";
 import { createRepositoryIngest } from "./repository-ingest.js";
@@ -66,6 +67,7 @@ export function openJobRepository(path: string, options: { now?: () => string; r
   const permittedSources = options.hostedSourceIds && new Set(options.hostedSourceIds);
   const repo = {
     officialDiscovery: createOfficialDiscoveryStore(db, Boolean(options.readOnly)),
+    backfillAreas: createAreaBackfill(store),
     listActiveEnrichmentScopes: receipts.listActiveEnrichmentScopes,
     getEnrichmentStatus: receipts.getEnrichmentStatus,
     processEnrichmentBatch: receipts.processEnrichmentBatch,

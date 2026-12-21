@@ -51,6 +51,8 @@ export const JobQuerySchema = z.object({
   jobIds: z.array(EntityIdSchema).max(100_000).optional(),
   /** Explicit office subset, applied to both matching and map locations. */
   locationIds: z.array(EntityIdSchema).max(100_000).optional(),
+  /** Origin stays local. Only qualifying office IDs cross the query boundary. */
+  commuteLocationIds: z.array(EntityIdSchema).max(200_000).optional(),
   controllerJurisdictions: z.array(z.union([z.string().regex(/^[A-Z]{2}$/), z.literal("unknown")])).max(300).default([]),
   ownershipKinds: z.array(z.enum(["state", "private", "dispersed", "joint", "unknown"])).max(5).default([]), sourceIds: entityIds(),
   employmentTypes: z.array(z.enum(["social", "campus", "internship", "unknown"])).max(4).default([]),
@@ -882,6 +884,7 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   const workRegionGroups = (query.workRegionGroups ?? []).map((group) => group.map(normalizeGeographicName));
   const hasLocationFilter = query.workCountryCodes.length > 0 || query.workRegionIds.length > 0 || workRegionText !== undefined || workRegionGroups.length > 0;
   const selectedJobIds = query.jobIds === undefined ? undefined : new Set(query.jobIds);
+  const commuteIds = query.commuteLocationIds && new Set(query.commuteLocationIds);
   const selectedLocationIds = query.locationIds === undefined ? undefined : new Set(query.locationIds);
   const statusSet = new Set(query.statuses);
   const companyIdSet = query.companyIds.length ? new Set(query.companyIds) : undefined;
@@ -937,7 +940,10 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     const allJobLocations = job.locationIds.map((id) => locations.get(id)!);
     const jobLocations = sourceIdSet ? sourceContributions(allJobLocations, selectedListings, "locationIds", jobListings.length === 1) : allJobLocations;
     const needsGeoText = workRegionText !== undefined || workRegionGroups.length > 0;
+    const needsCommute = commuteIds && job.workMode !== "remote"
+      && !(allJobLocations.length && allJobLocations.every(l => l.kind === "remote-region"));
     let matchedLocations = jobLocations.filter((location) => {
+      if (needsCommute && !commuteIds.has(location.id)) return false;
       const fields = needsGeoText ? getGeographicFields(location) : undefined;
       const contains = (term: string) => fields!.some(value => value.includes(term));
       if (useDisclosedScope && needsGeoText && !location.userResolution && !location.officeResolution
@@ -952,7 +958,7 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
         && (!query.viewport?.enabled || inBounds({ coordinates: location.coordinates ?? (job.workMode === "remote" ? undefined : cityReferences?.get(location.id)?.coordinates) }, query.viewport.bounds))
         && (query.market === "global" || (scopeCountry ? domestic.has(scopeCountry) === (query.market === "domestic") : query.includeUnknownLocations));
     });
-    if (selectedLocationIds && !matchedLocations.length) continue;
+    if ((needsCommute || selectedLocationIds) && !matchedLocations.length) continue;
     const spatialFilter = !query.includeUnknownLocations || query.market !== "global" || hasLocationFilter || query.viewport?.enabled;
     if (spatialFilter && !matchedLocations.length && !(query.includeUnknownLocations && !jobLocations.length && !query.viewport?.enabled && !hasLocationFilter)) continue;
     if (query.remoteEligibleRegionGroups?.length && !matchesRemoteEligibleRegionGroups(job, matchedLocations, query.remoteEligibleRegionGroups)) continue;
@@ -975,7 +981,7 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     const allSalaryRecords = job.compensationIds.map((id) => compensations.get(id)!);
     // For merged jobs, a listing-wide amount from an office outside this view
     // cannot become the salary of the selected office.
-    const officeScope = (spatialFilter || selectedLocationIds || query.distance) && jobListings.length > 1 && matchedLocations.length;
+    const officeScope = (spatialFilter || selectedLocationIds || needsCommute || query.distance) && jobListings.length > 1 && matchedLocations.length;
     const salaryListings = officeScope
       ? selectedListings.filter(listing => sourceContributions(matchedLocations, [listing], "locationIds", false).length)
       : selectedListings;

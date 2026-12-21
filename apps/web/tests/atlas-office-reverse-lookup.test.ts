@@ -289,7 +289,7 @@ test("reverseLookupJobOffice resolves Tier-2 Map POI by company name, Tier-3 web
   assert.equal(reused.results[1]!.candidates.length, 0);
 });
 
-test("end-to-end: browseSnapshot hydration -> reverse lookup -> two-stage unknown->office confirmation creates real map pin + honors BETTERME_DESKTOP_DATA", async () => {
+test("end-to-end: browseSnapshot hydration -> reverse lookup -> atomic unknown->office confirmation creates real map pin + honors BETTERME_DESKTOP_DATA", async () => {
   const tempDir = await realpath(await mkdtemp(join(tmpdir(), "betterme-reverse-e2e-")));
   const prevDesktopData = process.env.BETTERME_DESKTOP_DATA;
   const prevJobData = process.env.BETTERME_JOB_DATA_DIR;
@@ -424,7 +424,7 @@ test("end-to-end: browseSnapshot hydration -> reverse lookup -> two-stage unknow
       assert.equal(lookup.status, "resolved");
       assert.equal(lookup.candidates.length, 1);
 
-      // 5. Execute two-stage auditable confirmation (`unknown` -> `office` -> `confirmOfficeAddress`)
+      // 5. Commit the site and its address in one audited request
       const confirmed = await confirmReversedOfficeCandidate({
         endpoint: svc.url,
         token,
@@ -785,7 +785,10 @@ test("anonymous headhunter placeholders skip POI/web/reuse lookup, map-poi rejec
   assert.equal(noisyPoiResult.candidates.length, 0);
 });
 
-test("reverse lookup cache keys isolate job ownership, original place, JD evidence, providers and local office context", async () => {
+test("reverse lookup cache keys isolate job ownership, original place, JD evidence, providers and local office context", async t => {
+  // Skip the provider spacing delay in this cache-key test only.
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => (clock += 1200));
   const dataDirectory = await mkdtemp(join(tmpdir(), "synthetic-reverse-cache-"));
   const deps = { dataDirectory, fetch: async () => new Response("[]"), amapKey: "synthetic-offline-cache-key" };
   const input = { jobId: "isolated-1", companyName: "保密公司", city: "上海市", district: "浦东新区", locationRaw: "上海·浦东新区",

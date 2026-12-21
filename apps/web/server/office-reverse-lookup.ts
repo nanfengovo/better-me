@@ -134,11 +134,12 @@ export type ReverseOfficeLookupStep = {
 
 export type ReverseOfficeLookupResult = {
   jobId: string;
+  locationId?: string;
   companyName: string;
   resolvedCity?: string;
   resolvedDistrict?: string;
   resolvedCountryCode: string;
-  status: "resolved" | "address-lead-only" | "not-found" | "remote-only";
+  status: "resolved" | "address-lead-only" | "not-found" | "remote-only" | "failed";
   candidates: ReverseOfficeCandidate[];
   addressLeads: ReverseOfficeAddressLead[];
   steps: ReverseOfficeLookupStep[];
@@ -156,6 +157,8 @@ export type ReverseOfficeLookupDeps = {
   now?: () => number;
   disableCache?: boolean;
   /** Shared only within one batch. It holds public map responses, never a job or its evidence. */
+  bulk?: boolean;
+  schedulerScope?: object;
   mapRequests?: Map<string, ReturnType<typeof fetchJsonSafe>>;
 };
 
@@ -187,7 +190,7 @@ const WEB_HEADERS = {
 const REMOTE_ONLY_PATTERN =
   /(?:完全远程|纯远程|全远程|无需到岗|无须到岗|无须到场|居家办公|在家工作|在家办公|remote\s*only|100%\s*remote)/i;
 const NON_WORKPLACE_ADDRESS_PATTERN =
-  /(?:仅供参考的总部地址|注册地址|非本岗位办公地址|不作为工作地点|工商注册地)/;
+  /(?:面试|笔试|培训(?:地点|场地|地址|地[：:])|(?:公司|总部|注册|工商登记|邮寄|通讯|简历投递)\s*(?:地址|地点|所在地|地[：:])|总部位于|为总部|工商注册地|非(?:本岗位)?(?:办公|工作)(?:地址|地点|地)|不作为(?:本岗位)?(?:办公|工作)(?:地址|地点)|\b(?:interview|training|registered|mailing|headquarters?)\s+(?:address|location|venue|office|at)\b)/iu;
 
 const MUNICIPALITIES = new Set(["北京", "上海", "天津", "重庆"]);
 const MAJOR_CN_CITIES = [
@@ -549,7 +552,7 @@ export type ExtractedAddressCandidate = {
 };
 
 const LABELLED_ADDRESS_PATTERNS = [
-  /(?:工作地址|上班地址|办公地址|办公地点|工作地点|面试地址|公司地址|实际办公地)\s*[：:]\s*([^\n\r。；;|｜]{5,140})/g,
+  /(?:工作地址|上班地址|办公地址|办公地点|工作地点|实际办公地)\s*[：:]\s*([^\n\r。；;|｜]{5,140})/g,
 ];
 
 const CN_STREET_PATTERN =
@@ -617,7 +620,8 @@ export function extractExplicitOfficeAddresses(texts: readonly string[]): Extrac
     // Evaluate per sentence/line so remote-only or non-workplace disclaimers filter out
     // addresses mentioned in the same sentence without discarding valid sentences elsewhere in a JD.
     const clauses = rawBody
-      .split(/[\r\n。！？!?]+/)
+      .replace(/((?:面试|笔试|培训|公司|注册|总部|工作|办公|上班)(?:地点|地址)\s*[：:])\s*\n\s*/gu, "$1")
+      .split(/[\r\n。！？!?；;|｜]+|[，,]\s*(?=(?:工作|办公|上班|面试|笔试|培训|总部|注册|公司)(?:地点|地址))/u)
       .map((part) => part.trim())
       .filter(Boolean);
 
@@ -762,20 +766,55 @@ async function fetchJsonSafe(
   headers: Record<string, string>,
   signal?: AbortSignal,
   timeoutMs = 4500,
-): Promise<{ ok: boolean; status: number; data?: unknown }> {
+): Promise<{ ok: boolean; status: number; data?: unknown; retryAfterMs?: number }> {
   try {
     const res = await fetcher(url, {
       headers,
       redirect: "follow",
       signal: buildTimedSignal(signal, timeoutMs),
     });
-    if (!res.ok) return { ok: false, status: res.status };
+    if (!res.ok) {
+      const retry = res.headers.get("retry-after")?.trim();
+      const retryAfterMs = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry ?? "") - Date.now();
+      return { ok: false, status: res.status, ...(Number.isFinite(retryAfterMs) && retryAfterMs > 0 ? { retryAfterMs } : {}) };
+    }
     const text = await res.text();
     if (text.length > 512 * 1024) return { ok: false, status: 413 };
     return { ok: true, status: res.status, data: JSON.parse(text) as unknown };
   } catch {
     return { ok: false, status: 0 };
   }
+}
+
+function providerFailure(host: string, status: number) {
+  const reason = status === 429 ? "服务限流（HTTP 429），请稍后重试" : status ? "返回 HTTP " + status : "请求超时、网络异常或响应无效";
+  return host + " " + reason + "。";
+}
+
+type MapRead = ReturnType<typeof fetchJsonSafe>;
+type ProviderLane = { serial: Promise<void>; nextAt: number; blockedUntil: number };
+const defaultScope = {};
+const lanes = new WeakMap<object, Map<string, ProviderLane>>();
+/** Serialize per provider across single and batch calls, including new fetch wrappers. */
+async function scheduleMapRead(host: string, read: () => MapRead, scope: object, signal?: AbortSignal): MapRead {
+  const providers = lanes.get(scope) ?? new Map<string, ProviderLane>();
+  lanes.set(scope, providers);
+  const lane = providers.get(host) ?? { serial: Promise.resolve(), nextAt: 0, blockedUntil: 0 };
+  providers.set(host, lane);
+  const gap = host === "nominatim.openstreetmap.org" ? 1100 : host === "photon.komoot.io" ? 250 : 100;
+  const pending = lane.serial.then(async () => {
+    signal?.throwIfAborted();
+    if (lane.blockedUntil > Date.now()) return { ok: false, status: 429 };
+    const wait = lane.nextAt - Date.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    signal?.throwIfAborted();
+    lane.nextAt = Date.now() + gap;
+    const result = await read();
+    if (result.status === 429) lane.blockedUntil = Date.now() + (result.retryAfterMs ?? 60_000);
+    return result;
+  });
+  lane.serial = pending.then(() => {}, () => {});
+  return pending;
 }
 
 type MapRequest = (url: string, signal?: AbortSignal, timeoutMs?: number) => ReturnType<typeof fetchJsonSafe>;
@@ -809,10 +848,10 @@ async function queryAmapReverseCandidates(
     const payload = resp.data as { status?: string; infocode?: string; info?: string; geocodes?: Array<Record<string, unknown>> };
     if (payload.status !== "1") {
       if (payload.infocode === "10001" || payload.infocode === "10009") {
-        return { candidates: [], warning: `高德 API Key 校验失败（${payload.infocode}），已自动切换至公开 OSM/Photon 地图反查。` };
+        return { candidates: [], warning: `高德 API Key 校验失败（${payload.infocode}），尝试使用其他可用来源。` };
       }
       if (payload.infocode === "10003" || payload.infocode === "10004") {
-        return { candidates: [], warning: `高德查询配额已达上限（${payload.infocode}），已自动切换至公开地图反查。` };
+        return { candidates: [], warning: `高德查询配额已达上限（${payload.infocode}），尝试使用其他可用来源。` };
       }
       return { candidates: [] };
     }
@@ -884,7 +923,7 @@ async function queryAmapReverseCandidates(
   const payload = resp.data as { status?: string; infocode?: string; pois?: Array<Record<string, unknown>> };
   if (payload.status !== "1") {
     if (payload.infocode === "10001" || payload.infocode === "10009") {
-      return { candidates: [], warning: `高德 API Key 校验失败（${payload.infocode}），已自动切换至公开 OSM/Photon 地图反查。` };
+      return { candidates: [], warning: `高德 API Key 校验失败（${payload.infocode}），尝试使用其他可用来源。` };
     }
     return { candidates: [] };
   }
@@ -1220,8 +1259,9 @@ type WebOfficeSnippetHit = {
 async function searchPublicWebOfficeAddresses(
   fetcher: (input: string, init?: RequestInit) => Promise<Response>,
   companyName: string,
-  city?: string,
-  district?: string,
+  city: string | undefined,
+  district: string | undefined,
+  onError: (message: string) => void,
   signal?: AbortSignal,
 ): Promise<WebOfficeSnippetHit[]> {
   const brand = normalizeCompanySearchNames(companyName)[0] ?? companyName;
@@ -1235,7 +1275,7 @@ async function searchPublicWebOfficeAddresses(
       redirect: "follow",
       signal: buildTimedSignal(signal, 4800),
     });
-    if (!res.ok) return [];
+    if (!res.ok) { onError(providerFailure("公开搜索", res.status)); return []; }
     const html = await res.text();
     if (!html || html.length > 1024 * 1024) return [];
 
@@ -1262,6 +1302,7 @@ async function searchPublicWebOfficeAddresses(
 
     return hits.slice(0, 4);
   } catch {
+    onError(providerFailure("公开搜索", 0));
     return [];
   }
 }
@@ -1303,13 +1344,17 @@ export async function reverseLookupJobOffice(
   const now = deps.now ?? Date.now;
   const networkOp = deps.fetch ? undefined : await getNetworkOperation();
   const fetcher = deps.fetch ?? networkOp!.fetch;
-  const requestMap: MapRequest = (url, signal, timeoutMs) => {
+  const mapErrors = new Set<string>();
+  const requestMap: MapRequest = async (url, signal, timeoutMs) => {
     const requests = deps.mapRequests;
     const shared = requests?.get(url);
-    if (shared) return shared;
-    const response = fetchJsonSafe(fetcher, url, REQUEST_HEADERS, signal, timeoutMs);
-    if (requests && requests.size < 64) requests.set(url, response);
-    return response;
+    const host = new URL(url).hostname;
+    const response = shared ?? scheduleMapRead(host, () => fetchJsonSafe(fetcher, url, REQUEST_HEADERS, signal, timeoutMs),
+      deps.schedulerScope ?? deps.fetch ?? defaultScope, signal);
+    if (!shared && requests && requests.size < 64) requests.set(url, response);
+    const result = await response;
+    if (!result.ok) mapErrors.add(providerFailure(host, result.status));
+    return result;
   };
   const dataDir = resolveReverseLookupDataDir(deps.dataDirectory);
   const amapKey = resolveAmapApiKey(deps.amapKey, dataDir);
@@ -1328,7 +1373,7 @@ export async function reverseLookupJobOffice(
     && !hasStreetOrBuildingSpecificity(input.locationRaw)
   ) {
     return {
-      jobId: input.jobId,
+      jobId: input.jobId, ...(input.locationId ? { locationId: input.locationId } : {}),
       companyName: input.companyName,
       resolvedCity: hints.city,
       resolvedDistrict: hints.district,
@@ -1364,7 +1409,8 @@ export async function reverseLookupJobOffice(
   if (!anonymousCompany && input.knownCompanyOffices?.length) {
     let matchedKnown = 0;
     for (const office of input.knownCompanyOffices) {
-      if (office.jobId === input.jobId) continue;
+      if (office.jobId === input.jobId || (hints.countryCode && office.countryCode !== hints.countryCode)) continue;
+      if (office.district && hints.district && !districtMatches(office.district, hints.district)) continue;
       if (hints.city && !cityMatches(`${office.city ?? ""} ${office.formattedAddress}`, hints.city)) continue;
       const districtHit = Boolean(hints.district && districtMatches(`${office.district ?? ""} ${office.formattedAddress}`, hints.district));
       matchedKnown++;
@@ -1373,8 +1419,8 @@ export async function reverseLookupJobOffice(
         tier: "same-company-index",
         providerId: "same-company-index",
         tierLabel: "同企业办公地址参考",
-        confidence: districtHit ? "high" : "medium",
-        score: districtHit ? 84 : 74,
+        confidence: districtHit ? "medium" : "low",
+        score: districtHit ? 59 : 45,
         matchReasons: [
           "来自其他岗位，需另行核对本岗位的实际办公地点",
           ...(districtHit ? [`区县一致（${office.district ?? hints.district}）`] : ["请核对是否为同一办公区"]),
@@ -1403,8 +1449,8 @@ export async function reverseLookupJobOffice(
 
   // Bind cached leads and quotes to the complete, normalized evidence and lookup permissions.
   // Hash the key so raw JD text and other jobs’ address lists do not become disk cache keys.
-  const cacheKey = "v2:" + createHash("sha256").update(JSON.stringify({
-    ...input, forceRefresh: undefined, provider: amapKey ? amapKeyFingerprint(amapKey) : null,
+  const cacheKey = "v3:" + createHash("sha256").update(JSON.stringify({
+    ...input, forceRefresh: undefined, bulk: !!deps.bulk, provider: amapKey ? amapKeyFingerprint(amapKey) : null,
   })).digest("hex");
 
   if (!deps.disableCache && !input.forceRefresh) {
@@ -1413,7 +1459,7 @@ export async function reverseLookupJobOffice(
     if (cached && now() - cached.updatedAt < CACHE_TTL_MS && (cached.candidates.length > 0 || cached.addressLeads.length > 0)) {
       const merged = deduplicateAndRankCandidates([...allCandidates, ...cached.candidates]);
       return {
-        jobId: input.jobId,
+        jobId: input.jobId, ...(input.locationId ? { locationId: input.locationId } : {}),
         companyName: input.companyName,
         resolvedCity: cached.resolvedCity ?? hints.city,
         resolvedDistrict: cached.resolvedDistrict ?? hints.district,
@@ -1481,7 +1527,7 @@ export async function reverseLookupJobOffice(
       }
     }
 
-    if (!found.length) {
+    if (!found.length && !deps.bulk) {
       const osmQueries = buildOsmSearchQueries(fullQuery, hints.city, lead.district ?? hints.district);
       providersUsed.add("nominatim");
       for (const osmQuery of osmQueries) {
@@ -1618,13 +1664,13 @@ export async function reverseLookupJobOffice(
           }
         }
       } else {
-        steps.push({ stage: "detail-extract", status: "miss", detail: `原岗位公开页返回 HTTP ${res.status}，继续按企业 POI 反查。` });
+        steps.push({ stage: "detail-extract", status: "error", detail: `原岗位公开页返回 HTTP ${res.status}，继续按企业 POI 反查。` });
       }
     } catch (error) {
       const detail = error instanceof ControlledEgressError
         ? `原岗位公开页未通过安全出站校验（${error.code}），继续按企业 POI 反查。`
         : "原岗位公开页读取超时或受限，继续按企业 POI 反查。";
-      steps.push({ stage: "detail-extract", status: "miss", detail });
+      steps.push({ stage: "detail-extract", status: "error", detail });
     }
   } else if (!input.listingUrl) {
     steps.push({ stage: "detail-extract", status: "skipped", detail: "缺少原岗位链接，跳过详情页抓取。" });
@@ -1661,7 +1707,7 @@ export async function reverseLookupJobOffice(
         poiFound.push(...amapRes.candidates);
       }
 
-      if (!poiFound.some((c) => c.confidence === "high")) {
+      if (!deps.bulk && !poiFound.some((c) => c.confidence === "high")) {
         providersUsed.add("nominatim");
         const q = [companyQuery, distToken, cityToken].filter(Boolean).join(" ");
         const nomRes = await queryNominatimReverseCandidates(requestMap, {
@@ -1706,7 +1752,8 @@ export async function reverseLookupJobOffice(
   const hasGoodMapOrDetail = allCandidates.some((c) => c.confidence === "high" || c.tier === "posting-detail" || c.tier === "jd-text");
   if (!hasGoodMapOrDetail && !anonymousCompany && input.allowWebSearch !== false) {
     providersUsed.add("web-search");
-    const webHits = await searchPublicWebOfficeAddresses(fetcher, input.companyName, hints.city, hints.district);
+    let searchError: string | undefined;
+    const webHits = await searchPublicWebOfficeAddresses(fetcher, input.companyName, hints.city, hints.district, message => { searchError = message; });
     let geocodedWeb = false;
     for (const hit of webHits.slice(0, 2)) {
       for (const lead of hit.addresses.slice(0, 1)) {
@@ -1726,23 +1773,26 @@ export async function reverseLookupJobOffice(
     }
     steps.push({
       stage: "web-search",
-      status: geocodedWeb ? "hit" : webHits.length > 0 ? "miss" : "miss",
-      detail: geocodedWeb
+      status: searchError ? "error" : geocodedWeb ? "hit" : "miss",
+      detail: searchError ?? (geocodedWeb
         ? `从公开网页提取到企业办公街址并解析出实景坐标。`
         : webHits.length > 0
           ? `公开网页找到地址线索「${webHits[0]!.addresses[0]!.streetAddress}」，暂未匹配精确坐标。`
-          : "公开检索未发现明确的企业办公街道地址。",
+          : "公开检索未发现明确的企业办公街道地址。"),
     });
   }
 
   const rankedCandidates = deduplicateAndRankCandidates(allCandidates);
-  const uniqueWarnings = [...new Set(warnings)];
+  for (const warning of warnings) if (/Key 校验失败|配额已达上限/.test(warning)) mapErrors.add(warning);
+  for (const detail of mapErrors) steps.push({ stage: "map-poi", status: "error", detail });
+  const errors = steps.filter(step => step.status === "error");
+  const uniqueWarnings = [...new Set([...warnings, ...errors.map(step => step.detail)])];
   const providerList = [...providersUsed];
 
   const resolvedCountryCode = hints.countryCode || rankedCandidates[0]?.countryCode || "";
 
   const externalCandidates = rankedCandidates.filter(candidate => candidate.tier !== "same-company-index");
-  if (!deps.disableCache && (externalCandidates.length > 0 || addressLeads.length > 0)) {
+  if (!deps.disableCache && !errors.length && (externalCandidates.length > 0 || addressLeads.length > 0)) {
     const cache = readDiskCache(dataDir);
     cache[cacheKey] = {
       updatedAt: now(),
@@ -1755,7 +1805,7 @@ export async function reverseLookupJobOffice(
       providersUsed: providerList.filter((p) => p !== "same-company-index"),
     };
     writeDiskCache(cache, dataDir);
-  } else if (!deps.disableCache && input.forceRefresh) {
+  } else if (!deps.disableCache && !errors.length && input.forceRefresh) {
     const cache = readDiskCache(dataDir);
     if (cache[cacheKey]) {
       delete cache[cacheKey];
@@ -1767,10 +1817,10 @@ export async function reverseLookupJobOffice(
     ? "resolved"
     : addressLeads.length > 0
       ? "address-lead-only"
-      : "not-found";
+      : errors.length ? "failed" : "not-found";
 
   return {
-    jobId: input.jobId,
+    jobId: input.jobId, ...(input.locationId ? { locationId: input.locationId } : {}),
     companyName: input.companyName,
     resolvedCity: hints.city,
     resolvedDistrict: hints.district,
@@ -1812,14 +1862,14 @@ export async function reverseLookupJobOfficesBatch(
             allowWebSearch: input.allowWebSearch ?? item.allowWebSearch,
             forceRefresh: input.forceRefresh || item.forceRefresh,
           },
-          { ...deps, mapRequests },
+          { ...deps, mapRequests, bulk: true },
         );
       } catch (error) {
         results[idx] = {
-          jobId: item.jobId,
+          jobId: item.jobId, ...(item.locationId ? { locationId: item.locationId } : {}),
           companyName: item.companyName,
           resolvedCountryCode: item.countryCode?.toUpperCase() ?? "",
-          status: "not-found",
+          status: "failed",
           candidates: [],
           addressLeads: [],
           steps: [{ stage: "map-poi", status: "error", detail: error instanceof Error ? error.message : "反查请求异常。" }],

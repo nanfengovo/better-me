@@ -15,6 +15,7 @@ import {
 } from "./reverse-office-lookup";
 import { AtlasSourceServiceError, createAtlasSourceClient } from "./service-client";
 import { safeUrlHostname } from "./safe-url";
+import { needsOfficeLookup, type OfficeScope } from "./office-scope";
 import "./AtlasAddressEnrichment.css";
 import "./AtlasReverseOfficePanel.css";
 
@@ -24,6 +25,7 @@ export type AtlasAddressEnrichmentProps = {
   endpoint: string; token: string; data: AtlasDataset; jobIds: string[];
   /** Optional expanded queue of unlocated job IDs (up to 200) for continuous chunked reverse lookup. */
   batchJobIds?: string[];
+  officeScope?: OfficeScope;
   onSnapshot(snapshot: AtlasDataset): void; onClose(): void;
   onOfficeSnapshot?(snapshot: AtlasDataset, location: JobLocation, jobId: string): void;
   onReviewJob(jobId: string): void; onReviewOffice(jobId: string, locationId: string): void;
@@ -45,12 +47,14 @@ const rowStatus = { waiting: "等待", reading: "正在读取", done: "已读取
 export function AtlasAddressEnrichment(props: AtlasAddressEnrichmentProps) {
   const jobIds = [...new Set(props.jobIds)].slice(0, 50);
   const batchJobIds = [...new Set([...jobIds, ...(props.batchJobIds ?? props.jobIds)])].slice(0, 200);
-  const scope = JSON.stringify([props.endpoint, props.token, [...jobIds].sort()]);
+  const scope = JSON.stringify([props.endpoint, props.token, [...jobIds].sort(), props.officeScope]);
   return <EnrichmentSession key={JSON.stringify([scope, [...batchJobIds].sort()])} {...props} jobIds={jobIds} batchJobIds={batchJobIds} scope={scope} loadedJobs={new Set(props.jobIds).size} />;
 }
 
-function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, loadedJobs, onSnapshot, onClose, onOfficeSnapshot, onReviewJob, onReviewOffice }: AtlasAddressEnrichmentProps & { batchJobIds: string[]; scope: string; loadedJobs: number }) {
+function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, officeScope, scope, loadedJobs, onSnapshot, onClose, onOfficeSnapshot, onReviewJob, onReviewOffice }: AtlasAddressEnrichmentProps & { batchJobIds: string[]; scope: string; loadedJobs: number }) {
   const client = useMemo(() => createAtlasSourceClient(endpoint, token), [endpoint, token]);
+  const selectedLocations = useMemo(() => officeScope &&
+    new Map(officeScope.map(row => [row.jobId, new Set(row.locationIds)])), [officeScope]);
   const [restored] = useState(() => recovery.get(scope));
   const [rows, setRows] = useState<Row[]>(restored?.rows ?? []);
   const [plan, setPlan] = useState<AddressEnrichmentPlan>();
@@ -166,6 +170,21 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
     const revision = latest.current.revision; knownRevision.current = revision; setStale(false); setSelected([]);
     const nextPlan = await client.planAddressEnrichment({ jobIds, expectedRevision: revision }, { signal }); alive(signal);
     if (nextPlan.snapshotRevision !== latest.current.revision) throw new Error("计划版本已过期，请重新读取。");
+    if (selectedLocations) for (const item of nextPlan.items) {
+      const allowed = selectedLocations.get(item.jobId);
+      const ownsSelection = (target: { listingId: string }) => {
+        const listing = snapshotRef.current.listings.find(l => l.id === target.listingId && l.canonicalJobId === item.jobId);
+        // Detail imports operate on a whole posting. Never import an unselected sibling place.
+        const ids = listing?.locationIds ?? snapshotRef.current.jobs.find(j => j.id === item.jobId)?.locationIds;
+        return !!listing && !!ids?.length && ids.every(id => allowed?.has(id));
+      };
+      item.sourceStreetTargets = item.sourceStreetTargets.filter(t => allowed?.has(t.locationId));
+      item.currentOffice = item.currentOffice.filter(t => allowed?.has(t.id));
+      item.pendingLocationIds = item.pendingLocationIds.filter(id => allowed?.has(id));
+      item.exactPlatformTargets = item.exactPlatformTargets.filter(ownsSelection);
+      item.ownedOfficialTargets = item.ownedOfficialTargets.filter(ownsSelection);
+      if (!item.pendingLocationIds.length && item.status !== "remote-only") item.status = "office-ready";
+    }
     setPlan(nextPlan);
     const nextRows: Row[] = nextPlan.items.map(item => ({ item, status: "waiting", messages: [], captures: [], addresses: [] }));
     rowsRef.current = nextRows; setRows(nextRows);
@@ -324,11 +343,10 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
         const companyName = companiesById.get(job.companyId)?.names[0]?.trim() ?? "";
         if (!companyName) continue;
         const locations = job.locationIds
+          .filter(id => !selectedLocations || selectedLocations.get(job.id)?.has(id))
           .map((id) => locationsById.get(id))
           .filter((loc): loc is JobLocation => Boolean(loc && loc.kind !== "remote-region"));
-        const unlocatedList = locations.filter(
-          (loc) => loc.evidence.length > 0 && !(loc.coordinates && ["address", "manual"].includes(loc.precision)),
-        );
+        const unlocatedList = locations.filter(needsOfficeLookup);
         for (const unlocated of unlocatedList) {
           if (targets.length >= 200) break;
           targets.push({
@@ -356,7 +374,7 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
       let sawAmapInvalid = false;
       setReverseProgress({ scanned: 0, total: targets.length, resolved: 0 });
 
-      // The service echoes jobId only. Never send two locations of one job in a single request.
+      // Keep one location per job per chunk, including when a batch is retried.
       for (let end = 0; end < targets.length;) {
         controller.signal.throwIfAborted();
         const start = end;
@@ -394,7 +412,7 @@ function EnrichmentSession({ endpoint, token, data, jobIds, batchJobIds, scope, 
         if (closed.current || reverseAbortRef.current !== controller) return;
         if (batch.amapInvalid && !sawAmapInvalid) {
           sawAmapInvalid = true;
-          setReverseAmapNotice("本地高德 API Key 校验失败（10001），已自动改用公开 OSM/Photon 地图反查；如需更高国内命中率，可在单岗反查面板更新有效高德 Web 服务 Key。");
+          setReverseAmapNotice("本地高德 API Key 校验失败（10001），已尝试其他可用地图来源；如需更高国内命中率，可在单岗反查面板更新有效高德 Web 服务 Key。");
         }
 
         for (let index = 0; index < prepared.length; index++) {

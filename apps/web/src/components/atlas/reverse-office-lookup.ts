@@ -5,6 +5,7 @@ import {
   standaloneDistrictScopeTerms,
   normalizeGeographicName,
   HttpUrlSchema,
+  sameLocationValue,
   OfficeAddressProposalSchema,
   type AtlasDataset,
   type CanonicalJob,
@@ -52,11 +53,12 @@ export type ReverseOfficeLookupStep = z.infer<typeof lookupStep>;
 
 const lookupResult = z.object({
   jobId: z.string(),
+  locationId: z.string().optional(),
   companyName: z.string(),
   resolvedCity: z.string().optional(),
   resolvedDistrict: z.string().optional(),
   resolvedCountryCode: z.string(),
-  status: z.enum(["resolved", "address-lead-only", "not-found", "remote-only"]),
+  status: z.enum(["resolved", "address-lead-only", "not-found", "remote-only", "failed"]),
   candidates: z.array(officeCandidate),
   addressLeads: z.array(addressLead),
   steps: z.array(lookupStep),
@@ -151,7 +153,7 @@ export function collectKnownCompanyOffices(
     if (!matchingCompanyIds.has(job.companyId)) continue;
     for (const locId of job.locationIds) {
       const loc = locationsById.get(locId);
-      if (!loc || loc.kind !== "office" || !loc.coordinates || loc.coordinates.coordinateSystem !== "WGS84") continue;
+      if (!loc || loc.verification === "conflicting" || job.workMode === "remote" || loc.kind !== "office" || !loc.coordinates || loc.coordinates.coordinateSystem !== "WGS84") continue;
       if (!["address", "manual"].includes(loc.precision)) continue;
       const formattedAddress = loc.officeResolution?.formattedAddress ?? loc.streetAddress ?? loc.raw;
       const streetAddress = loc.officeResolution?.streetAddress ?? loc.streetAddress ?? loc.raw;
@@ -262,7 +264,7 @@ export async function buildReverseLookupInputWithEvidence(
 
 function checkedResult(value: unknown, input: ReverseOfficeLookupJobInput): ReverseOfficeLookupResult {
   const parsed = lookupResult.safeParse(value);
-  if (!parsed.success || parsed.data.jobId !== input.jobId || parsed.data.companyName !== input.companyName.trim()) {
+  if (!parsed.success || parsed.data.jobId !== input.jobId || parsed.data.locationId !== input.locationId || parsed.data.companyName !== input.companyName.trim()) {
     throw new Error("反查结果缺少有效依据或与当前岗位不匹配，请重新反查。");
   }
   const result = parsed.data;
@@ -273,7 +275,9 @@ function checkedResult(value: unknown, input: ReverseOfficeLookupJobInput): Reve
 
   // Older indexes can contain machine-saved offices under the same method as manual decisions.
   for (const item of result.candidates) {
-    if (item.tier !== "same-company-index" || !item.tierLabel.includes("已核对")) continue;
+    if (item.tier !== "same-company-index") continue;
+    if (item.confidence === "high") item.confidence = "medium";
+    if (!item.tierLabel.includes("已核对")) continue;
     item.tierLabel = "同企业办公地址参考";
     item.attribution = "本机岗位索引";
     item.matchReasons = ["来自其他岗位，需另行核对本岗位的实际办公地点", ...item.matchReasons.filter(reason => !reason.includes("已核对"))];
@@ -306,16 +310,22 @@ export async function requestReverseOfficeLookupBatch(
   items: ReverseOfficeLookupJobInput[],
   options: { allowDetailFetch?: boolean; allowWebSearch?: boolean; forceRefresh?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ results: ReverseOfficeLookupResult[]; amapConfigured: boolean; amapInvalid?: boolean }> {
+  const { signal, ...settings } = options;
+  signal?.throwIfAborted();
+  const body = JSON.stringify({ items, ...settings });
+  if (items.length > 20 || new TextEncoder().encode(body).length > 512 * 1024) {
+    if (items.length < 2) throw new Error("该岗位证据超过反查请求大小上限，请单独核对。");
+    const mid = Math.ceil(items.length / 2);
+    const first = await requestReverseOfficeLookupBatch(items.slice(0, mid), options);
+    const last = await requestReverseOfficeLookupBatch(items.slice(mid), options);
+    return {
+      results: [...first.results, ...last.results],
+      amapConfigured: first.amapConfigured && last.amapConfigured,
+      amapInvalid: first.amapInvalid || last.amapInvalid,
+    };
+  }
   const res = await fetch("/api/network/reverse-office-lookup-batch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      items,
-      allowDetailFetch: options.allowDetailFetch,
-      allowWebSearch: options.allowWebSearch,
-      forceRefresh: options.forceRefresh,
-    }),
-    signal: options.signal,
+    method: "POST", headers: { "Content-Type": "application/json" }, body, signal,
   });
   const payload = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
@@ -370,7 +380,7 @@ function fallbackDeterministicHex(material: string): string {
 }
 
 /**
- * Derive deterministic idempotency keys for both steps of reverse office confirmation
+ * Derive deterministic review identifiers for reverse office confirmation
  * for the reviewed revision. A later review of the same address is a new command.
  */
 export async function buildReverseOfficeIdempotencyKeys(params: {
@@ -494,10 +504,8 @@ export function reverseOfficeAreaConflict(location: JobLocation, candidate: Reve
 }
 
 /**
- * Auditable two-stage confirmation for a user-reviewed reverse-looked-up office candidate.
- * Transparently promotes an unconfirmed search-card location (`kind === "unknown"`) to `kind === "office"`
- * before saving the user-reviewed WGS-84 office coordinates, preserving the immutable decision ledger.
- * Uses deterministic idempotency keys and safely recovers from partial progress or revision conflicts.
+ * Unknown locations and their reviewed coordinates use a single office command.
+ * A legacy service must reject the combined preview, never partially promote a location.
  */
 export async function confirmReversedOfficeCandidate(params: {
   endpoint: string;
@@ -536,12 +544,14 @@ export async function confirmReversedOfficeCandidate(params: {
 
   const MAX_REVISION_ATTEMPTS = expectedRevision === undefined ? 3 : 1;
   let lastConflictError: unknown;
-  // Keep the same review identity on an internal CAS retry, never across a new decision.
-  let reviewRevision = expectedRevision;
+  // A fresh, explicit review may follow a failed write. Transport replays
+  // retain the same key, while a changed preview has a different revision.
+  const reviewId = crypto.randomUUID();
+  let reviewedTarget: { location: JobLocation; listingIds: string[]; companyId: string; workMode: string } | undefined;
 
   for (let attempt = 0; attempt < MAX_REVISION_ATTEMPTS; attempt++) {
     signal?.throwIfAborted();
-    let current = await client.browseSnapshot({ signal });
+    const current = await client.browseSnapshot({ signal });
     signal?.throwIfAborted();
 
     if (expectedRevision !== undefined && current.revision !== expectedRevision) {
@@ -575,9 +585,14 @@ export async function confirmReversedOfficeCandidate(params: {
       };
     }
 
-    reviewRevision ??= current.revision;
+    const job = current.jobs.find(entry => entry.id === jobId)!;
+    const target = { location: existingLocation, listingIds: job.listingIds, companyId: job.companyId, workMode: job.workMode };
+    if (reviewedTarget && !sameLocationValue(reviewedTarget, target)) {
+      throw new Error("岗位地点或来源已改变，请重新反查并核对。");
+    }
+    reviewedTarget ??= target;
     const keys = await buildReverseOfficeIdempotencyKeys({
-      expectedRevision: reviewRevision,
+      expectedRevision: current.revision,
       jobId,
       locationId,
       countryCode: targetCountryCode,
@@ -585,66 +600,20 @@ export async function confirmReversedOfficeCandidate(params: {
     });
     signal?.throwIfAborted();
 
-    // A conflicting admin area requires its own explicit review, never a silent replacement.
-    if (existingLocation.kind !== "office") {
-      const areaProposal = {
-        locationKind: "office" as const,
-        countryCode: targetCountryCode,
-        area: {
-          kind: "manual-area" as const,
-          ...(candidate.region ? { region: candidate.region } : existingLocation.region ? { region: existingLocation.region } : {}),
-          ...(candidate.city ? { city: candidate.city } : existingLocation.city ? { city: existingLocation.city } : {}),
-          ...(candidate.district ? { district: candidate.district } : existingLocation.district ? { district: existingLocation.district } : {}),
-        },
-      };
-      const locInput = {
-        jobId,
-        locationId,
-        expectedRevision: current.revision,
-        proposal: areaProposal,
-        reason: `逐条核对反查候选（${candidate.tierLabel}），确认该地点为现场办公点`,
-      };
-      try {
-        const locPreview = await client.previewLocationConfirmation(locInput, { signal });
-        signal?.throwIfAborted();
-        const locReceipt = await client.confirmLocation(
-          { ...locInput, previewFingerprint: locPreview.previewFingerprint, reviewed: true },
-          { signal, idempotencyKey: keys.locationKey },
-        );
-        signal?.throwIfAborted();
-        if (locReceipt.jobId !== jobId || locReceipt.locationId !== locationId || locReceipt.location.id !== locationId
-          || locReceipt.location.kind !== "office" || locReceipt.revision !== current.revision + 1) {
-          throw new Error("办公地区回执与核对范围不一致，请刷新后检查已保存内容。");
-        }
-        current = { ...current, revision: locReceipt.revision };
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (isRevisionConflictError(error)) {
-          lastConflictError = error;
-          continue;
-        }
-        if (expectedRevision === undefined && getServiceErrorCode(error) === "idempotency-conflict") {
-          const refreshed = await client.browseSnapshot({ signal });
-          signal?.throwIfAborted();
-          const refreshedLoc = requireLocation(refreshed);
-          if (refreshedLoc && refreshedLoc.kind === "office" && (!refreshedLoc.countryCode || refreshedLoc.countryCode === targetCountryCode)) {
-            current = refreshed;
-          } else {
-            throw error;
-          }
-        } else {
-          throw error;
-        }
-      }
-    }
-
-    // Step 2: Preview & commit the verified office coordinates with full provenance & audit reason.
+    const areaProposal = existingLocation.kind === "unknown" ? {
+      locationKind: "office" as const,
+      countryCode: targetCountryCode,
+      area: {
+        kind: "manual-area" as const,
+        region: existingLocation.region ?? candidate.region,
+        city: existingLocation.city ?? candidate.city,
+        district: existingLocation.district ?? candidate.district,
+      },
+    } : undefined;
     const officeInput = {
-      jobId,
-      locationId,
-      expectedRevision: current.revision,
-      proposal: officeProposal,
-      reason: auditReason,
+      jobId, locationId, expectedRevision: current.revision,
+      proposal: officeProposal, reason: auditReason,
+      ...(areaProposal ? { areaProposal } : {}),
     };
 
     try {
@@ -652,7 +621,7 @@ export async function confirmReversedOfficeCandidate(params: {
       signal?.throwIfAborted();
       const officeReceipt = await client.confirmOfficeAddress(
         { ...officeInput, previewFingerprint: officePreview.previewFingerprint, reviewed: true },
-        { signal, idempotencyKey: keys.officeKey },
+        { signal, idempotencyKey: `${keys.officeKey}-${reviewId}` },
       );
       signal?.throwIfAborted();
 
@@ -663,7 +632,7 @@ export async function confirmReversedOfficeCandidate(params: {
         || !isMatchingConfirmedOffice(confirmedLocation, officeProposal)
         || confirmedLocation.officeResolution?.decisionId !== officeReceipt.location.officeResolution?.decisionId
         || snapshot.revision < officeReceipt.revision || (expectedRevision !== undefined && (
-          officeReceipt.revision !== current.revision + 1 || snapshot.revision !== officeReceipt.revision
+          officeReceipt.revision !== current.revision + (areaProposal ? 2 : 1) || snapshot.revision !== officeReceipt.revision
         ))) {
         throw new Error("保存回执与最新岗位记录不一致，请刷新索引核实。");
       }
@@ -675,6 +644,9 @@ export async function confirmReversedOfficeCandidate(params: {
       };
     } catch (error) {
       signal?.throwIfAborted();
+      if (getServiceErrorCode(error) === "internal-error") {
+        throw new Error("岗位服务未能确认保存结果，请刷新索引核对后再试。", { cause: error });
+      }
       if (isRevisionConflictError(error)) {
         lastConflictError = error;
         continue;

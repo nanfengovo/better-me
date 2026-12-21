@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test, { after, afterEach, mock } from "node:test";
 import { Window, type HTMLButtonElement, type HTMLInputElement, type HTMLSelectElement, type HTMLTextAreaElement } from "happy-dom";
-import { applyOfficeAddressConfirmation, type AddressEnrichmentPlan, type AddressEnrichmentPlanItem, type AtlasDataset,
+import { applyOfficeAddressConfirmation, ConfirmOfficeAddressInputSchema, type AddressEnrichmentPlan, type AddressEnrichmentPlanItem, type AtlasDataset,
   type JobLocation, type OfficeAddressCandidatesResult, type OfficeAddressProposal } from "@better-me/opportunities";
 import { PlatformDetailLocationsSchema, ReviewedCardsCaptureSchema, parsePlatformJobLocations,
   type CompanyCareerDiscoveryResult, type PlatformDetailLocations } from "@better-me/source-adapters/browser-contracts";
-import { openJobRepository } from "../../job-service/src/repository.ts";
+import { openJobRepository, RepositoryError } from "../../job-service/src/repository.ts";
+import { createJobApplication } from "../../job-service/src/application.ts";
 import { projectSourcePage } from "../../job-service/src/projection.ts";
 import { reviewedCardsPage, reviewedCardsSource } from "../../job-service/src/reviewed-cards.ts";
 import type { ReverseOfficeCandidate, ReverseOfficeLookupResult } from "../src/components/atlas/reverse-office-lookup.ts";
@@ -550,11 +551,11 @@ const syntheticCandidate: ReverseOfficeCandidate = {
   evidenceUrl: "https://example.invalid/job-evidence", attribution: "Synthetic provider", extractedQuote: "Synthetic on-site evidence",
 };
 function lookupResult(jobId: string, candidates = [syntheticCandidate]): ReverseOfficeLookupResult {
-  return { jobId, companyName, resolvedCountryCode: "CN", candidates, addressLeads: [], warnings: [], steps: [],
+  return { jobId, locationId: BASE.jobs.find(j => j.id === jobId)?.locationIds[0], companyName, resolvedCountryCode: "CN", candidates, addressLeads: [], warnings: [], steps: [],
     status: "resolved", providersUsed: ["nominatim"], elapsedMs: 25, cached: false };
 }
 function reverseResponse(call: Call, candidates?: ReverseOfficeCandidate[]) {
-  return raw({ ok: true, results: (call.body.items as { jobId: string }[]).map(input => lookupResult(input.jobId, candidates)) });
+  return raw({ ok: true, results: (call.body.items as { jobId: string; locationId: string }[]).map(input => ({ ...lookupResult(input.jobId, candidates), locationId: input.locationId })) });
 }
 test("continuous lookup recommends high-confidence evidence without any writes or blanket review controls", async () => {
   const value = props({ batchJobIds: [JOB.id, BASE.jobs[1]!.id] });
@@ -817,4 +818,105 @@ test("the selected location must identify a unique owning listing before its URL
   delete other.locationIds;
   other.observationIds = [...right.observationIds];
   assert.equal(buildReverseLookupInputForJob(job, data, loc)?.listingUrl, undefined);
+});
+
+test("a scoped reverse lookup sends only the matching location even when a sibling also needs review", async () => {
+  const data = structuredClone(BASE);
+  const another = { ...data.locations.find(item => item.id === JOB.locationIds[0])!, id: "synthetic-selected-site", raw: "Synthetic selected area" };
+  data.locations.push(another);
+  data.jobs[0]!.locationIds.push(another.id);
+  const calls = installFetch(call => reverseResponse(call));
+  await render(props({ data, officeScope: [{ jobId: JOB.id, locationIds: [another.id] }] }));
+  await click("按岗位反查办公地址");
+  assert.deepEqual(calls.flatMap(call => (call.body.items as { locationId: string }[]).map(i => i.locationId)), [another.id]);
+  assert.equal(dom.document.querySelectorAll(".atlas-reverse-batch-card").length, 1);
+});
+
+for (const batch of [false, true]) test(`${batch ? "batch" : "single"} review saves an unknown site through one office request backed by SQLite`, async () => {
+  const repository = openJobRepository(":memory:", { now: () => NOW });
+  try {
+    const actorScope = "synthetic-reviewer";
+    await repository.importSnapshot(structuredClone(BASE), { actorScope, idempotencyKey: "seed", expectedRevision: 0 });
+    const data = await repository.readSnapshot(), job = data.jobs.find(entry => entry.id === JOB.id)!;
+    const site = data.locations.find(entry => entry.id === job.locationIds[0])!;
+    assert.equal(site.kind, "unknown");
+    const snapshots: AtlasDataset[] = [];
+    const calls = installFetch(async call => {
+      if (call.path === paths.snapshot) return response(await repository.readSnapshot());
+      if (call.path === "/api/network/amap-key") return raw({ configured: false, source: "none" });
+      if (call.path === "/api/network/reverse-office-lookup") return raw({ ok: true, result: lookupResult(job.id) });
+      if (call.path === batchPath) return reverseResponse(call);
+      if (call.path === "/api/v1/locations/office-address/preview") return response(await repository.previewOfficeConfirmation(call.body));
+      if (call.path === "/api/v1/locations/office-address/confirmations") {
+        assert.ok(call.key);
+        const input = ConfirmOfficeAddressInputSchema.parse(call.body);
+        assert.equal(input.areaProposal?.locationKind, "office");
+        assert.equal(input.locationId, site.id);
+        return response(await repository.confirmOfficeAddress(input, { actorScope, idempotencyKey: call.key, expectedRevision: input.expectedRevision }));
+      }
+      assert.fail(`Unexpected route ${call.path}`);
+    });
+    const options = props({ data, jobIds: [job.id], onSnapshot: snapshot => snapshots.push(snapshot) });
+    if (batch) {
+      await render(options);
+      await click("按岗位反查办公地址");
+    } else {
+      dom.document.body.innerHTML = "<main></main>";
+      root = createRoot(dom.document.querySelector("main")! as unknown as Element);
+      await act(async () => root!.render(h(AtlasReverseOfficePanel, {
+        ...options, job, location: site, onConfirmed: snapshot => snapshots.push(snapshot),
+      })));
+    }
+    await settled(() => checks().length > 0);
+    assert.equal(button("保存此办公地址").disabled, true);
+    await check();
+    assert.equal((await repository.readSnapshot()).revision, data.revision);
+    await click(batch ? "保存已核对的办公地址" : "保存此办公地址");
+    await settled(() => snapshots.length === 1);
+    assert.deepEqual(calls.filter(call => call.key).map(call => call.path), ["/api/v1/locations/office-address/confirmations"]);
+    assert.equal(snapshots[0]!.revision, data.revision + 2);
+    const point = snapshots[0]!.locations.find(row => row.id === site.id)!;
+    assert.ok(point.userResolution && point.officeResolution);
+    assert.deepEqual(point.coordinates, syntheticCandidate.coordinates);
+    assert.deepEqual(point.evidence, site.evidence);
+  } finally { repository.close(); }
+});
+
+test("a rolled back office request cannot replay a mutation, but a fresh review can save the unchanged site", async () => {
+  const repo = openJobRepository(":memory:", { now: () => NOW });
+  const actorScope = "synthetic-reviewer";
+  let attempts = 0;
+  const application = createJobApplication({ now: () => NOW, backgroundEnrichment: false, repository: {
+    ...repo, async confirmOfficeAddress(input, options) {
+      if (++attempts === 1) throw new RepositoryError("storage-error");
+      return repo.confirmOfficeAddress(input, options);
+    },
+  } });
+  try {
+    await repo.importSnapshot(structuredClone(BASE), { actorScope, idempotencyKey: "seed", expectedRevision: 0 });
+    const before = await repo.backup();
+    const submit = (call: Call) => application.registry.execute("locations.confirm-office-address", call.body, {
+      requestId: "review-site", actorScope, idempotencyKey: call.key!, signal: new AbortController().signal,
+      allowedEffects: ["local-write"], budget: { requests: 0, bytes: 1_000_000, timeoutMs: 5000 },
+    });
+    const calls = installFetch(async call => {
+      if (call.path === paths.snapshot) return response(await repo.readSnapshot());
+      if (call.path.endsWith("/office-address/preview")) return response(await repo.previewOfficeConfirmation(call.body));
+      assert.ok(call.path.endsWith("/office-address/confirmations"));
+      return raw(await submit(call));
+    });
+    const params = { ...props(), jobId: JOB.id, locationId: JOB.locationIds[0]!, candidate: syntheticCandidate,
+      expectedRevision: before.dataset.revision };
+    await assert.rejects(confirmReversedOfficeCandidate(params), /刷新索引核对/);
+    const first = calls.find(call => call.key)!;
+    const replay = await submit(first);
+    assert.ok(!replay.ok && replay.error.code === "internal-error");
+    assert.equal(attempts, 1);
+    assert.deepEqual(await repo.backup(), before);
+    const saved = await confirmReversedOfficeCandidate(params);
+    assert.equal(attempts, 2);
+    assert.notEqual(calls.filter(call => call.key).at(-1)!.key, first.key);
+    assert.equal(saved.revision, before.dataset.revision + 2);
+    assert.deepEqual(saved.location.coordinates, syntheticCandidate.coordinates);
+  } finally { await application.shutdown(); repo.close(); }
 });

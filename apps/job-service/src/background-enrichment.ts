@@ -380,6 +380,37 @@ function internationalSourceArea(location: JobLocation, areas: readonly SourceNo
 }
 
 /** Pure, conservative parsing. It never manufactures evidence, manual decisions or coordinates. */
+export function sourceAreaProposal(location: JobLocation, areas: readonly SourceNormalizationArea[]): JobLocation | undefined {
+  const area = sourceArea(location, areas);
+  if (area) {
+    const disclosedDistricts = (area.districtNames ?? []).filter(district => normalized(location.raw).includes(normalized(district)));
+    const district = location.district ?? (disclosedDistricts.length === 1 ? disclosedDistricts[0] : undefined);
+    const next: JobLocation = { ...location, countryCode: location.countryCode ?? area.countryCode,
+      region: location.region ?? area.region, regionId: location.regionId ?? area.regionId,
+      ...(location.city || area.city ? { city: location.city ?? area.city } : {}),
+      ...(district ? { district } : {}),
+      precision: ["unknown", "country", "region"].includes(location.precision) ? area.city ? "city" : "region" : location.precision,
+      verification: "unverified", provider: location.provider ?? "source-text:china-catalog",
+    };
+    return next;
+  }
+  const intl = internationalSourceArea(location, areas);
+  if (!intl) return;
+  const next: JobLocation = {
+    ...location,
+    countryCode: location.countryCode ?? intl.countryCode,
+    ...(location.city || intl.city ? { city: location.city ?? intl.city } : {}),
+    precision: ["unknown", "country"].includes(location.precision) && (location.city || intl.city)
+      ? "city"
+      : location.precision === "unknown"
+        ? "country"
+        : location.precision,
+    verification: "unverified",
+    provider: location.provider ?? "source-text:global-catalog",
+  };
+  return next;
+}
+
 export function planBackgroundEnrichment(data: AtlasDataset, current: AtlasDataset, jobId: string, areas: readonly SourceNormalizationArea[], index?: BackgroundEnrichmentIndex): BackgroundEnrichmentPlan {
   const job = index ? index.jobs.get(jobId) : data.jobs.find(value => value.id === jobId);
   if (!job) return { locations: [], companies: [] };
@@ -388,35 +419,8 @@ export function planBackgroundEnrichment(data: AtlasDataset, current: AtlasDatas
   for (const location of jobLocations) {
     const effective = index?.currentLocations ? index.currentLocations.get(location.id) : current.locations.find(value => value.id === location.id);
     if (location.verification === "verified" || effective?.userResolution || effective?.officeResolution || index?.protectedLocationIds?.has(location.id)) continue;
-    const area = sourceArea(location, areas);
-    if (area) {
-      const disclosedDistricts = (area.districtNames ?? []).filter(district => normalized(location.raw).includes(normalized(district)));
-      const district = location.district ?? (disclosedDistricts.length === 1 ? disclosedDistricts[0] : undefined);
-      const next: JobLocation = { ...location, countryCode: location.countryCode ?? area.countryCode,
-        region: location.region ?? area.region, regionId: location.regionId ?? area.regionId,
-        ...(location.city || area.city ? { city: location.city ?? area.city } : {}),
-        ...(district ? { district } : {}),
-        precision: ["unknown", "country", "region"].includes(location.precision) ? area.city ? "city" : "region" : location.precision,
-        verification: "unverified", provider: location.provider ?? "source-text:china-catalog",
-      };
-      if (JSON.stringify(next) !== JSON.stringify(location)) locations.push(next);
-      continue;
-    }
-    const intl = internationalSourceArea(location, areas);
-    if (!intl) continue;
-    const next: JobLocation = {
-      ...location,
-      countryCode: location.countryCode ?? intl.countryCode,
-      ...(location.city || intl.city ? { city: location.city ?? intl.city } : {}),
-      precision: ["unknown", "country"].includes(location.precision) && (location.city || intl.city)
-        ? "city"
-        : location.precision === "unknown"
-          ? "country"
-          : location.precision,
-      verification: "unverified",
-      provider: location.provider ?? "source-text:global-catalog",
-    };
-    if (JSON.stringify(next) !== JSON.stringify(location)) locations.push(next);
+    const next = sourceAreaProposal(location, areas);
+    if (next && JSON.stringify(next) !== JSON.stringify(location)) locations.push(next);
   }
   const company = companyCandidate(data, job.companyId, index);
   return { locations, companies: company ? [company] : [] };

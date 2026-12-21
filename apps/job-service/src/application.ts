@@ -67,6 +67,7 @@ function key(context: ToolHandlerContext): string {
 }
 function mappedError(error: unknown): ToolError {
   if (error instanceof ToolError) return error;
+  if (error instanceof RepositoryError && error.code === "storage-error") return new ToolError("internal-error");
   if (error instanceof RepositoryError) return new ToolError(error.code === "rate-limited" ? "rate-limited" : error.code === "idempotency-conflict" ? "idempotency-conflict" : ["conflict", "stale-version"].includes(error.code) ? "stale-version" : error.code === "cancelled" ? "cancelled" : error.code === "not-authorized" ? "not-authorized" : "invalid-input");
   if (error instanceof SourceRegistryError) return new ToolError(error.code === "invalid-output" ? "source-changed" : error.code === "invalid-source" ? "invalid-input" : "unsupported-capability");
   if (error instanceof SourceTransportError) {
