@@ -40,7 +40,7 @@ export function fitDesk(st,target,dir,camera,w,h,stage,detail=false){
 // For the layered hair, facial features, solid props and clothing we
 // use deterministic, screen-space coverage so a disappearing character
 // never writes an invisible depth silhouette across the subject.
-function coverage(root){
+export function coverage(root){
  const fade={value:1},seen=new Set()
  root.traverse(node=>{
    const mat=node.material

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { captureIdentityLease } from "../../lib/identity";
-import { publicAssetUrl } from "../../lib/public-assets";
+import { CoveScene, type CoveSnapshot } from "./CoveScene";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { listCoveModels, runCoveSession, type CoveModel, type CoveTurn } from "./cove-session";
 import type { CoveActor, CoveLink } from "./cove-model";
@@ -16,7 +16,7 @@ function phaseLabel(phase: Turn["phase"], t: UiTranslator) {
 
 // Only role numbers, run phases and local timestamps cross the boundary.
 // The topic, model IDs and actual responses stay in the parent.
-function roomSnapshot(names: string[], turns: Turn[], state: State, t: UiTranslator) {
+function roomSnapshot(names: string[], turns: Turn[], state: State, t: UiTranslator): CoveSnapshot {
   const links: CoveLink[] = [];
   const actors: CoveActor[] = names.map(name => ({
     name, status: "waiting", events: [{ time: "·", title: t("等待发言", "Waiting") }],
@@ -50,9 +50,7 @@ export function CoveRoundtable({ t, owner, close }: Props) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [state, setState] = useState<State>("setup");
   const [retry, setRetry] = useState(0);
-  const [offline, setOffline] = useState(false);
   const controller = useRef<AbortController | null>(null);
-  const frame = useRef<HTMLIFrameElement>(null);
   const language = t("zh", "en") as "zh" | "en";
   const names = useMemo(() => selection.map((_, i) => "Agent " + (i + 1)), [selection]);
   const snapshot = useMemo(() => roomSnapshot(names, turns, state, t), [names, turns, state, t]);
@@ -76,21 +74,6 @@ export function CoveRoundtable({ t, owner, close }: Props) {
     }).catch(() => { if (!load.signal.aborted) setModels([]); });
     return () => { dispose(); lease.signal.removeEventListener("abort", reset); };
   }, [owner, retry]);
-
-  useEffect(() => {
-    const origin = location.origin;
-    const child = frame.current?.contentWindow;
-    if (!child || origin === "null") return;
-    const send = () => child.postMessage(snapshot, origin);
-    function receive(e: MessageEvent) {
-      if (e.source !== child || e.origin !== origin) return;
-      if (e.data?.type === "cove:ready") send();
-      if (e.data?.type === "cove:error") setOffline(true);
-    }
-    window.addEventListener("message", receive);
-    send();
-    return () => window.removeEventListener("message", receive);
-  }, [snapshot, language]);
 
   function start() {
     const seats = selection.map(name => models?.find(m => m.name === name)).filter((m): m is CoveModel => !!m);
@@ -123,10 +106,8 @@ export function CoveRoundtable({ t, owner, close }: Props) {
         setTurns([]); setState("setup");
       }}>{t("新一轮", "New round")}</button>}
     </div>
-    {selection.length > 0 && !offline && <iframe className="ai-cove-frame" ref={frame} referrerPolicy="no-referrer"
-      src={publicAssetUrl("agent-cove/index.html") + (language === "en" ? "?lang=en" : "")} title={t("圆桌讨论", "Roundtable")}/>}
+    <CoveScene snapshot={snapshot} t={t} title={t("圆桌讨论", "Roundtable")}/>
     <div className="ai-room" ref={log}>
-      {offline && <p>{t("3D 不可用，仍可查看发言。", "3D unavailable. Messages remain available.")}</p>}
       {!models ? t("正在读取本机模型…", "Checking local models…") : !models.length ?
         <p>{t("没有可用的本地模型，请检查 Ollama。", "No local model. Check Ollama.")}
           <button type="button" onClick={() => { setModels(undefined); setRetry(n => n + 1); }}>{t("重试", "Retry")}</button></p>

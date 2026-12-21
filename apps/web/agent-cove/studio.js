@@ -1,11 +1,11 @@
-import {concealForeground} from './framing.js'
+import {concealForeground, coverage} from './framing.js'
 import {cast} from './cast.js'
 
 import * as T from 'three'
 import {makeDesk} from './desks'
 import {seatAgent} from './hero'
 import {addDust} from './effects'
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
+import {disposeModel,loadCoveModel} from './model-assets.js'
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js'
 import {createOcean} from './ocean'
 
@@ -25,18 +25,34 @@ function gradient(){
  ctx.fillStyle=grad;ctx.fillRect(0,0,128,128);return new T.CanvasTexture(c)
 }
 const shade=gradient()
+// Lightweight local geometry makes the first frame independent of the
+// room and character GLBs; actor upgrades never block the scene.
+function standIn(id){
+ const g=new T.Group(),actor=group(g),chair=group(g)
+ chair.name='Chair'
+ const accent=colors[id]
+ const coat=new T.MeshStandardMaterial({color:accent,roughness:.65})
+ const eye=new T.MeshBasicMaterial({color:0xd9fff1})
+ const face=mesh(actor,new T.SphereGeometry(.2,16,12),coat,0,1.52,0)
+ mesh(actor,new T.CapsuleGeometry(.19,.36,5,12),coat,0,1.06,0)
+ mesh(actor,new T.BoxGeometry(.22,.065,.035),eye,0,1.55,.185)
+ mesh(chair,new T.BoxGeometry(.46,.09,.38),new T.MeshStandardMaterial({color:0x263542}),0,.56,0)
+ return {group:g,actor,face,faceY:1.52,height:1.78,update(_time,{motion}){
+  actor.position.set(motion?.x??0,(motion?.stand??0)*.21,motion?.z??0)
+  actor.rotation.y=motion?.yaw??0
+ }}
+}
 function ao(o,x,z,w,d,y=.012,opacity=.36){
  const s=mesh(o,new T.PlaneGeometry(w,d),new T.MeshBasicMaterial({map:shade,transparent:true,depthWrite:false,color:0x461d0c,opacity}),x,y,z)
  s.rotation.x=-Math.PI/2
  return s
 }
-async function loadCove(){
- const loader=new GLTFLoader()
- const model=(await loader.loadAsync('./models/atelier.glb')).scene
+async function loadCove(signal){
+ const model=await loadCoveModel('atelier',signal)
  model.traverse(n=>{if(n.isMesh){if(n.material.name==='WalnutMarquetry'){n.material.bumpMap=n.material.map;n.material.bumpScale=.0025;}n.receiveShadow=true;n.castShadow=true}})
  return model
 }
-export async function createStudio(renderer,camera){
+export function createStudio(renderer,camera){
  const scene=new T.Scene()
  const ocean=createOcean(scene),deskEarth=createGlobe().group
  scene.add(deskEarth);deskEarth.position.set(0,1.84,0);deskEarth.scale.setScalar(.92)
@@ -49,17 +65,15 @@ export async function createStudio(renderer,camera){
  const rim=new T.DirectionalLight(0xd1edff,1.17);rim.position.set(4,5,-7)
  const center=new T.PointLight(0x33f5ff,0,7,1.6);center.position.set(0,2.1,0)
  scene.add(sun,ambient,rim,center)
- const gen=new T.PMREMGenerator(renderer);const room=new RoomEnvironment();scene.environment=gen.fromScene(room,.04).texture;room.dispose();gen.dispose()
  scene.environmentIntensity=.32
- const [cove,operators]=await Promise.all([loadCove(),Promise.all(cast.map((_,i)=>seatAgent(i)))])
  const centerAO=ao(scene,0,0,4.15,4.15,.024,.75)
- scene.add(cove)
+ const deck=mesh(scene,new T.CylinderGeometry(6.45,6.45,.19,72),new T.MeshStandardMaterial({
+   color:0x263d45,roughness:.86,
+ }),0,-.099,0)
+ deck.receiveShadow=true
+ const rimDeck=mesh(scene,new T.RingGeometry(6.17,6.21,72),new T.MeshBasicMaterial({color:0x639e9b}),0,.003,0)
+ rimDeck.rotation.x=-Math.PI/2
  const orrery=group(scene)
- for(const node of [...cove.children]){
-   if(!node.name.startsWith('Orrery_'))continue
-   node.material=node.material.clone()
-   orrery.attach(node)
- }
  // Isolate the desktop globe from the job explorer's shared geometry.
  deskEarth.traverse(node=>{
    if(!node.material)return
@@ -77,7 +91,7 @@ export async function createStudio(renderer,camera){
   const size=1.31
   g.scale.setScalar(size)
   deskGroup.position.set(0,-.012,-.217)
-  const desk=makeDesk(deskGroup,i,colors[i]),operator=operators[i]
+  const desk=makeDesk(deskGroup,i,colors[i]),operator=standIn(i)
   g.add(operator.group)
   const shadow=ao(g,0,0,1.85,1.36,.026,.79)
   const feet=[ao(g,0,.75,3.19,2.35,.024,.73)]
@@ -110,6 +124,68 @@ export async function createStudio(renderer,camera){
  }
  night(true)
  const fade=concealForeground(camera,stations,orrery)
+ let disposed=false,roomRequested=false,pending=false,requested=[]
+ const loading=new AbortController()
+ let environment
+ const loaded=new Set()
+ async function upgradeSlot(id){
+   const next=await seatAgent(id,loading.signal)
+   if(disposed){disposeModel(next.group);return}
+   const slot=stations[id],old=slot.operator
+   old.group.removeFromParent()
+   disposeModel(old.group)
+   slot.g.add(next.group);slot.operator=next
+   slot.chair=next.group.getObjectByName('Chair')
+   slot.opacity=coverage(next.group)
+ }
+ function queueSlots(ids){
+  if(disposed)return
+  requested=ids
+  if(pending)return
+  const id=requested.find(id=>!loaded.has(id))
+  if(id===undefined)return
+  pending=true;loaded.add(id)
+  void upgradeSlot(id).catch(()=>{}).finally(()=>{
+   pending=false
+   if(!disposed)setTimeout(()=>queueSlots(requested),0)
+  })
+ }
+ function enhance(ids){
+  if(disposed)return
+  if(!roomRequested){
+   roomRequested=true
+   void loadCove(loading.signal).then(cove=>{
+    if(disposed){disposeModel(cove);return}
+    scene.add(cove)
+    deck.removeFromParent();rimDeck.removeFromParent()
+    disposeModel(deck);disposeModel(rimDeck)
+    for(const node of [...cove.children]){
+     if(node.name.startsWith('Orrery_'))orrery.attach(node)
+    }
+    const reflect=()=>{
+     if(disposed)return
+     const generator=new T.PMREMGenerator(renderer),room=new RoomEnvironment()
+     try{
+      environment=generator.fromScene(room,.04)
+      scene.environment=environment.texture
+     }catch{/* lighting remains usable without reflections */}
+     finally{room.dispose();generator.dispose()}
+    }
+    if(typeof requestIdleCallback==='function')requestIdleCallback(reflect)
+    else setTimeout(reflect,180)
+
+   }).catch(()=>{})
+  }
+  queueSlots(ids)
+ }
+ function dispose(){
+  if(disposed)return
+  disposed=true
+  loading.abort()
+  environment?.dispose()
+  // The procedural shadow texture is shared only within this iframe.
+  disposeModel(scene)
+ }
 
  function update(time,state,selected,isPlanet,showLinks,running,speakers,utterance,filmTarget,accepted,aimPoint,line){
   if(isPlanet)return
@@ -160,5 +236,5 @@ export async function createStudio(renderer,camera){
   fade(time,subject,state.clear,state.pair)
 
  }
- return {scene,stations,night,update,deskEarth,look}
+ return {scene,stations,night,update,deskEarth,look,enhance,dispose}
 }

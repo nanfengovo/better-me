@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { captureIdentityLease } from "../../lib/identity";
-import { publicAssetUrl } from "../../lib/public-assets";
+import { CoveScene, type CoveSnapshot } from "./CoveScene";
 import { defaultTaskLedgerClient } from "../../services/agent-task-scope";
 import { canPresent, coveActor, coveRoster, linkAliases, type CoveRoster } from "./cove-model";
 import { CoveRoundtable } from "./CoveRoundtable";
@@ -34,7 +34,6 @@ export function CoveView(props: Props) {
 }
 
 function TaskStage({ task, trace, t, latest, atEnd, active = true, enter }: Props & { enter: () => void }) {
-  const frame = useRef<HTMLIFrameElement>(null);
   const [group, setGroup] = useState<Group>();
   const [invalid, invalidate] = useState(false);
   const actor = useMemo(() => coveActor(task, trace, t, atEnd), [task, trace, t, atEnd]);
@@ -47,7 +46,7 @@ function TaskStage({ task, trace, t, latest, atEnd, active = true, enter }: Prop
   const enabled = !!group && group.key === key;
   const roster = enabled ? group.roster : undefined;
   const primary = roster?.fresher && roster.fresher.revision > task.revision ? roster.fresher.actor : actor;
-  const snapshot = useMemo(() => ({
+  const snapshot = useMemo<CoveSnapshot>(() => ({
     type: "cove:snapshot",
     actors: primary ? [primary, ...(roster?.peers ?? [])] : [],
     active: primary ? roster?.active ?? 0 : -1,
@@ -134,55 +133,6 @@ function TaskStage({ task, trace, t, latest, atEnd, active = true, enter }: Prop
     }
   }, [key, task.revision, enabled]);
 
-  const lastVisibleRef = useRef<boolean | undefined>(undefined);
-  useEffect(() => {
-    const origin = window.location.origin;
-    const child = frame.current?.contentWindow;
-    if (!child || origin === "null") return;
-    const isVisible = () => active && !document.hidden;
-    const postVisibility = (visible: boolean) => {
-      lastVisibleRef.current = visible;
-      child.postMessage({ type: "cove:visibility", visible }, origin);
-    };
-    const initialVisible = isVisible();
-    if (lastVisibleRef.current === undefined) {
-      lastVisibleRef.current = initialVisible;
-      if (!initialVisible) postVisibility(false);
-    } else if (lastVisibleRef.current !== initialVisible) {
-      postVisibility(initialVisible);
-    }
-    const onVisibility = () => {
-      const visible = isVisible();
-      if (lastVisibleRef.current !== visible) postVisibility(visible);
-    };
-    const onReady = (e: MessageEvent) => {
-      if (e.source === child && e.origin === origin && e.data?.type === "cove:ready") {
-        const visible = isVisible();
-        lastVisibleRef.current = visible;
-        if (!visible) postVisibility(false);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("message", onReady);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("message", onReady);
-    };
-  }, [active]);
-
-  useEffect(() => {
-    const origin = window.location.origin;
-    const child = frame.current?.contentWindow;
-    if (!child || origin === "null") return;
-    const send = () => child.postMessage(snapshot, origin);
-    const ready = (e: MessageEvent) => {
-      if (e.source === child && e.origin === origin && e.data?.type === "cove:ready") send();
-    };
-    window.addEventListener("message", ready);
-    send();
-    return () => window.removeEventListener("message", ready);
-  }, [snapshot]);
-
   if (!actor || invalid) return <p className="ai-sub">{t("当前任务暂无可展示的执行记录。", "No execution events available.")}</p>;
   return <>
     <div className="ai-cove-group">
@@ -193,7 +143,6 @@ function TaskStage({ task, trace, t, latest, atEnd, active = true, enter }: Prop
           ? t(`同步中 · ${roster.peers.length + 1}/${roster.total} 个任务 · ${roster.links.length} 次交接`, `Live · ${roster.peers.length + 1}/${roster.total} tasks · ${roster.links.length} handoffs`)
           : t("同步中 · 暂无其他任务", "Live · no other tasks")}</span>}
     </div>
-    <iframe ref={frame} className="ai-cove-frame" loading="lazy" referrerPolicy="no-referrer"
-      src={publicAssetUrl("agent-cove/index.html") + (language === "en" ? "?lang=en" : "")} title={t("3D 执行工位", "3D task desk")}/>
+    <CoveScene snapshot={snapshot} t={t} active={active} lazy title={t("3D 执行工位", "3D task desk")}/>
   </>;
 }

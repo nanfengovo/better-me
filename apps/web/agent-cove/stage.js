@@ -29,7 +29,7 @@ function actorsFrom(list) {
 }
 const canvas = el('canvas')
 let director,exchange,overview=false,room=false,auto=true,links=[],roster='',lastLink,active,noticeUntil=0
-let studio, camera, controls, renderer, current, actors=[], state, dark=true, prev=0, clock=0, focus=true, parentHidden=false, lastInteractionAt=performance.now()
+let presented=false, frameHandle=0, resizeObserver, stopped=false, lastSlots='', studio, camera, controls, renderer, current, actors=[], state, dark=true, prev=0, clock=0, focus=true, parentHidden=false, lastInteractionAt=performance.now()
 const v=(...xyz)=>new T.Vector3(...xyz)
 const select=slot=>actors.find(a=>a.slot===slot)
 const say=(cn,en)=>english?en:cn
@@ -168,7 +168,8 @@ function show(snapshot){
  lastLink=latest?.id
 }
 function draw(now){
- requestAnimationFrame(draw)
+ if(stopped)return
+ frameHandle=requestAnimationFrame(draw)
  if(!current||document.hidden||parentHidden||canvas.clientWidth===0||canvas.clientHeight===0)return
  const idle=!director.moving&&!state.links.length&&!actors.some(a=>a.status==='working')&&now-lastInteractionAt>1500
  if(now-prev<(idle?160:30))return
@@ -189,7 +190,21 @@ function draw(now){
  if(focus&&(state.clear||overview))frame(true)
  else controls.update()
  studio.update(clock,state,overview?null:current.slot,false,false,true,[],'',null,false,overview?null:controls.target)
- renderer.render(studio.scene,camera)
+ try{
+  renderer.render(studio.scene,camera)
+  if(renderer.getContext().isContextLost())return
+ }catch{fail();return}
+ if(!presented){
+  presented=true
+  parent.postMessage({type:'cove:presented'},location.origin)
+ }
+ const slots=actors.map(a=>a.slot)
+ const key=slots.join(',')
+ if(key!==lastSlots){
+  lastSlots=key
+  // Do not compete for the first paint with model IO and decoding.
+  setTimeout(()=>{if(key===lastSlots&&!stopped)studio.enhance(slots)},0)
+ }
 }
 function actions(){
  for(const k in modes){
@@ -215,7 +230,7 @@ function actions(){
   if(hit&&isFinite(hit.d)){overview=false;auto=false;pick(hit.a)}
  })
 }
-async function start(){
+function start(){
   renderer=new T.WebGLRenderer({canvas,antialias:true})
   renderer.setPixelRatio(Math.min(devicePixelRatio,1.5))
   renderer.shadowMap.enabled=true
@@ -223,14 +238,14 @@ async function start(){
   renderer.toneMapping=T.ACESFilmicToneMapping
   renderer.toneMappingExposure=1.04
   camera=new T.PerspectiveCamera(39,1,.11,300)
-  studio=await createStudio(renderer,camera)
+  studio=createStudio(renderer,camera)
   exchange=createExchange(studio.scene,english)
   actions()
   controls=new OrbitControls(camera,canvas)
   controls.enableDamping=true;controls.enablePan=false
   controls.minDistance=1.2;controls.maxDistance=48;controls.maxPolarAngle=1.46
   controls.addEventListener('start',()=>{focus=false;lastInteractionAt=performance.now()})
-  new ResizeObserver(size).observe(el('main'))
+  resizeObserver=new ResizeObserver(size);resizeObserver.observe(el('main'))
   el('#light').onclick=()=>{lastInteractionAt=performance.now();dark=!dark;studio.night(dark);el('#light').textContent=dark?'☼':'☾'}
   el('#target').setAttribute('aria-label',say('拜访对象','Visit target'))
   el('#all').textContent=english?'All':'全景'
@@ -243,7 +258,7 @@ async function start(){
   }
   show({actors:[]})
   window.addEventListener('message',({source,origin,data})=>{
-    if(source!==parent||parent===window||origin!==location.origin)return
+    if(stopped||source!==parent||parent===window||origin!==location.origin)return
     if(data?.type==='cove:visibility'){
       parentHidden=data.visible===false
       if(!parentHidden)lastInteractionAt=performance.now()
@@ -253,15 +268,24 @@ async function start(){
     lastInteractionAt=performance.now()
     show(data)
   })
-  window.addEventListener('pagehide',()=>{
-    controls?.dispose()
-    renderer?.dispose()
-  },{once:true})
+  canvas.addEventListener('webglcontextlost',fail,{once:true})
+  window.addEventListener('pagehide',dispose,{once:true})
   if(parent!==window) parent.postMessage({type:'cove:ready'},location.origin)
-  requestAnimationFrame(draw)
+  frameHandle=requestAnimationFrame(draw)
 }
-start().catch(()=>{
+function dispose(){
+  stopped=true
+  cancelAnimationFrame(frameHandle)
+  resizeObserver?.disconnect()
+  controls?.dispose()
+  studio?.dispose()
+  renderer?.dispose()
+}
+function fail(){
+  if(stopped)return
+  dispose()
   el('#loading').hidden=false
-  el('#loading').textContent=english?'3D unavailable. Check WebGL 2.':'3D 加载失败，请检查 WebGL 2 或切回执行记录。'
+  el('#loading').textContent=say('3D 加载失败，请检查 WebGL 2 或切回执行记录。','3D unavailable. Check WebGL 2.')
   parent.postMessage({type:'cove:error'},location.origin)
-})
+}
+try{start()}catch{fail()}
