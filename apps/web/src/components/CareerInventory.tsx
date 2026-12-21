@@ -27,6 +27,7 @@ export function CareerInventory({source,fields,config,onClose,onRefine,onPickSou
   const [profile,setProfile]=useState<InventoryProfile|null>(null),[probing,setProbing]=useState(false),[probeReady,setProbeReady]=useState(false);
   const [follow,setFollow]=useState(""),[extra,setExtra]=useState(""),[forgetId,setForgetId]=useState("");
   const [voicePending,setVoicePending]=useState(false);
+  const [clearRevision,setClearRevision]=useState<number|null>(null),[profileNotice,setProfileNotice]=useState("");
   const abort=useRef<AbortController|null>(null),runtime=useAgentTaskRuntime(config);
   const step=v ? interviewStep(v.session) : undefined;
   const isProfile=ProfileTopicSchema.safeParse(step?.target).success;
@@ -106,6 +107,25 @@ export function CareerInventory({source,fields,config,onClose,onRefine,onPickSou
   const stage=v?.session.phase==="interview"&&!stale?step?.stage??1 : !v||stale?1:4;
   const active=!!v && !stale, reviewing=active&&v.session.phase==="review",done=active&&v.session.phase==="confirmed";
   const frozen=busy||probing||voicePending;
+  useEffect(()=>{setSelected([]);setClearRevision(null);},[profile?.revision]);
+  async function clearProfile(expectedRevision:number){
+    if(lock.current||frozen||!profile?.entries.length||profile.revision!==expectedRevision)return;
+    lock.current=true;setBusy(true);setError("");setProfileNotice("");
+    setSelected([]);setClearRevision(null);
+    try {
+      lease.assert();
+      const next=await inventoryClient.clearProfile(expectedRevision,lease.signal);
+      lease.assert();
+      window.dispatchEvent(new Event("betterme:inventory-profile"));
+      if(alive.current){
+        setProfile(next);
+        await load();
+        if(alive.current){lease.assert();setProfileNotice("已清空当前盘点画像偏好，不再用于岗位提醒或新的选材与规划。");}
+      }
+    } catch(e) {
+      if(alive.current&&!lease.signal.aborted)setError(e instanceof Error?e.message:"无法确认清空结果，请重新读取。");
+    } finally {lock.current=false;if(alive.current)setBusy(false);}
+  }
   function appendVoice(value:string,toFollow:boolean){
     const combined=[toFollow?extra:text,value].filter(Boolean).join("\n");
     if((toFollow?[text,combined].filter(Boolean).join("\n"):combined).length>7000){
@@ -172,7 +192,15 @@ export function CareerInventory({source,fields,config,onClose,onRefine,onPickSou
       })}
       <h3>下一步</h3>{v.session.receipt.nextSteps.map(s=><p key={s}>{s}</p>)}{v.session.receipt.direction.length>0&&<p>当时选材方向：{v.session.receipt.direction.join("；")}</p>}
       <div className="iv-actions"><button className="iv-primary" onClick={onRefine}>进入逐条精修</button><button disabled={frozen} onClick={()=>act({kind:"again"})}>重新盘点近况</button></div></>}
+    {profileNotice&&<p role="status">{profileNotice}</p>}
     {!!profile?.entries.length&&<details className="iv-context"><summary>本人私有工作画像（{profile.entries.length} 项）</summary>
+      {clearRevision===null?<button type="button" disabled={frozen} onClick={()=>{setProfileNotice("");setForgetId("");setClearRevision(profile.revision);}}>清空盘点画像偏好</button>
+        : <div role="group" aria-label="确认清空盘点画像偏好" className="iv-context">
+          <p>撤回当前账号已确认的 {profile.entries.length} 项盘点偏好。不删除盘点回答、旧共识、简历、投递或对话历史。</p>
+          <div className="iv-actions"><button type="button" disabled={frozen} onClick={()=>void clearProfile(clearRevision)}>确认清空</button>
+            <button type="button" disabled={frozen} onClick={()=>setClearRevision(null)}>取消</button></div>
+        </div>}
+
       {profile.entries.map(e=><div className="iv-row" key={e.id}><strong>{topics[e.topic]}</strong><p>{e.quote}</p>
         <button disabled={frozen} onClick={()=>{if(forgetId!==e.id){setForgetId(e.id);return;}
           void (async()=>{setBusy(true);try{const p=await inventoryClient.forget(e.id,profile.revision);lease.assert();window.dispatchEvent(new Event("betterme:inventory-profile"));if(alive.current){setProfile(p);setForgetId("");await load();}}

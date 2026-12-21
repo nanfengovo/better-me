@@ -41,6 +41,16 @@ export class InventoryWorkspace {
     d.profile={revision:revision+1,entries:d.profile.entries.filter(e=>e.id!==id)};
     await this.save(d,access);return d.profile;
   }
+  /** Withdraw all actively confirmed preferences in the same owner-scoped CAS
+   * as an interview confirmation; source answers and old receipts are untouched. */
+  async clearProfile(expectedRevision:number,access:Access) {
+    const d=await this.load(access);
+    if(d.profile.revision!==expectedRevision) fail("inventory_profile_changed");
+    if(!d.profile.entries.length) return d.profile;
+    d.profile={revision:expectedRevision+1,entries:[]};
+    await this.save(d,access);
+    return d.profile;
+  }
   async start(raw:unknown,access:Access) {
     const source=InventorySourceSchema.parse(raw), k=inventoryKey(source), d=await this.load(access);
     const prior=d.sessions[k];

@@ -36,3 +36,57 @@ test("owner-only inventory API resumes read-only; optional interviewer charges o
     assert.deepEqual((await(await call(a.headers,url)).json()).view,opened.view);assert.equal(calls,1);
   }finally{await new Promise<void>(r=>{host.close(()=>r());host.closeIdleConnections();});await rm(dir,{recursive:true,force:true});}
 });
+
+test("clearing confirmed inventory preferences requires consent, exact revision and the owner",async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-inventory-clear-api-")), token="synthetic-inventory-clear-only";
+  let modelCalls=0;
+  const host=createAgentServer({host:"127.0.0.1",port:0,authToken:token,allowedOrigins:[],runtimeDefinitions:[],
+    identityDirectory:path.join(dir,"accounts"),runsDirectory:path.join(dir,"runs"),understandingDirectory:path.join(dir,"understanding"),
+    checkpointer:new MemorySaver() as never,pricingSyncEnabled:false,
+    careerTaskReasoner:async()=>async()=>{modelCalls++;throw Error("inventory cleanup must never call a model");}});
+  try{
+    await once(host,"listening");const addr=host.address();assert.ok(addr && typeof addr!=="string");
+    const origin="http://127.0.0.1:"+addr.port;
+    const a=await registerTestIdentity(origin,token,"inventory-clear-anna"), b=await registerTestIdentity(origin,token,"inventory-clear-bob");
+    const call=(headers:Record<string,string>,suffix:string,body?:unknown)=>fetch(origin+"/api/v1/agent/inventory"+suffix,{
+      method:body===undefined?"GET":"POST",headers:{...headers,Authorization:"Bearer "+token,"Content-Type":"application/json"},
+      ...(body===undefined?{}:{body:JSON.stringify(body)}),
+    });
+    const source=makeInventorySource({documentId:"fixture-doc",resumeId:"fixture-view",groups:[]});
+    const sessionPath="/sessions/"+inventoryKey(source);
+    async function seed(headers:Record<string,string>,text:string){
+      let {view}=await (await call(headers,"/start",source)).json();
+      const act=async(op:Record<string,unknown>)=>{
+        const command={...op,expectedRevision:view.session.revision,fingerprint:source.fingerprint,commandId:randomUUID()};
+        const response=await call(headers,sessionPath+"/commands",command);
+        assert.equal(response.status,200,await response.clone().text());
+        ({view}=await response.json());return command;
+      };
+      for(const target of ["baseline","current","new","style","like","atmosphere","avoid"])await act({kind:"skip",target});
+      await act({kind:"answer",target:"redline",text,uses:["jd"],matchTerm:"驻场"});
+      await act({kind:"review"});
+      const confirmation=await act({kind:"confirm",selected:view.session.answers.map((row:{id:string})=>row.id),reviewHash:view.reviewHash});
+      return {view,confirmation};
+    }
+    const alice=await seed(a.headers,"合成偏好：不接受全月驻场");
+    const bob=await seed(b.headers,"另一账号合成偏好：仅短期驻场");
+    const revision=alice.view.profile.revision;
+    assert.equal(alice.view.profile.entries.length,1);
+    assert.equal((await call({},"/profile/clear",{expectedRevision:revision,consent:true})).status,401);
+    assert.equal((await call(a.headers,"/profile/clear",{expectedRevision:revision,consent:false})).status,400);
+    assert.equal((await call(a.headers,"/profile/clear",{expectedRevision:revision,targetOwnerId:b.principal.id,consent:true})).status,400);
+    assert.equal((await call(a.headers,"/profile/clear",{expectedRevision:revision-1,consent:true})).status,409);
+    const cleared=await call(a.headers,"/profile/clear",{expectedRevision:revision,consent:true});
+    assert.equal(cleared.status,200);
+    assert.deepEqual(await cleared.json(),{ownerId:a.principal.id,profile:{revision:revision+1,entries:[]}});
+    assert.equal((await call(a.headers,"/profile/clear",{expectedRevision:revision,consent:true})).status,409);
+    const recovered=(await (await call(a.headers,sessionPath)).json()).view;
+    assert.deepEqual(recovered.session,alice.view.session,"keep original answers and historical receipt");
+    assert.notEqual(recovered.reviewHash,alice.view.reviewHash,"pre-clear reviews cannot silently reauthorize preferences");
+    const replay=await call(a.headers,sessionPath+"/commands",alice.confirmation);
+    assert.equal(replay.status,200);
+    assert.deepEqual((await replay.json()).view.profile.entries,[]);
+    assert.deepEqual((await(await call(b.headers,"/profile")).json()).profile,bob.view.profile);
+    assert.equal(modelCalls,0);
+  }finally{host.closeAllConnections();await new Promise<void>(r=>host.close(()=>r()));await rm(dir,{recursive:true,force:true});}
+});

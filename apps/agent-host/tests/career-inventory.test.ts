@@ -109,3 +109,43 @@ test("concurrent drafts cannot overwrite each other; changed sources keep histor
     assert.equal((await space.get(k,access))?.session.source.fingerprint,changed.fingerprint);
   } finally {await rm(dir,{recursive:true,force:true});}
 });
+
+test("inventory clear persists across reopen, and stale pending review cannot reenable withdrawn preferences",async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-inventory-clear-reopen-"));
+  try {
+    const ownerId=randomUUID(), access=async()=>true;
+    let space=new InventoryWorkspace(new OwnedStore(dir,ownerId));
+    const source=makeInventorySource({documentId:"clear-reopen-doc",resumeId:"view",groups:[]});
+    const key=inventoryKey(source);
+    let view=await space.start(source,access);
+    const command=(op:Record<string,unknown>)=>({
+      ...op,expectedRevision:view.session.revision,commandId:randomUUID(),fingerprint:source.fingerprint,
+    });
+    async function act(op:Record<string,unknown>){view=await space.command(key,command(op),access);}
+    async function buildReview(text:string){
+      for(const target of ["baseline","current","new","style","like","atmosphere","avoid"])await act({kind:"skip",target});
+      await act({kind:"answer",target:"redline",text,uses:["jd"],matchTerm:"驻场"});
+      await act({kind:"review"});
+    }
+    await buildReview("隔离测试：不接受长期驻场");
+    await act({kind:"confirm",selected:view.session.answers.map(a=>a.id),reviewHash:view.reviewHash});
+    assert.equal(inventoryJobSignals(view.profile,"岗位要求：需长期驻场")[0]?.state,"conflict");
+    await act({kind:"again"});
+    await buildReview("隔离测试：偏好远程工作");
+    const priorProfileRevision=view.profile.revision;
+    const stale=command({kind:"confirm",selected:view.session.answers.map(a=>a.id),reviewHash:view.reviewHash});
+    await assert.rejects(space.clearProfile(priorProfileRevision,async()=>false),/inventory_access_revoked/);
+    assert.equal((await space.profile(access)).entries.length,1);
+    await space.clearProfile(priorProfileRevision,access);
+    space=new InventoryWorkspace(new OwnedStore(dir,ownerId));
+    const fresh=(await space.get(key,access))!;
+    assert.deepEqual(fresh.session,JSON.parse(JSON.stringify(view.session)),"the pending source review remains unchanged");
+    assert.deepEqual(fresh.profile,{revision:priorProfileRevision+1,entries:[]});
+    assert.deepEqual(inventoryJobSignals(fresh.profile,"岗位要求：需长期驻场"),[]);
+    await assert.rejects(space.command(key,stale,access),/inventory_review_changed/);
+    assert.deepEqual(await space.profile(access),fresh.profile);
+    view=fresh;
+    await act({kind:"confirm",selected:view.session.answers.map(a=>a.id),reviewHash:view.reviewHash});
+    assert.deepEqual(view.profile.entries.map(row=>row.quote),["隔离测试：偏好远程工作"]);
+  } finally {await rm(dir,{recursive:true,force:true});}
+});

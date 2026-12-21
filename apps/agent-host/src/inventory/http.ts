@@ -14,6 +14,10 @@ export async function handleInventory(req:IncomingMessage,res:ServerResponse,pat
     if(!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"]??"")) return send(res,415,{error:"json_required"});
     if(suffix==="/start") return send(res,200,{ownerId,view:await space.start(await read(req,4*1024*1024),access)});
     if(m?.[2]) return send(res,200,{ownerId,view:await space.command(m[1]!,await read(req,140000),access)});
+    if(suffix==="/profile/clear") {
+      const c=z.object({expectedRevision:z.number().int().nonnegative(),consent:z.literal(true)}).strict().parse(await read(req,2048));
+      return send(res,200,{ownerId,profile:await space.clearProfile(c.expectedRevision,access)});
+    }
     if(suffix==="/profile/forget"){const c=z.object({id:z.string().uuid(),revision:z.number().int().nonnegative()}).strict().parse(await read(req,2048));
       return send(res,200,{ownerId,profile:await space.forget(c.id,c.revision,access)});}
   }

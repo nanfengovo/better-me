@@ -28,6 +28,9 @@ export const inventoryClient={
     ...action,expectedRevision:v.session.revision,fingerprint:v.session.source.fingerprint,commandId:options?.commandId??crypto.randomUUID(),
   },options?.signal)).view;},
   async profile(signal?:AbortSignal){return (await call("/profile",z.object({profile:InventoryProfileSchema}),undefined,signal)).profile;},
+  async clearProfile(expectedRevision:number,signal?:AbortSignal){
+    return (await call("/profile/clear",z.object({profile:InventoryProfileSchema}),{expectedRevision,consent:true},signal)).profile;
+  },
   async forget(id:string,revision:number,signal?:AbortSignal){return (await call("/profile/forget",z.object({profile:InventoryProfileSchema}),{id,revision},signal)).profile;},
 };
 
