@@ -1,6 +1,6 @@
 import { downloadResumeMarkdown } from "../lib/resume-markdown-download";
 import { useUiPreferences } from "../lib/ui-preferences";
-import { memo, useState, useRef, useLayoutEffect, useEffect, useCallback, useId, useMemo, useDeferredValue } from "react";
+import { lazy, memo, Suspense, useState, useRef, useLayoutEffect, useEffect, useCallback, useId, useMemo, useDeferredValue } from "react";
 import { getResumeLayout, projectResume, projectedResumeToMarkdown, projectedResumeToRenderCvYaml, resolveResumeTheme, type FactBase, type ProjectedResume, type ResumeLayout, type ResumeView } from "@better-me/core";
 import { buildEnglishAtsChecklist } from "../lib/ats-diagnostics";
 import { isAtsEnglishPreset } from "../lib/ats-english-preset";
@@ -45,6 +45,7 @@ type Props = {
 };
 
 const FOLLOW_PREFERENCE_KEY = "betterme.preview.follow.v1";
+const ResumeInteractiveStage3D = lazy(() => import("./ResumeInteractiveStage3D"));
 
 export function toAtsPlainText(markdown: string): string {
   return markdown
@@ -63,7 +64,7 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
   const { t, locale } = useUiPreferences();
   const printHint = t("在打印窗口选择「另存为 PDF」。如果预览出现日期、标题或网址，请关闭「页眉和页脚」（Chrome：更多设置），并逐页检查。", "Choose Save as PDF in the print dialog. If a date, title or URL appears, turn off Headers and footers (Chrome: More settings) and check each page.");
 
-  const [previewMode, setPreviewMode] = useState<"visual" | "ats">("visual");
+  const [previewMode, setPreviewMode] = useState<"visual" | "interactive" | "ats">("visual");
   const [showPageBreaks, setShowPageBreaks] = useState(true);
   const [pageCount, setPageCount] = useState(1);
   const [exactPages, setExactPages] = useState(1);
@@ -790,7 +791,24 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
           </div>
         </div>
       )}
-      {previewMode === "ats" && atsSnapshot ? (
+      {previewMode === "interactive" ? (
+        <Suspense
+          fallback={
+            <div className="bm-ats-view" role="status">
+              <div className="bm-ats-sheet" style={{ padding: 24, textAlign: "center", fontSize: 13 }}>
+                {t("正在载入 3D 空间交互展台…", "Loading 3D interactive stage…")}
+              </div>
+            </div>
+          }
+        >
+          <ResumeInteractiveStage3D
+            resume={resume}
+            view={view}
+            factBase={factBase}
+            onSelectAnchor={onSelectAnchor}
+          />
+        </Suspense>
+      ) : previewMode === "ats" && atsSnapshot ? (
         <div className="bm-ats-view" role="region" aria-label={t("ATS 纯文本解析视角", "ATS plain-text parser view")}>
           <div className="bm-ats-sheet">
             <div className="bm-ats-header">
@@ -889,7 +907,11 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
         <div className="preview-display-controls">
           <SegmentedControl
             value={previewMode}
-            options={[{ value: "visual", label: t("视觉", "Visual") }, { value: "ats", label: t("ATS 解析", "ATS parser") }]}
+            options={[
+              { value: "visual", label: t("视觉", "Visual") },
+              { value: "interactive", label: t("3D 交互", "3D Interactive") },
+              { value: "ats", label: t("ATS 解析", "ATS parser") },
+            ]}
             onChange={setPreviewMode}
             ariaLabel={t("预览视角切换", "Preview perspective")}
           />
@@ -900,7 +922,13 @@ export const ResumePreview = memo(function ResumePreview({ resume, onTemplateCha
             {(view || resume.profile.avatarUrl) && <Button variant="ghost" size="xs" onClick={toggleAvatar} disabled={isAts} aria-pressed={!isAts && showAvatar} title={t("切换并保存照片显示偏好", "Toggle and save photo visibility")}><User size={13} /><span>{isAts ? t("ATS 无照片", "ATS · no photo") : showAvatar ? t("照片：显示", "Photo: shown") : t("照片：隐藏", "Photo: hidden")}</span></Button>}
           </>}
         </div>
-        <span id={panHelpId} className="preview-pan-help">{previewMode === "ats" ? t("未核实指标已安全过滤", "Unverified metrics filtered") : t("点击纸张定位 · 空格拖动", "Click to edit · Space + drag")}</span>
+        <span id={panHelpId} className="preview-pan-help">
+          {previewMode === "ats"
+            ? t("未核实指标已安全过滤", "Unverified metrics filtered")
+            : previewMode === "interactive"
+              ? t("悬停 3D 视差 · 点击技能筛选 · 作品支持 2× 超高清预览", "Hover for 3D parallax · Filter skills · 2× HD link previews")
+              : t("点击纸张定位 · 空格拖动", "Click to edit · Space + drag")}
+        </span>
       </div>
     </section>
   );

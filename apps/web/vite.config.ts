@@ -13,6 +13,7 @@ import { atlasDevIndexPlugin } from "./server/atlas-dev-index";
 import { agentHostDevPlugin } from "./server/agent-host-dev";
 import { cesiumAssetsPlugin } from "./server/cesium-assets";
 import { localAgentArtPlugin } from "./server/local-agent-art";
+import { portfolioPreviewPlugin } from "./server/portfolio-preview";
 
 const SIMPLE_ICONS_VIRTUAL_QUERY = "virtual:simple-icons?";
 const SIMPLE_ICONS_RESOLVED_PREFIX = "\0virtual:simple-icons?";
@@ -109,7 +110,7 @@ const trustedDevProxyOrigins = new Set([...trustedLocalDevOrigins, ...trustedHtt
 const devProxyAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
 
 export default defineConfig({
-  plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), localAgentArtPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), mapTileCachePlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
+  plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), localAgentArtPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), mapTileCachePlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin(), portfolioPreviewPlugin()],
   optimizeDeps: {
     exclude: [
       "simple-icons",
