@@ -1,0 +1,120 @@
+{
+  "version": "1.6.0",
+  "capturedAt": "2026-12-22T09:46:03.881Z",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "mobileViewport": {
+    "width": 390,
+    "height": 844
+  },
+  "syntheticAccountOnly": true,
+  "consoleErrorCount": 0,
+  "assets": {
+    "00-login-showcase.png": {
+      "bytes": 944612,
+      "sha256": "29ff479cf487755c38f232d9940da2c1647195a11eff70dce4e5d9d84817f5a8"
+    },
+    "01-resume-studio-light.png": {
+      "bytes": 371517,
+      "sha256": "7dcf2c8ca66d0a515808ba52730fa69f88c8665e3d137e6591ccd95753ddbbed"
+    },
+    "02-resume-studio-dark.png": {
+      "bytes": 402963,
+      "sha256": "d803bad348e2a382a3e7d3387ecdd92da87f2917615c02eeb6e3651842bf85ae"
+    },
+    "03-signature-template-swiss.png": {
+      "bytes": 333006,
+      "sha256": "5a14cba70b5dbb019572b5fae5489d77f3c545535e5e728343f1351b95dfbc3c"
+    },
+    "04-signature-template-seal.png": {
+      "bytes": 316768,
+      "sha256": "caab6c69bc97fc7f9d675afee94abddfd01fbbfcae40f95c8e68459a9f811ebf"
+    },
+    "04b-signature-template-blueprint.png": {
+      "bytes": 320219,
+      "sha256": "e17aa8d96b5092e03a6b304cdb3d33349dc7332eb98f1dac88709e789fe3abee"
+    },
+    "04c-signature-template-bento.png": {
+      "bytes": 327727,
+      "sha256": "16c1abea3198115ee46ef206d1f8e209307650991a6f5e85cc874549f526bd72"
+    },
+    "05-resume-interactive-3d.png": {
+      "bytes": 527128,
+      "sha256": "05fc6bec9d99210d8a16bcadfbffe50f078c93efe8bbb8a0d8a02d4d0a579293"
+    },
+    "05b-ats-parser.png": {
+      "bytes": 328680,
+      "sha256": "37511b3ef2d32d269732a20cd826004845f5c41753b7881393c3b1e988ca62ed"
+    },
+    "06-today-hub.png": {
+      "bytes": 660499,
+      "sha256": "cf1257ebd1ee4d36696759bcf6bea59f8c0214ce37d5e683652e07cb9dfeb5fe"
+    },
+    "07-atlas-globe-light.png": {
+      "bytes": 553810,
+      "sha256": "38927c9b4900c0d5a668b20500aa56de0372f21bd70730d68c343aabebff9f72"
+    },
+    "07b-atlas-globe-dark.png": {
+      "bytes": 579632,
+      "sha256": "d55fb8c20f60b0bdda997d69d21c494641b53f6418926f656191b1001e43ed32"
+    },
+    "11-ai-advisor.png": {
+      "bytes": 148094,
+      "sha256": "2c7d53e7f5d60449769c6e59d17faf6e2db230e36f277c5e1972006770f92706"
+    },
+    "11b-memory-nebula.png": {
+      "bytes": 505566,
+      "sha256": "93b81751137a68c8090c89e6c7014bfe4b112dfada445be24083c1d3e7ce0e7a"
+    },
+    "11c-agent-cove-3d.png": {
+      "bytes": 603893,
+      "sha256": "eb30f037a2095634febe2a051fc1d197adccdab6e3d423c2e74a141231d69c7e"
+    },
+    "12-knowledge-hub.png": {
+      "bytes": 242001,
+      "sha256": "cd82c9febec7a456eedb87c6f3d091d6ef2dee96e191d38c68840b98ffc7a0db"
+    },
+    "13-autopilot-studio.png": {
+      "bytes": 419406,
+      "sha256": "8a55200e1cb91bd40cdded63c819d5432cbc1d9892ca533515bc500bb6521a15"
+    },
+    "14b-settings-mcp.png": {
+      "bytes": 433970,
+      "sha256": "7928fc2c25e540b57fcac858c4141414d50bc154f41be8656ee9e08b8ee77fe5"
+    },
+    "14d-dynamic-island.png": {
+      "bytes": 520982,
+      "sha256": "39f16ab971995a7519a155a26282c7a4fb079cacee00f998b58f3a148bead63f"
+    },
+    "15-mobile-atlas.png": {
+      "bytes": 118500,
+      "sha256": "cd87725ec4565ff578d9753e35a4de4a97f81e6b5549f43d0d22ffa67604235c"
+    },
+    "16-mobile-resume.png": {
+      "bytes": 132491,
+      "sha256": "f287e43ffddd17d4ffa7a04d58befb67cb108255f53bba8076adc77928f2341e"
+    },
+    "betterme-v1.6.0-walkthrough.webm": {
+      "bytes": 472063,
+      "sha256": "ff40f77f3c310f894483a493628273d0afd6a205145d66ae2ddf773ee843b0ce"
+    },
+    "showcase-atlas-bento-3d.gif": {
+      "bytes": 151809,
+      "sha256": "9a91d79db08b28d908913dcc20110ddf1bfacd2a0cfadac71ef7d1f26bb47301"
+    },
+    "showcase-desktop-agent-os.gif": {
+      "bytes": 1453444,
+      "sha256": "4e515b588ab973985c88df9d5b40867d15521be5cb0e2e452bbde21d71a8a621"
+    },
+    "showcase-overview.gif": {
+      "bytes": 1070453,
+      "sha256": "765fed27784b6552c90573a1e3ac9fb0ec9d6161cf3be5299de1662ebce09794"
+    },
+    "showcase-resume-3d-templates.gif": {
+      "bytes": 1290481,
+      "sha256": "72fd79e83d5ce9943b2b801e83670e9a39038c620d72a82377827949ba56b13f"
+    }
+  }
+}
