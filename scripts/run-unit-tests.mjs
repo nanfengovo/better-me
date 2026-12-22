@@ -18,7 +18,15 @@ export const unitTestPatterns = [
   "apps/web/tests/**/*.test.tsx",
 ];
 export const pdfParserTest = "apps/agent-host/tests/learning-pdf.test.ts";
-const studioCommitteeHttpTest = "apps/web/tests/studio-committee-http.test.ts";
+const studioPrivacyTests = [
+  "apps/agent-host/tests/career-studio-privacy-local.test.ts",
+  "apps/agent-host/tests/career-studio-privacy-local-lifecycle.test.ts",
+  "apps/agent-host/tests/career-studio-privacy-local-recovery.test.ts",
+];
+const studioCommitteeHttpTests = [
+  "apps/agent-host/tests/studio-committee-http.test.ts",
+  "apps/web/tests/studio-committee-http.test.ts",
+];
 export const isolatedBrowserTests = Object.freeze([
   "apps/web/tests/resume-responsive.test.ts",
   "apps/web/tests/resume-workspace-height.test.ts",
@@ -49,12 +57,20 @@ function parseShard(value) {
 export function planUnitTests(files, shard) {
   if (!files.includes(pdfParserTest)) throw new Error("Missing bounded PDF parser regression");
   if (isolatedBrowserTests.some(file => !files.includes(file))) throw new Error("Missing isolated Chromium regression");
-  if (!files.includes(studioCommitteeHttpTest)) throw new Error("Missing isolated Studio Committee HTTP regression");
+  if (studioCommitteeHttpTests.some(file => !files.includes(file))) throw new Error("Missing isolated Studio Committee HTTP regression");
+  if (studioPrivacyTests.some(file => !files.includes(file))) throw new Error("Missing isolated Studio privacy regression");
   const { index, count } = parseShard(shard);
   const isolated = new Set([pdfParserTest, ...isolatedBrowserTests]);
-  const remaining = files.filter(file => !isolated.has(file));
+  // Keep the existing file-to-shard assignment stable. The original privacy
+  // suite's position owns its first partition; place the two extracted files
+  // on successive shards rather than shifting every subsequent test file.
+  const remaining = files.filter(file => !isolated.has(file) && !studioPrivacyTests.slice(1).includes(file));
+  const privacyOffset = remaining.indexOf(studioPrivacyTests[0]);
   const selected = remaining.filter((_, offset) => offset % count === index - 1);
-  if (!selected.some(file => file !== studioCommitteeHttpTest)) throw new Error("Selected unit-test shard has no files");
+  selected.push(...studioPrivacyTests.slice(1).filter((_, offset) => (privacyOffset + offset + 1) % count === index - 1));
+  const studioTest = file => studioCommitteeHttpTests.includes(file) || studioPrivacyTests.includes(file);
+  const selectedStudio = selected.filter(studioTest);
+  if (!selected.some(file => !studioTest(file))) throw new Error("Selected unit-test shard has no files");
   // Exercise the real parser with its unchanged 20-second production limit,
   // before parallel UI/HTTP fixtures can starve worker startup on Windows.
   return [
@@ -64,12 +80,12 @@ export function planUnitTests(files, shard) {
       { name: "Chromium layout and browser continuation (isolated)", concurrency: 1, files: [...isolatedBrowserTests] },
     ] : []),
     // Real loopback HTTP, task polling, and durable evidence IO keep the production
-    // deadlines. Run without a competing worker but keep it in its original shard.
-    ...(selected.includes(studioCommitteeHttpTest) ? [
-      { name: "Studio Committee HTTP (isolated)", concurrency: 1, files: [studioCommitteeHttpTest] },
+    // deadlines. Run without a competing worker; keep original files in their original shards.
+    ...(selectedStudio.length ? [
+      { name: "Studio Committee HTTP and privacy (isolated)", concurrency: 1, files: selectedStudio },
     ] : []),
     { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: count > 1 ? 2 : 4,
-      files: selected.filter(file => file !== studioCommitteeHttpTest) },
+      files: selected.filter(file => !studioTest(file)) },
   ];
 }
 
@@ -94,12 +110,13 @@ export function runUnitTests(root, spawn = spawnSync, shard) {
 const slowWindowsFiles = new Set([
   "apps/agent-host/tests/agent-task-kernel.test.ts",
   "apps/agent-host/tests/career-studio-architecture-publication.test.ts",
-  "apps/agent-host/tests/career-studio-privacy-local.test.ts",
+  ...studioPrivacyTests,
   "apps/agent-host/tests/career-studio-service.test.ts",
   "apps/agent-host/tests/chat-investigation-kernel.test.ts",
   "apps/agent-host/tests/free-chat-task.test.ts",
   "apps/agent-host/tests/project-understanding-task.test.ts",
   "apps/agent-host/tests/studio-committee-task.test.ts",
+  "apps/agent-host/tests/studio-committee-http.test.ts",
   "apps/web/tests/atlas-workspace.test.tsx",
   "apps/web/tests/studio-committee-http.test.ts",
 ]);
