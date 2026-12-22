@@ -254,7 +254,7 @@ test("receipt storage failure rolls back the reviewed decision and permits the e
   const command = await reviewed(app, await pair(repo)), before = await repo.backup(); const inspector = new DatabaseSync(path);
   try {
     inspector.exec("CREATE TRIGGER synthetic_merge_receipt_failure BEFORE INSERT ON receipts WHEN NEW.tool='jobs.merge' BEGIN SELECT RAISE(ABORT,'synthetic-failure'); END;");
-    await error(app, "jobs.merge", command, "invalid-input", "atomic-retry"); assert.deepEqual(await repo.backup(), before);
+    await error(app, "jobs.merge", command, "internal-error", "atomic-retry"); assert.deepEqual(await repo.backup(), before);
     inspector.exec("DROP TRIGGER synthetic_merge_receipt_failure;");
     const restarted = createJobApplication({ repository: repo, now: () => AT });
     try { const receipt = ReconciliationReceiptSchema.parse(await execute(restarted, "jobs.merge", command, "atomic-retry")); assert.equal(receipt.revision, before.dataset.revision + 1); }

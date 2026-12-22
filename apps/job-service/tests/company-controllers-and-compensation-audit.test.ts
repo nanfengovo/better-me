@@ -353,7 +353,7 @@ test("compensation audit HTTP routes work end-to-end, pre-audit snapshot re-impo
   const repo = openJobRepository(dbPath, { now: () => AT });
   await ingest(repo, "seed");
   const preAuditSnapshot = await repo.readSnapshot();
-  const app = await createJobApplication({ repository: repo, now: () => AT });
+  const app = await createJobApplication({ repository: repo, now: () => AT, backgroundEnrichment: false });
   const token = "synthetic-comp-audit-http-token-1234567890";
   const origin = "http://localhost:5173";
   const server = createJobHttpServer({ registry: app.registry, token, allowedOrigins: [origin], port: 0 });
@@ -372,7 +372,7 @@ test("compensation audit HTTP routes work end-to-end, pre-audit snapshot re-impo
     const previewRes = await fetch(`${url}/api/v1/compensations/audit/preview`, {
       method: "POST", headers, body: JSON.stringify({ jobId: job.id, compensationId: compId, expectedRevision: preAuditSnapshot.revision, proposal }),
     });
-    assert.equal(previewRes.status, 200);
+    assert.equal(previewRes.status, 200, await previewRes.clone().text());
     const previewBody = await previewRes.json() as { value: CompensationAuditPreview };
     assert.equal(previewBody.value.normalized.cnyAnnual?.min, 450000);
 

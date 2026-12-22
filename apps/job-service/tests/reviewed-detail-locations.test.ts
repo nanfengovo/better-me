@@ -435,7 +435,8 @@ test("office confirmation is permanently invalidated on address A to B to A and 
 
 for (const [version, makeCapture] of [["V1 JSON-LD", disclosure], ["V2 visible", visibleDisclosure]] as const) test(`authenticated HTTP preview/import exposes the ${version} same-index address flow and preserves JD`, async () => {
   const repo = openJobRepository(":memory:", { now: () => NOW }); const target = await seed(repo);
-  const app = createJobApplication({ repository: repo, now: () => NOW });
+  // This fixture verifies an unchanged revision; the backfill race is covered explicitly below.
+  const app = createJobApplication({ repository: repo, now: () => NOW, backgroundEnrichment: false });
   const token = "synthetic-detail-locations-token-0123456789", origin = "http://synthetic-atlas.invalid";
   const server = createJobHttpServer({ registry: app.registry, token, allowedOrigins: [origin], port: 0 }); const { url } = await server.listen();
   const request = async (path: string, value: unknown, key?: string, authorized = true) => {
@@ -445,7 +446,7 @@ for (const [version, makeCapture] of [["V1 JSON-LD", disclosure], ["V2 visible",
   try {
     const before = await repo.readSnapshot(); const input = { ...target, expectedRevision: before.revision, capture: makeCapture() };
     assert.equal((await request("jobs/detail-locations/preview", input, undefined, false)).status, 401);
-    const preview = await request("jobs/detail-locations/preview", input); assert.equal(preview.status, 200); assert.equal(preview.data.ok, true);
+    const preview = await request("jobs/detail-locations/preview", input); assert.equal(preview.status, 200, JSON.stringify(preview.data)); assert.equal(preview.data.ok, true);
     assert.deepEqual(await repo.readSnapshot(), before);
     const command = { ...input, reviewed: true, previewFingerprint: preview.data.value.previewFingerprint };
     const first = await request("jobs/detail-locations/import", command, "http-detail"); assert.equal(first.status, 200); assert.equal(first.data.value.counts.newJobs, 0);
@@ -457,4 +458,34 @@ for (const [version, makeCapture] of [["V1 JSON-LD", disclosure], ["V2 visible",
     assert.equal(storedLocation.evidence[0]!.quote, input.capture.locations[0]!.evidence.quote);
     assert.equal("kind" in storedLocation.evidence[0]!, false);
   } finally { await app.shutdown(); await server.close(); repo.close(); }
+});
+
+test("an intervening historical area backfill rejects a stale address preview until it is refreshed", async () => {
+  const repository = openJobRepository(":memory:", { now: () => NOW });
+  const app = createJobApplication({ repository, now: () => NOW, backgroundEnrichment: false });
+  const token = "synthetic-detail-backfill-token-0123456789", origin = "http://synthetic-atlas.invalid";
+  const server = createJobHttpServer({ registry: app.registry, token, allowedOrigins: [origin], port: 0 });
+  const { url } = await server.listen();
+  try {
+    const target = await seed(repository);
+    const before = await repository.readSnapshot();
+    assert.ok(repository.backfillAreas({ preview: true }).changed > 0, "The original Shanghai seed is eligible for a real write");
+    assert.deepEqual(await repository.readSnapshot(), before);
+    const applied = repository.backfillAreas();
+    assert.ok(applied.changed > 0);
+    const latest = await repository.readSnapshot();
+    assert.equal(latest.revision, before.revision + 1);
+    const preview = (expectedRevision: number) => fetch(`${url}/api/v1/jobs/detail-locations/preview`, {
+      method: "POST",
+      headers: { Origin: origin, Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ ...target, expectedRevision, capture: disclosure() }),
+    });
+    const stale = await preview(before.revision);
+    assert.equal(stale.status, 409);
+    assert.equal((await stale.json() as { error: { code: string } }).error.code, "stale-version");
+    const fresh = await preview(latest.revision);
+    assert.equal(fresh.status, 200, await fresh.clone().text());
+    assert.equal((await fresh.json() as { ok: boolean }).ok, true);
+    assert.deepEqual(await repository.readSnapshot(), latest, "Neither preview writes job or address data");
+  } finally { await app.shutdown(); await server.close(); repository.close(); }
 });
