@@ -157,10 +157,17 @@ jobs:
     needs: [resolve, build]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+      - name: Download the main build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          pattern: betterme-pages-*
-          path: branch-builds
+          name: betterme-pages-main
+          path: branch-builds/betterme-pages-main
+      - name: Download the Agent OS preview when selected
+        if: contains(fromJSON(needs.resolve.outputs.builds).*.branch, 'agent-os')
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: betterme-pages-agent-os
+          path: branch-builds/betterme-pages-agent-os
       - name: Mount the preview at /agent-os
         env:
           SELECTED_BUILDS: ${{ needs.resolve.outputs.builds }}
