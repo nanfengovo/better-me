@@ -17,6 +17,7 @@ import {
   type CareerLayoutAdoptionContext, type CareerLayoutAdoptionReceipt, type CareerLayoutModelAdapter, type CareerLayoutSelectionReview,
 } from "../lib/career-studio-layout";
 import "./resume-paper.css";
+import "./resume-signature-templates.css";
 import "./CareerLayoutPanel.css";
 
 export interface CareerLayoutFinalExportRequest extends FinalLayoutExportContext {

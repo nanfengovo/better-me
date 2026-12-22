@@ -216,3 +216,17 @@ test("required attribution survives all chapter visibility and stays outside fac
   }
   assert.deepEqual(resume, original);
 });
+
+
+test("signature template distinguishes short target roles from prose competencies without changing facts", () => {
+  const resume = createResume();
+  resume.profile.targetRoles = ["C# 软件工程师"];
+  resume.profile.traits = ["具备智能制造软件开发经验，参与项目研发。", "后端开发：ASP.NET Core 与 ABP。"];
+  const before = structuredClone(resume);
+  const markup = render(resume, "ivory-executive");
+  assert.match(markup, /data-summary-part="target-roles"[^>]*><h2>目标方向<\/h2><ul class="resume-keywords">/);
+  assert.match(markup, /data-summary-part="traits"[^>]*><h2>核心优势与专长<\/h2><ul class="resume-keywords" data-prose="true">/);
+  assert.deepEqual(resume, before);
+  resume.profile.traits = ["系统架构", "高并发", "团队协作"];
+  assert.match(render(resume, "ivory-executive"), /data-summary-part="traits"[^>]*><h2>核心优势与专长<\/h2><ul class="resume-keywords">/);
+});

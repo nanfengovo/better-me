@@ -6,6 +6,7 @@ import { useUiPreferences, type UiLocale } from "../lib/ui-preferences";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import {
   RESUME_TEMPLATES,
+  SIGNATURE_TEMPLATE_IDS,
   TEMPLATE_SOURCES,
   getResumeTemplate,
   getTemplateUiMetadata,
@@ -16,7 +17,7 @@ import { TemplateThumbnail } from "./TemplateThumbnail";
 import "./template-gallery.css";
 import "./resume-template-picker.css";
 
-type LayoutCategory = "all" | "single" | "two-column" | "rail" | "ats" | "compact" | "serif";
+type LayoutCategory = "all" | "signature" | "single" | "two-column" | "rail" | "ats" | "compact" | "serif";
 
 interface TemplateDescriptor {
   id: ResumeTemplateId;
@@ -41,6 +42,9 @@ function classifyLayout(
   enDescription: string,
   t: (zh: string, en: string) => string,
 ): { layoutType: Exclude<LayoutCategory, "all" | "serif">; layoutLabel: string } {
+  if (SIGNATURE_TEMPLATE_IDS.has(id)) {
+    return { layoutType: "signature", layoutLabel: t("特色创意", "Signature") };
+  }
   const combined = `${id} ${tag} ${description} ${enDescription}`.toLowerCase();
   if (/(?:en-ats|\bats\b|纯文本|engineeringresumes|sb2nov|harvard)/.test(combined)) {
     return { layoutType: "ats", layoutLabel: t("ATS 单栏", "ATS single") };
@@ -329,6 +333,7 @@ export function ResumeTemplatePicker({
 
   const layoutFilters: Array<{ id: LayoutCategory; label: string }> = [
     { id: "all", label: t("全部排版", "All layouts") },
+    { id: "signature", label: t("特色创意", "Signature") },
     { id: "single", label: t("经典单栏", "Single") },
     { id: "two-column", label: t("双栏", "Two-col") },
     { id: "rail", label: t("侧标 / 轨线", "Side rail") },

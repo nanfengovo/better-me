@@ -37,6 +37,18 @@ const QUICK_TEMPLATES = [
   { id: "en-ats", zh: "极简单栏 · ATS", en: "Minimal ATS", keywords: "ats plain minimal 极简 单栏" },
   { id: "clean-modern", zh: "现代专业", en: "Modern professional", keywords: "modern 现代 技术" },
   { id: "editorial", zh: "编辑部", en: "Editorial", keywords: "editorial 编辑 衬线" },
+  { id: "swiss-grid", zh: "瑞士网格", en: "Swiss grid", keywords: "swiss grid 瑞士 网格 特色 海报" },
+  { id: "bauhaus-poster", zh: "包豪斯", en: "Bauhaus", keywords: "bauhaus 包豪斯 几何 特色 创意" },
+  { id: "bento-studio", zh: "便当格", en: "Bento grid", keywords: "bento card 便当格 卡片 模块 特色" },
+  { id: "neo-brutalist", zh: "新粗野派", en: "Neo-brutalist", keywords: "brutal neo-brutalist 新粗野 先锋 特色" },
+  { id: "blueprint-spec", zh: "工程蓝图", en: "Blueprint", keywords: "blueprint cad 工程 蓝图 架构 特色" },
+  { id: "editorial-monograph", zh: "杂志专刊", en: "Monograph", keywords: "monograph magazine 杂志 专刊 刊物 特色" },
+  { id: "vermilion-seal", zh: "朱砂印", en: "Vermilion seal", keywords: "seal vermilion 朱砂 印章 宣纸 东方 国风 特色" },
+  { id: "industrial-rams", zh: "工业极简", en: "Industrial minimal", keywords: "rams braun industrial 工业 极简 博朗 特色" },
+  { id: "tufte-margin", zh: "学术边注", en: "Margin notes", keywords: "tufte margin academic 学术 边注 科研 数据 特色" },
+  { id: "olympic-spectrum", zh: "奥运色谱", en: "Spectrum grid", keywords: "olympic spectrum aicher 奥运 色谱 彩色 运营 特色" },
+  { id: "ivory-executive", zh: "象牙行政", en: "Ivory executive", keywords: "ivory executive finance 象牙 行政 高管 金融 咨询 特色" },
+  { id: "instrument-panel", zh: "仪表面板", en: "Instrument panel", keywords: "instrument console synth 仪表 面板 硬件 键帽 特色" },
   { id: "rendercv-engineeringresumes", zh: "RenderCV · Engineering", en: "RenderCV · Engineering", keywords: "rendercv engineering 工程师" },
 ] as const;
 

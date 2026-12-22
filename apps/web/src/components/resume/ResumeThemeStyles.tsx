@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BUILTIN_ORIGINAL_TEMPLATE_IDS } from "../template-catalog";
 import { JSONRESUME_COMMUNITY_TEMPLATES } from "../templates/jsonresume-community-catalog";
 
 export type ResumeThemeFamily =
@@ -14,15 +15,6 @@ export type ResumeThemeFamily =
   | "cc-community-themes"
   | "deedy-theme"
   | "rickosborne-theme";
-
-const BUILTIN_ORIGINAL_IDS = new Set([
-  "zh-classic",
-  "en-ats",
-  "clean-modern",
-  "editorial",
-  "sidebar",
-  "compact",
-]);
 
 const JSONRESUME_COMMUNITY_IDS = new Set<string>(JSONRESUME_COMMUNITY_TEMPLATES.map((template) => template.id));
 
@@ -49,7 +41,7 @@ const pendingFamilyLoads = new Map<ResumeThemeFamily, Promise<string | null>>();
  * for built-in BetterMe templates styled solely by `resume-paper.css`.
  */
 export function resolveResumeThemeFamily(templateId?: string): ResumeThemeFamily | null {
-  if (!templateId || BUILTIN_ORIGINAL_IDS.has(templateId)) return null;
+  if (!templateId || BUILTIN_ORIGINAL_TEMPLATE_IDS.has(templateId)) return null;
   if (templateId === "jsonresume-rickosborne") return "rickosborne-theme";
   if (templateId === "community-pandoc" || templateId === "community-mcc108") return "cc-community-themes";
   if (

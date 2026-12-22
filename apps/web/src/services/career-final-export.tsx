@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ResumeTemplate, resolveResumeTemplate } from "../components/ResumeTemplate";
+import { BUILTIN_ORIGINAL_TEMPLATE_IDS } from "../components/template-catalog";
 import { JSONRESUME_COMMUNITY_TEMPLATES } from "../components/templates/jsonresume-community-catalog";
 import type { CareerLayoutFinalExportRequest } from "../components/CareerLayoutPanel";
 import { projectedResumeToDocx } from "../lib/docx-export";
@@ -7,6 +8,7 @@ import { getResumePrintCss } from "../lib/resume-print";
 import { finalArtifactSha256, sameLayoutScope, type FinalLayoutExportArtifact, type LayoutScope } from "../lib/layout-compiler";
 import type { StudioRequest } from "./career-studio-client";
 import paperCss from "../components/resume-paper.css?raw";
+import signatureTemplatesCss from "../components/resume-signature-templates.css?raw";
 import themeCss from "../components/resume-themes.css?raw";
 
 const lazyTemplateStyles =
@@ -15,7 +17,6 @@ const lazyTemplateStyles =
     : undefined;
 
 const JSONRESUME_COMMUNITY_IDS = new Set<string>(JSONRESUME_COMMUNITY_TEMPLATES.map((t) => t.id));
-const BUILTIN_ORIGINAL_IDS = new Set<string>(["zh-classic", "en-ats", "clean-modern", "editorial", "sidebar", "compact"]);
 
 /**
  * Maps a resolved `templateId` to its single isolated stylesheet filename (or `null` for built-in
@@ -23,7 +24,7 @@ const BUILTIN_ORIGINAL_IDS = new Set<string>(["zh-classic", "en-ats", "clean-mod
  * license contamination (e.g. `CC BY-NC-SA 4.0` `rickosborne-theme.css` is NEVER injected into other exports).
  */
 export function resolveTemplateStylesheetFile(templateId: string): string | null {
-  if (BUILTIN_ORIGINAL_IDS.has(templateId)) return null;
+  if (BUILTIN_ORIGINAL_TEMPLATE_IDS.has(templateId)) return null;
   if (templateId === "jsonresume-rickosborne") return "rickosborne-theme.css";
   if (templateId === "community-pandoc" || templateId === "community-mcc108") return "cc-community-themes.css";
   if (templateId === "community-geekplux" || templateId === "community-resume-ng" || templateId === "community-liweitianux") {
@@ -106,6 +107,7 @@ export function createCareerFinalExporter(options: {
         paperCss,
         ...(selectedTemplateCss ? [selectedTemplateCss] : []),
         themeCss,
+        signatureTemplatesCss,
         getResumePrintCss(input.resume),
       ].join("\n");
       if (/<\/style/i.test(css)) throw new Error("打印样式无效，未导出。");

@@ -1,0 +1,2376 @@
+/* BetterMe Original Signature & Designer Series Templates — 12 distinctive editorial,
+   architectural, and industrial layouts built purely with local/system fonts, semantic
+   reading order, CSS counters, and print-safe A4 pagination. Zero external fonts,
+   images, or invented facts. */
+
+:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) {
+  --sig-paper: #ffffff;
+  --sig-ink: #1a1d21;
+  --sig-muted: #525964;
+  --sig-accent: var(--resume-accent);
+  --sig-soft: color-mix(in srgb, var(--sig-accent) 7%, var(--sig-paper));
+  --sig-rule: color-mix(in srgb, var(--sig-accent) 26%, var(--sig-paper));
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+  counter-reset: sig-sec;
+}
+
+:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+)[data-resume-theme] {
+  --sig-paper: var(--resume-paper);
+  --sig-ink: var(--resume-text);
+  --sig-muted: var(--resume-muted);
+  --sig-accent: var(--resume-accent);
+  --sig-soft: var(--resume-accent-soft);
+  --sig-rule: var(--resume-rule);
+}
+
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-swiss-grid .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-bauhaus-poster .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-bento-studio .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-editorial-monograph .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-vermilion-seal .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-industrial-rams .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-tufte-margin .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-olympic-spectrum .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-ivory-executive .resume-section h2,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-instrument-panel .resume-section h2 {
+  background-color: transparent;
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-neo-brutalist .resume-section h2 {
+  background-color: var(--sig-ink);
+  color: #ffffff;
+  border-color: var(--sig-ink);
+  border-left-color: var(--sig-accent);
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-blueprint-spec .resume-section h2 {
+  background-color: color-mix(in srgb, var(--sig-accent) 7%, var(--sig-paper));
+  border-color: var(--sig-rule);
+  border-left-color: var(--sig-accent);
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-blueprint-spec {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--sig-accent) 7.5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--sig-accent) 7.5%, transparent) 1px, transparent 1px);
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-bento-studio :is(.resume-identity, .resume-contact, .resume-summary .resume-section, .resume-section[data-section="skills"], .resume-experience) {
+  background-color: var(--sig-card);
+  border-color: var(--sig-rule);
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-bauhaus-poster .resume-identity {
+  background-color: color-mix(in srgb, var(--bauhaus-blue) 10%, var(--sig-paper));
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-bauhaus-poster .resume-contact {
+  background-color: var(--sig-paper);
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-neo-brutalist .resume-header {
+  background-color: color-mix(in srgb, #ffffff 68%, var(--sig-paper));
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-neo-brutalist .resume-experience {
+  background-color: color-mix(in srgb, #ffffff 78%, var(--sig-paper));
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-editorial-monograph .resume-summary {
+  background-color: color-mix(in srgb, var(--sig-accent) 4%, var(--sig-paper));
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-editorial-monograph .resume-keywords li,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-tufte-margin .resume-keywords li,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-ivory-executive .resume-keywords li {
+  background-color: transparent;
+  border-color: transparent;
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-instrument-panel :is(.resume-header, .resume-experience) {
+  background-color: color-mix(in srgb, #ffffff 68%, var(--sig-paper));
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-instrument-panel .resume-dates {
+  background-color: #23262b;
+  color: #f6f5f0;
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-instrument-panel .resume-keywords li {
+  background: linear-gradient(180deg, #ffffff 0%, color-mix(in srgb, var(--sig-paper) 90%, #d4d2c9) 100%);
+  border-color: color-mix(in srgb, var(--sig-ink) 26%, var(--sig-paper));
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-industrial-rams .resume-keywords li {
+  background-color: color-mix(in srgb, #ffffff 74%, var(--sig-paper));
+  border-color: color-mix(in srgb, var(--sig-ink) 22%, var(--sig-paper));
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-olympic-spectrum .resume-dates {
+  color: var(--sec-hue);
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-ivory-executive .resume-dates {
+  color: var(--exec-gold);
+}
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"].resume-template-vermilion-seal .resume-dates {
+  color: var(--sig-accent);
+}
+
+/* ==========================================================================
+   01. SWISS GRID — International Typographic Style
+   Asymmetric masthead, stark hairline rules, vermilion index column (01, 02…)
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-swiss-grid {
+  --sig-paper: #fcfcfa;
+  --sig-ink: #111214;
+  --sig-muted: #4b5058;
+  --sig-rule: #d5d7dc;
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-header {
+  grid-template-columns: minmax(0, 1.32fr) minmax(0, 0.88fr);
+  align-items: end;
+  gap: 14px 20px;
+  padding: 16px 0 18px;
+  border-top: 5px solid var(--sig-accent);
+  border-bottom: 2px solid var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr) 23mm;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  border: 1.5px solid var(--sig-ink);
+  border-radius: 0;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid h1 {
+  font-size: calc(var(--resume-name-size) * 1.18);
+  font-weight: 800;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-swiss-grid:lang(zh-CN) h1 {
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-headline {
+  margin-top: 9px;
+  color: var(--sig-accent);
+  font-size: 0.96em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid:lang(en) .resume-headline {
+  text-transform: uppercase;
+  font-size: 0.86em;
+  letter-spacing: 0.08em;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-contact {
+  align-self: end;
+  padding: 2px 0 2px 12px;
+  border-left: 2.5px solid var(--sig-accent);
+  color: var(--sig-muted);
+  font-size: 0.82em;
+  line-height: 1.62;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-links {
+  display: block;
+  margin-top: 3px;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-summary {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-section {
+  display: grid;
+  grid-template-columns: 31mm minmax(0, 1fr);
+  column-gap: 6mm;
+  align-items: start;
+  margin-top: calc(var(--resume-section-spacing) * 0.92);
+  padding-top: 10px;
+  border-top: 1px solid var(--sig-ink);
+  counter-increment: sig-sec;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-summary .resume-section:first-child {
+  margin-top: calc(var(--resume-section-spacing) * 0.88);
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-section h2 {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-heading-size) * 0.92);
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid:lang(en) .resume-section h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-section h2::before {
+  content: counter(sig-sec, decimal-leading-zero);
+  color: var(--sig-accent);
+  font-size: 1.62em;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-section h2::after {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-experience + .resume-experience {
+  margin-top: calc(var(--resume-section-spacing) * 0.72);
+  padding-top: calc(var(--resume-section-spacing) * 0.6);
+  border-top: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-experience-heading h3 {
+  color: var(--sig-ink);
+  font-weight: 750;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-dates {
+  color: var(--sig-ink);
+  font-weight: 650;
+  font-size: 0.8em;
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-claims {
+  padding-left: 1.15em;
+  list-style: square;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-claims li::marker {
+  color: var(--sig-accent);
+  font-size: 0.78em;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-keywords {
+  gap: 5px 6px;
+}
+.resume-sheet.resume-document.resume-template-swiss-grid[data-template="swiss-grid"] .resume-keywords li {
+  padding: 2px 7px;
+  border: 1px solid var(--sig-ink);
+  border-radius: 0;
+  background: transparent;
+  color: var(--sig-ink);
+  font-size: 0.9em;
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   02. BAUHAUS POSTER — Primary Geometry & Constructivist Balance
+   Color-block masthead (cobalt/red/mustard), alternating geometric chapter marks
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-bauhaus-poster {
+  --sig-paper: #faf8f2;
+  --sig-ink: #14171c;
+  --sig-muted: #4b525c;
+  --sig-rule: #14171c;
+  --bauhaus-red: #c9342b;
+  --bauhaus-yellow: #d99b18;
+  --bauhaus-blue: var(--sig-accent);
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-header {
+  position: relative;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.9fr);
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border: 2px solid var(--sig-ink);
+  border-radius: 0;
+  overflow: hidden;
+  background: var(--sig-paper);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 5px;
+  background: linear-gradient(
+    90deg,
+    var(--bauhaus-red) 0%,
+    var(--bauhaus-red) 28%,
+    var(--bauhaus-yellow) 28%,
+    var(--bauhaus-yellow) 62%,
+    var(--bauhaus-blue) 62%,
+    var(--bauhaus-blue) 100%
+  );
+  pointer-events: none;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.85fr) 24mm;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster[data-template="bauhaus-poster"] .resume-identity {
+  position: relative;
+  padding: 18px 18px 20px;
+  background-color: color-mix(in srgb, var(--bauhaus-blue) 10%, var(--sig-paper));
+  border-right: 2px solid var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-identity::before {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-bottom: 7px;
+  border-radius: 50%;
+  background: var(--bauhaus-red);
+  box-shadow: 16px 0 0 var(--bauhaus-yellow), 32px 0 0 var(--bauhaus-blue);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster h1 {
+  font-size: calc(var(--resume-name-size) * 1.06);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster:lang(zh-CN) h1 {
+  letter-spacing: 0.08em;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-headline {
+  margin-top: 8px;
+  color: var(--bauhaus-blue);
+  font-weight: 650;
+  font-size: 0.96em;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster[data-template="bauhaus-poster"] .resume-contact {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 15px 16px 19px;
+  color: var(--sig-ink);
+  font-size: 0.82em;
+  background-color: var(--sig-paper);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: stretch;
+  width: 24mm;
+  height: 100%;
+  min-height: 28mm;
+  border: 0;
+  border-left: 2px solid var(--sig-ink);
+  border-radius: 0;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.85);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-section {
+  counter-increment: sig-sec;
+  margin-top: calc(var(--resume-section-spacing) * 0.92);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster[data-template="bauhaus-poster"] .resume-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 0 0 5px;
+  border: 0;
+  border-bottom: 2px solid var(--sig-ink);
+  background: transparent;
+  color: var(--sig-ink);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster:lang(en) .resume-section h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-section h2::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  flex: none;
+  background: var(--bauhaus-blue);
+  border-radius: 0;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-section:nth-of-type(3n + 1) h2::before {
+  border-radius: 50%;
+  background: var(--bauhaus-red);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-section:nth-of-type(3n + 2) h2::before {
+  background: var(--bauhaus-yellow);
+  transform: rotate(45deg);
+  width: 7.5px;
+  height: 7.5px;
+  margin: 0 1px;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-section h2::after {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-experience {
+  padding-left: 11px;
+  border-left: 2.5px solid var(--bauhaus-blue);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-experience:nth-child(even) {
+  border-left-color: var(--bauhaus-red);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-experience-heading h3 {
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-dates {
+  padding: 1px 6px;
+  border: 1px solid var(--sig-ink);
+  color: var(--sig-ink);
+  font-weight: 600;
+  font-size: 0.78em;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-claims {
+  list-style: square;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-claims li::marker {
+  color: var(--bauhaus-blue);
+  font-size: 0.78em;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-keywords {
+  gap: 5px 6px;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster[data-template="bauhaus-poster"] .resume-keywords li {
+  padding: 2px 8px;
+  border: 1.5px solid var(--sig-ink);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--bauhaus-yellow) 16%, var(--sig-paper));
+  color: var(--sig-ink);
+  font-size: 0.88em;
+  font-weight: 600;
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster[data-template="bauhaus-poster"] .resume-keywords li:nth-child(3n + 1) {
+  background: color-mix(in srgb, var(--bauhaus-blue) 12%, var(--sig-paper));
+}
+.resume-sheet.resume-document.resume-template-bauhaus-poster[data-template="bauhaus-poster"] .resume-keywords li:nth-child(3n + 2) {
+  background: color-mix(in srgb, var(--bauhaus-red) 10%, var(--sig-paper));
+}
+
+/* ==========================================================================
+   03. BENTO STUDIO — Modular Digital-First Card Grid
+   Soft porcelain canvas, rounded white tiles, jade/accent hero card, pill tags
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-bento-studio {
+  --sig-paper: #eef2f5;
+  --sig-card: #ffffff;
+  --sig-ink: #172026;
+  --sig-muted: #52606d;
+  --sig-rule: #d9e1e8;
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-bento-studio[data-resume-theme] {
+  --sig-card: #ffffff;
+  --sig-paper: color-mix(in srgb, var(--resume-accent) 4%, #eef2f5);
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-header {
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 0.88fr);
+  align-items: stretch;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr) 26mm;
+}
+.resume-sheet.resume-document.resume-template-bento-studio[data-template="bento-studio"] .resume-identity {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 17px 19px;
+  border-radius: 12px;
+  background:
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--sig-accent) 13%, transparent) 0%, transparent 62%),
+    var(--sig-card);
+  border: 1px solid var(--sig-rule);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+.resume-sheet.resume-document.resume-template-bento-studio h1 {
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-name-size) * 1.02);
+  font-weight: 760;
+  letter-spacing: -0.03em;
+}
+.resume-sheet.resume-document.resume-template-bento-studio:lang(zh-CN) h1 {
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-headline {
+  margin-top: 6px;
+  color: var(--sig-accent);
+  font-size: 0.98em;
+  font-weight: 600;
+}
+.resume-sheet.resume-document.resume-template-bento-studio[data-template="bento-studio"] .resume-contact {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 13px 15px;
+  border-radius: 12px;
+  background: var(--sig-card);
+  border: 1px solid var(--sig-rule);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  font-size: 0.81em;
+  line-height: 1.7;
+  color: var(--sig-muted);
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: stretch;
+  width: 26mm;
+  height: 100%;
+  min-height: 28mm;
+  border-radius: 12px;
+  border: 1px solid var(--sig-rule);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.6);
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-summary .resume-section {
+  margin-top: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--sig-card);
+  border: 1px solid var(--sig-rule);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035);
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-section {
+  margin-top: calc(var(--resume-section-spacing) * 0.68);
+}
+.resume-sheet.resume-document.resume-template-bento-studio[data-template="bento-studio"] .resume-section h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 9px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sig-accent);
+  font-size: calc(var(--resume-heading-size) * 0.92);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-section h2::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sig-accent);
+  flex: none;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-section h2::after {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-section[data-section="skills"] {
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sig-accent) 4%, var(--sig-card));
+  border: 1px solid color-mix(in srgb, var(--sig-accent) 16%, var(--sig-rule));
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035);
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-experience {
+  padding: 11px 14px;
+  border-radius: 12px;
+  background: var(--sig-card);
+  border: 1px solid var(--sig-rule);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.035);
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-experience + .resume-experience {
+  margin-top: 9px;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-experience-heading h3 {
+  color: var(--sig-ink);
+  font-weight: 700;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-dates {
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: var(--sig-soft);
+  color: var(--sig-accent);
+  font-size: 0.78em;
+  font-weight: 600;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-keywords {
+  gap: 5px 6px;
+}
+.resume-sheet.resume-document.resume-template-bento-studio[data-template="bento-studio"] .resume-keywords li {
+  padding: 2.5px 8.5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--sig-accent) 20%, var(--sig-rule));
+  background: color-mix(in srgb, var(--sig-accent) 7%, var(--sig-card));
+  color: var(--sig-ink);
+  font-size: 0.88em;
+  font-weight: 560;
+}
+.resume-sheet.resume-document.resume-template-bento-studio .resume-claims li::marker {
+  color: var(--sig-accent);
+}
+
+/* ==========================================================================
+   04. NEO-BRUTALIST — Bold Zine Poster & Hard Offset Shadows
+   Thick ink borders, solid 4px offset shadows, stamped dark section labels
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-neo-brutalist {
+  --sig-paper: #fffdf6;
+  --sig-ink: #121212;
+  --sig-muted: #3b3b3b;
+  --sig-rule: #121212;
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist[data-resume-theme] {
+  --sig-paper: var(--resume-paper);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-header {
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 1.08fr);
+  align-items: center;
+  gap: 12px 18px;
+  padding: 16px 18px 15px;
+  border: 2.5px solid var(--sig-ink);
+  border-top-width: 7px;
+  border-top-color: var(--sig-accent);
+  border-radius: 0;
+  background-color: color-mix(in srgb, #ffffff 68%, var(--sig-paper));
+  box-shadow: 5px 5px 0 var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.85fr) 22mm;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  border: 2px solid var(--sig-ink);
+  border-radius: 0;
+  box-shadow: 3px 3px 0 var(--sig-accent);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist h1 {
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-name-size) * 1.06);
+  font-weight: 850;
+  line-height: 1.08;
+  letter-spacing: -0.04em;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-headline {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 2px 7px;
+  background: color-mix(in srgb, var(--sig-accent) 16%, #ffffff);
+  border: 1.5px solid var(--sig-ink);
+  color: var(--sig-ink);
+  font-size: 0.9em;
+  font-weight: 700;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-contact {
+  padding-left: 12px;
+  border-left: 2px dashed var(--sig-ink);
+  color: var(--sig-ink);
+  font-size: 0.82em;
+  line-height: 1.65;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: calc(var(--resume-section-spacing) * 0.82);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-section {
+  margin-top: calc(var(--resume-section-spacing) * 0.92);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-section h2 {
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 10px;
+  padding: 3px 10px;
+  border: 2px solid var(--sig-ink);
+  border-left: 6px solid var(--sig-accent);
+  border-radius: 0;
+  background: var(--sig-ink);
+  color: #ffffff;
+  font-size: calc(var(--resume-heading-size) * 0.9);
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  box-shadow: 3px 3px 0 var(--sig-accent);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist:lang(en) .resume-section h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-section h2::after {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-experience {
+  padding: 10px 13px;
+  border: 2px solid var(--sig-ink);
+  border-radius: 0;
+  background-color: color-mix(in srgb, #ffffff 78%, var(--sig-paper));
+  box-shadow: 3.5px 3.5px 0 var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-experience + .resume-experience {
+  margin-top: 12px;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-experience-heading h3 {
+  color: var(--sig-ink);
+  font-weight: 800;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-dates {
+  padding: 1px 6px;
+  border: 1.5px solid var(--sig-ink);
+  background: color-mix(in srgb, var(--sig-accent) 14%, #ffffff);
+  color: var(--sig-ink);
+  font-size: 0.78em;
+  font-weight: 700;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-claims {
+  list-style: square;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-claims li::marker {
+  color: var(--sig-accent);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-keywords {
+  gap: 6px 7px;
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist[data-template="neo-brutalist"] .resume-keywords li {
+  padding: 2px 8px;
+  border: 1.5px solid var(--sig-ink);
+  border-radius: 0;
+  background: #ffffff;
+  color: var(--sig-ink);
+  font-size: 0.87em;
+  font-weight: 700;
+  box-shadow: 2px 2px 0 var(--sig-ink);
+}
+
+/* ==========================================================================
+   05. BLUEPRINT SPEC — Architectural Drafting & Engineering Schematic
+   Subtle 8mm drafting grid, CAD title-block masthead, [A-01] coordinate markers
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-blueprint-spec {
+  --sig-paper: #f4f7fb;
+  --sig-ink: #12243b;
+  --sig-muted: #455c78;
+  --sig-rule: color-mix(in srgb, var(--sig-accent) 32%, #cbd5e1);
+  background-color: var(--sig-paper);
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--sig-accent) 7.5%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--sig-accent) 7.5%, transparent) 1px, transparent 1px);
+  background-size: 8mm 8mm;
+  background-position: -1px -1px;
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-header {
+  position: relative;
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border: 1.5px solid var(--sig-accent);
+  background: color-mix(in srgb, var(--sig-paper) 72%, #ffffff);
+  box-shadow: 0 0 0 3px var(--sig-paper), 0 0 0 4px var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.85fr) 23mm;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-identity {
+  padding: 15px 16px;
+  border-right: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-identity::before {
+  content: "DWG // 01";
+  display: inline-block;
+  margin-bottom: 5px;
+  padding: 1px 5px;
+  border: 1px solid var(--sig-accent);
+  color: var(--sig-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.68em;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec h1 {
+  color: var(--sig-accent);
+  font-size: calc(var(--resume-name-size) * 0.98);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-headline {
+  margin-top: 6px;
+  color: var(--sig-ink);
+  font-size: 0.94em;
+  font-weight: 550;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-contact {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 12px 14px;
+  font-size: 0.79em;
+  line-height: 1.72;
+  color: var(--sig-muted);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: stretch;
+  width: 23mm;
+  height: 100%;
+  border: 0;
+  border-left: 1px solid var(--sig-rule);
+  border-radius: 0;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.8);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-section {
+  counter-increment: sig-sec;
+  margin-top: calc(var(--resume-section-spacing) * 0.88);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec[data-template="blueprint-spec"] .resume-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 9px;
+  padding: 3px 8px;
+  border: 1px solid var(--sig-rule);
+  border-left: 3px solid var(--sig-accent);
+  background: color-mix(in srgb, var(--sig-accent) 7%, var(--sig-paper));
+  color: var(--sig-accent);
+  font-size: calc(var(--resume-heading-size) * 0.9);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec:lang(en) .resume-section h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-section h2::before {
+  content: "[" counter(sig-sec, decimal-leading-zero) "]";
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  font-weight: 700;
+  opacity: 0.82;
+  font-variant-numeric: tabular-nums;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-section h2::after {
+  content: "";
+  flex: 1;
+  min-width: 6mm;
+  height: 0;
+  border-top: 1px dashed var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-experience {
+  padding: 8px 11px;
+  border: 1px solid color-mix(in srgb, var(--sig-accent) 22%, #cbd5e1);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--sig-paper) 55%, #ffffff);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-experience + .resume-experience {
+  margin-top: 8px;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-experience-heading h3 {
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-dates {
+  color: var(--sig-accent);
+  font-size: 0.78em;
+  font-weight: 600;
+  padding: 0 5px;
+  border: 1px dashed var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-claims {
+  padding-left: 1.25em;
+  list-style: none;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-claims li {
+  position: relative;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-claims li::before {
+  content: "";
+  position: absolute;
+  left: -0.95em;
+  top: 0.56em;
+  width: 4.5px;
+  height: 4.5px;
+  border: 1px solid var(--sig-accent);
+  background: var(--sig-paper);
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-claims li:is(.resume-claim-subheading, .resume-claim-project-title, .resume-claim-meta, .resume-claim-continuation)::before {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-keywords {
+  gap: 5px 6px;
+}
+.resume-sheet.resume-document.resume-template-blueprint-spec[data-template="blueprint-spec"] .resume-keywords li {
+  padding: 1.5px 6.5px;
+  border: 1px dashed var(--sig-accent);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--sig-accent) 5%, #ffffff);
+  color: var(--sig-ink);
+  font-size: 0.86em;
+}
+
+/* ==========================================================================
+   06. EDITORIAL MONOGRAPH — Literary Magazine / Broadsheet Spread
+   Warm cotton paper, double hairline masthead, diamond flourish, pull-date rail
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-editorial-monograph {
+  --sig-paper: #faf6ee;
+  --sig-ink: #241d1c;
+  --sig-muted: #685b56;
+  --sig-rule: color-mix(in srgb, var(--sig-accent) 26%, #d9cfc2);
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-header {
+  gap: 10px;
+  padding: 16px 0 18px;
+  border-top: 3px double var(--sig-accent);
+  border-bottom: 3px double var(--sig-accent);
+  text-align: center;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-header.has-avatar .resume-avatar {
+  grid-column: 1;
+  grid-row: 1;
+  width: 21mm;
+  height: 21mm;
+  border-radius: 50%;
+  border: 1px solid var(--sig-rule);
+  padding: 2px;
+  background: var(--sig-paper);
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-identity::before {
+  content: "◇";
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.82em;
+  color: var(--sig-accent);
+  opacity: 0.85;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph h1 {
+  font-family: var(--resume-serif-family);
+  font-size: calc(var(--resume-name-size) * 1.15);
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  line-height: 1.18;
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph:lang(en) h1 {
+  letter-spacing: 0.06em;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-headline {
+  margin-top: 8px;
+  color: var(--sig-accent);
+  font-family: var(--resume-serif-family);
+  font-style: italic;
+  font-weight: 400;
+  font-size: 1.04em;
+  letter-spacing: 0.04em;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-contact {
+  color: var(--sig-muted);
+  font-size: 0.81em;
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-links {
+  justify-content: center;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: calc(var(--resume-section-spacing) * 0.85);
+  padding: 10px 14px;
+  border-left: 2px solid var(--sig-accent);
+  background: color-mix(in srgb, var(--sig-accent) 4%, var(--sig-paper));
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary .resume-section {
+  display: block;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary .resume-section h2 {
+  margin-bottom: 6px;
+  font-size: 0.86em;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-section {
+  display: grid;
+  grid-template-columns: minmax(0, 35mm) minmax(0, 1fr);
+  column-gap: 5.5mm;
+  margin-top: calc(var(--resume-section-spacing) * 0.96);
+  padding-top: 12px;
+  border-top: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph[data-template="editorial-monograph"] .resume-section h2 {
+  margin: 0;
+  padding: 1px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--sig-accent);
+  font-family: var(--resume-serif-family);
+  font-size: calc(var(--resume-heading-size) * 0.92);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-section h2::before {
+  content: "— ";
+  opacity: 0.55;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary .resume-section h2::before,
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-section h2::after {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-experience-list {
+  padding-left: 14px;
+  border-left: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary .resume-experience-list {
+  padding-left: 0;
+  border-left: 0;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-experience-heading {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-experience-heading h3 {
+  font-family: var(--resume-serif-family);
+  color: var(--sig-ink);
+  font-weight: 600;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-dates {
+  margin: 2px 0 5px !important;
+  color: var(--sig-muted);
+  font-family: var(--resume-serif-family);
+  font-style: italic;
+  font-size: 0.82em;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-claims li::marker {
+  color: var(--sig-accent);
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-keywords {
+  gap: 5px 14px;
+}
+.resume-sheet.resume-document.resume-template-editorial-monograph[data-template="editorial-monograph"] .resume-keywords li {
+  color: var(--sig-ink);
+  font-family: var(--resume-serif-family);
+  padding-bottom: 1px;
+  border-bottom: 1px solid color-mix(in srgb, var(--sig-rule) 65%, transparent);
+}
+
+/* ==========================================================================
+   07. VERMILION SEAL — Eastern Xuan Paper & Traditional Carved Chop
+   Warm rice-paper stock, carved vermilion initial seal, Song-edition serif spine
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-vermilion-seal {
+  --sig-paper: #f8f4eb;
+  --sig-ink: #241f1c;
+  --sig-muted: #6c6158;
+  --sig-rule: color-mix(in srgb, var(--sig-accent) 26%, #d8cec0);
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-header {
+  grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 14px 18px;
+  padding: 15px 0 17px;
+  border-top: 1px solid var(--sig-accent);
+  border-bottom: 3px double var(--sig-accent);
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.95fr) 22mm;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  border: 1px solid var(--sig-accent);
+  padding: 2px;
+  background: var(--sig-paper);
+  border-radius: 1px;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal h1 {
+  font-family: var(--resume-serif-family);
+  font-size: calc(var(--resume-name-size) * 1.06);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.1em;
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal h1::first-letter {
+  background-color: var(--sig-accent);
+  color: #fbf7ef;
+  padding: 2px 5px;
+  margin-right: 7px;
+  border-radius: 2px;
+  letter-spacing: 0;
+  font-weight: 700;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-headline {
+  margin-top: 9px;
+  color: var(--sig-muted);
+  font-family: var(--resume-serif-family);
+  font-size: 0.98em;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-contact {
+  padding-left: 14px;
+  border-left: 1px solid var(--sig-rule);
+  color: var(--sig-muted);
+  font-size: 0.82em;
+  line-height: 1.72;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.84);
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-section {
+  margin-top: calc(var(--resume-section-spacing) * 0.94);
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sig-accent);
+  font-family: var(--resume-serif-family);
+  font-size: var(--resume-heading-size);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal:lang(en) .resume-section h2 {
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-section h2::before {
+  content: "";
+  width: 3px;
+  height: 0.92em;
+  background: var(--sig-accent);
+  flex: none;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-section h2::after {
+  content: "";
+  flex: 1;
+  min-width: 8mm;
+  height: 1px;
+  background: linear-gradient(90deg, var(--sig-rule) 0%, transparent 100%);
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-experience {
+  padding-left: 12px;
+  border-left: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-experience-heading h3 {
+  font-family: var(--resume-serif-family);
+  color: var(--sig-ink);
+  font-weight: 700;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-dates {
+  color: var(--sig-accent);
+  font-family: var(--resume-serif-family);
+  font-size: 0.8em;
+  letter-spacing: 0.04em;
+  opacity: 0.86;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-claims {
+  list-style: square;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-claims li::marker {
+  color: var(--sig-accent);
+  font-size: 0.68em;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-keywords {
+  gap: 5px 7px;
+}
+.resume-sheet.resume-document.resume-template-vermilion-seal[data-template="vermilion-seal"] .resume-keywords li {
+  padding: 1.5px 8px;
+  border: 1px solid color-mix(in srgb, var(--sig-accent) 30%, #cfc4b4);
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--sig-accent) 4%, var(--sig-paper));
+  color: var(--sig-ink);
+  font-family: var(--resume-serif-family);
+  font-size: 0.9em;
+}
+
+/* ==========================================================================
+   08. INDUSTRIAL RAMS — 1960s German Functionalist Industrial Design
+   Matte warm-gray surface, signal-orange switch dot, precision horizontal grid
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-industrial-rams {
+  --sig-paper: #f1f1ed;
+  --sig-ink: #1b1d1f;
+  --sig-muted: #5a5e63;
+  --sig-rule: #cbc9c1;
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-header {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.02fr);
+  align-items: end;
+  gap: 12px 18px;
+  padding: 13px 0 16px;
+  border-top: 1px solid var(--sig-rule);
+  border-bottom: 1.5px solid var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.95fr) 22mm;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  border: 1px solid #b8b6ae;
+  border-radius: 4px;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-identity::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: var(--sig-accent);
+  box-shadow: 0 0 0 2.5px var(--sig-paper), 0 0 0 3.5px #b9b7af;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams h1 {
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-name-size) * 1.02);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.08;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams:lang(zh-CN) h1 {
+  letter-spacing: 0.05em;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-headline {
+  margin-top: 7px;
+  color: var(--sig-muted);
+  font-size: 0.94em;
+  font-weight: 520;
+  letter-spacing: 0.015em;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-contact {
+  color: var(--sig-muted);
+  font-size: 0.8em;
+  line-height: 1.68;
+  text-align: right;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.8);
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-section {
+  margin-top: calc(var(--resume-section-spacing) * 0.9);
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-heading-size) * 0.86);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams:lang(en) .resume-section h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-section h2::before {
+  content: "";
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: var(--sig-accent);
+  flex: none;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-section h2::after {
+  content: "";
+  flex: 1;
+  min-width: 8mm;
+  height: 1px;
+  background: var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-experience + .resume-experience {
+  margin-top: calc(var(--resume-section-spacing) * 0.65);
+  padding-top: calc(var(--resume-section-spacing) * 0.56);
+  border-top: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-experience-heading h3 {
+  color: var(--sig-ink);
+  font-weight: 680;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-dates {
+  padding: 1.5px 7px;
+  border-radius: 3.5px;
+  background: color-mix(in srgb, var(--sig-ink) 6%, var(--sig-paper));
+  border: 1px solid color-mix(in srgb, var(--sig-ink) 18%, var(--sig-paper));
+  color: var(--sig-ink);
+  font-size: 0.77em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-claims li::marker {
+  color: var(--sig-accent);
+  font-size: 0.72em;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-keywords {
+  gap: 5px 6px;
+}
+.resume-sheet.resume-document.resume-template-industrial-rams[data-template="industrial-rams"] .resume-keywords li {
+  padding: 2px 8px;
+  border-radius: 3.5px;
+  border: 1px solid #c6c4bc;
+  background: #fafaf8;
+  color: var(--sig-ink);
+  font-size: 0.87em;
+  font-weight: 560;
+}
+
+/* ==========================================================================
+   09. TUFTE MARGIN — Edward Tufte Academic Sidenote Publishing Layout
+   Classical serif narrative left, wide right margin holding dates & metadata
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-tufte-margin {
+  --sig-paper: #fdfcf7;
+  --sig-ink: #1e2525;
+  --sig-muted: #5a6666;
+  --sig-rule: #d5dad6;
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-header {
+  grid-template-columns: minmax(0, 1fr) 41mm;
+  column-gap: 7mm;
+  align-items: start;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1fr) 41mm;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-header.has-avatar .resume-avatar {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: start;
+  width: 22mm;
+  height: 28mm;
+  margin-bottom: 8px;
+  border: 1px solid var(--sig-rule);
+  border-radius: 1px;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-header.has-avatar .resume-contact {
+  grid-column: 2;
+  grid-row: 2;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin h1 {
+  font-family: var(--resume-serif-family);
+  font-size: calc(var(--resume-name-size) * 1.08);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-headline {
+  margin-top: 7px;
+  font-family: var(--resume-serif-family);
+  font-style: italic;
+  font-weight: 400;
+  color: var(--sig-accent);
+  font-size: 1.02em;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-contact {
+  padding-top: 3px;
+  color: var(--sig-muted);
+  font-size: 0.75em;
+  line-height: 1.6;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-summary {
+  max-width: calc(100% - 48mm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.84);
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-section {
+  margin-top: calc(var(--resume-section-spacing) * 0.94);
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-section h2 {
+  max-width: calc(100% - 48mm);
+  margin-bottom: 10px;
+  padding: 0 0 4px;
+  border: 0;
+  border-bottom: 0.75px solid var(--sig-rule);
+  background: transparent;
+  color: var(--sig-accent);
+  font-family: var(--resume-serif-family);
+  font-variant-caps: small-caps;
+  font-size: calc(var(--resume-heading-size) * 0.96);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-summary .resume-section h2 {
+  max-width: 100%;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-section[data-section="skills"] .resume-keywords {
+  max-width: calc(100% - 48mm);
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-experience {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 41mm;
+  grid-template-rows: auto auto auto 1fr;
+  column-gap: 7mm;
+  align-items: start;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-experience-heading {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 41mm;
+  column-gap: 7mm;
+  align-items: baseline;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-experience-heading h3 {
+  font-family: var(--resume-serif-family);
+  font-weight: 600;
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-dates {
+  grid-column: 2;
+  margin-left: 0 !important;
+  color: var(--sig-accent);
+  font-family: var(--resume-serif-family);
+  font-style: italic;
+  font-size: 0.8em;
+  white-space: normal;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-project-name {
+  grid-column: 1;
+  grid-row: 2;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-claims {
+  grid-column: 1;
+  grid-row: 2 / span 3;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-experience:has(> .resume-project-name) > .resume-claims {
+  grid-row: 3 / span 2;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-experience-url,
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-tech {
+  grid-column: 2;
+  margin-top: 3px !important;
+  padding-top: 3px;
+  border-top: 0.75px solid var(--sig-rule);
+  color: var(--sig-muted);
+  font-size: 0.74em;
+  line-height: 1.44;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-tech strong {
+  display: block;
+  color: var(--sig-accent);
+  font-weight: 600;
+  font-size: 0.94em;
+  letter-spacing: 0.04em;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-keywords {
+  gap: 4px 12px;
+}
+.resume-sheet.resume-document.resume-template-tufte-margin[data-template="tufte-margin"] .resume-keywords li {
+  font-family: var(--resume-serif-family);
+  color: var(--sig-ink);
+  font-size: 0.94em;
+  padding-bottom: 1px;
+  border-bottom: 0.75px dotted var(--sig-rule);
+}
+
+/* ==========================================================================
+   10. OLYMPIC SPECTRUM — Otl Aicher 1972 Munich Color System
+   Crisp white paper, 5-hue spectrum ribbon, per-chapter geometric color cadence
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-olympic-spectrum {
+  --sig-paper: #ffffff;
+  --sig-ink: #1b242c;
+  --sig-muted: #5a6672;
+  --sig-rule: #dfe6ec;
+  --spec-1: #0086a8;
+  --spec-2: #2f9663;
+  --spec-3: #d9822b;
+  --spec-4: #d1533b;
+  --spec-5: #6658b3;
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum[data-resume-theme] {
+  --spec-1: var(--resume-accent);
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-header {
+  position: relative;
+  grid-template-columns: minmax(0, 1.16fr) minmax(0, 1.02fr);
+  align-items: center;
+  gap: 12px 18px;
+  padding: 18px 0 16px;
+  border-bottom: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-header::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--spec-1) 0% 20%,
+    var(--spec-2) 20% 40%,
+    var(--spec-3) 40% 60%,
+    var(--spec-4) 60% 80%,
+    var(--spec-5) 80% 100%
+  );
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.95fr) 22mm;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  border: 2px solid var(--spec-1);
+  border-radius: 8px;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum h1 {
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-name-size) * 1.04);
+  font-weight: 760;
+  letter-spacing: -0.025em;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum:lang(zh-CN) h1 {
+  letter-spacing: 0.04em;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-headline {
+  margin-top: 6px;
+  color: var(--spec-1);
+  font-weight: 600;
+  font-size: 0.98em;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-contact {
+  text-align: right;
+  color: var(--sig-muted);
+  font-size: 0.81em;
+  line-height: 1.68;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.8);
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-section {
+  --sec-hue: var(--spec-1);
+  margin-top: calc(var(--resume-section-spacing) * 0.9);
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-summary .resume-section:nth-child(1) { --sec-hue: var(--spec-1); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-summary .resume-section:nth-child(2) { --sec-hue: var(--spec-2); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-body > .resume-section:nth-of-type(4n + 1) { --sec-hue: var(--spec-1); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-body > .resume-section:nth-of-type(4n + 2) { --sec-hue: var(--spec-2); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-body > .resume-section:nth-of-type(4n + 3) { --sec-hue: var(--spec-3); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-body > .resume-section:nth-of-type(4n + 4) { --sec-hue: var(--spec-5); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 0 0 5px;
+  border: 0;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--sec-hue) 28%, var(--sig-paper));
+  background: transparent;
+  color: var(--sec-hue);
+  font-weight: 720;
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-section h2::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--sec-hue);
+  flex: none;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-section h2::after {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-experience {
+  padding-left: 12px;
+  border-left: 3px solid color-mix(in srgb, var(--sec-hue) 48%, var(--sig-paper));
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-experience-heading h3 {
+  color: var(--sig-ink);
+  font-weight: 700;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-dates {
+  padding: 1.5px 7.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sec-hue) 10%, var(--sig-paper));
+  color: var(--sec-hue);
+  font-size: 0.78em;
+  font-weight: 640;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-claims li::marker {
+  color: var(--sec-hue);
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-keywords {
+  gap: 5px 6px;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum[data-template="olympic-spectrum"] .resume-keywords li {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--sec-hue) 26%, var(--sig-paper));
+  background: color-mix(in srgb, var(--sec-hue) 9%, var(--sig-paper));
+  color: color-mix(in srgb, var(--sec-hue) 86%, #111827);
+  font-size: 0.88em;
+  font-weight: 600;
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum[data-template="olympic-spectrum"] .resume-section[data-section="skills"] .resume-keywords li:nth-child(5n + 1) { --sec-hue: var(--spec-1); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum[data-template="olympic-spectrum"] .resume-section[data-section="skills"] .resume-keywords li:nth-child(5n + 2) { --sec-hue: var(--spec-2); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum[data-template="olympic-spectrum"] .resume-section[data-section="skills"] .resume-keywords li:nth-child(5n + 3) { --sec-hue: var(--spec-3); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum[data-template="olympic-spectrum"] .resume-section[data-section="skills"] .resume-keywords li:nth-child(5n + 4) { --sec-hue: var(--spec-4); }
+.resume-sheet.resume-document.resume-template-olympic-spectrum[data-template="olympic-spectrum"] .resume-section[data-section="skills"] .resume-keywords li:nth-child(5n + 5) { --sec-hue: var(--spec-5); }
+
+/* ==========================================================================
+   11. IVORY EXECUTIVE — Private Banking & Boardroom Stationery
+   Warm ivory stock, midnight navy & antique gold double rules, centered poise
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-ivory-executive {
+  --sig-paper: #fdfbf6;
+  --sig-ink: #1b2230;
+  --sig-muted: #5d6472;
+  --exec-gold: #a68444;
+  --sig-rule: color-mix(in srgb, var(--exec-gold) 45%, #e2dbd0);
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-header {
+  position: relative;
+  gap: 8px;
+  padding: 17px 0 17px;
+  border-top: 2.5px solid var(--sig-accent);
+  border-bottom: 1px solid var(--exec-gold);
+  text-align: center;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-header::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--exec-gold);
+  pointer-events: none;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-header.has-avatar .resume-avatar {
+  grid-column: 1;
+  grid-row: 1;
+  width: 21mm;
+  height: 21mm;
+  border-radius: 50%;
+  border: 1.5px solid var(--exec-gold);
+  padding: 2px;
+  background: var(--sig-paper);
+}
+.resume-sheet.resume-document.resume-template-ivory-executive h1 {
+  font-family: var(--resume-serif-family);
+  font-size: calc(var(--resume-name-size) * 1.08);
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--sig-accent);
+}
+.resume-sheet.resume-document.resume-template-ivory-executive:lang(en) h1 {
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-headline {
+  margin-top: 7px;
+  color: var(--exec-gold);
+  font-family: var(--resume-serif-family);
+  font-size: 0.96em;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-contact {
+  color: var(--sig-muted);
+  font-size: 0.81em;
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-links {
+  justify-content: center;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: calc(var(--resume-section-spacing) * 0.82);
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-section {
+  margin-top: calc(var(--resume-section-spacing) * 0.96);
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-section h2 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 11px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sig-accent);
+  font-family: var(--resume-serif-family);
+  font-variant-caps: small-caps;
+  font-size: calc(var(--resume-heading-size) * 0.95);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-section h2::before,
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-section h2::after {
+  content: "";
+  flex: 1;
+  min-width: 8mm;
+  height: 1px;
+  background: var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-experience-heading h3 {
+  font-family: var(--resume-serif-family);
+  color: var(--sig-ink);
+  font-weight: 700;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-dates {
+  color: var(--exec-gold);
+  font-family: var(--resume-serif-family);
+  font-size: 0.82em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-claims li::marker {
+  color: var(--exec-gold);
+  font-size: 0.68em;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-keywords {
+  justify-content: center;
+  gap: 5px 14px;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-summary .resume-keywords {
+  justify-content: center;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive[data-template="ivory-executive"] .resume-keywords li {
+  font-family: var(--resume-serif-family);
+  color: var(--sig-ink);
+  padding-bottom: 1.5px;
+  border-bottom: 1px solid var(--sig-rule);
+}
+
+/* ==========================================================================
+   12. INSTRUMENT PANEL — Precision Portable Hardware & Synthesizer Faceplate
+   Anodized cream faceplate, rotary ◉ 01 badges, tactile 3D keycap skill tags
+   ========================================================================== */
+.resume-sheet.resume-document.resume-template-instrument-panel {
+  --sig-paper: #f2f1ec;
+  --sig-panel: #faf9f5;
+  --sig-ink: #1d1f23;
+  --sig-muted: #5b5f66;
+  --sig-rule: #cfcdc4;
+  background-color: var(--sig-paper);
+  color: var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-header {
+  grid-template-columns: minmax(0, 1.14fr) minmax(0, 1.04fr);
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border: 1.5px solid #2a2d32;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--sig-panel);
+  box-shadow: 0 2px 0 #c9c7be;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-header.has-avatar {
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.96fr) 23mm;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-identity {
+  padding: 13px 15px 14px;
+  border-right: 1px solid var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-identity::before {
+  content: "● CH-01  //  SYS READY";
+  display: block;
+  margin-bottom: 6px;
+  color: var(--sig-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.68em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel h1 {
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-name-size) * 0.98);
+  font-weight: 760;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-headline {
+  margin-top: 6px;
+  color: var(--sig-muted);
+  font-size: 0.9em;
+  font-weight: 560;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-contact {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 11px 13px;
+  background: color-mix(in srgb, var(--sig-ink) 3%, var(--sig-panel));
+  color: var(--sig-muted);
+  font-size: 0.78em;
+  line-height: 1.7;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-links {
+  display: block;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-header.has-avatar .resume-avatar {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: stretch;
+  width: 23mm;
+  height: 100%;
+  border: 0;
+  border-left: 1px solid var(--sig-rule);
+  border-radius: 0;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: calc(var(--resume-section-spacing) * 0.78);
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-section {
+  counter-increment: sig-sec;
+  margin-top: calc(var(--resume-section-spacing) * 0.88);
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-section h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 9px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--sig-ink);
+  font-size: calc(var(--resume-heading-size) * 0.88);
+  font-weight: 760;
+  letter-spacing: 0.06em;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel:lang(en) .resume-section h2 {
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-section h2::before {
+  content: "◉ " counter(sig-sec, decimal-leading-zero);
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid #c5c3ba;
+  background: #ffffff;
+  color: var(--sig-accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 0 #c5c3ba;
+  flex: none;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-section h2::after {
+  content: "";
+  flex: 1;
+  min-width: 6mm;
+  height: 1px;
+  background: var(--sig-rule);
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-experience {
+  padding: 9px 12px;
+  border: 1px solid #d2d0c7;
+  border-radius: 6px;
+  background: var(--sig-panel);
+  box-shadow: 0 1.5px 0 #d2d0c7;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-experience + .resume-experience {
+  margin-top: 8px;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-experience-heading h3 {
+  color: var(--sig-ink);
+  font-weight: 720;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-dates {
+  padding: 1.5px 6.5px;
+  border-radius: 3px;
+  background: #23262b;
+  color: #f6f5f0;
+  font-size: 0.74em;
+  font-weight: 620;
+  letter-spacing: 0.03em;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-claims li::marker {
+  color: var(--sig-accent);
+  font-size: 0.72em;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-keywords {
+  gap: 6px 7px;
+}
+.resume-sheet.resume-document.resume-template-instrument-panel[data-template="instrument-panel"] .resume-keywords li {
+  padding: 2.5px 8px;
+  border: 1px solid #c4c2b8;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #ffffff 0%, #efeee7 100%);
+  box-shadow: 0 2px 0 #c2c0b6, inset 0 1px 0 #ffffff;
+  color: var(--sig-ink);
+  font-size: 0.85em;
+  font-weight: 620;
+}
+
+/* ==========================================================================
+   SUMMARY ERGONOMICS — Compact target-role ribbon + full-width prose traits
+   Keeps 1–2 short target roles on a sleek horizontal strip and renders
+   sentence-length competencies left-aligned with restrained typographic bullets.
+   ========================================================================== */
+:is(
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary > .resume-section {
+  margin-top: 0;
+}
+
+.resume-sheet.resume-document:is(
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 11px;
+  border-radius: 0;
+}
+
+.resume-sheet.resume-document:is(
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary > .resume-section[data-summary-part="target-roles"] > h2 {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: calc(var(--resume-heading-size) * 0.84);
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  flex: none;
+  box-shadow: none;
+}
+
+.resume-sheet.resume-document:is(
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary > .resume-section[data-summary-part="target-roles"] > h2::after {
+  content: none;
+}
+
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  justify-content: center;
+  padding: 7px 14px;
+  border-top: 0.75px solid var(--sig-rule);
+  border-bottom: 0.75px solid var(--sig-rule);
+  background: color-mix(in srgb, var(--exec-gold) 5%, var(--sig-paper));
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-summary > .resume-section[data-summary-part="target-roles"] > h2::before {
+  content: none;
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-summary > .resume-section[data-summary-part="target-roles"] > .resume-keywords li {
+  border-bottom: 0;
+  padding: 1px 8px;
+  color: var(--sig-accent);
+  font-weight: 600;
+}
+
+.resume-sheet.resume-document.resume-template-bento-studio .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding: 8px 13px;
+  border-radius: 10px;
+}
+
+.resume-sheet.resume-document.resume-template-bauhaus-poster .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  border: 1.5px solid var(--sig-ink);
+  border-left: 5px solid var(--bauhaus-red);
+  background: color-mix(in srgb, var(--bauhaus-yellow) 10%, var(--sig-paper));
+}
+
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  border: 2px solid var(--sig-ink);
+  background: color-mix(in srgb, var(--sig-accent) 10%, #ffffff);
+  box-shadow: 3px 3px 0 var(--sig-ink);
+}
+.resume-sheet.resume-document.resume-template-neo-brutalist[data-resume-theme][data-theme-decoration="template"] .resume-summary > .resume-section[data-summary-part="target-roles"] > h2,
+.resume-sheet.resume-document.resume-template-neo-brutalist .resume-summary > .resume-section[data-summary-part="target-roles"] > h2 {
+  padding: 2px 8px;
+  border: 1.5px solid var(--sig-ink);
+  background: var(--sig-ink);
+  color: #ffffff;
+}
+
+.resume-sheet.resume-document.resume-template-blueprint-spec .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  border: 1px solid var(--sig-rule);
+  border-left: 3px solid var(--sig-accent);
+  background: color-mix(in srgb, var(--sig-accent) 6%, var(--sig-paper));
+}
+
+.resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding: 0 0 7px;
+  border-bottom: 1px solid var(--sig-rule);
+}
+
+.resume-sheet.resume-document.resume-template-vermilion-seal .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding: 6px 10px;
+  border-top: 0.75px solid var(--sig-rule);
+  border-bottom: 0.75px solid var(--sig-rule);
+  background: color-mix(in srgb, var(--sig-accent) 4%, var(--sig-paper));
+}
+
+.resume-sheet.resume-document.resume-template-industrial-rams .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding: 5px 10px;
+  border: 1px solid var(--sig-rule);
+  border-radius: 4px;
+  background: #fafaf8;
+}
+
+.resume-sheet.resume-document.resume-template-tufte-margin .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding: 4px 0 6px;
+  border-bottom: 0.75px solid var(--sig-rule);
+}
+
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--spec-1) 6%, var(--sig-paper));
+}
+
+.resume-sheet.resume-document.resume-template-instrument-panel .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding: 6px 10px;
+  border: 1px solid #d2d0c7;
+  border-radius: 5px;
+  background: var(--sig-panel);
+  box-shadow: 0 1px 0 #d2d0c7;
+}
+
+.resume-sheet.resume-document.resume-template-swiss-grid .resume-summary > .resume-section[data-summary-part="target-roles"] {
+  padding-top: 7px;
+  padding-bottom: 2px;
+}
+
+/* Prose-mode competency list: full-width, left-aligned, never boxed/centered/underlined */
+.resume-sheet.resume-document:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary .resume-keywords[data-prose="true"],
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"]:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary .resume-keywords[data-prose="true"] {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 4.5px;
+  text-align: left;
+  width: 100%;
+}
+
+.resume-sheet.resume-document:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary .resume-keywords[data-prose="true"] > li,
+.resume-sheet.resume-document[data-resume-theme][data-theme-decoration="template"]:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary .resume-keywords[data-prose="true"] > li,
+.resume-sheet.resume-document:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+)[data-template] .resume-summary .resume-keywords[data-prose="true"] > li {
+  display: block;
+  position: relative;
+  padding: 0 0 0 11px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-family: inherit;
+  font-weight: 400;
+  font-size: 0.96em;
+  line-height: var(--resume-line-height);
+  color: var(--sig-ink);
+  text-align: left;
+}
+
+.resume-sheet.resume-document:is(
+  .resume-template-swiss-grid,
+  .resume-template-bauhaus-poster,
+  .resume-template-bento-studio,
+  .resume-template-neo-brutalist,
+  .resume-template-blueprint-spec,
+  .resume-template-editorial-monograph,
+  .resume-template-vermilion-seal,
+  .resume-template-industrial-rams,
+  .resume-template-tufte-margin,
+  .resume-template-olympic-spectrum,
+  .resume-template-ivory-executive,
+  .resume-template-instrument-panel
+) .resume-summary .resume-keywords[data-prose="true"] > li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.66em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--sig-accent);
+}
+.resume-sheet.resume-document.resume-template-ivory-executive .resume-summary .resume-keywords[data-prose="true"] > li::before {
+  background: var(--exec-gold);
+}
+.resume-sheet.resume-document.resume-template-olympic-spectrum .resume-summary .resume-keywords[data-prose="true"] > li::before {
+  background: var(--sec-hue);
+}
+.resume-sheet.resume-document:is(.resume-template-swiss-grid, .resume-template-neo-brutalist, .resume-template-blueprint-spec, .resume-template-bauhaus-poster) .resume-summary .resume-keywords[data-prose="true"] > li::before {
+  border-radius: 0;
+}
+
+/* ==========================================================================
+   PRINT SAFETY — Avoid Chromium nested-grid slicing & preserve exact ink tones
+   ========================================================================== */
+@media print {
+  .resume-sheet.resume-document.resume-template-swiss-grid .resume-section {
+    display: block;
+    padding-left: 37mm;
+  }
+  .resume-sheet.resume-document.resume-template-editorial-monograph .resume-section {
+    display: block;
+    padding-left: 40.5mm;
+  }
+  .resume-sheet.resume-document.resume-template-swiss-grid .resume-section > h2 {
+    float: left;
+    width: 31mm;
+    margin-left: -37mm;
+  }
+  .resume-sheet.resume-document.resume-template-editorial-monograph .resume-section > h2 {
+    float: left;
+    width: 35mm;
+    margin-left: -40.5mm;
+  }
+  .resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary .resume-section {
+    padding-left: 0;
+  }
+  .resume-sheet.resume-document.resume-template-editorial-monograph .resume-summary .resume-section > h2 {
+    float: none;
+    width: auto;
+    margin-left: 0;
+  }
+  .resume-sheet.resume-document.resume-template-swiss-grid .resume-section::after,
+  .resume-sheet.resume-document.resume-template-editorial-monograph .resume-section::after {
+    content: "";
+    display: block;
+    clear: both;
+  }
+  .resume-sheet.resume-document.resume-template-tufte-margin .resume-experience {
+    display: block;
+    padding-right: 48mm;
+  }
+  .resume-sheet.resume-document.resume-template-tufte-margin .resume-experience-heading {
+    display: flex;
+    width: calc(100% + 48mm);
+  }
+  .resume-sheet.resume-document.resume-template-tufte-margin .resume-dates {
+    width: 41mm;
+    margin-left: auto !important;
+    flex: none;
+  }
+  .resume-sheet.resume-document.resume-template-tufte-margin .resume-experience-url,
+  .resume-sheet.resume-document.resume-template-tufte-margin .resume-tech {
+    float: right;
+    clear: right;
+    width: 41mm;
+    margin-right: -48mm;
+  }
+  .resume-sheet.resume-document.resume-template-tufte-margin .resume-experience::after {
+    content: "";
+    display: block;
+    clear: both;
+  }
+  .resume-sheet.resume-document.resume-template-bento-studio .resume-experience,
+  .resume-sheet.resume-document.resume-template-neo-brutalist .resume-experience,
+  .resume-sheet.resume-document.resume-template-blueprint-spec .resume-experience,
+  .resume-sheet.resume-document.resume-template-instrument-panel .resume-experience {
+    box-shadow: none;
+    break-inside: auto;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+  }
+  .resume-sheet.resume-document.resume-template-neo-brutalist .resume-header,
+  .resume-sheet.resume-document.resume-template-neo-brutalist .resume-section h2,
+  .resume-sheet.resume-document.resume-template-neo-brutalist .resume-keywords li {
+    box-shadow: 2.5px 2.5px 0 var(--sig-ink);
+  }
+}

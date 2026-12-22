@@ -10,6 +10,7 @@ import "./components/resume-paper.css";
 import "./components/preview-toolbar.css";
 import "./components/template-gallery.css";
 import "./components/resume-themes.css";
+import "./components/resume-signature-templates.css";
 import "./components/desktop/desktop.css";
 import { useConfirm } from "./components/ConfirmationDialog";
 import { useDocumentPersistence } from "./lib/useDocumentPersistence";

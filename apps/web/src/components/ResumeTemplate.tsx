@@ -188,6 +188,17 @@ const ResumeHeaderBlock = memo(
 // Re-exported for existing imports; the rule lives in @better-me/core.
 export { hasTerminalPunctuation };
 
+function isProseKeywordList(items: readonly string[]): boolean {
+  return items.some((item) => {
+    const trimmed = item.trim();
+    return (
+      hasTerminalPunctuation(trimmed) ||
+      trimmed.length > 26 ||
+      /^[\u4e00-\u9fa5A-Za-z0-9+/&\s]{2,14}[:：]\s*\S/.test(trimmed)
+    );
+  });
+}
+
 const ProfileSummary = memo(
   function ProfileSummary({
     targetRoles,
@@ -202,9 +213,11 @@ const ProfileSummary = memo(
   }) {
     const isEnglish = locale === "en";
     if (!targetRoles.length && !traits.length) return null;
+    const targetRolesProse = isProseKeywordList(targetRoles);
+    const traitsProse = isProseKeywordList(traits);
     return <div className="resume-summary" data-section="summary" {...previewAnchor("section:summary", decorative)}>
-      {targetRoles.length > 0 && <section className="resume-section resume-summary-section" {...previewAnchor("profile:targetRoles", decorative)}><h2>{isEnglish ? "Target Roles" : "目标方向"}</h2><ul className="resume-keywords">{targetRoles.map((role, index) => <li key={index} data-after-sentence={index > 0 && hasTerminalPunctuation(targetRoles[index - 1]!) ? "true" : undefined} data-sentence-end={hasTerminalPunctuation(role) ? "true" : undefined}>{role}</li>)}</ul></section>}
-      {traits.length > 0 && <section className="resume-section resume-summary-section" {...previewAnchor("profile:traits", decorative)}><h2>{isEnglish ? "Key Competencies" : "核心优势与专长"}</h2><ul className="resume-keywords">{traits.map((trait, index) => <li key={index} data-after-sentence={index > 0 && hasTerminalPunctuation(traits[index - 1]!) ? "true" : undefined} data-sentence-end={hasTerminalPunctuation(trait) ? "true" : undefined}>{trait}</li>)}</ul></section>}
+      {targetRoles.length > 0 && <section className="resume-section resume-summary-section" data-summary-part="target-roles" {...previewAnchor("profile:targetRoles", decorative)}><h2>{isEnglish ? "Target Roles" : "目标方向"}</h2><ul className="resume-keywords" data-prose={targetRolesProse ? "true" : undefined}>{targetRoles.map((role, index) => <li key={index} data-after-sentence={index > 0 && hasTerminalPunctuation(targetRoles[index - 1]!) ? "true" : undefined} data-sentence-end={hasTerminalPunctuation(role) ? "true" : undefined}>{role}</li>)}</ul></section>}
+      {traits.length > 0 && <section className="resume-section resume-summary-section" data-summary-part="traits" {...previewAnchor("profile:traits", decorative)}><h2>{isEnglish ? "Key Competencies" : "核心优势与专长"}</h2><ul className="resume-keywords" data-prose={traitsProse ? "true" : undefined}>{traits.map((trait, index) => <li key={index} data-after-sentence={index > 0 && hasTerminalPunctuation(traits[index - 1]!) ? "true" : undefined} data-sentence-end={hasTerminalPunctuation(trait) ? "true" : undefined}>{trait}</li>)}</ul></section>}
     </div>;
   },
   (prev, next) =>

@@ -36,6 +36,7 @@ after(() => {
 test("resolveTemplateStylesheetFile maps every template to its single stylesheet and isolates CC BY-NC-SA rickosborne-theme.css", () => {
   assert.equal(resolveTemplateStylesheetFile("zh-classic"), null);
   assert.equal(resolveTemplateStylesheetFile("en-ats"), null);
+  assert.equal(resolveTemplateStylesheetFile("ivory-executive"), null);
   assert.equal(resolveTemplateStylesheetFile("jsonresume-rickosborne"), "rickosborne-theme.css");
   assert.equal(resolveTemplateStylesheetFile("rendercv-classic"), "rendercv-themes.css");
   assert.equal(resolveTemplateStylesheetFile("billryan"), "billryan-theme.css");
@@ -105,6 +106,21 @@ test("createCareerFinalExporter injects only the selected template CSS into expo
     signal: new AbortController().signal,
   });
   assert.deepEqual(loadedFiles, []);
+  assert.equal(capturedHtml.includes(".tpl-jr-rickosborne"), false);
+
+  // Signature originals use their bundled local CSS, not a community adapter.
+  const signatureResume = projectResume(factBase, { ...baseView, templateId: "ivory-executive" });
+  await exporter({
+    operationId: "op-signature",
+    format: "pdf",
+    resume: signatureResume,
+    scope,
+    renderBinding: { candidateId: "cand-signature", fingerprint: "fp-signature" },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(loadedFiles, []);
+  assert.match(capturedHtml, /class="[^"]*resume-template-ivory-executive/);
+  assert.ok(capturedHtml.includes(".resume-template-ivory-executive"));
   assert.equal(capturedHtml.includes(".tpl-jr-rickosborne"), false);
 
   // 2. RenderCV loads ONLY rendercv-themes.css and never rickosborne-theme.css
