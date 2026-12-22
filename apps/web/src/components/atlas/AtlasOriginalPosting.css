@@ -1,5 +1,5 @@
 .atlas-original-posting {
-  margin-block: 8px;
+  margin-block: 10px 4px;
   min-width: 0;
 }
 .atlas-original-posting-actions {
@@ -8,11 +8,18 @@
   align-items: center;
   gap: 8px;
 }
+.atlas-original-posting-actions > button {
+  min-height: 32px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 580;
+}
 .atlas-original-posting small {
   display: block;
   margin-top: 6px;
   font-size: 11px;
-  color: var(--ui-text-muted, #637083);
+  color: var(--jd-ink-muted, var(--ui-text-muted, #637083));
   overflow-wrap: anywhere;
 }
 .atlas-original-posting .atlas-job-detail-original {
@@ -22,7 +29,25 @@
   margin: 0;
   width: auto;
   min-height: 32px;
-  padding: 5px 9px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--jd-accent, var(--ui-accent, #2455bd)) 28%, transparent);
+  background: var(--jd-accent-soft, color-mix(in srgb, var(--ui-accent, #2455bd) 9%, transparent));
+  color: var(--jd-accent, var(--ui-accent, #2455bd));
+  font-size: 12px;
+  font-weight: 580;
+  box-shadow: none;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 100ms ease-out;
+}
+@media (hover: hover) {
+  .atlas-original-posting .atlas-job-detail-original:hover {
+    text-decoration: none;
+    border-color: color-mix(in srgb, var(--jd-accent, var(--ui-accent, #2455bd)) 48%, transparent);
+    background: color-mix(in srgb, var(--jd-accent, var(--ui-accent, #2455bd)) 14%, transparent);
+  }
+}
+.atlas-original-posting .atlas-job-detail-original:active {
+  transform: scale(0.97);
 }
 .atlas-original-preview {
   position: fixed;

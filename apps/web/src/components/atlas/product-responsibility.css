@@ -1,19 +1,39 @@
 .product-responsibility {
   min-width: 0;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--jd-border, var(--ui-border, #cbd5e1)) 82%, transparent);
+  background: var(--jd-tile-bg, color-mix(in srgb, var(--ui-surface-soft, #f1f5f9) 72%, var(--ui-surface, #ffffff)));
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.6;
-  color: var(--color-ink);
+  color: var(--jd-ink-secondary, var(--color-ink));
 }
-.product-responsibility > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
+.product-responsibility > summary {
+  cursor: pointer;
+  padding: 2px 0;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--jd-ink, var(--color-ink));
+}
 .product-responsibility > summary span {
-  margin-inline-start: 10px;
-  font-size: 12px;
-  font-weight: 450;
-  color: var(--color-ink-muted);
+  margin-inline-start: 8px;
+  font-size: 11.5px;
+  font-weight: 480;
+  color: var(--jd-ink-muted, var(--color-ink-muted));
 }
-.product-responsibility > summary:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-.product-responsibility > blockquote { margin: 6px 0; padding-inline: 12px 4px; border-inline-start: 2px solid var(--color-accent); }
-.product-responsibility > p { font-weight: 610; margin: 10px 0 4px; }
-.product-responsibility > ol { list-style: decimal; padding-inline-start: 1.5em; margin: 0 0 6px; }
+.product-responsibility > summary:focus-visible { outline: 2px solid var(--ui-focus, var(--color-accent)); outline-offset: 2px; }
+.product-responsibility > blockquote {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-inline-start: 2.5px solid var(--jd-accent, var(--color-accent));
+  border-radius: 0 7px 7px 0;
+  background: var(--jd-accent-soft, color-mix(in srgb, var(--color-accent) 8%, transparent));
+  color: var(--jd-ink, var(--color-ink));
+  font-size: 12px;
+}
+.product-responsibility > p { font-weight: 620; margin: 10px 0 4px; color: var(--jd-ink, var(--color-ink)); }
+.product-responsibility > ol { list-style: decimal; padding-inline-start: 1.5em; margin: 0 0 2px; }
 .product-responsibility li + li { margin-top: 5px; }

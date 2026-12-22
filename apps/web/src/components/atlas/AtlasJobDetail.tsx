@@ -141,7 +141,7 @@ function sourcesForDetail(item: JobSearchItem, data: AtlasDataset, presentations
 // and copying. Only decorate standalone headings found in the source text.
 function JobDescription({ text }: { text: string }) {
   const content = useMemo(() => {
-    const headings = /^(?:岗位职责|主要职责|岗位描述|工作职责|工作内容|职位描述|任职资格|岗位要求|任职要求|职位要求|技能要求|任职条件|核心能力|加分项|公司介绍|薪酬福利|其他信息|职责描述|工作地点|公司简介|职位概述|关于我们|Job (?:Description|Summary|Requirements)|(?:Key |Main )?Responsibilities|(?:Required |Preferred |Minimum |Basic )?Qualifications|Requirements|Skills|Benefits|Company Description|Additional Information|About (?:Us|the Role|the Team)|What You(?:’|')ll Do|What We Offer)[:：]?$/gimu;
+    const headings = /^(?:(?:岗位职责|职位职责|工作职责)(?:\s*[/／]\s*(?:职位简介|岗位简介|职位概述|岗位概述))?|主要职责|岗位描述|工作内容|职位描述|职位简介|岗位简介|任职资格|岗位要求|任职要求|职位要求|技能要求|任职条件|基本要求|基本资格|优先资格|优先条件|加分项|加分条件|核心能力|公司介绍|公司简介|关于公司|关于团队|关于我们|团队介绍|工作背景|我们提供|薪酬福利|福利待遇|其他信息|职责描述|职责与要求|工作地点|职位概述|为什么加入我们|Company (?:Introduction|Description|Overview|Profile)|Job (?:Description|Summary|Requirements|Brief|Overview|Responsibilities(?:\s*\/\s*Job Brief)?)|(?:Key |Main |Core |Primary )?Responsibilities|(?:Required |Preferred |Minimum |Basic |Desired )?(?:Qualifications|Skills|Requirements)|Requirements|Qualifications|Skills(?: & Experience)?|Benefits(?: & Perks)?|Compensation(?: & Benefits)?|Additional Information|About (?:Us|the Role|the Team|the Company)|What You(?:’|')ll Do|What We(?:’|')re Looking For|What We Offer|Who You Are|Nice to Have|Preferred Experience|Why Join Us)[:：]?$/gimu;
     const parts: ReactNode[] = [];
     let end = 0;
     for (const match of text.matchAll(headings)) {
@@ -358,148 +358,167 @@ export function AtlasJobDetail({ item, officeContext, data, demo, active = true,
           </button>}
         </div>}
       </div>
-      {reading.current?.stage === "working" && <div className="atlas-translation-feedback" role="status">
-        正在本机翻译{reading.current.total > 0 && ` · ${reading.current.done} / ${reading.current.total} 段`}
-      </div>}
+      {reading.current?.stage === "working" && (
+        <div className="atlas-translation-feedback is-working" role="status">
+          <span className="atlas-translation-feedback-text">
+            正在本机翻译{reading.current.total > 0 && ` · ${reading.current.done} / ${reading.current.total} 段`}
+          </span>
+          {reading.current.total > 0 && (
+            <span className="atlas-translation-progress-track" aria-hidden="true">
+              <span
+                className="atlas-translation-progress-fill"
+                style={{ width: `${Math.min(100, Math.round((reading.current.done / reading.current.total) * 100))}%` }}
+              />
+            </span>
+          )}
+        </div>
+      )}
       {reading.current?.stage === "error" && <div className="atlas-translation-feedback" role="alert">{reading.current.message}</div>}
       <AtlasJobContext item={item} detail />
     </header>
 
     <div ref={body} className="atlas-job-detail-body">
-      {evidenceLoading && <p role="status">{t("正在按需读取这条岗位的完整来源与历史…", "Loading this job’s complete sources and history…")}</p>}
-      {sourceExcluded ? <p role="alert">{t("当前来源没有提供这份 JD 的原文。请清除平台或来源筛选，再核对正文和链接。", "The current source does not contain this JD. Clear the platform or source filter to review it.")}</p>
-        : evidenceError && <p role="alert">{evidenceError}</p>}
-      {officeContext && <AtlasJobDetailOfficeContext key={officeContext.location.id} {...officeContext} precisionLabel={locationPrecision(officeContext.location, t)} />}
-      <section className="atlas-job-detail-section atlas-job-detail-opening" aria-label={t("薪资与岗位原文", "Salary and original posting")}>
-        <div className="atlas-job-detail-salary">{originalPayOnly ? rawPay[0] : !salary && rawPay.length ? t("来源薪资已披露 · 年薪口径待核实", "Source pay disclosed · annual comparison unverified") : annual(salary, t, locale)}</div>
-        {salary && <p className="atlas-job-detail-caption">{originalCurrency ? t("原币 · 税前固定年薪", "Original currency · annual gross base pay") : t("统一口径 · 人民币税前固定年薪", "Comparable annual gross base pay in CNY")}{pay?.estimated && t(" · 含估算", " · estimated")}</p>}
-        {office && pay && !pay.locationIds?.length && <p className="atlas-job-detail-caption">{t("岗位薪资未按办公地点区分。", "The posting does not break down pay by workplace.")}</p>}
-        {originalPayOnly && <p className="atlas-job-detail-caption">{t("来源薪资已披露 · 年薪口径待核实", "Source pay disclosed · annual comparison unverified")}</p>}
-        {!originalPayOnly && rawPay.length > 0 && <details key={item.job.id} className="atlas-job-detail-raw-pay"><summary>{t("查看来源薪资原文", "View source pay disclosure")}</summary>{rawPay.map((raw, index) => <p key={`${index}:${raw}`}>{raw}</p>)}</details>}
-        {ambiguousPay && <p className="atlas-job-detail-caption">{t("多地或多种薪资披露，当前没有单一可比较金额。", "Multiple pay disclosures have no single comparable amount.")}</p>}
-        {pay?.fx && <p className="atlas-job-detail-caption">{t("汇率", "Exchange rate")}：{pay.fx.provider} / {pay.fx.date}</p>}
-        {!demo && primary?.url ? <AtlasOriginalPosting key={primary.url} source={primary.url} label={primary.label} title={item.job.title.value} active={active} t={t} />
-          : <p className="atlas-job-detail-source-missing">{demo ? t("演示内容没有真实招聘原文。", "Synthetic demo has no real job posting.") : t("当前来源尚未提供可核对的岗位原文链接。", "No verifiable original job link is available.")}</p>}
-        <div className="atlas-job-detail-sources"><AtlasListingBadges presentations={sources} link={!demo} /></div>
-      </section>
+      {evidenceLoading && <p className="atlas-job-detail-banner" role="status">{t("正在按需读取这条岗位的完整来源与历史…", "Loading this job’s complete sources and history…")}</p>}
+      {sourceExcluded ? <p className="atlas-job-detail-banner" role="alert">{t("当前来源没有提供这份 JD 的原文。请清除平台或来源筛选，再核对正文和链接。", "The current source does not contain this JD. Clear the platform or source filter to review it.")}</p>
+        : evidenceError && <p className="atlas-job-detail-banner" role="alert">{evidenceError}</p>}
+      <div className="atlas-detail-layout">
+        <div className="atlas-detail-aside">
+          {officeContext && <AtlasJobDetailOfficeContext key={officeContext.location.id} {...officeContext} precisionLabel={locationPrecision(officeContext.location, t)} />}
+          <section className="atlas-job-detail-section atlas-job-detail-opening" aria-label={t("薪资与岗位原文", "Salary and original posting")}>
+            <div className="atlas-job-detail-salary" data-salary-disclosed={salary || originalPayOnly ? "true" : "false"}>{originalPayOnly ? rawPay[0] : !salary && rawPay.length ? t("来源薪资已披露 · 年薪口径待核实", "Source pay disclosed · annual comparison unverified") : annual(salary, t, locale)}</div>
+            {salary && <p className="atlas-job-detail-caption">{originalCurrency ? t("原币 · 税前固定年薪", "Original currency · annual gross base pay") : t("统一口径 · 人民币税前固定年薪", "Comparable annual gross base pay in CNY")}{pay?.estimated && t(" · 含估算", " · estimated")}</p>}
+            {office && pay && !pay.locationIds?.length && <p className="atlas-job-detail-caption">{t("岗位薪资未按办公地点区分。", "The posting does not break down pay by workplace.")}</p>}
+            {originalPayOnly && <p className="atlas-job-detail-caption">{t("来源薪资已披露 · 年薪口径待核实", "Source pay disclosed · annual comparison unverified")}</p>}
+            {!originalPayOnly && rawPay.length > 0 && <details key={item.job.id} className="atlas-job-detail-raw-pay"><summary>{t("查看来源薪资原文", "View source pay disclosure")}</summary>{rawPay.map((raw, index) => <p key={`${index}:${raw}`}>{raw}</p>)}</details>}
+            {ambiguousPay && <p className="atlas-job-detail-caption">{t("多地或多种薪资披露，当前没有单一可比较金额。", "Multiple pay disclosures have no single comparable amount.")}</p>}
+            {pay?.fx && <p className="atlas-job-detail-caption">{t("汇率", "Exchange rate")}：{pay.fx.provider} / {pay.fx.date}</p>}
+            {!demo && primary?.url ? <AtlasOriginalPosting key={primary.url} source={primary.url} label={primary.label} title={item.job.title.value} active={active} t={t} />
+              : <p className="atlas-job-detail-source-missing">{demo ? t("演示内容没有真实招聘原文。", "Synthetic demo has no real job posting.") : t("当前来源尚未提供可核对的岗位原文链接。", "No verifiable original job link is available.")}</p>}
+            <div className="atlas-job-detail-sources"><AtlasListingBadges presentations={sources} link={!demo} /></div>
+          </section>
 
-      <section className="atlas-job-detail-section" aria-label={t("岗位信息", "Job facts")}>
-        <dl className="atlas-job-detail-facts">
-          <div><dt>{t("控股来源", "Controller origin")}</dt><dd>{item.color.label}{origins && ` · ${origins}`}</dd></div>
-          <div><dt>{t("在招状态", "Availability")}</dt><dd>{status}</dd></div>
-          <div><dt>{t("工作方式", "Work mode")}</dt><dd>{{ "on-site": t("现场办公", "On-site"), hybrid: t("混合办公", "Hybrid"), remote: t("远程", "Remote"), unknown: t("未披露", "Not disclosed") }[item.job.workMode]}</dd></div>
-          <div><dt title={t("记录更新不等于岗位发布时间", "Record update is not the publication date")}>{t("记录更新", "Record updated")}</dt><dd>{updatedLabel}</dd></div>
-        </dl>
-        {!sourceExcluded && <AtlasWorkingConditions text={[item.job.title.value, item.job.description].join("\n")} sourceUrl={demo ? undefined : primary?.url} excerpt={completeness === "excerpt" || completeness === "lead"} />}
-        {hasDescription && <ProductResponsibility text={item.job.description} showIfUnknown={Boolean(career)} />}
-      </section>
-
-      {!sourceExcluded && foreignSignalRows.length > 0 && (
-        <section className="atlas-job-detail-section atlas-job-detail-foreign-signals" aria-label={t("外企信号", "Foreign-employer signals")}>
-          <h3>{t("外企信号", "Foreign-employer signals")}</h3>
-          <dl className="atlas-foreign-signal-list">
-            {foreignSignalRows.map((row) => (
-              <div key={row.key} className="atlas-foreign-signal-row" data-signal-kind={row.kind} data-signal-value={row.code}>
-                <div className="atlas-foreign-signal-head">
-                  <dt>{row.category}</dt>
-                  <dd><span className={`atlas-badge-signal is-${row.kind} is-val-${row.code}`}>{row.value}</span></dd>
-                </div>
-                <blockquote className="atlas-foreign-signal-quote">{row.quote}</blockquote>
-              </div>
-            ))}
-          </dl>
-          <p className="atlas-job-detail-caption">{t("仅提取自岗位标题与正文原文，未提及项不猜测。", "Extracted verbatim from job title and description; unmentioned items are omitted.")}</p>
-        </section>
-      )}
-
-      <section className="atlas-job-detail-section atlas-job-detail-locations" aria-label={t("工作地点", "Work locations")}>
-        <h3><MapPin size={15} />{t("工作地点", "Work locations")}</h3>
-        {item.locations.map((location) => {
-          const coordinates = usableCoordinates(location);
-          const reference = !coordinates && location.kind !== "remote-region" && item.job.workMode !== "remote"
-            ? item.mapReferences?.find(entry => entry.locationId === location.id) : undefined;
-          const reviewBeforeLocate = !demo && onConfirmOffice && item.job.workMode !== "remote" && location.kind === "office"
-            && location.streetAddress && !(coordinates && ["address", "manual"].includes(location.precision));
-          const addressQuery = location.officeResolution?.formattedAddress ?? (location.streetAddress
-            ? [location.streetAddress, location.city, location.region, location.countryCode].filter(Boolean).join(", ") : undefined);
-          const query = coordinates && ["address", "manual"].includes(location.precision) ? `${coordinates.latitude},${coordinates.longitude}`
-            : addressQuery ?? (coordinates ? `${coordinates.latitude},${coordinates.longitude}` : location.raw.trim());
-          return <article className="atlas-job-detail-location" key={location.id}>
-            <strong>{location.raw}</strong><small>{locationPrecision(location, t)}</small>
-            {location.streetAddress && <small>{location.officeResolution ? t("本机记录的街道／门牌", "Locally recorded street / building") : t("来源披露的街道／门牌", "Publisher-disclosed street / building")}：{location.streetAddress}</small>}
-            {location.streetAddress && !location.officeResolution && !["street", "address", "manual"].includes(location.precision) && <small>{t("来源街址尚未解析成街道或办公楼坐标，城市中心不是办公楼。", "The source street is not resolved to a street or building coordinate. A city center is not an office building.")}</small>}
-            {location.postalCode && <small>{location.officeResolution ? t("本机记录的邮政编码", "Locally recorded postal code") : t("来源披露的邮政编码", "Publisher-disclosed postal code")}：{location.postalCode}</small>}
-            {location.officeResolution && <small>{t("本机记录的地址", "Locally recorded address")}：{location.officeResolution.formattedAddress} · {{ building: t("楼宇", "Building"), entrance: t("入口", "Entrance"), site: t("园区／场地", "Site") }[location.officeResolution.coordinateMeaning]} · {t("仍待核实", "Still unverified")}{HttpUrlSchema.safeParse(location.officeResolution.evidenceUrl).success && <> · <a href={location.officeResolution.evidenceUrl} target="_blank" rel="noopener noreferrer">{t("地址核对出处", "Address evidence")}<ArrowUpRight size={12} /></a></>}</small>}
-            {reference && <small>{t("城市分布参考", "City distribution reference")}：{reference.label} · {t("城市估算，非办公地址；不用于离家距离", "City estimate, not an office address; excluded from home distance")}{HttpUrlSchema.safeParse(reference.sourceRecordUrl).success && <> · <a href={reference.sourceRecordUrl} target="_blank" rel="noopener noreferrer">{t("地名数据出处", "Place data source")}<ArrowUpRight size={12} /></a></>}</small>}
-            {location.userResolution && <small>{t("本机记录的行政范围", "Locally recorded administrative area")}：{[location.countryCode, location.region, location.city, location.district].filter(Boolean).join(" / ")} · {t("原文保留，非办公坐标核验", "Source retained; office coordinates unverified")}</small>}
-            <div className="atlas-job-detail-location-actions">{location.kind !== "remote-region" && <button type="button" onClick={() => onLocate(location.id)}><Navigation size={12} />{reviewBeforeLocate ? t("核对地址后定位", "Review address to locate") : coordinates ? t("地图定位", "Locate on map") : reference ? t("定位城市参考", "Locate city reference") : t("查找城市位置", "Find city location")}</button>}
-              {!demo && onReverseLookupOffice && location.kind !== "remote-region" && item.job.workMode !== "remote" && location.evidence.length > 0 && <button type="button" title={t("联网查找地址候选，将使用企业名、岗位标题、地点、公开链接、岗位描述节选及本机同企业地址。", "Search online using employer, job title, location, listing URL, job description excerpt and local employer addresses.")} onClick={() => onReverseLookupOffice(location)}><Search size={12} />{t("反查办公地址", "Lookup office address")}</button>}
-              {!demo && onConfirmLocation && <button type="button" onClick={() => onConfirmLocation(location)}>{t("核对并保存地区", "Review and save area")}</button>}
-              {!demo && onConfirmOffice && location.kind === "office" && location.evidence.length > 0 && <button type="button" onClick={() => onConfirmOffice(location)}>{t("核对办公地址", "Review office address")}</button>}
-              {query && <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`} target="_blank" rel="noopener noreferrer">Google {t("地图", "Maps")}<ArrowUpRight size={12} /></a>}
+          <section className="atlas-job-detail-section atlas-job-detail-facts-section" aria-label={t("岗位信息", "Job facts")}>
+            <dl className="atlas-job-detail-facts">
+              <div><dt>{t("控股来源", "Controller origin")}</dt><dd>{item.color.label}{origins && ` · ${origins}`}</dd></div>
+              <div><dt>{t("在招状态", "Availability")}</dt><dd data-status={item.job.status}>{status}</dd></div>
+              <div><dt>{t("工作方式", "Work mode")}</dt><dd>{{ "on-site": t("现场办公", "On-site"), hybrid: t("混合办公", "Hybrid"), remote: t("远程", "Remote"), unknown: t("未披露", "Not disclosed") }[item.job.workMode]}</dd></div>
+              <div><dt title={t("记录更新不等于岗位发布时间", "Record update is not the publication date")}>{t("记录更新", "Record updated")}</dt><dd>{updatedLabel}</dd></div>
+            </dl>
+            <div className="atlas-detail-disclosures">
+              {!sourceExcluded && <AtlasWorkingConditions text={[item.job.title.value, item.job.description].join("\n")} sourceUrl={demo ? undefined : primary?.url} excerpt={completeness === "excerpt" || completeness === "lead"} />}
+              {hasDescription && <ProductResponsibility text={item.job.description} showIfUnknown={Boolean(career)} />}
             </div>
-            {item.job.workMode !== "remote" && office?.id !== location.id && usableCommuteOfficeLocation(location) && (
-              <Suspense fallback={null}>
-                <AtlasLivingEnvCard
-                  title={t("周边生活与环境配套", "Surrounding amenities & environment")}
-                  longitude={location.coordinates.longitude}
-                  latitude={location.coordinates.latitude}
-                />
-              </Suspense>
-            )}
-          </article>;
-        })}
-        {!item.locations.length && <div className="atlas-job-detail-location"><p>{t("来源尚未提供结构化工作地点。", "The source has not provided a structured work location.")}</p><button type="button" onClick={() => onLocate()}><Navigation size={12} />{t("查找岗位位置", "Find job location")}</button></div>}
-        {!demo && onReadLocations && <button type="button" onClick={onReadLocations}><FileSearch size={13} />{t("读取原岗位办公地点", "Read office locations from original posting")}</button>}
-        {children}
-      </section>
+          </section>
 
-      <section id={titleId + "-jd"} ref={description} tabIndex={-1} className="atlas-job-detail-section atlas-job-detail-description" aria-label={t("岗位职责与要求", "Responsibilities and requirements")}>
-        <div className="atlas-job-detail-section-heading"><h3>{t("岗位职责与要求", "Responsibilities & requirements")}</h3><span>{copyLabel}</span></div>
-        {hasDescription && completeness !== "detail" && <p className="atlas-job-detail-excerpt" role="note">{completeness === "excerpt" || completeness === "lead" ? t("当前正文为来源摘录，可能缺少任职要求；请打开岗位原文核对后再分析简历。", "This is a source excerpt and may omit requirements. Check the original posting before analyzing your resume.") : t("当前正文完整性尚未核实，请在岗位原文中核对职责与要求。", "Completeness has not been verified. Check responsibilities and requirements in the original posting.")}</p>}
-        {cardEvidence && <p className="atlas-job-detail-excerpt" role="note">{t(
-          "本地只有搜索结果卡片，未取得岗位正文。卡片里的标签、福利和薪资不是岗位职责或要求；请打开源岗位查看。",
-          "Only the search result card is available locally. Tags, benefits and salary are not the duties or requirements. Open the original posting to read them.",
-        )}</p>}
-        {reading.translation && <p className="atlas-translation-note" role="status"><Languages size={14} aria-hidden />机器翻译 · 收藏和分析保留岗位原文</p>}
-        <div className="atlas-job-detail-copy" lang={reading.translation ? "zh-CN" : undefined} aria-busy={translating}>{hasDescription ? <JobDescription text={reading.translation?.description ?? item.job.description} /> : t("当前来源未提供岗位正文。", "The source has not provided a job description.")}</div>
-        {cardEvidence && <details className="atlas-job-card-evidence">
-          <summary>{t("查看搜索卡片原始证据", "View raw search card evidence")}</summary>
-          <div className="atlas-job-detail-copy">{item.job.description}</div>
-        </details>}
-      </section>
-      {!sourceExcluded && !cardEvidence && aiRelevance.isPenetrated && (
-        <details className="atlas-job-detail-section atlas-job-detail-ai-penetration" aria-label={t("关键词规则与原文证据", "Keyword rules and source evidence")}>
-          <summary>{t("关键词规则与原文证据", "Keyword rules and source evidence")}</summary>
-          <div className="atlas-ai-deep-insight-box">
-            <div className="atlas-ai-insight-header">
-              <span className="atlas-ai-sparkle-pill">
-                <Sparkles size={14} className="atlas-ai-sparkle-icon" />
-                {t("关键词规则命中", "Keyword rule match")}
-              </span>
-              <span className="atlas-ai-confidence">{t("非模型分析", "Not model analysis")}</span>
-            </div>
-            <p className="atlas-ai-insight-reason">{t(aiRelevance.reason, "Keyword rules matched this posting. This is not a calibrated relevance score; review the original wording.")}</p>
-            {aiRelevance.highlightSnippet && (
-              <div className="atlas-ai-insight-evidence">
-                <div className="atlas-ai-evidence-label">{t("命中的原文片段", "Matching source excerpt")}</div>
-                <blockquote>{aiRelevance.highlightSnippet}</blockquote>
-              </div>
-            )}
-            {aiRelevance.extractedTechStack.length > 0 && (
-              <div className="atlas-ai-extracted-skills">
-                <span className="skills-label">{t("命中词：", "Matched terms:")}</span>
-                <div className="skills-pill-group">
-                  {aiRelevance.extractedTechStack.map((skill) => (
-                    <span key={skill} className="skill-pill">{skill}</span>
-                  ))}
+          {!sourceExcluded && foreignSignalRows.length > 0 && (
+            <section className="atlas-job-detail-section atlas-job-detail-foreign-signals" aria-label={t("外企信号", "Foreign-employer signals")}>
+              <h3>{t("外企信号", "Foreign-employer signals")}</h3>
+              <dl className="atlas-foreign-signal-list">
+                {foreignSignalRows.map((row) => (
+                  <div key={row.key} className="atlas-foreign-signal-row" data-signal-kind={row.kind} data-signal-value={row.code}>
+                    <div className="atlas-foreign-signal-head">
+                      <dt>{row.category}</dt>
+                      <dd><span className={`atlas-badge-signal is-${row.kind} is-val-${row.code}`}>{row.value}</span></dd>
+                    </div>
+                    <blockquote className="atlas-foreign-signal-quote">{row.quote}</blockquote>
+                  </div>
+                ))}
+              </dl>
+              <p className="atlas-job-detail-caption">{t("仅提取自岗位标题与正文原文，未提及项不猜测。", "Extracted verbatim from job title and description; unmentioned items are omitted.")}</p>
+            </section>
+          )}
+
+          <section className="atlas-job-detail-section atlas-job-detail-locations" aria-label={t("工作地点", "Work locations")}>
+            <h3><MapPin size={15} />{t("工作地点", "Work locations")}</h3>
+            {item.locations.map((location) => {
+              const coordinates = usableCoordinates(location);
+              const reference = !coordinates && location.kind !== "remote-region" && item.job.workMode !== "remote"
+                ? item.mapReferences?.find(entry => entry.locationId === location.id) : undefined;
+              const reviewBeforeLocate = !demo && onConfirmOffice && item.job.workMode !== "remote" && location.kind === "office"
+                && location.streetAddress && !(coordinates && ["address", "manual"].includes(location.precision));
+              const addressQuery = location.officeResolution?.formattedAddress ?? (location.streetAddress
+                ? [location.streetAddress, location.city, location.region, location.countryCode].filter(Boolean).join(", ") : undefined);
+              const query = coordinates && ["address", "manual"].includes(location.precision) ? `${coordinates.latitude},${coordinates.longitude}`
+                : addressQuery ?? (coordinates ? `${coordinates.latitude},${coordinates.longitude}` : location.raw.trim());
+              return <article className="atlas-job-detail-location" key={location.id}>
+                <strong>{location.raw}</strong><small>{locationPrecision(location, t)}</small>
+                {location.streetAddress && <small>{location.officeResolution ? t("本机记录的街道／门牌", "Locally recorded street / building") : t("来源披露的街道／门牌", "Publisher-disclosed street / building")}：{location.streetAddress}</small>}
+                {location.streetAddress && !location.officeResolution && !["street", "address", "manual"].includes(location.precision) && <small>{t("来源街址尚未解析成街道或办公楼坐标，城市中心不是办公楼。", "The source street is not resolved to a street or building coordinate. A city center is not an office building.")}</small>}
+                {location.postalCode && <small>{location.officeResolution ? t("本机记录的邮政编码", "Locally recorded postal code") : t("来源披露的邮政编码", "Publisher-disclosed postal code")}：{location.postalCode}</small>}
+                {location.officeResolution && <small>{t("本机记录的地址", "Locally recorded address")}：{location.officeResolution.formattedAddress} · {{ building: t("楼宇", "Building"), entrance: t("入口", "Entrance"), site: t("园区／场地", "Site") }[location.officeResolution.coordinateMeaning]} · {t("仍待核实", "Still unverified")}{HttpUrlSchema.safeParse(location.officeResolution.evidenceUrl).success && <> · <a href={location.officeResolution.evidenceUrl} target="_blank" rel="noopener noreferrer">{t("地址核对出处", "Address evidence")}<ArrowUpRight size={12} /></a></>}</small>}
+                {reference && <small>{t("城市分布参考", "City distribution reference")}：{reference.label} · {t("城市估算，非办公地址；不用于离家距离", "City estimate, not an office address; excluded from home distance")}{HttpUrlSchema.safeParse(reference.sourceRecordUrl).success && <> · <a href={reference.sourceRecordUrl} target="_blank" rel="noopener noreferrer">{t("地名数据出处", "Place data source")}<ArrowUpRight size={12} /></a></>}</small>}
+                {location.userResolution && <small>{t("本机记录的行政范围", "Locally recorded administrative area")}：{[location.countryCode, location.region, location.city, location.district].filter(Boolean).join(" / ")} · {t("原文保留，非办公坐标核验", "Source retained; office coordinates unverified")}</small>}
+                <div className="atlas-job-detail-location-actions">{location.kind !== "remote-region" && <button type="button" onClick={() => onLocate(location.id)}><Navigation size={12} />{reviewBeforeLocate ? t("核对地址后定位", "Review address to locate") : coordinates ? t("地图定位", "Locate on map") : reference ? t("定位城市参考", "Locate city reference") : t("查找城市位置", "Find city location")}</button>}
+                  {!demo && onReverseLookupOffice && location.kind !== "remote-region" && item.job.workMode !== "remote" && location.evidence.length > 0 && <button type="button" title={t("联网查找地址候选，将使用企业名、岗位标题、地点、公开链接、岗位描述节选及本机同企业地址。", "Search online using employer, job title, location, listing URL, job description excerpt and local employer addresses.")} onClick={() => onReverseLookupOffice(location)}><Search size={12} />{t("反查办公地址", "Lookup office address")}</button>}
+                  {!demo && onConfirmLocation && <button type="button" onClick={() => onConfirmLocation(location)}>{t("核对并保存地区", "Review and save area")}</button>}
+                  {!demo && onConfirmOffice && location.kind === "office" && location.evidence.length > 0 && <button type="button" onClick={() => onConfirmOffice(location)}>{t("核对办公地址", "Review office address")}</button>}
+                  {query && <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`} target="_blank" rel="noopener noreferrer">Google {t("地图", "Maps")}<ArrowUpRight size={12} /></a>}
                 </div>
-              </div>
-            )}
-          </div>
-        </details>
-      )}
+                {item.job.workMode !== "remote" && office?.id !== location.id && usableCommuteOfficeLocation(location) && (
+                  <Suspense fallback={null}>
+                    <AtlasLivingEnvCard
+                      title={t("周边生活与环境配套", "Surrounding amenities & environment")}
+                      longitude={location.coordinates.longitude}
+                      latitude={location.coordinates.latitude}
+                    />
+                  </Suspense>
+                )}
+              </article>;
+            })}
+            {!item.locations.length && <div className="atlas-job-detail-location"><p>{t("来源尚未提供结构化工作地点。", "The source has not provided a structured work location.")}</p><button type="button" onClick={() => onLocate()}><Navigation size={12} />{t("查找岗位位置", "Find job location")}</button></div>}
+            {!demo && onReadLocations && <button type="button" className="atlas-read-locations-btn" onClick={onReadLocations}><FileSearch size={13} />{t("读取原岗位办公地点", "Read office locations from original posting")}</button>}
+            {children}
+          </section>
+        </div>
 
+        <div className="atlas-detail-main">
+          <section id={titleId + "-jd"} ref={description} tabIndex={-1} className="atlas-job-detail-section atlas-job-detail-description" aria-label={t("岗位职责与要求", "Responsibilities and requirements")}>
+            <div className="atlas-job-detail-section-heading"><h3>{t("岗位职责与要求", "Responsibilities & requirements")}</h3><span>{copyLabel}</span></div>
+            {hasDescription && completeness !== "detail" && <p className="atlas-job-detail-excerpt" role="note">{completeness === "excerpt" || completeness === "lead" ? t("当前正文为来源摘录，可能缺少任职要求；请打开岗位原文核对后再分析简历。", "This is a source excerpt and may omit requirements. Check the original posting before analyzing your resume.") : t("当前正文完整性尚未核实，请在岗位原文中核对职责与要求。", "Completeness has not been verified. Check responsibilities and requirements in the original posting.")}</p>}
+            {cardEvidence && <p className="atlas-job-detail-excerpt" role="note">{t(
+              "本地只有搜索结果卡片，未取得岗位正文。卡片里的标签、福利和薪资不是岗位职责或要求；请打开源岗位查看。",
+              "Only the search result card is available locally. Tags, benefits and salary are not the duties or requirements. Open the original posting to read them.",
+            )}</p>}
+            {reading.translation && <p className="atlas-translation-note" role="status"><Languages size={14} aria-hidden />机器翻译 · 收藏和分析保留岗位原文</p>}
+            <div className="atlas-job-detail-copy" lang={reading.translation ? "zh-CN" : undefined} aria-busy={translating}>{hasDescription ? <JobDescription text={reading.translation?.description ?? item.job.description} /> : t("当前来源未提供岗位正文。", "The source has not provided a job description.")}</div>
+            {cardEvidence && <details className="atlas-job-card-evidence">
+              <summary>{t("查看搜索卡片原始证据", "View raw search card evidence")}</summary>
+              <div className="atlas-job-detail-copy">{item.job.description}</div>
+            </details>}
+          </section>
+          {!sourceExcluded && !cardEvidence && aiRelevance.isPenetrated && (
+            <details className="atlas-job-detail-section atlas-job-detail-ai-penetration" aria-label={t("关键词规则与原文证据", "Keyword rules and source evidence")}>
+              <summary>{t("关键词规则与原文证据", "Keyword rules and source evidence")}</summary>
+              <div className="atlas-ai-deep-insight-box">
+                <div className="atlas-ai-insight-header">
+                  <span className="atlas-ai-sparkle-pill">
+                    <Sparkles size={14} className="atlas-ai-sparkle-icon" />
+                    {t("关键词规则命中", "Keyword rule match")}
+                  </span>
+                  <span className="atlas-ai-confidence">{t("非模型分析", "Not model analysis")}</span>
+                </div>
+                <p className="atlas-ai-insight-reason">{t(aiRelevance.reason, "Keyword rules matched this posting. This is not a calibrated relevance score; review the original wording.")}</p>
+                {aiRelevance.highlightSnippet && (
+                  <div className="atlas-ai-insight-evidence">
+                    <div className="atlas-ai-evidence-label">{t("命中的原文片段", "Matching source excerpt")}</div>
+                    <blockquote>{aiRelevance.highlightSnippet}</blockquote>
+                  </div>
+                )}
+                {aiRelevance.extractedTechStack.length > 0 && (
+                  <div className="atlas-ai-extracted-skills">
+                    <span className="skills-label">{t("命中词：", "Matched terms:")}</span>
+                    <div className="skills-pill-group">
+                      {aiRelevance.extractedTechStack.map((skill) => (
+                        <span key={skill} className="skill-pill">{skill}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
+        </div>
+      </div>
     </div>
 
     <footer className="atlas-job-detail-footer">

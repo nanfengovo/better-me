@@ -126,24 +126,7 @@
 .atlas-journey.atlas-command-center .atlas-map-footer .atlas-map-coordinate-note {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
-.atlas-journey .atlas-job-detail-header .atlas-career-line { flex-wrap: wrap; margin: 5px 0 0; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-salary { overflow-wrap: anywhere; font-size: 19px; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-ai-penetration summary,
-.atlas-journey .atlas-job-detail .atlas-working-conditions summary {
-  cursor: pointer; font-size: 13px; line-height: 1.5; font-weight: 560; color: var(--journey-ink);
-}
-.atlas-journey .atlas-job-detail .atlas-working-conditions { margin: 10px 0 0; }
-.atlas-journey.atlas-workspace .atlas-job-detail .atlas-job-detail-footer {
-  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center;
-}
-.atlas-journey .atlas-job-detail-footer > :is(p, .atlas-save-receipt) { grid-column: 1 / -1; }
-.atlas-journey.atlas-workspace .atlas-job-detail .atlas-job-detail-footer > button {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 38px; height: auto; padding: 7px 13px; font-size: 13px; line-height: 1.4;
-}
-.atlas-journey.atlas-workspace .atlas-job-detail .atlas-job-detail-analyze {
-  border-color: transparent; background: var(--ui-action, var(--color-accent)); color: var(--ui-on-action, white);
-}
+/* Job detail layout, header, reading typography and footer live in AtlasJobDetail.css (@container jd). */
 @container atlas (max-width: 940px) {
   .atlas-journey .atlas-scope-bar { flex-basis: 100%; justify-content: space-between; }
   .atlas-journey .atlas-workbench-toolbar .atlas-workbench-arrange { margin-left: auto; }
@@ -174,25 +157,6 @@
 
 .atlas-journey .atlas-agent-slot:empty { display: none; }
 .atlas-journey .atlas-agent-slot:not(:empty) { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 32px; }
-
-.atlas-journey .atlas-job-detail .atlas-job-detail-section { padding: 13px 16px; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-header { padding-block: 13px; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-company { margin: 5px 0 0; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-company > span { min-width: 0; overflow-wrap: anywhere; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-company > .atlas-read-jd {
-  display: inline-flex; align-items: center; justify-content: center; gap: 3px; flex: none; margin-inline-start: auto;
-  min-height: 30px; padding: 4px 9px; border-radius: 7px; font-size: 12px; font-weight: 600;
-  color: var(--journey-accent); background: var(--journey-tint); border: 1px solid transparent;
-}
-.atlas-journey .atlas-job-detail .atlas-read-jd:is(:hover, :focus-visible) { border-color: currentColor; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-description:focus-visible { outline: 2px solid var(--journey-accent); outline-offset: -2px; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-original {
-  margin-top: 8px; padding: 8px 10px; color: var(--journey-accent); background: var(--journey-tint);
-  border: 1px solid var(--journey-line); border-radius: 9px; box-shadow: none;
-}
-.atlas-journey .atlas-job-detail .atlas-job-detail-original small { color: var(--journey-hint); }
-.atlas-journey .atlas-job-detail .atlas-job-detail-facts { gap: 7px; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-sources { margin-top: 7px; }
 .atlas-workspace.atlas-experience.atlas-journey .atlas-job-card .job-source-badges {
   display: flex; min-width: 0; flex-wrap: wrap; gap: 5px;
 }

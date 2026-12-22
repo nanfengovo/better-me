@@ -109,68 +109,8 @@ html[data-theme="dark"] .atlas-workspace.atlas-journey { --atlas-action: #97baff
 }
 .atlas-journey .atlas-job-card-row .atlas-job-card :is(.job-source-badges,.atlas-job-card-tags) { min-width: 0; }
 
-.atlas-workspace.atlas-journey .atlas-job-detail { container-name: jd; container-type: inline-size; }
-.atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-header {
-  padding: 15px 18px 12px; border-bottom: 1px solid var(--atlas-rule);
-}
-.atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-header h2 {
-  padding-inline-end: 34px; font-size: 18px; line-height: 1.35; font-weight: 675; text-wrap: pretty;
-}
-.atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-company {
-  align-items: center; flex-wrap: wrap; row-gap: 7px; margin-top: 8px;
-}
-.atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-company > .atlas-company-identity {
-  display: flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; color: var(--atlas-muted);
-}
-.atlas-journey .atlas-job-detail .atlas-job-detail-company svg { flex: none; color: inherit; margin: 0; }
-.atlas-journey .atlas-reading-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
-.atlas-journey .atlas-job-detail .atlas-reading-actions button {
-  display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 5px;
-  min-height: 32px; padding: 4px 9px; border-radius: 8px; font-size: 12px; font-weight: 590;
-  border: 1px solid var(--atlas-rule);
-  color: var(--atlas-muted); background: var(--journey-paper);
-}
-.atlas-journey .atlas-job-detail .atlas-reading-actions .atlas-translate-jd {
-  border-color: transparent; background: var(--atlas-tint); color: var(--atlas-action);
-}
-.atlas-journey .atlas-job-detail .atlas-reading-actions button:focus-visible {
-  outline: 2px solid var(--atlas-action); outline-offset: 2px;
-}
-.atlas-journey .atlas-translation-feedback, .atlas-journey .atlas-translation-note {
-  display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.55; color: var(--atlas-action);
-  margin: 8px 0 0; overflow-wrap: anywhere;
-}
-.atlas-journey .atlas-translation-feedback[role=alert] { color: var(--color-danger, #b74124); }
-.atlas-journey .atlas-translation-note { padding: 7px 9px; background: var(--atlas-tint); border-radius: 7px; margin-bottom: 10px; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-description { padding: 16px 19px 20px; }
-.atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-copy {
-  font-size: 14px; line-height: 1.82; font-weight: 400; max-width: 72ch; color: var(--journey-ink);
-  text-wrap: pretty; line-break: auto; overflow-wrap: anywhere;
-}
-.atlas-journey .atlas-job-detail .atlas-job-detail-copy > strong {
-  display: inline-block;
-  font-size: 1.05em;
-  font-weight: 680;
-  line-height: 1.7;
-  color: var(--journey-ink);
-  margin-bottom: .22em;
-}
-.atlas-journey .atlas-job-detail .atlas-job-detail-copy > strong:not(:first-child) { margin-top: .4em; }
-.atlas-journey .atlas-job-detail .atlas-job-detail-footer {
-  padding: 11px 16px; border-top: 1px solid var(--atlas-rule); box-shadow: 0 -4px 14px rgb(25 39 70 / 3%);
-}
-.atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-footer .atlas-job-detail-analyze {
-  background: #275cce; border-color: transparent; color: white; box-shadow: inset 0 1px rgb(255 255 255 / 12%);
-}
-@container jd (max-width: 390px) {
-  .atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-header { padding: 11px 13px; }
-  .atlas-workspace.atlas-journey .atlas-job-detail .atlas-job-detail-header h2 { font-size: 16px; }
-  .atlas-journey .atlas-reading-actions { width: 100%; margin: 0; }
-  .atlas-journey .atlas-job-detail .atlas-reading-actions button { min-height: 36px; flex: 1 1 auto; }
-  .atlas-journey .atlas-job-detail .atlas-job-detail-description { padding-inline: 14px; }
-}
+/* Job detail chrome, responsive @container jd grid, typography and CTA live in AtlasJobDetail.css. */
 @media (hover: hover) {
-  .atlas-journey .atlas-reading-actions button:hover,
   .atlas-workspace.atlas-journey .atlas-results .atlas-mnc-views .atlas-filter-pills button:hover {
     border-color: var(--atlas-action); color: var(--atlas-action);
   }
@@ -180,8 +120,7 @@ html[data-theme="dark"] .atlas-workspace.atlas-journey { --atlas-action: #97baff
   }
 }
 @media (pointer: coarse) {
-  .atlas-workspace.atlas-journey .atlas-results .atlas-mnc-views .atlas-filter-pills > button,
-  .atlas-journey .atlas-job-detail .atlas-reading-actions button { min-height: 40px; }
+  .atlas-workspace.atlas-journey .atlas-results .atlas-mnc-views .atlas-filter-pills > button { min-height: 40px; }
 }
 
 /* Keep the complete count visible even in a narrow three-pane workspace. */
