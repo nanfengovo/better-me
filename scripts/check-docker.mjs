@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { assertDockerGeographyProvenance } from "./check-docker-geography.mjs";
 import { ATLAS_GEO_PUBLIC_FILES } from "./check-atlas-distribution.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -206,17 +207,17 @@ try {
   const actualGeographyFiles = (await docker(["exec", containerId, "find", `${webRoot}/legal/geography`, "-maxdepth", "1", "-type", "f"]))
     .split(/\r?\n/).filter(Boolean).map((file) => path.posix.basename(file)).sort();
   assert.deepEqual(actualGeographyFiles, expectedGeographyFiles, "Only explicitly public geography files are shipped");
+  const publicGeographyHashes = new Map();
   for (const file of ATLAS_GEO_PUBLIC_FILES) {
     const published = await request(`/legal/geography/${file}`);
     assert.deepEqual(published.body, await readFile(path.join(root, "apps/web/src/components/atlas/geo", file)), `Unchanged public geography: ${file}`);
+    publicGeographyHashes.set(file, createHash("sha256").update(published.body).digest("hex"));
     assertNotCached(published.response, `Geography metadata ${file}`);
     assert.ok(geographyIndex.body.toString("utf8").includes(`href="${file}"`), `Geography index links ${file}`);
   }
   const geoManifest = JSON.parse((await request("/legal/geography/manifest.json")).body);
   const dotManifest = JSON.parse((await request("/legal/geography/dots-manifest.json")).body);
-  for (const asset of [...geoManifest.assets, dotManifest]) {
-    assert.ok(assetPaths.some((file) => file.startsWith(`/assets/${path.parse(asset.file).name}-`) && file.endsWith(".geojson") && publishedAssetHashes.get(file) === asset.sha256), `The rendered map asset matches its published provenance: ${asset.file}`);
-  }
+  assertDockerGeographyProvenance({ geoManifest, dotManifest, assetPaths, publishedAssetHashes, publicGeographyHashes });
   for (const privatePath of ["/.env", "/.git/config", "/.agent-memory/activeContext.md", "/config/geography/gazetteer/manifest.json"]) await request(privatePath, { status: 404 });
   const licenseFiles = ["templates/README.md", "templates/CATALOG.md", "templates/catalog.json", ...await sourceFiles("templates/licenses")];
   for (const file of licenseFiles) {
