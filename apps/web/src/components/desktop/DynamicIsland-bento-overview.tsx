@@ -1,3 +1,4 @@
+import { useId, useState } from "react";
 import { resolveSpeedTier, type SpeedTitleTheme } from "@better-me/agent-contracts/agent-companion-telemetry";
 import { formatUsdCost } from "@better-me/core";
 import { ChevronDown } from "lucide-react";
@@ -92,30 +93,70 @@ export interface DynamicIslandBentoOverviewProps {
   onHoverBar: (bar: SparklineBar | null) => void;
 }
 
-const RING_RADIUS = 20;
+const RING_RADIUS = 19.5;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+const RING_TONE_GRADIENTS: Record<ProviderOverviewCard["ringTone"], readonly [string, string, string]> = {
+  emerald: ["#86f7be", "#28c97a", "rgba(76, 219, 144, 0.55)"],
+  blue: ["#9cc2ff", "#4d86f7", "rgba(92, 148, 250, 0.52)"],
+  amber: ["#fde68a", "#f59e0b", "rgba(250, 190, 82, 0.52)"],
+  coral: ["#ffb0ab", "#f25c5c", "rgba(255, 122, 117, 0.52)"],
+  muted: ["rgba(255, 255, 255, 0.42)", "rgba(255, 255, 255, 0.2)", "rgba(255, 255, 255, 0.2)"],
+};
 
 function ProviderRingGauge({
   pct,
   tone,
+  accentColor,
+  isStandby,
   centerText,
 }: {
   pct: number;
   tone: ProviderOverviewCard["ringTone"];
+  accentColor?: string;
+  isStandby?: boolean;
   centerText: string;
 }) {
+  const gradId = useId();
   const clamped = Math.max(0, Math.min(100, pct));
   const dashOffset = RING_CIRCUMFERENCE * (1 - clamped / 100);
+  const useBrandAccent = tone === "blue" && Boolean(accentColor);
+  const [toneStart, toneEnd, toneGlow] = RING_TONE_GRADIENTS[tone];
+  const strokeStart = useBrandAccent ? accentColor! : toneStart;
+  const strokeEnd = useBrandAccent ? accentColor! : toneEnd;
   return (
-    <div className="os-island-qv-ring" data-tone={tone}>
-      <svg viewBox="0 0 50 50" width="52" height="52" aria-hidden="true">
-        <circle className="os-island-qv-ring-track" cx="25" cy="25" r={RING_RADIUS} />
+    <div
+      className="os-island-qv-ring"
+      data-tone={tone}
+      data-standby={isStandby || undefined}
+      data-has-arc={clamped > 0 || undefined}
+      style={
+        {
+          "--ring-glow": useBrandAccent ? accentColor : toneGlow,
+        } as React.CSSProperties
+      }
+    >
+      <svg viewBox="0 0 52 52" width="54" height="54" aria-hidden="true">
+        <defs>
+          <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor={strokeStart} stopOpacity={useBrandAccent ? 0.98 : 1} />
+            <stop offset="100%" stopColor={strokeEnd} stopOpacity={useBrandAccent ? 0.72 : 1} />
+          </linearGradient>
+        </defs>
+        <circle className="os-island-qv-ring-well" cx="26" cy="26" r="15.2" />
+        <circle
+          className={`os-island-qv-ring-track ${isStandby ? "is-standby" : ""}`}
+          cx="26"
+          cy="26"
+          r={RING_RADIUS}
+        />
         {clamped > 0 && (
           <circle
             className="os-island-qv-ring-fill"
-            cx="25"
-            cy="25"
+            cx="26"
+            cy="26"
             r={RING_RADIUS}
+            stroke={`url(#${gradId})`}
             strokeDasharray={RING_CIRCUMFERENCE.toFixed(2)}
             strokeDashoffset={dashOffset.toFixed(2)}
           />
@@ -221,6 +262,10 @@ export function DynamicIslandBentoOverview({
 
   const detailRate = speedMetrics.latestRate ?? speedMetrics.avgRate;
   const detailTier = resolveSpeedTier(detailRate, speedTheme, locale);
+  const [hoveredShareId, setHoveredShareId] = useState<ProviderScopeId | null>(null);
+  const hoveredShareItem = hoveredShareId
+    ? sourceShares.items.find((item) => item.id === hoveredShareId) ?? null
+    : null;
 
   const renderHeatmapBlock = (showScopeBadge: boolean, withSidecar: boolean) => (
     <div className="os-island-heatmap-card" data-bento-subpanel="overview">
@@ -532,26 +577,43 @@ export function DynamicIslandBentoOverview({
     <>
       {providerOverviewCards.length > 0 && (
         <div className="os-island-qv-ring-grid" data-testid="os-island-provider-ring-grid">
-          {providerOverviewCards.slice(0, 6).map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              className="os-island-qv-card"
-              data-provider={card.id}
-              data-active={card.isActive || undefined}
-              onClick={() => onSelectProvider(card.id)}
-              title={t(`查看 ${card.label} 详情`, `Inspect ${card.enLabel} details`)}
-            >
-              <div className="os-island-qv-card-head">
-                <span className="os-island-qv-card-name">{t(card.label, card.enLabel)}</span>
-                {card.isPrimary && (
-                  <span className="os-island-primary-badge">{t("主力", "Primary")}</span>
-                )}
-              </div>
-              <ProviderRingGauge pct={card.ringPct} tone={card.ringTone} centerText={card.centerText} />
-              <span className="os-island-qv-card-sub">{card.subtitle}</span>
-            </button>
-          ))}
+          {providerOverviewCards.slice(0, 6).map((card) => {
+            const isStandby = !card.hasActivity && card.ringPct === 0;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                className="os-island-qv-card"
+                data-provider={card.id}
+                data-active={card.isActive || undefined}
+                data-primary={card.isPrimary || undefined}
+                data-idle={isStandby || undefined}
+                style={{ "--card-accent": card.color } as React.CSSProperties}
+                onClick={() => onSelectProvider(card.id)}
+                title={t(`查看 ${card.label} 详情`, `Inspect ${card.enLabel} details`)}
+              >
+                <div className="os-island-qv-card-head">
+                  <span className="os-island-qv-card-title">
+                    <span className="os-island-qv-card-brand" aria-hidden="true">
+                      <AgentBrandIcon id={card.iconId} />
+                    </span>
+                    <span className="os-island-qv-card-name">{t(card.label, card.enLabel)}</span>
+                  </span>
+                  {card.isPrimary && (
+                    <span className="os-island-primary-badge">{t("主力", "Primary")}</span>
+                  )}
+                </div>
+                <ProviderRingGauge
+                  pct={card.ringPct}
+                  tone={card.ringTone}
+                  accentColor={card.color}
+                  isStandby={isStandby}
+                  centerText={card.centerText}
+                />
+                <span className="os-island-qv-card-sub">{card.subtitle}</span>
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -570,97 +632,140 @@ export function DynamicIslandBentoOverview({
         onCycleSpeedTheme={onCycleSpeedTheme}
       />
 
-      <div className="os-island-qv-horizons" data-testid="os-island-token-horizons">
-        <div className="os-island-qv-section-label">{t("Token 总览", "Token overview")}</div>
-        <div className="os-island-qv-horizon-row">
-          <div className="os-island-qv-horizon-col">
-            <small>{t("1 天", "1 day")}</small>
-            <strong>{formatTokens(tokenHorizons.day1)}</strong>
+      <div className="os-island-qv-summary-card">
+        <div className="os-island-qv-horizons" data-testid="os-island-token-horizons">
+          <div className="os-island-qv-section-head">
+            <span className="os-island-qv-section-label">{t("Token 总览", "Token overview")}</span>
+            <span className="os-island-qv-section-unit" aria-hidden="true">tokens</span>
           </div>
-          <div className="os-island-qv-horizon-col">
-            <small>{t("1 周", "1 week")}</small>
-            <strong>{formatTokens(tokenHorizons.week1)}</strong>
-          </div>
-          <div className="os-island-qv-horizon-col">
-            <small>{t("1 月", "1 month")}</small>
-            <strong>{formatTokens(tokenHorizons.month1)}</strong>
-          </div>
-          <div className="os-island-qv-horizon-col">
-            <small>{t("累计", "Total")}</small>
-            <strong>{formatTokens(tokenHorizons.total)}</strong>
-          </div>
-        </div>
-      </div>
-
-      {sourceShares.items.length > 0 && (
-        <div className="os-island-qv-share" data-testid="os-island-source-share">
-          <div className="os-island-card-head">
-            <span className="os-island-qv-section-label">{t("按来源占比", "Share by reporting source")}</span>
-            <div className="os-island-seg-tabs" role="tablist" aria-label={t("来源占比窗口", "Source share window")}>
-              {(
-                [
-                  ["1d", "1D"],
-                  ["7d", "1W"],
-                  ["30d", "1M"],
-                  ["all", t("全部", "ALL")],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  role="tab"
-                  aria-selected={shareRange === id}
-                  className={`os-island-seg-tab ${shareRange === id ? "is-active" : ""}`}
-                  onClick={() => onSelectShareRange(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="os-island-share-bar" role="group" aria-label={t("各模型来源用量占比条", "Token share bar by source")}>
-            {sourceShares.items.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className="os-island-share-seg"
-                style={{ flexGrow: item.sharePct, "--seg-color": item.color } as React.CSSProperties}
-                title={`${t(item.label, item.enLabel)} · ${item.sharePct}% (${formatTokens(item.tokens)} tok)`}
-                onClick={() => onSelectProvider(item.id)}
+          <div className="os-island-qv-horizon-row">
+            {(
+              [
+                ["day1", t("1 天", "1 day"), tokenHorizons.day1, false],
+                ["week1", t("1 周", "1 week"), tokenHorizons.week1, false],
+                ["month1", t("1 月", "1 month"), tokenHorizons.month1, false],
+                ["total", t("累计", "Total"), tokenHorizons.total, true],
+              ] as const
+            ).map(([key, label, value, isTotal]) => (
+              <div
+                key={key}
+                className="os-island-qv-horizon-col"
+                data-zero={value === 0 ? "true" : undefined}
+                data-emphasis={isTotal && value > 0 ? "true" : undefined}
               >
-                {item.sharePct >= 20 ? (
-                  <span>{t(item.label, item.enLabel)} {item.sharePct}%</span>
-                ) : item.sharePct >= 10 ? (
-                  <span>{item.sharePct}%</span>
-                ) : null}
-              </button>
+                <small>{label}</small>
+                <strong>{formatTokens(value)}</strong>
+              </div>
             ))}
           </div>
-
-          <div className="os-island-share-legend">
-            <div className="os-island-share-dots">
-              {sourceShares.items.slice(0, 5).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="os-island-share-dot-btn"
-                  onClick={() => onSelectProvider(item.id)}
-                >
-                  <i style={{ background: item.color }} aria-hidden="true" />
-                  <span>{t(item.label, item.enLabel)}</span>
-                  <em>{item.sharePct}%</em>
-                </button>
-              ))}
-            </div>
-            <span className="os-island-share-total">
-              {sourceShares.usesCallWeight
-                ? `${sourceShares.totalCalls} ${t("次", "calls")}`
-                : `${formatTokens(sourceShares.totalTokens)} Tokens`}
-            </span>
-          </div>
         </div>
-      )}
+
+        {sourceShares.items.length > 0 && (
+          <div
+            className="os-island-qv-share"
+            data-testid="os-island-source-share"
+            data-has-hover={hoveredShareItem ? "true" : undefined}
+          >
+            <div className="os-island-card-head">
+              <span className="os-island-qv-section-label">{t("按来源占比", "Share by reporting source")}</span>
+              <div className="os-island-seg-tabs" role="tablist" aria-label={t("来源占比窗口", "Source share window")}>
+                {(
+                  [
+                    ["1d", "1D"],
+                    ["7d", "1W"],
+                    ["30d", "1M"],
+                    ["all", t("全部", "ALL")],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={shareRange === id}
+                    className={`os-island-seg-tab ${shareRange === id ? "is-active" : ""}`}
+                    onClick={() => onSelectShareRange(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div
+              className="os-island-share-bar"
+              role="group"
+              aria-label={t("各模型来源用量占比条", "Token share bar by source")}
+              onMouseLeave={() => setHoveredShareId(null)}
+            >
+              {sourceShares.items.map((item) => {
+                const isHighlighted = hoveredShareItem?.id === item.id;
+                const isDimmed = Boolean(hoveredShareItem && hoveredShareItem.id !== item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="os-island-share-seg"
+                    data-highlighted={isHighlighted || undefined}
+                    data-dimmed={isDimmed || undefined}
+                    style={{ flexGrow: item.sharePct, "--seg-color": item.color } as React.CSSProperties}
+                    title={`${t(item.label, item.enLabel)} · ${item.sharePct}% (${formatTokens(item.tokens)} tok)`}
+                    onMouseEnter={() => setHoveredShareId(item.id)}
+                    onFocus={() => setHoveredShareId(item.id)}
+                    onBlur={() => setHoveredShareId((prev) => (prev === item.id ? null : prev))}
+                    onClick={() => onSelectProvider(item.id)}
+                  >
+                    {item.sharePct >= 20 ? (
+                      <span className="os-island-share-seg-label">
+                        {t(item.label, item.enLabel)} <em>{item.sharePct}%</em>
+                      </span>
+                    ) : item.sharePct >= 11 ? (
+                      <span className="os-island-share-seg-label">
+                        <em>{item.sharePct}%</em>
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="os-island-share-legend" onMouseLeave={() => setHoveredShareId(null)}>
+              <div className="os-island-share-dots">
+                {sourceShares.items.slice(0, 5).map((item) => {
+                  const isHighlighted = hoveredShareItem?.id === item.id;
+                  const isDimmed = Boolean(hoveredShareItem && hoveredShareItem.id !== item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="os-island-share-dot-btn"
+                      data-highlighted={isHighlighted || undefined}
+                      data-dimmed={isDimmed || undefined}
+                      style={{ "--seg-color": item.color } as React.CSSProperties}
+                      onMouseEnter={() => setHoveredShareId(item.id)}
+                      onFocus={() => setHoveredShareId(item.id)}
+                      onBlur={() => setHoveredShareId((prev) => (prev === item.id ? null : prev))}
+                      onClick={() => onSelectProvider(item.id)}
+                    >
+                      <i aria-hidden="true" />
+                      <span>{t(item.label, item.enLabel)}</span>
+                      <em>{item.sharePct}%</em>
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="os-island-share-total" aria-live="polite">
+                {hoveredShareItem
+                  ? sourceShares.usesCallWeight
+                    ? `${t(hoveredShareItem.label, hoveredShareItem.enLabel)} · ${hoveredShareItem.calls} ${t("次", "calls")}`
+                    : `${t(hoveredShareItem.label, hoveredShareItem.enLabel)} · ${formatTokens(hoveredShareItem.tokens)}`
+                  : sourceShares.usesCallWeight
+                    ? `${sourceShares.totalCalls} ${t("次", "calls")}`
+                    : `${formatTokens(sourceShares.totalTokens)} Tokens`}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="os-island-antigravity-bento" data-testid="os-island-antigravity-bento" data-bento-nav={overviewNav}>
         <div className="os-island-ag-toolbar">

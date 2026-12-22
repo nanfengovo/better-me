@@ -35,7 +35,7 @@
 .os-island[data-state=expanded] .os-island-panel{grid-template-rows:1fr;opacity:1;visibility:visible;pointer-events:auto;transition:grid-template-rows .24s var(--island-spring),opacity .16s var(--island-ease),visibility 0s linear 0s}
 .os-island-panel-inner{min-height:0;overflow:hidden;display:flex;flex-direction:column;container-type:inline-size;container-name:island-panel}
 .os-island[data-state=expanded] .os-island-panel-inner{max-height:min(650px,calc(100dvh - 50px))}
-.os-island-panel-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;gap:9px;padding:4px 16px 8px}
+.os-island-panel-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;display:flex;flex-direction:column;gap:10px;padding:8px 16px 10px}
 .os-island-panel-scroll>*{flex-shrink:0}
 .os-island-panel-inner[data-view=usage] .os-island-services-section,
 .os-island-panel-inner[data-view=services] .os-island-view-usage,
