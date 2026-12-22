@@ -206,6 +206,15 @@ function findMatchingDomain(queryText?: string): CompiledDomainDefinition | unde
   return undefined;
 }
 
+/** Count the same JD / platform leads as the card without building excerpts,
+ * sorting skills or formatting a reason for every match in the index. */
+export function createKeywordLeadMatcher(text?: string) {
+  const domain = findMatchingDomain(text);
+  if (!domain) return () => false;
+  return (job: CanonicalJob) => !domain.titleSynonymRegex.test(job.title.value)
+    && (domain.extractTestRegex.test(job.description) || job.description.includes("检索意图"));
+}
+
 function extractKeyRequirementSnippet(
   description: string,
   domain: CompiledDomainDefinition,

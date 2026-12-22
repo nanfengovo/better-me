@@ -1,6 +1,6 @@
 import { atlasPreviewOrigin, currentAtlasPageOrigin, isAllowedAtlasOrigin, isAtlasSessionAuth } from './preview-origin';
 import { atlasReadHeaders, atlasReadScope, bindAtlasDataset } from "./read-identity";
-import { AtlasDatasetSchema, type AtlasDataset, type BaselineProgress } from "@better-me/opportunities";
+import { COMPACT_BROWSE_ACCEPT, AtlasDatasetSchema, type AtlasDataset, type BaselineProgress } from "@better-me/opportunities";
 import { AtlasClientError } from "./client-error";
 
 export type SnapshotOptions = { signal?: AbortSignal; maxBytes?: number; view?: "browse"; ownerId?: string; onProgress?: (dataset: AtlasDataset, progress: BaselineProgress) => void | Promise<void> };
@@ -65,7 +65,9 @@ async function fetchAtlasEnvelope(connection: ReturnType<typeof atlasConnection>
   const sameOriginHttps = connection.url.protocol === "https:" && connection.url.origin === currentAtlasPageOrigin();
   const response = await fetch(new URL(request.path, connection.url), {
     signal, ...(request.body === undefined ? {} : { method: "POST" }),
-    headers: { ...atlasReadHeaders(connection.url, connection.token, ownerId), ...(request.body === undefined ? {} : { "Content-Type": "application/json" }) },
+    headers: { ...atlasReadHeaders(connection.url, connection.token, ownerId),
+      ...(request.path === "/api/v1/atlas/query" ? { Accept: COMPACT_BROWSE_ACCEPT } : {}),
+      ...(request.body === undefined ? {} : { "Content-Type": "application/json" }) },
     ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
     credentials: connection.url.origin === atlasPreviewOrigin() || sameOriginHttps || isAtlasSessionAuth(connection.url, connection.token) ? "same-origin" : "omit", redirect: "error", cache: "no-store",
   });

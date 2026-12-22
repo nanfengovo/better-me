@@ -38,7 +38,7 @@ import { startBackgroundEnrichmentWorker } from "./background-enrichment-worker.
 import { DatasetSyncRequestSchema, DatasetSyncResponseSchema } from "./dataset-sync-contract.js";
 import { BaselineRequestSchema, BaselineResponseSchema, BaselineCloseSchema } from "./dataset-baseline-contract.js";
 import { createAtlasBrowse } from "./browse.js";
-import { BrowseRequestSchema, BrowseResponseSchema, BrowseQuerySchema, BrowseQueryResultSchema, BrowsePenetrationSchema, BrowsePenetrationResultSchema, BrowseDetailInputSchema, AtlasJobEvidenceSchema } from "./browse-contract.js";
+import { BrowseRequestSchema, BrowseResponseSchema, BrowseQuerySchema, BrowseQueryWireSchema, BrowsePenetrationSchema, BrowsePenetrationResultSchema, BrowseDetailInputSchema, AtlasJobEvidenceSchema } from "./browse-contract.js";
 
 const emptyInput = z.object({}).strict();
 // Name-only discovery has no permission to follow arbitrary URLs. This host policy is
@@ -195,7 +195,7 @@ export function createJobApplication(options: JobApplicationOptions) {
     ...(jobWatch?.definitions ?? []).map(definition => ({ ...definition, execute: (input: any, context: ToolHandlerContext) => guarded(async () => (definition.execute as (input: any, context: ToolHandlerContext) => any)(input, context)) })),
     defineTool({ name: "jobs.browse", version: 1, description: "读取不含JD正文与历史原文的浏览投影；不是完整备份。", effect: "read-index", inputSchema: BrowseRequestSchema, outputSchema: BrowseResponseSchema,
       execute: (input, context) => guarded(async () => { context.throwIfCancelled(); return browse.read(input, { actorScope: context.actorScope }); }) }),
-    defineTool({ name: "jobs.browse-query", version: 1, description: "在已捕获完整索引上查询全量统计/地图与当前页，不触发采集。", effect: "read-index", inputSchema: BrowseQuerySchema, outputSchema: BrowseQueryResultSchema,
+    defineTool({ name: "jobs.browse-query", version: 1, description: "在已捕获完整索引上查询全量统计/地图与当前页，不触发采集。", effect: "read-index", inputSchema: BrowseQuerySchema, outputSchema: BrowseQueryWireSchema,
       execute: (input, context) => guarded(() => browse.query(input, context)) }),
     defineTool({ name: "jobs.browse-penetration", version: 1, description: "在同一完整索引上执行正文关键词规则，返回岗位ID，不调用模型。", effect: "read-index", inputSchema: BrowsePenetrationSchema, outputSchema: BrowsePenetrationResultSchema,
       execute: (input, context) => guarded(() => browse.penetration(input, context)) }),

@@ -55,6 +55,7 @@ export const MapBucketSchema = z.object({
 export const JobQueryResultSchema: z.ZodType<JobQueryResult, unknown> = z.object({
   queryId: z.string().regex(/^query_[a-f0-9]{64}$/), snapshotVersion: CountSchema, asOf: TimestampSchema,
   normalizedQuery: JobQuerySchema,
+  keywordLeadCount: CountSchema.optional(),
   totalJobs: CountSchema, companyCount: CountSchema, mappedJobs: CountSchema, unlocatedJobs: CountSchema, locationPinCount: CountSchema,
   unknownSalaryCount: CountSchema, unknownDistanceCount: CountSchema,
   officeCoverage: z.object({ unmappedStreetJobs: CountSchema, distanceJobs: CountSchema }).strict().optional(),
@@ -65,7 +66,7 @@ export const JobQueryResultSchema: z.ZodType<JobQueryResult, unknown> = z.object
   facets: z.object({ countries: FacetSchema, controllerJurisdictions: FacetSchema, ownership: FacetSchema, sources: FacetSchema }).strict(),
   sourceCoverage: z.array(z.object({ sourceId: EntityIdSchema, listings: CountSchema, lastObservedAt: TimestampSchema.optional(), partial: z.boolean(), failed: z.boolean(), needsHuman: z.boolean() }).strict()),
 }).strict().superRefine((result, context) => {
-  if (result.mappedJobs + result.unlocatedJobs !== result.totalJobs || result.items.length > result.totalJobs || result.companyCount > result.totalJobs || result.unknownSalaryCount > result.totalJobs || result.unknownDistanceCount > result.totalJobs || result.locationPinCount < result.mappedJobs) {
+  if ((result.keywordLeadCount ?? 0) > result.totalJobs || result.mappedJobs + result.unlocatedJobs !== result.totalJobs || result.items.length > result.totalJobs || result.companyCount > result.totalJobs || result.unknownSalaryCount > result.totalJobs || result.unknownDistanceCount > result.totalJobs || result.locationPinCount < result.mappedJobs) {
     context.addIssue({ code: "custom", message: "Query totals do not describe the same full result set." });
   }
   if (new Set(result.items.map((item) => item.job.id)).size !== result.items.length || result.mapBuckets.reduce((sum, bucket) => sum + bucket.pinCount, 0) !== result.locationPinCount + (result.mapReferenceCoverage?.cityReferencePinCount ?? 0)) {

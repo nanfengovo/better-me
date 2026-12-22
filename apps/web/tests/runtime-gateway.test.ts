@@ -150,7 +150,7 @@ test("Docker gateway serves real static assets, scoped connections and truthful 
     }
     seen.push(req.url!);
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ ok: true, authorization: req.headers.authorization, userAgent: req.headers["user-agent"] }));
+    res.end(JSON.stringify({ ok: true, authorization: req.headers.authorization, userAgent: req.headers["user-agent"], accept: req.headers.accept }));
   });
   const endpoint = await listen(backend), origins: string[] = [], token = "a".repeat(43);
   let health = true;
@@ -170,6 +170,10 @@ test("Docker gateway serves real static assets, scoped connections and truthful 
     assert.equal(reply.status, 200); assert.equal(value.authorization, "Bearer " + token);
     assert.equal(value.userAgent, "Synthetic MicroMessenger", "provider context survives the same-origin gateway");
     assert.deepEqual(seen, ["/api/v1/agent/health"]);
+    const accept = "application/json; profile=betterme-atlas-compact";
+    const atlas = await fetch(url + "/api/v1/atlas/query", { method: "POST",
+      headers: { Origin: url, Authorization: "Bearer " + "j".repeat(43), "Content-Type": "application/json", Accept: accept }, body: "{}" });
+    assert.equal((await atlas.json()).accept, accept);
     // Session-authenticated requests receive server-injected Bearer tokens without exposing tokens to the browser.
     const sessionReply = await fetch(url + "/api/v1/agent/health", { headers: { ...memberCookie } });
     assert.equal(sessionReply.status, 200);

@@ -2,7 +2,7 @@ import {
   AtlasJobEvidenceSchema,
   BROWSE_PROTOCOL,
   BrowsePenetrationResultSchema,
-  BrowseQueryResultSchema,
+  BrowseQueryWireSchema,
   BrowseResponseSchema,
   DATASET_SYNC_PROTOCOL,
   DATASET_TABLES,
@@ -227,9 +227,15 @@ export function createAtlasBrowseReader(readerOptions: CreateAtlasBrowseReaderOp
       const read = async (filters: JobQueryInput, selection: typeof page) => {
         signal?.throwIfAborted();
         const raw = await request(binding, "/api/v1/atlas/query", { snapshot: binding.id, query: filters, options, page: selection }, signal);
-        const parsed = BrowseQueryResultSchema.safeParse(raw);
-        if (!parsed.success || parsed.data.summary.snapshotVersion !== data.revision || parsed.data.page.snapshotVersion !== data.revision) throw invalid();
-        return parsed.data;
+        const parsed = BrowseQueryWireSchema.safeParse(raw);
+        if (!parsed.success || parsed.data.summary.snapshotVersion !== data.revision) throw invalid();
+        const { summary, page: resultPage } = parsed.data;
+        if (resultPage === "summary") {
+          if (selection.selectedJobIds !== undefined || selection.selectedLocationIds !== undefined) throw invalid();
+          return { ...parsed.data, page: summary };
+        }
+        if (resultPage.snapshotVersion !== data.revision) throw invalid();
+        return { ...parsed.data, page: resultPage };
       };
       const { selectedLocationIds, ...legacyPage } = page;
       if (!selectedLocationIds) return read(query, page);

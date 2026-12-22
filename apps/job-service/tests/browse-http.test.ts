@@ -43,6 +43,25 @@ test("browse: heavy history stays server-side, full-library paging/map stays exa
     assert.equal(first.summary.totalJobs, expected.totalJobs);
     assert.deepEqual(first.summary.mapBuckets, expected.mapBuckets);
     assert.equal(first.page.items.length, 10);
+    assert.equal(first.summary.keywordLeadCount, undefined, "legacy contracts remain unchanged");
+    const compact = async (page: object) => {
+      const res = await fetch(`${url}/api/v1/atlas/query`, {
+        method: "POST", headers: { ...headers, Accept: "application/json; profile=betterme-atlas-compact" },
+        body: JSON.stringify({ snapshot: view.snapshot, query, page, options: { now: "2026-11-16T00:00:00.000Z" } }),
+      });
+      assert.equal(res.status, 200);
+      return (await res.json()).value;
+    };
+    const single = await compact({});
+    assert.equal(single.page, "summary");
+    assert.deepEqual(single.summary, { ...first.summary, keywordLeadCount: 32 });
+    assert.ok(JSON.stringify(single).length < JSON.stringify(first).length * 0.51);
+    const selected = await compact({ selectedJobIds: [seed.jobs[1]!.id] });
+    assert.equal(selected.summary.keywordLeadCount, 32);
+    assert.equal(selected.page.totalJobs, 1);
+    assert.equal(selected.page.keywordLeadCount, 1);
+    const legacy = (await (await post("atlas/query", { snapshot: view.snapshot, query, page: {}, options: { now: "2026-11-16T00:00:00.000Z" } })).json()).value;
+    assert.deepEqual(legacy, first);
     const next = (await (await post("atlas/query", { snapshot: view.snapshot, query, page: { pageIndex: 1 } })).json()).value;
     assert.equal(next.pageIndex, 1);
     assert.equal(next.summary.totalJobs, first.summary.totalJobs);

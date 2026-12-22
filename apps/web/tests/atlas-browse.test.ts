@@ -44,6 +44,9 @@ test("real compute worker: a library exceeding the old byte budget browses compl
     const second = await client.queryPage(data, query, { now: "2026-11-16T00:00:00.000Z" }, { pageIndex: 1 });
     assert.equal(second.summary.totalJobs, 64); assert.equal(second.pageIndex, 1);
     assert.deepEqual(second.summary.mapBuckets, first.summary.mapBuckets, "list paging must not narrow map coverage");
+    assert.equal(first.summary.keywordLeadCount, 64, "lead count covers all pages, including unlocated jobs");
+    assert.equal(first.summary, first.page, "unselected results only cross the worker boundary once");
+    assert.equal(responses.slice(beforeQueries).filter(row => row.type === "chunk" && row.target === "pageBuckets").length, 0);
     const metadata = await client.metadata(data, {}, "C#");
     assert.equal(metadata.coverage.totalJobs, 64); assert.equal(metadata.penetratedIds.length, 64);
     const evidence = await client.detail(data, seed.jobs[0]!.id);

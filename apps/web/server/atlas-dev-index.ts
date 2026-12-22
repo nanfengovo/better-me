@@ -306,6 +306,7 @@ const JOB_PROXY_PATH_RE = /^\/(?:healthz|api\/v1\/(?:jobs|atlas|dataset|sources|
 const JOB_PROXY_REQ_HEADERS = [
   "authorization",
   "content-type",
+  "accept",
   "accept-encoding",
   "idempotency-key",
   "x-request-id",

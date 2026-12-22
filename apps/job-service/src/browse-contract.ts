@@ -7,6 +7,7 @@ export {
   BrowsePageSchema,
   BrowseQuerySchema,
   BrowseQueryResultSchema,
+  BrowseQueryWireSchema,
   BrowsePenetrationSchema,
   BrowsePenetrationResultSchema,
   BrowseDetailInputSchema,

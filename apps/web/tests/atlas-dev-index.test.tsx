@@ -338,6 +338,10 @@ test("POST start endpoint, fallback loopback origin resolution, and job proxy mi
     { proxyFallbackLoopbackPort: true },
   );
   const upstream = createServer((req, res) => {
+    if (req.url === "/api/v1/atlas/query") {
+      res.end(req.headers.accept ?? "");
+      return;
+    }
     if (req.url === "/healthz") {
       res.writeHead(200, { "content-type": "application/json", "x-seen-origin": String(req.headers.origin ?? "") });
       res.end(JSON.stringify({ mode: "local-job-service", status: "ok", origin: req.headers.origin }));
@@ -382,6 +386,11 @@ test("POST start endpoint, fallback loopback origin resolution, and job proxy mi
       headers: { Authorization: `Bearer ${token}`, Origin: fallbackOrigin },
     });
     assert.equal(proxiedHealth.status, 200);
+    const accept = "application/json; profile=betterme-atlas-compact";
+    const atlas = await fetch(fallbackOrigin + "/api/v1/atlas/query", {
+      method: "POST", headers: { Authorization: `Bearer ${token}`, Origin: fallbackOrigin, Accept: accept },
+    });
+    assert.equal(await atlas.text(), accept);
     assert.deepEqual(await proxiedHealth.json(), { mode: "local-job-service", status: "ok", origin: "http://127.0.0.1:5173" });
   } finally {
     await new Promise((resolve) => server.close(() => resolve(undefined)));

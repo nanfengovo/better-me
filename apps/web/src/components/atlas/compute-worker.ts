@@ -27,6 +27,12 @@ function summarizeMapReferences(result: MapReferencesResult): MapReferencesResul
   };
 }
 
+type PageRead = {
+  promise: Promise<AtlasPageResult>;
+  controller: AbortController;
+  observers: number;
+};
+
 type WorkerPort = { postMessage(message: ComputeResponse): void; onmessage: ((event: { data: ComputeRequest }) => void) | null };
 const yieldTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const MAX_CACHED_SNAPSHOT_ROWS = 90_000;
@@ -42,7 +48,7 @@ export function startAtlasComputeWorker(port: WorkerPort) {
   const snapshotKeys = new WeakMap<AtlasDataset, string>();
   const synchronizer = createAtlasSnapshotSynchronizer();
   const browse = createAtlasBrowseReader();
-  const pages = new WeakMap<AtlasDataset, Map<string, Promise<AtlasPageResult>>>();
+  const pages = new WeakMap<AtlasDataset, Map<string, PageRead>>();
   const geometries = new WeakMap<AtlasPageResult["summary"]["mapBuckets"], ReturnType<typeof prepareAtlasMapGeometry>>();
   const coverages = new WeakMap<AtlasDataset, { key: string; value: ReturnType<typeof getAtlasDataCoverage> }>();
   const mapRefsCache = new Map<string, MapReferencesResult>();
@@ -146,25 +152,51 @@ export function startAtlasComputeWorker(port: WorkerPort) {
         const dataset = get(operation.snapshot);
         const workerMapReferences = operation.mapReferencesKey ? mapRefsCache.get(operation.mapReferencesKey) : undefined;
         const effectiveOptions = workerMapReferences ? { ...operation.options, mapReferences: workerMapReferences } : operation.options;
-        const key = JSON.stringify([operation.query, operation.options, workerMapReferences ? operation.mapReferencesKey : null, operation.page, (operation.options.now ?? new Date().toISOString()).slice(0, 10)]);
-        const cache = pages.get(dataset) ?? new Map<string, Promise<AtlasPageResult>>();
+        // The query engine freezes salary and cursor inputs at UTC midnight.
+        // Publication filters alone depend on the exact clock. Keep unrecognised
+        // timestamps intact so validation cannot be bypassed by a cache hit.
+        const now = operation.options.now;
+        const day = now === undefined ? new Date().toISOString() : now;
+        const canonical = typeof day === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(day)
+          && Number.isFinite(Date.parse(day)) && new Date(day).toISOString() === day;
+        const clock = operation.query.publication || !canonical ? day : day.slice(0, 10) + "T00:00:00.000Z";
+        const key = JSON.stringify([operation.query, { ...operation.options, now: clock }, workerMapReferences ? operation.mapReferencesKey : null, operation.page]);
+        const cache = pages.get(dataset) ?? new Map<string, PageRead>();
         pages.set(dataset, cache);
-        let computation = cache.get(key);
-        if (!computation) {
-          // A caller's cancellation cannot cancel a shared read. Each observer
-          // still discards its own late result; no mutation runs in this worker.
+        let read = cache.get(key);
+        if (!read) {
           if ("view" in dataset && dataset.view === "browse" && !browse.has(dataset)) throw Object.assign(new Error("岗位浏览会话已释放，请重新读取索引。"), { code: "snapshot-missing" });
-          computation = (browse.has(dataset) ? browse.query(dataset, operation.query, effectiveOptions, { ...operation.page, signal: AbortSignal.timeout(30_000) }) : queryAtlasPageDirect(dataset, operation.query, effectiveOptions, operation.page))
+          const shared = new AbortController();
+          const promise = (browse.has(dataset)
+            ? browse.query(dataset, operation.query, effectiveOptions, { ...operation.page, signal: AbortSignal.any([shared.signal, AbortSignal.timeout(30_000)]) })
+            : queryAtlasPageDirect(dataset, operation.query, effectiveOptions, { ...operation.page, signal: shared.signal }))
             .then(async value => {
+              shared.signal.throwIfAborted();
               let geometry = geometries.get(value.summary.mapBuckets);
               if (!geometry) { geometry = prepareAtlasMapGeometry(value.summary.mapBuckets); geometries.set(value.summary.mapBuckets, geometry); }
               return { ...value, geometry: await geometry };
             });
-          cache.set(key, computation);
+          read = { promise, controller: shared, observers: 0 };
+          cache.set(key, read);
           while (cache.size > 4) cache.delete(cache.keys().next().value!);
-          void computation.catch(() => { if (cache.get(key) === computation) cache.delete(key); });
+          void promise.catch(() => { if (cache.get(key) === read) cache.delete(key); });
         }
-        const result = await computation;
+        const current = read;
+        current.observers++;
+        const detach = () => {
+          if (--current.observers === 0) {
+            if (cache.get(key) === current) cache.delete(key);
+            current.controller.abort();
+          }
+        };
+        controller.signal.addEventListener("abort", detach, { once: true });
+        let result: AtlasPageResult;
+        try {
+          result = await current.promise;
+        } finally {
+          controller.signal.removeEventListener("abort", detach);
+          if (!controller.signal.aborted) current.observers--;
+        }
         controller.signal.throwIfAborted();
         const summary = { ...result.summary, mapBuckets: [] };
         const page = result.page === result.summary ? summary : { ...result.page, mapBuckets: [] };

@@ -12,7 +12,7 @@ import { disclosedChinaScopeTerms, hasConflictingChinaPlaces } from "./china-har
 import { MapReferencesResultSchema, type MapReferencesResult } from "./map-references.js";
 import { buildCityReferenceBuckets, prepareCityMapReferences, type ResolvedCityMapReference } from "./query-map-references.js";
 import { createJobQueryIndex, type JobQueryIndex, type QueryIndexContext } from "./query-index.js";
-import { analyzeAiJobRelevance } from "./ai-job-relevance.js";
+import { createKeywordLeadMatcher } from "./ai-job-relevance.js";
 import { createPublicationPlanKey, latestListingPublication, matchPublicationAgeDays, publicationAgeDays, PublicationFilterSchema } from "./publication.js";
 import { matchesWorkingConditions, WorkingConditionFilterSchema } from "./working-conditions.js";
 import { matchCardSalary, SalaryBandSchema } from "./salary-bands.js";
@@ -92,6 +92,7 @@ export const QueryOptionsSchema = z.object({
   domesticCountryCodes: z.array(z.string().regex(/^[A-Z]{2}$/)).max(300).optional(),
   fx: FxSnapshotSchema.optional(),
   now: z.string().datetime({ offset: true }).optional(),
+  includeKeywordLeadCount: z.boolean().optional(),
   colorConfig: CompanyColorConfigSchema.optional(),
   anchor: Wgs84CoordinateSchema.extend({ ref: z.string().min(1).max(200) }).optional(),
   aliases: z.record(z.string().min(1).max(100), z.array(z.string().min(1).max(100)).max(30))
@@ -106,6 +107,7 @@ export type QueryOptions = {
   domesticCountryCodes?: readonly string[];
   fx?: FxSnapshot;
   now?: string;
+  includeKeywordLeadCount?: boolean;
   colorConfig?: CompanyColorConfig;
   /** Ref must be replaced whenever the private position changes. Coordinates never enter query results. */
   anchor?: { ref: string; latitude: number; longitude: number; coordinateSystem: "WGS84" };
@@ -142,6 +144,7 @@ export type JobQueryResult = {
   queryId: string; snapshotVersion: number; asOf: string; normalizedQuery: JobQuery;
   totalJobs: number; companyCount: number; mappedJobs: number; unlocatedJobs: number; locationPinCount: number;
   unknownSalaryCount: number; unknownDistanceCount: number;
+  keywordLeadCount?: number;
   items: JobSearchItem[]; nextCursor?: string; mapBuckets: MapBucket[];
   facets: { countries: Record<string, number>; controllerJurisdictions: Record<string, number>; ownership: Record<string, number>; sources: Record<string, number> };
   sourceCoverage: Array<{ sourceId: string; listings: number; lastObservedAt?: string; partial: boolean; failed: boolean; needsHuman: boolean }>;
@@ -874,6 +877,9 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   const publicationObservations = publicationAsOf ? new Map(dataset.observations.map(row => [row.id, row])) : undefined;
   const publicationTime = publicationAsOf ? Date.parse(publicationAsOf) : NaN;
   const withWordCache = Boolean(index);
+  const countLeads = options.includeKeywordLeadCount && !!query.search?.text;
+  const isLead = countLeads || query.keywordLeadsOnly ? createKeywordLeadMatcher(query.search?.text) : undefined;
+  let keywordLeadCount = 0;
   const alternatives: SearchTerm[] = normalizeSearchText(query.search?.text ?? "").split(" ").filter(Boolean)
     .map(term => compileSearchTerm(
       [...new Set([term, ...lookupAliases(term, options.aliases).map(normalizeSearchText).filter(Boolean)])],
@@ -974,7 +980,7 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
     }
     const relevance = searchScore(job, company, matchedLocations, query, alternatives, index);
     if (!relevance) continue;
-    if (query.keywordLeadsOnly && !analyzeAiJobRelevance(job, query.search?.text ?? "", company.names[0]).isPenetrated) continue;
+    if (query.keywordLeadsOnly && !isLead?.(job)) continue;
     if (query.workingConditions?.length && !matchesWorkingConditions(job, query.workingConditions)) continue;
     if (hasForeignSignalFilter && !matchesForeignSignalFilters(getForeignSignals(job), query)) continue;
     const matchedLocationIds = new Set(matchedLocations.map((location) => location.id));
@@ -1022,6 +1028,8 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
       }
       if (freshestAge === undefined || !matchPublicationAgeDays(freshestAge, query.publication)) continue;
     }
+    // Count after every scope, salary and publication filter, before paging.
+    if (countLeads && (query.keywordLeadsOnly || isLead?.(job))) keywordLeadCount++;
     items.push(item);
   }
   const facets: JobQueryResult["facets"] = { countries: {}, controllerJurisdictions: {}, ownership: {}, sources: {} };
@@ -1123,6 +1131,7 @@ async function computeMatches(dataset: AtlasDataset, query: JobQuery, options: z
   }
   const sourceCoverage = sourceIdSet ? allCoverage.filter(source => sourceIdSet.has(source.sourceId)) : allCoverage;
   return { snapshotVersion: dataset.revision, asOf,
+    ...(countLeads ? { keywordLeadCount } : {}),
     totalJobs: items.length, companyCount: uniqueCompanies.size, mappedJobs, unlocatedJobs: items.length - mappedJobs, locationPinCount,
     unknownSalaryCount, unknownDistanceCount, officeCoverage: { unmappedStreetJobs, distanceJobs },
     items,

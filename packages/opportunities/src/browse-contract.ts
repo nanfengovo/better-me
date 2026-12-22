@@ -51,8 +51,13 @@ export const BrowsePageSchema = z.object({
   selectedJobIds: JobQuerySchema.shape.jobIds,
   selectedLocationIds: JobQuerySchema.shape.locationIds,
 }).strict();
-export const BrowseQuerySchema = z.object({ snapshot: BrowseIdSchema, query: JobQuerySchema, options: QueryOptionsSchema.optional(), page: BrowsePageSchema.optional() }).strict();
+export const COMPACT_BROWSE_ACCEPT = "application/json; profile=betterme-atlas-compact";
+export const BrowseQuerySchema = z.object({ compact: z.literal(true).optional(), snapshot: BrowseIdSchema, query: JobQuerySchema, options: QueryOptionsSchema.optional(), page: BrowsePageSchema.optional() }).strict();
 export const BrowseQueryResultSchema = z.object({ summary: JobQueryResultSchema, page: JobQueryResultSchema, pageIndex: z.number().int().nonnegative().optional() }).strict();
+// Only negotiated responses may alias an identical, unselected page.
+export const BrowseQueryWireSchema = BrowseQueryResultSchema.extend({
+  page: z.union([z.literal("summary"), JobQueryResultSchema]),
+});
 export const BrowsePenetrationSchema = z.object({ snapshot: BrowseIdSchema, text: z.string().max(300) }).strict();
 export const BrowsePenetrationResultSchema = z.object({ snapshot: BrowseIdSchema, penetratedIds: z.array(EntityIdSchema).max(100_000) }).strict();
 export const BrowseDetailInputSchema = z.object({ snapshot: BrowseIdSchema, jobId: EntityIdSchema }).strict();

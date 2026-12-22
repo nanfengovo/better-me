@@ -57,7 +57,7 @@ export async function queryAtlasPageDirect(data: AtlasDataset, query: JobQueryIn
   const scopedPage = { ...page, signal: atlasDatasetScope(data, page.signal).signal };
   if (directBrowse.has(data)) return directBrowse.query(data, query, options, scopedPage);
   if (isAtlasBrowseDataset(data)) throw new AtlasClientError("invalid-response", "岗位浏览会话已释放，请重新读取索引。");
-  return queryJobPage(data, query, options, scopedPage);
+  return queryJobPage(data, query, query.search?.text ? { ...options, includeKeywordLeadCount: true } : options, scopedPage);
 }
 
 export type AtlasJobAction = {

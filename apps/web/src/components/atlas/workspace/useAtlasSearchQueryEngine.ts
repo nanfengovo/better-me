@@ -393,16 +393,23 @@ export function useAtlasSearchQueryEngine(options: UseAtlasSearchQueryEngineOpti
     return next;
   }, [adminBoundary, mapFrame, mode, chinaFilter.selectedProvince?.mapId, userLocationFix, inFlightQuery, displayFrameScope]);
 
-  const [penetrationResult, setPenetrationResult] = useState<{ data: AtlasDataset; query: JobQueryInput; count: number }>();
-  const penetratedCount = penetrationResult?.data === data && penetrationResult?.query === query ? penetrationResult.count : 0;
+  // Older services may return a full page without the count. Wait for the
+  // debounced primary result before issuing a compatibility read.
+  const [legacyLeads, setLegacyLeads] = useState<{ options: QueryOptions; count: number }>();
+  const leadBasis = data && resultData === data && query.search?.text && !noLiveJobs ? result : null;
+  const leadCount = query.keywordLeadsOnly ? leadBasis?.totalJobs : leadBasis?.keywordLeadCount;
+  // queryOptions is recreated on dataset, filter, clock, or map changes,
+  // but remains stable across pages and map selections.
+  const legacyCount = legacyLeads?.options === queryOptions ? legacyLeads.count : undefined;
+  const penetratedCount = leadCount ?? legacyCount ?? 0;
   useEffect(() => {
-    if (!data || noLiveJobs || !query.search?.text) { setPenetrationResult(undefined); return; }
+    if (!data || !leadBasis || leadCount !== undefined || legacyCount !== undefined || querying || queryError) return;
     const abort = new AbortController();
     void queryAtlasPage(data, { ...query, keywordLeadsOnly: true, page: { limit: 1 } }, queryOptions, { signal: abort.signal })
-      .then(({ page }) => { if (!abort.signal.aborted) setPenetrationResult({ data, query, count: page.totalJobs }); })
-      .catch(() => { if (!abort.signal.aborted) setPenetrationResult(undefined); });
+      .then(({ page }) => { if (!abort.signal.aborted) setLegacyLeads({ options: queryOptions, count: page.totalJobs }); })
+      .catch(() => { /* The primary page remains usable without optional leads. */ });
     return () => abort.abort();
-  }, [data, query, queryOptions, noLiveJobs]);
+  }, [data, query, queryOptions, leadBasis, leadCount, legacyCount, querying, queryError]);
 
   const grades = useMemo(() => officeGrades(locatedBuckets), [locatedBuckets]);
   // Sorting and paging change presentation, not the selected area or precision.

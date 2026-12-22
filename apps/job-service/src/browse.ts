@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { ToolError, queryJobPage, analyzeAiJobRelevance, stripUndefinedProperties, markImmutableToolOutput, isValidatedAtlasSnapshot, type AtlasDataset, type MapReferencesResult, type ToolHandlerContext, type JobQueryResult } from "@better-me/opportunities";
+import { ToolError, queryJobPage, analyzeAiJobRelevance, stripUndefinedProperties, markImmutableToolOutput, isValidatedAtlasSnapshot, type AtlasDataset, type MapReferencesResult, type ToolHandlerContext } from "@better-me/opportunities";
 import type { z } from "zod";
-import { BROWSE_PROTOCOL, BrowseQueryResultSchema, BrowseResponseSchema, projectBrowseRows, type BrowseDataset, type BrowseResponse, type BrowseQuerySchema, type BrowsePenetrationSchema } from "./browse-contract.js";
+import { BROWSE_PROTOCOL, BrowseQueryWireSchema, BrowseResponseSchema, projectBrowseRows, type BrowseDataset, type BrowseResponse, type BrowseQuerySchema, type BrowsePenetrationSchema } from "./browse-contract.js";
 import { DATASET_TABLES, datasetEntityId, emptyDatasetUpserts, emptyDatasetDeletes, MAX_DELTA_ENTITIES, MAX_DELTA_BYTES, sameDatasetCursor, type DatasetCursor, type DatasetSyncResponse } from "./dataset-sync-contract.js";
 import { resolveOwnerId } from "./repository-schema.js";
 import type { OwnerFilterOptions } from "./repository-types.js";
@@ -16,7 +16,7 @@ type DetailIndex = {
   snapshotsByListing: Map<string, AtlasDataset["snapshots"]>;
   sources: Map<string, AtlasDataset["sources"][number]>;
 };
-type BrowseQueryOutput = { summary: JobQueryResult; page: JobQueryResult; pageIndex?: number };
+type BrowseQueryOutput = z.infer<typeof BrowseQueryWireSchema>;
 type Entry = {
   id: string;
   ownerId: string;
@@ -149,7 +149,8 @@ export function createAtlasBrowse(repository: {
     async query(input: z.infer<typeof BrowseQuerySchema>, context: ToolHandlerContext): Promise<BrowseQueryOutput> {
       context.throwIfCancelled();
       const entry = get(input.snapshot, { actorScope: context.actorScope });
-      let options = input.options;
+      let options = input.compact && input.query.search?.text
+        ? { ...input.options, includeKeywordLeadCount: true } : input.options;
       let mapRefKey = "";
       if (options?.mapReferences) {
         mapRefKey = JSON.stringify(options.mapReferences);
@@ -167,7 +168,7 @@ export function createAtlasBrowse(repository: {
       const cacheResult = validatedSource && (!input.query.publication || options?.now !== undefined);
       const implicitDay = cacheResult && !options?.now ? new Date().toISOString().slice(0, 10) : undefined;
       const queryCacheKey = cacheResult
-        ? JSON.stringify([input.query, input.page, mapRefKey ? entry.lastMapReferences?.value.snapshotRevision : null, mapRefKey.length, mapRefKey, restOptions, implicitDay])
+        ? JSON.stringify([input.compact, input.query, input.page, mapRefKey ? entry.lastMapReferences?.value.snapshotRevision : null, mapRefKey.length, mapRefKey, restOptions, implicitDay])
         : "";
       if (cacheResult && entry.queryCache?.has(queryCacheKey)) {
         const hit = entry.queryCache.get(queryCacheKey)!;
@@ -177,9 +178,10 @@ export function createAtlasBrowse(repository: {
       }
       const result = await queryJobPage(entry.source, input.query, options, { ...input.page, signal: context.signal });
       context.throwIfCancelled();
-      const cleaned = stripUndefinedProperties(result);
+      const cleaned = stripUndefinedProperties(input.compact && result.summary === result.page
+        ? { ...result, page: "summary" as const } : result);
       const output = validatedSource
-        ? markImmutableToolOutput(cleaned, { prevalidatedSchema: BrowseQueryResultSchema })
+        ? markImmutableToolOutput(cleaned, { prevalidatedSchema: BrowseQueryWireSchema })
         : cleaned;
       if (cacheResult) {
         entry.queryCache ??= new Map();

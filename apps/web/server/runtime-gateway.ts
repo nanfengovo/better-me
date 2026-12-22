@@ -211,6 +211,7 @@ async function proxy(
     authorization: "Bearer " + token,
     ...(req.headers.origin ? { origin: req.headers.origin } : {}),
     ...(cookiePolicy !== "omit" && req.headers.cookie ? { cookie: req.headers.cookie } : {}),
+    ...(target.pathname === "/api/v1/atlas/query" && req.headers.accept ? { accept: req.headers.accept } : {}),
     ...(req.headers["accept-encoding"] ? { "accept-encoding": req.headers["accept-encoding"] } : {}),
     ...(req.headers["user-agent"] ? { "user-agent": req.headers["user-agent"] } : {}),
     ...(ownerHeader ? { "x-betterme-owner": ownerHeader } : {}),

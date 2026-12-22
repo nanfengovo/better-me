@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, createBrotliCompress, createGzip, gzip, gzipSync } from "node:zlib";
-import { createToolRegistry, type TrustedToolContext } from "@better-me/opportunities";
+import { COMPACT_BROWSE_ACCEPT, createToolRegistry, type TrustedToolContext } from "@better-me/opportunities";
 import type { JobRuntimeHealth, SerializedToolResult } from "./application-runtime-protocol.js";
 import { OwnerIdSchema, actorScopeForOwner } from "./repository-schema.js";
 import {
@@ -471,6 +471,9 @@ export function createJobHttpServer(options: JobHttpOptions) {
       if (request.method === "POST") {
         if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers["content-type"] ?? "")) return send(response, 415, { error: "json-required" });
         input = await readBody(request, route.tool === "companies.employer-signals" ? Math.min(maxBytes, 2048) : maxBytes);
+      }
+      if (route.tool === "jobs.browse-query" && request.headers.accept === COMPACT_BROWSE_ACCEPT) {
+        input.compact = true;
       }
       if (route.key) {
         const identifier = decodeURIComponent(route.path.exec(url.pathname)![1]!);
