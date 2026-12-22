@@ -7,7 +7,7 @@ import {
   type BuildingFeatureInput,
   type BuildingLayerVisualMode,
 } from "./mercator-camera-math";
-import { nativeStreetTiles } from "./street-tiles";
+import { districtStreetTiles, nativeStreetTiles } from "./street-tiles";
 import { isTourEstimate, tourBuildings, type DistrictHeights } from "./district-heights";
 import { inTowerPass } from "./city-landmarks";
 import { collectWater } from "./water-geometry";
@@ -19,11 +19,29 @@ import {
   CUSTOM_BUILDING_SHADOW_LAYER_ID,
   createBuildingRenderLayers,
 } from "./building-render-layers";
+import {
+  Z14_SIDE,
+  boundsOverlapRatio,
+  collectMapCoveringTiles,
+  containsBounds,
+  readBuildingViewportBounds,
+  tilesCoverZ14Point,
+  tilesCoverZ14Rect,
+  verifiedMeshBounds,
+  type BuildingBounds,
+  type TileCell,
+} from "./mesh-coverage";
 
 export { CUSTOM_BUILDING_SCENE_LAYER_ID, CUSTOM_BUILDING_SHADOW_LAYER_ID };
 
-type BuildingBounds = [number, number, number, number];
-type MeshCoverage = { bounds: BuildingBounds | null; tileEpoch: number; maxBuildings: number; towersOnly: boolean; landscape: string };
+type MeshCoverage = {
+  bounds: BuildingBounds | null;
+  builtViewport?: BuildingBounds;
+  tileEpoch: number;
+  maxBuildings: number;
+  towersOnly: boolean;
+  landscape: string;
+};
 
 // A failed module worker must not transfer a whole district to the UI thread.
 // Apply the same ring complexity budget as extraction to a small synchronous batch.
@@ -39,44 +57,6 @@ function fitsMainThread(features: readonly BuildingFeatureInput[]) {
     }
   }
   return true;
-}
-
-function containsBounds(outer: BuildingBounds, inner: BuildingBounds): boolean {
-  return inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3];
-}
-
-// querySourceFeatures only visits tiles in the current view. The padded
-// extraction box is safe for reuse only when its tile rectangle is present.
-function verifiedMeshBounds(features: BuildingFeatureInput[], padded?: BuildingBounds, view?: BuildingBounds) {
-  if (!padded || !view || padded === view) return padded ?? view ?? null;
-  type Tile = { x: number; y: number; z: number };
-  const cells = new Set<number>();
-  let level: number | undefined;
-  for (const item of features) {
-    const cell = (item as { tile?: Tile }).tile;
-    if (!cell) continue;
-    level ??= cell.z;
-    if (cell.z !== level) return view;
-    cells.add(cell.y * 2 ** level + cell.x);
-  }
-  if (level === undefined) return padded; // Non-tiled input.
-  const n = 2 ** level;
-  const column = (lng: number) => Math.floor((lng + 180) / 360 * n);
-  const row = (lat: number) => Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) * n / 2);
-  // A corner just over a tile edge should not discard all of the margin.
-  // Test these once per mesh, keeping the per-move check constant time.
-  for (const amount of [1, 0.5, 0.25, 0.125]) {
-    const bounds = view.map((v, i) => v + (padded[i]! - v) * amount) as BuildingBounds;
-    const left = column(bounds[0]), right = column(bounds[2]), top = row(bounds[3]), bottom = row(bounds[1]);
-    const total = (right - left + 1) * (bottom - top + 1);
-    if (total > cells.size) continue;
-    let covered = 0;
-    for (let y = top; y <= bottom; y++) for (let x = left; x <= right; x++) {
-      if (cells.has(y * n + x)) covered++;
-    }
-    if (covered === total) return bounds;
-  }
-  return view;
 }
 
 export interface Building3DController {
@@ -128,11 +108,13 @@ export function createBuilding3DController(
   let attachedCanvas: HTMLCanvasElement | null = null;
 
   let syncTimer: ReturnType<typeof setTimeout> | undefined;
+  let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let chunk: ArchitecturalChunkData | null = null;
   let approach: { mesh?: ArchitecturalChunkData; expiry?: ReturnType<typeof setTimeout> } | undefined;
   // Keep one uploaded mesh while a reverse zoom briefly crosses its edge.
   // It must not suppress native buildings while outside its coverage.
   let suspended = false;
+  let gestureHold = false;
   const visibleMesh = () => suspended ? null : chunk ?? (approach?.mesh && map.getZoom() > 13 ? approach.mesh : null);
   let lastBuiltFingerprint = "";
   let tileDataEpoch = 0;
@@ -220,16 +202,19 @@ export function createBuilding3DController(
     }
   };
 
-  const readViewportBounds = (): BuildingBounds | undefined => {
-    try {
-      const bounds = map.getBounds?.();
-      if (bounds) return [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()];
-    } catch { /* The map can be unavailable during teardown. */ }
+  const readViewportBounds = (): BuildingBounds | undefined => readBuildingViewportBounds(map);
+
+  const clearStreamTimer = () => {
+    if (streamTimer) {
+      clearTimeout(streamTimer);
+      streamTimer = undefined;
+    }
   };
 
   const clearDisplayedChunk = () => {
     displayedCoverage = null;
     suspended = false;
+    gestureHold = false;
     if (!chunk) return;
     chunk = null;
     glState.chunkUploaded = false;
@@ -241,20 +226,51 @@ export function createBuilding3DController(
   const clearChunkIfPresent = () => {
     workerRequestSeq++;
     pendingBuild = null;
+    clearStreamTimer();
     clearApproach();
     clearDisplayedChunk();
+  };
+
+  const releaseGestureHoldIfUncovered = () => {
+    if (!gestureHold) return;
+    gestureHold = false;
+    const displayed = displayedCoverage?.bounds;
+    const viewport = displayed && readViewportBounds();
+    if (displayed && viewport && !containsBounds(displayed, viewport)) {
+      suspended = true;
+      notifyCustomActive();
+      map.triggerRepaint?.();
+    }
+  };
+
+  const scheduleStreamingSync = () => {
+    if (disposed || isFlat || pendingBuild || streamTimer) return;
+    streamTimer = setTimeout(() => {
+      streamTimer = undefined;
+      if (disposed || isFlat) return;
+      syncGeometry(false);
+    }, 88);
   };
 
   const adoptBuiltChunk = (nextChunk: ArchitecturalChunkData, fingerprint: string, coverage: MeshCoverage) => {
     if (disposed || isFlat) return;
     pendingBuild = null;
     const viewport = coverage.bounds && readViewportBounds();
-    if (viewport && coverage.bounds && !containsBounds(coverage.bounds, viewport)) return;
+    const fullyCovers = !viewport || !coverage.bounds || containsBounds(coverage.bounds, viewport);
+    if (!fullyCovers && coverage.bounds && viewport) {
+      const canLeapfrog = (isMapInteracting() || gestureHold) && boundsOverlapRatio(coverage.bounds, viewport) >= 0.45;
+      if (!canLeapfrog) {
+        releaseGestureHoldIfUncovered();
+        if ((map.getZoom?.() ?? 0) > 13) scheduleStreamingSync();
+        return;
+      }
+    }
     if (!nextChunk.solidVertexCount) {
       clearDisplayedChunk();
       return;
     }
     suspended = false;
+    gestureHold = !fullyCovers;
     chunk = nextChunk;
     clearApproach();
     displayedCoverage = coverage;
@@ -262,6 +278,9 @@ export function createBuilding3DController(
     lastBuiltFingerprint = fingerprint;
     notifyCustomActive();
     map.triggerRepaint?.();
+    if (!fullyCovers && (map.getZoom?.() ?? 0) > 13) {
+      scheduleStreamingSync();
+    }
   };
 
   const ensureWorker = (): Worker | null => {
@@ -321,24 +340,64 @@ export function createBuilding3DController(
     if (approach?.expiry) clearApproach();
     const displayed = displayedCoverage?.bounds;
     const pending = pendingBuild?.coverage.bounds;
-    if (!displayed && !pending) return;
+    const zoom = map.getZoom?.() ?? 0;
+    if (!displayed && !pending) {
+      if (!chunk && !workerUnavailable && typeof Worker === "function" && zoom > 13.2) {
+        const center = map.getCenter?.();
+        if (center) {
+          const cached = nativeStreetTiles(map, center.lng, center.lat).filter(t => t.bytes.byteLength > 64);
+          if (cached.length > 0 && tilesCoverZ14Point(cached, center.lng, center.lat)) {
+            scheduleStreamingSync();
+          }
+        }
+      }
+      return;
+    }
     const viewport = readViewportBounds();
     if (!viewport) return;
+    const interacting = isMapInteracting();
     if (displayed) {
       const outside = !containsBounds(displayed, viewport);
+      if (!outside) gestureHold = false;
       const center = map.getCenter();
-      if (outside && (map.getZoom() < 10 || center.lng < displayed[0] || center.lng > displayed[2] ||
-          center.lat < displayed[1] || center.lat > displayed[3])) {
+      const centerOutside = center.lng < displayed[0] || center.lng > displayed[2] ||
+        center.lat < displayed[1] || center.lat > displayed[3];
+      const overlap = outside ? boundsOverlapRatio(displayed, viewport) : 1;
+      if (outside && zoom > 13 && interacting && !centerOutside && overlap >= 0.45) {
+        gestureHold = true;
+      } else if (outside && (!gestureHold || centerOutside || zoom <= 13 || overlap < 0.45)) {
+        gestureHold = false;
+      }
+      if (outside && !gestureHold && (zoom < 10 || centerOutside)) {
         clearDisplayedChunk();
-      } else if (suspended !== outside) {
-        suspended = outside;
-        notifyCustomActive();
-        map.triggerRepaint?.();
+      } else {
+        const nextSuspended = outside && !gestureHold;
+        if (suspended !== nextSuspended) {
+          suspended = nextSuspended;
+          notifyCustomActive();
+          map.triggerRepaint?.();
+        }
+      }
+      if (zoom > 13 && displayedCoverage) {
+        const base = displayedCoverage.builtViewport;
+        const marginShrink = Boolean(
+          base && (
+            (base[0] - displayed[0] > 1e-5 && viewport[0] - displayed[0] < (base[0] - displayed[0]) * 0.45) ||
+            (base[1] - displayed[1] > 1e-5 && viewport[1] - displayed[1] < (base[1] - displayed[1]) * 0.45) ||
+            (displayed[2] - base[2] > 1e-5 && displayed[2] - viewport[2] < (displayed[2] - base[2]) * 0.45) ||
+            (displayed[3] - base[3] > 1e-5 && displayed[3] - viewport[3] < (displayed[3] - base[3]) * 0.45)
+          ),
+        );
+        if (outside || marginShrink) scheduleStreamingSync();
       }
     }
     if (pending && !containsBounds(pending, viewport)) {
-      workerRequestSeq++;
-      pendingBuild = null;
+      const keepPending = (interacting || gestureHold) && boundsOverlapRatio(pending, viewport) >= 0.55;
+      if (!keepPending) {
+        workerRequestSeq++;
+        pendingBuild = null;
+        if (zoom > 13) scheduleStreamingSync();
+      }
     }
   };
 
@@ -352,17 +411,56 @@ export function createBuilding3DController(
 
     const center = map.getCenter?.();
     if (!center) return;
-    // Wait for all visible vector tiles before replacing their native extrusion layer.
-    if (map.isSourceLoaded?.(options.sourceId) === false) return;
-    const maxBuildings = zoom < 13.8 ? 940 : 4500;
 
     const viewport = readViewportBounds();
     let viewportBounds: BuildingBounds | undefined;
-    let cullBounds: BuildingBounds | undefined;
     if (viewport) {
       const [west, south, east, north] = viewport;
       if (viewport.every(Number.isFinite) && east >= west && north >= south && west >= -180 && east <= 180 && east - west <= 180) {
         viewportBounds = viewport;
+      }
+    }
+
+    let candidateSearchBounds: BuildingBounds | undefined;
+    if (viewportBounds) {
+      const [west, south, east, north] = viewportBounds;
+      const padLng = Math.max(0.0095, (east - west) * 0.85);
+      const padLat = Math.max(0.0085, (north - south) * 0.85);
+      if (west - padLng >= -180 && east + padLng <= 180) {
+        candidateSearchBounds = [west - padLng, Math.max(-85, south - padLat), east + padLng, Math.min(85, north + padLat)];
+      }
+    }
+
+    const canUseSupplementWorker = !workerUnavailable && typeof Worker === "function" && zoom > 13;
+    const supplement = canUseSupplementWorker
+      ? districtStreetTiles(map, center.lng, center.lat, candidateSearchBounds).filter(tile => tile.bytes.byteLength > 64)
+      : [];
+    const sourceLoaded = map.isSourceLoaded?.(options.sourceId) !== false;
+    const supplementHasCenter = supplement.length > 0 && tilesCoverZ14Point(supplement, center.lng, center.lat);
+    const supplementCoversView = Boolean(viewportBounds && supplement.length > 0 && tilesCoverZ14Rect(supplement, viewportBounds));
+    // Build immediately whenever the camera's z14 district PBF is already cached in memory,
+    // so slow/aborted peripheral horizon tiles never collapse foreground 3D landmarks to blue boxes.
+    if (!sourceLoaded && !supplementCoversView && !supplementHasCenter) {
+      releaseGestureHoldIfUncovered();
+      return;
+    }
+    const maxBuildings = zoom < 13.8 && !supplement.length ? 940 : supplement.length > 0 ? 6000 : 4500;
+
+    let cullBounds: BuildingBounds | undefined;
+    if (viewportBounds) {
+      const [west, south, east, north] = viewportBounds;
+      if (supplement.length > 0) {
+        const padLng = Math.max(0.0095, (east - west) * 0.85);
+        const padLat = Math.max(0.0085, (north - south) * 0.85);
+        const step = 0.0025;
+        const w = Math.floor((west - padLng) / step) * step;
+        const s = Math.max(-85, Math.floor((south - padLat) / step) * step);
+        const e = Math.ceil((east + padLng) / step) * step;
+        const n = Math.min(85, Math.ceil((north + padLat) / step) * step);
+        if (w >= -180 && e <= 180) {
+          cullBounds = [w, s, e, n];
+        }
+      } else {
         const padLng = Math.max(0.0032, (east - west) * 0.28);
         const padLat = Math.max(0.0032, (north - south) * 0.28);
         if (west - padLng >= -180 && east + padLng <= 180) {
@@ -376,21 +474,137 @@ export function createBuilding3DController(
         tileDataEpoch === displayedCoverage.tileEpoch && maxBuildings === displayedCoverage.maxBuildings &&
         containsBounds(displayedCoverage.bounds, viewportBounds)) return;
 
-    let rawFeatures: BuildingFeatureInput[];
+    let rawFeatures: BuildingFeatureInput[] = [];
     try {
       rawFeatures = map.querySourceFeatures(options.sourceId, {
         sourceLayer: "building", filter: ["any", ["has", "render_height"], ["has", "height"]],
       }) as unknown as BuildingFeatureInput[];
     } catch {
-      clearChunkIfPresent();
-      return;
+      if (!supplementCoversView && !supplementHasCenter) {
+        clearChunkIfPresent();
+        return;
+      }
     }
-    if (!rawFeatures.length) {
+    if (!rawFeatures.length && !supplement.length) {
       clearChunkIfPresent();
       return;
     }
     refreshCanvasClientWidth();
 
+    const coveringCells = sourceLoaded ? collectMapCoveringTiles(map, options.sourceId) : [];
+    const extraTiles = supplement.length || coveringCells.length ? [...supplement, ...coveringCells] : undefined;
+
+    if (supplement.length > 0) {
+      const worker = ensureWorker();
+      if (worker) {
+        const verifiedBounds = verifiedMeshBounds(rawFeatures, cullBounds, viewportBounds, extraTiles);
+        const z14Set = new Set(supplement.filter(t => t.z === 14).map(t => t.y * Z14_SIDE + t.x));
+        const outsideRaw = rawFeatures.filter((item) => {
+          const cell = (item as { tile?: TileCell }).tile;
+          if (!cell || cell.z < 14) return true;
+          const shift = cell.z - 14;
+          return !z14Set.has((cell.y >> shift) * Z14_SIDE + (cell.x >> shift));
+        });
+        const outsideExtraction = outsideRaw.length
+          ? extractSerializableBuildings(outsideRaw, center.lng, center.lat, maxBuildings, verifiedBounds ?? cullBounds, maxBuildings * 18)
+          : { features: [], fingerprint: "" };
+        const greeneryInput = landscape
+          ? collectGreenery(map, options.sourceId, center.lng, center.lat, zoom, { view: "district" }) : undefined;
+        const water = landscape ? collectWater(map, options.sourceId, center.lng, center.lat) : undefined;
+        const suppKey = supplement.map(t => `${t.z}/${t.x}/${t.y}:${t.bytes.byteLength}`).join(",");
+        const boxKey = (verifiedBounds ?? cullBounds ?? viewportBounds)?.map(v => v.toFixed(4)).join(",") ?? "";
+        const originBucket = `${Math.round(center.lng * 80)}:${Math.round(center.lat * 80)}`;
+        const fingerprint = [
+          "supp",
+          suppKey,
+          boxKey,
+          originBucket,
+          maxBuildings,
+          districtGrid?.index ?? -1,
+          outsideExtraction.fingerprint,
+          greeneryInput?.fingerprint,
+          water?.fingerprint,
+        ].join(":");
+        const coverage: MeshCoverage = {
+          bounds: verifiedBounds,
+          ...(viewportBounds ? { builtViewport: viewportBounds } : {}),
+          tileEpoch: tileDataEpoch,
+          maxBuildings,
+          towersOnly: displayedCoverage?.towersOnly ?? false,
+          landscape,
+        };
+        if (fingerprint === pendingBuild?.fingerprint) {
+          pendingBuild.coverage = coverage;
+          return;
+        }
+        if (chunk && fingerprint === lastBuiltFingerprint) {
+          displayedCoverage = {
+            ...coverage,
+            bounds: displayedCoverage?.bounds ?? verifiedBounds,
+            towersOnly: displayedCoverage?.towersOnly ?? false,
+          };
+          gestureHold = false;
+          if (suspended) {
+            suspended = false;
+            notifyCustomActive();
+            map.triggerRepaint?.();
+          }
+          return;
+        }
+        const requestId = ++workerRequestSeq;
+        pendingBuild = null;
+        worker.onmessage = (event: MessageEvent<{
+          requestId: number;
+          chunk?: ArchitecturalChunkData;
+          bounds?: BuildingBounds | null;
+          towersOnly?: boolean;
+          error?: string;
+        }>) => {
+          if (disposed || event.data.requestId !== workerRequestSeq || !pendingBuild) return;
+          if (event.data.chunk) {
+            const resolvedCoverage: MeshCoverage = {
+              ...pendingBuild.coverage,
+              ...(event.data.bounds !== undefined ? { bounds: event.data.bounds } : {}),
+              ...(event.data.towersOnly !== undefined ? { towersOnly: event.data.towersOnly } : {}),
+            };
+            adoptBuiltChunk(event.data.chunk, fingerprint, resolvedCoverage);
+          } else {
+            clearChunkIfPresent();
+          }
+        };
+        try {
+          pendingBuild = { fingerprint, coverage };
+          worker.postMessage(
+            {
+              requestId,
+              features: outsideExtraction.features,
+              supplement,
+              grid: districtGrid,
+              originLng: center.lng,
+              originLat: center.lat,
+              zoom,
+              maxBuildings,
+              allowDistrict,
+              ...(viewportBounds ? { viewportBounds } : {}),
+              ...(verifiedBounds ? { verifiedBounds } : {}),
+              greenery: greeneryInput,
+              water,
+            },
+            supplement.map(tile => tile.bytes),
+          );
+          return;
+        } catch {
+          pendingBuild = null;
+          workerUnavailable = true;
+          disposeWorker();
+        }
+      }
+    }
+
+    if (!rawFeatures.length) {
+      clearChunkIfPresent();
+      return;
+    }
     const rawCoverage = rawFeatures;
     rawFeatures = tourBuildings(rawFeatures, districtGrid);
     const paddedBounds = cullBounds;
@@ -443,7 +657,14 @@ export function createBuilding3DController(
     const greenery = obstructions && !obstructions.length ? undefined : greeneryInput;
     const water = landscape ? collectWater(map, options.sourceId, center.lng, center.lat) : undefined;
     const fingerprint = [towersOnly, extraction.fingerprint, exclusion?.fingerprint, greenery?.fingerprint, water?.fingerprint].join(":");
-    const coverage = { bounds: verifiedMeshBounds(rawCoverage, cullBounds, viewportBounds), tileEpoch: tileDataEpoch, maxBuildings, towersOnly, landscape };
+    const coverage: MeshCoverage = {
+      bounds: verifiedMeshBounds(rawCoverage, cullBounds, viewportBounds, extraTiles),
+      ...(viewportBounds ? { builtViewport: viewportBounds } : {}),
+      tileEpoch: tileDataEpoch,
+      maxBuildings,
+      towersOnly,
+      landscape,
+    };
     if (fingerprint === pendingBuild?.fingerprint) {
       pendingBuild.coverage = coverage;
       return;
@@ -452,6 +673,7 @@ export function createBuilding3DController(
     pendingBuild = null;
     if (chunk && fingerprint === lastBuiltFingerprint) {
       displayedCoverage = coverage;
+      gestureHold = false;
       if (suspended) {
         suspended = false;
         notifyCustomActive();
@@ -474,6 +696,7 @@ export function createBuilding3DController(
         worker.postMessage({ requestId, features, greenery, water, obstructions, originLng: center.lng, originLat: center.lat, maxBuildings: meshLimit });
         return;
       } catch {
+        pendingBuild = null;
         workerUnavailable = true;
         disposeWorker();
       }
@@ -619,7 +842,15 @@ export function createBuilding3DController(
     setInteracting(active) {
       if (disposed || explicitInteracting === active) return;
       explicitInteracting = active;
-      if (!active && !isFlat && chunk && chunk.solidVertexCount > 0) map.triggerRepaint?.();
+      if (!active && !isFlat) {
+        const displayed = displayedCoverage?.bounds;
+        const viewport = displayed && readViewportBounds();
+        if (displayed && viewport && !containsBounds(displayed, viewport)) {
+          if ((map.getZoom?.() ?? 0) > 13) scheduleStreamingSync();
+          if (!pendingBuild && !streamTimer && !syncTimer) releaseGestureHoldIfUncovered();
+        }
+        if (chunk && chunk.solidVertexCount > 0) map.triggerRepaint?.();
+      }
     },
     notifyTileData(sourceReplaced) {
       // A source-wide replacement invalidates both pending and cached meshes.
@@ -651,6 +882,7 @@ export function createBuilding3DController(
     dispose() {
       disposed = true;
       clearApproach();
+      clearStreamTimer();
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = undefined;
       disposeWorker();

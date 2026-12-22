@@ -26,7 +26,7 @@
 .atlas-workspace.atlas-command-center .atlas-workbench-presets { padding:2px; border-radius:9px; }
 .atlas-workspace.atlas-command-center .atlas-workbench-pane { border-radius:12px; }
 .atlas-workspace.atlas-command-center .atlas-workbench-pane-heading { min-height:36px; }
-.atlas-workspace.atlas-command-center .atlas-workbench-pane-heading > button,
+.atlas-workspace.atlas-command-center .atlas-workbench-pane-heading > button:not(.atlas-return-jobs),
 .atlas-workspace.atlas-command-center .atlas-pane-menu > summary { min-height:30px; height:30px; width:30px; flex-basis:30px; }
 .atlas-workspace.atlas-command-center .atlas-results-heading .atlas-eyebrow { display:none; }
 .atlas-workspace.atlas-command-center .atlas-settings-dialog.atlas-workspace-controls {

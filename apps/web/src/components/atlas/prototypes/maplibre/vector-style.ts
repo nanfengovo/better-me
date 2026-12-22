@@ -1,6 +1,7 @@
 import type { StyleSpecification } from "maplibre-gl";
 import { ATLAS_BASEMAPS, attributionHtml, type AtlasBasemapConfig } from "../basemaps";
 import { bilingualTextField } from "./basemap-layer-refiner";
+import { getDefaultBrowserMapTileCache, type BrowserMapTileCache } from "./map-tile-cache";
 
 type VectorProvider = Extract<AtlasBasemapConfig, { type: "vector-style" }>;
 
@@ -36,18 +37,54 @@ export function localVectorStyle(provider: VectorProvider, light: boolean): Styl
   };
 }
 
-export async function readVectorStyle(provider: VectorProvider, light: boolean, signal: AbortSignal) {
+function parseValidStyle(value: unknown): StyleSpecification {
+  const style = value as StyleSpecification;
+  if (!style || style.version !== 8 || !style.sources || !Array.isArray(style.layers)) {
+    throw new Error("Invalid vector style.");
+  }
+  return style;
+}
+
+export async function readVectorStyle(
+  provider: VectorProvider,
+  light: boolean,
+  signal: AbortSignal,
+  cacheOverride?: BrowserMapTileCache | null,
+) {
   const fallback = localVectorStyle(provider, light);
+  const isRegistered = ATLAS_BASEMAPS.some(
+    (item) => item.type === "vector-style" && item.id === provider.id && item.styleUrl === provider.styleUrl,
+  );
+  const cache = cacheOverride !== undefined
+    ? cacheOverride
+    : (isRegistered ? getDefaultBrowserMapTileCache() : undefined);
+  let staleStyle: StyleSpecification | undefined;
+  if (cache && isRegistered) {
+    const cached = await cache.read(provider.styleUrl);
+    if (cached) {
+      try {
+        const parsed = parseValidStyle(await cached.response.clone().json());
+        if (cached.fresh) return parsed;
+        staleStyle = parsed;
+      } catch {
+        /* Ignore unreadable cached style and fetch fresh. */
+      }
+    }
+  }
   try {
-    const response = await fetch(provider.styleUrl, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(fallback ? 2800 : 5000)]), credentials: "omit",
-    });
+    const timeoutSignal = AbortSignal.any([signal, AbortSignal.timeout(fallback || staleStyle ? 3_500 : 5_000)]);
+    const response = cache && isRegistered
+      ? await cache.fetchNetwork(provider.styleUrl, { signal: timeoutSignal })
+      : await fetch(provider.styleUrl, { signal: timeoutSignal, credentials: "omit" });
     if (!response.ok) throw new Error("Basemap style unavailable.");
-    const style = await response.json() as StyleSpecification;
-    if (style.version !== 8 || !style.sources || !Array.isArray(style.layers)) throw new Error("Invalid vector style.");
+    const clonedForCache = cache && isRegistered ? response.clone() : undefined;
+    const style = parseValidStyle(await response.json());
+    if (cache && clonedForCache) void cache.write(provider.styleUrl, clonedForCache);
     return style;
   } catch (error) {
-    if (signal.aborted || !fallback) throw error;
+    if (signal.aborted) throw error;
+    if (staleStyle) return staleStyle;
+    if (!fallback) throw error;
     return fallback;
   }
 }

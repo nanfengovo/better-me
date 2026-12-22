@@ -8,6 +8,7 @@ import { jdExtractorPlugin } from "./server/jd-extractor";
 import { opportunitySourcesPlugin } from "./server/opportunity-sources";
 import { isTrustedLocalRequest, networkProxyPlugin } from "./server/network-proxy";
 import { atlasAssetsPlugin } from "./server/atlas-assets";
+import { mapTileCachePlugin } from "./server/map-tile-cache";
 import { atlasDevIndexPlugin } from "./server/atlas-dev-index";
 import { agentHostDevPlugin } from "./server/agent-host-dev";
 import { cesiumAssetsPlugin } from "./server/cesium-assets";
@@ -108,7 +109,7 @@ const trustedDevProxyOrigins = new Set([...trustedLocalDevOrigins, ...trustedHtt
 const devProxyAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
 
 export default defineConfig({
-  plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), localAgentArtPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
+  plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), localAgentArtPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), mapTileCachePlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin()],
   optimizeDeps: {
     exclude: [
       "simple-icons",

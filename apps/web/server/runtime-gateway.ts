@@ -3,12 +3,13 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { Agent as HttpAgent, createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { extname, resolve, sep } from "node:path";
+import { dirname, extname, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress as zlibBrotliCompress, constants as zlibConstants, createBrotliCompress, createGzip, gzip as zlibGzip } from "node:zlib";
 import { handleLocalLocationRoute } from "./network-geolocate";
 import { isLocalBridgeTransfer } from "./local-bridge";
 import { createNetworkMiddleware, createNetworkRuntime, setDefaultNetworkRuntime } from "./network-proxy";
+import { createMapTileCacheMiddleware } from "./map-tile-cache";
 import { createOpportunitySourceMiddleware } from "./opportunity-sources";
 
 const brotliCompressAsync = promisify(zlibBrotliCompress);
@@ -27,6 +28,7 @@ export type GatewayOptions = {
   root: string; origins: string[]; agentEndpoint: string; jobEndpoint: string;
   agentToken: string; jobToken: string;
   networkSettingsFile?: string;
+  mapCacheDir?: string;
   /** Installed and verified by the deployment before opening public sessions. */
   hostedSourceIds?: readonly string[];
   jdMiddleware?: GatewayMiddleware;
@@ -631,6 +633,11 @@ export function createRuntimeGateway(options: GatewayOptions) {
   const networkRuntime = createNetworkRuntime({ settingsFile: options.networkSettingsFile ?? resolve(process.cwd(), "data/network-settings.json") });
   setDefaultNetworkRuntime(networkRuntime);
   const networkMiddleware = createNetworkMiddleware(networkRuntime, { allowedOrigins: options.origins });
+  const mapTileCacheMiddleware = createMapTileCacheMiddleware({
+    directory: options.mapCacheDir ?? resolve(dirname(options.networkSettingsFile ?? resolve(process.cwd(), "data/network-settings.json")), "map-tile-cache"),
+    getFetch: () => networkRuntime.getFetch(),
+    skipTrustCheck: true,
+  });
   const server = createServer((req, res) => { void (async () => {
     const url = new URL(req.url ?? "/", "http://" + req.headers.host);
     const configured = matchConfiguredOrigin(req.headers.host, options.origins);
@@ -695,6 +702,14 @@ export function createRuntimeGateway(options: GatewayOptions) {
         if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
       }
       await opportunitySource(req, res, () => sendRuntimeJson(res, 404, { error: "not_found" }));
+      return;
+    }
+    if (url.pathname === "/api/map-cache") {
+      if (sessionGatedMode) {
+        const session = await checkGatewaySession(req.headers.cookie);
+        if (!session) return sendRuntimeJson(res, 401, { error: "identity_required" });
+      }
+      await mapTileCacheMiddleware(req, res, () => sendRuntimeJson(res, 404, { error: "not_found" }));
       return;
     }
     if (url.pathname.startsWith("/api/network/")) {

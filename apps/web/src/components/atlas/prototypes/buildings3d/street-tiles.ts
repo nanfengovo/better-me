@@ -17,8 +17,15 @@ export type StreetSource = {
 const MAX_BYTES = 6 * 1024 * 1024;
 const SIDE = 1 << 14;
 const sources = new WeakMap<object, (longitude: number, latitude: number) => StreetTile[]>();
+const districtSources = new WeakMap<object, (longitude: number, latitude: number, bounds?: readonly [number, number, number, number]) => StreetTile[]>();
 export const nativeStreetTiles = (map: object, longitude: number, latitude: number) =>
   sources.get(map)?.(longitude, latitude) ?? [];
+export const districtStreetTiles = (
+  map: object,
+  longitude: number,
+  latitude: number,
+  bounds?: readonly [number, number, number, number],
+) => districtSources.get(map)?.(longitude, latitude, bounds) ?? nativeStreetTiles(map, longitude, latitude);
 
 /** A deep zoom splits the provider's z14 PBF into small child tiles. Retain
  * only the last few uncut responses already fetched by this map. The window
@@ -81,5 +88,40 @@ export function createStreetTileWindow(signal: AbortSignal) {
     }
     return result;
   }
-  return { clear, remember, copyResponse, attach(map: object) { sources.set(map, nearby); } };
+  function withinBounds(
+    longitude: number,
+    latitude: number,
+    bounds?: readonly [number, number, number, number],
+  ) {
+    if (!bounds) return nearby(longitude, latitude);
+    const [cx, cy] = lngLatToMercatorXY(longitude, latitude);
+    const centerCol = ((Math.floor(cx * SIDE) % SIDE) + SIDE) % SIDE;
+    const centerRow = Math.floor(cy * SIDE);
+    const now = performance.now();
+    const centerTile = data.get(centerRow * SIDE + centerCol);
+    if (!centerTile || centerTile.until <= now) return [];
+    const [w0, s0] = lngLatToMercatorXY(bounds[0], Math.max(-85.05, Math.min(85.05, bounds[1])));
+    const [e0, n0] = lngLatToMercatorXY(bounds[2], Math.max(-85.05, Math.min(85.05, bounds[3])));
+    const left = Math.max(0, Math.floor(w0 * SIDE) - 1);
+    const right = Math.min(SIDE - 1, Math.floor(e0 * SIDE) + 1);
+    const top = Math.max(0, Math.floor(n0 * SIDE) - 1);
+    const bottom = Math.min(SIDE - 1, Math.floor(s0 * SIDE) + 1);
+    const result: StreetTile[] = [{ x: centerTile.x, y: centerTile.y, z: centerTile.z, bytes: centerTile.bytes.slice(0) }];
+    for (const tile of data.values()) {
+      if (tile === centerTile || tile.until <= now) continue;
+      if (tile.x >= left && tile.x <= right && tile.y >= top && tile.y <= bottom) {
+        result.push({ x: tile.x, y: tile.y, z: tile.z, bytes: tile.bytes.slice(0) });
+      }
+    }
+    return result;
+  }
+  return {
+    clear,
+    remember,
+    copyResponse,
+    attach(map: object) {
+      sources.set(map, nearby);
+      districtSources.set(map, withinBounds);
+    },
+  };
 }

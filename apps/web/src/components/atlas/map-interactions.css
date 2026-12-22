@@ -514,7 +514,7 @@
   z-index: 3;
   display: inline-flex;
   align-items: center;
-  max-width: min(206px, calc(46% - 12px));
+  max-width: min(248px, calc(46% - 12px));
   height: 20px;
   padding: 0 7px;
   border-radius: 6px;
@@ -550,7 +550,7 @@
 
 [data-atlas-renderer="maplibre"] .maplibregl-ctrl-bottom-left {
   left: 10px !important;
-  bottom: 29px !important;
+  bottom: 30px !important;
   z-index: 3;
 }
 
@@ -578,7 +578,7 @@
   right: 10px !important;
   bottom: 5px !important;
   left: auto !important;
-  max-width: calc(100% - 224px);
+  max-width: calc(54% - 14px);
   z-index: 3;
 }
 

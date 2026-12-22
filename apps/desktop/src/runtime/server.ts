@@ -37,6 +37,7 @@ export type DesktopRuntimeServerOptions = {
   agentToken?: string;
   jobToken?: string;
   networkSettingsFile?: string;
+  mapCacheDir?: string;
   jdMiddleware?: GatewayMiddleware;
   onClose?: () => Promise<void> | void;
   health?: () => Promise<boolean>;
@@ -59,6 +60,7 @@ export function createDesktopRuntimeServer(options: DesktopRuntimeServerOptions)
     agentToken: options.agentToken ?? "d".repeat(43),
     jobToken: options.jobToken ?? "j".repeat(43),
     ...(options.networkSettingsFile ? { networkSettingsFile: options.networkSettingsFile } : {}),
+    ...(options.mapCacheDir ? { mapCacheDir: options.mapCacheDir } : {}),
     ...(options.jdMiddleware ? { jdMiddleware: options.jdMiddleware } : {}),
     ...(options.onClose ? { onClose: options.onClose } : {}),
     health: options.health ?? (async () => true),
@@ -210,6 +212,7 @@ async function startPackagedDesktopRuntime() {
       jobToken,
       agentToken,
       networkSettingsFile: resolve(data, "network-settings.json"),
+      mapCacheDir: resolve(data, "map-tile-cache"),
       jdMiddleware: handleDesktopJdRequest,
       onClose: stopDesktopJdBrowser,
       health: healthy,

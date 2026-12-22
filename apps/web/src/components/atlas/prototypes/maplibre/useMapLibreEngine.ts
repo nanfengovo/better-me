@@ -14,6 +14,7 @@ import { watchCamera } from "./camera-sampling";
 import { approachingAtlasView, leaveAtlasSkyline } from "./camera-transition";
 import { createStreetTileFailures, VECTOR_OVERSCALE_LEVELS } from "./street-tile-failures";
 import { installOpenFreeMapRequests } from "./openfreemap-requests";
+import { installCachedMapAssetProtocol } from "./map-tile-cache";
 import { createFlightSurface } from "./flight-surface";
 import { heightWindow } from "../buildings3d/district-heights";
 import { createZoomTileGate } from "./zoom-tiles";
@@ -226,9 +227,10 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       runtime.hostHeight = element.clientHeight;
       const zoomTiles = createZoomTileGate(abort.signal, () => map?.cancelPendingTileRequestsWhileZooming === true);
       const streetRequest = installOpenFreeMapRequests(provider, abort.signal, MapLibre);
+      const cachedAssets = installCachedMapAssetProtocol(abort.signal, MapLibre);
       map = new MapLibre.Map({
         transformRequest(url, type) {
-          const request = streetRequest?.transform(url, type);
+          const request = streetRequest?.transform(url, type) ?? cachedAssets?.transform(url, type);
           if (request && streetRequest?.approaching(request.url, map?.getZoom() ?? 0)) return request;
           const queued = zoomTiles.transform(url, type);
           return queued ? queued.then(original => request ?? original) : request;
@@ -248,7 +250,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         fadeDuration: 1,
         crossSourceCollisions: false,
         zoomLevelsToOverscale: VECTOR_OVERSCALE_LEVELS,
-        maxTileCacheSize: 96,
+        maxTileCacheSize: 256,
         maxTileCacheZoomLevels: 12,
         refreshExpiredTiles: false,
         attributionControl: false,
@@ -320,7 +322,11 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
         }, 1500);
       };
       const settleTiles = () => {
-        if (runtime.stopped || !mapLoadedRef.current || (!slowTimer && !slow && !tileFailures.active && !previousStatus && !previewVisible)) return;
+        if (runtime.stopped || !mapLoadedRef.current) return;
+        if (ownedMap.getZoom() > 13 && !building3dRef.current?.isRenderingCustom()) {
+          building3dRef.current?.scheduleSync();
+        }
+        if (!slowTimer && !slow && !tileFailures.active && !previousStatus && !previewVisible) return;
         tileFailures.prune();
         if (!waitingForTiles()) {
           if (slowTimer) clearTimeout(slowTimer);
@@ -403,7 +409,7 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
       };
       const motionMap = ownedMap as unknown as { isMoving?: () => boolean; isZooming?: () => boolean; isRotating?: () => boolean };
       const settleBuildingInteraction = () => {
-        if (!zoomHud.scrubbingRef.current && !runtime.wheelSettleTimer && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.()) {
+        if (!runtime.gestureActive && !zoomHud.scrubbingRef.current && !runtime.wheelSettleTimer && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.()) {
           building3dRef.current?.setInteracting?.(false);
         }
       };
@@ -514,9 +520,11 @@ export function useMapLibreEngine(options: UseMapLibreEngineOptions) {
           const content = ev.tile && ev.dataType !== "metadata" && (!ev.sourceDataType || ev.sourceDataType === "content");
           // MapLibre emits metadata and idle for the same tile set. Only
           // actual building data should invalidate the geometry fingerprint.
-          if (sourceId === "basemap:openmaptiles" && (content || ev.sourceDataType === "content")) {
-            building3dRef.current?.notifyTileData?.(!ev.tile && ev.sourceDataType === "content");
-            const cameraIdle = !zoomHud.scrubbingRef.current && !runtime.wheelSettleTimer && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.();
+          if (sourceId === "basemap:openmaptiles" && (content || ev.sourceDataType === "content" || ev.sourceDataType === "idle")) {
+            if (content || ev.sourceDataType === "content") {
+              building3dRef.current?.notifyTileData?.(!ev.tile && ev.sourceDataType === "content");
+            }
+            const cameraIdle = !runtime.gestureActive && !zoomHud.scrubbingRef.current && !runtime.wheelSettleTimer && !motionMap.isMoving?.() && !motionMap.isZooming?.() && !motionMap.isRotating?.();
             if (cameraIdle && ownedMap.getZoom() >= 13.1) building3dRef.current?.scheduleSync();
             if (cameraIdle && ownedMap.getZoom() >= 13.5 && !volumeFrame) {
               volumeFrame = requestAnimationFrame(() => { volumeFrame = 0; syncOffice.current?.(); });

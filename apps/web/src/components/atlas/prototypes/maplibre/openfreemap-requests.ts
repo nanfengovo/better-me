@@ -4,6 +4,7 @@ import { registerFlightTiles } from "./flight-tiles";
 import { createStreetTileWindow } from "../buildings3d/street-tiles";
 import type { AddProtocolAction, RequestParameters } from "maplibre-gl";
 import { ATLAS_BASEMAPS, type AtlasBasemapConfig } from "../basemaps";
+import { getDefaultBrowserMapTileCache, type BrowserMapTileCache } from "./map-tile-cache";
 
 const ORIGIN = "https://tiles.openfreemap.org";
 const MANIFEST = ORIGIN + "/planet";
@@ -49,10 +50,27 @@ function responseFreshness(headers: Headers) {
  * cancels the body as well as its headers. Retries never replace the whole style. */
 export function installOpenFreeMapRequests(
   provider: AtlasBasemapConfig | null, mapSignal: AbortSignal, registry: ProtocolRegistry,
-  { fetcher = fetch, deadlineMs = 8_000, delayMs = 650, online = () => globalThis.navigator?.onLine !== false } = {},
+  {
+    fetcher = fetch,
+    deadlineMs = 10_000,
+    delayMs = 650,
+    online = () => globalThis.navigator?.onLine !== false,
+    persistentCache,
+  }: {
+    fetcher?: typeof fetch;
+    deadlineMs?: number;
+    delayMs?: number;
+    online?: () => boolean;
+    persistentCache?: BrowserMapTileCache | null;
+  } = {},
 ) {
   if (!registry.addProtocol || !registry.removeProtocol || mapSignal.aborted || provider?.type !== "vector-style" ||
     !ATLAS_BASEMAPS.some(item => item.type === "vector-style" && item.id === provider.id && item.styleUrl === provider.styleUrl)) return;
+
+  // Enable browser + local-proxy persistent cache only in real runtimes (default fetch) or when explicitly injected.
+  const tileCache = persistentCache !== undefined
+    ? (persistentCache ?? undefined)
+    : (fetcher === fetch ? getDefaultBrowserMapTileCache() : undefined);
 
   const protocol = "atlas-streets-" + ++instance;
   const prefix = protocol + "://";
@@ -73,6 +91,83 @@ export function installOpenFreeMapRequests(
     if (!params.url.startsWith(prefix) || (!manifest && !TILE.test(url))) throw new Error("Unknown basemap resource.");
     const owner = AbortSignal.any([mapSignal, controller.signal]);
     const sequence = manifest ? ++manifestRequest : 0;
+    const bypassPersistent = params.cache === "reload" || params.cache === "no-store" || Boolean(params.headers);
+    const finalizeResponse = async (
+      response: Response,
+      signal: AbortSignal,
+      persistToCache: boolean,
+    ) => {
+      const freshness = responseFreshness(response.headers);
+      const metadata = { cacheControl: response.headers.get("cache-control"), expires: response.headers.get("expires"),
+        etag: response.headers.get("etag") ?? undefined };
+      const clonedForCache = persistToCache && tileCache && !params.headers && response.status !== 206
+        && !response.headers.has("content-range") && params.cache !== "no-store"
+        ? response.clone()
+        : undefined;
+      const data = manifest ? await response.json() : await response.arrayBuffer();
+      signal.throwIfAborted();
+      // MapLibre takes a copy below before transferring the bytes to its worker.
+      if (!manifest && !params.headers && response.status !== 206 && !response.headers.has("content-range") &&
+        data instanceof ArrayBuffer && tileBase && url.startsWith(tileBase)) {
+        const until = params.cache === "no-store" ? 0 : freshness.until;
+        const lease = { until };
+        leases.set(data, lease);
+        const replay = freshness.canReplay && response.status === 200 ? metadata : undefined;
+        district.remember(url, data, until, replay);
+        if (/\/(5|7|10|12)\/\d+\/\d+\.pbf$/.test(url)) {
+          parents.delete(url);
+          // One large coastline tile can span a whole estuary.
+          // Keep the combined allocation below the original memory cap.
+          const maxKiB = /\/5\/\d+\/\d+\.pbf$/.test(url) ? 512 : 384;
+          if (until > 0 && data.byteLength <= maxKiB * 1024) {
+            parents.set(url, { bytes: data, lease });
+            let bytes = 0;
+            for (const item of parents.values()) bytes += item.bytes.byteLength;
+            while (parents.size > 10 || bytes > 3840 * 1024) {
+              const key = parents.keys().next().value!;
+              bytes -= parents.get(key)!.bytes.byteLength;
+              parents.delete(key);
+            }
+          }
+        }
+      }
+      if (manifest && (!Array.isArray(data?.tiles) || !data.tiles.length ||
+        data.tiles.some((entry: unknown) => typeof entry !== "string" || !entry.trim()))) {
+        throw new Error("Basemap TileJSON has no tile templates.");
+      }
+      if (manifest && sequence === manifestRequest) {
+        // Never construct requests for arbitrary origins, query strings or credentials.
+        const template = data.tiles[0];
+        const base: string = /^https:\/\/tiles\.openfreemap\.org\/planet\/[\w.-]+\/\{z\}\/\{x\}\/\{y\}\.pbf$/.test(template)
+          ? template.slice(0, -"{z}/{x}/{y}.pbf".length) : "";
+        if (base !== tileBase) {
+          finishCurrent?.();
+          parents.clear();
+          district.clear();
+          tileBase = base;
+        }
+      }
+      if (clonedForCache && tileCache) {
+        void tileCache.write(url, clonedForCache);
+      }
+      return { data, ...metadata };
+    };
+    let staleEntry: Awaited<ReturnType<BrowserMapTileCache["read"]>> | undefined;
+    if (tileCache && !bypassPersistent) {
+      const cached = await tileCache.read(url);
+      owner.throwIfAborted();
+      if (cached) {
+        if (cached.fresh) {
+          try {
+            return await finalizeResponse(cached.response, owner, false);
+          } catch (error) {
+            if (owner.aborted) throw error;
+          }
+        } else {
+          staleEntry = cached;
+        }
+      }
+    }
     const request = async (early?: AbortController) => {
       owner.throwIfAborted();
       const deadline = AbortSignal.timeout(deadlineMs);
@@ -81,9 +176,14 @@ export function installOpenFreeMapRequests(
       try {
         const headers = new Headers(params.headers);
         if (manifest && !headers.has("Accept")) headers.set("Accept", "application/json");
-        const response = await fetcher(url, {
-          signal, headers, credentials: "omit", cache: params.cache, referrerPolicy: params.referrerPolicy,
-        });
+        const response = tileCache && !params.headers
+          ? await tileCache.fetchNetwork(url, {
+              signal, headers, cache: params.cache, referrerPolicy: params.referrerPolicy,
+              bypassProxyFresh: bypassPersistent,
+            })
+          : await fetcher(url, {
+              signal, headers, credentials: "omit", cache: params.cache, referrerPolicy: params.referrerPolicy,
+            });
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
           throw Object.assign(new Error("Basemap HTTP " + response.status), {
@@ -93,53 +193,7 @@ export function installOpenFreeMapRequests(
             retryable: TRANSIENT.has(response.status) && !response.headers.has("Retry-After"),
           });
         }
-        const freshness = responseFreshness(response.headers);
-        const metadata = { cacheControl: response.headers.get("cache-control"), expires: response.headers.get("expires"),
-          etag: response.headers.get("etag") ?? undefined };
-        const data = manifest ? await response.json() : await response.arrayBuffer();
-        signal.throwIfAborted();
-        // MapLibre takes a copy below before transferring the bytes to its worker.
-        if (!manifest && !params.headers && response.status !== 206 && !response.headers.has("content-range") &&
-          data instanceof ArrayBuffer && tileBase && url.startsWith(tileBase)) {
-          const until = params.cache === "no-store" ? 0 : freshness.until;
-          const lease = { until };
-          leases.set(data, lease);
-          const replay = freshness.canReplay && response.status === 200 ? metadata : undefined;
-          district.remember(url, data, until, replay);
-          if (/\/(5|7|10|12)\/\d+\/\d+\.pbf$/.test(url)) {
-            parents.delete(url);
-            // One large coastline tile can span a whole estuary.
-            // Keep the combined allocation below the original memory cap.
-            const maxKiB = /\/5\/\d+\/\d+\.pbf$/.test(url) ? 512 : 384;
-            if (until > 0 && data.byteLength <= maxKiB * 1024) {
-              parents.set(url, { bytes: data, lease });
-              let bytes = 0;
-              for (const item of parents.values()) bytes += item.bytes.byteLength;
-              while (parents.size > 10 || bytes > 3840 * 1024) {
-                const key = parents.keys().next().value!;
-                bytes -= parents.get(key)!.bytes.byteLength;
-                parents.delete(key);
-              }
-            }
-          }
-        }
-        if (manifest && (!Array.isArray(data?.tiles) || !data.tiles.length ||
-          data.tiles.some((entry: unknown) => typeof entry !== "string" || !entry.trim()))) {
-          throw new Error("Basemap TileJSON has no tile templates.");
-        }
-        if (manifest && sequence === manifestRequest) {
-          // Never construct requests for arbitrary origins, query strings or credentials.
-          const template = data.tiles[0];
-          const base: string = /^https:\/\/tiles\.openfreemap\.org\/planet\/[\w.-]+\/\{z\}\/\{x\}\/\{y\}\.pbf$/.test(template)
-            ? template.slice(0, -"{z}/{x}/{y}.pbf".length) : "";
-          if (base !== tileBase) {
-            finishCurrent?.();
-            parents.clear();
-            district.clear();
-            tileBase = base;
-          }
-        }
-        return { data, ...metadata };
+        return await finalizeResponse(response, signal, true);
       } catch (error) {
         owner.throwIfAborted();
         // MapLibre treats AbortError as a camera cancellation and drops it.
@@ -153,12 +207,23 @@ export function installOpenFreeMapRequests(
       return await request(new AbortController());
     } catch (error) {
       owner.throwIfAborted();
-      if (!online() || retries >= 4 || !(error instanceof TypeError || (error as { retryable?: boolean })?.retryable)) throw error;
+      if (!online() || retries >= 4 || !(error instanceof TypeError || (error as { retryable?: boolean })?.retryable)) {
+        if (staleEntry) {
+          try { return await finalizeResponse(staleEntry.response.clone(), owner, false); } catch { /* surface original error */ }
+        }
+        throw error;
+      }
       retries++;
       try {
         await backoff(owner, delayMs * (1 + (retries - 1) / 3));
         if (!online()) throw error;
         return await request();
+      } catch (retryError) {
+        owner.throwIfAborted();
+        if (staleEntry) {
+          try { return await finalizeResponse(staleEntry.response.clone(), owner, false); } catch { /* surface retry error */ }
+        }
+        throw retryError;
       } finally { retries--; }
     }
   };

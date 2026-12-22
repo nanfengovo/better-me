@@ -1037,3 +1037,169 @@ test("rapid zoom reversals reuse the uploaded district only inside its verified 
     assert.equal(controller.isRenderingCustom(), false, "a different district releases the mesh");
   } finally { controller.dispose(); }
 });
+
+test("multi-zoom pitched frustum tiles and active drag/zoom gestures keep procedural 3D buildings stable without flashing to native extrusions", async () => {
+  const { verifiedMeshBounds } = await import("../src/components/atlas/prototypes/buildings3d/mesh-coverage.ts");
+  // Shanghai Huaihai / Xiangyang z14 tile (13719, 6695) covers [121.44287, 31.20340, 121.46484, 31.22220].
+  const view: [number, number, number, number] = [121.4555, 31.2150, 121.4610, 31.2200];
+  const padded: [number, number, number, number] = [121.4460, 31.2065, 121.4680, 31.2215];
+  // Foreground overzoomed z16 feature mixed with horizon z14 tile: previously collapsed to `view` (0 margin).
+  const mixedFeatures = [
+    {
+      geometry: { type: "Polygon" as const, coordinates: [[[121.458, 31.217], [121.4584, 31.217], [121.4584, 31.2174], [121.458, 31.217]]] },
+      properties: { render_height: 88 },
+      tile: { x: 13719 * 4 + 2, y: 6695 * 4 + 1, z: 16 },
+    },
+    {
+      geometry: { type: "Polygon" as const, coordinates: [[[121.451, 31.218], [121.4513, 31.218], [121.4513, 31.2183], [121.451, 31.218]]] },
+      properties: { render_height: 24 },
+      tile: { x: 13719, y: 6695, z: 14 },
+    },
+  ];
+  const verified = verifiedMeshBounds(mixedFeatures, padded, view);
+  assert.ok(verified);
+  assert.equal(verified[0], padded[0], "west side retains full verified z14 padding despite mixed z14/z16 frustum");
+  assert.equal(verified[1], padded[1], "south side retains full verified z14 padding");
+  assert.equal(verified[3], padded[3], "north side retains full verified z14 padding");
+  assert.ok(verified[2] > view[2] && verified[2] <= 121.46484375, "east side expands up to the loaded z14 boundary without certifying uncached 13720");
+
+  // Simulate active click-drag & wheel-zoom across margins with background Worker streaming.
+  const { fakeGl } = createMockWebGL2();
+  const listeners = new Map<string, () => void>();
+  const customTransitions: boolean[] = [];
+  const lat = 31.2175;
+  let lng = 121.458, zoom = 16.4, halfSpan = 0.0028, moving = false;
+  const makeTower = (cx: number): BuildingFeatureInput & { tile: { x: number; y: number; z: number } } => ({
+    geometry: {
+      type: "Polygon",
+      coordinates: [[[cx - 0.0002, lat - 0.0002], [cx + 0.0002, lat - 0.0002], [cx + 0.0002, lat + 0.0002], [cx - 0.0002, lat - 0.0002]]],
+    },
+    properties: { render_height: 96 },
+    tile: { x: 13719, y: 6695, z: 14 },
+  });
+  let workerPosts = 0;
+  class StreamingWorker {
+    onmessage?: (e: { data: { requestId: number; chunk: ReturnType<typeof buildArchitecturalChunk> } }) => void;
+    postMessage(req: { requestId: number; features: BuildingFeatureInput[]; originLng: number; originLat: number; maxBuildings: number }) {
+      workerPosts += 1;
+      const built = buildArchitecturalChunk(req.features, req.originLng, req.originLat, req.maxBuildings);
+      setTimeout(() => {
+        this.onmessage?.({ data: { requestId: req.requestId, chunk: built } });
+      }, 15);
+    }
+    terminate() {}
+  }
+  const originalWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  Object.defineProperty(globalThis, "Worker", { value: StreamingWorker, configurable: true });
+  const map = {
+    getCanvas: () => ({ getContext: () => fakeGl, clientWidth: 800 }),
+    getStyle: () => ({ layers: [{ id: "basemap:building:3d" }, { id: "basemap:building:low-rises" }] }),
+    getLayer: () => false,
+    addLayer: () => {},
+    on: (event: string, fn: () => void) => { listeners.set(event, fn); },
+    off: (event: string) => { listeners.delete(event); },
+    getZoom: () => zoom,
+    getMaxZoom: () => 22,
+    getCenter: () => ({ lng, lat }),
+    getBounds: () => ({
+      getWest: () => lng - halfSpan,
+      getEast: () => lng + halfSpan,
+      getSouth: () => lat - halfSpan,
+      getNorth: () => lat + halfSpan,
+    }),
+    isMoving: () => moving,
+    isZooming: () => moving,
+    isSourceLoaded: () => true,
+    getSource: () => ({ type: "vector", tileSize: 512, minzoom: 0, maxzoom: 14 }),
+    coveringTiles: () => [
+      { canonical: { x: 13719, y: 6695, z: 14 } },
+      { canonical: { x: 13720, y: 6695, z: 14 } },
+    ],
+    querySourceFeatures: () => [makeTower(lng), makeTower(lng + 0.002)],
+    triggerRepaint: () => {},
+  };
+  const controller = createBuilding3DController(map as never, {
+    sourceId: "basemap:openmaptiles",
+    initialMode: "street",
+    initialFlat: false,
+    onCustomStateChange: (active) => customTransitions.push(active),
+  });
+  try {
+    controller.attach();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(controller.isRenderingCustom(), true);
+    assert.deepEqual(customTransitions, [true]);
+
+    // Begin continuous click-drag + zoom-out across the initial margin while interacting.
+    moving = true;
+    controller.setInteracting?.(true);
+    const postsBeforeGesture = workerPosts;
+    for (let step = 1; step <= 6; step++) {
+      lng += 0.0009;
+      zoom -= 0.08;
+      halfSpan += 0.00025;
+      listeners.get("move")?.();
+      assert.equal(controller.isRenderingCustom(), true, `step ${step}: custom 3D stays active mid-drag/zoom without flashing to native`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 95));
+    assert.ok(workerPosts > postsBeforeGesture, "proactively streams updated 3D building chunks in background during continuous drag/zoom");
+
+    // Finish interaction cleanly: zero drop to false at any point.
+    moving = false;
+    controller.setInteracting?.(false);
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(controller.isRenderingCustom(), true);
+    assert.deepEqual(customTransitions, [true], "never toggles custom 3D off during or after active zoom/drag");
+  } finally {
+    controller.dispose();
+    if (originalWorker) Object.defineProperty(globalThis, "Worker", originalWorker);
+    else Reflect.deleteProperty(globalThis, "Worker");
+  }
+});
+
+test("readBuildingViewportBounds clamps steep skyline horizon bounds and districtStreetTiles returns wider cached z14 rings", async () => {
+  const { readBuildingViewportBounds, tilesCoverZ14Point } = await import("../src/components/atlas/prototypes/buildings3d/mesh-coverage.ts");
+  const { districtStreetTiles } = await import("../src/components/atlas/prototypes/buildings3d/street-tiles.ts");
+
+  // At pitch 78° (skyline / 看整栋), MapLibre's raw getBounds() stretches 25 km to the horizon (31.48°).
+  const clamped = readBuildingViewportBounds({
+    getPitch: () => 78,
+    getZoom: () => 15.6,
+    getCenter: () => ({ lng: 121.495261, lat: 31.241891 }),
+    getCanvas: () => ({ clientWidth: 401, clientHeight: 640 }),
+    getBounds: () => ({
+      getWest: () => 121.35,
+      getSouth: () => 31.22,
+      getEast: () => 121.65,
+      getNorth: () => 31.48,
+    }),
+  } as never);
+  assert.ok(clamped);
+  assert.ok(clamped[3] < 31.2597, `clamps 25 km horizon north (31.48) inside active z14 building range (got ${clamped[3]})`);
+  assert.ok(clamped[2] - clamped[0] < 0.02, "clamps horizontal horizon fan to active near/mid-field buildings");
+
+  // Unpitched maps preserve exact raw getBounds().
+  const unpitched = readBuildingViewportBounds({
+    getPitch: () => 0,
+    getZoom: () => 15.6,
+    getCenter: () => ({ lng: 121.495261, lat: 31.241891 }),
+    getBounds: () => ({ getWest: () => 121.35, getSouth: () => 31.22, getEast: () => 121.65, getNorth: () => 31.48 }),
+  } as never);
+  assert.deepEqual(unpitched, [121.35, 31.22, 121.65, 31.48]);
+
+  // districtStreetTiles gathers all cached z14 tiles across a 3x3 neighborhood (up to 9 cells) instead of 2x2.
+  const abort = new AbortController();
+  const win = createStreetTileWindow(abort.signal);
+  const mockMap = {};
+  win.attach(mockMap);
+  for (const dx of [-1, 0, 1]) {
+    for (const dy of [-1, 0, 1]) {
+      win.remember(`https://tiles.openfreemap.org/planet/rev1/14/${13721 + dx}/${6693 + dy}.pbf`, new Uint8Array(128).buffer);
+    }
+  }
+  const ring = districtStreetTiles(mockMap, 121.495261, 31.241891, [121.47, 31.225, 121.52, 31.265]);
+  assert.equal(ring.length, 9, "returns all 9 cached z14 cells intersecting the district bounds");
+  assert.equal(tilesCoverZ14Point(ring, 121.495261, 31.241891), true);
+  abort.abort();
+});
