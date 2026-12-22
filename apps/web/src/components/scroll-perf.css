@@ -30,7 +30,8 @@
 .advisor-workspace > .career-task-panel,
 .agent-sidebar-slot-task > .career-task-panel,
 .writing-agent-scroll,
-.agent-sidebar-settings {
+.agent-sidebar-settings,
+.agent-inspector .ai-body:not([data-tab="trace"]):not([data-tab="cove"]) {
   isolation: isolate;
   transform: translate3d(0, 0, 0);
   backface-visibility: hidden;
@@ -80,7 +81,10 @@
 .opportunity-source-jobs,
 .autopilot-stage .ap-log,
 .bm-keycap-grid,
-.bm-field-report-list {
+.bm-field-report-list,
+.agent-inspector .ai-log,
+.agent-inspector .ai-node-scroll,
+.bm-runs-body {
   isolation: isolate;
   transform: translate3d(0, 0, 0);
   backface-visibility: hidden;
@@ -219,7 +223,11 @@
   .opportunity-source-jobs,
   .autopilot-stage .ap-log,
   .bm-keycap-grid,
-  .bm-field-report-list {
+  .bm-field-report-list,
+  .agent-inspector .ai-body:not([data-tab="trace"]):not([data-tab="cove"]),
+  .agent-inspector .ai-log,
+  .agent-inspector .ai-node-scroll,
+  .bm-runs-body {
     isolation: auto;
     transform: none;
     backface-visibility: visible;

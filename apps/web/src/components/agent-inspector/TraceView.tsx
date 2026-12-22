@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { ChevronRight, PanelRightOpen, TimerReset, X } from "lucide-react";
 import { useReducedMotion } from "../../lib/ui-preferences";
 import { eventTitle, runStatus } from "./event-title";
@@ -85,7 +85,23 @@ export function TraceView(props: ViewProps) {
   const treeId = useId();
   const detailId = useId();
   const positions = useRef(new Map<string, number>());
+  const scrollingRef = useRef(false);
+  const scrollTimerRef = useRef<number | undefined>(undefined);
   const reduced = useReducedMotion();
+
+  useEffect(() => () => {
+    if (scrollTimerRef.current !== undefined) window.clearTimeout(scrollTimerRef.current);
+  }, []);
+
+  function handleLogScroll() {
+    scrollingRef.current = true;
+    setPreview(prev => (prev === undefined ? prev : undefined));
+    if (scrollTimerRef.current !== undefined) window.clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = window.setTimeout(() => {
+      scrollingRef.current = false;
+      scrollTimerRef.current = undefined;
+    }, 120);
+  }
   const slowest = useMemo(() => traceKpis(complete).slowest, [complete]);
   const { entries, ancestors } = useMemo(() => treeEntries(trace, collapsed, current), [trace, collapsed, current]);
   const rows = useMemo(() => mode === "tree" ? entries : trace.rows.map(row => ({ row, guides: [] })),
@@ -171,7 +187,7 @@ export function TraceView(props: ViewProps) {
           <ResizeGrip kind="names" controls={treeId} label={t("调整节点名称列宽", "Resize node name column")} t={t}/>
         </span><Axis trace={complete}/><span>{t("耗时", "Time")}</span>
       </div>}
-      <div className="ai-log">
+      <div className="ai-log" onScroll={handleLogScroll}>
         {before && <button className="ai-action" type="button" onClick={() => pick(before.event.sequence)}>{t("前一组事件", "Previous events")}</button>}
         <ol className="ai-tree" ref={tree} id={treeId} data-mode={mode}>{rows.slice(offset, offset + pageSize).map(({ row, guides }) => {
           const { event, duration } = row;
@@ -185,7 +201,8 @@ export function TraceView(props: ViewProps) {
           const digestLine = digestPreview(event);
           return <li key={id} className={isSelected ? "ai-selected" : undefined} data-event={id}
             data-lane={row.lane} data-outcome={traceOutcome(row)} data-recovered={recovered(row)} data-preview={id === preview}
-            onPointerEnter={() => setPreview(id)} onPointerLeave={() => setPreview(undefined)}
+            onPointerEnter={() => { if (!scrollingRef.current) setPreview(id); }}
+            onPointerLeave={() => setPreview(prev => (prev === id ? undefined : prev))}
             style={{ "--ai-depth": guides.length } as CSSProperties}>
             {mode === "sequence" ? <SequenceRow {...props} row={row} onSelect={pick}/> : mode === "feed" ?
               <button type="button" className="ai-feed" aria-pressed={isSelected} aria-label={name} onClick={() => pick(id)}>

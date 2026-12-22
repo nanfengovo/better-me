@@ -790,6 +790,7 @@
   gap: 2px;
   max-height: 170px;
   overflow: auto;
+  overscroll-behavior: contain;
   border-top: 1px solid var(--wf-line);
 }
 

@@ -6,6 +6,7 @@
   --run-text: var(--ui-text, #1d2735);
   --run-quiet: var(--ui-text-secondary, #536477);
   --run-surface: var(--ui-surface-raised, #fff);
+  --run-bg: var(--ui-surface, #f8fafc);
   --run-line: color-mix(in srgb, var(--run-text) 10%, transparent);
   --run-wash: color-mix(in srgb, var(--run-text) 4%, transparent);
   --run-glint: inset 0 1px 0 rgb(255 255 255 / 73%);
@@ -26,14 +27,13 @@
   width: clamp(min(var(--ai-panel-min), var(--run-available)), var(--ai-size-panel, 568px), var(--run-available));
   box-sizing: border-box;
   container: run-history / inline-size;
-  background: color-mix(in srgb, var(--ui-surface, #f8fafc) 94%, transparent);
-  backdrop-filter: blur(26px) saturate(135%);
-  -webkit-backdrop-filter: blur(26px) saturate(135%);
+  background: var(--run-bg);
   border: 1px solid var(--run-line);
   border-radius: 20px;
   box-shadow: var(--run-glint), 0 24px 70px #0e23382e, 0 4px 16px #0e233815;
   color: var(--run-text);
   overflow: hidden;
+  overscroll-behavior: contain;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   text-align: left;
@@ -51,8 +51,9 @@ html[data-theme="dark"] .bm-runs-index {
   --run-text: #e6ecf4;
   --run-quiet: #a4afc0;
   --run-surface: #1b222d;
+  --run-bg: #10151d;
   --run-glint: inset 0 1px 0 #ffffff12;
-  background: linear-gradient(165deg, #1b2734a6, transparent 40%), #10151ded;
+  background: linear-gradient(165deg, #1b2734, #10151d 40%);
   box-shadow: var(--run-glint), 0 26px 90px #0008, 0 3px 14px #0003;
 }
 .bm-runs-index[data-exit=true] { animation: runs-out 175ms cubic-bezier(.4,0,.7,.2) both; pointer-events: none; }
@@ -88,7 +89,7 @@ html[data-theme="dark"] .bm-runs-index {
   font-size: 12px; color: var(--run-text); box-shadow: none;
 }
 .bm-runs-filter input:focus-visible { outline: none; }
-.bm-runs-body { padding: 18px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; flex: 1; }
+.bm-runs-body { padding: 18px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background-color: var(--run-bg); scrollbar-width: thin; flex: 1; }
 .bm-runs-hub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
 @container run-history (max-width: 510px) { .bm-runs-hub-grid { grid-template-columns: 1fr; } }
 .bm-runs-index .bm-runs-hub-card {

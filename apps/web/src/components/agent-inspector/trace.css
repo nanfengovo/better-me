@@ -20,7 +20,7 @@
   --ai-step: 13px;
   --ai-name-min: 112px; --ai-time-reserve: 144px;
   min-height: 0; min-width: 0; display: flex; flex-direction: column;
-  padding: 16px var(--ai-pad) 0; container: trace / inline-size;
+  padding: 16px var(--ai-pad) 0; background-color: var(--ai-glass); container: trace / inline-size;
 }
 .agent-inspector .ai-trace h3, .agent-inspector .ai-detail-title { margin: 0; color: var(--ai-ink); letter-spacing: -.025em; }
 .agent-inspector .ai-trace-title { display: flex; gap: 10px; align-items: center; }
@@ -109,7 +109,7 @@
 .agent-inspector .ai-trace-head .ai-pair { padding: 3px; gap: 1px; border-radius: 7px; background: color-mix(in srgb, var(--ai-soft) 40%, transparent); }
 .agent-inspector .ai-trace-head .ai-pair button { padding: 3px 8px; min-height: 23px; font-size: 11.5px; border-radius: 4px; }
 .agent-inspector .ai-trace-head .ai-pair button[aria-pressed="true"] { background: color-mix(in srgb, var(--ai-mint) 15%, transparent); }
-.agent-inspector .ai-log { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; overscroll-behavior: contain; overflow-anchor: none; }
+.agent-inspector .ai-log { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; background-color: var(--ai-glass); scrollbar-width: thin; overscroll-behavior: contain; overflow-anchor: none; }
 .agent-inspector .ai-tree { position: relative; margin-bottom: 12px; }
 .agent-inspector .ai-tree > li { position: relative; border-bottom: 1px solid var(--ai-line); transition: background-color 140ms ease; }
 .agent-inspector .ai-tree > li[data-preview="true"] { background-color: var(--ai-wash); }
@@ -175,7 +175,7 @@
 .agent-inspector .ai-node-pane-head { display: flex; align-items: center; gap: 7px; padding: 6px 14px; flex: none; font-size: 13px; font-weight: 590; border-bottom: 1px solid var(--ai-line); }
 .agent-inspector .ai-node-id { font: 10.5px var(--ai-mono); color: var(--ai-muted); }
 .agent-inspector .ai-node-pane-head button { margin-left: auto; height: 26px; width: 26px; }
-.agent-inspector .ai-node-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 4px 15px 14px; }
+.agent-inspector .ai-node-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; background-color: var(--ai-paper); scrollbar-width: thin; padding: 4px 15px 14px; }
 .agent-inspector .ai-node-pane .ai-detail { border: 0; padding: 10px 0 0; gap: 9px; }
 .agent-inspector .ai-detail-title { display: flex; align-items: center; gap: 7px; font-size: 17px; line-height: 1.4; font-weight: 625; }
 .agent-inspector .ai-detail-title svg { color: var(--ai-tone); }
