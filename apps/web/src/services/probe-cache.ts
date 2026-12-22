@@ -96,7 +96,7 @@ export function runDedupedProbe<T>(
 
   const shared = rawPromise
     .then(value => {
-      if (ttlMs > 0) {
+      if (ttlMs > 0 && inFlight.get(key) === shared) {
         resolved.set(key, { value, expiresAt: Date.now() + ttlMs });
       }
       return value;
@@ -112,6 +112,12 @@ export function runDedupedProbe<T>(
 
   inFlight.set(key, shared);
   return raceWithSignal(shared, signal);
+}
+
+/** After a write, older reads can finish for their callers but cannot refill this cache entry. */
+export function invalidateProbeCacheKey(key: string): void {
+  resolved.delete(key);
+  inFlight.delete(key);
 }
 
 export function invalidateProbeCache(substring?: string): void {

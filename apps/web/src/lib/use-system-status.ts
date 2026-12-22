@@ -87,6 +87,11 @@ export function useSystemStatus() {
   const mutateEngines = engines.mutate;
   const refreshPricing = useCallback(async (options?: Parameters<typeof refreshAgentPricing>[0]) => {
     if (pricingInFlight.current) return;
+    if (options?.reason === "panel_open" && !options.force && !options.providers) {
+      // The usage read returns the current catalog and checks stale providers in the background.
+      await mutateUsage().catch(() => undefined);
+      return;
+    }
     pricingInFlight.current = true;
     setRefreshingPricing(true);
     try {

@@ -35,6 +35,7 @@ import {
 } from "../lib/desktop-wallpaper";
 import { agentOrigin } from "../lib/identity";
 import {
+  visiblePaintTimings,
   clearPerfBaseline,
   closePerfMonitor,
   getPerfSnapshot,
@@ -751,18 +752,19 @@ export function PerfMonitorOverlay() {
 
   if (!snap) return null;
   const baseline = snap.baseline;
+  const paint = visiblePaintTimings(snap.webVitals, snap.diagnostics);
   const lcpEstimated = snap.diagnostics?.lcpSource === "visibility-estimate";
-  const lcpRating = lcpEstimated ? "neutral" : rateMetric(snap.webVitals.lcpMs, 1499.99, 2499.99);
+  const lcpRating = lcpEstimated ? "neutral" : rateMetric(paint.lcpMs, 1499.99, 2499.99);
   const inpRating =
     snap.webVitals.interactionCount > 0 ? rateMetric(snap.webVitals.inpMaxMs, 200, 500) : "good";
   const clsRating = rateMetric(snap.webVitals.cls, 0.1, 0.25);
-  const fcpRating = rateMetric(snap.webVitals.fcpMs, 799.99, 1799.99);
+  const fcpRating = rateMetric(paint.fcpMs, 799.99, 1799.99);
   const tbtRating = rateMetric(snap.longTasks.totalBlockingTimeMs, 200, 600);
   const fpsRating = rateFps(snap.fps.currentFps, snap.fps.active);
 
-  const lcpDelta = baseline && !lcpEstimated ? formatBaselineDelta(snap.webVitals.lcpMs, baseline.lcpMs, "ms") : null;
+  const lcpDelta = baseline && !lcpEstimated ? formatBaselineDelta(paint.lcpMs, baseline.lcpMs, "ms") : null;
   const inpDelta = baseline ? formatBaselineDelta(snap.webVitals.inpMaxMs, baseline.inpMaxMs, "ms") : null;
-  const fcpDelta = baseline ? formatBaselineDelta(snap.webVitals.fcpMs, baseline.fcpMs, "ms") : null;
+  const fcpDelta = baseline ? formatBaselineDelta(paint.fcpMs, baseline.fcpMs, "ms") : null;
   const tbtDelta = baseline
     ? formatBaselineDelta(snap.longTasks.totalBlockingTimeMs, baseline.totalBlockingTimeMs, "ms")
     : null;
@@ -1145,13 +1147,13 @@ export function PerfMonitorOverlay() {
         <div className="bm-perf-vitals-grid">
           <div className="bm-perf-card">
             <div className="bm-perf-card-head">
-              <span className="bm-perf-card-label">LCP</span>
+              <span className="bm-perf-card-label">{paint.hidden ? t("可见后 LCP", "Visible → LCP") : "LCP"}</span>
               <span className="bm-perf-badge" data-rating={lcpRating}>
                 {ratingLabel(lcpRating, t)}
               </span>
             </div>
             <div className="bm-perf-card-value-row">
-              <div className="bm-perf-card-value">{formatMs(snap.webVitals.lcpMs)}</div>
+              <div className="bm-perf-card-value">{formatMs(paint.lcpMs)}</div>
               {lcpDelta && (
                 <span className="bm-perf-delta" data-delta-tone={lcpDelta.tone} data-testid="perf-card-delta">
                   {lcpDelta.label}
@@ -1209,13 +1211,13 @@ export function PerfMonitorOverlay() {
 
           <div className="bm-perf-card">
             <div className="bm-perf-card-head">
-              <span className="bm-perf-card-label">FCP</span>
+              <span className="bm-perf-card-label">{paint.hidden ? t("可见后 FCP", "Visible → FCP") : "FCP"}</span>
               <span className="bm-perf-badge" data-rating={fcpRating}>
                 {ratingLabel(fcpRating, t)}
               </span>
             </div>
             <div className="bm-perf-card-value-row">
-              <div className="bm-perf-card-value">{formatMs(snap.webVitals.fcpMs)}</div>
+              <div className="bm-perf-card-value">{formatMs(paint.fcpMs)}</div>
               {fcpDelta && (
                 <span className="bm-perf-delta" data-delta-tone={fcpDelta.tone} data-testid="perf-card-delta">
                   {fcpDelta.label}

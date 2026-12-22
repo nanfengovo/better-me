@@ -8,7 +8,7 @@ import { fetchVorkStatus } from "./vork-client";
 import { detectNetworkProxies, getNetworkSettings, getNetworkSettingsRevision } from "../lib/network-settings";
 import type { SettingsSection } from "../lib/settings-navigation";
 import { isStaticPublicPreview } from "../lib/runtime-mode";
-import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "./probe-cache";
+import { buildProbeCacheKey, invalidateProbeCache, invalidateProbeCacheKey, runDedupedProbe } from "./probe-cache";
 
 function isDevLocalRuntime(): boolean {
   if (import.meta.env?.DEV) return true;
@@ -671,6 +671,7 @@ export async function refreshAgentPricing(options?: { providers?: string[]; forc
   const data = await response.json();
   const pricing = sanitizePricing(data?.pricing);
   if (!pricing) throw new Error("pricing_invalid_response");
+  invalidateProbeCacheKey(buildProbeCacheKey("system:usage"));
   return pricing;
 }
 

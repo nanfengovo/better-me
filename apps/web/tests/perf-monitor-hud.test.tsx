@@ -122,6 +122,7 @@ const {
   setPerfAutoGuard,
 } = await import("../src/lib/perf-remediation");
 const {
+  PERF_BASELINE_STORAGE_KEY,
   installPerfMonitor,
   isPerfHudLayoutShift,
   parseServerTimingHeader,
@@ -530,6 +531,34 @@ test("installPerfMonitor records a fallback LCP once a hidden-boot window become
   }
 });
 
+test("legacy baselines keep non-paint metrics without comparing incompatible navigation clocks", () => {
+  dom.localStorage.setItem(PERF_BASELINE_STORAGE_KEY, JSON.stringify({
+    version: 1, pinnedAt: "2026-12-21T00:00:00Z", workspace: "resume",
+    fcpMs: 2_961_468, lcpMs: 2_961_468, inpMaxMs: 120, cls: 0.1, totalBlockingTimeMs: 150, domNodes: 1200,
+  }));
+  const baseline = installPerfMonitor().getBaseline();
+  assert.equal(baseline?.inpMaxMs, 120);
+  assert.equal(baseline?.fcpMs, null);
+  assert.equal(baseline?.lcpMs, null);
+});
+
+test("background startup keeps raw navigation times but budgets only the wait after first visibility", () => {
+  const perf = installPerfMonitor();
+  emitEntries?.("visibility-state", [{ name: "hidden", startTime: 0 }, { name: "visible", startTime: 2_961_074.1 }]);
+  emitEntries?.("paint", [{ name: "first-contentful-paint", startTime: 2_961_468 }]);
+  emitEntries?.("largest-contentful-paint", [{ startTime: 2_961_468 }]);
+  const snapshot = perf.getSnapshot();
+  assert.equal(snapshot.webVitals.fcpMs, 2_961_468);
+  assert.equal(snapshot.webVitals.lcpMs, 2_961_468);
+  assert.deepEqual(snapshot.alerts.filter(alert => ["fcp", "lcp"].includes(alert.id)), []);
+  assert.equal(perf.pinBaseline().fcpMs, 393.9);
+  assert.equal(perf.pinBaseline().lcpMs, 393.9);
+  assert.equal(installPerfMonitor().getBaseline()?.lcpMs, 393.9);
+  emitEntries?.("largest-contentful-paint", [{ startTime: 2_963_074.1 }]);
+  assert.equal(perf.getSnapshot().alerts.find(alert => alert.id === "lcp")?.value, 2000);
+
+});
+
 test("timing diagnostics distinguish native paint, first foreground and the script in a blocking frame", () => {
   const perf = installPerfMonitor();
   emitEntries?.("visibility-state", [
@@ -668,6 +697,7 @@ test("HUD shows actionable timing evidence beside the budget alerts", async t =>
   t.mock.method(performance, "getEntriesByType", (type: string) => type === "navigation"
     ? [{ requestStart: 5, responseStart: 856 }] : originalEntries(type));
   mockSlowAgentRoute = true;
+  emitEntries?.("visibility-state", [{ name: "visible", startTime: 0 }]);
   const filter = dom.document.createElement("button");
   filter.className = "atlas-filter-toggle-btn";
   const now = performance.now();

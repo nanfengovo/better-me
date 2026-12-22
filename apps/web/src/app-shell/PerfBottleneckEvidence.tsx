@@ -1,4 +1,4 @@
-import { PERF_GUARDRAIL_BUDGETS, type FrontendPerfSnapshot } from "../lib/perf-monitor";
+import { PERF_GUARDRAIL_BUDGETS, visiblePaintTimings, type FrontendPerfSnapshot } from "../lib/perf-monitor";
 
 type Translate = (zh: string, en: string) => string;
 
@@ -47,11 +47,13 @@ export function PerfBottleneckEvidence({ snapshot, backend, t }: {
   }
 
   if (alerts.some(alert => alert.id === "fcp" || alert.id === "lcp")) {
+    const paint = visiblePaintTimings(webVitals, diagnostics);
     const responseStart = diagnostics?.responseStartMs;
     const postResponse = webVitals.fcpMs !== null && responseStart != null && responseStart <= webVitals.fcpMs
       ? webVitals.fcpMs - responseStart : null;
     const parts = [
       webVitals.ttfbMs !== null ? t(`文档首字节 ${ms(webVitals.ttfbMs)}`, `Document TTFB ${ms(webVitals.ttfbMs)}`) : "",
+      paint.hidden && paint.fcpMs !== null ? t(`首次可见到首绘 ${ms(paint.fcpMs)}`, `Visible to first paint ${ms(paint.fcpMs)}`) :
       postResponse !== null ? t(`收到响应到首绘 ${ms(postResponse)}`, `Response to first paint ${ms(postResponse)}`) : "",
       webVitals.lcpElement && diagnostics?.lcpSource === "native" ? `LCP ${webVitals.lcpElement}` : "",
       diagnostics?.initialVisibility === "hidden" && diagnostics.firstVisibleMs !== null

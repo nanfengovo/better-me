@@ -26,6 +26,7 @@ export interface PerfGuardrailSummary {
 
 export interface PerfBaselineSnapshot {
   version: 1;
+  paintClock?: "visible";
   pinnedAt: string;
   workspace: string;
   lcpMs: number | null;
@@ -480,12 +481,13 @@ function readStoredBaseline(): PerfBaselineSnapshot | null {
     }
     return {
       version: 1,
+      ...(candidate.paintClock === "visible" ? { paintClock: "visible" as const } : {}),
       pinnedAt: candidate.pinnedAt,
       workspace: candidate.workspace,
-      lcpMs: typeof candidate.lcpMs === "number" && Number.isFinite(candidate.lcpMs) ? candidate.lcpMs : null,
+      lcpMs: candidate.paintClock === "visible" && typeof candidate.lcpMs === "number" && Number.isFinite(candidate.lcpMs) ? candidate.lcpMs : null,
       inpMaxMs: candidate.inpMaxMs,
       cls: candidate.cls,
-      fcpMs: typeof candidate.fcpMs === "number" && Number.isFinite(candidate.fcpMs) ? candidate.fcpMs : null,
+      fcpMs: candidate.paintClock === "visible" && typeof candidate.fcpMs === "number" && Number.isFinite(candidate.fcpMs) ? candidate.fcpMs : null,
       totalBlockingTimeMs: candidate.totalBlockingTimeMs,
       domNodes: candidate.domNodes,
       jsHeapUsedMB:
@@ -506,30 +508,46 @@ function resolveAlertTimestamp(id: string): string {
   return created;
 }
 
+// Keep native entries navigation-relative in exports. A tab opened in the
+// background only starts spending its user-visible budget when first shown.
+export function visiblePaintTimings(
+  paint: Pick<FrontendPerfSnapshot["webVitals"], "fcpMs" | "lcpMs">,
+  visibility?: Pick<NonNullable<FrontendPerfSnapshot["diagnostics"]>, "initialVisibility" | "firstVisibleMs">,
+) {
+  const hidden = visibility?.initialVisibility === "hidden";
+  const origin = hidden ? visibility.firstVisibleMs : 0;
+  const elapsed = (time: number | null) => time === null || origin == null ? null : round2(Math.max(0, time - origin));
+  return { hidden, fcpMs: elapsed(paint.fcpMs), lcpMs: elapsed(paint.lcpMs) };
+}
+
 function evaluateGuardrails(): PerfGuardrailSummary {
+  const paint = visiblePaintTimings({ fcpMs, lcpMs }, {
+    initialVisibility: nativeInitialVisibility ?? initialVisibility,
+    firstVisibleMs: nativeFirstVisibleMs ?? firstVisibleMs,
+  });
   const alerts: PerfBudgetAlert[] = [];
   const activeIds = new Set<string>();
 
-  if (fcpMs !== null && fcpMs >= PERF_GUARDRAIL_BUDGETS.fcpMs) {
+  if (paint.fcpMs !== null && paint.fcpMs >= PERF_GUARDRAIL_BUDGETS.fcpMs) {
     activeIds.add("fcp");
     alerts.push({
       id: "fcp",
       metric: "FCP",
-      value: round2(fcpMs),
+      value: round2(paint.fcpMs),
       budget: PERF_GUARDRAIL_BUDGETS.fcpMs,
-      severity: fcpMs >= 1800 ? "bad" : "warn",
+      severity: paint.fcpMs >= 1800 ? "bad" : "warn",
       timestamp: resolveAlertTimestamp("fcp"),
     });
   }
 
-  if (lcpSource === "native" && lcpMs !== null && lcpMs >= PERF_GUARDRAIL_BUDGETS.lcpMs) {
+  if (lcpSource === "native" && paint.lcpMs !== null && paint.lcpMs >= PERF_GUARDRAIL_BUDGETS.lcpMs) {
     activeIds.add("lcp");
     alerts.push({
       id: "lcp",
       metric: "LCP",
-      value: round2(lcpMs),
+      value: round2(paint.lcpMs),
       budget: PERF_GUARDRAIL_BUDGETS.lcpMs,
-      severity: lcpMs >= 2500 ? "bad" : "warn",
+      severity: paint.lcpMs >= 2500 ? "bad" : "warn",
       timestamp: resolveAlertTimestamp("lcp"),
     });
   }
@@ -843,14 +861,16 @@ export function getPerfBaseline(): PerfBaselineSnapshot | null {
 
 export function pinPerfBaseline(): PerfBaselineSnapshot {
   const snap = getPerfSnapshot();
+  const paint = visiblePaintTimings(snap.webVitals, snap.diagnostics);
   const next: PerfBaselineSnapshot = {
     version: 1,
+    paintClock: "visible",
     pinnedAt: new Date().toISOString(),
     workspace: snap.workspace,
-    lcpMs: snap.diagnostics?.lcpSource === "visibility-estimate" ? null : snap.webVitals.lcpMs,
+    lcpMs: snap.diagnostics?.lcpSource === "visibility-estimate" ? null : paint.lcpMs,
     inpMaxMs: snap.webVitals.inpMaxMs,
     cls: snap.webVitals.cls,
-    fcpMs: snap.webVitals.fcpMs,
+    fcpMs: paint.fcpMs,
     totalBlockingTimeMs: snap.longTasks.totalBlockingTimeMs,
     domNodes: snap.runtime.domNodes,
     jsHeapUsedMB: snap.runtime.jsHeapUsedMB,
@@ -1156,6 +1176,8 @@ export function installPerfMonitor(): BetterMePerfGlobal {
       if (entry.startTime === 0 && (entry.name === "hidden" || entry.name === "visible")) nativeInitialVisibility = entry.name;
       if (entry.name === "visible") nativeFirstVisibleMs = Math.min(nativeFirstVisibleMs ?? Infinity, round2(entry.startTime));
     }
+    emitStatusIfChanged();
+    scheduleHudNotify();
   });
 
   observeSafely("paint", { buffered: true }, entries => {
@@ -1300,7 +1322,11 @@ export function installPerfMonitor(): BetterMePerfGlobal {
     if (document.visibilityState === "hidden") {
       stopFpsMeter();
     } else {
-      if (initialVisibility === "hidden") firstVisibleMs ??= round2(perfNow());
+      if (initialVisibility === "hidden" && firstVisibleMs === null) {
+        firstVisibleMs = round2(perfNow());
+        emitStatusIfChanged();
+        scheduleHudNotify();
+      }
       scheduleHiddenBootLcpFallback();
       if (hudOpen) startFpsMeter();
     }
