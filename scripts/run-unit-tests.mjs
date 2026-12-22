@@ -88,6 +88,23 @@ export function runUnitTests(root, spawn = spawnSync, shard) {
   return 0;
 }
 
+// These files reached the old wrapper deadline with passing TAP subtests but
+// without a complete TAP report on GitHub's Windows runner. Give only those
+// suites time to finish; keep each product/test-level timeout unchanged.
+const slowWindowsFiles = new Set([
+  "apps/agent-host/tests/agent-task-kernel.test.ts",
+  "apps/agent-host/tests/career-studio-architecture-publication.test.ts",
+  "apps/agent-host/tests/career-studio-privacy-local.test.ts",
+  "apps/agent-host/tests/career-studio-service.test.ts",
+  "apps/agent-host/tests/chat-investigation-kernel.test.ts",
+  "apps/agent-host/tests/free-chat-task.test.ts",
+  "apps/agent-host/tests/project-understanding-task.test.ts",
+  "apps/agent-host/tests/studio-committee-task.test.ts",
+  "apps/web/tests/atlas-workspace.test.tsx",
+  "apps/web/tests/studio-committee-http.test.ts",
+]);
+export const windowsUnitFileBudgetMs = (file) => slowWindowsFiles.has(file) ? 600_000 : 180_000;
+
 async function runWindowsShard(root, shard) {
   const tsconfig = path.resolve(root, "apps/web/tsconfig.json");
   let failures = 0;
@@ -95,7 +112,7 @@ async function runWindowsShard(root, shard) {
     console.log(`[unit-tests] ${group.name}: ${group.files.length} files, concurrency ${group.concurrency}`);
     // A test can finish its assertions yet leak a live handle. Never report
     // green via force-exit: mark that file failed and let the rest of the shard run.
-    const results = await runBoundedUnitGroup(group, { root, tsconfig, timeoutMs: 180_000 });
+    const results = await runBoundedUnitGroup(group, { root, tsconfig, timeoutMs: windowsUnitFileBudgetMs });
     for (const file of results.filter(result => !result.ok)) {
       failures++;
       console.error(`[unit-tests] Shard failure: ${file.file}${file.expired ? " (worker deadline)" : ""}`);

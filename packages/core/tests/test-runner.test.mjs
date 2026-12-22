@@ -3,7 +3,7 @@ import test from "node:test";
 import { globSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isolatedBrowserTests, discoverUnitTests, pdfParserTest, planUnitTests, runUnitTests, unitTestPatterns } from "../../../scripts/run-unit-tests.mjs";
+import { isolatedBrowserTests, discoverUnitTests, pdfParserTest, planUnitTests, runUnitTests, unitTestPatterns, windowsUnitFileBudgetMs } from "../../../scripts/run-unit-tests.mjs";
 
 test("unit plan isolates bounded PDF and Chromium workers without omitting or duplicating test files", () => {
   assert.deepEqual(unitTestPatterns, [
@@ -104,4 +104,16 @@ test("per-file watchdog reports a lingering worker as a failure and still execut
   assert.deepEqual(result, [{ file: leaks, ok: false, expired: true }, { file: healthy, ok: true, expired: false }]);
   assert.ok(log.some(line => line.includes("TIMEOUT") && line.includes("leaks.test.mjs")));
   assert.ok(log.some(line => /ok \d+ - the following file still runs/.test(line)));
+  assert.ok(log.some(line => line.includes(healthy) && /firstOutputMs=\d+ tapSummaryMs=\d+ exitMs=\d+ closeMs=\d+/.test(line)));
+  assert.ok(log.some(line => line.includes(leaks) && /tapSummaryMs=-/.test(line)));
+});
+
+
+test("Windows gives a bounded extended allowance only to the observed slow suite files", () => {
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
+  const files = discoverUnitTests(root);
+  assert.equal(files.filter(file => windowsUnitFileBudgetMs(file) === 600_000).length, 10);
+  assert.equal(windowsUnitFileBudgetMs("apps/web/tests/atlas-workspace.test.tsx"), 600_000);
+  assert.equal(windowsUnitFileBudgetMs(pdfParserTest), 180_000);
+  assert.equal(windowsUnitFileBudgetMs("apps/web/tests/agent-sidebar.test.tsx"), 180_000);
 });

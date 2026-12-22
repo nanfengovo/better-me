@@ -25,10 +25,24 @@ export function runBoundedUnitFile({ file, root, tsconfig, timeoutMs, log = cons
     const child = spawn(process.execPath, ["--import", "tsx", "--test", "--test-reporter=tap", file], {
       cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"], detached: !windows, windowsHide: true,
     });
+    const started = performance.now();
+    const elapsed = () => Math.round(performance.now() - started);
     let expired = false, finished = false, startError, output = "", cleanupTimer;
-    child.stdout.setEncoding("utf8").on("data", value => { output += value; });
-    child.stderr.setEncoding("utf8").on("data", value => { output += value; });
-    const complete = (code, signal) => {
+    let firstOutputMs, tapSummaryMs, exitMs, stdoutTail = "";
+    child.stdout.setEncoding("utf8").on("data", value => {
+      firstOutputMs ??= elapsed();
+      output += value;
+      // Preserve the last partial line to detect a footer split across chunks.
+      const lines = (stdoutTail + value).split("\n");
+      stdoutTail = lines.pop().slice(-256);
+      if (lines.some(line => /^# duration_ms \d/.test(line))) tapSummaryMs = elapsed();
+    });
+    child.stderr.setEncoding("utf8").on("data", value => {
+      firstOutputMs ??= elapsed();
+      output += value;
+    });
+    child.once("exit", () => { exitMs = elapsed(); });
+    const complete = (code, signal, closed = true) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
@@ -36,6 +50,7 @@ export function runBoundedUnitFile({ file, root, tsconfig, timeoutMs, log = cons
       log(`[unit-tests] ${file}: ${expired ? "timeout" : startError ? "startup failed" : signal ?? code}`);
       if (output) write(output);
       if (startError) log(String(startError));
+      log(`[unit-tests] timing ${file}: budgetMs=${timeoutMs} firstOutputMs=${firstOutputMs ?? "-"} tapSummaryMs=${tapSummaryMs ?? "-"} exitMs=${exitMs ?? "-"} closeMs=${closed ? elapsed() : "-"} finishMs=${elapsed()}`);
       resolve({ file, ok: !expired && !startError && code === 0, expired });
     };
     const timer = setTimeout(() => {
@@ -47,7 +62,7 @@ export function runBoundedUnitFile({ file, root, tsconfig, timeoutMs, log = cons
         child.stdout.destroy();
         child.stderr.destroy();
         child.unref();
-        complete(null, null);
+        complete(null, null, false);
       }, 6000);
     }, timeoutMs);
     child.once("error", error => { startError = error; });
@@ -61,7 +76,8 @@ export async function runBoundedUnitGroup(group, options) {
   await Promise.all(Array.from({ length: Math.min(group.concurrency, group.files.length) }, async () => {
     while (offset < group.files.length) {
       const file = group.files[offset++];
-      results.push(await runBoundedUnitFile({ ...options, file }));
+      const timeoutMs = typeof options.timeoutMs === "function" ? options.timeoutMs(file) : options.timeoutMs;
+      results.push(await runBoundedUnitFile({ ...options, timeoutMs, file }));
     }
   }));
   return results;
