@@ -6,6 +6,24 @@ const { tmpdir } = require("node:os");
 const posix = { skip: typeof process.getuid !== "function" && "POSIX paths" };
 const day = 86_400_000;
 
+// The policy ranks the parent directory's birth time, not its numbered name.
+// A coarse-clock filesystem can assign several directories the same birth time.
+function oldestFirst(entries) {
+  return [...entries].sort((a, b) => a.birthtimeMs - b.birthtimeMs || b.app.localeCompare(a.app)).map(entry => entry.app);
+}
+async function rankBackups(apps) {
+  return oldestFirst(await Promise.all(apps.map(async app => ({ app, birthtimeMs: (await fs.lstat(path.dirname(app))).birthtimeMs }))));
+}
+
+test("fixture ranks equal birth times deterministically regardless of creation order", () => {
+  assert.deepEqual(oldestFirst([
+    { app: "backup-1", birthtimeMs: 200 },
+    { app: "backup-2", birthtimeMs: 100 },
+    { app: "backup-3", birthtimeMs: 100 },
+    { app: "backup-4", birthtimeMs: 200 },
+  ]), ["backup-3", "backup-2", "backup-4", "backup-1"]);
+});
+
 async function fixture(t) {
   const { maintainLocal, stageInventory } = await import("../scripts/local-retention.mjs");
   const base = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), "bm-local-retention-")));
@@ -26,8 +44,9 @@ async function fixture(t) {
     return app;
   }
   const installed = await build(base, 0);
-  const backups = [];
-  for (let i = 1; i <= 4; i++) backups.push(await build(path.join(store, "backup-" + i), i));
+  const createdBackups = [];
+  for (let i = 1; i <= 4; i++) createdBackups.push(await build(path.join(store, "backup-" + i), i));
+  const backups = await rankBackups(createdBackups);
   const identify = async app => {
     const id = await fs.readFile(path.join(app, "Contents/Info.plist"), "utf8");
     assert.match(id, /^\d$/);
@@ -57,8 +76,8 @@ test("installation policy is opt-in and scoped to the checkout", posix, async t 
 });
 
 test("preview, age grace, busy checks, latest three, siblings and idempotence", posix, async t => {
-  const { run, installed, backups, store, root } = await fixture(t);
-  const sibling = path.join(store, "backup-1/jobs.sqlite");
+  const { run, installed, backups, root } = await fixture(t);
+  const sibling = path.join(path.dirname(backups[0]), "jobs.sqlite");
   const ledger = path.join(root, "output/.app-backups/older/BetterMe.app");
   await fs.mkdir(ledger, { recursive: true });
   await fs.writeFile(sibling, "original");
@@ -76,9 +95,10 @@ test("preview, age grace, busy checks, latest three, siblings and idempotence", 
 test("invalid retained build, data inside old app and symlinks fail closed", posix, async t => {
   const { run, installed, backups, store } = await fixture(t);
   const plist = path.join(backups[3], "Contents/Info.plist");
+  const original = await fs.readFile(plist, "utf8");
   await fs.writeFile(plist, "unsigned");
   assert.equal((await run()).warnings.length, 1);
-  await fs.writeFile(plist, "4");
+  await fs.writeFile(plist, original);
   const data = path.join(backups[0], "Contents/real.sqlite");
   await fs.writeFile(data, "keep");
   assert.equal((await run()).warnings.length, 1);
@@ -148,12 +168,13 @@ test("new or changed nested files without a known extension invalidate a receipt
 
 test("a protected old copy does not block independent eligible copies", posix, async t => {
   const { backups, run, store, build } = await fixture(t);
-  await build(path.join(store, "backup-5"), 5);
-  const protectedFile = path.join(backups[0], "Contents/db.sqlite");
+  const added = await build(path.join(store, "backup-5"), 5);
+  const ranked = await rankBackups([...backups, added]);
+  const protectedFile = path.join(ranked[0], "Contents/db.sqlite");
   await fs.writeFile(protectedFile, "keep");
   const result = await run();
   assert.equal(result.warnings.length, 1);
-  assert.deepEqual(result.rollbacks, [backups[1]]);
+  assert.deepEqual(result.rollbacks, [ranked[1]]);
   assert.equal(await fs.readFile(protectedFile, "utf8"), "keep");
 });
 
