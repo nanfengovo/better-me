@@ -18,6 +18,42 @@ export const WALLPAPER_VIDEO_MAX_BYTES = 150 * 1024 * 1024;
 
 export const WALLPAPER_LIVE_PLAY_KEY = "betterme.desktop.wallpaper.livePlay";
 export const WALLPAPER_LIVE_CHANGED_EVENT = "betterme:wallpaper-live-changed";
+export const WALLPAPER_VIDEO_RATE_KEY = "betterme.desktop.wallpaper.videoRate";
+export const WALLPAPER_VIDEO_RATE_CHANGED_EVENT = "betterme:wallpaper-video-rate-changed";
+export const WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE = 1;
+export const WALLPAPER_VIDEO_RATE_PRESETS = [0.5, 0.72, 1, 1.25] as const;
+
+export function clampWallpaperVideoRate(
+  rate: number,
+  fallback = WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE,
+): number {
+  if (!Number.isFinite(rate)) return fallback;
+  const clamped = Math.min(2, Math.max(0.25, rate));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function readWallpaperVideoRate(fallback = WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE): number {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const raw = window.localStorage?.getItem(privateKey(WALLPAPER_VIDEO_RATE_KEY));
+    if (raw === null || raw === undefined || raw.trim() === "") return fallback;
+    return clampWallpaperVideoRate(Number(raw), fallback);
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeWallpaperVideoRate(rate: number): void {
+  const normalized = clampWallpaperVideoRate(rate);
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage?.setItem(privateKey(WALLPAPER_VIDEO_RATE_KEY), String(normalized));
+  } catch {
+    /* Storage restrictions must never interrupt desktop interactions. */
+  }
+  const EventCtor = window.CustomEvent ?? CustomEvent;
+  window.dispatchEvent(new EventCtor(WALLPAPER_VIDEO_RATE_CHANGED_EVENT, { detail: normalized }));
+}
 
 const SUPPORTED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 const SUPPORTED_VIDEO_TYPES = new Set(["video/mp4", "video/webm", "video/quicktime"]);

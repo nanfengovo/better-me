@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
+  WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE,
   WALLPAPER_LIVE_CHANGED_EVENT,
   WALLPAPER_LIVE_PLAY_KEY,
+  WALLPAPER_VIDEO_RATE_CHANGED_EVENT,
+  WALLPAPER_VIDEO_RATE_KEY,
   readWallpaperLivePlay,
+  readWallpaperVideoRate,
 } from "../../lib/desktop-wallpaper";
 import { resolveSavedWallpaper } from "../../lib/preset-wallpapers";
 import { publicAssetUrl } from "../../lib/public-assets";
@@ -10,11 +14,14 @@ import { desktopEventElement } from "./DesktopShell-microapps-shortcuts";
 
 export const WALLPAPER_VIDEO_PLAYBACK_RATE = 0.72;
 
-export function applySlowAerialRate(video: HTMLVideoElement | null): void {
+export function applySlowAerialRate(
+  video: HTMLVideoElement | null,
+  rate: number = WALLPAPER_VIDEO_PLAYBACK_RATE,
+): void {
   if (!video) return;
   try {
-    video.defaultPlaybackRate = WALLPAPER_VIDEO_PLAYBACK_RATE;
-    video.playbackRate = WALLPAPER_VIDEO_PLAYBACK_RATE;
+    video.defaultPlaybackRate = rate;
+    video.playbackRate = rate;
   } catch {
     /* synthetic DOM */
   }
@@ -150,9 +157,16 @@ export function useDesktopWallpaperPlayback({
   const scrollPausedVideoRef = useRef(false);
   const scrollVideoTimerRef = useRef<number | undefined>(undefined);
   const [wallpaperLivePlay, setWallpaperLivePlay] = useState(() => readWallpaperLivePlay(true));
+  const [customVideoRate, setCustomVideoRate] = useState(() =>
+    readWallpaperVideoRate(WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE),
+  );
   const [videoReadyState, setVideoReadyState] = useState<{ url: string; ready: boolean }>({ url: "", ready: false });
   const [videoErrorUrl, setVideoErrorUrl] = useState<string | null>(null);
   const [wallpaperRevealedOnce, setWallpaperRevealedOnce] = useState(() => !isWallpaperOccluded);
+
+  const targetPlaybackRate = isCustomVideo ? customVideoRate : WALLPAPER_VIDEO_PLAYBACK_RATE;
+  const playbackRateRef = useRef(targetPlaybackRate);
+  playbackRateRef.current = targetPlaybackRate;
 
   useEffect(() => {
     if (!isWallpaperOccluded && !wallpaperRevealedOnce) setWallpaperRevealedOnce(true);
@@ -160,13 +174,21 @@ export function useDesktopWallpaperPlayback({
 
   useEffect(() => {
     const syncLivePlay = () => setWallpaperLivePlay(readWallpaperLivePlay(true));
+    const syncVideoRate = () => setCustomVideoRate(readWallpaperVideoRate(WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE));
     const onStorage = (event: StorageEvent) => {
-      if (!event.key || event.key === WALLPAPER_LIVE_PLAY_KEY) syncLivePlay();
+      if (!event.key || event.key === WALLPAPER_LIVE_PLAY_KEY || event.key.endsWith(WALLPAPER_LIVE_PLAY_KEY)) {
+        syncLivePlay();
+      }
+      if (!event.key || event.key === WALLPAPER_VIDEO_RATE_KEY || event.key.endsWith(WALLPAPER_VIDEO_RATE_KEY)) {
+        syncVideoRate();
+      }
     };
     window.addEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLivePlay);
+    window.addEventListener(WALLPAPER_VIDEO_RATE_CHANGED_EVENT, syncVideoRate);
     window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLivePlay);
+      window.removeEventListener(WALLPAPER_VIDEO_RATE_CHANGED_EVENT, syncVideoRate);
       window.removeEventListener("storage", onStorage);
     };
   }, []);
@@ -178,7 +200,7 @@ export function useDesktopWallpaperPlayback({
 
   const markVideoReady = useCallback(() => {
     if (!activeVideoUrl) return;
-    applySlowAerialRate(videoRef.current);
+    applySlowAerialRate(videoRef.current, playbackRateRef.current);
     setVideoReadyState({ url: activeVideoUrl, ready: true });
   }, [activeVideoUrl, videoRef]);
 
@@ -228,9 +250,9 @@ export function useDesktopWallpaperPlayback({
         scrollPausedVideoRef.current = false;
         const currentVideo = videoRef.current;
         if (currentVideo && canPlayRef.current && !(typeof document !== "undefined" && document.hidden)) {
-          applySlowAerialRate(currentVideo);
+          applySlowAerialRate(currentVideo, playbackRateRef.current);
           try {
-            void Promise.resolve(currentVideo.play?.()).then(() => applySlowAerialRate(currentVideo)).catch(() => {});
+            void Promise.resolve(currentVideo.play?.()).then(() => applySlowAerialRate(currentVideo, playbackRateRef.current)).catch(() => {});
           } catch { /* synthetic DOM */ }
         }
       }, 240);
@@ -260,7 +282,7 @@ export function useDesktopWallpaperPlayback({
         video.defaultMuted = true;
         video.muted = true;
         video.playsInline = true;
-        applySlowAerialRate(video);
+        applySlowAerialRate(video, playbackRateRef.current);
         if (video.readyState >= 2 || (isCustomVideo && !canPlayRef.current && video.readyState >= 1)) {
           setVideoReadyState({ url: activeVideoUrl, ready: true });
         }
@@ -269,12 +291,12 @@ export function useDesktopWallpaperPlayback({
     const syncPlayback = () => {
       const target = videoRef.current;
       if (!target) return;
-      if (attachWallpaperMedia) applySlowAerialRate(target);
+      if (attachWallpaperMedia) applySlowAerialRate(target, playbackRateRef.current);
       const hidden = typeof document !== "undefined" && document.hidden;
       if (!attachWallpaperMedia || !canPlayRef.current || hidden || scrollPausedVideoRef.current) {
         try { target.pause?.(); } catch { /* synthetic DOM */ }
       } else {
-        try { void Promise.resolve(target.play?.()).then(() => applySlowAerialRate(target)).catch(() => {}); } catch { /* synthetic DOM */ }
+        try { void Promise.resolve(target.play?.()).then(() => applySlowAerialRate(target, playbackRateRef.current)).catch(() => {}); } catch { /* synthetic DOM */ }
       }
     };
     syncPlayback();
@@ -283,7 +305,7 @@ export function useDesktopWallpaperPlayback({
       return () => document.removeEventListener("visibilitychange", syncPlayback);
     }
     return undefined;
-  }, [activeVideoUrl, attachWallpaperMedia, canPlayNow, isCustomVideo, isVideoErrored, videoRef]);
+  }, [activeVideoUrl, attachWallpaperMedia, canPlayNow, isCustomVideo, isVideoErrored, targetPlaybackRate, videoRef]);
 
   const prevBackdropRef = useRef<string | undefined>(effectiveBackdropUrl);
   const [fadeBackdrop, setFadeBackdrop] = useState<{ url: string; key: number } | null>(null);
@@ -300,6 +322,7 @@ export function useDesktopWallpaperPlayback({
 
   return {
     wallpaperLivePlay,
+    targetPlaybackRate,
     attachWallpaperMedia,
     isVideoErrored,
     hasActiveVideo,

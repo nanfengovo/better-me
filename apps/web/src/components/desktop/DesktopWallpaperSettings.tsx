@@ -9,11 +9,17 @@ import {
 } from "lucide-react";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
 import {
+  WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE,
   WALLPAPER_LIVE_CHANGED_EVENT,
   WALLPAPER_LIVE_PLAY_KEY,
+  WALLPAPER_VIDEO_RATE_CHANGED_EVENT,
+  WALLPAPER_VIDEO_RATE_KEY,
+  WALLPAPER_VIDEO_RATE_PRESETS,
   prepareWallpaper,
   readWallpaperLivePlay,
+  readWallpaperVideoRate,
   writeWallpaperLivePlay,
+  writeWallpaperVideoRate,
   type WallpaperFit,
 } from "../../lib/desktop-wallpaper";
 import { useDesktopWallpaper } from "../../lib/use-desktop-wallpaper";
@@ -45,18 +51,27 @@ export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?:
   const previewVideoRef = useRef<HTMLVideoElement>(null);
   const [activeCategory, setActiveCategory] = useState<WallpaperCategoryId>("all");
   const [livePlay, setLivePlay] = useState(() => readWallpaperLivePlay(true));
+  const [customVideoRate, setCustomVideoRate] = useState(() =>
+    readWallpaperVideoRate(WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE),
+  );
 
   useEffect(() => {
     const syncLivePlay = () => setLivePlay(readWallpaperLivePlay(true));
+    const syncVideoRate = () => setCustomVideoRate(readWallpaperVideoRate(WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE));
     const onStorage = (event: StorageEvent) => {
-      if (!event.key || event.key === WALLPAPER_LIVE_PLAY_KEY) {
+      if (!event.key || event.key === WALLPAPER_LIVE_PLAY_KEY || event.key.endsWith(WALLPAPER_LIVE_PLAY_KEY)) {
         syncLivePlay();
+      }
+      if (!event.key || event.key === WALLPAPER_VIDEO_RATE_KEY || event.key.endsWith(WALLPAPER_VIDEO_RATE_KEY)) {
+        syncVideoRate();
       }
     };
     window.addEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLivePlay);
+    window.addEventListener(WALLPAPER_VIDEO_RATE_CHANGED_EVENT, syncVideoRate);
     window.addEventListener("storage", onStorage);
     return () => {
       window.removeEventListener(WALLPAPER_LIVE_CHANGED_EVENT, syncLivePlay);
+      window.removeEventListener(WALLPAPER_VIDEO_RATE_CHANGED_EVENT, syncVideoRate);
       window.removeEventListener("storage", onStorage);
     };
   }, []);
@@ -67,12 +82,23 @@ export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?:
     writeWallpaperLivePlay(next);
   };
 
+  const handleSelectVideoRate = (rate: number) => {
+    setCustomVideoRate(rate);
+    writeWallpaperVideoRate(rate);
+  };
+
   const isLocalVideo = data?.mediaKind === "video";
   const shouldPlayPreview = Boolean(panelActive && isLocalVideo && url && livePlay && !reduceMotion);
 
   useEffect(() => {
     const preview = previewVideoRef.current;
     if (!preview || !isLocalVideo || !url) return;
+    try {
+      preview.defaultPlaybackRate = customVideoRate;
+      preview.playbackRate = customVideoRate;
+    } catch {
+      /* Ignore in synthetic DOM. */
+    }
     if (!shouldPlayPreview) {
       if (typeof preview.pause === "function") {
         try {
@@ -88,7 +114,7 @@ export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?:
         /* Ignore in synthetic DOM. */
       }
     }
-  }, [isLocalVideo, url, shouldPlayPreview]);
+  }, [isLocalVideo, url, shouldPlayPreview, customVideoRate]);
   const highResolution =
     data &&
     !isLocalVideo &&
@@ -579,6 +605,42 @@ export function DesktopWallpaperSettings({ panelActive = true }: { panelActive?:
               <option value="none">{t("原始尺寸（居中）", "Center original")}</option>
             </select>
           </label>
+        )}
+
+        {data && isLocalVideo && (
+          <div className="os-effect-row" style={{ marginTop: 12 }}>
+            <div className="os-effect-label">
+              <span>{t("本地视频播放速率", "Local video playback speed")}</span>
+              <small>
+                {t(
+                  "预设红杉航拍保持 0.72× 慢放；本地上传视频默认 1.0× 原速",
+                  "Preset Sequoia aerials stay at 0.72×; uploaded videos default to 1.0×",
+                )}
+              </small>
+            </div>
+            <div className="os-opacity-presets" role="group" aria-label={t("本地视频播放速率", "Local video playback speed")}>
+              {WALLPAPER_VIDEO_RATE_PRESETS.map((rate) => {
+                const selected = Math.abs(customVideoRate - rate) < 0.01;
+                const label =
+                  rate === 0.72
+                    ? t("0.72× 慢放", "0.72× Slow")
+                    : rate === 1
+                      ? t("1.0× 原速", "1.0× Normal")
+                      : `${rate}×`;
+                return (
+                  <button
+                    key={rate}
+                    type="button"
+                    aria-pressed={selected}
+                    className={`os-opacity-pill ${selected ? "is-selected" : ""}`}
+                    onClick={() => handleSelectVideoRate(rate)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         )}
       </fieldset>
 

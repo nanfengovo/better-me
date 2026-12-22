@@ -3,19 +3,26 @@ import { statSync } from "node:fs";
 import { test } from "node:test";
 import "fake-indexeddb/auto";
 import {
+  WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE,
   WALLPAPER_LIVE_CHANGED_EVENT,
   WALLPAPER_LIVE_PLAY_KEY,
   WALLPAPER_MAX_BYTES,
   WALLPAPER_VIDEO_MAX_BYTES,
+  WALLPAPER_VIDEO_RATE_CHANGED_EVENT,
+  WALLPAPER_VIDEO_RATE_KEY,
+  clampWallpaperVideoRate,
   detectWallpaperMediaKind,
   prepareWallpaper,
   readWallpaper,
   readWallpaperLivePlay,
+  readWallpaperVideoRate,
   validateWallpaperFile,
   writeWallpaper,
   writeWallpaperLivePlay,
+  writeWallpaperVideoRate,
   type LocalWallpaper,
 } from "../src/lib/desktop-wallpaper";
+import { WALLPAPER_VIDEO_PLAYBACK_RATE, applySlowAerialRate } from "../src/components/desktop/DesktopShell-wallpaper-url";
 import { PRESET_WALLPAPERS, WALLPAPER_CATEGORIES } from "../src/lib/preset-wallpapers";
 
 test("original image bytes and 8K dimensions survive storage, fit changes and preset switching", async () => {
@@ -285,5 +292,68 @@ test("live aerial category and packaged Sequoia aerial MP4 + poster + thumbnail 
     assert.ok(mp4.size > 100_000, `${name}.mp4 should be non-empty encoded video`);
     assert.ok(poster.size > 10_000, `${name}.jpg poster should be non-empty`);
     assert.ok(thumb.size > 2_000, `thumbs/${name}.jpg should be non-empty`);
+  }
+});
+
+test("custom video playback rate defaults to 1.0x, clamps safely, dispatches sync event, and leaves preset aerial rate at 0.72x", () => {
+  const prevWin = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const store = new Map<string, string>();
+  const events: Array<{ type: string; detail: unknown }> = [];
+
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    writable: true,
+    value: {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          store.set(key, val);
+        },
+      },
+      CustomEvent,
+      dispatchEvent: (evt: Event) => {
+        events.push({ type: evt.type, detail: (evt as CustomEvent).detail });
+        return true;
+      },
+    },
+  });
+
+  try {
+    assert.equal(WALLPAPER_CUSTOM_VIDEO_DEFAULT_RATE, 1);
+    assert.equal(WALLPAPER_VIDEO_PLAYBACK_RATE, 0.72);
+    assert.equal(readWallpaperVideoRate(), 1);
+
+    assert.equal(clampWallpaperVideoRate(Number.NaN), 1);
+    assert.equal(clampWallpaperVideoRate(0.1), 0.25);
+    assert.equal(clampWallpaperVideoRate(5), 2);
+    assert.equal(clampWallpaperVideoRate(0.723), 0.72);
+
+    writeWallpaperVideoRate(1.25);
+    assert.equal(store.get(WALLPAPER_VIDEO_RATE_KEY), "1.25");
+    assert.equal(readWallpaperVideoRate(), 1.25);
+
+    writeWallpaperVideoRate(9);
+    assert.equal(store.get(WALLPAPER_VIDEO_RATE_KEY), "2");
+    assert.equal(readWallpaperVideoRate(), 2);
+
+    assert.deepEqual(events, [
+      { type: WALLPAPER_VIDEO_RATE_CHANGED_EVENT, detail: 1.25 },
+      { type: WALLPAPER_VIDEO_RATE_CHANGED_EVENT, detail: 2 },
+    ]);
+
+    store.set(WALLPAPER_VIDEO_RATE_KEY, "not-a-number");
+    assert.equal(readWallpaperVideoRate(), 1);
+
+    const mockVideo = { defaultPlaybackRate: 0, playbackRate: 0 } as unknown as HTMLVideoElement;
+    applySlowAerialRate(mockVideo);
+    assert.equal(mockVideo.defaultPlaybackRate, 0.72);
+    assert.equal(mockVideo.playbackRate, 0.72);
+
+    applySlowAerialRate(mockVideo, 1);
+    assert.equal(mockVideo.defaultPlaybackRate, 1);
+    assert.equal(mockVideo.playbackRate, 1);
+  } finally {
+    if (prevWin) Object.defineProperty(globalThis, "window", prevWin);
+    else Reflect.deleteProperty(globalThis, "window");
   }
 });

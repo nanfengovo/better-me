@@ -485,6 +485,7 @@ function DesktopShellImpl({
 
   const {
     wallpaperLivePlay,
+    targetPlaybackRate,
     attachWallpaperMedia,
     isVideoErrored,
     hasActiveVideo,
@@ -573,13 +574,13 @@ function DesktopShellImpl({
             preload={attachWallpaperMedia ? (canPlayWallpaperVideo || isVideoReady || isCustomVideo ? "auto" : "metadata") : "none"}
             data-ready={isVideoReady ? "true" : undefined}
             onLoadedMetadata={(event) => {
-              applySlowAerialRate(event.currentTarget);
+              applySlowAerialRate(event.currentTarget, targetPlaybackRate);
               if (isCustomVideo && !shouldPlayVideo) markVideoReady();
             }}
             onLoadedData={markVideoReady}
             onCanPlay={markVideoReady}
-            onPlay={(event) => applySlowAerialRate(event.currentTarget)}
-            onPlaying={(event) => applySlowAerialRate(event.currentTarget)}
+            onPlay={(event) => applySlowAerialRate(event.currentTarget, targetPlaybackRate)}
+            onPlaying={(event) => applySlowAerialRate(event.currentTarget, targetPlaybackRate)}
             onError={() => setVideoErrorUrl(activeVideoUrl)}
             style={{ display: isVideoErrored ? "none" : undefined, objectFit: customSource ? customWallpaper.data?.fit : "cover" }}
           />
