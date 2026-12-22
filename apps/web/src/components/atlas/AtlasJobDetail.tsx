@@ -85,6 +85,8 @@ export type AtlasJobDetailProps = {
   onConfirmOffice?: (location: JobLocation) => void;
   onReverseLookupOffice?: (location: JobLocation) => void;
   onReadLocations?: () => void;
+  initialScrollTop?: number;
+  onScrollTopChange?: (scrollTop: number) => void;
   /** Root owns city-candidate requests, their selection and their status. */
   children?: ReactNode;
 };
@@ -154,12 +156,14 @@ function JobDescription({ text }: { text: string }) {
   return <>{content}</>;
 }
 
-export function AtlasJobDetail({ item, officeContext, data, demo, active = true, agentConfig, originalCurrency, presentations, searchQuery, evidenceLoading, evidenceError, onClose, onLocate, onSave, onAnalyze, onConfirmLocation, onConfirmOffice, onReverseLookupOffice, onReadLocations, children }: AtlasJobDetailProps) {
+export function AtlasJobDetail({ item, officeContext, data, demo, active = true, agentConfig, originalCurrency, presentations, searchQuery, evidenceLoading, evidenceError, onClose, onLocate, onSave, onAnalyze, onConfirmLocation, onConfirmOffice, onReverseLookupOffice, onReadLocations, initialScrollTop, onScrollTopChange, children }: AtlasJobDetailProps) {
   const { t, locale } = useUiPreferences();
   const career = useAtlasCareer();
   const titleId = useId();
   const body = useRef<HTMLDivElement>(null);
   const description = useRef<HTMLElement>(null);
+  const restoredScrollForJobRef = useRef<string | undefined>(undefined);
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const jumpToDescription = () => {
     const pane = body.current;
     const section = description.current;
@@ -174,7 +178,40 @@ export function AtlasJobDetail({ item, officeContext, data, demo, active = true,
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, [onClose]);
-  useEffect(() => { if (body.current) body.current.scrollTop = 0; }, [item.job.id]);
+  useEffect(() => {
+    const pane = body.current;
+    if (!pane) return;
+    if (
+      typeof initialScrollTop === "number"
+      && initialScrollTop > 0
+      && restoredScrollForJobRef.current !== item.job.id
+    ) {
+      restoredScrollForJobRef.current = item.job.id;
+      pane.scrollTop = initialScrollTop;
+      return;
+    }
+    pane.scrollTop = 0;
+  }, [item.job.id, initialScrollTop]);
+  useEffect(() => {
+    const pane = body.current;
+    if (!pane || !onScrollTopChange) return;
+    const onScroll = () => {
+      if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current);
+      const top = Math.max(0, Math.round(pane.scrollTop));
+      scrollSaveTimerRef.current = setTimeout(() => {
+        scrollSaveTimerRef.current = undefined;
+        onScrollTopChange(top);
+      }, 180);
+    };
+    pane.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      pane.removeEventListener("scroll", onScroll);
+      if (scrollSaveTimerRef.current) {
+        clearTimeout(scrollSaveTimerRef.current);
+        scrollSaveTimerRef.current = undefined;
+      }
+    };
+  }, [onScrollTopChange]);
   const idx = getDatasetIndex(data);
   const sources = sourcesForDetail(item, data, presentations);
   const snapshotCandidate = item.job.selectedSnapshotId ? idx.getSnapshots().get(item.job.selectedSnapshotId) : undefined;

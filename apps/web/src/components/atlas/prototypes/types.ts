@@ -93,6 +93,7 @@ export type AtlasPrototypeProps = {
   /** Shared by the viewport's mounted renderer and its successor for a camera handoff. */
   cameraSession?: AtlasCameraSession;
   onViewChange?: (view: AtlasCamera & { bounds: [west: number, south: number, east: number, north: number] }) => void;
+  onLayerModeChange?: (mode: "satellite" | "street" | "dark") => void;
   onPick?: (bucket: MapBucket) => void;
   /** Called after a real map interaction selects an address, so the host can open its first matching job. */
   onActivateBucket?: (bucket: MapBucket) => void;
@@ -122,6 +123,8 @@ export type AtlasPrototypeProps = {
     autoRotate?: boolean;
     /** A presentation-only camera/projection preference; never changes job geometry. */
     viewMode?: "flat" | "spatial";
+    /** Optional initial/restored basemap layer palette ("satellite" | "street" | "dark"). */
+    layerMode?: "satellite" | "street" | "dark";
     /** Keyboard activation changes the camera immediately. Reduced motion always wins. */
     animateViewChange?: boolean;
     maxDpr?: number;

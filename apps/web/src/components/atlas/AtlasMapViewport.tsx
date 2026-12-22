@@ -154,9 +154,16 @@ function AtlasMapViewport({ viewControls, onProjection, sceneControls, onOvervie
   }, [overview]);
   const nativeCamera = useRef<NativeSceneCamera | undefined>(undefined);
   const sharedCamera = useRef<AtlasCamera | undefined>(props.initialView);
-  const cameraFrame = useRef<{ key: string | undefined } | undefined>(undefined);
+  const cameraFrame = useRef<{ key: string | undefined } | undefined>(
+    props.restoreInitialView && props.initialView ? { key: props.framingKey } : undefined,
+  );
   const revision = useRef(props.resetRevision);
-  if (revision.current !== props.resetRevision) { revision.current = props.resetRevision; sharedCamera.current = props.initialView; nativeCamera.current = undefined; cameraFrame.current = undefined; }
+  if (revision.current !== props.resetRevision) {
+    revision.current = props.resetRevision;
+    sharedCamera.current = props.initialView;
+    nativeCamera.current = undefined;
+    cameraFrame.current = props.restoreInitialView && props.initialView ? { key: props.framingKey } : undefined;
+  }
   const flat = props.visual?.viewMode === "flat";
   const showWork = engine === "work" || flat;
   useEffect(() => {
@@ -293,8 +300,8 @@ function AtlasMapViewport({ viewControls, onProjection, sceneControls, onOvervie
     </dialog>}
     <div className="atlas-scene-stage">
       <RendererBoundary key={`${showWork ? "work" : "cesium"}:${attempt}`} onFailure={showWork ? () => setOverview("engine") : undefined} onRetry={retryRenderer} resetRevision={props.resetRevision} onWork={() => selectEngine("work")}><Suspense fallback={<div className="atlas-scene-preparing" role="status">正在准备地图引擎，岗位列表可继续使用。</div>}>
-        {showWork ? <WorkMap key={`${props.resetRevision}:${attempt}`} {...props} landmarkPicker={canTour ? { open: landmarksOpen, setOpen: setLandmarksOpen } : undefined} cameraSession={cameraSession.current} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} onViewChange={handleWorkViewChange} onError={handleWorkFailure} />
-          : <CesiumMap key={attempt} {...props} cameraSession={cameraSession.current} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={!!cameraFrame.current && sameFrame} source={engine === "globe" ? GLOBE_SCENE_SOURCE : source} quality={quality} surface={surface} onSurfaceChange={setSurface} onSurfaceStatus={setSurfaceStatus} nativeCamera={sameFrame ? nativeCamera.current : undefined}
+        {showWork ? <WorkMap key={`${props.resetRevision}:${attempt}`} {...props} landmarkPicker={canTour ? { open: landmarksOpen, setOpen: setLandmarksOpen } : undefined} cameraSession={cameraSession.current} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={(Boolean(props.restoreInitialView) || Boolean(cameraFrame.current)) && sameFrame} onViewChange={handleWorkViewChange} onError={handleWorkFailure} />
+          : <CesiumMap key={attempt} {...props} cameraSession={cameraSession.current} initialView={sameFrame ? sharedCamera.current : undefined} restoreInitialView={(Boolean(props.restoreInitialView) || Boolean(cameraFrame.current)) && sameFrame} source={engine === "globe" ? GLOBE_SCENE_SOURCE : source} quality={quality} surface={surface} onSurfaceChange={setSurface} onSurfaceStatus={setSurfaceStatus} nativeCamera={sameFrame ? nativeCamera.current : undefined}
               onViewChange={handleCesiumViewChange}
               onNativeCamera={handleNativeCamera} onStatus={setStatus} />}
       </Suspense></RendererBoundary>

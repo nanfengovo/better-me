@@ -2,6 +2,12 @@ import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 import { activatePrincipal } from "../src/lib/identity";
 import { needsAtlasJdTranslation, translateAtlasJd } from "../src/components/atlas/jd-translation";
+import {
+  readCachedJdTranslationSync,
+  resetJdTranslationCacheMemoryForTests,
+  writeCachedJdTranslation,
+} from "../src/components/atlas/jd-translation-cache";
+import { validateTranslatedSegment } from "../src/components/atlas/jd-translation-validator";
 
 const input = { title: "Operator 2, Manufacturing", description: "保持原文 ECS、SPC\r\n\r\n   Apply at hello@example.org by 2026.  " };
 const model = { model: "gemma:synthetic", digest: "a".repeat(64) };
@@ -189,4 +195,75 @@ test("standalone technology lists do not prevent a mixed posting from being tran
   assert.deepEqual(calls, ["Build software."]);
   assert.equal(needsAtlasJdTranslation("开发工程师", stack), false);
   await assert.rejects(translateAtlasJd({ title: "开发工程师", description: "Maintain networks.", signal }), /译文/);
+});
+
+test("post-translation validation gate blocks model control tokens, meta-chatter, framing leaks, loops, and truncation while allowing valid technical prose", () => {
+  const src = "We maintain high-quality code through peer reviews and automated tests.";
+  for (const bad of [
+    "}<tool_call|># 翻译结果如下：{",
+    "}<tool_call|># 最终输出：{",
+    "<|im_end|>我们通过代码评审保持高质量代码。",
+    "<think>思考过程</think>我们通过代码评审保持高质量代码。",
+    "翻译结果如下：我们通过代码评审保持高质量代码。",
+    "最终输出：我们通过代码评审保持高质量代码。",
+    "{\"segments\": [\"我们通过代码评审保持高质量代码。\"]}",
+    "作为AI语言模型，我无法翻译此内容。",
+    "高质量代码高质量代码高质量代码高质量代码高质量代码",
+    "代码。",
+    "翻译：We maintain high-quality code through peer reviews and automated tests.",
+  ]) {
+    const res = validateTranslatedSegment(src, bad);
+    assert.equal(res.ok, false, `expected validation gate to reject: ${bad}`);
+  }
+
+  // Legitimate technical JD prose mentioning JSON braces or AI systems passes cleanly.
+  assert.equal(
+    validateTranslatedSegment(
+      "Build AI systems and RESTful JSON APIs such as {key: value} with Python and TypeScript.",
+      "使用 Python 和 TypeScript 构建 AI 系统及 RESTful JSON API（例如 {key: value}）。",
+    ).ok,
+    true,
+  );
+});
+
+test("frontend batch translation retries isolated corrupted trailing segments and cache refuses poisoned translations", async t => {
+  const { signal } = setup(t);
+  resetJdTranslationCacheMemoryForTests();
+  const requests: string[][] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body)) as { segments: string[] };
+    requests.push(body.segments);
+    if (body.segments.length === 2) {
+      return Response.json({
+        ...model,
+        segments: ["负责低延迟系统研发。", "}<tool_call|># 最终输出：{"],
+      });
+    }
+    return Response.json({
+      ...model,
+      segments: ["与全球跨职能团队紧密协作。"],
+    });
+  });
+
+  const result = await translateAtlasJd({
+    title: "全栈工程师",
+    description: "Build low-latency systems.\nCollaborate closely with global cross-functional teams.",
+    signal,
+  });
+  assert.equal(result.description, "负责低延迟系统研发。\n与全球跨职能团队紧密协作。");
+  assert.equal(requests.length, 2, "corrupted trailing line triggers single-segment retry");
+  assert.deepEqual(requests[1], ["Collaborate closely with global cross-functional teams."]);
+
+  // Cache write gate refuses poisoned translations and never replays them.
+  const lookup = {
+    jobId: "job-poison-check",
+    snapshotId: "snap-1",
+    title: "Full Stack Developer",
+    description: "Build low-latency systems.",
+  };
+  writeCachedJdTranslation(lookup, {
+    title: "全栈开发人员",
+    description: "负责低延迟系统研发。\n}<tool_call|># 翻译结果如下：{",
+  });
+  assert.equal(readCachedJdTranslationSync(lookup), undefined);
 });

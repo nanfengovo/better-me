@@ -13,6 +13,7 @@ import {
 } from "../atlas-filter-presets";
 import { buildChinaRegionFilter, getChinaCities, getChinaDistricts, type ChinaRegionSelection } from "../china-regions";
 import { extractResumePrefill } from "../resume-prefill";
+import type { AtlasFiltersContinuity } from "../../../lib/session-continuity";
 
 export type AtlasCustomConditionState = Pick<JobQuery, "workModes" | "employmentTypes" | "statuses"> & {
   searchMode: "fuzzy" | "exact";
@@ -48,17 +49,18 @@ export interface UseAtlasFilterStateOptions {
   theme: "light" | "dark";
   locale: "zh" | "en";
   t: (zh: string, en: string) => string;
+  initialContinuity?: AtlasFiltersContinuity;
 }
 
 export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
-  const { resume, factBase, theme, locale, t } = options;
+  const { resume, factBase, theme, locale, t, initialContinuity } = options;
 
   const resumePrefill = useMemo(() => extractResumePrefill(resume, factBase), [resume, factBase]);
   const targetRoleKeyword = resumePrefill.targetRole.trim().toLowerCase();
-  const [matchProfile, setMatchProfile] = useState(false);
-  const [savedOnly, setSavedOnly] = useState(false);
-  const [weekendsOff, setWeekendsOff] = useState(false);
-  const [littleTravel, setLittleTravel] = useState(false);
+  const [matchProfile, setMatchProfile] = useState(() => initialContinuity?.matchProfile ?? false);
+  const [savedOnly, setSavedOnly] = useState(() => initialContinuity?.savedOnly ?? false);
+  const [weekendsOff, setWeekendsOff] = useState(() => initialContinuity?.weekendsOff ?? false);
+  const [littleTravel, setLittleTravel] = useState(() => initialContinuity?.littleTravel ?? false);
   const resumeSkillChips = resumePrefill.skills.filter((skill) => skill.trim().toLowerCase() !== targetRoleKeyword);
   const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
   const prefillTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -66,41 +68,45 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     if (prefillTimer.current) clearTimeout(prefillTimer.current);
   }, []);
 
-  const [mode, setMode] = useState<"global" | "domestic">("global");
-  const [text, setText] = useState("");
-  const [country, setCountry] = useState("");
-  const [region, setRegion] = useState("");
-  const [regionText, setRegionText] = useState("");
-  const [chinaSelection, setChinaSelection] = useState<ChinaRegionSelection>({});
+  const [mode, setMode] = useState<"global" | "domestic">(() => initialContinuity?.mode ?? "global");
+  const [text, setText] = useState(() => initialContinuity?.text ?? "");
+  const [country, setCountry] = useState(() => initialContinuity?.country ?? "");
+  const [region, setRegion] = useState(() => initialContinuity?.region ?? "");
+  const [regionText, setRegionText] = useState(() => initialContinuity?.regionText ?? "");
+  const [chinaSelection, setChinaSelection] = useState<ChinaRegionSelection>(() => initialContinuity?.chinaSelection ?? {});
   const [adminBoundary, setAdminBoundary] = useState<AdminBoundaryHighlight | null>(null);
-  const [explicitOrigin, setOrigin] = useState("");
-  const [ownership, setOwnership] = useState("");
-  const [source, setSource] = useState("");
-  const [salaryMin, setSalaryMin] = useState("");
-  const [salaryMax, setSalaryMax] = useState("");
-  const [maxKm, setMaxKm] = useState("");
-  const [includeUnclassified, setIncludeUnclassified] = useState(false);
-  const [requestedSort, setSort] = useState<JobQuery["sort"]["field"]>("relevance");
+  const [explicitOrigin, setOrigin] = useState(() => initialContinuity?.explicitOrigin ?? "");
+  const [ownership, setOwnership] = useState(() => initialContinuity?.ownership ?? "");
+  const [source, setSource] = useState(() => initialContinuity?.source ?? "");
+  const [salaryMin, setSalaryMin] = useState(() => initialContinuity?.salaryMin ?? "");
+  const [salaryMax, setSalaryMax] = useState(() => initialContinuity?.salaryMax ?? "");
+  const [maxKm, setMaxKm] = useState(() => initialContinuity?.maxKm ?? "");
+  const [includeUnclassified, setIncludeUnclassified] = useState(() => initialContinuity?.includeUnclassified ?? false);
+  const [requestedSort, setSort] = useState<JobQuery["sort"]["field"]>(() => initialContinuity?.requestedSort ?? "relevance");
   // Empty searches have no relevance signal. Explicit choices survive typing.
   const sort = requestedSort === "relevance" && !text.trim() ? "companies" : requestedSort;
-  const [direction, setDirection] = useState<"asc" | "desc">("desc");
-  const [originalCurrency, setOriginalCurrency] = useState(false);
-  const [platformFilter, setPlatformFilter] = useState("");
-  const [salaryFilter, setSalaryFilter] = useState("");
-  const [distanceFilter, setDistanceFilter] = useState("");
-  const [pubFilter, setPubFilter] = useState("");
-  const [filtersCollapsed, setFiltersCollapsed] = useState(true);
-  const [aiPenetratedOnly, setAiPenetratedOnly] = useState(false);
+  const [direction, setDirection] = useState<"asc" | "desc">(() => initialContinuity?.direction ?? "desc");
+  const [originalCurrency, setOriginalCurrency] = useState(() => initialContinuity?.originalCurrency ?? false);
+  const [platformFilter, setPlatformFilter] = useState(() => initialContinuity?.platformFilter ?? "");
+  const [salaryFilter, setSalaryFilter] = useState(() => initialContinuity?.salaryFilter ?? "");
+  const [distanceFilter, setDistanceFilter] = useState(() => initialContinuity?.distanceFilter ?? "");
+  const [pubFilter, setPubFilter] = useState(() => initialContinuity?.pubFilter ?? "");
+  const [filtersCollapsed, setFiltersCollapsed] = useState(() => initialContinuity?.filtersCollapsed ?? true);
+  const [aiPenetratedOnly, setAiPenetratedOnly] = useState(() => initialContinuity?.aiPenetratedOnly ?? false);
   const [aiBannerDismissed, setAiBannerDismissed] = useState(false);
-  const [mncView, setMncView] = useState<AtlasMncView>("");
-  const [customConditions, setCustomConditions] = useState(DEFAULT_ATLAS_CUSTOM_CONDITIONS);
+  const [mncView, setMncView] = useState<AtlasMncView>(() => initialContinuity?.mncView ?? "");
+  const [customConditions, setCustomConditions] = useState<AtlasCustomConditionState>(
+    () => initialContinuity?.customConditions ?? DEFAULT_ATLAS_CUSTOM_CONDITIONS,
+  );
   // View defaults must never overwrite a separately chosen controller or working location.
   const origin = explicitOrigin || (mncView === "china-mnc" || mncView === "remote-apac" ? "FOREIGN_ALL" : "");
-  const [employmentSignalFilter, setEmploymentSignalFilter] = useState<"" | "fte" | "exclude-contractor">("");
-  const [hybridOnly, setHybridOnly] = useState(false);
-  const [englishEnvOnly, setEnglishEnvOnly] = useState(false);
-  const [rndCenterOnly, setRndCenterOnly] = useState(false);
-  const [pageSize, setPageSize] = useState<number>(30);
+  const [employmentSignalFilter, setEmploymentSignalFilter] = useState<"" | "fte" | "exclude-contractor">(
+    () => initialContinuity?.employmentSignalFilter ?? "",
+  );
+  const [hybridOnly, setHybridOnly] = useState(() => initialContinuity?.hybridOnly ?? false);
+  const [englishEnvOnly, setEnglishEnvOnly] = useState(() => initialContinuity?.englishEnvOnly ?? false);
+  const [rndCenterOnly, setRndCenterOnly] = useState(() => initialContinuity?.rndCenterOnly ?? false);
+  const [pageSize, setPageSize] = useState<number>(() => initialContinuity?.pageSize ?? 30);
 
   useEffect(() => { setAiBannerDismissed(false); }, [text]);
 
@@ -330,10 +336,90 @@ export function useAtlasFilterState(options: UseAtlasFilterStateOptions) {
     setAiPenetratedOnly(false);
   }
 
+  const applyContinuityFilters = useCallback((saved: AtlasFiltersContinuity) => {
+    if (saved.mode !== undefined) setMode(saved.mode);
+    if (saved.text !== undefined) setText(saved.text);
+    if (saved.country !== undefined) setCountry(saved.country);
+    if (saved.region !== undefined) setRegion(saved.region);
+    if (saved.regionText !== undefined) setRegionText(saved.regionText);
+    if (saved.chinaSelection !== undefined) setChinaSelection(saved.chinaSelection);
+    if (saved.explicitOrigin !== undefined) setOrigin(saved.explicitOrigin);
+    if (saved.ownership !== undefined) setOwnership(saved.ownership);
+    if (saved.source !== undefined) setSource(saved.source);
+    if (saved.salaryMin !== undefined) setSalaryMin(saved.salaryMin);
+    if (saved.salaryMax !== undefined) setSalaryMax(saved.salaryMax);
+    if (saved.maxKm !== undefined) setMaxKm(saved.maxKm);
+    if (saved.includeUnclassified !== undefined) setIncludeUnclassified(saved.includeUnclassified);
+    if (saved.requestedSort !== undefined) setSort(saved.requestedSort);
+    if (saved.direction !== undefined) setDirection(saved.direction);
+    if (saved.originalCurrency !== undefined) setOriginalCurrency(saved.originalCurrency);
+    if (saved.platformFilter !== undefined) setPlatformFilter(saved.platformFilter);
+    if (saved.salaryFilter !== undefined) setSalaryFilter(saved.salaryFilter);
+    if (saved.distanceFilter !== undefined) setDistanceFilter(saved.distanceFilter);
+    if (saved.pubFilter !== undefined) setPubFilter(saved.pubFilter);
+    if (saved.filtersCollapsed !== undefined) setFiltersCollapsed(saved.filtersCollapsed);
+    if (saved.aiPenetratedOnly !== undefined) setAiPenetratedOnly(saved.aiPenetratedOnly);
+    if (saved.mncView !== undefined) setMncView(saved.mncView);
+    if (saved.customConditions !== undefined) setCustomConditions(saved.customConditions);
+    if (saved.employmentSignalFilter !== undefined) setEmploymentSignalFilter(saved.employmentSignalFilter);
+    if (saved.hybridOnly !== undefined) setHybridOnly(saved.hybridOnly);
+    if (saved.englishEnvOnly !== undefined) setEnglishEnvOnly(saved.englishEnvOnly);
+    if (saved.rndCenterOnly !== undefined) setRndCenterOnly(saved.rndCenterOnly);
+    if (saved.pageSize !== undefined) setPageSize(saved.pageSize);
+    if (saved.matchProfile !== undefined) setMatchProfile(saved.matchProfile);
+    if (saved.savedOnly !== undefined) setSavedOnly(saved.savedOnly);
+    if (saved.weekendsOff !== undefined) setWeekendsOff(saved.weekendsOff);
+    if (saved.littleTravel !== undefined) setLittleTravel(saved.littleTravel);
+  }, []);
+
+  const continuityFiltersSnapshot = useMemo<AtlasFiltersContinuity>(() => ({
+    mode,
+    text,
+    country,
+    region,
+    regionText,
+    chinaSelection,
+    explicitOrigin,
+    ownership,
+    source,
+    salaryMin,
+    salaryMax,
+    maxKm,
+    includeUnclassified,
+    requestedSort,
+    direction,
+    originalCurrency,
+    platformFilter,
+    salaryFilter,
+    distanceFilter,
+    pubFilter,
+    filtersCollapsed,
+    aiPenetratedOnly,
+    mncView,
+    customConditions,
+    employmentSignalFilter,
+    hybridOnly,
+    englishEnvOnly,
+    rndCenterOnly,
+    pageSize,
+    matchProfile,
+    savedOnly,
+    weekendsOff,
+    littleTravel,
+  }), [
+    mode, text, country, region, regionText, chinaSelection, explicitOrigin, ownership, source,
+    salaryMin, salaryMax, maxKm, includeUnclassified, requestedSort, direction, originalCurrency,
+    platformFilter, salaryFilter, distanceFilter, pubFilter, filtersCollapsed, aiPenetratedOnly,
+    mncView, customConditions, employmentSignalFilter, hybridOnly, englishEnvOnly, rndCenterOnly,
+    pageSize, matchProfile, savedOnly, weekendsOff, littleTravel,
+  ]);
+
   const searchFilterCount = activeFilterCount + Number(Boolean(region))
     + Number(includeUnclassified && mode === "domestic" && !chinaFilter.selectedProvince);
 
   return {
+    applyContinuityFilters,
+    continuityFiltersSnapshot,
     resumePrefill,
     matchProfile, setMatchProfile, savedOnly, setSavedOnly,
     weekendsOff, setWeekendsOff, littleTravel, setLittleTravel,

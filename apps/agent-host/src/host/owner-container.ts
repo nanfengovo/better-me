@@ -58,6 +58,7 @@ import { EvidenceBroker } from "../understanding/evidence-broker.js";
 import { createUnderstandingHandler } from "../understanding/http.js";
 import { ProjectUnderstandingService } from "../understanding/service.js";
 import { semanticVerifierFromEnvironment } from "../verification/semantic-verifier.js";
+import { AtlasTranslationCache } from "../http/atlas-translation-cache.js";
 import { jsonResponse, readBody } from "../http/transport.js";
 
 export interface OwnerContainerDeps {
@@ -84,6 +85,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     principal.id,
     (namespace, key) => (namespace === "continuity" ? recovery.continuity(key) : Promise.resolve(undefined)),
   );
+  const atlasTranslations = new AtlasTranslationCache(path.join(root, "atlas-translations-v1"), principal.id);
   const forbiddenRoots = [
     identityRoot,
     path.dirname(resolveCheckpointPath()),
@@ -454,6 +456,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     executionStreams,
     recovery,
     store,
+    atlasTranslations,
     getRunManager,
     peekRunManager: () => runManager,
     getEvalStore,

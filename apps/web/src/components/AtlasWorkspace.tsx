@@ -3,6 +3,12 @@ import { MapPin, Scan, Search } from "lucide-react";
 import type { FactBase, LlmConfig, ProjectedResume } from "@better-me/core";
 import type { JobSearchItem, MapBucket, QueryOptions } from "@better-me/opportunities";
 import { privateStorage } from "../lib/identity";
+import {
+  isSessionContinuityHydrated,
+  patchSessionContinuity,
+  readSessionContinuity,
+  subscribeSessionContinuityHydrated,
+} from "../lib/session-continuity";
 import { recruitmentProviders } from "../lib/recruitment-accounts-client";
 import type { HarvestProvider } from "./atlas/harvest-checkpoint";
 import { resumeDiscoveryCriteria } from "../lib/resume-discovery-criteria";
@@ -20,7 +26,7 @@ import { AtlasPrimarySearchBar } from "./atlas/AtlasPrimarySearchBar";
 import { AtlasSearchProgress } from "./atlas/AtlasSearchProgress";
 import type { AtlasViewMode } from "./atlas/AtlasViewControls";
 import { AtlasWorkbench } from "./atlas/AtlasWorkbench";
-import type { AtlasJobAction } from "./atlas/client";
+import { queryAtlasPage, type AtlasJobAction } from "./atlas/client";
 import { requestDevJobIndex, type DevJobIndexBootstrap } from "./atlas/dev-index-bootstrap";
 import { enrichNearbyCompaniesWithIndex, resolveNearbyOfficeScope } from "./atlas/nearby-company-radar";
 import type { AtlasCamera } from "./atlas/prototypes/types";
@@ -201,17 +207,67 @@ export default function AtlasWorkspace({
   const [nearbyRawCompanies, setNearbyRawCompanies] = useState<NearbyCompanyHit[]>([]);
   const [nearbyRadiusMeters, setNearbyRadiusMeters] = useState<number>(2_500);
 
+  const [initialContinuity] = useState(() => readSessionContinuity()?.atlas);
+  const atlasUserInteractedRef = useRef(false);
+  const restoreCameraOnBootRef = useRef(Boolean(initialContinuity?.camera && !focusOpportunity));
+  const pendingRestoreRef = useRef<{
+    jobId?: string;
+    pageIndex?: number;
+    listScrollTop?: number;
+    detailScrollTop?: number;
+  } | null>(
+    !focusOpportunity && initialContinuity && (
+      initialContinuity.selectedId
+      || (initialContinuity.pageIndex ?? 0) > 0
+      || (initialContinuity.listScrollTop ?? 0) > 0
+      || (initialContinuity.detailScrollTop ?? 0) > 0
+    )
+      ? {
+          jobId: initialContinuity.selectedId || undefined,
+          pageIndex: initialContinuity.pageIndex || undefined,
+          listScrollTop: initialContinuity.listScrollTop || undefined,
+          detailScrollTop: initialContinuity.detailScrollTop || undefined,
+        }
+      : null,
+  );
+  const [restoredDetailScroll, setRestoredDetailScroll] = useState<{ jobId: string; top: number } | undefined>(
+    () =>
+      !focusOpportunity && initialContinuity?.selectedId && (initialContinuity.detailScrollTop ?? 0) > 0
+        ? { jobId: initialContinuity.selectedId, top: initialContinuity.detailScrollTop! }
+        : undefined,
+  );
+
   const [mapError, setMapError] = useState("");
   const [rotating, setRotating] = useState(false);
-  const [mapPresentation, setMapPresentation] = useState<{ mode: AtlasViewMode; animate: boolean }>({ mode: "spatial", animate: false });
+  const [mapPresentation, setMapPresentation] = useState<{ mode: AtlasViewMode; animate: boolean }>(() => ({
+    mode: initialContinuity?.mapPresentationMode ?? "spatial",
+    animate: false,
+  }));
+  const [layerMode, setLayerMode] = useState<"satellite" | "street" | "dark" | undefined>(
+    () => initialContinuity?.layerMode,
+  );
   const [mapKey, setMapKey] = useState(0);
-  const [mapZoom, setMapZoom] = useState(1.5);
-  const camera = useRef<AtlasCamera | undefined>(undefined);
-  const [basemapId, setBasemapId] = useState("auto");
+  const [mapZoom, setMapZoom] = useState(() => initialContinuity?.camera?.zoom ?? 1.5);
+  const camera = useRef<AtlasCamera | undefined>(focusOpportunity ? undefined : initialContinuity?.camera);
+  const [basemapId, setBasemapId] = useState(() => initialContinuity?.basemapId ?? "auto");
 
   const { activeRef, mapInteractingRef, deferredMapIdleTasksRef, runWhenMapIdle } = useAtlasDeferredIdleQueue(active, scene, workspace);
-  const filters = useAtlasFilterState({ resume, factBase, theme, locale, t });
-  const resetQuery = useCallback(() => { setNearbySelection(undefined); setBucket(null); filters.resetCoreFilters(); }, [filters, setBucket]);
+  const filters = useAtlasFilterState({
+    resume,
+    factBase,
+    theme,
+    locale,
+    t,
+    initialContinuity: focusOpportunity ? undefined : initialContinuity?.filters,
+  });
+  const resetQuery = useCallback(() => {
+    atlasUserInteractedRef.current = true;
+    restoreCameraOnBootRef.current = false;
+    pendingRestoreRef.current = null;
+    setNearbySelection(undefined);
+    setBucket(null);
+    filters.resetCoreFilters();
+  }, [filters, setBucket]);
 
   const connectionCallbacksRef = useRef({ onResetPanels: () => {}, onConnectedCleanup: () => {} });
   const directedView = useAtlasFocusRequest(active, focusOpportunity, onFocusOpportunityConsumed);
@@ -344,18 +400,166 @@ export default function AtlasWorkspace({
     onConnectedCleanup: () => {
       if (directedView.temporaryLocal) return;
       if (queryEngine.queryError) queryEngine.retryQuery();
-      sel.setSelectedId(""); setSettings(null);
+      if (!pendingRestoreRef.current?.jobId) sel.setSelectedId("");
+      setSettings(null);
       harvest.setSourceSearchMessage(""); harvest.setSourceSearchError("");
     },
   };
+
+  useEffect(() => {
+    if (!focusOpportunity) return;
+    restoreCameraOnBootRef.current = false;
+    pendingRestoreRef.current = null;
+  }, [focusOpportunity]);
+
+  const [continuityHydrateTick, setContinuityHydrateTick] = useState(0);
+  const atlasContinuityMountedRef = useRef(false);
+  useEffect(() => {
+    return subscribeSessionContinuityHydrated((snapshot) => {
+      if (atlasUserInteractedRef.current || focusing || !snapshot.atlas) return;
+      const saved = snapshot.atlas;
+      if (saved.filters) filters.applyContinuityFilters(saved.filters);
+      if (saved.mapPresentationMode) {
+        setMapPresentation({ mode: saved.mapPresentationMode, animate: false });
+      }
+      if (saved.layerMode) setLayerMode(saved.layerMode);
+      if (saved.basemapId) setBasemapId(saved.basemapId);
+      if (saved.camera) {
+        camera.current = saved.camera;
+        setMapZoom(saved.camera.zoom);
+        restoreCameraOnBootRef.current = true;
+        setMapKey((k) => k + 1);
+      }
+      if (saved.selectedId || (saved.pageIndex ?? 0) > 0 || (saved.listScrollTop ?? 0) > 0 || (saved.detailScrollTop ?? 0) > 0) {
+        pendingRestoreRef.current = {
+          jobId: saved.selectedId || undefined,
+          pageIndex: saved.pageIndex || undefined,
+          listScrollTop: saved.listScrollTop || undefined,
+          detailScrollTop: saved.detailScrollTop || undefined,
+        };
+        if (saved.selectedId && (saved.detailScrollTop ?? 0) > 0) {
+          setRestoredDetailScroll({ jobId: saved.selectedId, top: saved.detailScrollTop! });
+        }
+      }
+      setContinuityHydrateTick((tick) => tick + 1);
+    });
+  }, [focusing, filters]);
+
+  const { setPageIndex: setQueryPageIndex } = queryEngine;
+  const { openJob: openRestoredJob } = sel;
+  useEffect(() => {
+    const pending = pendingRestoreRef.current;
+    if (!pending || !active || focusing || conn.connecting || queryEngine.querying) return;
+    if (!conn.data || queryEngine.resultData !== conn.data) return;
+    if (conn.restoreConnection && conn.dataMode !== "live") return;
+    if (pending.pageIndex && pending.pageIndex > 0 && queryEngine.pageIndex === 0) {
+      const targetPage = pending.pageIndex;
+      pending.pageIndex = undefined;
+      setQueryPageIndex(targetPage);
+      return;
+    }
+    if (pending.listScrollTop && pending.listScrollTop > 0 && resultsScrollRef.current) {
+      const targetTop = pending.listScrollTop;
+      pending.listScrollTop = undefined;
+      const scroller = resultsScrollRef.current;
+      requestAnimationFrame(() => { scroller.scrollTop = targetTop; });
+    }
+    if (!pending.jobId) {
+      pendingRestoreRef.current = null;
+      return;
+    }
+    const targetJobId = pending.jobId;
+    const onPage = sel.visibleItems.find((item) => item.job.id === targetJobId);
+    if (onPage) {
+      pending.jobId = undefined;
+      pendingRestoreRef.current = null;
+      openRestoredJob(onPage);
+      return;
+    }
+    if (!getDatasetIndex(conn.data).getJobs().has(targetJobId)) {
+      pending.jobId = undefined;
+      pendingRestoreRef.current = null;
+      return;
+    }
+    const abort = new AbortController();
+    void queryAtlasPage(
+      conn.data,
+      { ...queryEngine.query, jobIds: [targetJobId], page: { limit: 1 } },
+      queryEngine.queryOptions,
+      { signal: abort.signal, selectedJobIds: [targetJobId] },
+    ).then(({ page }) => {
+      if (abort.signal.aborted) return;
+      const item = page.items.find((entry) => entry.job.id === targetJobId);
+      if (pendingRestoreRef.current?.jobId === targetJobId) {
+        pendingRestoreRef.current.jobId = undefined;
+        pendingRestoreRef.current = null;
+      }
+      if (item) openRestoredJob(item);
+    }).catch(() => {
+      if (!abort.signal.aborted && pendingRestoreRef.current?.jobId === targetJobId) {
+        pendingRestoreRef.current.jobId = undefined;
+        pendingRestoreRef.current = null;
+      }
+    });
+    return () => abort.abort();
+  }, [
+    active, focusing, conn.connecting, conn.data, conn.dataMode, conn.restoreConnection,
+    queryEngine.querying, queryEngine.resultData, queryEngine.pageIndex, queryEngine.query, queryEngine.queryOptions,
+    sel.visibleItems, setQueryPageIndex, openRestoredJob, continuityHydrateTick,
+  ]);
+
+  useEffect(() => {
+    if (focusing) return;
+    if (!atlasContinuityMountedRef.current) {
+      atlasContinuityMountedRef.current = true;
+      return;
+    }
+    patchSessionContinuity("atlas", {
+      filters: filters.continuityFiltersSnapshot,
+      mapPresentationMode: mapPresentation.mode,
+      ...(layerMode ? { layerMode } : {}),
+      basemapId,
+      ...(!pendingRestoreRef.current?.jobId ? { selectedId: sel.selectedId } : {}),
+      ...(!pendingRestoreRef.current?.pageIndex ? { pageIndex: queryEngine.pageIndex } : {}),
+    });
+  }, [
+    focusing,
+    filters.continuityFiltersSnapshot,
+    mapPresentation.mode,
+    layerMode,
+    basemapId,
+    sel.selectedId,
+    queryEngine.pageIndex,
+  ]);
+
+  useEffect(() => {
+    const scroller = resultsScrollRef.current;
+    if (!scroller || !active || focusing) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onScroll = () => {
+      if (timer) clearTimeout(timer);
+      const top = Math.max(0, Math.round(scroller.scrollTop));
+      timer = setTimeout(() => {
+        timer = undefined;
+        patchSessionContinuity("atlas", { listScrollTop: top });
+      }, 220);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (timer) clearTimeout(timer);
+    };
+  }, [active, focusing]);
 
   const backgroundEnrichment = useBackgroundEnrichment({
     endpoint: conn.endpoint, token: conn.token, enabled: active && conn.connected && conn.dataMode === "live",
     currentRevision: conn.liveData?.revision, onSnapshot: conn.publishLiveSnapshot,
   });
 
-  function resetCamera() { camera.current = undefined; sel.setFocus(undefined); setMapZoom(filters.mode === "global" ? 1.65 : 3.1); setMapKey((k) => k + 1); setMapError(""); }
+  function resetCamera() { atlasUserInteractedRef.current = true; restoreCameraOnBootRef.current = false; camera.current = undefined; sel.setFocus(undefined); setMapZoom(filters.mode === "global" ? 1.65 : 3.1); setMapKey((k) => k + 1); setMapError(""); }
   function changeMapMode(next: "global" | "domestic") {
+    atlasUserInteractedRef.current = true;
+    restoreCameraOnBootRef.current = false;
     camera.current = undefined; sel.setFocus(undefined);
     if (next === "domestic" && filters.mncView === "overseas") filters.setMncView("");
     setMapPresentation({ mode: next === "domestic" ? "flat" : "spatial", animate: false });
@@ -398,8 +602,38 @@ export default function AtlasWorkspace({
 
   const openJobRef = useRef(sel.openJob); openJobRef.current = sel.openJob;
   const locateJobRef = useRef(sel.locateJob); locateJobRef.current = sel.locateJob;
-  const handleCardOpen = useCallback((item: JobSearchItem) => openJobRef.current(item), []);
-  const handleCardLocate = useCallback((item: JobSearchItem) => { void locateJobRef.current(item); }, []);
+  const handleCardOpen = useCallback((item: JobSearchItem) => {
+    atlasUserInteractedRef.current = true;
+    pendingRestoreRef.current = null;
+    setRestoredDetailScroll(undefined);
+    openJobRef.current(item);
+  }, []);
+  const handleCardLocate = useCallback((item: JobSearchItem) => {
+    atlasUserInteractedRef.current = true;
+    pendingRestoreRef.current = null;
+    restoreCameraOnBootRef.current = false;
+    void locateJobRef.current(item);
+  }, []);
+  const handlePersistedMapViewChange = useCallback((view: AtlasCamera & { bounds: [number, number, number, number] }) => {
+    visMeta.handleMapViewChange(view);
+    if (!focusing && (isSessionContinuityHydrated() || atlasUserInteractedRef.current)) {
+      patchSessionContinuity("atlas", {
+        camera: {
+          zoom: view.zoom,
+          center: [view.center[0], view.center[1]],
+          pitch: view.pitch,
+          bearing: view.bearing,
+        },
+      });
+    }
+  }, [visMeta, focusing]);
+  const handleLayerModeChange = useCallback((next: "satellite" | "street" | "dark") => {
+    atlasUserInteractedRef.current = true;
+    setLayerMode(next);
+  }, []);
+  const handleDetailScrollTopChange = useCallback((scrollTop: number) => {
+    if (!focusing) patchSessionContinuity("atlas", { detailScrollTop: scrollTop });
+  }, [focusing]);
 
   const commuteMap = useStableCommuteMapBindings(sel.commuteHousing);
   const selectedOfficeId = queryEngine.bucket
@@ -417,10 +651,12 @@ export default function AtlasWorkspace({
       housing: housingCandidates, route: scopedL2Quotes.get(scopedOfficeId), onSetOrigin: () => setSettings("home") };
   }, [active, scopedOfficeId, conn.data, queryEngine.resultData, sel.selectedId, matchingOfficeJobs, activeAnchor, housingCandidates, scopedL2Quotes]);
   const mapVisual = useMemo(() => ({
-    viewMode: mapPresentation.mode, animateViewChange: mapPresentation.animate && !visMeta.perfLite,
+    viewMode: mapPresentation.mode,
+    ...(layerMode ? { layerMode } : {}),
+    animateViewChange: mapPresentation.animate && !visMeta.perfLite,
     autoRotate: rotating && !harvest.sourceSearching && !visMeta.perfLite, maxDpr: visMeta.perfLite || visMeta.softwareWebGl ? 1 : 1.15,
     pedestal: !visMeta.perfLite, entrance: !visMeta.perfLite && !visMeta.softwareWebGl, theme, workspaceThemeId,
-  }), [mapPresentation.animate, mapPresentation.mode, visMeta.perfLite, rotating, visMeta.softwareWebGl, harvest.sourceSearching, theme, workspaceThemeId]);
+  }), [mapPresentation.animate, mapPresentation.mode, layerMode, visMeta.perfLite, rotating, visMeta.softwareWebGl, harvest.sourceSearching, theme, workspaceThemeId]);
   const [reframe, setReframe] = useState(0);
   const radarVisible = !focusing && !showLiveCardList && !sel.nearbyRadarCollapsed;
   const resolvedRadarCenter = useMemo(() => {
@@ -435,6 +671,8 @@ export default function AtlasWorkspace({
     ? `radar-${nearbyRadiusMeters}-${scannedViewportCenter ? `${scannedViewportCenter.longitude},${scannedViewportCenter.latitude}` : "gps"}`
     : `${queryEngine.selectionKey}|${reframe}`;
   const reframeJobs = () => {
+    atlasUserInteractedRef.current = true;
+    restoreCameraOnBootRef.current = false;
     if (resolvedRadarCenter) sel.setNearbyRadarCollapsed(true);
     setRotating(false);
     sel.setFocus(undefined);
@@ -587,7 +825,7 @@ export default function AtlasWorkspace({
           />
         </>}
         detailKey={sel.readingRevision} mapFocusKey={sel.focus?.requestId} pickingOnMap={Boolean(sel.commuteHousing.pickingMode)}
-        onCloseDetail={() => { sel.closeJob(); sel.setDetailReviewJobId(""); sel.setEnrichmentScope(null); }}
+        onCloseDetail={() => { atlasUserInteractedRef.current = true; pendingRestoreRef.current = null; setRestoredDetailScroll(undefined); sel.closeJob(); sel.setDetailReviewJobId(""); sel.setEnrichmentScope(null); }}
         active={active} layout={layout} modalSuspended={Boolean(commandOpen || harvest.authHubOpen || collectionOpen || settings || showingDiscovery)}
         hasDetail={Boolean((sel.selected && conn.data) || sel.detailReviewJobId || sel.enrichmentScope)} empty={conn.emptyIndex}
         map={
@@ -598,7 +836,7 @@ export default function AtlasWorkspace({
                   <Suspense fallback={<div className="atlas-map-loading"><span className="atlas-map-loading-stack" aria-hidden="true"><i /><i /><i /></span><strong>正在准备地图</strong><small>岗位列表可先浏览，地图随后就绪。</small></div>}>
                     <AtlasMap resetRevision={mapKey} workspace={workspace}
                       selectedCityId={queryEngine.cityPick?.id} onReturnToDistribution={reframeJobs}
-                      onProjection={(mode, animate = false) => { setMapPresentation({ mode, animate }); setRotating(false); }}
+                      onProjection={(mode, animate = false) => { atlasUserInteractedRef.current = true; setMapPresentation({ mode, animate }); setRotating(false); }}
                       sceneControls={<>
                         {mapMode === "global" && mapPresentation.mode === "spatial" && !visMeta.perfLite &&
                           <button type="button" aria-pressed={rotating} onClick={() => setRotating(!rotating)}>自动旋转</button>}
@@ -615,7 +853,7 @@ export default function AtlasWorkspace({
                         if (sel.selected) sel.closeJob();
                         setRotating(false);
                         queryEngine.pickPrecision(id);
-                      }} geometry={queryEngine.result ? queryEngine.resultGeometry : undefined} framingKey={framingKey} reframeRequest={reframe} bounds={radarBounds ?? queryEngine.displayFrame?.bounds} boundsMaxZoom={radarBounds ? 16 : queryEngine.displayFrame?.maxZoom} adminBoundary={focusing ? null : filters.adminBoundary} selectedBucketId={queryEngine.bucket?.id} selectedRegionId={focusing ? undefined : filters.mode === "domestic" ? filters.chinaFilter.selectedProvince?.mapId : filters.region || filters.country || undefined} initialView={camera.current} focus={sel.focus} selectedJobId={sel.selectedId} onUserLocationChange={sel.handleUserLocationFixChange} nearbyCompanies={radarVisible ? sel.nearbyCompanies : undefined} selectedNearbyCompanyId={radarVisible ? sel.selectedNearbyCompanyId : undefined} radarCenter={resolvedRadarCenter} focusNearbyCompany={radarVisible ? sel.focusNearbyCompany : undefined} onSelectNearbyCompany={sel.handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={handleSearchNearbyCompanyJobs} onScanViewportArea={focusing || showLiveCardList ? undefined : sel.handleScanViewportArea} commuteOverlay={commuteMap.stableCommuteOverlay} onPickMapCoordinate={commuteMap.handleMapPickCoordinate} onSelectHousingCandidate={commuteMap.handleMapSelectHousingCandidate} onSelectSweetSpot={commuteMap.handleMapSelectSweetSpot} visual={mapVisual} onViewChange={visMeta.handleMapViewChange} onPick={setBucket} onActivateBucket={sel.activateMapBucket} onCountry={focusing ? () => {} : handleMapCountry} onError={handleMapError} />
+                      }} geometry={queryEngine.result ? queryEngine.resultGeometry : undefined} framingKey={framingKey} reframeRequest={reframe} bounds={radarBounds ?? queryEngine.displayFrame?.bounds} boundsMaxZoom={radarBounds ? 16 : queryEngine.displayFrame?.maxZoom} adminBoundary={focusing ? null : filters.adminBoundary} selectedBucketId={queryEngine.bucket?.id} selectedRegionId={focusing ? undefined : filters.mode === "domestic" ? filters.chinaFilter.selectedProvince?.mapId : filters.region || filters.country || undefined} initialView={camera.current} restoreInitialView={restoreCameraOnBootRef.current} focus={sel.focus} selectedJobId={sel.selectedId} onUserLocationChange={sel.handleUserLocationFixChange} nearbyCompanies={radarVisible ? sel.nearbyCompanies : undefined} selectedNearbyCompanyId={radarVisible ? sel.selectedNearbyCompanyId : undefined} radarCenter={resolvedRadarCenter} focusNearbyCompany={radarVisible ? sel.focusNearbyCompany : undefined} onSelectNearbyCompany={sel.handleSelectNearbyCompany} onHarvestNearbyCompanyJobs={handleHarvestNearbyCompanyJobs} onSearchNearbyCompanyJobs={handleSearchNearbyCompanyJobs} onScanViewportArea={focusing || showLiveCardList ? undefined : sel.handleScanViewportArea} commuteOverlay={commuteMap.stableCommuteOverlay} onPickMapCoordinate={commuteMap.handleMapPickCoordinate} onSelectHousingCandidate={commuteMap.handleMapSelectHousingCandidate} onSelectSweetSpot={commuteMap.handleMapSelectSweetSpot} visual={mapVisual} onViewChange={handlePersistedMapViewChange} onLayerModeChange={handleLayerModeChange} onPick={setBucket} onActivateBucket={sel.activateMapBucket} onCountry={focusing ? () => {} : handleMapCountry} onError={handleMapError} />
                   </Suspense>
                 )}
                 {!queryEngine.queryError && !conn.dataLoading && !queryEngine.querying && !harvest.sourceSearching && !conn.connecting && !queryEngine.locatedBuckets.length && !queryEngine.cityReferences.length && !sel.nearbyCompanies.length && !resolvedRadarCenter && (queryEngine.result?.totalJobs ?? 0) > 0 && (
@@ -710,8 +948,10 @@ export default function AtlasWorkspace({
             setDetailReviewJobId={sel.setDetailReviewJobId} setSourcesOpen={setSourcesOpen}
             setOfficeFocusRequest={sel.setOfficeFocusRequest} setSourceSearchMessage={harvest.setSourceSearchMessage}
             setLocationReview={sel.setLocationReview} setOfficeReview={sel.setOfficeReview}
-            openJob={sel.openJob} closeJob={sel.closeJob} locateJob={sel.locateJob} routeJob={sel.routeJob}
+            openJob={sel.openJob} closeJob={() => { atlasUserInteractedRef.current = true; pendingRestoreRef.current = null; setRestoredDetailScroll(undefined); sel.closeJob(); }} locateJob={sel.locateJob} routeJob={sel.routeJob}
             chooseLocationCandidate={sel.chooseLocationCandidate}
+            initialDetailScrollTop={sel.selected && restoredDetailScroll?.jobId === sel.selected.job.id ? restoredDetailScroll.top : undefined}
+            onDetailScrollTopChange={handleDetailScrollTopChange}
           />
         }
       />

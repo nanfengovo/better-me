@@ -2,6 +2,7 @@ import type { LlmConfig } from "@better-me/core";
 import { z } from "zod";
 import { agentOrigin, captureIdentityLease, ownedFetch } from "../../lib/identity";
 import { readRuntimeConnection } from "../../lib/runtime-connection";
+import { validateTranslatedDocument, validateTranslatedSegment } from "./jd-translation-validator";
 
 type JobText = { title: string; description: string };
 type TranslationInput = JobText & {
@@ -21,7 +22,7 @@ const segmentLimit = 900;
 const batchLimit = 10;
 const loopback = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const unavailable = "本机翻译不可用。请启动 Ollama 并安装支持中文的对话模型，或在已安装中英翻译包的浏览器中重试。";
-const incomplete = "译文不完整或关键信息有变化，已保留原文。请重试或切换本机模型。";
+const incomplete = "译文未通过质量校验（包含异常标记或关键信息变化），已保留原文。请重试或切换本机模型。";
 const replySchema = z.object({
   model: z.string().min(1).max(120),
   digest: z.string().regex(/^(?:sha256:)?[a-f0-9]{64}$/),
@@ -146,13 +147,9 @@ async function translateBatch(segments: string[], signal: AbortSignal, model?: s
 }
 
 function validate(source: string, translated: string): string {
-  const text = translated.trim();
-  const facts = (value: string) => JSON.stringify([
-    value.match(contact)?.sort() ?? [],
-    value.normalize("NFKC").match(/\d+(?:\.\d+)?/g)?.sort() ?? [],
-  ]);
-  if (!/\p{sc=Han}/u.test(text) || text === source || /[\r\n]/.test(text) || facts(text) !== facts(source)) throw new Error(incomplete);
-  return text;
+  const result = validateTranslatedSegment(source, translated);
+  if (!result.ok) throw new Error(incomplete);
+  return result.text;
 }
 
 // Local engines sometimes preserve the English “role, discipline” order.
@@ -199,14 +196,40 @@ export async function translateAtlasJd(input: TranslationInput): Promise<JobText
         answers = result.segments;
       }
       deadline.throwIfAborted();
+      const verifiedAnswers: string[] = new Array(batch.length);
+      const retryIndices: number[] = [];
+      batch.forEach(({ text }, j) => {
+        const checked = validateTranslatedSegment(text, answers[j] ?? "");
+        if (checked.ok) verifiedAnswers[j] = checked.text;
+        else retryIndices.push(j);
+      });
+      if (retryIndices.length > 0) {
+        // When a multi-segment batch suffers trailing token/meta drift on 1-2 lines, retry only those lines singly.
+        if (!native && batch.length > 1 && retryIndices.length <= 2) {
+          for (const j of retryIndices) {
+            deadline.throwIfAborted();
+            const single = await translateBatch([batch[j]!.text], deadline, model, digest);
+            ({ model, digest } = single);
+            verifiedAnswers[j] = validate(batch[j]!.text, single.segments[0] ?? "");
+          }
+        } else {
+          throw new Error(incomplete);
+        }
+      }
       batch.forEach(({ span, text }, j) => {
-        const answer = validate(text, answers[j]!);
-        span.raw = span.raw.replace(text, () => answer);
+        span.raw = span.raw.replace(text, () => verifiedAnswers[j]!);
       });
       index += batch.length;
       input.onProgress?.(index, work.length);
     }
     signal.throwIfAborted();
-    return { title: localizedTitle(input.title, title.map(s => s.raw).join("")), description: description.map(s => s.raw).join("") };
+    const assembled = {
+      title: localizedTitle(input.title, title.map(s => s.raw).join("")),
+      description: description.map(s => s.raw).join(""),
+    };
+    if (!validateTranslatedDocument(assembled, { title: input.title, description: input.description }).ok) {
+      throw new Error(incomplete);
+    }
+    return assembled;
   } finally { native?.destroy(); }
 }

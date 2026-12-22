@@ -22,6 +22,11 @@ import { useAgentSidebar } from "../agent-sidebar-context";
 import { CommandPalette } from "../../design-system";
 import type { DesktopLiveTelemetry } from "../../lib/desktop-live-telemetry";
 import { privateStorage, subscribeIdentityChange } from "../../lib/identity";
+import {
+  patchSessionContinuity,
+  readSessionContinuity,
+  subscribeSessionContinuityHydrated,
+} from "../../lib/session-continuity";
 import { useShellEvent } from "../../lib/shell-bus";
 import { isMacPlatform } from "../../lib/shortcuts";
 import { useReducedMotion, useUiPreferences } from "../../lib/ui-preferences";
@@ -153,7 +158,28 @@ function DesktopShellImpl({
   const [settingsMounted, setSettingsMounted] = useState(false);
   const [settingsRequest, setSettingsRequest] = useState<{ section: string; id: number }>();
   const [ccOpen, setCcOpen] = useState(false);
-  const [windowSnapMode, setWindowSnapMode] = useState<SnapMode>("maximized");
+  const [windowSnapMode, setWindowSnapMode] = useState<SnapMode>(
+    () => readSessionContinuity()?.desktopShell?.windowSnapMode ?? "maximized",
+  );
+  const snapInteractedRef = useRef(false);
+  const setWindowSnapModeTracked = useCallback((next: SnapMode | ((prev: SnapMode) => SnapMode)) => {
+    setWindowSnapMode((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (resolved === prev) return prev;
+      snapInteractedRef.current = true;
+      return resolved;
+    });
+  }, []);
+  useEffect(() => {
+    if (!snapInteractedRef.current) return;
+    patchSessionContinuity("desktopShell", { windowSnapMode });
+  }, [windowSnapMode]);
+  useEffect(() => {
+    return subscribeSessionContinuityHydrated((snapshot) => {
+      if (snapInteractedRef.current || !snapshot.desktopShell?.windowSnapMode) return;
+      setWindowSnapMode(snapshot.desktopShell.windowSnapMode);
+    });
+  }, []);
   const [windowFloating, setWindowFloating] = useState(false);
   const [microAppSnap, setMicroAppSnap] = useState<{ id: string; mode: SnapMode } | null>(null);
   const handleMicroAppSnap = useCallback((id: string, mode: SnapMode) => {
@@ -194,6 +220,8 @@ function DesktopShellImpl({
   useEffect(() => {
     return subscribeIdentityChange(() => {
       clearWindowTextureCache();
+      snapInteractedRef.current = false;
+      setWindowSnapMode(readSessionContinuity()?.desktopShell?.windowSnapMode ?? "maximized");
       setDesktopWidgetsOpen(readBooleanStorage(WIDGETS_OPEN_STORAGE_KEY, true));
       setDesktopWidgetsPinTop(readBooleanStorage(WIDGETS_PIN_STORAGE_KEY, false));
       setTrayExpanded(readBooleanStorage(TRAY_EXPANDED_STORAGE_KEY, false));
@@ -663,7 +691,7 @@ function DesktopShellImpl({
         cloakedTarget={cloakedTarget}
         settledTarget={settledTarget}
         minimizeMain={minimizeMain}
-        setWindowSnapMode={setWindowSnapMode}
+        setWindowSnapMode={setWindowSnapModeTracked}
         setWindowFloating={setWindowFloating}
         settingsOpen={settingsOpen}
         settingsMounted={settingsMounted}

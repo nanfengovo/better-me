@@ -78,6 +78,8 @@ interface AtlasJobDetailPaneProps {
   locateJob: (item: JobSearchItem, locationId?: string) => Promise<void>;
   routeJob: (item: JobSearchItem, analyze: boolean) => void;
   chooseLocationCandidate: (candidate: GeocodingCandidate) => void;
+  initialDetailScrollTop?: number;
+  onDetailScrollTopChange?: (scrollTop: number) => void;
 }
 
 export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
@@ -123,6 +125,8 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
   locateJob,
   routeJob,
   chooseLocationCandidate,
+  initialDetailScrollTop,
+  onDetailScrollTopChange,
 }: AtlasJobDetailPaneProps) {
   const [reverseLookupReview, setReverseLookupReview] = useState<{ jobId: string; location: JobLocation }>();
   const liveIndex = active && connected && dataMode === "live" && liveData !== null && data === liveData;
@@ -264,6 +268,8 @@ export const AtlasJobDetailPane = memo(function AtlasJobDetailPane({
           onLocate={(locationId) => void locateJob(selected, locationId)}
           onSave={() => routeJob(selected, false)}
           onAnalyze={() => routeJob(selected, true)}
+          initialScrollTop={initialDetailScrollTop}
+          onScrollTopChange={onDetailScrollTopChange}
           onConfirmLocation={
             reviewJob
               ? (location) => {

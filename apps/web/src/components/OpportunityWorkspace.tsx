@@ -22,6 +22,11 @@ import { SourcePublicationBadges } from "./atlas/JobSourceBadges";
 import { OpportunityEventReviewPanel } from "./OpportunityEventReview";
 import { summarizeOpportunityEvaluations } from "../lib/opportunity-evaluation";
 import { captureIdentityLease, privateStorageEvent } from "../lib/identity";
+import {
+  patchSessionContinuity,
+  readSessionContinuity,
+  subscribeSessionContinuityHydrated,
+} from "../lib/session-continuity";
 import { emitShellEvent, subscribeShellEvent } from "../lib/shell-bus";
 import { OpportunityCard3D } from "./OpportunityCard3D";
 import { pinnedMaterial, rememberMaterial } from "../lib/job-journey";
@@ -394,11 +399,51 @@ function locationText(job: Opportunity) { return [job.location.country, job.loca
   const [notice, setNotice] = useState("");
   const [recoveryRaw, setRecoveryRaw] = useState(initial.recoveryRaw);
   const [conflict, setConflict] = useState(false);
-  const [filters, setFilters] = useState<OpportunityFilters>({});
-  const [board, setBoard] = useState(false);
-  const [compact, setCompact] = useState(false);
-  const [showEvaluation, setShowEvaluation] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [initialContinuity] = useState(() => readSessionContinuity()?.opportunities);
+  const [filters, setFilters] = useState<OpportunityFilters>(() => (initialContinuity?.filters as OpportunityFilters | undefined) ?? {});
+  const [board, setBoard] = useState(() => initialContinuity?.viewMode === "board");
+  const [compact, setCompact] = useState(() => initialContinuity?.viewMode === "compact");
+  const [showEvaluation, setShowEvaluation] = useState(() => initialContinuity?.showEvaluation ?? false);
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    if (focusOpportunityId) return null;
+    const savedId = initialContinuity?.selectedId;
+    return savedId && initial.library.jobs.some((job) => job.id === savedId) ? savedId : null;
+  });
+  const opportunityUserInteractedRef = useRef(false);
+  const opportunityHydrateMountRef = useRef(true);
+  useEffect(() => {
+    return subscribeSessionContinuityHydrated((snapshot) => {
+      if (opportunityUserInteractedRef.current || focusOpportunityId || !snapshot.opportunities) return;
+      const saved = snapshot.opportunities;
+      if (saved.filters) setFilters(saved.filters as OpportunityFilters);
+      if (saved.viewMode) {
+        setBoard(saved.viewMode === "board");
+        setCompact(saved.viewMode === "compact");
+      }
+      if (typeof saved.showEvaluation === "boolean") setShowEvaluation(saved.showEvaluation);
+      if (saved.selectedId && library.jobs.some((job) => job.id === saved.selectedId)) {
+        setSelectedId(saved.selectedId);
+      }
+    });
+  }, [focusOpportunityId, library.jobs]);
+  useEffect(() => {
+    if (opportunityHydrateMountRef.current) {
+      opportunityHydrateMountRef.current = false;
+      return;
+    }
+    opportunityUserInteractedRef.current = true;
+    const viewMode = board ? "board" : compact ? "compact" : "cards";
+    const cleanFilters: Record<string, string> = {};
+    for (const [k, v] of Object.entries(filters)) {
+      if (typeof v === "string" && v.length > 0) cleanFilters[k] = v;
+    }
+    patchSessionContinuity("opportunities", {
+      filters: cleanFilters,
+      selectedId,
+      viewMode,
+      showEvaluation,
+    });
+  }, [filters, selectedId, board, compact, showEvaluation]);
   const [editing, setEditing] = useState(false);
   const [draftDirty, setDraftDirty] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);

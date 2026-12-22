@@ -44,6 +44,12 @@ import { useAppCareerOrchestration } from "./app-shell/useAppCareerOrchestration
 import { useAppNavigationAndShortcuts } from "./app-shell/useAppNavigationAndShortcuts";
 import { preloadWorkspacePage, scheduleIdleWorkspaceWarmup } from "./app-shell/workspace-preload";
 import { isPerfMonitorOpen, setPerfWorkspace, subscribePerfMonitor } from "./lib/perf-monitor";
+import {
+  hydrateSessionContinuity,
+  patchSessionContinuity,
+  readSessionContinuity,
+  subscribeSessionContinuityHydrated,
+} from "./lib/session-continuity";
 
 const PerfMonitorOverlay = lazy(() => import("./app-shell/PerfMonitorOverlay").then(module => ({ default: module.PerfMonitorOverlay })));
 const identityClone = <T,>(value: T): T => value;
@@ -62,21 +68,48 @@ export function App() {
   const docUndo = useDocumentUndo<NonNullable<typeof doc>>(50, identityClone, isCommandPaletteOpen);
   const { page, setPage, workspaceTab, setWorkspaceTab, agentMode, setAgentMode, recovery: navigationRecovery } = useWorkspaceNavigation();
   const workspaceRef = useRef<HTMLDivElement>(null);
-  const [mainWindowHidden, setMainWindowHidden] = useState(false);
+  const [mainWindowHidden, setMainWindowHidden] = useState(() => readSessionContinuity()?.desktopShell?.mainHidden ?? false);
   const deferredPage = useAfterPaintValue(page);
   const deferredAgentMode = useAfterPaintValue(agentMode);
 
-  const [focused, setFocusedState] = useState(false);
+  const [focused, setFocusedState] = useState(() => readSessionContinuity()?.desktopShell?.focused ?? false);
+  const shellUserInteractedRef = useRef(false);
   const setFocused = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
     setTimeout(() => {
       startTransition(() => {
         setFocusedState(prev => {
           const resolved = typeof next === "function" ? next(prev) : next;
-          return resolved === prev ? prev : resolved;
+          if (resolved === prev) return prev;
+          shellUserInteractedRef.current = true;
+          return resolved;
         });
       });
     }, 0);
   }, []);
+  const setMainWindowHiddenTracked = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setMainWindowHidden((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      if (resolved === prev) return prev;
+      shellUserInteractedRef.current = true;
+      return resolved;
+    });
+  }, []);
+  useEffect(() => {
+    void hydrateSessionContinuity();
+    return subscribeSessionContinuityHydrated((snapshot) => {
+      if (shellUserInteractedRef.current || !snapshot.desktopShell) return;
+      if (typeof snapshot.desktopShell.mainHidden === "boolean") {
+        setMainWindowHidden(snapshot.desktopShell.mainHidden);
+      }
+      if (typeof snapshot.desktopShell.focused === "boolean") {
+        setFocusedState(snapshot.desktopShell.focused);
+      }
+    });
+  }, []);
+  useEffect(() => {
+    if (!shellUserInteractedRef.current) return;
+    patchSessionContinuity("desktopShell", { mainHidden: mainWindowHidden, focused });
+  }, [mainWindowHidden, focused]);
 
   const [homeInitialized, setHomeInitialized] = useState(page === "home");
   const [resumeInitialized, setResumeInitialized] = useState(page === "resume");
@@ -323,7 +356,7 @@ export function App() {
           llmConfig={career.llmConfig}
           onOpenAiConfig={nav.handleOpenAiConfig}
           viewportOverlay={perfHudEverOpened && <Suspense fallback={null}><PerfMonitorOverlay /></Suspense>}
-        ><DesktopShell phoneResumeStack={career.phoneResumeStack} desktopTelemetry={career.desktopTelemetry} factBase={career.bgEffectiveFactBase} jobWatchControls={jobWatchControls} page={page} mainHidden={mainWindowHidden} setMainHidden={setMainWindowHidden} resumeTab={workspaceTab} focused={focused} onContent={nav.handleShellContent} accountControls={accountControls} onNavigate={nav.handleShellNavigate} onDesign={nav.handleShellDesign} onHistory={nav.handleOpenHistory} onAiConfig={nav.handleOpenAiConfig} onNetwork={nav.handleOpenNetwork}><div className="studio-app compact-chrome">
+        ><DesktopShell phoneResumeStack={career.phoneResumeStack} desktopTelemetry={career.desktopTelemetry} factBase={career.bgEffectiveFactBase} jobWatchControls={jobWatchControls} page={page} mainHidden={mainWindowHidden} setMainHidden={setMainWindowHiddenTracked} resumeTab={workspaceTab} focused={focused} onContent={nav.handleShellContent} accountControls={accountControls} onNavigate={nav.handleShellNavigate} onDesign={nav.handleShellDesign} onHistory={nav.handleOpenHistory} onAiConfig={nav.handleOpenAiConfig} onNetwork={nav.handleOpenNetwork}><div className="studio-app compact-chrome">
               <AgentSourceBridge sources={career.agentSources} />
               <DeferredCareerTaskSurface
                 sourceOpportunityId={career.bgActiveResume.targetJdId}

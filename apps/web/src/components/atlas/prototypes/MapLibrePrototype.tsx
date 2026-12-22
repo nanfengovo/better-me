@@ -79,7 +79,9 @@ export function MapLibrePrototype(props: AtlasPrototypeProps & { landmarkPicker?
   const minSliderZoom = mode === "global" ? 1.0 : 1.2;
   const maxSliderZoom = Math.min(18.5, basemap?.maxZoom ?? 18.5);
 
-  const [layerMode, setLayerMode] = useState<MapLayerMode>(light ? "street" : "dark");
+  const [layerMode, setLayerMode] = useState<MapLayerMode>(
+    () => props.visual?.layerMode ?? (light ? "street" : "dark"),
+  );
   const [evening, setEvening] = useState(false);
   const eveningRef = useRef(false);
   const layerModeRef = useRef<MapLayerMode>(layerMode);
@@ -121,6 +123,7 @@ export function MapLibrePrototype(props: AtlasPrototypeProps & { landmarkPicker?
     setEvening(atSunset);
     layerModeRef.current = nextMode;
     setLayerMode(nextMode);
+    latest.current.onLayerModeChange?.(nextMode);
     const ownedMap = mapInstanceRef.current;
     if (ownedMap && mapLoadedRef.current) {
       const effectiveMode: MapLayerMode = nextMode === "satellite" && satelliteBlockedRef.current

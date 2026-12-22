@@ -169,6 +169,15 @@ export function IdentityMenu({ beforeSignOut }: { beforeSignOut?: ReactNode } = 
       await Promise.all(pending);
       await identityRequest("sign-out", {});
       invalidateIdentity();
+      // Clear the previous account's workspace URL parameter so the next signed-in
+      // account opens directly to its own saved checkpoint rather than inheriting this URL.
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("workspace") && !url.searchParams.has("recovery")) {
+          url.searchParams.delete("workspace");
+          window.history.replaceState(null, "", url.toString());
+        }
+      } catch { /* Ignore opaque URLs in non-browser harnesses. */ }
       window.location.reload();
     } catch { setError(t("记录尚未安全保存或退出未确认。请先备份并处理错误，未切换账号。", "Records are not yet safely saved or sign-out was not confirmed. Back up and resolve errors first; account was not switched.")); setBusy(false); }
   }
