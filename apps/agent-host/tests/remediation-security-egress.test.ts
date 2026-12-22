@@ -689,7 +689,14 @@ test("S15 & S16: career-mcp/stdio rejects tmpdir across /var -> /private/var sym
     assert.equal(env.AGENT_HOST_TOKEN, undefined);
     assert.equal(env.BETTERME_OIDC_CLIENT_SECRET, undefined);
     assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
-    assert.equal(env.TMPDIR, workDir);
+    if (process.platform === "win32") {
+      assert.equal(env.TMPDIR, undefined);
+      assert.equal(env.TEMP, workDir);
+      assert.equal(env.TMP, workDir);
+      assert.equal(env.USERPROFILE, workDir);
+    } else {
+      assert.equal(env.TMPDIR, workDir);
+    }
     assert.equal(env.HOME, workDir);
     assert.ok(env.PATH && env.PATH.length > 0);
   } finally {

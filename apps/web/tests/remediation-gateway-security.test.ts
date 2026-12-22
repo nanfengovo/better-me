@@ -19,7 +19,7 @@ import {
 } from "../server/controlled-egress.ts";
 import { parseJobLocationHints, reverseLookupJobOffice } from "../server/office-reverse-lookup.ts";
 import { lookupCompanyIntelligence } from "../server/company-intelligence.ts";
-import { fetchLocalIndexedNearbyEmployers } from "../server/nearby-companies.ts";
+import { closeNearbyAtlasHandle, fetchLocalIndexedNearbyEmployers } from "../server/nearby-companies.ts";
 import { fetchLinkedInDirect } from "../server/jd-live-batch-search.ts";
 import { createPersistentJobBrowser } from "../server/jd-persistent-browser.ts";
 import { allowedBrowserResource } from "../server/jd-browser.ts";
@@ -560,7 +560,10 @@ test("Server domain & tenant hygiene: overseas countryCode non-fabrication, unkn
 
   // 3. fetchLocalIndexedNearbyEmployers isolates SQLite indexed employers by ownerId.
   const tmpDir = await mkdtemp(join(tmpdir(), "betterme-nearby-tenant-"));
-  t.after(() => rm(tmpDir, { recursive: true, force: true }));
+  t.after(async () => {
+    closeNearbyAtlasHandle();
+    await rm(tmpDir, { recursive: true, force: true });
+  });
   const dbPath = join(tmpDir, "jobs.sqlite");
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(dbPath);
