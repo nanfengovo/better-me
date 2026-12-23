@@ -1,3 +1,5 @@
+import { ReplyDocumentOrderSchema } from "./reply-document-order.js";
+import { ReplyDocumentBlocksSchema } from "./reply-document.js";
 import { z } from "zod";
 import { AgentReplayOriginSchema, type AgentReplayOrigin } from "./task-replay.js";
 import { InventoryProbeRequestSchema, InventoryProbeResultSchema } from "./career-inventory.js";
@@ -67,7 +69,7 @@ export const FreeChatTaskCreateSchema=z.object({
 });
 export type FreeChatTaskCreate=z.input<typeof FreeChatTaskCreateSchema>;
 export type FreeChatTaskInput=z.infer<typeof FreeChatTaskCreateSchema>;
-export const FreeChatReplyDecisionSchema=z.object({kind:z.literal("reply"),content:z.string().min(1),actions:z.array(AgentActionCardSchema).optional()}).strict();
+export const FreeChatReplyDecisionSchema=z.object({kind:z.literal("reply"),content:z.string().min(1),actions:z.array(AgentActionCardSchema).optional(),blocks:ReplyDocumentBlocksSchema.optional(),documentOrder:ReplyDocumentOrderSchema.optional()}).strict();
 const FreeChatVisualArtifactBindingSchema = z.object({ messageId: id, sourceHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 export const TaskOutputArtifactSchema=z.object({id:z.string().regex(/^out_[a-f0-9]{32}$/),bytes:z.number().int().nonnegative(),hash:z.string().regex(/^[a-f0-9]{64}$/),createdAt:z.string()}).strict();
 export type TaskOutputArtifact=z.infer<typeof TaskOutputArtifactSchema>;

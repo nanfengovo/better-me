@@ -1,3 +1,5 @@
+import { ReplyDocumentOrderSchema, ReplyDocumentFailureSchema } from "./reply-document-order.js";
+import { ReplyDocumentBlocksSchema } from "./reply-document.js";
 import { A2uiCardSchema, A2uiSubmissionSchema, validA2uiSubmission } from "./a2ui.js";
 import { z } from "zod";
 import { InterviewBriefingRefSchema } from "./interview-scripts.js";
@@ -272,7 +274,7 @@ export const AgentMessageMetaSchema = z.object({
   localInvestigation: z.literal(true).optional(),
   provider:z.enum(["openai-compatible","gemini","ollama","antigravity","custom"]), providerLabel:z.string().optional(), model:z.string().min(1),
   source:z.enum(["agent-host","browser-direct"]), status:z.enum(["ready","fallback","error","truncated"]),
-  completeness:z.enum(["complete","truncated","empty"]).optional(), observedAt:z.string().datetime().optional(), finishReason:z.string().optional(), warning:z.string().optional(),
+  completeness:z.enum(["complete","partial","truncated","empty"]).optional(), observedAt:z.string().datetime().optional(), finishReason:z.string().optional(), warning:z.string().optional(),
   taskId:z.string().regex(/^ct_[a-f0-9]{32}$/).optional(),
   effort:AgentMessageReasoningEffortSchema.optional(),
   durationMs:z.number().nonnegative().optional(),
@@ -303,7 +305,7 @@ export const ChatMessageSchema = z.object({
   // An output requested by a trusted UI affordance is a constraint, never a grant.
   requestedAction: AgentActionTypeSchema.optional(),
   a2ui: A2uiSubmissionSchema.optional(),
-  actions:z.array(AgentActionCardSchema).optional(), meta:AgentMessageMetaSchema.optional(), createdAt:z.string().optional(),
+  actions:z.array(AgentActionCardSchema).optional(), blocks:ReplyDocumentBlocksSchema.optional(),documentOrder:ReplyDocumentOrderSchema.optional(),documentFailure:ReplyDocumentFailureSchema.optional(), meta:AgentMessageMetaSchema.optional(), createdAt:z.string().optional(),
 });
 export type ChatMessage = z.infer<typeof ChatMessageSchema>;
 export const ChatInvestigationSchema = z.object({
@@ -334,7 +336,7 @@ export type AgentChatContext = z.infer<typeof AgentChatContextSchema>;
 
 /** Keep the exact image payloads out of the text JSON only when transported as image parts. */
 export function chatTextMaterial(value:{messages:ChatMessage[];context?:AgentChatContext}){
-  return {...value,messages:value.messages.map(message=>({...message,attachments:message.attachments?.map(({name,mimeType})=>({name,mimeType}))}))};
+  return {...value,messages:value.messages.map(({documentOrder: _order, documentFailure: _failure, ...message})=>({...message,attachments:message.attachments?.map(({name,mimeType})=>({name,mimeType}))}))};
 }
 export function validChatMaterial(value:{messages:ChatMessage[];context?:AgentChatContext}){
   // A selection comes from rendered Markdown. Bind its source by ID, but never

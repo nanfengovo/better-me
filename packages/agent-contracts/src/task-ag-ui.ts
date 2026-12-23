@@ -2,6 +2,8 @@ import { z } from "zod";
 import { CareerTaskEventSchema, CareerTaskStatusSchema, type CareerTaskEvent } from "./career-task.js";
 import { conversationActivities, conversationStopReason, ConversationActivitiesSchema } from "./agent-execution-stream.js";
 import type { FreeChatTask } from "./agent-task.js";
+import { ReplyPresentationReceiptSchema } from "./reply-presentation-runtime.js";
+export * from "./reply-presentation-runtime.js";
 
 export const TaskAgUiProjectionSchema = z.object({
   taskId: z.string(),
@@ -9,6 +11,7 @@ export const TaskAgUiProjectionSchema = z.object({
   revision: z.number().int().positive(),
   usage: z.object({ modelCalls: z.number().int().nonnegative(), toolCalls: z.number().int().nonnegative(), activeMs: z.number().nonnegative() }),
   cursor: z.number().int().nonnegative(),
+  presentation: ReplyPresentationReceiptSchema.optional(),
   action: z.enum(["answer", "review", "resume"]).nullable(),
   chatStage: z.enum(["accepted", "resumed", "generating", "validating", "skills", "retry", "stopped", "ready"]).optional(),
   chatActivity: ConversationActivitiesSchema.optional(),
@@ -55,8 +58,12 @@ export function freeChatAgUiProjection(task: FreeChatTask): TaskAgUiProjection {
   const resumeShare = reply?.actions?.some(card => card.type === "resume_share_request");
   const action = bundle || resumeShare ? "answer"
     : ["paused", "interrupted", "budget_exhausted"].includes(task.status) ? "resume" : null;
+  const cursor = task.events.at(-1)?.sequence ?? 0;
+  const presentation = reply && (reply.blocks?.length || reply.documentOrder?.length || reply.documentFailure) && task.conversation.messages.some(message => message.id === reply.id && message.role === "assistant")
+    ? ReplyPresentationReceiptSchema.safeParse({ version: 1, phase: "committed", replyId: reply.id, documentRevision: task.turn, sequence: cursor, blockCount: reply.blocks?.length ?? 0, ...(reply.documentFailure || reply.meta?.completeness === "partial" ? { partial: true } : {}) }) : undefined;
   return {
     taskId: task.id, status: task.status, revision: task.revision, usage: task.usage,
+    ...(presentation?.success ? { presentation: presentation.data } : {}),
     cursor: task.events.at(-1)?.sequence ?? 0, action, chatActivity: activity,
     chatStage: task.status === "awaiting_answer" ? "ready" : last?.stage,
     ...(reply && resumeShare ? { resumeShare: { messageId: reply.id } } : {}),

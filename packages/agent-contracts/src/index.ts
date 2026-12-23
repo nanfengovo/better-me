@@ -325,3 +325,6 @@ export * from "./task-plugin-registry.js";
 export * from "./task-memory.js";
 
 export * from "./task-ag-ui.js";
+export * from "./reply-document.js";
+export * from "./reply-document-order.js";
+export * from "./reply-data-model.js";
