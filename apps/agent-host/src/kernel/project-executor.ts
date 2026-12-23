@@ -647,12 +647,17 @@ export async function executeProjectTask(host: ProjectExecutionHost): Promise<vo
         s.recent.push({ call: snapshot.task.usage.toolCalls, operation: request.operation, request, evidenceIds: ids, result: receiptResult });
         const references =
           "evidence" in observed ? observed.evidence.slice(0, 4).map(item => `${item.path.slice(0, 180)}:${item.startLine}–${item.endLine}`).join("; ") : "";
+        const listCount = !("error" in observed) && request.operation === "list" && Array.isArray(observed.entries)
+          ? observed.entries.length
+          : undefined;
         event(
           s.task,
           "tool_result",
-          `project ${request.operation}: ${ids.length} evidence records; ${"error" in observed ? observed.error.code : "returned"}${
-            references ? ` · ${references}` : ""
-          }`,
+          listCount !== undefined && ids.length === 0
+            ? `project list: ${listCount} entries; returned${references ? ` · ${references}` : ""}`
+            : `project ${request.operation}: ${ids.length} evidence records; ${"error" in observed ? observed.error.code : "returned"}${
+                references ? ` · ${references}` : ""
+              }`,
         );
         const execution = projectExecution(s);
         const completed = execution.batch;

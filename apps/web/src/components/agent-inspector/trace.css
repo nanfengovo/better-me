@@ -18,7 +18,7 @@
 .agent-inspector .ai-resize-grip[data-grip="detail"] i { width: 28px; height: 3px; }
 .agent-inspector .ai-trace {
   --ai-step: 13px;
-  --ai-name-min: 112px; --ai-time-reserve: 144px;
+  --ai-name-min: 112px; --ai-time-reserve: 176px;
   min-height: 0; min-width: 0; display: flex; flex-direction: column;
   padding: 16px var(--ai-pad) 0; background-color: var(--ai-glass); container: trace / inline-size;
 }
@@ -116,7 +116,7 @@
 .agent-inspector .ai-tree > li.ai-selected { background-color: color-mix(in srgb, var(--ai-mint) 14%, transparent); }
 .agent-inspector .ai-tree > li.ai-selected::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--ai-mint); pointer-events: none; }
 .agent-inspector .ai-axis, .agent-inspector .ai-row-head > .ai-tree-columns {
-  --ai-name-default: clamp(172px, 32cqi, 264px); --ai-duration: 49px;
+  --ai-name-default: clamp(172px, 32cqi, 264px); --ai-duration: 82px;
   display: grid; grid-template-columns: clamp(min(100%, var(--ai-name-min)), var(--ai-size-names, var(--ai-name-default)), max(var(--ai-name-min), 100% - var(--ai-time-reserve))) minmax(0, 1fr) var(--ai-duration);
   align-items: stretch; gap: 0;
 }

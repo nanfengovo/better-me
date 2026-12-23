@@ -1,4 +1,4 @@
-.understanding-panel{color:var(--color-ink);background:var(--color-panel);border:1px solid var(--color-line);border-radius:14px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;font-size:12px;line-height:1.65;min-width:0;max-height:70vh;overflow:hidden;overflow-wrap:anywhere}
+.understanding-panel{color:var(--color-ink);background:var(--color-panel);border:1px solid var(--color-line);border-radius:14px;display:grid;grid-template-rows:auto minmax(0,1fr) auto;font-size:12px;line-height:1.65;min-width:0;max-height:min(86vh,calc(100vh - 96px));overflow:hidden;overflow-wrap:anywhere}
 .understanding-sticky{position:sticky;top:0;z-index:4;display:grid;gap:8px;padding:12px 16px;background:var(--color-panel);border-bottom:1px solid var(--color-line)}.understanding-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;scrollbar-gutter:stable;padding:14px 16px;display:grid;gap:14px}
 .understanding-panel *{box-sizing:border-box}.understanding-panel p{margin:0}.understanding-panel h2{font-size:17px;margin:3px 0 0;line-height:1.4}.understanding-panel h3{font-size:14px;margin:0}.understanding-panel h4{font-size:12px;margin:10px 0 4px}.understanding-panel button:not(.siwc):not([class*="siwc-"]):not([class*="chatgpt-composer-"]){display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 10px;min-height:34px;border:1px solid var(--color-line);border-radius:8px;background:var(--color-panel);color:var(--color-ink);font:inherit;cursor:pointer;transition:transform 160ms cubic-bezier(.23,1,.32,1)}
 .understanding-panel button:not(.siwc):not([class*="siwc-"]):not([class*="chatgpt-composer-"]):active:not(:disabled):not(:focus-visible){transform:scale(.97)}.understanding-panel button:not(.siwc):not([class*="siwc-"]):not([class*="chatgpt-composer-"]):disabled{opacity:.5;cursor:not-allowed}.understanding-panel :focus-visible{outline:2px solid var(--color-accent);outline-offset:3px}.understanding-panel summary{cursor:pointer}.understanding-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.understanding-eyebrow{display:inline-flex;align-items:center;gap:6px;color:var(--color-accent);font-size:11px}.understanding-intro,.understanding-hint,.understanding-compose small,.understanding-source p{color:var(--color-ink-muted);font-size:11px}.understanding-source{border-bottom:1px solid var(--color-line);padding-bottom:10px}.understanding-source blockquote{margin:10px 0;padding:8px 10px;border-left:2px solid var(--color-accent);white-space:pre-wrap}
@@ -18,7 +18,7 @@
 /* Project understanding: one conversation surface, a compact stepper and a
    persistent composer. Use shared theme colors instead of fixed light tones. */
 .understanding-panel { font-size: 13px; line-height: 1.65; container-type: inline-size; }
-.understanding-panel .understanding-sticky { padding: 15px 16px; background: var(--color-panel); }
+.understanding-panel .understanding-sticky { padding: 10px 14px; background: var(--color-panel); }
 .understanding-panel .understanding-heading { align-items: center; width: 100%; }
 .understanding-title { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .understanding-title-icon { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; border-radius: 12px; color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
@@ -93,10 +93,12 @@
 .understanding-panel .understanding-card, .understanding-panel .understanding-checkpoint, .understanding-panel .understanding-question { border-radius: 13px; padding: 14px; background: var(--color-panel); border: 1px solid var(--color-line); }
 .understanding-panel .understanding-card-heading { align-items: flex-start; }
 .understanding-panel .understanding-card-heading > span { border-radius: 6px; background: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel)); padding: 3px 7px; flex-shrink: 0; max-width: 42%; }
-.understanding-panel .understanding-compose { position: relative; z-index: 6; background: var(--color-panel); border-top: 1px solid var(--color-line); padding: 13px 16px 15px; gap: 9px; }
+.understanding-panel .understanding-compose { position: relative; z-index: 6; background: var(--color-panel); border-top: 1px solid var(--color-line); padding: 10px 14px 12px; gap: 7px; }
 .understanding-panel .understanding-compose-label { color: var(--color-ink); font-size: 12px; font-weight: 650; }
-.understanding-panel .understanding-compose textarea { height: 76px; min-height: 64px; max-height: 23dvh; resize: vertical; border-radius: 11px; font-size: 13px; line-height: 1.65; padding: 10px 12px; transition: border-color 140ms ease; background: var(--color-canvas, var(--color-panel)); }
-.understanding-panel .understanding-compose textarea:focus { height: 76px; min-height: 64px; border-color: var(--color-accent); }
+.understanding-panel .understanding-compose textarea { height: 52px; min-height: 46px; max-height: 22dvh; resize: vertical; border-radius: 11px; font-size: 13px; line-height: 1.55; padding: 8px 11px; transition: border-color 140ms ease; background: var(--color-canvas, var(--color-panel)); }
+.understanding-panel .understanding-compose textarea:focus { height: 72px; min-height: 52px; border-color: var(--color-accent); }
+.understanding-consent-tip { color: var(--ui-warning, #a36c15); font-weight: 560; }
+.understanding-runtime[data-highlight="true"] { border-radius: 9px; box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 45%, transparent); background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel)); transition: box-shadow 180ms ease, background-color 180ms ease; }
 .understanding-panel .understanding-compose-footer { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
 .understanding-compose-consent-col { display: grid; gap: 4px; min-width: 0; }
 .understanding-panel .understanding-compose .understanding-consent { font-size: 12px; line-height: 1.5; gap: 7px; cursor: pointer; }

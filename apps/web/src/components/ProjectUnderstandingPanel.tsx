@@ -419,11 +419,38 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
   const destinationLabel = pinnedRuntime?.label ?? chosenLabel;
   const destinationScope = (pinnedRuntime ?? currentSelectedBinding)?.location;
   const modelDetailsRef = useRef<HTMLDetailsElement>(null);
+  const runtimeSelectRef = useRef<HTMLSelectElement>(null);
+  const [highlightRuntime, setHighlightRuntime] = useState(false);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => { if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current); }, []);
   const showModelDetails = () => {
-    if (!modelDetailsRef.current) return;
-    modelDetailsRef.current.open = true;
-    modelDetailsRef.current.scrollIntoView({ block: "nearest" });
-    modelDetailsRef.current.querySelector("summary")?.focus({ preventScroll: true });
+    const details = modelDetailsRef.current;
+    if (details) {
+      details.open = true;
+      details.scrollIntoView({ block: "center", behavior: "smooth" });
+      setHighlightRuntime(false);
+      window.requestAnimationFrame(() => {
+        setHighlightRuntime(true);
+        if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = setTimeout(() => setHighlightRuntime(false), 1600);
+        const target = runtimeSelectRef.current ?? details.querySelector<HTMLElement>("button, summary");
+        target?.focus({ preventScroll: true });
+      });
+      return;
+    }
+    sidebar?.show("settings");
+  };
+  const canSwitchBackToApiModel = Boolean(
+    !routing?.enabled &&
+    pinnedRuntime &&
+    !bindingMatches &&
+    pinnedRuntime.id.startsWith("model:") &&
+    runtime !== "model",
+  );
+  const switchBackToPinnedModel = () => {
+    setRuntime("model");
+    sidebar?.setReaderRuntime("model");
+    setConsent(false);
   };
   const sessionPhaseLabel = session?.phase === "idle" && session.turnCount > 0 ? t("等待继续对齐", "Waiting to continue aligning") : session ? phaseLabel(session.phase, t) : t("等待你发起第一轮", "Waiting for you to start the first round");
   const currentStep = session?.phase === "confirmed" ? 3 : session?.understanding || activeFactQuestion ? 2 : 1;
@@ -482,8 +509,22 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
           </div></div>;
         })}
       </details>
-      <details ref={modelDetailsRef} className="understanding-runtime"><summary><Cpu size={15} /><span>{t("本轮模型与资料去向", "Model and material destination")}</span><small>{destinationLabel}</small></summary>
-        {routing?.enabled ? <p>{t("跟随统一 Agent 底座；在“模型与工具”中可任意调整首选和备选。跳过和选择原因在同处可见；本轮授权只覆盖当前原文与已批准资料。", "Follows the unified Agent base; adjust the preferred and fallback bases any time in Models & tools, where skip and selection reasons are also shown. This round's authorization covers only the current source text and approved material.")}</p> : <><label htmlFor={`${uid}-runtime`}>{pinnedRuntime ? t("当前选择（不会更改原任务绑定）", "Selection (does not change this task’s binding)") : t("本轮使用", "Use this round")}</label><select id={`${uid}-runtime`} value={runtime} disabled={running || busy} onChange={event => { setRuntime(event.target.value); sidebar?.setReaderRuntime(["model", "chatgpt"].includes(event.target.value) ? "model" : event.target.value); setConsent(false); }}><option value="model">{t("当前模型 · ", "Current model · ")}{config.model || t("尚未配置", "Not configured yet")}</option><option value="chatgpt">{t("ChatGPT 账号授权 · ", "ChatGPT account · ")}{chatGpt?.model || t("请在上方伴写 Agent 中授权并选模型", "Authorize and pick a model in the writing Agent above")}</option>{capabilities.map(item => <option key={item.id} value={item.id} disabled={!item.available || !item.supported}>{item.name} · {nativeToolStatus(item, t)}</option>)}</select></>}
+      <details ref={modelDetailsRef} className="understanding-runtime" data-highlight={highlightRuntime || undefined}><summary><Cpu size={15} /><span>{t("本轮模型与资料去向", "Model and material destination")}</span><small>{destinationLabel}</small></summary>
+        {routing?.enabled ? <p>{t("跟随统一 Agent 底座；在“模型与工具”中可任意调整首选和备选。跳过和选择原因在同处可见；本轮授权只覆盖当前原文与已批准资料。", "Follows the unified Agent base; adjust the preferred and fallback bases any time in Models & tools, where skip and selection reasons are also shown. This round's authorization covers only the current source text and approved material.")}</p> : <><label htmlFor={`${uid}-runtime`}>{pinnedRuntime ? t("当前选择（不会更改原任务绑定）", "Selection (does not change this task’s binding)") : t("本轮使用", "Use this round")}</label><select ref={runtimeSelectRef} id={`${uid}-runtime`} value={runtime} disabled={running || busy} onChange={event => { setRuntime(event.target.value); sidebar?.setReaderRuntime(["model", "chatgpt"].includes(event.target.value) ? "model" : event.target.value); setConsent(false); }}><option value="model">{t("当前模型 · ", "Current model · ")}{config.model || t("尚未配置", "Not configured yet")}</option><option value="chatgpt">{t("ChatGPT 账号授权 · ", "ChatGPT account · ")}{chatGpt?.model || t("请在上方伴写 Agent 中授权并选模型", "Authorize and pick a model in the writing Agent above")}</option>{capabilities.map(item => <option key={item.id} value={item.id} disabled={!item.available || !item.supported}>{item.name} · {nativeToolStatus(item, t)}</option>)}</select></>}
+        {(canSwitchBackToApiModel || (sidebar && (routing?.enabled || !bindingMatches || !runtimeReady))) && (
+          <div className="understanding-actions" style={{ marginBottom: 6 }}>
+            {canSwitchBackToApiModel && (
+              <button type="button" disabled={running || busy} onClick={switchBackToPinnedModel}>
+                {t("切回原模型（", "Switch back to ")}{config.model || t("当前模型", "current model")}{t("）", "")}
+              </button>
+            )}
+            {sidebar && (
+              <button type="button" onClick={() => sidebar.show("settings")}>
+                <Cpu size={13} />{t("打开「模型与工具」", "Open Models & tools")}
+              </button>
+            )}
+          </div>
+        )}
         {!routing?.enabled && runtime === "chatgpt" && <p className="understanding-hint">{t("BetterMe Agent 执行项目理解与取证，所选 GPT 提供推理。使用 ChatGPT 套餐额度，授权或额度异常时停止。", "BetterMe Agent runs project understanding and evidence tools; the selected GPT provides reasoning using your ChatGPT plan. It stops on authorization or quota errors.")}</p>}
         {capabilityError && <p className="understanding-hint">{capabilityError}</p>}{capabilities.some(item => !item.available || !item.supported) && <details><summary>{t("本机 Agent 兼容性", "Local agent compatibility")}</summary>{capabilities.filter(item => !item.available || !item.supported).map(item => <p className="understanding-hint" key={item.id}>{item.name}{t("：", ": ")}{item.reason ?? t("当前环境不支持此只读工作流", "This environment does not support the read-only workflow")}</p>)}</details>}
         {!runtimeReady && <p className="understanding-hint">{t("请先完成当前模型配置，或选择明确可用的原生 Agent。不会自动改用其他提供方。", "Finish the current model configuration or pick a native agent that is clearly available. No other provider is substituted automatically.")}</p>}
@@ -505,7 +546,7 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
     })}>{t("以新原文继续（重新确认）", "Continue with the new source text (re-confirm)")}</button></div>}
     {storageError && <p className="understanding-alert" role="alert">{storageError}</p>}
     {error && <p className="understanding-alert" role="alert">{error}</p>}
-    {session?.error && <p className="understanding-alert" role="alert">{session.error.message} {t("你的输入和对话记录已保留。", "Your input and conversation history are kept.")}</p>}
+    {session?.error && session.checkpoint?.status !== "partial" && <p className="understanding-alert" role="alert">{session.error.message} {t("你的输入和对话记录已保留。", "Your input and conversation history are kept.")}</p>}
     {hasPrivateGrant && hasPublicGrant && session && client.rebuildPublicContext && (error.includes("private_source_egress_denied") || session.error?.code === "private_source_egress_denied" || currentSelectedBinding?.location !== "local") && (
       <div className="understanding-public-rebuild" role="status">
         <p>{t("当前会话同时挂载了「仅本机」私有来源与公开来源。如果你只想使用云端模型继续分析公开项目，可以重建一份不含私有代码、摘录与历史摘要的公开上下文继续。", "This session has both private (local-only) and public sources. To continue analyzing only the public project with a cloud model, rebuild a clean public-only context excluding all private messages, tool outputs, and summaries.")}</p>
@@ -517,13 +558,15 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
       {session.checkpoint.closingReserve && (running||session.phase==="awaiting-confirmation") && <p>{t(`收尾预留 · ${session.checkpoint.closingReserve.modelCalls} 次模型 · ${session.checkpoint.closingReserve.toolCalls} 次工具（不是已用量）`, `Closing reserve · ${session.checkpoint.closingReserve.modelCalls} model · ${session.checkpoint.closingReserve.toolCalls} tool calls (not usage)`)}</p>}
       {session.checkpoint.stopReason==="closing_reserve" && <p>{t(`已主动收尾，${session.checkpoint.deferredSteps?`${session.checkpoint.deferredSteps} 项剩余探索未执行。`:"仅整理现有证据。"}结论仅覆盖已核对材料。`, `Wrapping up proactively; ${session.checkpoint.deferredSteps?`${session.checkpoint.deferredSteps} exploratory steps were deferred.`:"Organizing existing evidence only."} Conclusions cover only reviewed material.`)}</p>}
       {session.phase==="awaiting-confirmation"&&!canConfirmBudget&&<p>{t(`确认前仍需 ${sourceChecks} 次来源核验。请调整共享额度后刷新；未核验的共识不会采用。`, `Confirmation still needs ${sourceChecks} source checks. Adjust shared limits and refresh; unverified conclusions cannot be adopted.`)}{sidebar&&<button type="button" onClick={()=>sidebar.show("memory")}>{t("调整共享额度","Adjust shared limits")}</button>}</p>}
-      {session.checkpoint.status === "partial" && <div className="understanding-resume-actions"><p>{t(`证据和原轮次已保留；尚有 ${session.checkpoint.pendingSteps??0} 项已规划步骤未完成。旧理解不代表本轮新材料。`, `Evidence and the original round are kept; ${session.checkpoint.pendingSteps??0} planned steps remain. Previous understanding does not reflect new material.`)}</p>
-        {session.checkpoint.modelOutcomeUnknown && <p>{t("上次模型结果尚未完成提交，不能自动重发；可明确发起一次仅整理已有证据的请求。", "The last model result was not committed. It will not be replayed; you may explicitly request a new synthesis of existing evidence.")}</p>}
-        {recoveryBudget && <p>{t(`仅整理需至少 1 次模型、${sourceChecks} 次来源核验；完成本人确认还需约 ${sourceChecks} 次工具。此估算不含追加探索或原句专项核验。`, `Synthesis needs at least 1 model call and ${sourceChecks} source checks; confirmation needs about ${sourceChecks} more tool calls. This excludes exploration and exact-quote checks.`)}</p>}
+      {session.checkpoint.status === "partial" && <div className="understanding-resume-actions">
+        {session.error && <div className="understanding-alert" role="alert" style={{ flexBasis: "100%" }}><strong>{t("本轮未完成原因：", "Why this round stopped: ")}</strong>{session.error.message}</div>}
+        <p>{t(`已读取的材料与本轮进度已保留；尚有 ${session.checkpoint.pendingSteps??0} 项计划步骤未完成。`, `Collected material and progress are kept; ${session.checkpoint.pendingSteps??0} planned steps remain.`)}</p>
+        {session.checkpoint.modelOutcomeUnknown && <p>{t("上次模型请求未完成提交，系统不会自动重发。你可以手动发起一次「仅整理已读证据」。", "The last model call did not finish. It will not auto-retry; you can manually summarize existing evidence.")}</p>}
+        {recoveryBudget && <small>{t(`预计消耗：至少 1 次模型、${sourceChecks} 次来源核验（不含追加探索）。`, `Estimated cost: at least 1 model call, ${sourceChecks} source checks.`)}</small>}
         {session.id.startsWith("ct_") && ["error","cancelled"].includes(session.phase) && <><button type="button" disabled={busy||running||sourceChanged||uncertain||!consent||!runtimeReady||!canRecoverBudget||Boolean(session.checkpoint.modelOutcomeUnknown)} onClick={()=>resumeCheckpoint("continue")}>{t("恢复原轮次", "Resume same round")}</button><button type="button" disabled={busy||running||sourceChanged||uncertain||!consent||!runtimeReady||!canRecoverBudget} onClick={()=>resumeCheckpoint("summarize")}>{t("仅整理已读证据", "Summarize existing evidence")}</button></>}
         {!canRecoverBudget && <p>{t("当前共享额度不足以完成一次总结。调整上限后刷新状态。", "Shared limits cannot support a synthesis yet. Adjust limits and refresh the status.")}</p>}
         {sidebar && <button type="button" disabled={busy||running} onClick={()=>sidebar.show("memory")}>{t("调整共享额度", "Adjust shared limits")}</button>}
-        <small>{t("先勾选本轮资料授权；调整额度不自动恢复。", "Consent to this round first; changing limits does not auto-resume.")}</small>
+        {!consent && <small className="understanding-consent-tip">{t("提示：按钮置灰是因为下方「允许本轮处理资料」尚未勾选；勾选后即可点击恢复。", "Buttons are disabled until you check the round consent box below.")}</small>}
       </div>}
       {session.checkpoint.evidenceIds.length > 0 && <details><summary>{t("本轮取得了什么", "What this round gathered")}</summary><ul>{session.evidence.filter(item => session.checkpoint!.evidenceIds.includes(item.id)).map(item => <li key={item.id}>{item.path} · {t(`${item.startLine}–${item.endLine} 行`, `lines ${item.startLine}–${item.endLine}`)}{!item.excerpt ? t(" · 已撤销", " · revoked") : ""}</li>)}</ul></details>}
     </section>}
@@ -574,7 +617,12 @@ export function ProjectUnderstandingPanel({ workspaceKey, projectKey, label, sou
           <p className="understanding-destination">{t("发送至：", "Send to: ")}{destinationLabel}{destinationScope === "cloud" ? t(" · 云端", " · cloud") : destinationScope === "local" ? t(" · 本机", " · local") : t(" · 可能使用云模型", " · may use a cloud model")}</p>
         </div>
         <div className="understanding-compose-actions">
-          {sidebar && (!pinnedRuntime || !bindingMatches) && <button type="button" className="understanding-runtime-link" onClick={showModelDetails}><Cpu size={14} />{t("模型与资料去向", "Model and material destination")}</button>}
+          {canSwitchBackToApiModel && (
+            <button type="button" className="understanding-runtime-link" disabled={running || busy} onClick={switchBackToPinnedModel}>
+              {t("切回原模型", "Switch back")}
+            </button>
+          )}
+          {sidebar && (!pinnedRuntime || !bindingMatches) && <button type="button" className="understanding-runtime-link" onClick={() => (!bindingMatches && routing?.enabled) ? sidebar.show("settings") : showModelDetails()}><Cpu size={14} />{t("模型与资料去向", "Model and material destination")}</button>}
           <button type="button" className="understanding-primary" disabled={busy || running || (Boolean(activeFactQuestion) && !answer.trim()) || sourceChanged || uncertain || missing || !scope || !consent || !runtimeReady || sourceText.length > 16000 || !sourceText.trim() || recoveringRound&&!answer.trim()&&!options.length} onClick={send}><Send size={13} />{operation === "send" ? t("正在提交…", "Submitting…") : recoveringRound?t("提交新补充 · 开启新轮次", "Submit new input · new round"):session?.phase === "confirmed" ? t("继续纠正，重新对齐", "Keep correcting and re-align") : t("让 Agent 继续理解", "Let the Agent keep reading")}</button>
         </div>
       </div>

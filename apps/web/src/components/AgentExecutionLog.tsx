@@ -14,6 +14,8 @@ const EVENT_LABELS: Record<string, [string, string]> = {
   started: ["开始执行", "Started"],
   model: ["调用模型", "Model request"],
   decision: ["收到模型回复", "Model replied"],
+  tool_call: ["调用工具", "Tool call"],
+  tool_result: ["工具返回", "Tool result"],
   stopped: ["执行中止", "Stopped"],
   paused: ["已暂停", "Paused"],
   completed: ["执行完成", "Completed"],
@@ -25,7 +27,42 @@ const EVENT_LABELS: Record<string, [string, string]> = {
 
 function localizeEventLabel(label: string, t: (zh: string, en: string) => string): string {
   const mapped = EVENT_LABELS[label];
-  return mapped ? t(mapped[0], mapped[1]) : label;
+  if (mapped) return t(mapped[0], mapped[1]);
+  if (label === "Bounded execution started.") return t("已核对授权，开始执行", "Bounded execution started");
+  if (label === "Runtime, source fingerprint and consent checked before continuing.") {
+    return t("已复核模型、来源与授权，继续执行", "Runtime, source and consent checked");
+  }
+  if (label === "Exact project source granted; no filesystem read, model send or personal claim confirmed.") {
+    return t("已授权本机项目范围（暂未读文件或发模型）", "Project source granted (no read or send yet)");
+  }
+  if (label === "User granted an exact source scope; no source content read or model dispatched.") {
+    return t("已授权资料范围（暂未读取或发模型）", "Source scope granted (no read or send yet)");
+  }
+  const remoteGrantMatch = /^User granted remote source (.+?); no source content read or model dispatched\.$/.exec(label);
+  if (remoteGrantMatch) {
+    return t(`已授权远端仓库 ${remoteGrantMatch[1]}（暂未拉取）`, `Granted remote source ${remoteGrantMatch[1]}`);
+  }
+  const projectListEntriesMatch = /^project list: (\d+) entries; returned(.*)$/.exec(label);
+  if (projectListEntriesMatch) {
+    return t(`浏览项目目录：发现 ${projectListEntriesMatch[1]} 项${projectListEntriesMatch[2]}`, label);
+  }
+  const projectOpMatch = /^project (\w+): (\d+) evidence records; (\w+)(.*)$/.exec(label);
+  if (projectOpMatch) {
+    const [, op, count, outcome, rest] = projectOpMatch;
+    if (op === "list" && count === "0" && outcome === "returned") {
+      return t(`浏览项目目录：已完成（暂未摘录正文证据）${rest}`, label);
+    }
+    const opName = op === "read" ? "读取文件" : op === "search" ? "搜索代码" : op === "list" ? "浏览目录" : op;
+    const statusText = outcome === "returned" ? "已返回" : outcome;
+    return t(`${opName}：${count} 段证据（${statusText}）${rest}`, label);
+  }
+  const modelCallMatch = /^调用 https?:\/\/[^·]+·\s*([^·]+?)\s*·\s*第\s*(\d+)\s*次模型请求(.*)$/.exec(label);
+  if (modelCallMatch) {
+    const [, model, num, rest] = modelCallMatch;
+    const compactRest = (rest ?? "").replace(/（非供应商实报）|\(非供应商实报\)/g, "").trim();
+    return t(`第 ${num} 次请求 · ${model}${compactRest ? `（${compactRest.replace(/^·\s*/, "")}）` : ""}`, label);
+  }
+  return label;
 }
 
 function localizeEventDetail(detail: string | undefined, t: (zh: string, en: string) => string): string | undefined {
@@ -89,7 +126,7 @@ export function AgentExecutionLog({ entries, live, running, uncertain, status }:
       <header><span className="agent-activity-icon">{uncertain ? <CircleAlert size={18} /> : running ? <LoaderCircle className="agent-activity-spinner" size={18} /> : <Activity size={18} />}</span><div><strong>{t("Agent 执行动态", "Agent activity")}</strong><p role="status" aria-live="polite">{uncertain ? t("连接状态待核实 · 请刷新", "Connection unconfirmed · refresh") : status || (running ? t("正在等待执行回执", "Waiting for execution receipts") : t("等待下一步", "Waiting for next step"))}</p></div><span className="agent-activity-count">{entries.length} {t("条回执", "events")}</span></header>
       {latest && <ol>{entries.slice(-3).map(entry => { const label = localizeEventLabel(entry.label, t); const detail = localizeEventDetail(entry.detail, t); return <li key={entry.id} data-latest={entry === latest}><span className="agent-activity-event-icon">{icon(entry.kind)}</span><div><strong>{label}</strong>{detail && <p>{detail}</p>}<time dateTime={entry.at}>{new Date(entry.at).toLocaleTimeString()}</time></div></li>; })}</ol>}
       {!latest && <p className="agent-activity-empty">{t("尚未收到执行事件。不会显示未经记录的命令或文件操作。", "No execution event has been received. Unrecorded commands or file operations will not be shown.")}</p>}
-      {entries.length > 3 && <AgentExecutionLog entries={entries} />}
+      {entries.length > 3 && <AgentExecutionLog entries={entries.slice(0, -3)} />}
     </section>;
   }
   if (!entries.length) return null;
