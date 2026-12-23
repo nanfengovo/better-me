@@ -376,11 +376,13 @@ export function useCompanionChatSession({
       }
       // Keep sensitive fields out of the companion ledger, recovery and visible chat history.
       const outgoing = a2ui ? { ...userMessage, a2ui } : userMessage;
-      if (chatMessages.some(item => item.meta?.localInvestigation) && (!investigation.binding || handoff)) {
-        setChatNotice(t("本对话含本机调查回复。请新建空白对话再使用其他模型。", "Start a fresh chat before switching models. This conversation includes local-only findings."));
+      if (chatMessages.some(item => item.meta?.localInvestigation) && (!investigation.binding || investigation.isExternalModel || handoff)) {
+        setChatNotice(t("本对话含受保护的目录调查回复。继续使用云端模型或切换模型，请新建空白对话并按需重新授权。", "Start a fresh chat before continuing with a cloud model or switching models. Protected folder findings require fresh authorization."));
         return false;
       }
-      const turnSources = includeFolders ? investigationForMessage(userMessage.id, investigation.selected, investigation.allowComputation) : undefined;
+      const turnSources = includeFolders
+        ? investigationForMessage(userMessage.id, investigation.selected, investigation.allowComputation, investigation.allowExternalModel)
+        : undefined;
       investigation.clear();
       const requestMessages = chatMessagesForRequest([...history, outgoing]);
       const controller = new AbortController();

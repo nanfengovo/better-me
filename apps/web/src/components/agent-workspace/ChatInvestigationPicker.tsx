@@ -19,7 +19,13 @@ export function ChatInvestigationControl({ picker, t, disabled }: Props) {
     </button>
     {count > 0 && <>
       <span title={picker.selected.map(f => f.path).join("\n")}>{picker.selected.map(f => f.label).join(" · ")}</span>
-      <small>{picker.allowComputation ? t("本轮只读 · 隔离计算", "Read & compute this turn") : t("仅本轮只读", "This turn only")}</small>
+      <small>
+        {picker.allowExternalModel
+          ? t("仅本轮只读 · 已授权当前云端模型", "This turn only · cloud allowed")
+          : picker.allowComputation
+            ? t("本轮只读 · 隔离计算", "Read & compute this turn")
+            : t("仅本轮只读", "This turn only")}
+      </small>
       <button type="button" disabled={disabled} aria-label={t("移除本轮资料", "Remove turn sources")} onClick={picker.clear}><X size={13} /></button>
     </>}
     {picker.open && !disabled && <FolderDialog key={picker.key} picker={picker} t={t} />}
@@ -37,9 +43,11 @@ function FolderDialog({ picker, t }: Props) {
   const [items, setItems] = useState<InvestigationFolder[]>([]);
   const [chosen, setChosen] = useState(() => picker.selected.map(folderKey));
   const [compute, setCompute] = useState(picker.allowComputation);
+  const [allowCloud, setAllowCloud] = useState(picker.allowExternalModel);
   const [confirm, setConfirm] = useState("");
   const checked = items.filter(item => item.selectable && chosen.includes(folderKey(item)));
-  const { workspaceKey, rootScopeKey, binding } = picker;
+  const { workspaceKey, rootScopeKey, binding, isExternalModel } = picker;
+  const needsCloudConsent = isExternalModel && checked.length > 0 && !allowCloud;
   async function refresh(action?: "grant" | InvestigationFolder) {
     if (controller.current) return;
     const op = controller.current = new AbortController();
@@ -100,9 +108,16 @@ function FolderDialog({ picker, t }: Props) {
     <header><h2 id={id}><FolderOpen size={18} />{t("本轮资料", "Turn sources")}</h2>
       <button type="button" disabled={mutating} onClick={picker.close} aria-label={t("关闭资料选择", "Close sources")}><X size={16}/></button>
     </header>
-    {!binding ? <p>{t("请先切换至本机 Ollama 模型，再选择目录。当前模型不会收到项目资料。", "Choose a local Ollama model before selecting folders. Project material is unavailable to this model.")}</p>
+    {!binding ? <p>{t("当前模型配置暂不可用，请先在「模型与工具」中选好模型后再选择目录。", "Finish configuring a model in Models & tools before selecting folders.")}</p>
     : <>
-      <p>{t("发送后，本机模型可按问题查阅所选目录。仅用于这一条消息，下次需要重新选择。简历需单独共享。", "The local model may inspect selected folders for this message. Select again for future requests. Resume access is separate.")}</p>
+      <p>
+        {isExternalModel
+          ? t(
+              `发送后，当前商业/云端模型（${binding.label}）可按问题查阅所选目录中的必要片段。仅用于这一条消息，下次需要重新勾选确认；简历仍需单独共享。`,
+              `After explicit consent below, ${binding.label} may inspect excerpts from selected folders for this message only. Resume access is separate.`,
+            )
+          : t("发送后，本机模型可按问题查阅所选目录。仅用于这一条消息，下次需要重新选择。简历需单独共享。", "The local model may inspect selected folders for this message. Select again for future requests. Resume access is separate.")}
+      </p>
       <label htmlFor={id + "-path"}>{t("本机项目目录的完整路径", "Full path to a local project folder")}</label>
       <div className="bm-turn-folder-path">
         <input id={id + "-path"} value={path} maxLength={2000} onChange={e => setPath(e.target.value)}
@@ -127,6 +142,12 @@ function FolderDialog({ picker, t }: Props) {
           </button>
         </li>;
       })}</ul>
+      {checked.length > 0 && isExternalModel && <label className="bm-turn-compute">
+        <input type="checkbox" checked={allowCloud} disabled={busy} onChange={e => setAllowCloud(e.currentTarget.checked)} />
+        <span>{t(`允许本轮将读取的项目片段发送给当前模型（${binding.label} · 云端）`, `Allow sending retrieved excerpts to ${binding.label} (cloud) for this turn`)}
+          <small>{t("仅针对这一条消息及当前选中的模型生效；不会授权其他云端模型或写入磁盘。", "Scoped strictly to this single message and selected model.")}</small>
+        </span>
+      </label>}
       {checked.length > 0 && <label className="bm-turn-compute">
         <input type="checkbox" checked={compute} disabled={busy} onChange={e => setCompute(e.currentTarget.checked)} />
         <span>{t("允许本轮创建临时计算工具", "Allow temporary calculation tools this turn")}
@@ -138,8 +159,8 @@ function FolderDialog({ picker, t }: Props) {
     </>}
     <footer>
       <button type="button" disabled={mutating} onClick={picker.close}>{t("取消", "Cancel")}</button>
-      {binding && <button type="button" disabled={busy || tooMany || Boolean(error && !items.length)}
-        onClick={() => { picker.select(checked, compute && checked.length > 0); picker.close(); }}>
+      {binding && <button type="button" disabled={busy || tooMany || needsCloudConsent || Boolean(error && !items.length)}
+        onClick={() => { picker.select(checked, compute && checked.length > 0, isExternalModel && allowCloud && checked.length > 0); picker.close(); }}>
         {checked.length ? t(`仅本轮使用 · ${checked.length}`, `Use for this turn · ${checked.length}`) : t("不附加目录", "Continue without folders")}
       </button>}
     </footer>

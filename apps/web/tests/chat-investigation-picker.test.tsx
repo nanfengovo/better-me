@@ -64,8 +64,24 @@ for (const companion of [true, false]) test((companion ? "companion" : "advisor"
   assert.equal(selected(), "false");
   const count = fixture.countLists();
   await open();
-  assert.equal(fixture.countLists(), count);
-  assert.match(doc.querySelector("dialog")!.textContent!, /切换至本机/);
+  assert.ok(fixture.countLists() > count);
+  assert.match(doc.querySelector("dialog")!.textContent!, /商业\/云端模型/);
+  await check();
+  const cloudConsent = doc.querySelector<HTMLInputElement>(".bm-turn-compute input")!;
+  assert.equal(cloudConsent.checked, false);
+  const cloudAccept = doc.querySelector<HTMLButtonElement>("dialog footer button:last-child")!;
+  assert.equal(cloudAccept.disabled, true, "folder selection alone cannot authorize an external model");
+  await flush(() => cloudConsent.click());
+  assert.equal(cloudAccept.disabled, false);
+  await accept();
+  assert.equal(selected(), "true");
+  assert.match(doc.querySelector(".bm-turn-sources")!.textContent!, /已授权当前云端模型/);
+  // Switching the destination must retire even a confirmed one-turn grant.
+  await flush(() => render("fixture-cloud-other"));
+  assert.equal(selected(), "false");
+  await open(); await check();
+  assert.equal(doc.querySelector<HTMLInputElement>(".bm-turn-compute input")!.checked, false);
+  assert.equal(doc.querySelector<HTMLButtonElement>("dialog footer button:last-child")!.disabled, true);
   await flush(() => render());
   await open(); await check();
   const compute = doc.querySelector<HTMLInputElement>(".bm-turn-compute input")!;
@@ -88,4 +104,46 @@ for (const companion of [true, false]) test((companion ? "companion" : "advisor"
   await flush(() => render("fixture-cloud"));
   await send("切换模型后重试");
   assert.equal(fixture.requests.length, 2, "local reply cannot be sent to another provider");
+});
+
+for (const companion of [true, false]) test((companion ? "companion" : "advisor") + " requires cloud consent and clears it after a single send", async t => {
+  const fixture = investigationFixture();
+  activatePrincipal(owner);
+  t.mock.method(globalThis, "fetch", fixture.fetch);
+  const doc = dom.document;
+  doc.body.innerHTML = '<div id="fixture"></div>';
+  const root = createRoot(doc.getElementById("fixture")!);
+  t.after(async () => { await flush(() => root.unmount()); activatePrincipal(undefined); dom.localStorage.clear(); });
+  const props = { llmConfig: { ...local, model: "fixture-cloud" }, workspaceKey, sendChat: fixture.sendChat };
+  const composer = companion ? h(AgentCompanion, { ...props, onOpenWorkspace() {}, onOpenAiConfig() {} }) :
+    h(AgentWorkspace, { ...props, resume: null, job: { title: "示例工程师", company: "示例企业", description: "示例岗位" }, onOpenConfig() {}, onNavigateToResume() {}, onApplyToResume() {} });
+  await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } }, composer)));
+  if (companion) await flush(() => doc.querySelector<HTMLButtonElement>('[aria-label="打开 Agent 伴侣"]')!.click());
+  const open = () => flush(() => doc.querySelector<HTMLButtonElement>(".bm-turn-sources button")!.click());
+  const check = () => flush(() => doc.querySelectorAll<HTMLInputElement>("dialog li input").forEach(input => input.click()));
+  const selected = () => doc.querySelector(".bm-turn-sources")?.getAttribute("data-selected");
+  const send = async (text: string) => {
+    const input = doc.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"], textarea.agent-chat-textarea')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    await flush(() => input.dispatchEvent(new dom.KeyboardEvent("keydown", { bubbles: true, key: "Enter" })));
+  };
+  await open(); await check();
+  const approve = doc.querySelector<HTMLButtonElement>("dialog footer button:last-child")!;
+  assert.equal(approve.disabled, true);
+  await flush(() => approve.click());
+  assert.equal(selected(), "false");
+  assert.equal(fixture.requests.length, 0);
+  await flush(() => doc.querySelector<HTMLInputElement>(".bm-turn-compute input")!.click());
+  assert.equal(approve.disabled, false);
+  await flush(() => approve.click());
+  await send("比较项目职责");
+  assert.equal(selected(), "false");
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(fixture.requests[0]!.context?.investigation?.allowExternalModel, true);
+  assert.equal(fixture.requests[0]!.context?.investigation?.messageId, fixture.requests[0]!.messages.at(-1)!.id);
+  await send("普通问题");
+  assert.equal(fixture.requests.length, 1, "protected history requires a clean conversation before another cloud dispatch");
 });

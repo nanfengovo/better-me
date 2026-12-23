@@ -1,0 +1,206 @@
+/**
+ * BetterMe unified A2UI surface styling & human-readable confirmation gate.
+ * Preserves the Tier-3 (`read_authorized`) manual approval barrier while
+ * replacing raw JSON dumps with a clean summary and collapsible raw payload.
+ */
+
+.bm-a2ui-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--ui-border, rgba(148, 163, 184, 0.28));
+  background: var(--ui-surface, #ffffff);
+  color: var(--ui-text, #0f172a);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.bm-a2ui-surface {
+  max-height: 32rem;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.bm-a2ui-surface[inert] {
+  opacity: 0.72;
+}
+
+.bm-a2ui-status {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ui-text-muted, #64748b);
+}
+
+.bm-a2ui-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  color: var(--ui-danger, #b91c1c);
+  background: color-mix(in srgb, var(--ui-danger, #ef4444) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-danger, #ef4444) 24%, transparent);
+}
+
+.bm-a2ui-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ui-border, rgba(148, 163, 184, 0.22));
+}
+
+.bm-a2ui-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.bm-a2ui-confirm-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ui-text, #0f172a);
+}
+
+.bm-a2ui-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ui-accent, #0f766e);
+  background: color-mix(in srgb, var(--ui-accent, #0f766e) 11%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-accent, #0f766e) 26%, transparent);
+}
+
+.bm-a2ui-summary-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bm-a2ui-summary-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  background: var(--ui-surface-soft, rgba(148, 163, 184, 0.1));
+  border: 1px solid color-mix(in srgb, var(--ui-border, #cbd5e1) 72%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.bm-a2ui-summary-chip strong {
+  font-weight: 600;
+  color: var(--ui-text-secondary, #475569);
+}
+
+.bm-a2ui-raw-details {
+  font-size: 12px;
+  color: var(--ui-text-muted, #64748b);
+}
+
+.bm-a2ui-raw-details summary {
+  cursor: pointer;
+  user-select: none;
+  padding-block: 2px;
+}
+
+.bm-a2ui-raw-details pre {
+  margin: 6px 0 0;
+  padding: 10px;
+  max-height: 12rem;
+  overflow: auto;
+  border-radius: 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--ui-text-secondary, #334155);
+  background: var(--ui-surface-soft, rgba(15, 23, 42, 0.04));
+  border: 1px solid var(--ui-border, rgba(148, 163, 184, 0.2));
+}
+
+.bm-a2ui-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bm-a2ui-btn-primary,
+.bm-a2ui-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), opacity 140ms ease, background-color 140ms ease;
+}
+
+.bm-a2ui-btn-primary {
+  border: 0;
+  color: #ffffff;
+  background: var(--ui-accent, #0f766e);
+}
+
+.bm-a2ui-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.bm-a2ui-btn-ghost {
+  border: 1px solid var(--ui-border, rgba(148, 163, 184, 0.3));
+  color: var(--ui-text-secondary, #475569);
+  background: transparent;
+}
+
+.bm-a2ui-btn-ghost:hover:not(:disabled) {
+  background: var(--ui-surface-soft, rgba(148, 163, 184, 0.1));
+}
+
+.bm-a2ui-btn-primary:disabled,
+.bm-a2ui-btn-ghost:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.bm-a2ui-btn-primary:active:not(:disabled),
+.bm-a2ui-btn-ghost:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.bm-a2ui-user-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bm-a2ui-btn-primary,
+  .bm-a2ui-btn-ghost {
+    transition: none;
+  }
+}

@@ -164,7 +164,7 @@ export interface AgentMessageMeta {
   model: string;
   source: AgentResponseSource;
   status: AgentResponseStatus;
-  completeness?: "complete" | "truncated" | "empty";
+  completeness?: "complete" | "partial" | "truncated" | "empty";
   observedAt: string;
   finishReason?: string;
   taskId?: string;
@@ -189,6 +189,9 @@ export interface ChatMessage {
   /** Local-only marker. A user can also write the literal text "A2UI". */
   submittedA2ui?: true;
   actions?: AgentActionCard[];
+  blocks?: import("@better-me/agent-contracts").ReplyUiBlock[];
+  documentOrder?: import("@better-me/agent-contracts").ReplyDocumentOrder;
+  documentFailure?: import("@better-me/agent-contracts").ReplyDocumentFailure;
   createdAt?: string;
   meta?: AgentMessageMeta;
 }
@@ -235,7 +238,7 @@ export function continuedAction(messages: readonly ChatMessage[], cardKey: strin
 
 /** Preserve every authorized historical image; the task transports exact bytes as image parts. */
 export function chatMessagesForRequest(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map(({ phoneCollectionSessionId: _localPhoneSession, submittedA2ui: _localSubmission, ...message }) => {
+  return messages.map(({ phoneCollectionSessionId: _localPhoneSession, submittedA2ui: _localSubmission, blocks: _presentation, ...message }) => {
     // Only the UI journal contains redacted form slots, never the Host protocol.
     if (message.actions?.some(action => action.type === "a2ui" && !action.messages)) {
       message.actions = message.actions.filter(action => action.type !== "a2ui" || action.messages);

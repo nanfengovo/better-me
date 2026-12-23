@@ -14,6 +14,62 @@ interface Props {
   t: TranslateFn;
 }
 
+export interface A2uiSummaryItem {
+  label: string;
+  value: string;
+}
+
+function formatSummaryValue(value: unknown): string {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (typeof value === "number" || typeof value === "string") {
+    const text = String(value);
+    return text.length > 80 ? `${text.slice(0, 79)}…` : text;
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, 5).map(formatSummaryValue).join("、") + (value.length > 5 ? ` (+${value.length - 5})` : "");
+  }
+  if (typeof value === "object") {
+    const count = Object.keys(value).length;
+    return `{${count}}`;
+  }
+  return String(value);
+}
+
+/** Extracts human-readable key/value summaries from a pending A2UI submission. */
+export function summarizeA2uiPending(pending: A2uiSubmission, t: TranslateFn): A2uiSummaryItem[] {
+  const items: A2uiSummaryItem[] = [];
+  for (const msg of pending.messages) {
+    if (msg.action && typeof msg.action === "object") {
+      const action = msg.action as Record<string, unknown>;
+      if (typeof action.name === "string" && action.name) {
+        items.push({ label: t("操作", "Action"), value: action.name });
+      }
+      if (action.context && typeof action.context === "object" && !Array.isArray(action.context)) {
+        for (const [k, v] of Object.entries(action.context as Record<string, unknown>).slice(0, 6)) {
+          items.push({ label: k, value: formatSummaryValue(v) });
+        }
+      }
+    } else if (msg.callAgentFunction && typeof msg.callAgentFunction === "object") {
+      const call = msg.callAgentFunction as Record<string, unknown>;
+      const fn = call.callFunction as Record<string, unknown> | undefined;
+      if (fn && typeof fn["@call"] === "string") {
+        items.push({ label: t("调用只读函数", "Read-only call"), value: fn["@call"] });
+      }
+    }
+  }
+  const surfaces = pending.a2uiRendererDataModel?.surfaces;
+  if (surfaces && typeof surfaces === "object") {
+    for (const model of Object.values(surfaces)) {
+      if (!model || typeof model !== "object") continue;
+      for (const [k, v] of Object.entries(model as Record<string, unknown>).slice(0, 8)) {
+        items.push({ label: k, value: formatSummaryValue(v) });
+      }
+    }
+  }
+  return items.slice(0, 10);
+}
+
 export default function AgentA2ui({ taskId, messages, replyId, actionIndex, active, submit, t }: Props) {
   const serialized = JSON.stringify(messages);
   const root = useRef<HTMLDivElement>(null);
@@ -122,17 +178,54 @@ export default function AgentA2ui({ taskId, messages, replyId, actionIndex, acti
     finally { lock.current = false; setBusy(false); }
   }
 
-  return <section className="min-w-0 space-y-3 rounded-xl border border-current/15 p-3" aria-label={t("交互界面", "Interactive content")}>
-    <div ref={root} inert={!enabled || Boolean(pending)} className="max-h-[32rem] space-y-2 overflow-auto" />
-    {failed && <p role="alert">{t("交互数据未能通过校验或发送，请重新生成。", "Could not validate or send this interaction. Generate it again.")}</p>}
-    {closed && !pending && !failed && <p role="status">{t("交互已结束", "Interaction closed")}</p>}
-    {pending && active && submit && <div className="space-y-2 border-t border-current/15 pt-2">
-      <p>{t("请核对将发送给当前 Agent 的数据", "Review what will be sent to this Agent")}</p>
-      <pre dir="ltr" className="max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify({
-        messages: pending.messages, a2uiRendererDataModel: pending.a2uiRendererDataModel,
-      }, null, 2)}</pre>
-      <button type="button" className="rounded-lg bg-blue-600 px-3 py-2 text-white" disabled={!enabled} onClick={confirm}>{t("确认发送", "Confirm and send")}</button>
-      <button type="button" className="px-3 py-2" disabled={busy} onClick={cancel}>{t("取消", "Cancel")}</button>
-    </div>}
-  </section>;
+  const summaryItems = pending ? summarizeA2uiPending(pending, t) : [];
+
+  return (
+    <section className="bm-a2ui-card" aria-label={t("交互界面", "Interactive content")}>
+      <div ref={root} inert={!enabled || Boolean(pending)} className="bm-a2ui-surface" />
+      {failed && (
+        <p role="alert" className="bm-a2ui-error">
+          {t("交互数据未能通过校验或发送，请重新生成。", "Could not validate or send this interaction. Generate it again.")}
+        </p>
+      )}
+      {closed && !pending && !failed && (
+        <p role="status" className="bm-a2ui-status">{t("交互已结束", "Interaction closed")}</p>
+      )}
+      {sent && !pending && !failed && (
+        <p role="status" className="bm-a2ui-status">{t("✓ 已提交给当前 Agent", "✓ Submitted to this Agent")}</p>
+      )}
+      {pending && active && submit && (
+        <div className="bm-a2ui-confirm" data-testid="a2ui-confirm-panel">
+          <div className="bm-a2ui-confirm-head">
+            <p className="bm-a2ui-confirm-title">{t("核对并发送给当前 Agent", "Review and send to this Agent")}</p>
+            <span className="bm-a2ui-tier-badge">{t("三级授权确认", "Authorized submit")}</span>
+          </div>
+          {summaryItems.length > 0 && (
+            <ul className="bm-a2ui-summary-list" aria-label={t("提交摘要", "Submission summary")}>
+              {summaryItems.map((item, idx) => (
+                <li key={`${item.label}-${idx}`} className="bm-a2ui-summary-chip">
+                  <strong>{item.label}</strong>
+                  <span>{item.value}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <details className="bm-a2ui-raw-details">
+            <summary>{t("查看原始请求数据", "View raw request payload")}</summary>
+            <pre dir="ltr">{JSON.stringify({
+              messages: pending.messages, a2uiRendererDataModel: pending.a2uiRendererDataModel,
+            }, null, 2)}</pre>
+          </details>
+          <div className="bm-a2ui-actions">
+            <button type="button" className="bm-a2ui-btn-primary" disabled={!enabled} onClick={confirm}>
+              {t("确认发送", "Confirm and send")}
+            </button>
+            <button type="button" className="bm-a2ui-btn-ghost" disabled={busy} onClick={cancel}>
+              {t("取消", "Cancel")}
+            </button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }

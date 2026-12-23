@@ -13,6 +13,9 @@ export async function observeTaskAgUi(
   const decoder = new TextDecoder();
   let buffer = "";
   let cursor = progress?.after ?? 0;
+  let stateRevision = 0;
+  let stateCursor = -1;
+  let previousState = "";
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -54,6 +57,14 @@ export async function observeTaskAgUi(
         if (raw === undefined) continue;
         const state = TaskAgUiProjectionSchema.parse(raw);
         if (state.taskId !== id) throw Error("ag_ui_wrong_task");
+        if (state.revision < stateRevision || state.cursor < stateCursor) continue;
+        // Phone observation can change counters without advancing the task revision/cursor.
+        const serialized = JSON.stringify(state);
+        if (serialized === previousState) continue;
+        if (state.presentation && state.presentation.sequence > state.cursor) throw Error("ag_ui_invalid_presentation_receipt");
+        stateRevision = state.revision;
+        stateCursor = state.cursor;
+        previousState = serialized;
         assertCurrent();
         await onState(state);
       }

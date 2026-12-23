@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { RefactorBindingSchema } from "./refactor-plan-source";
 import {
+  ReplyDocumentBlocksSchema, ReplyDocumentOrderSchema, ReplyDocumentFailureSchema,
   A2uiCardSchema,
   AgentActionTypeSchema,
   AgentExecutionSummarySchema,
@@ -69,6 +70,8 @@ export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
   submittedA2ui: z.literal(true).optional(),
   interviewBriefing: InterviewBriefingRefSchema.optional(),
   requestedAction: AgentActionTypeSchema.optional(),
+  blocks: ReplyDocumentBlocksSchema.optional(),
+  documentOrder:ReplyDocumentOrderSchema.optional(),documentFailure:ReplyDocumentFailureSchema.optional(),
   attachments: z.array(RecoveryImageSchema).optional(), references: z.array(RecoveryReferenceSchema).optional(),
   actions: z.array(z.union([A2uiCardSchema, z.object({ type: z.literal("a2ui") }).strict(), VisualArtifactCardSchema, ResumeShareRequestCardSchema, z.object({ type: z.enum(["company_card", "resume_proposal", "job_match", "interview_defense", "badge_3d", "clarification_bundle", "next_steps", "strategy_briefing", "resume_refactor_plan"]),
     targetRef: ResumeProposalTargetSchema.optional(), sourceVerified: z.boolean().optional(),
@@ -97,7 +100,7 @@ export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
     model: z.string(),
     source: z.enum(["agent-host", "browser-direct"]),
     status: z.enum(["ready", "fallback", "error", "truncated"]),
-    completeness: z.enum(["complete", "truncated", "empty"]).optional(),
+    completeness: z.enum(["complete", "partial", "truncated", "empty"]).optional(),
     observedAt: z.string(),
     finishReason: z.string().optional(),
     warning: z.string().optional(),

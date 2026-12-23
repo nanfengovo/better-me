@@ -369,10 +369,10 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     if (params.responseContract === "employer_discovery_v1" && !supportsEmployerDiscoveryRuntime(binding)) {
       throw new FreeChatTaskError("发现雇主需要关闭模型工具。当前 Antigravity 连接无法保证这一点，请改选纯文本模型。", "employer_discovery_text_only");
     }
-    if ((params.context?.investigation && (binding.location !== "local" || context?.investigation?.messageId !== latest.id ||
+    if ((params.context?.investigation && ((binding.location !== "local" && context?.investigation?.allowExternalModel !== true) || context?.investigation?.messageId !== latest.id ||
           params.responseContract || params.handoffTaskId || submission || params.clarificationReplyTo)) ||
         ((binding.location !== "local" || params.handoffTaskId) && params.messages.some(message => message.meta?.localInvestigation))) {
-      throw new FreeChatTaskError("本机调查资料仅限本轮本地模型。切换模型时请新建空白对话。", "local_investigation_scope_changed");
+      throw new FreeChatTaskError("目录调查资料仅限本轮明确授权的模型。含受保护回复时，请新建空白对话再使用云端模型。", "local_investigation_scope_changed");
     }
     if (context?.investigation && (latest.attachments?.length || latest.requestedAction)) {
       throw new FreeChatTaskError("目录调查暂时只支持文字。请将其他操作、图片和项目目录分开发送。", "investigation_text_required");

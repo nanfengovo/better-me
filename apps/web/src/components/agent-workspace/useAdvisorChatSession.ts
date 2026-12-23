@@ -375,11 +375,13 @@ export function useAdvisorChatSession({
       return true;
     }
 
-    if (messages.some(item => item.meta?.localInvestigation) && !investigation.binding) {
-      setChatNotice(t("本对话含本机调查回复。请新建空白对话再使用其他模型。", "Start a fresh chat before switching models. This conversation includes local-only findings."));
+    if (messages.some(item => item.meta?.localInvestigation) && (!investigation.binding || investigation.isExternalModel)) {
+      setChatNotice(t("本对话含受保护的目录调查回复。继续使用云端模型或切换模型，请新建空白对话并按需重新授权。", "Start a fresh chat before continuing with a cloud model or switching models. Protected folder findings require fresh authorization."));
       return false;
     }
-    const turnSources = includeFolders ? investigationForMessage(userMsg.id, investigation.selected, investigation.allowComputation) : undefined;
+    const turnSources = includeFolders
+      ? investigationForMessage(userMsg.id, investigation.selected, investigation.allowComputation, investigation.allowExternalModel)
+      : undefined;
     investigation.clear();
     const controller = new AbortController();
     chatAbortRef.current = controller;

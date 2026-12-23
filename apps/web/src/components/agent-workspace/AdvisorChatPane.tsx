@@ -20,6 +20,7 @@ import { AgentActiveJobHeader } from "./AgentActiveJobHeader";
 import { AgentJdDetailsView } from "./AgentJdDetailsView";
 import { AgentEmptyPromptCards } from "./AgentEmptyPromptCards";
 import { AdvisorChatMessageRow, type AdvisorChatRowCallbacks } from "./AdvisorChatMessageRow";
+import { LiveStreamingReplyPreview } from "./LiveStreamingReplyPreview";
 import { ContextLengthHintBar, ConversationThreadSwitcher } from "./ConversationThreadSwitcher";
 import type { ChatThreadSnapshot } from "../../lib/advisor-recovery";
 import type { ProposalReviewStateMap } from "./ProposalReviewPrimitive";
@@ -452,13 +453,13 @@ export function AdvisorChatPane({
                     effort={activeEffort}
                     fallbackStatusText={t("Agent 正在结合当前岗位与本次授权内容思考…", "Agent is considering the current job and the context you shared…")}
                   />
-                  {liveExecutionState?.previewHasText && (
-                    <div className="mt-2 whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-sm" aria-live="off" data-testid="advisor-live-reply">
-                      {liveExecutionState.provisionalProse && (
-                        <span className="mb-1 block text-xs opacity-70">{t("回复生成中 · 待校验", "Generating · not yet verified")}</span>
-                      )}
-                      {liveExecutionState.streamingPreviewText}
-                    </div>
+                  {liveExecutionState && (
+                    <LiveStreamingReplyPreview
+                      variant="advisor"
+                      state={liveExecutionState}
+                      isDark={isDark}
+                      t={t}
+                    />
                   )}
                 </div>
               )}

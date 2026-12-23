@@ -40,17 +40,9 @@ import { AgentReplyActionsCard, type ResumeProposalDecisionState } from "./Agent
 import { ProactiveImportIntakeCard } from "./ProactiveImportIntakeCard";
 import type { StrategyBriefingData } from "./StrategyBriefingCanvas";
 import { AgentCompanionReply, CHAT_GUIDES } from "./companion-helpers";
+import { LiveStreamingReplyPreview } from "./LiveStreamingReplyPreview";
 
 const HISTORY_PAGE_SIZE = 40;
-
-const CompletedPreviewBlocks = memo(function CompletedPreviewBlocks({ blocks }: { blocks?: readonly string[] }) {
-  return blocks?.map((text, index) => (
-    <span
-      key={index}
-      className={text.endsWith("\n") && (!index || blocks[index - 1]!.endsWith("\n")) ? "agent-companion-preview-lines" : undefined}
-    >{text}</span>
-  ));
-});
 
 export interface AgentCompanionThreadProps {
   chatThreadRef: RefObject<HTMLDivElement | null>;
@@ -212,7 +204,13 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
     <article className={`agent-companion-chat-message ${message.role === "user" ? "is-user" : "is-assistant"}`}>
       {message.role === "user" ? (
         <>
-          {message.content && <p className="agent-companion-chat-user-text">{message.content}</p>}
+          {message.content && (
+            message.submittedA2ui || message.content === "A2UI" ? (
+              <p className="bm-a2ui-user-pill">✓ {t("已提交交互选择", "Submitted interactive choice")}</p>
+            ) : (
+              <p className="agent-companion-chat-user-text">{message.content}</p>
+            )
+          )}
           {message.attachments?.length ? (
             <div className="agent-companion-chat-sent-images">
               {message.attachments.map((attachment, index) => (
@@ -275,18 +273,30 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
           ) : isTypingThisReply ? (
             <AgentCompanionReply
               content={displayContent}
+              blocks={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.blocks : undefined}
+              documentOrder={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.documentOrder : undefined}
+              documentFailure={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.documentFailure : undefined}
               animate
               isDark={isDark}
               skipLabel={t("显示完整回复", "Show full reply")}
               messageId={message.id}
+              scopeKey={rootScopeKey}
+              onQuickPrompt={isCurrent && !chatLoading && !recoveringReply ? (prompt) => void onSendChat(prompt) : undefined}
+              interactiveDisabled={chatLoading || recoveringReply}
               onComplete={onFinishTyping}
               onProgress={onTypingProgress}
             />
           ) : (
             <AgentMarkdownRenderer
               content={displayContent}
+              replyBlocks={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.blocks : undefined}
+              documentOrder={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.documentOrder : undefined}
+              documentFailure={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.documentFailure : undefined}
               isDark={isDark}
               replyId={message.meta?.localInvestigation || message.id.startsWith("companion-error-") ? undefined : message.id}
+              scopeKey={rootScopeKey}
+              onQuickPrompt={isCurrent && !chatLoading && !recoveringReply ? (prompt) => void onSendChat(prompt) : undefined}
+              interactiveDisabled={chatLoading || recoveringReply}
             />
           )}
           {message.phoneCollectionSessionId && <PhoneJobSearchLink sessionId={message.phoneCollectionSessionId} t={t} />}
@@ -659,23 +669,13 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
                 : t("正在生成回复…", "Generating a reply…")
             }
           />}
-          {liveExecutionState && (liveExecutionState.previewHasText ?? Boolean(liveExecutionState.streamingPreviewText.trim())) && (
-            <div className="agent-companion-chat-message is-assistant is-streaming-preview" data-testid="agent-companion-live-stream">
-              <p className="agent-companion-chat-typewriter">
-                {liveExecutionState.provisionalProse ? (
-                  <>
-                    <span className="block text-xs opacity-70">{t("回复生成中 · 待校验", "Generating · not yet verified")}</span>
-                    <span className="whitespace-pre-wrap break-words">{liveExecutionState.streamingPreviewText}</span>
-                  </>
-                ) : (
-                  <>
-                    <CompletedPreviewBlocks blocks={liveExecutionState.previewBlocks} />
-                    {liveExecutionState.previewTail ?? liveExecutionState.streamingPreviewText}
-                  </>
-                )}
-                <span className="agent-companion-typewriter-caret" aria-hidden="true" />
-              </p>
-            </div>
+          {liveExecutionState && (
+            <LiveStreamingReplyPreview
+              variant="companion"
+              state={liveExecutionState}
+              isDark={isDark}
+              t={t}
+            />
           )}
         </div>
       )}

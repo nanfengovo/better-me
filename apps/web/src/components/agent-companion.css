@@ -473,7 +473,7 @@
 .agent-companion-stopped-run { margin: 0; }
 .agent-companion-run-usage { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 9px 8px; }
 .agent-companion-run-trace p { padding: 0 9px 8px; margin: 0; }
-.agent-companion-chat-message .agent-markdown-content { font-size: 12px; line-height: 1.64; color: var(--ui-text); }
+.agent-companion-chat-message .agent-markdown-content { font-size: 13px; line-height: 1.66; color: var(--ui-text); }
 .agent-companion-chat-message .agent-markdown-content > :first-child { margin-top: 0; }
 .agent-companion-chat-message .agent-markdown-content > :last-child { margin-bottom: 0; }
 .agent-companion-chat-message .agent-markdown-content :is(code, pre) { font-family: var(--bm-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-variant-numeric: tabular-nums; }

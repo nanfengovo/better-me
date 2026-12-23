@@ -14,7 +14,12 @@ export type InvestigationScope = { workspaceKey: string; rootScopeKey: string };
 export const folderKey = (row: InvestigationFolder) => JSON.stringify([row.sessionId, row.grantId, row.revision]);
 
 /** Grant references are turn-bound. Never place a folder path or a project transcript in a chat request. */
-export function investigationForMessage(messageId: string, folders: readonly InvestigationFolder[], allowComputation = false): ChatInvestigation | undefined {
+export function investigationForMessage(
+  messageId: string,
+  folders: readonly InvestigationFolder[],
+  allowComputation = false,
+  allowExternalModel = false,
+): ChatInvestigation | undefined {
   if (!folders.length) return;
   const projects = new Map<string, ChatInvestigation["projects"][number]>();
   for (const { sessionId, revision, grantId, selectable } of folders) {
@@ -23,13 +28,24 @@ export function investigationForMessage(messageId: string, folders: readonly Inv
     if (!entry.grantIds.includes(grantId)) entry.grantIds.push(grantId);
     projects.set(sessionId, entry);
   }
-  return { messageId, projects: [...projects.values()], ...(allowComputation ? { allowComputation: true } : {}) };
+  return {
+    messageId,
+    projects: [...projects.values()],
+    ...(allowComputation ? { allowComputation: true } : {}),
+    ...(allowExternalModel ? { allowExternalModel: true } : {}),
+  };
 }
 
 export function localInvestigationBinding(runtime: UnderstandingRuntime, preferredRuntimeId?: string) {
   try {
     const binding = careerRuntimeBinding(runtime, preferredRuntimeId);
     return binding.location === "local" ? binding : undefined;
+  } catch { return undefined; }
+}
+
+export function investigationBinding(runtime: UnderstandingRuntime, preferredRuntimeId?: string) {
+  try {
+    return careerRuntimeBinding(runtime, preferredRuntimeId);
   } catch { return undefined; }
 }
 
@@ -46,7 +62,7 @@ export async function listInvestigationFolders(scope: InvestigationScope, signal
 /** This dedicated project container shares the current thread's budget. No project turn is started. */
 export async function grantInvestigationFolder(scope: InvestigationScope, binding: CareerRuntimeBinding, path: string, signal: AbortSignal) {
   const lease = captureIdentityLease();
-  if (binding.location !== "local" || !lease.ownerId) throw new IdentityBoundaryError();
+  if (!lease.ownerId) throw new IdentityBoundaryError();
   const key = await sha256Json([scope.rootScopeKey, scope.workspaceKey]);
   lease.assert();
   const before = await projects.create({

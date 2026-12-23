@@ -121,29 +121,43 @@ export function toTypewriterPreview(markdown: string): string {
     .trim();
 }
 
+const RICH_FENCE_RE = /^```(?:bm-ui|betterme-ui|reply-ui|mermaid)(?:\s|$)/im;
+
 export function AgentCompanionReply({
   content,
+  blocks, documentOrder, documentFailure,
   animate,
   isDark,
   skipLabel,
   messageId,
+  scopeKey,
+  onQuickPrompt,
+  interactiveDisabled,
   onComplete,
   onProgress,
 }: {
   content: string;
+  blocks?: ChatMessage["blocks"];
+  documentOrder?: ChatMessage["documentOrder"];
+  documentFailure?: ChatMessage["documentFailure"];
   animate: boolean;
   isDark: boolean;
   skipLabel: string;
   messageId: string;
+  scopeKey?: string;
+  onQuickPrompt?: (prompt: string) => void;
+  interactiveDisabled?: boolean;
   onComplete: (messageId: string) => void;
   onProgress: () => void;
 }) {
   const reducedMotion = usePrefersReducedMotion();
-  const preview = useMemo(() => animate && !reducedMotion ? toTypewriterPreview(content) : "", [animate, content, reducedMotion]);
-  const [visibleText, setVisibleText] = useState(() => (animate && !reducedMotion ? "" : preview));
+  const hasRichBlock = useMemo(() => RICH_FENCE_RE.test(content), [content]);
+  const skipAnimation = !animate || reducedMotion || hasRichBlock || Boolean(blocks?.length || documentOrder?.length || documentFailure);
+  const preview = useMemo(() => (!skipAnimation ? toTypewriterPreview(content) : ""), [content, skipAnimation]);
+  const [visibleText, setVisibleText] = useState(() => (!skipAnimation ? "" : preview));
 
   useEffect(() => {
-    if (!animate || reducedMotion) {
+    if (skipAnimation) {
       setVisibleText(preview);
       if (animate) onComplete(messageId);
       return;
@@ -173,9 +187,9 @@ export function AgentCompanionReply({
 
     timer = window.setTimeout(revealNext, 20);
     return () => window.clearTimeout(timer);
-  }, [animate, messageId, onComplete, onProgress, preview, reducedMotion]);
+  }, [animate, messageId, onComplete, onProgress, preview, skipAnimation]);
 
-  if (animate && !reducedMotion && visibleText !== preview) {
+  if (!skipAnimation && visibleText !== preview) {
     return (
       <div className="agent-companion-chat-typing" data-testid="agent-companion-typewriter">
         <span className="agent-companion-sr-only" aria-live="polite" aria-atomic="true">{content}</span>
@@ -190,7 +204,17 @@ export function AgentCompanionReply({
     );
   }
 
-  return <AgentMarkdownRenderer content={content} isDark={isDark} />;
+  return (
+    <AgentMarkdownRenderer
+      content={content}
+      replyBlocks={blocks} documentOrder={documentOrder} documentFailure={documentFailure}
+      isDark={isDark}
+      replyId={messageId}
+      scopeKey={scopeKey}
+      onQuickPrompt={onQuickPrompt}
+      interactiveDisabled={interactiveDisabled}
+    />
+  );
 }
 
 export function hydrateSavedCompanionMessages(data: AgentSnapshot["data"]): ChatMessage[] {
@@ -219,6 +243,9 @@ export function mapFreeChatTaskMessages(task: FreeChatTask, includeCompleteness 
     id: msg.id,
     role: msg.role,
     content: msg.content,
+    ...(msg.role === "assistant" && msg.documentOrder ? {documentOrder:msg.documentOrder} : {}),
+    ...(msg.role === "assistant" && msg.documentFailure ? {documentFailure:msg.documentFailure} : {}),
+    ...(msg.role === "assistant" && msg.blocks?.length ? { blocks: msg.blocks } : {}),
     ...(msg.role === "user" && msg.a2ui ? { submittedA2ui: true as const } : {}),
     ...(msg.actions?.length ? { actions: msg.actions.map(action =>
       action.type === "a2ui" && (msg.id !== latest || index !== messages.length - 1 ||
@@ -239,7 +266,7 @@ export function mapFreeChatTaskMessages(task: FreeChatTask, includeCompleteness 
             source: "agent-host",
             status: msg.meta?.status ?? "ready",
             observedAt: msg.meta?.observedAt ?? task.updatedAt,
-            ...(includeCompleteness && msg.meta?.completeness ? { completeness: msg.meta.completeness } : {}),
+            ...((includeCompleteness || msg.documentFailure) && msg.meta?.completeness ? { completeness: msg.meta.completeness } : {}),
             ...(includeCompleteness && msg.meta?.finishReason ? { finishReason: msg.meta.finishReason } : {}),
             ...(includeCompleteness && msg.meta?.warning ? { warning: msg.meta.warning } : {}),
             ...(msg.meta?.effort ? { effort: msg.meta.effort } : {}),
@@ -259,7 +286,7 @@ export function mergeFreeChatTaskMessages(task: FreeChatTask, visible: ChatMessa
     const previous = byId.get(message.id);
     // Equal text does not imply equal cards. The local journal may hold only
     // redacted slots or, in older versions, omit those actions entirely.
-    if (message.meta?.localInvestigation || previous?.a2ui || previous?.submittedA2ui !== message.submittedA2ui ||
+    if (message.documentOrder || previous?.documentOrder || message.documentFailure || previous?.documentFailure || message.blocks?.length || previous?.blocks?.length || message.meta?.localInvestigation || previous?.a2ui || previous?.submittedA2ui !== message.submittedA2ui ||
         message.actions?.some(action => action.type === "a2ui") || previous?.actions?.some(action => action.type === "a2ui")) return message;
     if (previous?.interviewBriefing || message.interviewBriefing || previous?.requestedAction !== message.requestedAction) return message;
     return previous?.content === message.content && previous.role === message.role ? previous : message;

@@ -143,7 +143,7 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
     warning: t("这条回复没有可验证的模型来源信息。", "This reply has no verifiable model provenance."),
   };
   const awaitingInput = safeMeta.status === "ready" && safeMeta.runTrace?.activity?.at(-1)?.assessment === "needs_input";
-  const statusText = awaitingInput ? t("等待你的回应", "Waiting for your input") : statusLabel(safeMeta.status, t);
+  const statusText = safeMeta.completeness === "partial" ? t("部分交付", "Partially delivered") : awaitingInput ? t("等待你的回应", "Waiting for your input") : statusLabel(safeMeta.status, t);
   const statusIcon = awaitingInput ? <Clock aria-hidden="true" /> : safeMeta.status === "ready"
     ? <CheckCircle2 aria-hidden="true" />
     : safeMeta.status === "fallback"

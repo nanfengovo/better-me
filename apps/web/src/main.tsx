@@ -25,6 +25,8 @@ import "./components/scroll-perf.css";
 import "./design-system/tokens.css";
 import "./design-system/primitives.css";
 import "./styles/global-mobile.css";
+import "./components/agent-workspace/reply-document.css";
+import "./components/agent-workspace/agent-a2ui.css";
 
 let resolvedAppComponent: typeof import("./App").App | null = null;
 let pendingAppImport: Promise<{ default: typeof import("./App").App }> | null = null;

@@ -177,7 +177,13 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
         >
           {msg.role === "user" ? (
             <>
-              {msg.content && <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.content}</p>}
+              {msg.content && (
+                msg.submittedA2ui || msg.content === "A2UI" ? (
+                  <p className="bm-a2ui-user-pill">✓ {t("已提交交互选择", "Submitted interactive choice")}</p>
+                ) : (
+                  <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.content}</p>
+                )
+              )}
               <SentChatAnnotations references={msg.references} t={t} />
               {msg.references?.filter(reference => reference.type === "resume_text").map((reference, index) => (
                 <div key={`${msg.id}-reference-${index}`} className="mt-2 max-w-full rounded-xl border border-white/20 bg-black/10 p-2.5 text-[11px]">
@@ -267,7 +273,23 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
               {legacyCard ? (
                 <LegacyAgentCardOutput kind={legacyCard} source={msg.content} shared={shareResumeEnabled} pending={chatLoading} t={t}
                   retry={isLastAssistant ? prompt => void callbacksRef.current?.handleSendMessage(prompt) : undefined} />
-              ) : <AgentMarkdownRenderer content={displayContent} isDark={isDark} replyId={msg.role === "assistant" && !msg.meta?.localInvestigation ? msg.id : undefined} />}
+              ) : (
+                <AgentMarkdownRenderer
+                  content={displayContent}
+                  replyBlocks={msg.role === "assistant" && msg.meta?.source === "agent-host" && msg.meta.status === "ready" ? msg.blocks : undefined}
+              documentOrder={msg.meta?.source === "agent-host" && msg.meta.status === "ready" ? msg.documentOrder : undefined}
+              documentFailure={msg.meta?.source === "agent-host" && msg.meta.status === "ready" ? msg.documentFailure : undefined}
+                  isDark={isDark}
+                  replyId={msg.role === "assistant" && !msg.meta?.localInvestigation ? msg.id : undefined}
+                  scopeKey={callbacksRef.current?.rootScopeKey}
+                  onQuickPrompt={
+                    isLastAssistant && !chatLoading
+                      ? (prompt) => void callbacksRef.current?.handleSendMessage(prompt)
+                      : undefined
+                  }
+                  interactiveDisabled={chatLoading}
+                />
+              )}
               {msg.phoneCollectionSessionId && <PhoneJobSearchLink sessionId={msg.phoneCollectionSessionId} t={t} />}
             </>
           )}

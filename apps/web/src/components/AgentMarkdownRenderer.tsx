@@ -1,20 +1,58 @@
 /** @jsxRuntime automatic */
-import { memo, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, Copy, Terminal, Shield, Sparkles } from "lucide-react";
+import { useReplyBlockStates } from "../lib/reply-block-state";
+import { currentPrincipal, identityGenerationSnapshot, subscribeIdentityChange } from "../lib/identity";
+import { createContext, useContext, memo, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Check, Copy, Terminal, Sparkles } from "lucide-react";
+import { deriveReplyBlockId, isReplyUiFenceLang, REPLY_DOCUMENT_VERSION, validateReplyDocumentOrder, resolveReplyDataReference, type ReplyDocumentOrder, type ReplyDocumentFailure, type ReplyUiBlock } from "@better-me/agent-contracts";
 import { normalizeDisplayMarkdown } from "../lib/clarification-normalize";
 import { AgentMermaidDiagram } from "./AgentMermaidDiagram";
+import { ReplyDocumentBlock } from "./agent-workspace/ReplyDocumentBlock";
+
+type InlineDatum = ReturnType<typeof resolveReplyDataReference>;
+const InlineData = createContext<readonly InlineDatum[]>([]);
+function DataText({text}:{text:string}) {
+  const values=useContext(InlineData);
+  if (!values.length) return <>{text}</>;
+  return <>{text.split(/(\uE000\d+\uE001)/u).map((token,index)=>{
+    if(!/^\uE000\d+\uE001$/u.test(token))return token;
+    const datum=values[Number(token.slice(1,-1))];
+    return datum?<output key={index} data-reference-status={datum.status}>{datum.display}</output>:null;
+  })}</>;
+}
+function renderDataText(text:string) { return text.includes("\uE000") ? <DataText text={text}/> : text; }
 
 interface AgentMarkdownRendererProps {
   content: string;
+  replyBlocks?: readonly ReplyUiBlock[];
+  documentOrder?: ReplyDocumentOrder;
+  documentFailure?: ReplyDocumentFailure;
   isDark?: boolean;
   replyId?: string;
+  scopeKey?: string;
+  onQuickPrompt?: (prompt: string) => void;
+  interactiveDisabled?: boolean;
+  verificationState?: "provisional" | "verified" | "failed";
 }
 
 /**
- * High-Tech Markdown renderer designed specifically for Career Copilot responses.
- * Highlights standards, bold technical terms, interview strategies, and code snippets.
+ * Editorial-grade Markdown renderer with inline ReplyDocument v1.0 blocks,
+ * isolated Mermaid diagrams, and streaming-safe frozen block memoization.
  */
-export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({ content, isDark = true, replyId }: AgentMarkdownRendererProps) {
+export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({
+  content,
+  replyBlocks,
+  documentOrder,
+  documentFailure,
+  isDark = true,
+  replyId,
+  scopeKey,
+  onQuickPrompt,
+  interactiveDisabled = false,
+  verificationState = "verified",
+}: AgentMarkdownRendererProps) {
+  useSyncExternalStore(subscribeIdentityChange,identityGenerationSnapshot,identityGenerationSnapshot);
+  const boundPrincipal=useRef(currentPrincipal()?.id).current;
+  const principalChanged=boundPrincipal!==currentPrincipal()?.id;
   const streamCacheRef = useRef<{ prefix: string; blocks: BlockType[] }>({ prefix: "", blocks: [] });
 
   const blocks = useMemo(() => {
@@ -53,13 +91,45 @@ export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({ conte
     return parsedFull.blocks;
   }, [content]);
 
-  if (!content) return null;
+  const acceptedOrder = useMemo(()=>documentOrder && !validateReplyDocumentOrder(documentOrder,replyBlocks??[]) ? documentOrder : undefined,[documentOrder,replyBlocks]);
+  const liveStates = useReplyBlockStates(scopeKey, boundPrincipal, !principalChanged && verificationState === "verified" && Boolean(acceptedOrder?.some(p=>p.kind==="value")));
+  const blockId = (index:number) => deriveReplyBlockId(replyId ?? "provisional", index, "structured", REPLY_DOCUMENT_VERSION);
+  const states = Object.fromEntries((replyBlocks??[]).map((_,index)=>[index,liveStates.blocks[blockId(index)]]));
+  const renderStructured=(block:ReplyUiBlock,index:number) => <ReplyDocumentBlock key={blockId(index)} blockId={blockId(index)}
+    code={JSON.stringify(block)} closed isDark={isDark} scopeKey={scopeKey} principalId={boundPrincipal} onQuickPrompt={onQuickPrompt}
+    interactiveDisabled={interactiveDisabled} verificationState={verificationState}/>;
+  const groups: Array<{kind:"block";index:number}|{kind:"prose";text:string;lastText:boolean;values:InlineDatum[]}> = [];
+  for(const part of acceptedOrder??[]) {
+    if(part.kind==="block"){groups.push(part);continue;}
+    let group=groups[groups.length-1];
+    if(!group || group.kind==="block"){group={kind:"prose",text:"",lastText:false,values:[]};groups.push(group);}
+    if(part.kind==="text"){group.text+=(group.lastText?"\n\n":"")+part.text;group.lastText=true;}
+    else { group.text+="\uE000"+group.values.length+"\uE001";group.values.push(resolveReplyDataReference(replyBlocks??[],part.ref,states));group.lastText=false;}
+  }
+  if (principalChanged) return null;
+  if (!content && !replyBlocks?.length && !acceptedOrder?.length) return null;
 
   return (
-    <div data-chat-reply={replyId} className="agent-markdown-content space-y-2.5 text-xs leading-relaxed font-sans select-text">
-      {blocks.map((block, idx) => (
-        <BlockRenderer key={idx} block={block} isDark={isDark} />
+    <div data-chat-reply={replyId} className="agent-markdown-content space-y-2.5 text-[13.5px] leading-[1.68] font-sans select-text">
+      {acceptedOrder ? groups.map((part, i) => {
+        if (part.kind === "block") return renderStructured(replyBlocks![part.index]!,part.index);
+        return <InlineData.Provider key={"text:"+i} value={part.values}><AgentMarkdownRenderer content={part.text} isDark={isDark} replyId={(replyId??"reply")+":part:"+i}
+          scopeKey={scopeKey} interactiveDisabled={interactiveDisabled} verificationState={verificationState}/></InlineData.Provider>;
+      }) : blocks.map((block, idx) => (
+        <BlockRenderer
+          key={idx}
+          block={block}
+          blockIndex={idx}
+          replyId={replyId}
+          scopeKey={scopeKey}
+          isDark={isDark}
+          onQuickPrompt={onQuickPrompt}
+          interactiveDisabled={interactiveDisabled}
+          verificationState={verificationState}
+        />
       ))}
+      {!acceptedOrder && replyBlocks?.map(renderStructured)}
+      {documentFailure && <p role="status" data-document-status="partial">部分交付：第 {documentFailure.rejected.map(i=>i+1).join("、")} 个组件未通过校验。其余内容已保留。</p>}
     </div>
   );
 });
@@ -320,11 +390,32 @@ function areStringArraysEqual(a: readonly string[], b: readonly string[]): boole
   return true;
 }
 
+interface BlockRendererProps {
+  block: BlockType;
+  blockIndex: number;
+  replyId?: string;
+  scopeKey?: string;
+  isDark: boolean;
+  onQuickPrompt?: (prompt: string) => void;
+  interactiveDisabled?: boolean;
+  verificationState?: "provisional" | "verified" | "failed";
+}
+
 function areBlocksEqual(
-  prev: { block: BlockType; isDark: boolean },
-  next: { block: BlockType; isDark: boolean },
+  prev: BlockRendererProps,
+  next: BlockRendererProps,
 ): boolean {
-  if (prev.isDark !== next.isDark) return false;
+  if (
+    prev.isDark !== next.isDark ||
+    prev.blockIndex !== next.blockIndex ||
+    prev.replyId !== next.replyId ||
+    prev.scopeKey !== next.scopeKey ||
+    prev.interactiveDisabled !== next.interactiveDisabled ||
+    prev.verificationState !== next.verificationState ||
+    prev.onQuickPrompt !== next.onQuickPrompt
+  ) {
+    return false;
+  }
   const a = prev.block;
   const b = next.block;
   if (a === b) return true;
@@ -361,7 +452,16 @@ function areBlocksEqual(
   }
 }
 
-const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: BlockType; isDark: boolean }) {
+const BlockRenderer = memo(function BlockRenderer({
+  block,
+  blockIndex,
+  replyId,
+  scopeKey,
+  isDark,
+  onQuickPrompt,
+  interactiveDisabled,
+  verificationState,
+}: BlockRendererProps) {
   switch (block.type) {
     case "header": {
       if (block.level === 1) {
@@ -403,15 +503,11 @@ const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: Bl
 
     case "blockquote": {
       return (
-        <blockquote className={`my-2 p-3 rounded-2xl border-l-3 text-xs leading-relaxed space-y-1 ${
+        <blockquote className={`my-2 px-3 py-2 rounded-r-xl border-l-3 text-[13px] leading-relaxed ${
           isDark
-            ? "border-emerald-500 bg-[var(--ui-surface-soft,#363842)]/70 text-[var(--ui-text-secondary,#c7cad4)]"
-            : "border-emerald-600 bg-emerald-50/60 text-slate-700"
+            ? "border-emerald-500/80 bg-[var(--ui-surface-soft,#363842)]/60 text-[var(--ui-text-secondary,#c7cad4)]"
+            : "border-emerald-600/80 bg-emerald-50/50 text-slate-700"
         }`}>
-          <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-500 mb-0.5">
-            <Shield size={12} />
-            <span>核心防守准则 / 顾问指导建议</span>
-          </div>
           <div>{renderInline(block.text, isDark)}</div>
         </blockquote>
       );
@@ -523,6 +619,20 @@ const BlockRenderer = memo(function BlockRenderer({ block, isDark }: { block: Bl
     }
 
     case "code": {
+      if (isReplyUiFenceLang(block.lang)) {
+        return (
+          <ReplyDocumentBlock
+            blockId={deriveReplyBlockId(replyId ?? "provisional", blockIndex, "ui", REPLY_DOCUMENT_VERSION)}
+            code={block.code}
+            closed={block.closed}
+            isDark={isDark}
+            scopeKey={scopeKey}
+            onQuickPrompt={onQuickPrompt}
+            interactiveDisabled={interactiveDisabled}
+            verificationState={verificationState}
+          />
+        );
+      }
       if (block.closed && /^mermaid(?:\s|$)/i.test(block.lang)) {
         return <AgentMermaidDiagram source={block.code} isDark={isDark} sourceView={<CodeBlock lang="mermaid" code={block.code} isDark={isDark} />} />;
       }
@@ -637,7 +747,7 @@ function renderInline(text: string, isDark: boolean, allowBold = true, paragraph
               : "bg-slate-100 text-teal-800 border-slate-300"
           }`}
         >
-          {inner}
+          {renderDataText(inner)}
         </code>
       );
     }
@@ -671,7 +781,7 @@ function renderInline(text: string, isDark: boolean, allowBold = true, paragraph
           }`}
         >
           {isDefense ? "🛡️ " : isPoint ? "🎯 " : isStar ? "✨ " : "🏷️ "}
-          <span>{inner}</span>
+          <span>{renderDataText(inner)}</span>
         </span>
       );
     }
@@ -690,8 +800,8 @@ function renderInline(text: string, isDark: boolean, allowBold = true, paragraph
           isSafeAbsolute = false;
         }
       }
-      if (!isSafeRelative && !isSafeAbsolute) {
-        return <span key={index}>{linkMatch[1]}</span>;
+      if ((!isSafeRelative && !isSafeAbsolute) || rawHref.includes("\uE000")) {
+        return <span key={index}>{renderDataText(linkMatch[1]!)}</span>;
       }
       return (
         <a
@@ -701,11 +811,12 @@ function renderInline(text: string, isDark: boolean, allowBold = true, paragraph
           rel="noopener noreferrer"
           className="text-emerald-400 hover:text-emerald-300 underline font-medium inline-flex items-center gap-0.5 mx-0.5"
         >
-          {linkMatch[1]}
+          {renderDataText(linkMatch[1]!)}
         </a>
       );
     }
 
+    if (part.includes("\uE000")) return <span key={index}>{renderDataText(part)}</span>;
     return paragraph ? renderLongParagraphText(part) : part;
   });
 }
