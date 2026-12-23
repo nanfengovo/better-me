@@ -1,3 +1,7 @@
+import { checkOrderedWire, preparePartialReplyDocument, stripTrailingPresentationFragment } from "./ordered-reply.js";
+import { resolveReplyDataReference, type ReplyDocumentOrder } from "@better-me/agent-contracts";
+import { bindSimulationSourceSeries } from "./simulation-source.js";
+import { ReplyDocumentValidationError, normalizeReplyDocumentDraft, validateReplyDocumentCandidate, validateExplicitPresentation, explicitPresentationKind, cleanPresentationProse } from "./reply-document-acceptance.js";
 import { ResumeReplacementSelectionSchema } from "@better-me/core";
 import type { WritingReply } from "@better-me/core/experience-writing";
 import {
@@ -22,7 +26,7 @@ import { finishResumePage } from "./resume-reading.js";
 import { traceModelReturn } from "./agent-execution-trace.js";
 import { experienceRefineReply } from "./experience-refine.js";
 import { continueA2ui } from "./a2ui-session.js";
-import { freeChatActions, freeChatImages, isSourceFreeLocalChat, normalizeOverEscapedMarkdown, parseFreeChatWire, repairFreeChatJsonEnvelope, requestsVisualArtifact } from "./free-chat.js";
+import { freeChatActions, freeChatImages, isSourceFreeLocalChat, normalizeOverEscapedMarkdown, parseFreeChatWire, repairFreeChatJsonEnvelope, requestsVisualArtifact, verifyReplyDocumentScope } from "./free-chat.js";
 import { chatCheckpoint, countChatDeliveryGaps, deliveryCheckpoint, DeliveryGap, MAX_CHAT_DELIVERY_GAPS, readDeliveryDraft, readDeliveryPlan, verifyDelivery } from "./chat-delivery.js";
 import { acceptResumeShareInterruption, decideChatStep, inspectChatCards, missingVisualSource, readCardDraft } from "./chat-decision.js";
 import { event, fail, recordToolResult, type AnyChange, type AnyStore } from "./kernel-helpers.js";
@@ -31,6 +35,7 @@ import { prepareConversationAttempt } from "./conversation-preparation.js";
 import { recheckRefinementProject, type RefinementProjectLookupDeps } from "./conversation-project.js";
 import { publishConversationReply } from "./conversation-reply.js";
 import { runChatInvestigation } from "./chat-investigation.js";
+import { buildNativeFreeChatMessages } from "./native-chat-messages.js";
 
 export { resolveRefinementProject, type RefinementProjectLookupDeps } from "./conversation-project.js";
 
@@ -54,6 +59,7 @@ export interface ConversationExecutionHost extends RefinementProjectLookupDeps {
   resolveLocalTokenCounter?: (signal: AbortSignal) => Promise<TokenCounter | undefined>;
   readLocalChatWindow?: (signal: AbortSignal) => Promise<number | undefined>;
   supportsChatPlanning?: boolean;
+  directFreeChatFastPath?: boolean;
   investigationTrial?: import("./investigation-method.js").InvestigationTrial;
 }
 
@@ -73,6 +79,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
   const count = availableWindow ? await host.resolveLocalTokenCounter?.(host.signal) : undefined;
   const policy = localChat && resources ? planLocalWindow(initialTask, resources, count) : undefined;
   const windowTokens = policy?.window ?? availableWindow;
+  const measuredRunnerWindow = resources?.runner.state === "loaded" ? resources.runner.window : undefined;
   if (initialTask.kind === "free_chat" && initialTask.conversation.context?.investigation) {
     return runChatInvestigation(host, initialTask, windowTokens, count);
   }
@@ -80,7 +87,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
   for (;;) {
     const postSendChecks = linked ? await recheckRefinementProject(host, true) : 0;
     const { state, task, planned, localPlan, prompt, boundSource, contract, phase, step, delivery, analysisContract } =
-      await prepareConversationAttempt(host, postSendChecks, windowTokens, policy, count);
+      await prepareConversationAttempt(host, postSendChecks, windowTokens, policy, count, measuredRunnerWindow, resources?.runner.state === "idle");
     const started = performance.now();
     // Decide from the current turn after context updates, not the snapshot used
     // earlier to bind the runtime. Evidence-bearing replies are never previewed.
@@ -89,8 +96,25 @@ export async function executeConversationTask(id: string, host: ConversationExec
       && !context?.investigation && !context?.resumeSummary && !context?.resumeEditContext
       && !context?.selectedText && !context?.harvestedProjects?.length
       && !task.conversation.messages.at(-1)?.references?.length;
+    const nativeMessages =
+      task.kind === "free_chat" &&
+      !task.responseContract &&
+      phase === "free_chat" &&
+      !planned.intent &&
+      !planned.delivery &&
+      !planned.reading
+        ? buildNativeFreeChatMessages({
+            task,
+            recent: state.recent,
+            skills: planned.skills,
+            windowTokens,
+            count,
+            images: freeChatImages(task),
+            presentation: localPlan?.plainReply ? explicitPresentationKind(task.conversation.messages.at(-1)?.content ?? "") : undefined,
+          })
+        : undefined;
     const response: CareerTaskModelOutput = await host.reasoner(prompt, host.signal, phase, freeChatImages(task),
-      boundSource, analysisContract, undefined, undefined, undefined, allowProvisionalReply);
+      boundSource, analysisContract, undefined, undefined, undefined, allowProvisionalReply, nativeMessages);
     const elapsedMs = Math.ceil(performance.now() - started);
     const output = modelOutputText(response);
     const finishReason = modelFinishReason(response);
@@ -126,6 +150,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
     if (modelOutputIncomplete(response)) fail("model_output_incomplete", 422);
     if (linked) await recheckRefinementProject(host, false);
     let decision: z.infer<typeof FreeChatReplyDecisionSchema>;
+    let partialDocument: number[] | undefined;
     let refinementReply: WritingReply | undefined;
     let attribution: ReturnType<typeof reviewResumeCandidateAttribution> | undefined;
     let workCoverage: ReturnType<typeof reviewResumeCandidateWorkCoverage> | undefined;
@@ -158,14 +183,23 @@ export async function executeConversationTask(id: string, host: ConversationExec
         let wire: unknown;
         try {
           wire = JSON.parse(repairFreeChatJsonEnvelope(output));
+          if(task.kind==="free_chat"&&explicitPresentationKind(task.conversation.messages.at(-1)?.content??"")==="simulation")wire=bindSimulationSourceSeries(wire,task.conversation.messages.at(-1)?.content??"");
         } catch (error) {
           // Only a supplemental page already has verified findings to deliver.
           if (!planned.reading?.supplement || !(error instanceof SyntaxError)) throw error;
         }
+        if (allowProvisionalReply && task.kind === "free_chat" && !task.responseContract && !planned.intent && !planned.delivery && !planned.reading && !step && !requestsVisualArtifact(task) && !task.conversation.messages.at(-1)?.requestedAction) {
+          const retries=state.recent.filter(row=>row && typeof row==="object" && "kind" in row && row.kind==="free_chat_rejected" && "turn" in row && row.turn===task.turn && (!("runGeneration" in row)||row.runGeneration===state.runGeneration)).length;
+          const partial = preparePartialReplyDocument(wire,{allowTextOnly: retries>=2});
+          if (partial) {wire=partial.wire;partialDocument=partial.rejected;}
+        }
         if (localPlan?.plainReply) {
+          wire = normalizeReplyDocumentDraft(wire);
+          validateReplyDocumentCandidate(wire);
+          checkOrderedWire(wire);
           const plain = PlainChatReplySchema.safeParse(wire);
           if (!plain.success) fail("invalid_plain_chat_reply", 422);
-          decision = { kind: "reply", content: normalizeOverEscapedMarkdown(plain.data.content) };
+          decision = { ...plain.data, content: normalizeOverEscapedMarkdown(plain.data.content) };
         } else if (planned.intent) {
           const result = decideChatStep(task, wire, planned.skills!, planned.intent.retry, planned.intent.allowResumeRead);
           if (result.next) {
@@ -286,6 +320,27 @@ export async function executeConversationTask(id: string, host: ConversationExec
           }
         }
       }
+      if (task.kind === "free_chat") {
+        verifyReplyDocumentScope(task, decision);
+        if (!contract && !requestsVisualArtifact(task) && !planned.reading) {
+          const request = task.conversation.messages.at(-1)?.content ?? "";
+          // Partial is a Host-issued disposition, never a model claim of completion.
+          if (!partialDocument) validateExplicitPresentation(request, decision);
+          let content = cleanPresentationProse(request, decision);
+          if (decision.blocks?.length) content = stripTrailingPresentationFragment(content, request);
+          if (decision.documentOrder) {
+            const documentOrder: ReplyDocumentOrder = [];
+            for (const part of decision.documentOrder) {
+              if (part.kind !== "text") { documentOrder.push(part); continue; }
+              const text = decision.blocks?.length ? stripTrailingPresentationFragment(part.text, request) : part.text;
+              if (text.trim()) documentOrder.push({...part,text});
+            }
+            const blocks=decision.blocks??[];
+            const plain=documentOrder.map(part=>part.kind==="text"?part.text:part.kind==="value"?resolveReplyDataReference(blocks,part.ref).display:"").filter(Boolean).join("\n\n");
+            decision = { ...decision, documentOrder, content: plain || "请查看回复中的组件。" };
+          } else decision = { ...decision, content: content || "请查看回复中的组件。" };
+        }
+      }
     } catch (error) {
       if (error instanceof CareerTaskError && error.status !== 422) throw error;
       const rejected = state.recent.filter(
@@ -325,6 +380,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
           ...(planned.reading ? { page: planned.reading.reading.page } : {}),
           turn: task.turn,
           code,
+          ...(error instanceof ReplyDocumentValidationError ? { feedback: error.feedback } : {}),
           ...(task.kind === "free_chat" ? { runGeneration: state.runGeneration } : {}),
           ...(step ? { delivery: step.phase } : {}),
           ...(attribution?.length ? { attribution } : {}),
@@ -347,6 +403,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
       finishReason,
       contextBudget: delivery?.draftBudget ?? localPlan?.budget,
       verifiedCriteria: delivery?.items ? delivery.plan.criteria.length : undefined,
+      partialDocument,
       refinementReply,
     });
     return;

@@ -1,3 +1,4 @@
+import { protectedInvestigationReplyIds } from "./chat-history.js";
 import { randomUUID } from "node:crypto";
 import { isStandaloneTextContract, validA2uiSubmission, validChatMaterial, type AgentTask } from "@better-me/agent-contracts";
 import { digest, evidence } from "../tasks/evidence.js";
@@ -150,7 +151,14 @@ function appendConversationMessageOnRun(
     fail("duplicate_message_identity", 422);
   }
   const previousRead = task.kind === "free_chat" && task.conversation.context?.investigation;
-  if (previousRead) delete task.conversation.context!.investigation;
+  if (task.kind === "free_chat" && previousRead) {
+    const protectedIds = protectedInvestigationReplyIds(task);
+    // Repair old cloud investigation records before retiring the binding.
+    for (const message of task.conversation.messages) {
+      if (message.meta && protectedIds.has(message.id)) message.meta.localInvestigation = true;
+    }
+    delete task.conversation.context!.investigation;
+  }
   const read = data.contextUpdate?.investigation;
   if (read && (task.kind !== "free_chat" || (task.runtimeBinding.location !== "local" && !read.allowExternalModel) || task.responseContract ||
       read.messageId !== data.message.id || data.message.requestedAction || data.message.a2ui || data.message.attachments?.length)) {

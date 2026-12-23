@@ -162,7 +162,9 @@ export async function attachAgUiObservation(input: {
     });
     await send("RUN_STARTED", { threadId, runId });
     let previous = input.first.state;
+    if (!await input.isValidLease()) return;
     await send("STATE_SNAPSHOT", { snapshot: previous });
+    if (previous.presentation) await send("CUSTOM", { name: "betterme.reply.presentation_committed", value: previous.presentation });
     await sendProgress(input.first);
     while (previous.status === "running" && !abort.signal.aborted) {
       const observedNotice = latestNotice;
@@ -203,6 +205,10 @@ export async function attachAgUiObservation(input: {
       if (JSON.stringify(previous) === JSON.stringify(current)) continue;
       await sendProgress(observation);
       await send("STATE_DELTA", { delta: [{ op: "replace", path: "", value: current }] });
+      if (current.presentation && JSON.stringify(previous.presentation) !== JSON.stringify(current.presentation)) {
+        if (!await input.isValidLease()) return;
+        await send("CUSTOM", { name: "betterme.reply.presentation_committed", value: current.presentation });
+      }
       previous = current;
     }
     await endDraft();

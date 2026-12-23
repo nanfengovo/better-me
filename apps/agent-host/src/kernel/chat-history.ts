@@ -1,14 +1,40 @@
 import {
-  chatContextStartId, LOCAL_CHAT_WINDOW, usesLocalChatBudget,
+  chatContextStartId, LOCAL_CHAT_WINDOW, replayTurnStart, usesLocalChatBudget,
   type ChatMessage, type FreeChatTask, type TokenCounter,
 } from "@better-me/agent-contracts";
 import { currentSurfaceDefinitions } from "./a2ui-session.js";
 import { evidenceTerms } from "./evidence-retrieval.js";
 
+/** Legacy cloud replies may lack the local-source marker. The active local
+ * directory binding identifies its reply even before a journal is refreshed. */
+export function protectedInvestigationReplyIds(task: FreeChatTask): Set<string> {
+  const messages = task.conversation.messages;
+  const ids = new Set(messages.filter(m => m.meta?.localInvestigation).map(m => m.id));
+  const messageId = task.conversation.context?.investigation?.messageId;
+  if (messageId) {
+    const index = messages.findIndex(m => m.id === messageId);
+    if (index >= 0 && messages[index + 1]?.role === "assistant") ids.add(messages[index + 1]!.id);
+  }
+  // Older cloud-enabled builds omitted the marker. Completed investigation
+  // turns have exact Host-produced decision receipts in the durable journal.
+  // Use those receipts (not model content) even after the grant is retired.
+  let turn = task.turn;
+  for (const event of task.events.slice().reverse()) {
+    if (event.kind === "answer") { turn--; continue; }
+    if (event.kind !== "decision" || ![
+      "已完成本轮只读核对，未写入档案或简历。",
+      "本轮缺少可核对的证据，未验证结论。",
+    ].includes(event.detail) || turn < 1) continue;
+    const index = replayTurnStart(task, turn);
+    if (index !== undefined && messages[index + 1]?.role === "assistant") ids.add(messages[index + 1]!.id);
+  }
+  return ids;
+}
+
 // Preserve the user's own instructions across a sharing change. Previous
 // attachments, quotations, assistant output and cards must not enter retrieval.
 export function sharedChatHistory(task: FreeChatTask): ChatMessage[] {
-  const localReplies = new Set(task.conversation.messages.filter(m => m.meta?.localInvestigation).map(m => m.id));
+  const localReplies = protectedInvestigationReplyIds(task);
   const messages = !localReplies.size ? task.conversation.messages : task.conversation.messages
     .filter(m => !localReplies.has(m.id))
     .map(m => m.references ? { ...m, references: m.references.filter(ref =>

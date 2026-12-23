@@ -4,7 +4,7 @@ import {
   careerRuntimeBinding, compileLocalChatContext, FREE_CHAT_DEFAULT_BUDGET,
   type ChatMessage, type FreeChatTask,
 } from "@better-me/agent-contracts";
-import { chatHistoryProjection, scopedLocalChatMessages } from "../src/kernel/chat-history.js";
+import { chatHistoryProjection, scopedLocalChatMessages, sharedChatHistory } from "../src/kernel/chat-history.js";
 
 function user(id: string, content: string): ChatMessage {
   return { id, role: "user", content };
@@ -121,4 +121,38 @@ test("short, image, explicit response contracts and other runtimes keep their us
   assert.equal(scopedLocalChatMessages({ ...task, responseContract: "resume_candidate_v1" }), long);
   long[1]!.attachments = [{ name: "image", mimeType: "image/png", dataUrl: "data:image/png;base64,AAAA" }];
   assert.equal(scopedLocalChatMessages(task), long);
+});
+
+
+test("legacy cloud investigation reply without a marker remains display-only while its binding is active", () => {
+  const task = conversation([
+    user("prior", "正常提问"), { id: "normal", role: "assistant", content: "普通答案" },
+    user("investigation", "核对目录"), { id: "private", role: "assistant", content: "LEGACY_PRIVATE_EXCERPT" },
+  ]);
+  task.runtimeBinding = careerRuntimeBinding({ kind: "chatgpt", model: "synthetic", profileId: "offline" });
+  task.conversation.context = { investigation: { messageId: "investigation", projects: [{
+    sessionId: "ct_" + "a".repeat(32), revision: 1, grantIds: ["grant_synthetic"],
+  }], allowExternalModel: true } };
+  const wire = JSON.stringify(sharedChatHistory(task));
+  assert.doesNotMatch(wire, /LEGACY_PRIVATE_EXCERPT/);
+  assert.match(wire, /普通答案/);
+  assert.equal(task.conversation.messages.at(-1)?.content, "LEGACY_PRIVATE_EXCERPT", "visible journal must remain intact");
+});
+
+
+test("legacy retired cloud investigations cannot reintroduce a reply through an assistant quotation", () => {
+  const task = conversation([
+    user("investigation", "核对目录"), { id: "private", role: "assistant", content: "RETIRED_PRIVATE_EXCERPT" },
+    { ...user("now", "普通追问"), references: [{ type: "assistant_text", messageId: "private", sourceLabel: "old reply", text: "RETIRED_PRIVATE_EXCERPT" }] },
+  ]);
+  task.turn = 2;
+  task.runtimeBinding = careerRuntimeBinding({ kind: "chatgpt", model: "synthetic", profileId: "offline" });
+  task.contextStartId = "now";
+  task.events = [
+    { sequence: 1, at: "2026-01-01", kind: "decision", detail: "已完成本轮只读核对，未写入档案或简历。" },
+    { sequence: 2, at: "2026-01-01", kind: "answer", detail: "User explicitly granted or updated shared context in this same conversation; prior turns and root usage retained." },
+  ];
+  const wire = JSON.stringify(sharedChatHistory(task));
+  assert.doesNotMatch(wire, /RETIRED_PRIVATE_EXCERPT/);
+  assert.match(wire, /普通追问/);
 });

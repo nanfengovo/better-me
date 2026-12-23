@@ -1185,7 +1185,7 @@ test("local Ollama sends a compact first clarification with a reply reserve", as
   }
 });
 
-test("an Ollama runner enforces its measured context window and generation reserve", async () => {
+test("an Ollama runner enforces its measured context window and generation reserve with direct mode opted out", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-native-ollama-budget-"));
   const kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
   const requests: Array<{
@@ -1227,7 +1227,7 @@ test("an Ollama runner enforces its measured context window and generation reser
     data.runtimeBinding = careerRuntimeBinding(config);
     const resolve = createCareerTaskRuntimeResolver({ nativeTools: {} as NativeAccountTools, routing: {} as AgentRouting, scan: async () => {} });
     const task = await kernel.createTask(data, access);
-    await kernel.run(task.id, "start", command(task), await resolve(config, access, task, async () => {}), access);
+    await kernel.run(task.id, "start", command(task), { ...await resolve(config, access, task, async () => {}), directFreeChatFastPath: false }, access);
     const completed = await settled(kernel, task.id);
     assert.equal(completed.status, "awaiting_answer", completed.error);
     assert.equal(requests.length, 2);
@@ -1243,7 +1243,7 @@ test("an Ollama runner enforces its measured context window and generation reser
     runnerStatusAvailable = false;
     await kernel.run(completed.id, "answer", {
       ...command(completed), message: { id: "user-2", role: "user", content: "请继续给出两步行动。" },
-    }, await resolve(config, access, completed, async () => {}), access);
+    }, { ...await resolve(config, access, completed, async () => {}), directFreeChatFastPath: false }, access);
     const continued = await settled(kernel, completed.id);
     assert.equal(continued.status, "awaiting_answer", continued.error);
     assert.equal(requests.length, 4, "a transient status failure still uses the native chat endpoint");

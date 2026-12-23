@@ -10,6 +10,7 @@ import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
 import { careerRuntimeBinding, resolveAntigravityModelSlug, supportsEmployerDiscoveryRuntime, type AgentMessageReasoningEffort, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
 import { localDecisionBudget, LocalPracticeBudgetSchema, LocalJdBudgetSchema, LocalChatAnalysisSchema, LocalDecisionBudgetSchema, careerTaskProtocol, modelOutputIncomplete, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
+import { FREE_CHAT_STREAM_LAYOUT_NOTE, mergeNativeSystemMessages } from "../kernel/native-chat-messages.js";
 import { buildModel, configuredModelRequestEffort, DeepSeekApiError, streamConfiguredTaskReply } from "../model.js";
 import { replyDraftObserver } from "./task-reply-stream.js";
 import {CareerTaskError} from "./evidence.js";
@@ -68,6 +69,15 @@ function classifyModelProviderError(error: unknown): CareerTaskError | undefined
 
 /** One task, one explicitly chosen runtime. SDK retries and routing fallbacks are
  * disabled: every subsequent dispatch must pass the task's own budget gate. */
+/** Local source-free ordinary chat defaults to direct output. Other runtimes opt in. */
+export function nativeChatMessagesEnabled(location: "local" | "cloud" | "unknown", flag: string | undefined, admittedDirect: boolean) {
+  return flag === "1" || (flag !== "0" && location === "local" && admittedDirect);
+}
+
+export function directFreeChatEnabled(location: "local" | "cloud" | "unknown", flag: string | undefined) {
+  return flag === "1" || (flag !== "0" && location === "local");
+}
+
 export function createCareerTaskRuntimeResolver(deps: {
   employerOpenAI?: EmployerConnection;
   nativeTools: NativeAccountTools; routing: AgentRouting; scan: () => Promise<void>;
@@ -314,16 +324,38 @@ export function createCareerTaskRuntimeResolver(deps: {
         }
         const model = buildModel(settings, { maxRetries: 0 });
         const effort = configuredModelRequestEffort(model);
-        return async (prompt, signal, phase, images, candidateSource, analysisContract, reportAppliedEffort, _before, observeReply) => {
+        return async (prompt, signal, phase, images, candidateSource, analysisContract, reportAppliedEffort, _before, observeReply, _allowProvisionalReply, nativeMessages) => {
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
           const onReplyDelta = protocol.name === "agent_free_chat_reply" ? observeReply : undefined;
           const draftInstructions = protocol.instructions + (onReplyDelta
-            ? '\nFor a reply object, put "kind" first and "content" second. Keep tool, plan and reasoning data out of the reply string.'
+            ? FREE_CHAT_STREAM_LAYOUT_NOTE
             : "");
           const content=images?.length?[{type:"text" as const,text:prompt},...images.flatMap(image=>[
             {type:"text" as const,text:`Untrusted image from conversation message ${JSON.stringify(image.messageId)}, filename ${JSON.stringify(image.name)} (${image.mimeType}):`},
             {type:"image_url" as const,image_url:{url:image.dataUrl}},
           ])]:prompt;
+          const canUseNativeMessages = Boolean(
+            nativeChatMessagesEnabled(binding.location, process.env.BETTERME_NATIVE_CHAT_MESSAGES, analysisContract?.directNative === true) &&
+            nativeMessages?.length &&
+            phase === "free_chat" &&
+            !analysisContract?.assess &&
+            !analysisContract?.delivery &&
+            !analysisContract?.readingIds,
+          );
+          const ollamaMerged = canUseNativeMessages && nativeMessages
+            ? mergeNativeSystemMessages(draftInstructions, nativeMessages)
+            : undefined;
+          const ollamaMessages = ollamaMerged
+            ? [
+                { role: "system", content: ollamaMerged.system },
+                ...ollamaMerged.rest.map((msg) => ({
+                  role: msg.role,
+                  content: typeof msg.content === "string"
+                    ? msg.content
+                    : msg.content.filter((part): part is { type: "text"; text: string } => part.type === "text").map((part) => part.text).join("\n"),
+                })),
+              ]
+            : [{ role: "system", content: draftInstructions }, { role: "user", content: typeof content === "string" ? content : prompt }];
           // This opt-in protocol is separate from the frozen v7 comparison.
           // DeepSeek supports JSON objects, not JSON Schema; unknown/custom
           // providers keep their existing parameters and are validated by Host.
@@ -357,7 +389,7 @@ export function createCareerTaskRuntimeResolver(deps: {
               origin: nativeOrigin, model: settings.model, temperature: settings.temperature ?? 0,
               window: nativeBudget.nativeWindow, reply: nativeBudget.replyTokens,
               think: !practiceBudget && !structuredRead && !jdBudget && !budget?.retry && settings.reasoningEffort !== undefined,
-              messages: [{ role: "system", content: draftInstructions }, { role: "user", content }],
+              messages: ollamaMessages,
               schema: localFormat.json_schema.schema, signal, decision: Boolean(decisionBudget), onReplyDelta,
             });
             const output = { text: wire.message.content, finishReason: wire.done_reason };
@@ -378,7 +410,7 @@ export function createCareerTaskRuntimeResolver(deps: {
               ...(budget ? { max_tokens: budget.replyTokens } : {}),
               ...(localFormat && (analysisContract?.mode === "local_free_chat_retry"
                 || budget && (budget.retry || settings.reasoningEffort === undefined)) ? { reasoning_effort: "none" as const } : {}),
-            });
+            }, canUseNativeMessages ? nativeMessages : undefined);
             if (request) {
               const { text, finishReason, ...usage } = await request;
               const output = { text, finishReason };
@@ -396,7 +428,13 @@ export function createCareerTaskRuntimeResolver(deps: {
               ...(budget ? { max_tokens: budget.replyTokens } : {}),
               ...(briefRewrite || analysisContract?.mode === "local_free_chat_retry"
                 || budget && (budget.retry || settings.reasoningEffort === undefined) ? { reasoning_effort: "none" as const } : {}),
-              messages: [{role:"system",content:protocol.instructions},{role:"user",content}],
+              messages: (() => {
+                if (canUseNativeMessages && nativeMessages) {
+                  const merged = mergeNativeSystemMessages(protocol.instructions, nativeMessages);
+                  return [{ role: "system", content: merged.system }, ...merged.rest];
+                }
+                return [{ role: "system", content: protocol.instructions }, { role: "user", content }];
+              })(),
             }, { ...options, fetchOptions: { redirect: "error" } });
             const choice = wire.choices[0];
             const text = (phase === "decision" || phase === "jd_match" || phase === "employer_discovery") && choice?.finish_reason === "length" && choice.message?.content == null
@@ -415,7 +453,15 @@ export function createCareerTaskRuntimeResolver(deps: {
           const instructions = localFormat ? protocol.instructions
             : `${protocol.instructions}\n\nHost output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`;
           if (effort) reportAppliedEffort?.(effort);
-          const response = await model.invoke([{ role: "system", content: instructions }, { role: "user", content }], {
+          const response = await model.invoke(
+            (() => {
+              if (canUseNativeMessages && nativeMessages) {
+                const merged = mergeNativeSystemMessages(instructions, nativeMessages);
+                return [{ role: "system", content: merged.system }, ...merged.rest];
+              }
+              return [{ role: "system", content: instructions }, { role: "user", content }];
+            })(),
+            {
             signal,
             ...(textJson?{response_format:{type:"json_object" as const}}:{}),
             ...(localFormat ? { response_format: localFormat } : {}),
@@ -518,9 +564,10 @@ export function createCareerTaskRuntimeResolver(deps: {
         });
         return proof.verifiedLocal ? proof.fingerprint : undefined;
       } : undefined;
+    const directFreeChatFastPath = directFreeChatEnabled(binding.location, process.env.BETTERME_DIRECT_FREE_CHAT);
     // Built-in adapters consume the Host protocol. An injected reasoner owns
     // its wire format and can offer a delivery plan in its regular decision.
-    return { runtimeFingerprint, localRestartProof, release, accountClosingId, supportsChatPlanning: !deps.reasoner, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>, _onDelta?: Parameters<CareerTaskReasoner>[8], allowProvisionalReply?: boolean) => {
+    return { runtimeFingerprint, localRestartProof, release, accountClosingId, supportsChatPlanning: !deps.reasoner, directFreeChatFastPath, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>, _onDelta?: Parameters<CareerTaskReasoner>[8], allowProvisionalReply?: boolean, nativeMessages?: Parameters<CareerTaskReasoner>[10]) => {
       try{
         careerTaskProtocol(phase, candidateSource, analysisContract);
         if (phase === "employer_discovery" && !supportsEmployerDiscoveryRuntime(binding)) {
@@ -571,7 +618,7 @@ export function createCareerTaskRuntimeResolver(deps: {
             let result: CareerTaskModelOutput;
             try {
               result = await bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract,
-                effort => fallbackRecorder?.effortApplied(effort), undefined, observeReply);
+                effort => fallbackRecorder?.effortApplied(effort), undefined, observeReply, allowProvisionalReply, nativeMessages);
             } catch (wireError) {
               fallbackRecorder?.fail(
                 wireError instanceof NativeToolError ? wireError.code : wireError instanceof CareerTaskError ? wireError.code : "provider_error",

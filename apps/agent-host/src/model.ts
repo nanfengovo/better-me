@@ -9,7 +9,7 @@
 
 import { ChatOpenAI, ChatOpenAICompletions, convertMessagesToCompletionsMessageParams, convertCompletionsMessageToBaseMessage } from "@langchain/openai";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { HumanMessage, isAIMessage, SystemMessage, type MessageContent } from "@langchain/core/messages";
+import { AIMessage, HumanMessage, isAIMessage, SystemMessage, type MessageContent } from "@langchain/core/messages";
 import type { ChatCompletionCreateParamsStreaming } from "openai/resources/chat/completions";
 import { readOpenAiTaskStream } from "./tasks/task-reply-stream.js";
 import { AgentMessageReasoningEffortSchema } from "@better-me/agent-contracts";
@@ -140,10 +140,33 @@ export function streamConfiguredTaskReply(
   model: BaseChatModel, instructions: string, content: MessageContent,
   signal: AbortSignal, onDelta: (delta: string) => void,
   overrides: Partial<ChatCompletionCreateParamsStreaming> = {},
+  nativeMessages?: Array<{ role: "system" | "user" | "assistant"; content: MessageContent }>,
 ) {
   if (!(model instanceof ChatOpenAI) && !(model instanceof DeepSeekChatModel)) return undefined;
+  let lcMessages: Array<SystemMessage | HumanMessage | AIMessage>;
+  if (nativeMessages?.length) {
+    const systemParts: string[] = instructions ? [instructions] : [];
+    let idx = 0;
+    while (idx < nativeMessages.length && nativeMessages[idx]!.role === "system") {
+      const sysContent = nativeMessages[idx]!.content;
+      if (typeof sysContent === "string" && sysContent.trim()) systemParts.push(sysContent);
+      idx++;
+    }
+    lcMessages = [
+      new SystemMessage(systemParts.join("\n\n")),
+      ...nativeMessages.slice(idx)
+        .filter((msg) => msg.role !== "system")
+        .map((msg) =>
+          msg.role === "assistant"
+            ? new AIMessage(typeof msg.content === "string" ? msg.content : "")
+            : new HumanMessage(msg.content),
+        ),
+    ];
+  } else {
+    lcMessages = [new SystemMessage(instructions), new HumanMessage(content)];
+  }
   const messages = convertMessagesToCompletionsMessageParams({
-    messages: [new SystemMessage(instructions), new HumanMessage(content)], model: model.model,
+    messages: lcMessages, model: model.model,
   });
   // This adapter only sends a text Chat Completions request; do not forward
   // Responses-only knobs from the generic model's union return type.

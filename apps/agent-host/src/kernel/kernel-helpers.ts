@@ -74,6 +74,7 @@ export type CareerTaskRuntime = {
   resolveLocalTokenCounter?: (signal: AbortSignal) => Promise<import("@better-me/agent-contracts").TokenCounter | undefined>;
   readLocalChatWindow?: (signal: AbortSignal) => Promise<number | undefined>;
   supportsChatPlanning?: boolean;
+  directFreeChatFastPath?: boolean;
   investigationTrial?: import("./investigation-method.js").InvestigationTrial;
   accountClosingId?: string;
   /** Pre-dispatch private source egress policy check; throws 403 private_source_egress_denied before any cloud request. */

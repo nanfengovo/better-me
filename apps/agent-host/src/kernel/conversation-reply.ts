@@ -14,7 +14,8 @@ export async function publishConversationReply(
   id: string,
   host: ConversationExecutionHost,
   decision: z.infer<typeof FreeChatReplyDecisionSchema>,
-  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources, verificationOutcome }: {
+  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources, verificationOutcome, partialDocument }: {
+    partialDocument?: number[];
     verifyLocalSources?: (store: import("./kernel-helpers.js").AnyStore) => Promise<void>;
     observation?: ProviderObservation;
     finishReason?: string;
@@ -58,9 +59,14 @@ export async function publishConversationReply(
       role: "assistant",
       content: decision.content,
       ...(decision.actions?.length ? { actions: decision.actions } : {}),
+      ...(current.kind === "free_chat" && !current.responseContract && decision.blocks?.length
+        ? { blocks: decision.blocks.map(({ blockId: _modelId, ...block }) => block) } : {}),
+      ...(current.kind === "free_chat" && !current.responseContract && decision.documentOrder?.length ? { documentOrder: decision.documentOrder } : {}),
+      ...(partialDocument?.length ? { documentFailure: {kind:"partial" as const, rejected:partialDocument} } : {}),
       createdAt,
       meta: {
-        ...(verifyLocalSources && current.runtimeBinding.location === "local" ? { localInvestigation: true as const } : {}),
+        // The sensitivity follows the local source, not the model destination.
+        ...(verifyLocalSources ? { localInvestigation: true as const } : {}),
         provider: fromHost ? "custom" : inferredProvider,
         providerLabel: fromHost ? "Agent Host" : rawRight ? rawLeft : current.runtimeBinding.label,
         model: fromHost ? "Agent Host" : observation?.executionSummary?.model ?? (rawRight || current.runtimeBinding.label),
@@ -70,6 +76,7 @@ export async function publishConversationReply(
         taskId: current.id,
         ...(runTrace ? { runTrace: { ...runTrace, localTiming: observation?.localTiming, modelDurationMs: effectiveDurationMs, inputTokens: observation?.inputTokens, outputTokens: observation?.outputTokens, ...(contextBudget ? { contextBudget } : {}) } } : {}),
         ...(finishReason ? { finishReason, ...(!verificationOutcome && ["stop", "end_turn"].includes(finishReason) ? { completeness: "complete" as const } : {}) } : {}),
+        ...(partialDocument?.length ? {completeness:"partial" as const} : {}),
         ...(observation?.effort ? { effort: observation.effort } : {}),
         ...(isAntigravity && effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {}),
         ...(isAntigravity && observation?.executionSummary ? { executionSummary: observation.executionSummary } : {}),
@@ -85,7 +92,7 @@ export async function publishConversationReply(
     if (current.kind === "experience_refine") current.refinementReply = refinementReply;
     delete current.partialOutput;
     hold(s, "awaiting_answer");
-    event(current, "decision", verificationOutcome === "insufficient_evidence"
+    event(current, "decision", partialDocument?.length ? "部分组件未通过校验，已保留其余内容，未重新执行操作。" : verificationOutcome === "insufficient_evidence"
       ? "本轮缺少可核对的证据，未验证结论。"
       : verifyLocalSources
         ? "已完成本轮只读核对，未写入档案或简历。"

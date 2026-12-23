@@ -1,4 +1,5 @@
-import { ChatSkillRequestSchema, LOCAL_CHAT_REPLY_RESERVE, LOCAL_CHAT_SYSTEM, LOCAL_PLAIN_CHAT_SYSTEM } from "@better-me/agent-contracts";
+import { PresentationKindSchema, presentationReplySchema, presentationReplyGuidance } from "./reply-document-acceptance.js";
+import { ChatSkillRequestSchema, localPresentationReplyReserve, LOCAL_CHAT_REPLY_RESERVE, LOCAL_CHAT_SYSTEM, LOCAL_PLAIN_CHAT_SYSTEM } from "@better-me/agent-contracts";
 import { readingProtocol } from "./resume-reading.js";
 import { computationProtocol, investigationProtocol, testDesignProtocol } from "./chat-investigation-protocol.js";
 import { ChatIntentSchema, ResumeIntentSchema, resumeIntentInstructions, intentInstructions, DeliveryPlanSchema, DeliveryStepSchema, deliveryProtocol } from "./chat-delivery.js";
@@ -28,6 +29,10 @@ export class RejectedTaskModelOutput extends CareerTaskError {
   }
 }
 export type TaskImage={messageId:string;name:string;mimeType:string;dataUrl:string};
+export type NativeReasonerMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }> }
+  | { role: "assistant"; content: string };
 export type ReportAppliedEffort = (effort: AgentMessageReasoningEffort) => void;
 export type CareerTaskReasoner = (
   prompt: string,
@@ -40,6 +45,7 @@ export type CareerTaskReasoner = (
   beforeDispatch?: () => Promise<void>,
   onReplyDelta?: (delta: string) => void,
   allowProvisionalReply?: boolean,
+  nativeMessages?: NativeReasonerMessage[],
 ) => Promise<CareerTaskModelOutput>;
 export const modelOutputText=(output:CareerTaskModelOutput)=>typeof output==="string"?output:output.text;
 export const modelFinishReason=(output:CareerTaskModelOutput)=>typeof output==="string"?undefined:output.finishReason?.toLowerCase();
@@ -57,7 +63,7 @@ const planOrReply = FreeChatReplyDecisionSchema.extend({
   topics: DeliveryPlanSchema.shape.topics,
   criteria: DeliveryPlanSchema.shape.criteria.removeDefault().optional(),
 });
-export const PlainChatReplySchema = FreeChatReplyDecisionSchema.pick({ kind: true, content: true }).strict()
+export const PlainChatReplySchema = FreeChatReplyDecisionSchema.pick({ kind: true, content: true, blocks: true, documentOrder:true }).strict()
   .refine(reply => reply.content.trim().length > 0);
 const replyDecision = planOrReply.refine(value =>
   (value.kind === "plan_delivery" ? DeliveryPlanSchema : FreeChatReplyDecisionSchema).safeParse(value).success);
@@ -119,6 +125,8 @@ export const LocalChatAnalysisSchema = z.object({
   retry: z.boolean(),
   replyOnly: z.boolean().optional(),
   plainReply: z.literal(true).optional(),
+  presentation: PresentationKindSchema.optional(),
+  directNative: z.literal(true).optional(),
   delivery: DeliveryStepSchema.optional(),
   assess: z.literal(true).optional(),
   allowResumeRead: z.boolean().optional(),
@@ -132,12 +140,14 @@ export const LocalChatAnalysisSchema = z.object({
   replyTokens: z.number().int().positive().max(6144),
   nativeWindow: z.number().int().min(512).max(131072).optional(),
 }).strict().refine(value => {
-  if (value.plainReply && (value.assess || value.allowResumeRead || value.delivery || value.investigation
+  if (value.presentation && !value.plainReply) return false;
+  if ((value.plainReply || value.directNative) && (value.assess || value.allowResumeRead || value.delivery || value.investigation
     || value.readingIds || value.investigationCompute || value.investigationBuild || value.investigationExamples
     || value.investigationLabels || value.selectSources)) return false;
   // The transform builder is a separate call from the investigation decision.
   if (value.investigationExamples && value.investigationBuild) return false;
   if (value.investigationBuild || value.investigationExamples) return !value.assess && value.replyTokens <= 1536;
+  if(value.plainReply && value.presentation==="simulation" && value.nativeWindow) return value.replyTokens<=localPresentationReplyReserve(value.nativeWindow,value.presentation);
   const maxInvestigationReply = value.nativeWindow && value.nativeWindow > 16384 ? 6144 : 3072;
   return value.delivery || (value.investigation && value.replyTokens <= maxInvestigationReply) || value.replyTokens <= LOCAL_CHAT_REPLY_RESERVE;
 });
@@ -213,8 +223,8 @@ export function careerTaskProtocol(phase: CareerTaskModelPhase, candidateSource?
     return { name: "chat_intent", schema, instructions: analysisContract.allowResumeRead ? resumeIntentInstructions : intentInstructions };
   }
   if (phase === "free_chat" && candidateSource === undefined && analysisContract?.mode === "local_free_chat_budget") {
-    const { replyOnly, plainReply, delivery, readingIds, investigation, investigationLabels, investigationCompute, investigationBuild } = LocalChatAnalysisSchema.parse(analysisContract);
-    if (plainReply) return { ...protocols.free_chat, schema: PlainChatReplySchema, instructions: LOCAL_PLAIN_CHAT_SYSTEM };
+    const { replyOnly, plainReply, presentation, delivery, readingIds, investigation, investigationLabels, investigationCompute, investigationBuild } = LocalChatAnalysisSchema.parse(analysisContract);
+    if (plainReply) return { ...protocols.free_chat, schema: presentation ? presentationReplySchema(presentation) : PlainChatReplySchema, instructions: LOCAL_PLAIN_CHAT_SYSTEM + (presentation ? "\n" + presentationReplyGuidance(presentation) : "") };
     if (analysisContract.investigationExamples === true) return testDesignProtocol;
     if (investigationBuild) return computationProtocol;
     if (investigation) return investigationProtocol(investigation, investigationLabels, investigationCompute);

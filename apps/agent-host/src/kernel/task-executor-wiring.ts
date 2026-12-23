@@ -198,6 +198,7 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
         readChatResources: a.runtime.readChatResources,
         resolveLocalTokenCounter: a.runtime.resolveLocalTokenCounter,
         supportsChatPlanning: a.runtime.supportsChatPlanning,
+        directFreeChatFastPath: a.runtime.directFreeChatFastPath,
         investigationTrial: a.runtime.investigationTrial,
         reasoner: (...args) => a.runtime.reasoner(...args),
       }),

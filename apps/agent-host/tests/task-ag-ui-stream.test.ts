@@ -169,3 +169,18 @@ test("a committed tool dispatch exposes its public args while its result is stil
     } finally { void reader.cancel().catch(() => {}); reader.releaseLock(); }
   });
 });
+
+test("AG-UI reconnect replays committed presentation identity only, with no component contents or tool dispatch", async () => {
+  const f = fixture("awaiting_answer");
+  f.state.presentation = { version: 1, phase: "committed", replyId: "fixture-reply", documentRevision: 2, sequence: 0, blockCount: 2 };
+  await serve(f.server, async base => {
+    for (let visit = 0; visit < 2; visit++) {
+      const wire = await (await fetch(base + "?after=0")).text();
+      const parsed = frames(wire);
+      const receipts = parsed.filter(frame => frame.name === "betterme.reply.presentation_committed");
+      assert.deepEqual(receipts.map(frame => frame.value), [f.state.presentation]);
+      assert.ok(!parsed.some(frame => String(frame.type).startsWith("TOOL_CALL_")));
+      assert.doesNotMatch(wire, /"blocks":|"content":|"inputs":/);
+    }
+  });
+});

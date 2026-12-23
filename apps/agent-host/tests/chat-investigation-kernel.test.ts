@@ -222,6 +222,62 @@ test("the next plain turn and a model handoff cannot replay local replies, quota
   checkPrivate(prompts.slice(firstFollowup).join("\n"));
 });
 
+test("cloud consent is one turn only: protected replies, quoted excerpts and source authority cannot cross a handoff", async t => {
+  const { kernel, projects, runtime, prompts } = await fixture(t);
+  const cloud = careerRuntimeBinding({ kind: "chatgpt", model: "synthetic", profileId: "offline" });
+  const cloud2 = careerRuntimeBinding({ kind: "chatgpt", model: "synthetic-other", profileId: "offline" });
+  const create = (allowExternalModel: boolean) => kernel.createTask({
+    ...scope, kind: "free_chat", objective: "核对借阅说明。", idempotencyKey: "cloud-consent-" + allowExternalModel,
+    runtimeBinding: cloud, conversation: { messages: [{ id: "cloud1", role: "user", content: "核对借阅说明。" }],
+      context: { investigation: { messageId: "cloud1", projects, ...(allowExternalModel ? { allowExternalModel: true as const } : {}) } } },
+  }, access);
+  await assert.rejects(create(false));
+  assert.equal(prompts.length, 0);
+  const task = await create(true);
+  const provider = runtime((_prompt, call) => call === 1 ? decision("read", "R1:desk.md") : answer("CLOUD_PRIVATE_RESULT [S1]"));
+  provider.checkEgress = async grants => {
+    if (!grants.length) return;
+    for (const grant of grants) {
+      assert.equal(grant.contentEgressPolicy?.mode, "allow_specific_cloud");
+      assert.deepEqual(grant.contentEgressPolicy?.allowedRuntimeIds, [cloud.id]);
+    }
+  };
+  await assert.rejects(kernel.run(task.id, "start", { ...command(task), runtimeBinding: cloud2 }, provider, access), /runtime_binding_changed/);
+  assert.equal(prompts.length, 0, "turn consent cannot be reassigned to a different runtime");
+  await kernel.run(task.id, "start", command(task), provider, access);
+  const current = await settled(kernel, task.id);
+  assert.equal(current.status, "awaiting_answer", current.error);
+  assert.match(current.reply!.content, /CLOUD_PRIVATE_RESULT/);
+  assert.ok(prompts.some(p => p.includes("BOOK_NOTE_X7")), "authorized model received the selected excerpt");
+  assert.equal(current.reply?.meta?.localInvestigation, true, "origin, not destination, determines protection");
+  const child = await kernel.createTask({ ...scope, kind: "free_chat", objective: "新问题", runtimeBinding: cloud2,
+    parentTaskId: current.id, idempotencyKey: "cloud-consent-handoff", handoff: { sourceRevision: current.revision },
+    conversation: { messages: [{ id: "next-cloud", role: "user", content: "普通问题" }] },
+  }, access);
+  const assertPrivate = (s: string) => {
+    assert.doesNotMatch(s, /CLOUD_PRIVATE_RESULT|BOOK_NOTE_X7|handbook\/desk|UNSHARED_DESCRIPTION/);
+    for (const id of projects.flatMap(p => [p.sessionId, ...p.grantIds])) assert.ok(!s.includes(id));
+  };
+  assertPrivate(JSON.stringify(child.conversation));
+  const quiet = runtime(() => JSON.stringify({ kind: "reply", content: "了解。" }));
+  quiet.supportsChatPlanning = false;
+  await kernel.run(child.id, "start", command(child), { ...quiet, runtimeFingerprint: "offline-simulated-cloud2" }, access);
+  assert.equal((await settled(kernel, child.id)).status, "awaiting_answer");
+  assertPrivate(prompts.at(-1)!);
+  const before = prompts.length;
+  await kernel.run(current.id, "answer", { ...command(current), message: {
+    id: "cloud2", role: "user", content: "普通问题", references: [{
+      type: "assistant_text", messageId: current.reply!.id, sourceLabel: "上轮引用", text: "CLOUD_PRIVATE_RESULT",
+    }],
+  } }, quiet, access);
+  const next = await settled(kernel, current.id);
+  assert.equal(next.status, "awaiting_answer", next.error);
+  assert.equal(next.conversation.context?.investigation, undefined);
+  assert.equal(next.usage.toolCalls, current.usage.toolCalls);
+  assert.ok(prompts.length > before);
+  assertPrivate(prompts.slice(before).join("\n"));
+});
+
 test("an explicit new turn selects its own source set and cannot reuse the previous turn's handles", async t => {
   const { kernel, start, runtime, projects, prompts } = await fixture(t);
   const first = await start((_prompt, i) => i === 1 ? decision("read", "R1:desk.md") : answer("FIRST_REPLY [S1]"));
