@@ -176,8 +176,8 @@ export function agentPetTelemetry(
     ...(network?.memPct !== undefined ? { memPct: network.memPct } : {}),
     ...(network?.memUsedBytes !== undefined ? { memUsedBytes: network.memUsedBytes } : {}),
     ...(network?.memTotalBytes !== undefined ? { memTotalBytes: network.memTotalBytes } : {}),
-    todayUsd: today && (today.hasApiCost || today.localFreeCount) ? today.apiCostUsd : usage?.models.length === 0 ? 0 : undefined,
-    partialToday: Boolean(today && (today.unpricedMeteredCount || today.hasPlanEquivalent)),
+    todayUsd: today && today.totalEstimatedUsd !== null ? today.totalEstimatedUsd : usage?.models.length === 0 ? 0 : undefined,
+    partialToday: Boolean(today && today.unpricedMeteredCount > 0),
   };
   if (!identity) return current;
 

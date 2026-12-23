@@ -33,7 +33,9 @@ export function AgentPetTelemetry({ value, locale, running, model, name }: {
         <div className="agent-pet-telemetry-row" title={[readings.rateNote, readings.tokens].filter(Boolean).join(" · ")}>
           <strong>{readings.speed}</strong>
           {readings.tierLabel ? (
-            <span className="agent-pet-tier-tag" style={{ color: readings.tierColor }}>{readings.tierLabel}</span>
+            <span className="agent-pet-tier-tag" style={{ color: readings.tierColor }}>
+              {value.rateKind === "average" ? (locale === "en" ? `${readings.tierLabel} · avg` : `${readings.tierLabel}·均速`) : readings.tierLabel}
+            </span>
           ) : (
             <span>{readings.rateNote}</span>
           )}

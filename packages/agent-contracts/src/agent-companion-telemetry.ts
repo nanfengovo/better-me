@@ -233,7 +233,7 @@ export function describeAgentCompanionTelemetry(value: AgentCompanionTelemetry, 
   const tier = resolveSpeedTier(value.tokenRate, value.speedTheme ?? "vehicle", locale);
   const rateNote = value.rateKind === "live" ? (en ? "Live" : "实时")
     : value.rateKind === "last" ? (en ? "Last generation" : "上次生成")
-    : value.rateKind === "average" ? (en ? "Last request average" : "上次请求均速")
+    : value.rateKind === "average" ? (en ? "Avg (whole turn)" : "整轮均速")
     : (en ? "Output rate" : "输出速率");
   const hasScore = validNonNeg(value.score);
   const hasDelta = typeof value.perfDeltaPct === "number" && Number.isFinite(value.perfDeltaPct);
@@ -281,7 +281,9 @@ export function describeAgentCompanionTelemetry(value: AgentCompanionTelemetry, 
     network: `↓ ${networkRate(value.download)}  ↑ ${networkRate(value.upload)}`,
     perf: perf || (en ? "Performance —" : "性能 —"),
     networkLabel: en ? "Host download and upload" : "主机网络 · 下载 / 上传",
-    todayTitle: en ? "Estimated API usage today. Subscription fees are separate." : "今日 API 用量估算。订阅费用单独计费。",
+    todayTitle: en
+      ? "Estimated total usage today (including subscription plans valued at API list rates)."
+      : "今日用量估算（含套餐按 API 单价折算，与顶栏口径一致）。",
     perfLabel: perfFactors || (en ? "Relative to recent rates for the same model. Baseline 1000." : "相对于同模型近期读数，基线为 1000。请求均速与实时采样分别标识。"),
   };
 }
