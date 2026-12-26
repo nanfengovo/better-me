@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CompositionBlockSchema } from "@better-me/agent-contracts";
+import { CompositionBlockSchema, LOCAL_CHAT_ESTIMATE_MARGIN } from "@better-me/agent-contracts";
 import { explicitPresentationKind, presentationReplySchema, presentationReplyGuidance, normalizeReplyDocumentDraft, validateExplicitPresentation, validateReplyDocumentCandidate } from "../src/kernel/reply-document-acceptance.js";
 import { careerTaskProtocol } from "../src/kernel/model-protocol.js";
 import { acceptsSelfContainedPresentation } from "../src/kernel/presentation-coverage.js";
@@ -80,12 +80,17 @@ test("real Host and isolated Ollama-compatible wire store the two different cano
    assert.equal(done.status,"awaiting_answer",done.error);assert.equal(requests.length-before,1);
    assert.equal(done.usage.toolCalls,0);assert.deepEqual(done.reply?.blocks,[CompositionBlockSchema.parse(current)]);
    const wire=requests.at(-1)!;assert.ok(wire.format.properties.blocks);assert.equal(wire.format.properties.operation,undefined);assert.match(wire.messages[0]!.content,/localButton/);assert.equal(wire.options.num_ctx,runnerWindow);
-   assert.equal(wire.options.num_predict,runnerWindow===4096?2048:3072,"spare window belongs to explicit generative UI, not a fixed plain-chat ceiling");
    const receipt=done.events.find(e=>e.trace?.context?.budget)?.trace?.context?.budget;assert.ok(receipt);
    assert.equal(receipt.replyTokens,wire.options.num_predict);
    const {estimatedInputTokens,inputLimit}=receipt;
    assert.ok(typeof estimatedInputTokens==="number" && typeof inputLimit==="number","budget receipt must contain numeric input estimate and limit");
    assert.ok(estimatedInputTokens<=inputLimit);
+   const margin=Math.min(LOCAL_CHAT_ESTIMATE_MARGIN,Math.floor(runnerWindow/16));
+   const ceiling=runnerWindow===4096?2048:3072;
+   assert.equal(wire.options.num_predict,Math.min(ceiling,runnerWindow-margin-estimatedInputTokens),
+     "explicit canvases use all available output space after the admitted prompt and safety margin");
+   assert.equal(inputLimit+wire.options.num_predict+margin,runnerWindow);
+   if(runnerWindow===8192)assert.equal(wire.options.num_predict,3072);
   }
  }finally{await kernel.close();await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(dir,{recursive:true,force:true});}
 });
