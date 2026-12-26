@@ -24,15 +24,25 @@ async function deliver(raw: string, request = "Make an interactive counter with 
     const task = FreeChatTaskSchema.parse(await kernel.createTask({kind:"free_chat",workspaceKey:"synthetic",objective:request,idempotencyKey:"synthetic-sibling",consent:true,runtimeBinding:binding,budget:{maxModelCalls:3,maxToolCalls:1,maxActiveMs:60000},conversation:{messages:[{id:"u",role:"user",content:request,uiMode:"interactive"}]}},access));
     let calls = 0;
     let mode:unknown;
+    let negotiated:unknown;
     let sentPrompt = "";
     await kernel.run(task.id, "start", {expectedRevision:task.revision, sourceFingerprint:task.sourceFingerprint, runtimeBinding:binding, consent:true}, {runtimeFingerprint:"test-sibling",supportsChatPlanning:true,directFreeChatFastPath:true,reasoner:async(prompt,_signal,_phase,_images,_source,contract)=>{
       calls++;
       mode=contract?.uiMode;
+      negotiated=contract?.responseControl;
       sentPrompt=prompt;
       return {text:raw,finishReason:"stop"};
     }},access);
     assert.equal(await kernel.waitForIdle(), true);
     assert.equal(calls,1);
+    if(negotiated){
+      const data=JSON.parse(sentPrompt.trim().split("\n").at(-1)!);
+      assert.deepEqual(data.messages.at(-1),{role:"user",content:request});
+      assert.equal(data.messages.length,2);
+      assert.equal(data.messages[0].role,"user");
+      assert.match(data.messages[0].content,/^authorizedWorkspaceContext:\n\{"referenceDate":"\d{4}-\d{2}-\d{2}"\}$/u);
+      assert.ok(sentPrompt.indexOf("bm-form")>=0&&sentPrompt.indexOf("bm-form")<sentPrompt.indexOf(JSON.stringify(data)));
+    }
     if(expectedMode){
       assert.equal(mode,expectedMode);
       if(mode==="text")assert.doesNotMatch(sentPrompt,/prefer interactive UI|include a working bm-ui|bm-form/iu);

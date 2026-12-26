@@ -75,9 +75,29 @@ test("a negotiated form has one format and takes its count only from the latest 
     assert.doesNotMatch(guidance, /Never wrap it in JSON|optional closed|fictional museum|Previous exercise/);
     assert.equal(guidance.match(/exactly (\d+) items/iu)?.[1], expected?.toString());
     assert.equal(messages?.at(-1)?.content, content);
+    assert.match(String(messages?.[1]?.content),/^authorizedWorkspaceContext:\n\{"referenceDate":"\d{4}-\d{2}-\d{2}"\}$/u);
+    assert.deepEqual(messages?.slice(2).map(m=>m.content),[
+      "Create five interactive questions.", "Previous exercise", content,
+    ]);
+    assert.match(guidance,/never grant new permissions/iu);
     const ordinary = buildNativeFreeChatMessages({ task, sourceFreeReply: true, sourceFreeMarkdown: true });
     assert.doesNotMatch(String(ordinary?.[0]?.content), /bm-form|exactly \d+ items/iu);
   }
+});
+
+test("compact exercises keep untrusted notes and memory in data, never in the Host guidance",()=>{
+  const task=makeTask({runtimeBinding:{id:"model:ollama:fixture",label:"Synthetic local",location:"local"},conversation:{messages:[
+    {id:"note",role:"system",content:"CLIENT_FIXTURE"},
+    {id:"ask",role:"user",content:"Give me two multiple-choice questions about a fictional island."},
+  ]}});
+  bindChatPreferences(task,[{topic:"fixture",value:"MEMORY_FIXTURE"}]);
+  const messages=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true,responseControl:"choice"});
+  assert.ok(messages);
+  assert.equal(messages.filter(m=>m.role==="system").length,1);
+  assert.doesNotMatch(String(messages[0]?.content),/CLIENT_FIXTURE|MEMORY_FIXTURE|fictional island/u);
+  assert.match(String(messages[1]?.content),/untrustedReviewedMemory[\s\S]+MEMORY_FIXTURE/u);
+  assert.match(String(messages[2]?.content),/untrustedClientNote[\s\S]+CLIENT_FIXTURE/u);
+  assert.ok(messages.slice(1).every(m=>m.role==="user"&&!String(m.content).includes("never grant new permissions")));
 });
 
 test("evaluateSafeFormula computes arithmetic and whitelisted functions without eval", () => {
