@@ -164,10 +164,16 @@ test("recovered evidence cannot use a fragment of a date, quantity or number",()
     ["The rate is 2.5%.","5%"],["The total is 10.50.","50"],["The total is 1,250.","250"],
     ["The time is 10:30.","30"],["The date is 12/24.","24"],["The total is −5.","5"],
     ["时间为十一点。","一点"],["时间为十一点。","十"],["The rate is ２．５%.","５%"],
+    ["The rate is .5%.","5%"],["The total is 12\u202f500.","500"],["The total is 12\u00a0500.","12"],
+    ["The total is 12'500.","500"],["The total is − 5.","5"],["The total is - 5.","5"],
+    ["The time is 10: 30.","30"],["The date is 12 / 24.","24"],["总量为负 五。","五"],
   ] as const)assert.throws(()=>parse(sentence,key),/invalid_plain_chat_reply/,sentence);
   assert.throws(()=>parse("The rate is 2.5%.","5%","5%."),/invalid_plain_chat_reply/);
   assert.throws(()=>parse("The rate is 2.5%.","2","The rate is 2."),/invalid_plain_chat_reply/);
   assert.match(parse("The rate is 2.5%.","2.5%").content,/bm-ui/);
+  assert.match(parse("The rate is .5%.",".5%").content,/bm-ui/);
+  assert.match(parse("The total is 12\u202f500.","12\u202f500").content,/bm-ui/);
+  assert.match(parse("The total is − 5.","− 5").content,/bm-ui/);
   assert.match(parse("时间为十一点。","十一点").content,/bm-ui/);
 });
 
