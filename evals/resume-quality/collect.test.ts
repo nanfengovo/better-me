@@ -42,7 +42,9 @@ async function fixture(reasoner: (prompt: string) => Promise<string> | string) {
   return { directory, server, get calls() { return calls; }, get adapterBuilds() { return adapterBuilds; }, options: { datasetDirectory, caseIds: allCases, campaignId: "synthetic-http-campaign",
     ownerId: account.principal.id, recordDirectory: path.join(directory, "accounts", "owners", account.principal.id, "career-tasks-v1"), metadata,
     runtimeBinding, runtime, budget, outputDirectory: path.join(directory, "collection"), baseUrl,
-    headers: { ...account.headers, Authorization: `Bearer ${token}` }, pollMs: 5, observationMs: 5000 },
+    // Exercise the collector's budget-aware observation window. An unrelated
+    // 5-second cutoff turned a single slow "running" GET into a lost case.
+    headers: { ...account.headers, Authorization: `Bearer ${token}` }, pollMs: 50 },
     close: () => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) };
 }
 
@@ -141,6 +143,10 @@ test("five normal authenticated HTTP tasks archive successes, invalid candidates
     if (init.method === "POST") { if (url.endsWith("/start")) starts++; else creates++; } return fetch(url, init); };
   try {
     const summary = await collectBenchmark({ ...f.options, transport });
+    assert.deepEqual(summary.results.map(({ caseId, outcome }) => [caseId, outcome]), [
+      ["gold-backend", "frozen"], ["gold-frontend", "failure"], ["gold-sre", "failure"],
+      ["gold-fullstack", "frozen"], ["gold-data-engineer", "frozen"],
+    ], JSON.stringify(summary.results.map(({ caseId, outcome, reason }) => ({ caseId, outcome, reason }))));
     assert.equal(summary.planned, 5); assert.equal(summary.frozen, 3); assert.equal(summary.failed, 2); assert.equal(summary.unresolved, 0);
     assert.equal(summary.observedModelCalls, 8); assert.equal(f.calls, 8); assert.equal(f.adapterBuilds, 1); assert.equal(creates, 5); assert.equal(starts, 5); assert.equal(summary.comparable, false);
     for (const result of summary.results) {
@@ -239,13 +245,21 @@ test("collector rejects remote/credentialled URLs, unsafe routes and bad metadat
   } finally { await f.close(); }
 });
 
-test("an observation deadline retains the live original ID and unknown final usage, without restart or false terminal failure", { timeout: 30_000 }, async () => {
-  const gate = Promise.withResolvers<void>();
-  const f = await fixture(async prompt => { await gate.promise; return reply(prompt).content; });
+test("an observation deadline retains the live original ID and unknown final usage, without restart or false terminal failure", { timeout: 30_000 }, async t => {
+  const entered = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  t.signal.addEventListener("abort", () => entered.resolve(), { once: true });
+  const f = await fixture(async prompt => { entered.resolve(); await gate.promise; return reply(prompt).content; });
   let posts = 0;
   try {
     const summary = await collectBenchmark({ ...f.options, caseIds: ["gold-backend"], observationMs: 250,
-      transport: (url: string, init: RequestInit) => { if (init.method === "POST") posts++; return fetch(url, init); } });
+      transport: async (url: string, init: RequestInit) => {
+        if (init.method === "POST") posts++;
+        const response = await fetch(url, init);
+        // Start the short observation window on an actual in-flight request,
+        // without conflating it with owner admission or the initial disk write.
+        if (response.ok && url.endsWith("/start")) await entered.promise;
+        return response;
+      } });
     assert.equal(summary.unresolved, 1); assert.equal(summary.failed, 0); assert.equal(summary.frozen, 0); assert.equal(summary.observedModelCalls, null);
     assert.match(summary.results[0].taskId, /^ct_[a-f0-9]{32}$/); assert.equal(summary.results[0].observed, null); assert.equal(f.calls, 1); assert.equal(posts, 2);
     const receipt = await reviewCollection({ datasetDirectory, campaignDirectory: f.options.outputDirectory, outputDirectory: path.join(f.directory, "unresolved-report") });
