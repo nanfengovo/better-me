@@ -211,6 +211,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
     let scopedPartial: z.infer<typeof FreeChatReplyDecisionSchema>|undefined;
     let rawMarkdownAttempted=false,rawMarkdownAccepted=false;
     let catalogFenceCandidate:string|undefined;
+    let missingControlProse:string|undefined;
     let catalogProofCandidate:CatalogInteractionProof|undefined;
     let patchFailureCode:string|undefined;
     let partialDocument: number[] | undefined;
@@ -248,6 +249,8 @@ export async function executeConversationTask(id: string, host: ConversationExec
         try {
           wire = timing.sync("wire_parse", () => {
             if(planned.textReview)return parseTextReviewWire(output,task);
+            const responseControl=planned.responseControl&&task.kind==="free_chat"?
+              {kind:planned.responseControl,request:task.conversation.messages.at(-1)?.content??""}:undefined;
             const markdownWire=planned.cloudPresentation&&!planned.cloudUiAuthorProfile&&(planned.cloudUiMode==="auto"||planned.cloudUiMode==="interactive");
             try{
               if(markdownWire){
@@ -257,7 +260,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
                   return JSON.parse(repairFreeChatJsonEnvelope(jsonCandidate));
                 }
                 rawMarkdownAttempted=true;
-                const accepted=parseSourceFreeMarkdownReply(output);
+                const accepted=parseSourceFreeMarkdownReply(output,responseControl);
                 rawMarkdownAccepted=true;
                 return accepted;
               }
@@ -274,7 +277,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
                 (original.runtimeBinding.id.startsWith("native-local:")||original.conversation.messages.at(-1)?.uiMode?isSourceFreeReplyCandidate(original):isExplicitSourceFreeReply(original));
               if(!(error instanceof SyntaxError)||!planned.cloudPresentation||planned.cloudUiAuthorProfile||
                 original.kind!=="free_chat"||(!isCloudSourceFree&&!isNativeSourceFree))throw error;
-              if(markdownWire){rawMarkdownAttempted=true;const accepted=parseSourceFreeMarkdownReply(output);rawMarkdownAccepted=true;return accepted;}
+              if(markdownWire){rawMarkdownAttempted=true;const accepted=parseSourceFreeMarkdownReply(output,responseControl);rawMarkdownAccepted=true;return accepted;}
               if(hasExplicitPresentationRequest(original.conversation.messages.at(-1)?.content??"")||
                 isIndependentPresentation(original))throw error;
               const prose=nativePlainReplyFallback(output);
@@ -593,6 +596,12 @@ export async function executeConversationTask(id: string, host: ConversationExec
           if (latestUiMode !== "text" && !explicitForm && !repairDisposition && (!partialDocument || isIndependentPresentation(task))) {
             const catalogAuthored=scanInteractiveUiMarkdown(decision.content).some(s=>s.kind==="interactive-ui");
             if(planned.cloudPresentation&&!planned.cloudUiAuthorProfile&&catalogAuthored)catalogFenceCandidate=decision.content;
+            if(planned.responseControl&&!catalogAuthored&&!decision.blocks?.length&&!decision.actions?.length
+                &&scanInteractiveUiMarkdown(decision.content).every(part=>part.kind==="prose")){
+              // The user requested a control, but the model may have provided
+              // only a useful question or passage. No automatic second charge.
+              missingControlProse=parseSourceFreeMarkdownReply(decision.content).content;
+            }
             const catalogProof=catalogAuthored?await timing.probe("presentation_semantics",()=>probeCatalogInteraction(decision.content,request,host.signal)):undefined;
             catalogProofCandidate=catalogProof;
             timing.sync("presentation_semantics", () => validateExplicitPresentation(request, decision,catalogProof));
@@ -672,6 +681,9 @@ export async function executeConversationTask(id: string, host: ConversationExec
       let rawFenceFailure=error instanceof ReplyDocumentValidationError&&
         (rawMarkdownAttempted&&code==="invalid_plain_chat_reply"||(rawMarkdownAccepted||catalogFenceCandidate!==undefined)&&/^(?:requested_|invalid_reply_document_|invalid_presentation_layout)/u.test(code))
         ?failedMarkdownFenceDelivery(catalogFenceCandidate??output):undefined;
+      if(!rawFenceFailure&&missingControlProse&&(code==="requested_surface_control_missing"||code==="requested_text_control_missing")){
+        rawFenceFailure={rejected:[0],prose:missingControlProse};
+      }
       const replan = host.supportsChatPlanning && delivery?.items && error instanceof DeliveryGap;
       const needsInput = code === "delivery_input_required";
       const deliveryLimit = replan && !needsInput

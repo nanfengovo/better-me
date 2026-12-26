@@ -1,3 +1,4 @@
+import {responseControlGuidance} from "./response-controls.js";
 import { CLOUD_SOURCEFREE_GUIDANCE } from "../chat/cloud-sourcefree-guidance.js";
 import { compactCloudUiSchema } from "./compact-cloud-ui-wire.js";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
@@ -284,7 +285,12 @@ export function careerTaskProtocol(phase: CareerTaskModelPhase, candidateSource?
       instructions:[safety,"Return only {replacements:[{index,block}]}. The Host binds this response to the original repair receipt; do not include any repairId. Replace every listed rejected slot exactly once with a complete valid declarative block. Reconstruct only from originalRequest and the Host's structural guidance. No prose, extra fields, tools, actions, programs, text reviews or new sources.","Use exact declared input IDs and finite safe arithmetic. localButton requires 1–8 nonempty updates targeting unique existing inputs; omit nonworking controls. Preserve every original constraint and clearly distinguish fictional facts.",COMPOSABLE_SCENE_RELATION_GUIDANCE,COMPOSABLE_BOUND_PATH_GUIDANCE].join("\n\n")};
   }
   if (phase === "free_chat" && candidateSource === undefined && analysisContract?.mode === "cloud_presentation") {
-    const {program,authorProfile,uiMode}=z.object({ mode: z.literal("cloud_presentation"), program:z.boolean(), uiMode:InteractiveUiModeSchema.optional(), authorProfile:z.enum(["program-experiment","program-body-experiment","program-tree-experiment","program-jsx-experiment","program-region-experiment"]).optional() }).strict().refine(value=>!value.authorProfile||value.program).parse(analysisContract);
+    const {program,authorProfile,uiMode,responseControl}=z.object({ mode: z.literal("cloud_presentation"), program:z.boolean(), responseControl:z.enum(["choice","draft"]).optional(), uiMode:InteractiveUiModeSchema.optional(), authorProfile:z.enum(["program-experiment","program-body-experiment","program-tree-experiment","program-jsx-experiment","program-region-experiment"]).optional() }).strict().refine(value=>!value.authorProfile||value.program)
+      .refine(value=>!value.responseControl||!value.program&&!value.authorProfile&&(value.uiMode==="auto"||value.uiMode==="interactive")).parse(analysisContract);
+    if(responseControl)return {
+      ...protocols.free_chat,schema:cloudPresentationCatalogReply,wireFormat:"markdown",
+      instructions:[safety,responseControlGuidance(responseControl)].join("\n\n"),
+    };
     if(authorProfile)return {...protocols.free_chat,schema:authorProfile==="program-region-experiment"?cloudProgramRegionExperimentReply:authorProfile==="program-experiment"?cloudProgramExperimentReply:cloudProgramBodyExperimentReply,
       instructions:[safety,authorProfile==="program-region-experiment"?PROGRAM_REGION_AUTHOR_GUIDANCE:"Return one raw JSON reply (kind=reply, prose content, optionally one program block and ordered text/block references). The user explicitly wants a useful local interactive surface. Design the content, state, visual layout and behavior freely within the program runtime; not a fixed business template. Prefer a concise honest limitation if unable to meet the requested behavior. Preserve supplied facts and constraints; label fictional assumptions; never claim unverified proficiency or saved/sent work. No action card, plan, raw code in prose, external tools or access.",authorProfile==="program-region-experiment"?"":authorProfile==="program-jsx-experiment"?PROGRAM_UI_JSX_GUIDANCE:authorProfile==="program-tree-experiment"?PROGRAM_UI_TREE_GUIDANCE:authorProfile==="program-body-experiment"?PROGRAM_UI_BODY_GUIDANCE:PROGRAM_UI_RUNTIME_GUIDANCE].join("\n\n")};
     if (uiMode === "text") {

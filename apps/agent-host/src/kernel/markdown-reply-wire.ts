@@ -1,3 +1,4 @@
+import {expandResponseControl,hasInvalidProseControl,type ResponseControlContext} from "./response-controls.js";
 import {scanInteractiveUiMarkdown,transpileInteractiveJsx,validateInteractiveHtmlApp,isInteractiveUiFenceLang,isInteractiveHtmlFenceLang} from "@better-me/agent-contracts";
 import {hasUnverifiedPlainReplyAuthorityClaim,PlainChatReplySchema} from "./model-protocol.js";
 import {ReplyDocumentValidationError} from "./reply-document-acceptance.js";
@@ -26,10 +27,11 @@ export function stripLeadingMarkdownReasoning(raw:string):string{
 /** Source-free, Host-selected Markdown wire only. Canonical reply validation
  * still happens in the caller. No code is executed here; author fences must
  * pass the same shared grammar/HTML validation as the real renderer. */
-export function parseSourceFreeMarkdownReply(raw:string){
- const text=stripLeadingMarkdownReasoning(raw).trim();
+export function parseSourceFreeMarkdownReply(raw:string,control?:ResponseControlContext){
+ const original=stripLeadingMarkdownReasoning(raw).trim();
+ const text=control&&original.length<=126000?expandResponseControl(original,control,hasUnverifiedPlainReplyAuthorityClaim):original;
  const invalid=()=>{throw new ReplyDocumentValidationError("invalid_plain_chat_reply","Return complete Markdown and closed, valid advertised UI fences; no partial JSON, action or tool wire.");};
- if(!text||text.length>126000||Array.from(text).some(c=>{const n=c.charCodeAt(0);return n===127||n<32&&n!==9&&n!==10&&n!==13;})||/^\s*(?:\{|\[\s*(?:\{|\[|"|[-+]?\d|true\b|false\b|null\b)|["'])/u.test(text))return invalid();
+ if(!text||text.length>126000||hasInvalidProseControl(text)||/^\s*(?:\{|\[\s*(?:\{|\[|"|[-+]?\d|true\b|false\b|null\b)|["'])/u.test(text))return invalid();
  const segments=scanInteractiveUiMarkdown(text);
  let surfaceCount=0;
  for(const segment of segments){
@@ -80,7 +82,7 @@ export function failedMarkdownFenceDelivery(raw:string,keep:ReadonlySet<number>=
    continue;
   }
   if(marker){
-   const interactive=marker[1]!.length===3&&(isInteractiveUiFenceLang(marker[2]!)||isInteractiveHtmlFenceLang(marker[2]!));
+   const interactive=marker[1]!.length===3&&(isInteractiveUiFenceLang(marker[2]!)||isInteractiveHtmlFenceLang(marker[2]!)||/^bm-form(?:\s|$)/iu.test(marker[2]!.trim()));
    if(interactive&&isInteractiveUiFenceLang(marker[2]!))catalogOrdinals.push(count);
    const accepted=interactive&&keep.has(count);
    if(interactive){if(!accepted)rejected.push(count);count++;}else prose.push(line);

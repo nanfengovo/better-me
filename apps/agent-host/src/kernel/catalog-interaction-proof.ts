@@ -1,3 +1,4 @@
+import {requestedResponseControl} from "./response-controls.js";
 import {failedMarkdownFenceDelivery} from "./markdown-reply-wire.js";
 import {setImmediate as yieldToHost} from "node:timers/promises";
 import {Worker} from "node:worker_threads";
@@ -9,7 +10,7 @@ import {scanInteractiveUiMarkdown,type InteractiveUiEvalRequest,type Interactive
 /** Ephemeral Host-only capability evidence, never a model-supplied receipt or
  * proof of semantic correctness. No source, state, text or sample is exposed. */
 export type CatalogIssue={index:number;kind:"undeclared_reference"|"invalid_tree"|"missing_return"|"callback_failed"|"guest_failed"};
-export type CatalogInteractionProof={valid:boolean;initialValidIndices?:readonly number[];issues?:readonly CatalogIssue[];sharedStateUsed?:boolean;sampled:number;editors:number;edited:number;selection:boolean;numeric:boolean;localAction:boolean;visibleChange:boolean;linkedInput:boolean;numericLinked:boolean;selectionLinked:boolean;editorFeedback:boolean;geometry:boolean;reset:boolean;insert:boolean;feedback:boolean;stageDraft:boolean;resetEditors:number;insertEditors:number;stageEditors:number;groupReset:boolean;chartTypes:readonly string[];table:boolean;timeline:boolean;scene:boolean};
+export type CatalogInteractionProof={valid:boolean;answeredChoices?:number;submittedFeedback?:boolean;initialValidIndices?:readonly number[];issues?:readonly CatalogIssue[];sharedStateUsed?:boolean;sampled:number;editors:number;edited:number;selection:boolean;numeric:boolean;localAction:boolean;visibleChange:boolean;linkedInput:boolean;numericLinked:boolean;selectionLinked:boolean;editorFeedback:boolean;geometry:boolean;reset:boolean;insert:boolean;feedback:boolean;stageDraft:boolean;resetEditors:number;insertEditors:number;stageEditors:number;groupReset:boolean;chartTypes:readonly string[];table:boolean;timeline:boolean;scene:boolean};
 const MAX_PROBES=10,MAX_WALL_MS=2000;
 // Same trusted-worker/empty-environment boundary as capabilities/sandbox.ts.
 // The only Node code is this fixed bootstrap. Model code goes to the existing
@@ -160,6 +161,44 @@ export async function probeCatalogInteraction(content:string,request:string,sign
   const g0=projection(result,true),g1=projection(next,true);if(g0!==g1&&Boolean(g1))proof.geometry=true;
   return next;
  };
+ // A multi-field author may keep the submit button disabled until all
+ // selections are present. Exercise that path in order, retaining every prior
+ // value and re-resolving callbacks in the latest view. A reset and a changed
+ // progress meter are not evidence of feedback.
+ if(requestedResponseControl(request)==="choice"){
+  let filled=initial;
+  const selected:Array<{at:Located;value:unknown}>=[];
+  const answersPresent=(result:InteractiveUiEvalResponse)=>selected.every(({at,value})=>{
+   const field=find(result,at);
+   return !!field&&matchesPayload(field.node,value);
+  });
+  for(const field of initialNodes.filter(({node})=>["Radio","Tabs","Select"].includes(node.tag)).slice(0,6)){
+   const at=find(filled,field);
+   if(!at||at.node.props.disabled)continue;
+   const id=callback(at.node.props.onChange),value=payload(at.node);
+   if(!id||value===undefined)continue;
+   const next=await run(filled,at,id,value);
+   if(!next){if(!proof.valid)return proof;break;}
+   selected.push({at,value});
+   if(!answersPresent(next)){selected.pop();break;}
+   filled=next;proof.selection=true;proof.answeredChoices=selected.length;
+  }
+  if(selected.length){
+   const feedbackText=(result:InteractiveUiEvalResponse)=>nodes(result)
+    .filter(({node})=>["Text","Callout","Heading"].includes(node.tag)&&node.props.opacity!==0)
+    .map(({node})=>[str(node.props.text),str(node.props.title),...node.children.filter(v=>typeof v==="string")].join(" ").trim())
+    .filter(Boolean);
+   const before=feedbackText(filled);
+   for(const target of nodes(filled).filter(({node})=>node.tag==="Button"&&!node.props.disabled&&!node.props.stageDraft)){
+    const id=callback(target.node.props.onClick??target.node.props.onPress);if(!id)continue;
+    const next=await run(filled,target,id);
+    if(!next){if(!proof.valid)return proof;break;}
+    if(answersPresent(next)&&feedbackText(next).some(line=>!before.includes(line))){
+     proof.submittedFeedback=true;proof.feedback=true;proof.localAction=true;break;
+    }
+   }
+  }
+ }
  const edits:Array<{result:InteractiveUiEvalResponse;at:Located;sample:string;original:string}>=[];
  let selectedContext:InteractiveUiEvalResponse|undefined;
  // Prioritize actual text controls. Independent draft count requires another

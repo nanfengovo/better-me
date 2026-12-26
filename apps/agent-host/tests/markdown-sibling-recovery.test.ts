@@ -70,3 +70,23 @@ test("uncertain boundaries and unsafe prose fail closed even when a sibling woul
     assert.equal(result.reply,undefined);
   }
 });
+
+test("a natural question is negotiated on the real Host and plain prose cannot silently complete it or replay a model turn",async()=>{
+  const request="给我一道能作答的题，提交后显示原文依据。";
+  const plain="The garden opens on Friday.";
+  const field={prompt:"When does the garden open?",options:["Thursday","Friday"],answer:"Friday",explanation:"Friday is the date.",evidence:"opens on Friday"};
+  const wire=plain+"\n\n```bm-form\n"+JSON.stringify({items:[field]})+"\n```";
+  const good=await deliver(wire,request);
+  assert.equal(good.status,"awaiting_answer",good.error);
+  assert.match(good.reply?.content??"",/```bm-ui/);
+  assert.doesNotMatch(good.reply!.content,/bm-form/);
+  assert.notEqual(good.reply?.meta?.completeness,"partial");
+  for(const invalid of [plain,wire.replace("opens on Friday\"","opens on Sunday\""),wire.replace('"answer":"Friday"','"answer":"Tuesday"')]){
+    const result=await deliver(invalid,request);
+    assert.equal(result.status,"awaiting_answer",result.error);
+    assert.equal(result.reply?.meta?.completeness,"partial");
+    assert.deepEqual(result.reply?.documentFailure,{kind:"partial",rejected:[0]});
+    assert.ok(result.reply?.content.endsWith(plain));
+    assert.doesNotMatch(result.reply!.content,/bm-form|answer|function/);
+  }
+});

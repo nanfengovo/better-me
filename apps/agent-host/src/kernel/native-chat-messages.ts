@@ -121,6 +121,7 @@ export function buildNativeFreeChatMessages(input: {
   sourceFreeReply?: boolean;
   /** Host-selected wire format, not inferred from user-controlled UI text. */
   sourceFreeMarkdown?: boolean;
+  responseControl?: "choice" | "draft";
   /** Estimate of the admitted, fully assembled native prompt. Never returns text. */
   onLocalInputEstimate?: (tokens:number)=>void;
 }): NativeChatMessage[] | undefined {
@@ -237,8 +238,9 @@ export function buildNativeFreeChatMessages(input: {
 
   const latestUserUiMode = history.at(-1)?.role === "user" ? history.at(-1)?.uiMode : undefined;
   const assemble = (profile: "full" | "compact" | "minimal"): NativeChatMessage[] => {
-    const uiModeNote =
-      latestUserUiMode === "text"
+    const uiModeNote = input.responseControl
+      ? "Follow the Host's data-only bm-form protocol for the requested local control. No JSX, HTML or action wire."
+      : latestUserUiMode === "text"
         ? "User UI preference: text-only. Reply in clean Markdown prose only; do not output ```bm-ui fences or interactive blocks."
         : latestUserUiMode === "interactive"
           ? "User UI preference: prefer interactive UI. Include a concise, genuinely useful bm-ui JSX block whenever practice, comparison, calculation, or exploration helps."
