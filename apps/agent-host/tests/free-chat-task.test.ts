@@ -456,11 +456,19 @@ test("a missed requirement can change the plan using a quote from the current re
     draft(["研发组请参会。", "测试组请参会。"]),
     reviewed([1, "研发组"], [2, "测试组"]),
   ];
-  await kernel.run(created.id, "start", command(created), {
+  const runtime: CareerTaskRuntime = {
     runtimeFingerprint: "isolated-correction", supportsChatPlanning: true,
     reasoner: async () => JSON.stringify(responses.shift()),
-  }, access);
+  };
+  await kernel.run(created.id, "start", command(created), runtime, access);
+  const pending = await settled(kernel, created.id);
+  assert.equal(pending.error, "decision_repair_exhausted");
+  assert.equal(pending.usage.modelCalls, 5);
+  assert.equal(responses.length, 1, "final review requires explicit resume");
+  assert.equal(pending.reply, undefined);
+  await kernel.run(created.id, "resume", command(pending), runtime, access);
   const result = await settled(kernel, created.id);
+  assert.equal(result.turn, pending.turn);
   assert.equal(result.reply?.content, "研发组请参会。\n\n测试组请参会。");
   assert.equal(result.usage.modelCalls, 6);
   assert.equal(result.reply?.meta?.runTrace?.activity?.at(-1)?.criteriaCount, 2);
@@ -604,7 +612,14 @@ test("delivery: changing three parts to five replaces the plan, uses the selecte
     reviewed([1, first[0]!], [5, second[4]!]),
   );
   await kernel.run(created.id, "answer", { ...command(firstTurn), message: amended }, runtime, access);
+  const pending = await settled(kernel, created.id);
+  assert.equal(pending.error, "decision_repair_exhausted");
+  assert.equal(pending.usage.modelCalls - firstTurn.usage.modelCalls, 5);
+  assert.equal(prompts.length, 5);
+  assert.equal(responses.length, 1);
+  await kernel.run(created.id, "resume", command(pending), runtime, access);
   const next = await settled(kernel, created.id);
+  assert.equal(next.turn, pending.turn);
   assert.equal(next.status, "awaiting_answer", next.error);
   assert.match(prompts[3]!, /缺少评审方式/);
   assert.match(prompts[3]!, /skillCatalog/);
@@ -1978,7 +1993,7 @@ test("manually resuming a saved ordinary correction uses the strict reply contra
         assert.equal(calls, 1, "restoring a confirmed intent does not ask the model to classify again");
         return JSON.stringify({ ...intent, operation: "对话交互", criteria: ["使用新代号，不复述旧值"], languages: ["zh", "en"] });
       }
-      if (calls <= 4) return JSON.stringify({ kind: "plan_delivery", content: "不合格回包" });
+      if (calls <= 3) return JSON.stringify({ kind: "plan_delivery", content: "不合格回包" });
       assert.equal(contract?.plainReply, true);
       assert.ok(prompt.includes(request));
       return JSON.stringify({ kind: "reply", content: "当前代号是晚枫。" });
@@ -1989,12 +2004,13 @@ test("manually resuming a saved ordinary correction uses the strict reply contra
     await kernel.run(created.id, "start", command(created), runtime, access);
     const failed = await settled(kernel, created.id);
     assert.equal(failed.error, "decision_repair_exhausted");
-    assert.equal(calls, 4);
+    assert.equal(calls, 3);
+    assert.equal(failed.usage.modelCalls, calls);
     await kernel.close();
     kernel = new AgentTaskKernel({ ownerId: "synthetic-owner", directory });
     const restored = await read(kernel, created.id);
     assert.equal(restored.error, "decision_repair_exhausted");
-    assert.equal(calls, 4);
+    assert.equal(calls, 3);
     await kernel.run(created.id, "resume", command(restored), runtime, access);
     const result = await settled(kernel, created.id);
     assert.equal(result.status, "awaiting_answer", result.error);
