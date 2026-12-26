@@ -280,8 +280,16 @@ test("tab reload restores only closed local intent, never the active lease or a 
  }finally{if(before)Object.defineProperty(globalThis,"sessionStorage",before);else Reflect.deleteProperty(globalThis,"sessionStorage");}
 });
 
-test("local intent marker is isolated by actual identity generation and owner",async()=>{
+test("local intent marker is isolated by actual identity generation and owner",async t=>{
  const {activatePrincipal}=await import("../src/lib/identity");
+ const before=Object.getOwnPropertyDescriptor(globalThis,"sessionStorage");
+ const entries=new Map<string,string>();
+ Object.defineProperty(globalThis,"sessionStorage",{configurable:true,value:{
+   getItem:(key:string)=>entries.get(key)??null,
+   setItem:(key:string,value:string)=>entries.set(key,value),
+   removeItem:(key:string)=>entries.delete(key),
+ }});
+ t.after(()=>{if(before)Object.defineProperty(globalThis,"sessionStorage",before);else Reflect.deleteProperty(globalThis,"sessionStorage");});
  const ownerA={id:"11111111-1111-4111-8111-111111111111",username:"fixtureA",displayName:"Fixture A"};
  const ownerB={id:"22222222-2222-4222-8222-222222222222",username:"fixtureB",displayName:"Fixture B"};
  try{
@@ -289,6 +297,7 @@ test("local intent marker is isolated by actual identity generation and owner",a
    const first=new BetterMeAgent("owner-scope-local",createMemoryAgentRepository(),async()=>confirmed(),ownerA.id);await first.ready;
    const selection={executorId:"os-agent" as const,leaseId:"33333333-3333-4333-8333-333333333333",model:"fixture:local",expiresAt:Date.now()+60000};
    first.setNativeLocalSelection(selection);
+   assert.deepEqual([...entries.values()].map(value=>JSON.parse(value)),[{executorId:selection.executorId,model:selection.model}]);
    activatePrincipal(ownerB);
    const second=new BetterMeAgent("owner-scope-local",createMemoryAgentRepository(),async()=>confirmed(),ownerB.id);await second.ready;
    assert.equal(second.getSnapshot().nativeLocalSelection,undefined);
@@ -298,6 +307,7 @@ test("local intent marker is isolated by actual identity generation and owner",a
    assert.equal(again.getSnapshot().nativeLocalSelection?.closed,true);
    assert.notEqual(again.getSnapshot().nativeLocalSelection?.leaseId,selection.leaseId);
    again.clearNativeLocalSelection();
+   assert.equal(entries.size,0);
  }finally{activatePrincipal(undefined);}
 });
 
