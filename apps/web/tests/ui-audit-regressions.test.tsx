@@ -313,12 +313,24 @@ test("F03: every submit keyboard handler rejects both native composition and Saf
     for (const [, parameter, body] of handlers) {
       assert.match(body!, /nativeEvent\.isComposing/); assert.match(body!, /nativeEvent\.keyCode === 229/);
       assert.ok(body!.indexOf("isComposing") < body!.indexOf('key === "Enter"'));
-      const handler = new Function(parameter!, "isExtractingLink", "handleExtractLink", "handleSubmitJobSetup", "handleSendMessage", "sendComposer", body!);
+      const invoke = new Function(parameter!, "isExtractingLink", "handleExtractLink", "handleSubmitJobSetup", "handleSendMessage", "sendComposer",
+        "chat", "chatLoading", "taskRecoveryBusy", "recoveringReply", body!);
+      const handler = (...args: unknown[]) => invoke(...args, { chatLoading: false }, false, false, false);
       let sends = 0; const send = () => { sends++; };
       for (const nativeEvent of [{ isComposing: true, keyCode: 13 }, { isComposing: false, keyCode: 229 }]) handler({ key: "Enter", ctrlKey: true, shiftKey: false, nativeEvent, preventDefault() {} }, false, send, send, send, send);
       assert.equal(sends, 0);
       handler({ key: "Enter", ctrlKey: true, shiftKey: false, nativeEvent: { isComposing: false, keyCode: 13 }, preventDefault() {} }, false, send, send, send, send);
       assert.equal(sends, 1);
+      if (body!.includes("chatLoading")) {
+        const enter = { key: "Enter", shiftKey: false, nativeEvent: { isComposing: false, keyCode: 13 },
+          preventDefault() { assert.fail("Enter must remain a newline while the reply is pending"); } };
+        invoke(enter, false, send, send, send, send, { chatLoading: true }, true, false, false);
+        if (body!.includes("taskRecoveryBusy")) {
+          invoke(enter, false, send, send, send, send, { chatLoading: false }, false, true, false);
+          invoke(enter, false, send, send, send, send, { chatLoading: false }, false, false, true);
+        }
+        assert.equal(sends, 1);
+      }
       if (!body!.includes("metaKey")) {
         handler({ key: "Enter", shiftKey: true, nativeEvent: { isComposing: false, keyCode: 13 }, preventDefault() { assert.fail("Shift+Enter must remain a newline"); } }, false, send, send, send, send);
         assert.equal(sends, 1);
