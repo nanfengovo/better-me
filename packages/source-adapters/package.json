@@ -41,6 +41,7 @@
     "@better-me/opportunities": "workspace:*",
     "parse5": "7.3.0",
     "saxes": "6.0.0",
+    "webxtract": "0.0.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {

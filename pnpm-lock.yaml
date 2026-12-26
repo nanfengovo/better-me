@@ -231,6 +231,9 @@ importers:
       docx:
         specifier: ^9.11.0
         version: 9.11.0
+      katex:
+        specifier: 0.19.1
+        version: 0.19.1
       lit:
         specifier: 3.3.3
         version: 3.3.3
@@ -410,6 +413,9 @@ importers:
       saxes:
         specifier: 6.0.0
         version: 6.0.0
+      webxtract:
+        specifier: 0.0.6
+        version: 0.0.6
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1911,6 +1917,10 @@ packages:
     resolution: {integrity: sha512-FQN4MRfuJeHf7cBbBMJFXhKSDq+2kAArBlmRBvcvFE5BB1HZKXtSFASDhdlz9zOYwxh8lDdnvmMOe/+5cdoEdg==}
     engines: {node: '>= 0.8'}
 
+  commander@15.1.0:
+    resolution: {integrity: sha512-cgnQ88TRrWcC7pVq46RzJVRMktu3W2RcbnoidnfBsl1bmDCBwJS/udcIZpKoCrbAYYaCqsz1yZCVIgbIaU3ddQ==}
+    engines: {node: '>=22.12.0'}
+
   commander@2.0.0:
     resolution: {integrity: sha512-qebjpyeaA/nJ4w3EO2cV2++/zEkccPnjWogzA2rff+Lk8ILI75vULeTmyd4wPxWdKwtP3J+G39IXVZadh0UHyw==}
     engines: {node: '>= 0.6.x'}
@@ -2616,6 +2626,10 @@ packages:
 
   jszip@3.10.2:
     resolution: {integrity: sha512-3l+rb15IOWtUhU0H5MFqES/T6Kh7abYwjosBey/vD6hDt8zoEffkSC5Ws5SGtgVw3gBx2NEbhTeSW1+kWkpyTQ==}
+
+  katex@0.19.1:
+    resolution: {integrity: sha512-jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA==}
+    hasBin: true
 
   kdbush@4.1.0:
     resolution: {integrity: sha512-e9vurzrXJQrFX6ckpHP3bvj5l+9CnYzkxDNnNQ1h2QTqdWsUAJgXiKdGNcOa1EY85dU8KbQ+z/FdQdB7P+9yfQ==}
@@ -3610,6 +3624,10 @@ packages:
 
   webcrypto-core@1.9.2:
     resolution: {integrity: sha512-gsXecm82UQNlTBURJGuqOWy1Ww08S3kZUcr3aOJS02Pk0xLtkfeUAVC0u0xhgdonFme80edSJUIJyuvL/7250Q==}
+
+  webxtract@0.0.6:
+    resolution: {integrity: sha512-N3iaHy7BXo36GrNHW5zGrCrhIuBwAGIcS/l2/qi2PBnlYYdRBzwvMwualUTmwbQZonYHRbtyWHh202E11rSLCw==}
+    engines: {node: '>=20'}
 
   whatwg-encoding@3.1.1:
     resolution: {integrity: sha512-6qN4hJdMwfYBtE3YBTTHhoeuUrDBPZmbQaxWAqSALV/MeEnR5z1xd8UKud2RAkFoPkmB+hli1TZSnyi84xz1vQ==}
@@ -5201,6 +5219,8 @@ snapshots:
     dependencies:
       delayed-stream: 1.0.0
 
+  commander@15.1.0: {}
+
   commander@2.0.0: {}
 
   commander@5.0.0: {}
@@ -6009,6 +6029,10 @@ snapshots:
       pako: 1.0.2
       readable-stream: 2.3.6
       setimmediate: 1.0.5
+
+  katex@0.19.1:
+    dependencies:
+      commander: 15.1.0
 
   kdbush@4.1.0: {}
 
@@ -6942,6 +6966,8 @@ snapshots:
       '@peculiar/utils': 2.0.3
       asn1js: 3.1.0
       tslib: 2.9.1
+
+  webxtract@0.0.6: {}
 
   whatwg-encoding@3.1.1:
     dependencies:
