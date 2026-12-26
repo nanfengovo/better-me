@@ -134,6 +134,10 @@ test("source-free cloud presentation saves an actual kernel routing round-trip; 
     "不要求任何外部资料，但替我投递简历。",
     "无需联网，并查询官网。",
     "无需联网。列出3条建议。",
+    "给我 3 条独立建议",
+    "请生成两份不同的报告。",
+    "List three independent suggestions.",
+    "Provide two distinct documents.",
     "输出2份报告。无需联网。",
     "Give me three suggestions. No need to use any external data.",
   ])assert.equal(admitsCloudPresentation(withLatest(request),undefined,undefined),false,request);

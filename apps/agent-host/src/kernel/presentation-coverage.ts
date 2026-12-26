@@ -105,7 +105,7 @@ export function asksForExternalEvidence(text:string){
 /** Strict reviewed text delivery is a product workflow, not a numeric range,
  * in-surface task count or lesson topic. Admit no generic fast path for a
  * separately requested fixed-size text deliverable or literal output format. */
-const strictTextDelivery=/(?:逐字|每行一|严格按.{0,16}格式|\bverbatim\b|\bone per line\b)|(?:写|生成|提供|列出|输出|分别交付|给我)\s*(?:\d+|[一二两三四五六七八九十百]+)\s*(?:(?:条|点|段|句|篇|项|份|个)\s*)?(?:建议|要点|段落|文章|句子|文件|文档|报告|回答|提纲)|\b(?:write|deliver|generate|provide|give(?: me)?|list)\s+(?:exactly\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:separate\s+)?(?:reports?|documents?|files?|essays?|paragraphs?|suggestions?|lines?|sentences?|items?)\b/iu;
+const strictTextDelivery=/(?:逐字|每行一|严格按.{0,16}格式|\bverbatim\b|\bone per line\b)|(?:写|生成|提供|列出|输出|分别交付|给我)\s*(?:\d+|[一二两三四五六七八九十百]+)\s*(?:(?:条|点|段|句|篇|项|份|个)\s*)?(?:(?:独立|不同)(?:的)?\s*)?(?:建议|要点|段落|文章|句子|文件|文档|报告|回答|提纲)|\b(?:write|deliver|generate|provide|give(?: me)?|list)\s+(?:exactly\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:separate|independent|distinct)\s+)?(?:reports?|documents?|files?|essays?|paragraphs?|suggestions?|lines?|sentences?|items?)\b/iu;
 export function requiresReviewedTextDelivery(text:string):boolean{return strictTextDelivery.test(text);}
 
 /** Only the original conversation metadata establishes the strictly local
