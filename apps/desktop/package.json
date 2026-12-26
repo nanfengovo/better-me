@@ -18,13 +18,14 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
+    "@better-me/agent-contracts": "workspace:*",
     "@better-me/agent-host": "workspace:*",
     "@better-me/job-service": "workspace:*",
     "better-sqlite3": "13.0.0",
-    "pdfjs-dist": "^6.4.299"
+    "pdfjs-dist": "^6.4.299",
+    "quickjs-emscripten": "0.32.0"
   },
   "devDependencies": {
-    "@better-me/agent-contracts": "workspace:*",
     "@types/node": "^22.13.0",
     "electron": "45.2.3",
     "electron-builder": "26.18.0",

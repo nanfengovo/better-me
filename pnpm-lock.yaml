@@ -121,6 +121,9 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@better-me/agent-contracts':
+        specifier: workspace:*
+        version: link:../../packages/agent-contracts
       '@better-me/agent-host':
         specifier: workspace:*
         version: link:../agent-host
@@ -133,10 +136,10 @@ importers:
       pdfjs-dist:
         specifier: ^6.4.299
         version: 6.4.299
+      quickjs-emscripten:
+        specifier: 0.32.0
+        version: 0.32.0
     devDependencies:
-      '@better-me/agent-contracts':
-        specifier: workspace:*
-        version: link:../../packages/agent-contracts
       '@types/node':
         specifier: ^22.13.0
         version: 22.20.5

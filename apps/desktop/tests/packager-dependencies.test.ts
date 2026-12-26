@@ -37,3 +37,34 @@ test("the desktop runtime resolves its own PDF parser and local resources", () =
   assert.equal(info.version, hostRequire("pdfjs-dist/package.json").version);
   assert.ok(info.resources.every((count: number) => count > 0));
 });
+
+test("the desktop runtime can start the interactive reply guest with production dependencies", () => {
+  // The Host bundle launches this worker from dist/runtime, outside the
+  // agent-host package. Test with Node without workspace TypeScript hooks.
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { createRequire } from "node:module";
+    import { join, dirname } from "node:path";
+    import { pathToFileURL } from "node:url";
+    import { Worker } from "node:worker_threads";
+    const require = createRequire(${JSON.stringify(new URL("../dist/runtime/server.mjs", import.meta.url).href)});
+    const guest = join(dirname(require.resolve("@better-me/agent-contracts")), "interactive-ui-guest.js");
+    const worker = new Worker(\`
+      const { workerData: data, parentPort } = require("node:worker_threads");
+      (async () => {
+        const { getQuickJS } = await import(data.engine);
+        const { evaluateInteractiveUiInQuickJs } = await import(data.guest);
+        const engine = await getQuickJS();
+        parentPort.postMessage(typeof evaluateInteractiveUiInQuickJs === "function" && !!engine);
+      })().catch(error => { throw error; });
+    \`, { eval: true, execArgv: [], env: {}, workerData: {
+      engine: pathToFileURL(require.resolve("quickjs-emscripten")).href, guest: pathToFileURL(guest).href
+    } });
+    worker.once("message", ready => console.log(ready));
+  `], { env: {}, encoding: "utf8", timeout: 20_000, maxBuffer: 16 * 1024 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "true");
+  const require = createRequire(new URL("../package.json", import.meta.url));
+  const { dependencies } = require("./package.json");
+  assert.equal(dependencies["@better-me/agent-contracts"], "workspace:*");
+  assert.equal(dependencies["quickjs-emscripten"], require("../agent-host/package.json").dependencies["quickjs-emscripten"]);
+});
