@@ -55,10 +55,15 @@ test("one managed SSE turn survives several model calls and rejects old completi
   hub.finishTurn({ id, revision: 6, status: "failed" });
   assert.deepEqual(hub.replay(id), { settled: false, latestSeq: firstTurn.latestSeq, events: [] });
   const active = hub.beginTurn(id);
-  for (let n = 0; n < 300; n++) active.thoughtDelta(String(n));
+  active.thoughtDelta("private fragment");
+  active.thoughtDelta("private continuation");
+  assert.deepEqual(hub.replay(id).events.map(event => event.type), ["phase"]);
+  // Only public receipts can move the cursor past the replay window.
+  for (let n = 0; n < 300; n++) active.phase("drafting", String(n));
   const replay = capture();
   hub.attachSse({ taskId: id, taskRunning: true, afterSeq: firstTurn.latestSeq, session: lease.session, res: replay.res, isValidLease: lease.valid });
   assert.match(replay.text(), /event: history_reset/);
+  assert.doesNotMatch(replay.text(), /private fragment|private continuation/);
   assert.equal(hub.replay(id).events.length, 256);
   active.complete();
   hub.finishTurn({ id, revision: 8, status: "awaiting_answer" });
