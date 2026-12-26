@@ -371,3 +371,39 @@ test("自定义模型下拉列表展示可用性标注、分组与筛选，并�
   assert.equal(saved.length, 1);
   assert.equal(saved[0]!.model, "gemini-2.5-flash");
 });
+
+test("official Gemini Neon effort is explicit and saves High without a generation request", async () => {
+  const { calls, saved } = await mount(undefined, {
+    ...config, provider: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-4-neon",
+  });
+  const field = dom.document.getElementById("ai-gemini-reasoning-effort");
+  assert.ok(field instanceof dom.HTMLSelectElement);
+  assert.equal(field.value, "", "missing setting means provider default, never a fabricated High");
+  await flush(() => {
+    field.value = "high";
+    field.dispatchEvent(new dom.Event("change", { bubbles: true }));
+  });
+  await click("保存配置");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0]!.model, "gemini-4-neon");
+  assert.equal(saved[0]!.reasoningEffort, "high");
+  assert.equal(calls.length, 0);
+});
+
+test("unsupported explicit Gemini effort blocks save; default can be selected without changing model", async () => {
+  const { calls, saved } = await mount(undefined, {
+    ...config, provider: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-4-neon", reasoningEffort: "max",
+  });
+  await click("保存配置");
+  assert.equal(saved.length, 0);
+  const field = dom.document.getElementById("ai-gemini-reasoning-effort");
+  assert.ok(field instanceof dom.HTMLSelectElement);
+  await flush(() => {
+    field.value = "";
+    field.dispatchEvent(new dom.Event("change", { bubbles: true }));
+  });
+  await click("保存配置");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0]!.reasoningEffort, undefined);
+  assert.equal(calls.length, 0);
+});

@@ -129,11 +129,17 @@ export function ModelPickerFooterBar({
               />
               <strong className="bm-picker-tier-title">
                 {`${activeNativeSlot.label} · ${
-                  activeNativeSlot.status === "rate_limited"
-                    ? t("429 限流中", "Rate limited")
-                    : activeNativeSlot.authorized
-                      ? t("已授权就绪", "Authorized")
-                      : t("待登录授权", "Sign-in needed")
+                  activeNativeSlot.status === "unavailable"
+                    ? t("运行环境不可用", "Runtime unavailable")
+                    : activeNativeSlot.status === "rate_limited"
+                      ? t("429 限流中", "Rate limited")
+                      : activeNativeSlot.status === "authorization_pending"
+                        ? t("等待授权完成", "Authorization pending")
+                        : !activeNativeSlot.authorized || activeNativeSlot.status === "needs_authorization"
+                          ? t("待登录授权", "Sign-in needed")
+                          : activeNativeSlot.status === "needs_verification"
+                            ? t("已授权 · 待运行验证", "Authorized · awaiting verification")
+                            : t("已验证可用", "Verified and available")
                 }`}
               </strong>
             </div>

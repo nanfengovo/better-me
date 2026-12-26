@@ -1,7 +1,7 @@
 import type { LlmConfig } from "@better-me/core";
 import {
   UnderstandingCreateSchema, UnderstandingSessionSchema, type RecordProjectFactInput,
-  type AntigravityEffortLevel, type AntigravityPermissionMode, type AntigravityProfileId,
+  type AntigravityEffortLevel, type AntigravityPermissionMode, type AntigravityProfileId, type NativeProviderId,
   type UnderstandingCapability, type UnderstandingSession, type UnderstandingTurnInput, type CareerRuntimeBinding, type RemoteGrantRequest,
 } from "@better-me/agent-contracts";
 import { z } from "zod";
@@ -10,6 +10,7 @@ import { agentOrigin, ownedFetch, IdentityBoundaryError } from "../lib/identity"
 import { createProjectTaskClient } from "./project-task-client";
 import { AgentTaskClientError } from "./agent-task-transport";
 import { buildProbeCacheKey, invalidateProbeCache, runDedupedProbe } from "./probe-cache";
+import { listModelProfiles, type ModelProfile } from "./model-profiles-client";
 
 const SessionResponse = UnderstandingSessionSchema;
 const CapabilitiesResponse = z.object({ runtimes: z.array(z.object({ id: z.string(), name: z.string(), available: z.boolean(), supported: z.boolean(), reason: z.string().optional(),
@@ -23,7 +24,7 @@ const NativeLoginResponse = z.object({ state: z.enum(["pending", "complete", "fa
   errorCode: z.string().max(80).optional(),
 });
 export type NativeLoginState = z.infer<typeof NativeLoginResponse>;
-export type NativeApiAuthorization = { mode: "api-key"; apiKey: string; model: string; endpoint?: string; consent: true };
+export type NativeApiAuthorization = { mode: "api-key"; apiKey: string; model: string; endpoint?: string; consent: true } | {mode:"saved-model-profile";modelProfileId:string;expectedRevision:string;consent:true};
 
 export type UnderstandingRuntime =
   | {
@@ -40,6 +41,7 @@ export type UnderstandingRuntime =
         maxTokens?: number;
       };
     }
+  | { kind: "native-local"; executorId: NativeProviderId|"os-agent"; leaseId: string; model: string }
   | {
       kind: "native";
       runtimeId: string;
@@ -82,6 +84,7 @@ export interface UnderstandingClient {
   confirm(id: string, input: { expectedRevision: number; summaryHash: string }, signal?: AbortSignal): Promise<UnderstandingSession>;
   cancel(id: string, expectedTurnCount: number, signal?: AbortSignal): Promise<UnderstandingSession>;
   getCapabilities(signal?: AbortSignal): Promise<UnderstandingCapability[]>;
+  listSavedModelProfiles?(signal?:AbortSignal):Promise<{available:boolean;profiles:ModelProfile[]}>;
   authorizeNative?(id: string, input: NativeApiAuthorization, signal?: AbortSignal): Promise<unknown>;
   disconnectNative?(id: string, signal?: AbortSignal): Promise<unknown>;
   startNativeLogin?(signal?: AbortSignal, id?: "codex" | "claude-code"): Promise<NativeLoginState>;
@@ -160,6 +163,7 @@ export function createUnderstandingClient(options: { baseUrl?: string; fetch?: t
         { ttlMs: 1_500, signal },
       );
     },
+    listSavedModelProfiles: listModelProfiles,
     authorizeNative: async (id, input, signal) => {
       const result = await request(`/native/${encodeURIComponent(id)}/authorization`, z.object({ saved: z.literal(true) }), "POST", input, signal);
       invalidateProbeCache("understanding:capabilities");

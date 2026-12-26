@@ -34,10 +34,11 @@ export interface ModelPickerModelCatalogProps {
   activeTab: PickerProviderTab;
   chatGptSubMode: ChatGptSubMode;
   activeNativeProvider: "claude-code" | "codex" | "gemini-cli" | null;
+  nativeProviderDefaultEffort?: boolean;
   visibleAntigravityModels: readonly AntigravityModelDescriptor[];
   activeNativeCatalog: readonly NativeCliModelDescriptor[];
   parsedSelectedBaseModelId: string;
-  selectedSelectionKind: "current" | "chatgpt" | "antigravity" | "native";
+  selectedSelectionKind: "current" | "chatgpt" | "antigravity" | "native" | "native-local";
   selectedEffort: AntigravityEffortLevel;
   selectedNativeProviderId?: NativeProviderId;
   selectedNativeModelByProvider: Record<"claude-code" | "codex" | "gemini-cli", string>;
@@ -63,6 +64,7 @@ export interface ModelPickerModelCatalogProps {
   onSelectAntigravityModel: (modelId: string, effort?: AntigravityEffortLevel) => void;
   onSelectNativeModel: (providerId: "claude-code" | "codex" | "gemini-cli", modelId: string, effort: AntigravityEffortLevel) => void;
   onSelectConfiguredApi: () => void;
+  openCodeSlotLabel?: string;
   onSelectOpenCodeSlot: () => void;
   onSelectLocalCli: (runtimeId: string) => void;
   onOpenSettings?: () => void;
@@ -172,6 +174,7 @@ export function ModelPickerModelCatalog({
   activeTab,
   chatGptSubMode,
   activeNativeProvider,
+  nativeProviderDefaultEffort,
   visibleAntigravityModels,
   activeNativeCatalog,
   parsedSelectedBaseModelId,
@@ -201,6 +204,7 @@ export function ModelPickerModelCatalog({
   onSelectAntigravityModel,
   onSelectNativeModel,
   onSelectConfiguredApi,
+  openCodeSlotLabel,
   onSelectOpenCodeSlot,
   onSelectLocalCli,
   onOpenSettings,
@@ -500,7 +504,9 @@ export function ModelPickerModelCatalog({
                     </span>
                     <span className="bm-picker-model-title-group">
                       <span className="bm-picker-model-name">{item.name}</span>
-                      <span className="bm-picker-row-effort" data-effort={rowEffort}>{effortDisplayLabel(rowEffort)}</span>
+                      {activeNativeProvider === "gemini-cli" || nativeProviderDefaultEffort
+                        ? <span className="bm-picker-row-orch-sub">{nativeProviderDefaultEffort ? t("服务商默认", "Provider default") : t("CLI 默认", "CLI default")}</span>
+                        : <span className="bm-picker-row-effort" data-effort={rowEffort}>{effortDisplayLabel(rowEffort)}</span>}
                       {item.recommended && <span className="bm-picker-micro-badge">{isZh ? "推荐" : "Top"}</span>}
                     </span>
                   </span>
@@ -648,7 +654,7 @@ export function ModelPickerModelCatalog({
               type="button"
               role="option"
               aria-selected={!isRoutingManaged && selectedSelectionKind === "native" && selectedNativeProviderId === "opencode"}
-              disabled={busy}
+              disabled={busy || !openCodeSlotLabel}
               data-model-id="opencode"
               className="bm-picker-model-row"
               onClick={onSelectOpenCodeSlot}
@@ -657,7 +663,7 @@ export function ModelPickerModelCatalog({
                 <span className="bm-picker-model-glyph"><Terminal size={14} aria-hidden="true" /></span>
                 <span className="bm-picker-model-title-group">
                   <span className="bm-picker-model-name">{t("OpenCode CLI (直选隔离槽)", "OpenCode CLI (Isolated slot)")}</span>
-                  <span className="bm-picker-row-orch-sub">CLI</span>
+                  <span className="bm-picker-row-orch-sub">{openCodeSlotLabel ?? t("请选择槽位", "Choose a slot")}</span>
                 </span>
               </span>
               <span className="bm-picker-model-meta">

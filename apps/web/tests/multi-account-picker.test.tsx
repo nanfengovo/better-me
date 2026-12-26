@@ -265,6 +265,7 @@ function makeNativeFixture(initial?: NativeProviderProfilesState[]) {
     deleteProfile: [] as Array<{ providerId: NativeProviderId; profileId: string }>,
     startLogin: [] as Array<{ providerId: string; profileId?: string }>,
     submitClaudeCode: [] as Array<{ code: string; profileId?: string }>,
+    authorizeApiKey: [] as Array<{providerId:NativeProviderId;profileId?:string;model?:string;endpoint?:string}>,
   };
 
   const client: NativeAccountsClient = {
@@ -370,6 +371,7 @@ function makeNativeFixture(initial?: NativeProviderProfilesState[]) {
       delete loginStateByProvider[providerId];
     },
     authorizeApiKey: async (providerId, input) => {
+      calls.authorizeApiKey.push({providerId,profileId:input.profileId,...("model" in input?{model:input.model,endpoint:input.endpoint}:{})});
       const targetSlot = input.profileId || "default";
       providers = providers.map(p =>
         p.providerId === providerId
@@ -377,7 +379,7 @@ function makeNativeFixture(initial?: NativeProviderProfilesState[]) {
               ...p,
               profiles: p.profiles.map(s =>
                 s.id === targetSlot
-                  ? { ...s, authorized: true, authorizationMode: "api-key", status: "ready", model: input.model }
+                  ? { ...s, authorized: true, authorizationMode: "api-key", status: "ready", model: "model" in input ? input.model : s.model }
                   : s,
               ),
             }
@@ -521,7 +523,7 @@ test("1. T3-style 7-provider left rail renders in 672px 3-column mode and select
     effort: "xhigh",
   });
 
-  // Switch to Gemini CLI tab -> dynamic default 3.1 Pro + 2.5 Pro + ThinkingDepthSlider
+  // Gemini CLI keeps model selection but has no explicit effort transport.
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="gemini"]')!.click());
   assert.equal(dialog.getAttribute("data-layout-columns"), "3");
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-model-id="gemini-3.1-pro-preview"]')!.click());
@@ -530,8 +532,11 @@ test("1. T3-style 7-provider left rail renders in 672px 3-column mode and select
     providerId: "gemini-cli",
     profileId: "",
     model: "gemini-3.1-pro-preview",
-    effort: "high",
   });
+  assert.equal(dialog.querySelector('[data-effort-stop]'), null);
+  assert.match(dialog.querySelector('.bm-picker-right-col')?.textContent??"",/不发送显式推理强度/);
+  assert.match(dialog.querySelector('[data-model-id="gemini-3.1-pro-preview"]')?.textContent??"",/CLI 默认/);
+  assert.doesNotMatch(trigger.textContent??"",/High/);
 });
 
 test("2. Antigravity multi-account slot strip shows 429 rate-limit badge, creates new agy_* profile via Google OAuth, switches slots, and deletes non-default slots", async () => {
@@ -1113,4 +1118,136 @@ test("6. P0 isolation: apiKeyDraft clears on provider tab switch and secondary A
   await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="gemini"]')!.click());
   const geminiKeyAfterReturn = dom.document.querySelector<HTMLInputElement>('[data-testid="native-apikey-input-gemini-cli"]')!;
   assert.equal(geminiKeyAfterReturn.value, "", "returning to Gemini CLI must not resurrect stale apiKeyDraft");
+});
+
+test("OpenCode Other CLI creates and explicitly selects independent slots without altering default credentials", async () => {
+  const native=makeNativeFixture([{
+    providerId:"opencode",installed:true,supported:true,activeProfileId:"default",
+    profiles:[{id:"default",providerId:"opencode",label:"Default fixture",isDefault:true,authorized:true,authorizationMode:"api-key",status:"ready",model:"fixture-default",createdAt:"2026-12-06T10:00:00.000Z"}],
+  }]);
+  const acp=makeAcpFixture(),siwc=makeChatGptFixture();
+  let latestSelection:unknown;
+  let currentAgent:{ready:Promise<void>}|undefined;
+  function Spy(){const {agent,snapshot}=useBetterMeAgent();currentAgent=agent;latestSelection=snapshot?.data.selection;return null;}
+  const host=dom.document.createElement("div");dom.document.body.append(host);root=createRoot(host as unknown as Element);
+  await flush(()=>root!.render(<UiPreferencesProvider initialPreferences={{locale:"zh",theme:"dark",workspaceThemeId:"atelier"}}>
+    <BetterMeAgentProvider workspaceKey="opencode-isolated-slots" deferInitialRouting><Spy/>
+      <ChatGptComposerMenu llmConfig={baseConfig} client={siwc.client} acpClient={acp.client} nativeAccountsClient={native.client}/>
+    </BetterMeAgentProvider></UiPreferencesProvider>));
+  await React.act(async()=>{await currentAgent?.ready;});
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>(".chatgpt-composer-trigger")!.click());
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="local"]')!.click());
+  assert.match(dom.document.body.textContent??"",/OpenCode 隔离账号槽/);
+  const create=async(label:string)=>{
+    await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-testid="bm-add-account-btn"]')!.click());
+    await flush(()=>setInputValue(dom.document.querySelector<HTMLInputElement>('[aria-label="新 CLI 账号备注名"]')!,label));
+    await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-testid="bm-submit-new-account-btn"]')!.click());
+  };
+  await create("Fixture DeepSeek");
+  assert.deepEqual(latestSelection,{kind:"native",providerId:"opencode",profileId:"acct_slot01",model:""});
+  assert.ok(dom.document.querySelector('[data-testid="native-auth-card-opencode"]'));
+  await flush(()=>setInputValue(dom.document.querySelector<HTMLInputElement>('[aria-label="OpenCode 模型 ID"]')!,"deepseek-chat"));
+  await flush(()=>setInputValue(dom.document.querySelector<HTMLInputElement>('[aria-label="OpenCode API 地址"]')!,"https://api.deepseek.com/v1"));
+  await flush(()=>setInputValue(dom.document.querySelector<HTMLInputElement>('[data-testid="native-apikey-input-opencode"]')!,"synthetic-key-for-test-only"));
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-testid="native-apikey-save-opencode"]')!.click());
+  assert.equal(native.getProviders()[0]?.profiles.find(p=>p.id==="acct_slot01")?.model,"deepseek-chat");
+  assert.deepEqual(latestSelection,{kind:"native",providerId:"opencode",profileId:"acct_slot01",model:"deepseek-chat"});
+  await create("Fixture Gemini");
+  assert.deepEqual(latestSelection,{kind:"native",providerId:"opencode",profileId:"acct_slot02",model:""});
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-account-slot="default"]')!.click());
+  assert.deepEqual(latestSelection,{kind:"native",providerId:"opencode",profileId:"",model:"fixture-default"});
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-account-slot="acct_slot01"]')!.click());
+  assert.deepEqual(latestSelection,{kind:"native",providerId:"opencode",profileId:"acct_slot01",model:"deepseek-chat"});
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-model-id="opencode"]')!.click());
+  assert.deepEqual(latestSelection,{kind:"native",providerId:"opencode",profileId:"acct_slot01",model:"deepseek-chat"});
+  const {selectAgentTaskRuntime}=await import("../src/lib/agent-task-runtime");
+  const {runtime}=selectAgentTaskRuntime(baseConfig,undefined,latestSelection as Parameters<typeof selectAgentTaskRuntime>[2]);
+  assert.deepEqual(runtime,{kind:"native",runtimeId:"opencode@acct_slot01",model:"deepseek-chat"});
+  assert.equal(native.getProviders()[0]?.profiles.find(p=>p.id==="default")?.model,"fixture-default");
+  assert.deepEqual(native.calls.createProfile,[{providerId:"opencode",label:"Fixture DeepSeek"},{providerId:"opencode",label:"Fixture Gemini"}]);
+});
+
+test("Gemini API-key slot uses its exact bound stable model, not the discovered preview alias", async () => {
+  const stable="gemini-3.1-flash-lite", preview=stable+"-preview";
+  const native=makeNativeFixture([{
+    providerId:"gemini-cli",installed:true,supported:true,activeProfileId:"default",
+    models:[{id:preview,name:"Flash Lite Preview",shortName:"Preview",supportedEfforts:["medium"],defaultEffort:"medium"}],
+    profiles:[
+      {id:"default",providerId:"gemini-cli",label:"Default fixture",isDefault:true,authorized:true,authorizationMode:"api-key",status:"ready",model:"gemini-3.1-pro-preview",createdAt:"2026-12-06T10:00:00.000Z"},
+      {id:"acct_fixture123",providerId:"gemini-cli",label:"Stable fixture",isDefault:false,authorized:true,authorizationMode:"api-key",status:"needs_verification",model:stable,createdAt:"2026-12-06T10:00:00.000Z"},
+    ],
+  }]);
+  const acp=makeAcpFixture(),siwc=makeChatGptFixture();
+  let latestSelection:unknown;let currentAgent:{ready:Promise<void>}|undefined;
+  function Spy(){const {agent,snapshot}=useBetterMeAgent();currentAgent=agent;latestSelection=snapshot?.data.selection;return null;}
+  const host=dom.document.createElement("div");dom.document.body.append(host);root=createRoot(host as unknown as Element);
+  await flush(()=>root!.render(<UiPreferencesProvider initialPreferences={{locale:"zh",theme:"dark",workspaceThemeId:"atelier"}}>
+    <BetterMeAgentProvider workspaceKey="gemini-exact-slot-model" deferInitialRouting><Spy/>
+      <ChatGptComposerMenu llmConfig={baseConfig} client={siwc.client} acpClient={acp.client} nativeAccountsClient={native.client}/>
+    </BetterMeAgentProvider></UiPreferencesProvider>));
+  await React.act(async()=>{await currentAgent?.ready;});
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>(".chatgpt-composer-trigger")!.click());
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="gemini"]')!.click());
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-account-slot="acct_fixture123"]')!.click());
+  assert.equal((latestSelection as {model?:string}).model,stable);
+  assert.equal((latestSelection as {profileId?:string}).profileId,"acct_fixture123");
+  assert.match(dom.document.querySelector('[data-testid="bm-account-count-badge"]')?.textContent??"",/1\/2 已验证/);
+  assert.match(dom.document.querySelector('.bm-picker-tier-title')?.textContent??"",/Stable fixture.*已授权 · 待运行验证/);
+  assert.doesNotMatch(dom.document.querySelector('.bm-picker-tier-title')?.textContent??"",/已授权就绪/);
+  assert.ok(dom.document.querySelector('[data-model-id="'+stable+'"]'));
+  assert.equal(dom.document.querySelector('[data-model-id="'+preview+'"]'),null);
+  await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-model-id="'+stable+'"]')!.click());
+  const {selectAgentTaskRuntime}=await import("../src/lib/agent-task-runtime");
+  const {runtime}=selectAgentTaskRuntime(baseConfig,undefined,latestSelection as Parameters<typeof selectAgentTaskRuntime>[2]);
+  assert.equal(runtime.kind,"native");
+  if(runtime.kind==="native"){
+    assert.equal(runtime.runtimeId,"gemini-cli@acct_fixture123");
+    assert.equal(runtime.model,stable);
+    assert.equal(runtime.effort,undefined);
+  }
+  assert.equal(native.getProviders()[0]?.profiles.find(p=>p.id==="default")?.model,"gemini-3.1-pro-preview");
+});
+
+test("Claude Code API-key slot accepts explicit Anthropic Messages compatible model and destination, rejecting unsafe URLs",async()=>{
+ const native=makeNativeFixture([{providerId:"claude-code",installed:true,supported:true,activeProfileId:"default",profiles:[{id:"default",providerId:"claude-code",label:"Default fixture",isDefault:true,authorized:false,status:"needs_authorization",createdAt:"2026-12-06T10:00:00.000Z"}]}]);
+ const acp=makeAcpFixture(),siwc=makeChatGptFixture();
+ let currentAgent:{ready:Promise<void>}|undefined;let selected:unknown;
+ function Spy(){const {agent,snapshot}=useBetterMeAgent();currentAgent=agent;selected=snapshot?.data.selection;return null;}
+ const host=dom.document.createElement("div");dom.document.body.append(host);root=createRoot(host as unknown as Element);
+ await flush(()=>root!.render(<UiPreferencesProvider initialPreferences={{locale:"zh",theme:"dark",workspaceThemeId:"atelier"}}><BetterMeAgentProvider workspaceKey="claude-explicit-custom-endpoint" deferInitialRouting><Spy/><ChatGptComposerMenu llmConfig={baseConfig} client={siwc.client} acpClient={acp.client} nativeAccountsClient={native.client}/></BetterMeAgentProvider></UiPreferencesProvider>));
+ await React.act(async()=>{await currentAgent?.ready;});
+ await flush(()=>dom.document.querySelector<HTMLButtonElement>(".chatgpt-composer-trigger")!.click());
+ await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="claude"]')!.click());
+ await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-testid="bm-add-account-btn"]')!.click());
+ await flush(()=>setInputValue(dom.document.querySelector<HTMLInputElement>('[aria-label="新 CLI 账号备注名"]')!,"Synthetic third-party"));
+ await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-testid="bm-submit-new-account-btn"]')!.click());
+ const apiKeyButton=Array.from(dom.document.querySelectorAll<HTMLButtonElement>("button")).find(b=>b.textContent?.trim()==="API Key")!;await flush(()=>apiKeyButton.click());
+ const endpoint=dom.document.querySelector<HTMLInputElement>('[aria-label="Claude Code API 地址"]')!;assert.ok(endpoint);assert.equal(endpoint.value,"https://api.anthropic.com");
+ const model=dom.document.querySelector<HTMLInputElement>('[aria-label="Claude Code 模型 ID"]')!;assert.ok(model);
+ const key=dom.document.querySelector<HTMLInputElement>('[data-testid="native-apikey-input-claude-code"]')!;
+ const save=dom.document.querySelector<HTMLButtonElement>('[data-testid="native-apikey-save-claude-code"]')!;
+ await flush(()=>setInputValue(key,"synthetic-fixture-key"));assert.equal(save.disabled,true,"must explicitly enter a model");
+ await flush(()=>setInputValue(model,"synthetic-claude-compatible"));
+ for(const invalid of ["http://fixture.invalid","https://fixture.invalid:8443","https://user:pass@fixture.invalid","https://fixture.invalid?secret=x","https://fixture.invalid#fragment"]){await flush(()=>setInputValue(endpoint,invalid));assert.equal(save.disabled,true);await flush(()=>save.click());}
+ assert.equal(native.calls.authorizeApiKey.length,0);
+ await flush(()=>setInputValue(endpoint,"https://fixture.invalid/anthropic"));assert.equal(save.disabled,false);
+ await flush(()=>save.click());
+ assert.deepEqual(native.calls.authorizeApiKey,[{providerId:"claude-code",profileId:"acct_slot01",model:"synthetic-claude-compatible",endpoint:"https://fixture.invalid/anthropic"}]);
+ assert.equal(native.getProviders()[0]?.profiles.find(p=>p.id==="default")?.authorized,false);
+ assert.equal(native.getProviders()[0]?.profiles.find(p=>p.id==="acct_slot01")?.model,"synthetic-claude-compatible");
+ assert.equal((selected as {model?:string}).model,"synthetic-claude-compatible");
+});
+
+test("Claude saved provider-default connection never labels or dispatches a synthetic High effort",async()=>{
+ const model="fixture-google-default";const native=makeNativeFixture([{providerId:"claude-code",installed:true,supported:true,activeProfileId:"default",profiles:[{id:"default",providerId:"claude-code",label:"Default fixture",isDefault:true,authorized:true,authorizationMode:"api-key",status:"ready",model,effortMode:"provider-default",createdAt:"2026-12-06T10:00:00.000Z"}]}]);
+ const acp=makeAcpFixture(),siwc=makeChatGptFixture();let latestSelection:unknown;let currentAgent:{ready:Promise<void>}|undefined;
+ function Spy(){const {agent,snapshot}=useBetterMeAgent();currentAgent=agent;latestSelection=snapshot?.data.selection;return null;}
+ const host=dom.document.createElement("div");dom.document.body.append(host);root=createRoot(host as unknown as Element);
+ await flush(()=>root!.render(<UiPreferencesProvider initialPreferences={{locale:"zh",theme:"dark",workspaceThemeId:"atelier"}}><BetterMeAgentProvider workspaceKey="native-provider-default-effort" deferInitialRouting><Spy/><ChatGptComposerMenu llmConfig={baseConfig} client={siwc.client} acpClient={acp.client} nativeAccountsClient={native.client}/></BetterMeAgentProvider></UiPreferencesProvider>));
+ await React.act(async()=>{await currentAgent?.ready;});
+ const trigger=dom.document.querySelector<HTMLButtonElement>(".chatgpt-composer-trigger")!;
+ await flush(()=>trigger.click());await flush(()=>dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="claude"]')!.click());
+ const row=dom.document.querySelector<HTMLButtonElement>(`[data-model-id="${model}"]`)!;assert.ok(row);assert.match(row.textContent??"",/服务商默认/);assert.doesNotMatch(row.textContent??"",/High/);
+ await flush(()=>row.click());assert.deepEqual(latestSelection,{kind:"native",providerId:"claude-code",profileId:"",model});assert.doesNotMatch(trigger.textContent??"",/High/);
+ const {selectAgentTaskRuntime}=await import("../src/lib/agent-task-runtime");const {runtime}=selectAgentTaskRuntime(baseConfig,undefined,latestSelection as Parameters<typeof selectAgentTaskRuntime>[2]);assert.equal(runtime.kind,"native");if(runtime.kind==="native")assert.equal(runtime.effort,undefined);
 });

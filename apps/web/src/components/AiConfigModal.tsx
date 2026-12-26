@@ -8,6 +8,9 @@ import { useAgentSidebar } from "./AgentSidebar";
 import {
   testLlmConnection,
   isOfficialDeepSeek,
+  isOfficialGeminiOpenAiEndpoint,
+  supportsGeminiConfiguredThinking,
+  geminiRequestReasoningEffort,
   DEEPSEEK_MODELS,
   LlmConfigSchema,
   type LlmConfig,
@@ -30,11 +33,13 @@ import {
   List,
 } from "lucide-react";
 import {MODEL_CONFIGURATION_PROBE,OneOffAgentTask} from "./OneOffAgentTask";
+import { listModelProfiles, resolveModelProfile, readAccountModelDefault, setAccountModelDefault, canSetAccountModelDefault, type AccountModelDefault, type ModelProfile } from "../services/model-profiles-client";
+import { sha256Json } from "../services/agent-task-transport";
 import { AiModelSelect } from "./AiModelSelect";
 import type { ModelProbeOutcome } from "../lib/ai-model-usability";
 
 export { DEFAULT_LLM_CONFIG } from "../lib/llm-config";
-import { DEFAULT_GEMINI_MODEL } from "../lib/llm-config";
+import { DEFAULT_GEMINI_MODEL, migrateLegacyLlmConfig } from "../lib/llm-config";
 
 
 
@@ -45,9 +50,10 @@ type Props = {
   onSave: (config: LlmConfig) => Promise<void> | void;
   onChooseAgentSource?: () => void;
   rootScopeKey: string;
+  profilesEnabled?: boolean;
 };
 
-export function AiConfigModal({ isOpen, onClose, config, onSave, onChooseAgentSource, rootScopeKey }: Props) {
+export function AiConfigModal({ isOpen, onClose, config, onSave, onChooseAgentSource, rootScopeKey, profilesEnabled = false }: Props) {
   const { t } = useUiPreferences();
   const routing = useAgentRouting(), {snapshot} = useBetterMeAgent();
   const sidebar = useAgentSidebar();
@@ -137,6 +143,56 @@ const PRESETS = [
   }, [isOpen]);
   useLayoutEffect(() => { if (savedModel) doneRef.current?.focus(); }, [savedModel]);
   const [probeConfig,setProbeConfig] = useState<LlmConfig>();
+  const [probeWorkspace,setProbeWorkspace]=useState("");
+  const [profiles,setProfiles]=useState<ModelProfile[]>([]);
+  const [profileError,setProfileError]=useState("");
+  const [accountDefault,setAccountDefault]=useState<AccountModelDefault>();
+  const [accountDefaultNotice,setAccountDefaultNotice]=useState("");
+  const [profileBusy,setProfileBusy]=useState(false);
+  const [profileRefresh,setProfileRefresh]=useState(0);
+  const profileController=useRef<AbortController|null>(null);
+  useEffect(()=>{
+    if(!isOpen||!profilesEnabled)return;
+    const controller=new AbortController();profileController.current=controller;
+    setProfileBusy(true);setProfileError("");setProfiles([]);setAccountDefault(undefined);setAccountDefaultNotice("");
+    void (async()=>{
+      // Opening Settings is an explicit opportunity to retry the current owner’s
+      // legacy migration after a Host restart; never read another browser or owner.
+      try{await migrateLegacyLlmConfig({retry:true});}catch{if(!controller.signal.aborted)setProfileError(t("旧版当前连接尚未完成安全迁移，原配置已保留。可刷新连接或保存当前配置重试。","The legacy connection has not been migrated. Its current settings are preserved; refresh or save to retry."));}
+      return Promise.all([listModelProfiles(controller.signal),readAccountModelDefault(controller.signal).catch(()=>undefined)]);
+    })().then(([result,defaultRecord])=>{
+      if(controller.signal.aborted)return;
+      setProfiles(result.profiles);setAccountDefault(defaultRecord);
+      if(!defaultRecord)setAccountDefaultNotice(t("账号默认连接暂不可读，请刷新。","Account default unavailable. Refresh to retry."));
+      if(!result.available)setProfileError(t("系统加密存储当前不可用，不能保存新凭据。","Secure credential storage is unavailable."));
+    }).catch(()=>{if(!controller.signal.aborted)setProfileError(t("无法读取已保存连接，请检查 Agent 服务。","Could not load saved connections."));}).finally(()=>{if(!controller.signal.aborted)setProfileBusy(false);});
+    return()=>{controller.abort();profileController.current?.abort();profileController.current=null;};
+  },[isOpen,profilesEnabled,profileRefresh,t]);
+  const selectProfile=async(profile:ModelProfile)=>{
+    const controller=new AbortController();profileController.current?.abort();profileController.current=controller;
+    setProfileBusy(true);setProfileError("");setProbeConfig(undefined);setTesting(false);
+    requestVersion.current+=1;requestController.current?.abort();
+    try{
+      const selected=await resolveModelProfile(profile.id,controller.signal);
+      if(controller.signal.aborted)return;
+      if(selected.provider!==profile.provider||selected.model!==profile.model||selected.baseUrl!==profile.baseUrl)throw new Error("Profile mismatch");
+      setFormData(selected);setShowKey(false);setAvailableModels([]);setProbeOutcomes({});
+      setTestResult(null);setSaveError(null);setCustomModelMode(false);
+    }catch{if(!controller.signal.aborted)setProfileError(t("无法读取该连接的凭据，未切换。","Could not read this connection. No change applied."));}
+    finally{if(!controller.signal.aborted)setProfileBusy(false);}
+  };
+  const changeAccountDefault=async(profileId:string|null)=>{
+    if(!accountDefault||profileBusy)return;
+    const controller=new AbortController();profileController.current?.abort();profileController.current=controller;
+    setProfileBusy(true);setAccountDefaultNotice("");
+    try{
+      const next=await setAccountModelDefault(profileId,accountDefault.revision,controller.signal);
+      if(controller.signal.aborted)return;
+      setAccountDefault(next);
+      setAccountDefaultNotice(t("账号默认已保存。当前客户端连接及已绑定任务未改变。","Account default saved. This client's selection and bound tasks are unchanged."));
+    }catch(err){if(!controller.signal.aborted)setAccountDefaultNotice(err instanceof Error?err.message:t("账号默认保存失败，请刷新后重试。","Account default save failed. Refresh to retry."));}
+    finally{if(!controller.signal.aborted)setProfileBusy(false);}
+  };
   const requestVersion = useRef(0);
   const requestController = useRef<AbortController | null>(null);
 
@@ -178,9 +234,13 @@ const PRESETS = [
   const updateDraft = (changes: Partial<LlmConfig>) => {
     setProbeConfig(undefined);
     if (testKind === "generation") setTesting(false);
-    setFormData((prev) => ({ ...prev, ...changes }));
+    setFormData((prev) => {
+      const changedEndpoint=(changes.baseUrl!==undefined&&changes.baseUrl!==prev.baseUrl)||(changes.provider!==undefined&&changes.provider!==prev.provider);
+      return {...prev,...changes,...(changedEndpoint?{apiKey:""}:{})};
+    });
     setSaveError(null);
     setTestResult(null);
+    if ("reasoningEffort" in changes) setProbeOutcomes({});
     if ("baseUrl" in changes || "apiKey" in changes) {
       setTestResult(null);
       setAvailableModels([]);
@@ -243,8 +303,14 @@ const PRESETS = [
     try {
       const checkedConfig=validatedConfig();
       if(kind==="generation"){
+        geminiRequestReasoningEffort(checkedConfig);
+        // Different effort settings must not reuse a prior generation probe.
+        const id=await sha256Json([rootScopeKey,checkedConfig.provider,checkedConfig.baseUrl,checkedConfig.model,checkedConfig.reasoningEffort]);
+        if(controller.signal.aborted||version!==requestVersion.current)return;
         handedOffToGenerationProbe = true;
-        setProbeConfig(checkedConfig);
+        setProbeWorkspace("model-probe:"+id);setProbeConfig(checkedConfig);
+        // A probe has its own guarded controls and must not sit inside a disabled fieldset.
+        setTesting(false);
         return;
       }
       const res = await testLlmConnection(checkedConfig, { signal: controller.signal });
@@ -288,6 +354,7 @@ const PRESETS = [
     setSaving(true);
     try {
       const value=validatedConfig();
+      geminiRequestReasoningEffort(value);
       await onSave(value);
       if(opened!==session.current)return;
       setShowKey(false);
@@ -302,6 +369,8 @@ const PRESETS = [
   const isGemini =
     formData.provider === "gemini" ||
     formData.baseUrl.includes("generativelanguage.googleapis.com");
+  const officialGemini = isOfficialGeminiOpenAiEndpoint(formData.baseUrl);
+  const geminiThinking = supportsGeminiConfiguredThinking(formData);
 
   // Models to display: either fetched models, or preset fallbacks
   const displayModels =
@@ -343,12 +412,28 @@ const PRESETS = [
             <p>{t("本次保存没有运行文本生成。若要让尚未绑定模型的工作区使用这份配置，在「工具与授权 → 统一 Agent 来源」选「当前明确配置模型」即可。已绑定的工作区仍用原模型。","Saving did not run a generation test. To use this connection in a workspace that has not bound a model, select the configured API model under Tools & permissions → Agent source. Bound workspaces keep their original model.")}</p>
           </div></section>
           <div className="ai-config-footer flex flex-wrap items-center justify-end gap-2">
+            {profilesEnabled&&<button type="button" className="min-h-[40px] sm:min-h-0" onClick={()=>{setSavedModel(null);setProfileRefresh(v=>v+1);}}>{t("继续添加连接","Add another connection")}</button>}
             {onChooseAgentSource&&<button type="button" className="min-h-[40px] sm:min-h-0" onClick={()=>{handleClose();if(sidebar?.open)sidebar.hide();onChooseAgentSource();}}>{t("选择 Agent 来源","Choose Agent source")}</button>}
             <button ref={doneRef} type="button" className="ai-config-save min-h-[40px] sm:min-h-0" onClick={handleClose}>{t("完成","Done")}</button>
           </div>
         </> : <>
         <div className="ai-config-scroll" role="region" aria-label={t("模型配置表单", "Model configuration form")} tabIndex={0}>
-        <fieldset disabled={saving || testing} className="ai-config-body">
+        <fieldset disabled={saving || testing || profileBusy} className="ai-config-body">
+          {profilesEnabled&&<section className="ai-config-section rounded-2xl border border-slate-200/80 p-3.5" aria-label={t("已保存连接","Saved connections")}>
+            <div className="flex items-center justify-between gap-2"><strong>{t("已保存连接","Saved connections")}</strong><button type="button" disabled={profileBusy} onClick={()=>setProfileRefresh(value=>value+1)} aria-label={t("刷新已保存连接","Refresh saved connections")}><RefreshCw size={13}/></button></div>
+            {profileBusy?<p role="status">{t("正在读取安全凭据库…","Loading saved connections…")}</p>:profiles.length===0?<p className="text-xs">{t("此账号暂无加密连接。在保存过旧配置的原浏览器打开此页可迁移当前连接；也可保存新的连接。","No encrypted connections for this account yet. Open this panel in the browser with the legacy configuration to migrate its current connection, or save a new connection.")}</p>:<div className="grid gap-2 mt-2 sm:grid-cols-2">
+              {profiles.map(profile=><div key={profile.id} className="min-w-0 grid gap-1"><button type="button" className="min-w-0 rounded-xl border border-slate-200/80 bg-slate-50/60 p-2.5 text-left transition hover:border-slate-300/80 hover:bg-white" onClick={()=>void selectProfile(profile)} aria-label={t("载入 "+profile.model,"Load "+profile.model)} aria-pressed={profile.provider===formData.provider&&profile.baseUrl===formData.baseUrl&&profile.model===formData.model}><strong className="block truncate">{profile.model}{profile.provider===config.provider&&profile.baseUrl===config.baseUrl&&profile.model===config.model?" · "+t("当前","Current"):""}</strong><small className="block truncate">{new URL(profile.baseUrl).hostname} · {profile.hasKey?t("密钥已存","Key saved"):t("无密钥","No key")}{accountDefault?.profileId===profile.id?" · "+t("账号默认","Account default"):""}</small></button>
+                {accountDefault&&canSetAccountModelDefault(profile)&&accountDefault.profileId!==profile.id&&<button className="text-xs text-left min-h-[32px]" type="button" onClick={()=>void changeAccountDefault(profile.id)}>{t("设为账号默认","Set as account default")}</button>}
+                {accountDefault?.profileId===profile.id&&<button type="button" className="text-xs text-left min-h-[32px]" onClick={()=>void selectProfile(profile)}>{t("载入账号默认（保存后切换）","Load account default (save to switch)")}</button>}
+              </div>)}
+            </div>}
+            {accountDefault?.status==="unavailable"&&<p role="alert" className="text-xs">{t("账号默认连接已不可用，请选择其他已保存连接。","Account default connection is unavailable. Choose another saved connection.")}</p>}
+            {accountDefault?.profileId&&<button type="button" className="text-xs min-h-[32px]" onClick={()=>void changeAccountDefault(null)}>{t("清除账号默认","Clear account default")}</button>}
+            {accountDefaultNotice&&<p role="status" className="text-xs">{accountDefaultNotice}</p>}
+            {accountDefault&&<p className="text-xs">{t("账号默认仅供无本地选择的新客户端；已有选择不会自动覆盖。","The account default is used by new clients without a local selection. Existing selections are never overwritten automatically.")}</p>}
+            {profileError&&<p role="alert" className="text-xs">{profileError}</p>}
+            <p className="text-xs mt-2">{t("同账号在此本机服务中共享已保存连接。载入只填入表单，保存后才切换；不改动已绑定任务。","Saved connections are shared across browsers signed in to this account on this local Host. Loading fills the form only; save to switch. Bound tasks are unchanged.")}</p>
+          </section>}
           <div className="ai-config-section rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 sm:p-4">
             <label className="mb-2 block text-xs font-semibold uppercase tracking-wide text-slate-500">
               {t("模型服务商预设", "Provider presets")}
@@ -392,6 +477,20 @@ const PRESETS = [
                 {t("Google 官方原生开放了 OpenAI 规范的端点，你可以使用在", "Google provides an OpenAI compatible endpoint. Use a Gemini API key created in")}{" "}
                 <strong>Google AI Studio</strong> {t("创建的 Gemini API Key 直接调用。模型名称、可用地区、配额与费用以服务商当前规则为准。", "to make requests directly. Model names, regions, quotas and pricing follow the provider's current policies.")}
               </p>
+              {officialGemini && (geminiThinking || formData.reasoningEffort !== undefined) && (
+                <label htmlFor="ai-gemini-reasoning-effort" className="block">
+                  {t("思考强度", "Reasoning effort")}
+                  <select id="ai-gemini-reasoning-effort" value={formData.reasoningEffort ?? ""}
+                    onChange={e => updateDraft({ reasoningEffort: (e.target.value || undefined) as LlmConfig["reasoningEffort"] })}
+                    className="mt-1 min-h-[40px] w-full rounded-lg border border-blue-200 bg-white px-2.5 py-1.5">
+                    <option value="">{t("服务商默认", "Provider default")}</option>
+                    {geminiThinking && <><option value="low">Low</option><option value="high">High</option></>}
+                    {formData.reasoningEffort !== undefined && (!geminiThinking || formData.reasoningEffort === "max") &&
+                      <option value={formData.reasoningEffort} disabled>{t("当前选择不受支持，请重新选择", "Unsupported selection; choose again")}</option>}
+                  </select>
+                  <span className="mt-1 block text-[11px]">{t("选择 High 将显式发送 high 思考强度；可用性以所选模型的实际服务商响应为准。", "High is sent explicitly; availability depends on the provider response for the selected model.")}</span>
+                </label>
+              )}
               <div className="pt-0.5">
                 <a
                   href="https://aistudio.google.com/app/apikey"
@@ -578,7 +677,7 @@ const PRESETS = [
                     availableModels={availableModels}
                     provider={formData.provider}
                     probeOutcomes={probeOutcomes}
-                    disabled={saving || (testing && testKind !== "generation")}
+                    disabled={saving || profileBusy || testing}
                     portalContainerRef={dialogRef}
                     triggerRef={modelTriggerRef}
                     onChange={(model) => updateDraft({ model })}
@@ -653,7 +752,7 @@ const PRESETS = [
                 </button>
               </div>
               <p className="ai-config-checks-note">{t("测试不是保存的前提。打开测试只检查当前工作区；勾选授权并开始运行后，才会通过本机 Agent Host 尝试生成，可能产生费用。","Testing is optional. Opening the check only inspects this workspace. Generation through the local Agent Host starts only after you authorize and run it; charges may apply.")}</p>
-              {probeConfig&&<OneOffAgentTask key={rootScopeKey} workspaceKey={`model-probe:${rootScopeKey}`} rootScopeKey={rootScopeKey} config={probeConfig} prompt={MODEL_CONFIGURATION_PROBE} onPromptChange={()=>{}} onDiscoverModels={()=>void handleTestConnection("models")} onProbeStatus={handleProbeStatus} configurationProbe/>}
+              {probeConfig&&<OneOffAgentTask key={probeWorkspace} workspaceKey={probeWorkspace} rootScopeKey={rootScopeKey} config={probeConfig} prompt={MODEL_CONFIGURATION_PROBE} onPromptChange={()=>{}} onDiscoverModels={()=>void handleTestConnection("models")} onProbeStatus={handleProbeStatus} configurationProbe/>}
 
               {testResult && (
                 <div
@@ -685,7 +784,7 @@ const PRESETS = [
             <div className="ai-config-privacy rounded-xl bg-slate-100/80 border border-slate-200/80 p-3 flex items-start gap-2 text-[11px] leading-relaxed text-slate-600">
               <ShieldCheck className="h-4 w-4 text-slate-500 shrink-0 mt-0.5" />
               <span>
-                {t("配置保存在本机。模型列表请求由浏览器携带 API Key；生成测试仅向本机 Agent Host 提交上方配置，由统一任务调用服务商，不把凭据写入任务档案。只有地址确实指向本机的 Ollama 才是本机推理。", "Configuration is stored locally. Browser model-list requests include the API key; generation checks send the form configuration to the local Agent Host, which calls the provider through a unified task without storing credentials in task archives. Inference is local only when Ollama actually points to this computer.")}
+                {t("独立连接由本机 Agent Host 使用系统加密保存；旧配置仅在成功保存后切换。模型列表请求由浏览器携带 API Key，生成测试不把凭据写入任务档案。只有地址确实指向本机的 Ollama 才是本机推理。", "Connections are encrypted by the local Agent Host. Browser model-list requests include the API key; generation checks do not store credentials in task archives. Inference is local only when Ollama points to this computer.")}
               </span>
             </div>
           </div>
@@ -706,7 +805,7 @@ const PRESETS = [
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving || (testing && testKind !== "generation")}
+            disabled={saving || profileBusy || testing}
             className="ai-config-save bm-pill-cta flex min-h-[42px] sm:min-h-0 items-center justify-center gap-1.5 px-4 py-2 sm:py-1.5 text-xs font-semibold transition-colors"
           >
             <Check className="h-3.5 w-3.5" />

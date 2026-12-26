@@ -19,6 +19,7 @@ import {
 } from "../../services/chatgpt-client";
 import type { AntigravityAcpClient } from "../../services/acp-client";
 import type { NativeAccountsClient } from "../../services/native-accounts-client";
+import type { NativeLocalSelection } from "../../lib/betterme-agent/kernel";
 import type { AgentState } from "../../lib/betterme-agent/storage";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import { useAgentRouting } from "../../lib/agent-routing";
@@ -76,10 +77,11 @@ export function useComposerRuntimeControllers({
 
   const selection: AgentState["selection"] = snapshot?.data.selection ?? DEFAULT_EMPTY_SELECTION;
   const agentStorageBlocked = Boolean(snapshot?.storageIssue || (snapshot?.ready && snapshot.error));
-  const isRoutingManaged = Boolean(routing?.enabled);
-  const isChatGptSelected = !isRoutingManaged && selection.kind === "chatgpt";
-  const isAntigravitySelected = !isRoutingManaged && selection.kind === "antigravity";
-  const isNativeSelected = !isRoutingManaged && selection.kind === "native";
+  const nativeLocalSelection=snapshot?.nativeLocalSelection;
+  const isRoutingManaged = Boolean(routing?.enabled&&!nativeLocalSelection);
+  const isChatGptSelected = !nativeLocalSelection && !isRoutingManaged && selection.kind === "chatgpt";
+  const isAntigravitySelected = !nativeLocalSelection && !isRoutingManaged && selection.kind === "antigravity";
+  const isNativeSelected = !nativeLocalSelection && !isRoutingManaged && selection.kind === "native";
   const resolvedNativeSelection = useMemo(
     () => (isNativeSelected ? resolveNativeSelectionSlot(selection) : undefined),
     [isNativeSelected, selection],
@@ -303,6 +305,14 @@ export function useComposerRuntimeControllers({
     },
     [applySelectionWithLegacyGuard, busy, onClosePopover, switchToLegacyMode],
   );
+
+  const handleSelectNativeLocal=useCallback((next:NativeLocalSelection)=>{
+    if(!agent)throw new Error(t("Agent 状态未就绪。","Agent state is not ready."));
+    agent.setNativeLocalSelection(next);
+    onClosePopover();
+  },[agent,onClosePopover,t]);
+  const handleStopNativeLocal=useCallback((id:string)=>agent?.closeNativeLocalSelection(id),[agent]);
+  const clearNativeLocalSelection=useCallback(()=>agent?.clearNativeLocalSelection(),[agent]);
 
   const nativeAndAcp = useNativeAndAcpControllers({
     open,
@@ -544,6 +554,10 @@ export function useComposerRuntimeControllers({
     routing,
     selection,
     isRoutingManaged,
+    nativeLocalSelection,
+    handleSelectNativeLocal,
+    handleStopNativeLocal,
+    clearNativeLocalSelection,
     isChatGptSelected,
     isAntigravitySelected,
     isNativeSelected,

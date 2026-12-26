@@ -153,7 +153,7 @@ test("API authorization requires explicit consent and model; key clears on save"
   assert.equal(button("保存本账号授权").disabled, true);
   await flush(() => dom.document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
   await flush(() => dom.document.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true })));
-  assert.equal(f.saved.length, 1); assert.equal(f.saved[0]!.apiKey, "synthetic-only-key"); assert.equal(f.saved[0]!.consent, true);
+  assert.equal(f.saved.length, 1); assert.equal(f.saved[0]!.mode,"api-key"); if(f.saved[0]!.mode==="api-key")assert.equal(f.saved[0]!.apiKey, "synthetic-only-key"); assert.equal(f.saved[0]!.consent, true);
   assert.equal(dom.document.querySelector('input[type="password"]'), null); assert.match(dom.document.body.textContent!, /还没有调用模型/);
 });
 test("identity switch aborts pending save and discards stale completion without refreshing another account", async () => {
@@ -447,4 +447,17 @@ test("antigravity_auth_required maps to clear guidance (not quota 429) and Antig
   assert.match(dom.document.body.textContent!, /Google AI Pro/);
   await flush(() => button("立即发送草稿").click());
   assert.equal(retries, 1);
+});
+
+test("saved CLI connection sends only exact profile reference after consent and excludes incompatible providers", async()=>{
+ const f=fixture(); const id="mp_"+"a".repeat(32),revision="b".repeat(64);
+ const profile={id,revision,provider:"openai-compatible" as const,model:"gpt-6.2-sol",baseUrl:"https://api.openai.com/v1",hasKey:true,updatedAt:"2026-12-23",encryptionBackend:"test",nativeTargets:[{id:"codex" as const,endpoint:"https://api.openai.com/v1"}]};
+ f.client.listSavedModelProfiles=async()=>({available:true,profiles:[profile,{...profile,id:"mp_"+"c".repeat(32),model:"incompatible-model",nativeTargets:[{id:"gemini-cli" as const,endpoint:"https://generativelanguage.googleapis.com"}]}]});
+ await render(f); await flush(()=>button("独立 API 授权").click());
+ const select=dom.document.querySelector<HTMLSelectElement>(".native-tool-form select")!;assert.ok(select);assert.equal(select.options.length,2);assert.doesNotMatch(select.textContent!,/incompatible-model/);
+ await flush(()=>{select.value=id;select.dispatchEvent(new dom.Event("change",{bubbles:true}));});
+ assert.equal(dom.document.querySelector('input[type="password"]'),null);assert.equal(button("保存本账号授权").disabled,true);assert.equal(f.saved.length,0);
+ await flush(()=>dom.document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+ await flush(()=>dom.document.querySelector("form")!.dispatchEvent(new dom.Event("submit",{bubbles:true,cancelable:true})));
+ assert.deepEqual(f.saved,[{mode:"saved-model-profile",modelProfileId:id,expectedRevision:revision,consent:true}]);
 });

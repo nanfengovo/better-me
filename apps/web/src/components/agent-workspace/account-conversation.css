@@ -1,0 +1,9 @@
+.bm-account-conversation-preview { border:1px solid var(--ui-border); background:var(--ui-surface-raised,var(--ui-surface)); color:var(--ui-text); padding:.625rem .75rem;border-radius:10px;min-width:0;display:grid;gap:.5rem;font-size:12px; }
+.bm-account-conversation-preview header {display:flex;align-items:center;gap:.5rem;min-width:0;}
+.bm-account-conversation-preview header strong{min-width:0;overflow-wrap:anywhere;}
+.bm-account-conversation-preview header span{margin-inline-start:auto;color:var(--ui-text-secondary);font-size:11px;white-space:nowrap;}
+.bm-account-conversation-preview button {padding:.375rem;color:inherit;border:1px solid var(--ui-border);border-radius:6px;background:var(--ui-surface);cursor:pointer;}
+.bm-account-conversation-preview p{margin:0;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap;}
+.bm-account-conversation-text {display:grid;gap:.5rem;max-height:14rem;overflow:auto;min-width:0;}
+.bm-account-conversation-text article{padding:.5rem .625rem;border:1px solid var(--ui-border);border-radius:7px;}
+.bm-account-conversation-text article strong{font-size:10px;color:var(--ui-text-secondary);}

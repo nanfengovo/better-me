@@ -19,6 +19,7 @@ import {
   notifyNativeAccountsChanged,
   onNativeAccountsChanged,
   type NativeAccountsClient,
+  type NativeApiKeyAuthorizationInput,
   type NativeLoginStatus,
 } from "../../services/native-accounts-client";
 import type { useBetterMeAgent } from "../../lib/betterme-agent/react";
@@ -111,7 +112,7 @@ export function useNativeAndAcpControllers({
     if (!providerId) return;
     const pState = nativeProviders.find(item => item.providerId === providerId);
     if (!pState) return;
-    const targetId = resolvedNativeSelection.profileId || pState.activeProfileId || "default";
+    const targetId = resolvedNativeSelection.profileId || "default";
     const slot = pState.profiles.find(item => item.id === targetId);
     agent.setNativeReady(Boolean(slot?.authorized && slot.status === "ready"));
   }, [agent, isNativeSelected, nativeLoaded, nativeProviders, resolvedNativeSelection]);
@@ -169,7 +170,7 @@ export function useNativeAndAcpControllers({
           const discovered = p.models;
           if (!discovered || discovered.length === 0) continue;
           const curId = next[p.providerId];
-          if (!discovered.some(m => m.id === curId)) {
+          if (!discovered.some(m => m.id === curId) && !p.profiles.some(slot => slot.authorizationMode === "api-key" && slot.authorized && slot.model === curId)) {
             const preferred = discovered.find(m => m.recommended) ?? discovered[0]!;
             next[p.providerId] = preferred.id;
           }
@@ -419,11 +420,37 @@ export function useNativeAndAcpControllers({
     modelId: string,
     effort?: AntigravityEffortLevel,
     profileIdOverride?: string,
+    providerStateOverride?: NativeProviderProfilesState,
   ) {
-    const pState = nativeProviders.find(item => item.providerId === providerId);
-    const fallbackSlotId = stagedNativeProfileByProvider[providerId] || pState?.activeProfileId || "";
+    // Native Gemini CLI currently receives model only; never persist a requested
+    // reasoning effort that the adapter cannot convey.
+    if (providerId === "gemini-cli") effort = undefined;
+    const pState = providerStateOverride ?? nativeProviders.find(item => item.providerId === providerId);
+    const fallbackSlotId = isNativeSelected && resolvedNativeSelection?.providerId === providerId
+      ? resolvedNativeSelection.profileId || "default"
+      : stagedNativeProfileByProvider[providerId] || pState?.activeProfileId || "";
     const rawSlot = profileIdOverride !== undefined ? profileIdOverride : fallbackSlotId;
     const normalizedProfileId = !rawSlot || rawSlot === "default" ? "" : rawSlot;
+    const slot = pState?.profiles.find(item => item.id === (normalizedProfileId || "default"));
+    if (slot?.effortMode === "provider-default") effort = undefined;
+    // API-key slots identify one configured model. Keep the selected model
+    // consistent with the authorized connection rather than a provider catalog alias.
+    const boundModel = slot?.authorized && slot.authorizationMode === "api-key"
+      && (providerId !== "opencode" || pState?.installed && pState.supported
+        && ["ready", "needs_verification", "rate_limited"].includes(slot.status))
+      ? slot.model : undefined;
+    // OpenCode's model is an identity projection of its exact authorized slot,
+    // never a catalog alias or an arbitrary override. Keep unbound/unavailable
+    // slots selected by their explicit id only (no default fallback).
+    if (providerId === "opencode" && modelId && !boundModel) {
+      setNativeError("当前 OpenCode 槽位尚未确认绑定模型，请核对该槽位状态。");
+      return;
+    }
+    if (boundModel && modelId && modelId !== boundModel) {
+      setNativeError(`当前槽位绑定模型 ${boundModel}；请选择对应的独立槽位。`);
+      return;
+    }
+    if (boundModel) modelId = boundModel;
 
     setStagedNativeProfileByProvider(prev => ({ ...prev, [providerId]: normalizedProfileId }));
     if (providerId === "claude-code" || providerId === "codex" || providerId === "gemini-cli") {
@@ -442,19 +469,29 @@ export function useNativeAndAcpControllers({
 
   async function handleSelectNativeProfile(providerId: NativeProviderId, profileId: string) {
     const normalized = profileId === "default" ? "" : profileId;
+    const slot = nativeProviders.find(item => item.providerId === providerId)?.profiles.find(item => item.id === profileId);
     const model = providerId === "claude-code" || providerId === "codex" || providerId === "gemini-cli"
-      ? stagedNativeModelByProvider[providerId]
+      ? (slot?.authorized && slot.authorizationMode === "api-key" ? slot.model : undefined) ?? stagedNativeModelByProvider[providerId]
       : "";
     const effort = providerId === "claude-code" || providerId === "codex" || providerId === "gemini-cli"
       ? stagedNativeEffortByProvider[providerId]
       : undefined;
-    commitNativeSelection(providerId, model, effort, normalized);
+    // OpenCode must commit the exact slot/model from the Host selection receipt,
+    // not infer it from an old activeProfileId while the mutation is in flight.
+    if (providerId !== "opencode") commitNativeSelection(providerId, model, effort, normalized);
     await runAction("native-select-profile", async () => {
       const res = await nativeAccountsClient.selectProfile(providerId, profileId);
       if (!alive.current) return;
       setNativeProviders(prev => prev.some(p => p.providerId === providerId)
         ? prev.map(p => (p.providerId === providerId ? res.provider : p))
         : [...prev, res.provider]);
+      if (providerId === "opencode") {
+        if (res.provider.providerId !== providerId || res.provider.activeProfileId !== profileId
+          || !res.provider.profiles.some(item => item.id === profileId)) {
+          throw new Error("OpenCode 槽位选择尚未确认，请刷新状态后重试。");
+        }
+        commitNativeSelection(providerId, "", undefined, normalized, res.provider);
+      }
       notifyNativeAccountsChanged();
     });
   }
@@ -550,16 +587,23 @@ export function useNativeAndAcpControllers({
 
   async function handleAuthorizeNativeApiKey(
     providerId: NativeProviderId,
-    input: { apiKey: string; model: string; profileId: string },
+    input: NativeApiKeyAuthorizationInput,
   ) {
     await runAction("native-authorize-apikey", async () => {
-      await nativeAccountsClient.authorizeApiKey(providerId, {
-        apiKey: input.apiKey,
-        model: input.model,
-        ...(input.profileId && input.profileId !== "default" ? { profileId: input.profileId } : {}),
-      });
+      await nativeAccountsClient.authorizeApiKey(providerId,input);
       if (!alive.current) return;
-      await refreshNativeProviders();
+      const providers = await refreshNativeProviders();
+      if (!alive.current) return;
+      const profileId = input.profileId || "default";
+      const pState = providers?.find(item => item.providerId === providerId);
+      const slot = pState?.profiles.find(item => item.id === profileId);
+      if (slot?.model && slot.authorized && slot.authorizationMode === "api-key"
+        && isNativeSelected && resolvedNativeSelection?.providerId === providerId
+        && (resolvedNativeSelection.profileId || "default") === profileId) {
+        // Reconcile only the slot explicitly being authorized, with the returned
+        // model ID (not a previous staged/catalog ID or a guessed preview suffix).
+        commitNativeSelection(providerId, slot.model, providerId === "opencode" ? undefined : stagedNativeEffortByProvider[providerId], profileId, pState);
+      }
       notifyNativeAccountsChanged();
     });
   }
@@ -640,6 +684,7 @@ export function useNativeAndAcpControllers({
     handleSelectNativeModel: (providerId: "claude-code" | "codex" | "gemini-cli", modelId: string, effort: AntigravityEffortLevel) =>
       commitNativeSelection(providerId, modelId, effort),
     handleChangeNativeEffort: (providerId: "claude-code" | "codex" | "gemini-cli", nextEffort: AntigravityEffortLevel) => {
+      if (providerId === "gemini-cli") return;
       const modelId = stagedNativeModelByProvider[providerId] || resolveNativeCliDefaultModel(providerId)?.id || "";
       commitNativeSelection(providerId, modelId, nextEffort);
     },

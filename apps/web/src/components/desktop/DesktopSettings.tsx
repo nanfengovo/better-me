@@ -1,6 +1,6 @@
 import { canUseDesktopAgentCompanion } from "../../lib/agent-companion-bridge";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
-import { LlmConfigSchema, type LlmConfig } from "@better-me/core";
+import { type LlmConfig } from "@better-me/core";
 import { AgentSettingsPanel } from "../AgentSidebar";
 import {
   Accessibility,
@@ -34,8 +34,7 @@ import {
   DesktopSettingsConnectionsSection,
   DesktopSettingsResearchSection,
 } from "./DesktopSettings-sections";
-import { privateStorage } from "../../lib/identity";
-import { upgradeGeminiDefault } from "../../lib/llm-config";
+import { readSavedLlmConfig as readActiveConfig } from "../../lib/llm-config";
 import {
   WALLPAPER_LIVE_CHANGED_EVENT,
   readWallpaperLivePlay,
@@ -52,7 +51,6 @@ import "./desktop-settings-connections.css";
 import "./desktop-settings-tools.css";
 import "./desktop-settings-mcp.css";
 
-const LLM_CONFIG_KEY = "better-me:llm-config";
 
 const loadWallpaper = () => import("./DesktopWallpaperSettings").then(m => ({ default: m.DesktopWallpaperSettings }));
 const loadShortcuts = () => import("./DesktopShortcutSettings").then(m => ({ default: m.DesktopShortcutSettings }));
@@ -77,17 +75,7 @@ function SettingsModule<P extends object>({ active, load, props }: {
 }
 
 
-function readSavedLlmSummary(): LlmConfig | undefined {
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = privateStorage.getItem(LLM_CONFIG_KEY);
-    if (!raw) return undefined;
-    const parsed = LlmConfigSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? upgradeGeminiDefault(parsed.data) : undefined;
-  } catch {
-    return undefined;
-  }
-}
+function readSavedLlmSummary(): LlmConfig | undefined { return readActiveConfig(); }
 
 function SettingRow({ label, children }: { label: string; children: ReactNode }) {
   return <div className="os-setting-row"><span>{label}</span><div>{children}</div></div>;

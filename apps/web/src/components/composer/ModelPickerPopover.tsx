@@ -24,6 +24,7 @@ import {
   buildNativeFavoriteEntry,
 } from "./ModelPickerModelCatalog";
 import { ModelPickerProviderRail, ModelPickerThinkingColumn } from "./ModelPickerProviderRail";
+import { NativeLocalLane } from "./NativeLocalLane";
 import { NativeCliAccountAuthDeck } from "./NativeCliAccountAuthDeck";
 import {
   AntigravityArchMark,
@@ -108,6 +109,7 @@ export function ModelPickerPopover({
   onCancelNativeLogin,
   onAuthorizeNativeApiKey,
   onOpenExternalUrl,
+  nativeLocalSelection,onSelectNativeLocal,onStopNativeLocal,
   localFreeModels = [],
   localFreeLoading = false,
   onRefreshLocalFreeModels,
@@ -143,6 +145,7 @@ export function ModelPickerPopover({
   const [apiKeyDraft, setApiKeyDraft] = useState("");
 
   const activeNativeProvider = activeNativeProviderForTab(activeTab, chatGptSubMode);
+  const accountProvider = activeNativeProvider ?? (activeTab === "local" ? "opencode" : null);
   const showRightColumn = hasRightThinkingColumn(activeTab, chatGptSubMode);
   const isAntigravityOrFavTab = activeTab === "antigravity" || activeTab === "favorites";
 
@@ -221,18 +224,18 @@ export function ModelPickerPopover({
   }, [orchestratorPlanners, unifiedAntigravityCatalog, searchQuery]);
 
   const activeNativeProviderState: NativeProviderProfilesState | undefined = useMemo(() => {
-    if (!activeNativeProvider) return undefined;
-    const found = nativeProviders.find(item => item.providerId === activeNativeProvider);
+    if (!accountProvider) return undefined;
+    const found = nativeProviders.find(item => item.providerId === accountProvider);
     if (found && found.profiles.length > 0) return found;
     return {
-      providerId: activeNativeProvider,
+      providerId: accountProvider,
       installed: found?.installed ?? true,
       supported: found?.supported ?? true,
       activeProfileId: found?.activeProfileId ?? "default",
       profiles: [
         {
           id: "default",
-          providerId: activeNativeProvider,
+          providerId: accountProvider,
           label: isZh ? "默认主账号" : "Default",
           isDefault: true,
           authorized: false,
@@ -243,15 +246,43 @@ export function ModelPickerPopover({
       ...(found?.models ? { models: found.models } : {}),
       ...(found?.unavailableReason ? { unavailableReason: found.unavailableReason } : {}),
     };
-  }, [activeNativeProvider, isZh, nativeProviders]);
+  }, [accountProvider, isZh, nativeProviders]);
+
+  const resolvedNativeSlotId = useMemo(() => {
+    if (!activeNativeProviderState) return "default";
+    if (
+      selectedSelectionKind === "native"
+      && selectedNativeProviderId === activeNativeProviderState.providerId
+    ) {
+      return selectedNativeProfileId.trim() || "default";
+    }
+    return activeNativeProviderState.activeProfileId || "default";
+  }, [activeNativeProviderState, selectedNativeProfileId, selectedNativeProviderId, selectedSelectionKind]);
+
+  const activeNativeSlot: NativeAccountProfile | undefined = useMemo(() => {
+    if (!activeNativeProviderState) return undefined;
+    return (
+      activeNativeProviderState.profiles.find(item => item.id === resolvedNativeSlotId)
+      ?? activeNativeProviderState.profiles[0]
+    );
+  }, [activeNativeProviderState, resolvedNativeSlotId]);
+  const openCodeSelectionMissing = accountProvider === "opencode" && activeNativeSlot?.id !== resolvedNativeSlotId;
 
   const fullNativeCatalog: readonly NativeCliModelDescriptor[] = useMemo(() => {
     if (!activeNativeProvider) return [];
-    if (activeNativeProviderState?.models && activeNativeProviderState.models.length > 0) {
-      return activeNativeProviderState.models;
+    const catalog = activeNativeProviderState?.models?.length
+      ? activeNativeProviderState.models : NATIVE_CLI_MODEL_CATALOGS[activeNativeProvider] ?? [];
+    if (activeNativeSlot?.id === resolvedNativeSlotId && activeNativeSlot.authorized
+      && activeNativeSlot.authorizationMode === "api-key" && activeNativeSlot.model) {
+      const model = activeNativeSlot.model;
+      // A saved connection can expose a stable alias absent from discovery.
+      // Render the actual bound ID, never silently substitute a preview model.
+      return [catalog.find(item => item.id === model) ?? {
+        id: model, name: model, shortName: model.slice(0, 80), supportedEfforts: [], defaultEffort: "high",
+      }];
     }
-    return NATIVE_CLI_MODEL_CATALOGS[activeNativeProvider] ?? [];
-  }, [activeNativeProvider, activeNativeProviderState?.models]);
+    return catalog;
+  }, [activeNativeProvider, activeNativeProviderState?.models, activeNativeSlot, resolvedNativeSlotId]);
 
   const activeNativeCatalog: readonly NativeCliModelDescriptor[] = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -275,10 +306,11 @@ export function ModelPickerPopover({
 
   const effectiveRightNativeCatalog: readonly NativeCliModelDescriptor[] = useMemo(() => {
     if (!effectiveRightNativeProvider) return [];
+    if (activeNativeProvider === effectiveRightNativeProvider) return fullNativeCatalog;
     const found = nativeProviders.find(item => item.providerId === effectiveRightNativeProvider);
     if (found?.models && found.models.length > 0) return found.models;
     return NATIVE_CLI_MODEL_CATALOGS[effectiveRightNativeProvider] ?? [];
-  }, [effectiveRightNativeProvider, nativeProviders]);
+  }, [effectiveRightNativeProvider, nativeProviders, activeNativeProvider, fullNativeCatalog]);
 
   const effectiveRightNativeDescriptor: NativeCliModelDescriptor | undefined = useMemo(() => {
     if (!effectiveRightNativeProvider) return undefined;
@@ -356,26 +388,6 @@ export function ModelPickerPopover({
     antigravityProfiles.find(item => item.id === resolvedAcpProfileId)
     ?? antigravityProfiles[0]!;
 
-  const resolvedNativeSlotId = useMemo(() => {
-    if (!activeNativeProviderState) return "default";
-    if (
-      selectedSelectionKind === "native"
-      && selectedNativeProviderId === activeNativeProviderState.providerId
-      && selectedNativeProfileId.trim()
-    ) {
-      return selectedNativeProfileId.trim();
-    }
-    return activeNativeProviderState.activeProfileId || "default";
-  }, [activeNativeProviderState, selectedNativeProfileId, selectedNativeProviderId, selectedSelectionKind]);
-
-  const activeNativeSlot: NativeAccountProfile | undefined = useMemo(() => {
-    if (!activeNativeProviderState) return undefined;
-    return (
-      activeNativeProviderState.profiles.find(item => item.id === resolvedNativeSlotId)
-      ?? activeNativeProviderState.profiles[0]
-    );
-  }, [activeNativeProviderState, resolvedNativeSlotId]);
-
   const railAccountCounts = useMemo(() => {
     const claudeCount = nativeProviders.find(p => p.providerId === "claude-code")?.profiles.length ?? 0;
     const codexCount = nativeProviders.find(p => p.providerId === "codex")?.profiles.length ?? 0;
@@ -396,6 +408,11 @@ export function ModelPickerPopover({
         parsedFav.baseModelId,
         clampEffortForDescriptor(target, parsedFav.effort ?? selectedEffort),
       );
+      return;
+    }
+    if (entry.kind === "native-cli" && entry.providerId === "opencode") {
+      // An OpenCode favorite cannot silently select configured API or another slot.
+      onSelectTab("local");
       return;
     }
     if (entry.kind === "native-cli" && entry.providerId && entry.providerId !== "opencode") {
@@ -568,7 +585,7 @@ export function ModelPickerPopover({
         />
 
         <div className="bm-picker-columns">
-          <div className="bm-picker-center-col">
+          <div className={`bm-picker-center-col${activeTab === "local" ? " is-local-tab" : ""}`}>
             <div className="bm-picker-top-header">
               <span className="bm-picker-section-label">{headerLabel}</span>
               {activeTab === "chatgpt" && (
@@ -685,11 +702,12 @@ export function ModelPickerPopover({
               />
             )}
 
-            {activeNativeProvider && activeNativeProviderState && activeNativeSlot && (
+            {accountProvider && activeNativeProviderState && activeNativeSlot && (
               <NativeCliAccountAuthDeck
-                providerId={activeNativeProvider}
+                providerId={accountProvider}
                 activeNativeProviderState={activeNativeProviderState}
                 activeNativeSlot={activeNativeSlot}
+                selectionMissing={openCodeSelectionMissing}
                 activeNativeDescriptor={effectiveRightNativeDescriptor}
                 nativeLoading={nativeLoading}
                 nativeError={nativeError}
@@ -757,10 +775,15 @@ export function ModelPickerPopover({
               </div>
             )}
 
+            {activeTab==="local"&&onSelectNativeLocal&&onStopNativeLocal&&(
+              <NativeLocalLane t={t} busy={busy||agentStorageBlocked} selected={nativeLocalSelection}
+                onSelect={onSelectNativeLocal} onStop={onStopNativeLocal}/>
+            )}
             <ModelPickerModelCatalog
               activeTab={activeTab}
               chatGptSubMode={chatGptSubMode}
               activeNativeProvider={activeNativeProvider}
+              nativeProviderDefaultEffort={activeNativeSlot?.id === resolvedNativeSlotId && activeNativeSlot?.effortMode === "provider-default"}
               visibleAntigravityModels={visibleAntigravityModels}
               activeNativeCatalog={activeNativeCatalog}
               parsedSelectedBaseModelId={parsedSelected.baseModelId}
@@ -790,7 +813,10 @@ export function ModelPickerPopover({
               onSelectAntigravityModel={onSelectAntigravityModel}
               onSelectNativeModel={onSelectNativeModel}
               onSelectConfiguredApi={onSelectConfiguredApi}
-              onSelectOpenCodeSlot={onSelectOpenCodeSlot}
+              openCodeSlotLabel={openCodeSelectionMissing ? undefined : activeNativeSlot?.label}
+              onSelectOpenCodeSlot={() => {
+                if (activeNativeSlot?.id === resolvedNativeSlotId) onSelectOpenCodeSlot(activeNativeSlot.id);
+              }}
               onSelectLocalCli={onSelectLocalCli}
               onOpenSettings={onOpenSettings}
             />

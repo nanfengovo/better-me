@@ -9,28 +9,16 @@ import {
   type EvalSuiteId,
   type EvalTargetSpec,
 } from "@better-me/agent-contracts";
-import { formatUsdCost, LlmConfigSchema, type LlmConfig } from "@better-me/core";
+import { formatUsdCost, type LlmConfig } from "@better-me/core";
 import { GitCompareArrows, Play, RefreshCw, Trash2 } from "lucide-react";
 import { Button, SelectMenu, StatusPill } from "../../design-system";
-import { privateStorage } from "../../lib/identity";
-import { upgradeGeminiDefault } from "../../lib/llm-config";
+import { readSavedLlmConfig as readActiveConfig } from "../../lib/llm-config";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import { defaultEvalClient, type EvalClient } from "../../services/eval-client";
 import "./desktop-eval-settings.css";
 
-const LLM_CONFIG_KEY = "better-me:llm-config";
 
-function readSavedLlmConfig(): LlmConfig | undefined {
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = privateStorage.getItem(LLM_CONFIG_KEY);
-    if (!raw) return undefined;
-    const parsed = LlmConfigSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? upgradeGeminiDefault(parsed.data) : undefined;
-  } catch {
-    return undefined;
-  }
-}
+function readSavedLlmConfig(): LlmConfig | undefined { return readActiveConfig(); }
 
 function pct(rate: number): string {
   return `${(rate * 100).toFixed(1)}%`;

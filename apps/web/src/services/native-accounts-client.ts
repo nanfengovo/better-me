@@ -64,12 +64,9 @@ const NativeLoginStatusSchema = z.object({
 
 export type NativeLoginStatus = z.infer<typeof NativeLoginStatusSchema>;
 
-export interface NativeApiKeyAuthorizationInput {
-  apiKey: string;
-  model: string;
-  endpoint?: string;
-  profileId?: string;
-}
+export type NativeApiKeyAuthorizationInput = {
+  apiKey: string; model: string; endpoint?: string; profileId?: string;
+} | {modelProfileId:string;expectedRevision:string;profileId?:string};
 
 export interface NativeAccountsClient {
   listProviders(signal?: AbortSignal): Promise<NativeProviderProfilesState[]>;
@@ -401,7 +398,10 @@ export function createNativeAccountsClient(
       const profileId = input.profileId?.trim();
       await request(`/${encodeURIComponent(providerId)}/authorization`, z.unknown(), {
         method: "POST",
-        body: {
+        body: "modelProfileId" in input ? {
+          mode:"saved-model-profile",consent:true,modelProfileId:input.modelProfileId,expectedRevision:input.expectedRevision,
+          ...(profileId?{profileId}:{})
+        } : {
           mode: "api-key",
           consent: true,
           apiKey: input.apiKey,

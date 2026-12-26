@@ -100,6 +100,7 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
   }, [open]);
 
   const defaultTab: PickerProviderTab = useMemo(() => {
+    if (ctrl.nativeLocalSelection) return "local";
     if (ctrl.isAntigravitySelected) return "antigravity";
     if (ctrl.isNativeSelected) {
       const pid = ctrl.resolvedNativeSelection?.providerId;
@@ -120,6 +121,7 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
     ctrl.isChatGptSelected,
     ctrl.isNativeSelected,
     ctrl.isRoutingManaged,
+    ctrl.nativeLocalSelection,
     ctrl.resolvedNativeSelection?.providerId,
   ]);
 
@@ -212,7 +214,7 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
 
   function handleOpenSettings() {
     setOpen(false);
-    if (onOpenAiConfig && !ctrl.isChatGptSelected && !ctrl.isAntigravitySelected && !ctrl.isNativeSelected) onOpenAiConfig();
+    if (onOpenAiConfig && !ctrl.nativeLocalSelection && !ctrl.isChatGptSelected && !ctrl.isAntigravitySelected && !ctrl.isNativeSelected) onOpenAiConfig();
     else openSystemSettings("tools");
   }
 
@@ -232,23 +234,27 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
   const nativeDisplay = useMemo(() => {
     if (!ctrl.isNativeSelected || !ctrl.resolvedNativeSelection?.providerId) return null;
     const pid = ctrl.resolvedNativeSelection.providerId;
-    const liveModels = ctrl.nativeProviders.find(p => p.providerId === pid)?.models;
+    const providerState = ctrl.nativeProviders.find(p => p.providerId === pid);
+    const selectedSlot = providerState?.profiles.find(p => p.id === (ctrl.resolvedNativeSelection?.profileId || "default"));
+    const liveModels = providerState?.models;
     const catalog = liveModels && liveModels.length > 0 ? liveModels : (NATIVE_CLI_MODEL_CATALOGS[pid] ?? []);
     const desc = catalog.find(item => item.id === ctrl.selection.model);
     const modelTitle = desc
       ? (compact ? desc.shortName : desc.name)
       : (ctrl.selection.model || NATIVE_PROVIDER_DISPLAY_NAMES[pid]);
-    const eff = ctrl.selection.effort;
+    const eff = pid === "gemini-cli" || selectedSlot?.effortMode === "provider-default" ? undefined : ctrl.selection.effort;
     return {
       providerId: pid,
       modelTitle,
       effort: eff,
       label: eff ? `${modelTitle} ${effortDisplayLabel(eff)}` : modelTitle,
     };
-  }, [compact, ctrl.isNativeSelected, ctrl.nativeProviders, ctrl.resolvedNativeSelection?.providerId, ctrl.selection.effort, ctrl.selection.model]);
+  }, [compact, ctrl.isNativeSelected, ctrl.nativeProviders, ctrl.resolvedNativeSelection?.providerId, ctrl.resolvedNativeSelection?.profileId, ctrl.selection.effort, ctrl.selection.model]);
 
   const selectedModelDisplay = ctrl.models.find(item => item.slug === ctrl.selection.model)?.displayName ?? ctrl.selection.model;
-  const triggerLabel = ctrl.isRoutingManaged
+  const triggerLabel = ctrl.nativeLocalSelection
+    ? compactModelLabel(`${ctrl.nativeLocalSelection.executorId} · ${ctrl.nativeLocalSelection.model}（本地）`,compact?28:40)
+    : ctrl.isRoutingManaged
     ? compactModelLabel(ctrl.routing?.policy?.preferred || t("统一底座", "Unified"), compact ? 20 : 28)
     : ctrl.isAntigravitySelected
       ? antigravityDisplay.modelTitle
@@ -398,7 +404,9 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
         aria-controls={open ? menuId : undefined}
         disabled={disabled}
         onClick={() => setOpen(current => !current)}
-        title={ctrl.isAntigravitySelected
+        title={ctrl.nativeLocalSelection
+          ? t(`已选择本地 ${ctrl.nativeLocalSelection.executorId} × ${ctrl.nativeLocalSelection.model}（不回退云端）`,`Selected local ${ctrl.nativeLocalSelection.executorId} × ${ctrl.nativeLocalSelection.model} (no cloud fallback)`)
+          : ctrl.isAntigravitySelected
           ? t(
               `当前使用 Antigravity ACP：${antigravityDisplay.label}${activeAccountChip ? ` · 账号：${activeAccountChip.fullLabel}` : ""}`,
               `Using Antigravity ACP: ${antigravityDisplay.label}${activeAccountChip ? ` · Account: ${activeAccountChip.fullLabel}` : ""}`,
@@ -481,7 +489,10 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
           acpLoginPending={ctrl.acpLoginPending}
           acpLoginUrl={ctrl.acpLoginUrl}
           onCancelAntigravityLogin={ctrl.handleCancelAntigravityLogin}
-          selectedSelectionKind={ctrl.selection.kind}
+          selectedSelectionKind={ctrl.nativeLocalSelection?"native-local":ctrl.selection.kind}
+          nativeLocalSelection={ctrl.nativeLocalSelection}
+          onSelectNativeLocal={ctrl.handleSelectNativeLocal}
+          onStopNativeLocal={ctrl.handleStopNativeLocal}
           selectedAntigravityProfileId={ctrl.isAntigravitySelected ? ctrl.selection.profileId : ctrl.stagedAcpProfileId}
           selectedAntigravityModelId={ctrl.isAntigravitySelected ? ctrl.selection.model : ctrl.stagedModelId}
           selectedEffort={ctrl.isAntigravitySelected && ctrl.selection.effort ? ctrl.selection.effort : ctrl.stagedEffort}
@@ -499,7 +510,7 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
           nativeError={ctrl.nativeError}
           nativeLoginByProvider={ctrl.nativeLoginByProvider}
           selectedNativeProviderId={ctrl.resolvedNativeSelection?.providerId}
-          selectedNativeProfileId={ctrl.isNativeSelected ? ctrl.selection.profileId : ""}
+          selectedNativeProfileId={ctrl.isNativeSelected ? ctrl.resolvedNativeSelection?.profileId ?? "" : ""}
           selectedNativeModelByProvider={ctrl.stagedNativeModelByProvider}
           selectedNativeEffortByProvider={ctrl.stagedNativeEffortByProvider}
           onRefreshNativeProviders={() => void ctrl.refreshNativeProviders()}
@@ -521,15 +532,14 @@ export const ChatGptComposerMenu = memo(function ChatGptComposerMenu({
           isRoutingManaged={ctrl.isRoutingManaged}
           routingPolicy={ctrl.routing?.policy}
           onSelectConfiguredApi={() => { ctrl.switchToLegacyMode("current"); setOpen(false); }}
-          onSelectOpenCodeSlot={() => { ctrl.commitNativeSelection("opencode", ""); setOpen(false); }}
+          onSelectOpenCodeSlot={profileId => { ctrl.commitNativeSelection("opencode", "", undefined, profileId); setOpen(false); }}
           onSelectLocalCli={runtimeId => {
             if (!ctrl.routing?.policy) return;
             void ctrl.routing.update({
               ...ctrl.routing.policy,
               mode: "manual",
               preferred: runtimeId as typeof ctrl.routing.policy.preferred,
-            });
-            setOpen(false);
+            }).then(()=>{ctrl.clearNativeLocalSelection();setOpen(false);}).catch(()=>undefined);
           }}
           onOpenSettings={handleOpenSettings}
           onClosePopover={() => setOpen(false)}

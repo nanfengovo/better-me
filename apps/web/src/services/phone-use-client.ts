@@ -1,11 +1,10 @@
-import { LlmConfigSchema } from "@better-me/core";
 import { PhoneSearchStackSchema, PhoneSearchPreferenceSnapshot, type PhoneSearchPreferences, type PhoneSearchStack, type TaskAgUiProjection } from "@better-me/agent-contracts";
 import { DEFAULT_ATLAS_ENDPOINT, readAtlasConnectionSession } from "../components/atlas/connection-session";
 import { ATLAS_DEV_JOB_INDEX_PATH, parseDevJobIndexBootstrap } from "../components/atlas/dev-index-bootstrap";
 import { atlasPreviewOrigin, currentAtlasPageOrigin, isAtlasSessionAuth } from "../components/atlas/preview-origin";
 import { atlasReadHeaders, atlasReadScope } from "../components/atlas/read-identity";
 import { agentOrigin, captureIdentityLease, IdentityBoundaryError, ownedFetch, privateStorage } from "../lib/identity";
-import { upgradeGeminiDefault } from "../lib/llm-config";
+import { readSavedLlmConfig } from "../lib/llm-config";
 import { SESSION_AUTH_TOKEN, readRuntimeConnection } from "../lib/runtime-connection";
 import { AGENT_HOST_DEV_TOKEN } from "./vork-client";
 import { observeTaskAgUi } from "./task-ag-ui-events";
@@ -571,11 +570,7 @@ function isLoopbackVisionBaseUrl(rawUrl: string): boolean {
 function readOptionalVisionModelSettings(visionConsent?: boolean): PhoneVisionModelSettings | undefined {
   if (typeof window === "undefined") return undefined;
   try {
-    const raw = privateStorage.getItem("better-me:llm-config");
-    if (!raw) return undefined;
-    const parsed = LlmConfigSchema.safeParse(JSON.parse(raw));
-    if (!parsed.success) return undefined;
-    const cfg = upgradeGeminiDefault(parsed.data);
+    const cfg=readSavedLlmConfig();if(!cfg)return undefined;
     const model = cfg.model?.trim();
     if (!model) return undefined;
     if (/^(?:deepseek-chat|deepseek-reasoner|deepseek-coder|qwen2\.5:(?!vl)|llama3)/i.test(model)) {

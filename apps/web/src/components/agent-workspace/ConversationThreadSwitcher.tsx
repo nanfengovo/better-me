@@ -1,8 +1,9 @@
 /** @jsxRuntime automatic */
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Check, History, MessageSquarePlus, Sparkles, Trash2, X } from "lucide-react";
+import { Check, History, MessageSquarePlus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { deriveChatThreadTitle, type ChatThreadSnapshot } from "../../lib/advisor-recovery";
+import type { AccountThreadRow } from "../../lib/account-conversation-index";
 import type { ChatMessage } from "../../services/agent-client";
 
 export interface ConversationThreadSwitcherProps {
@@ -19,6 +20,9 @@ export interface ConversationThreadSwitcherProps {
   onStartNewThread: () => void;
   onSelectThread: (threadId: string) => void;
   onDeleteThread?: (threadId: string) => void;
+  accountRows?:readonly AccountThreadRow[];
+  accountSync?:{busy:boolean;error?:string;synced:boolean;accountTotal?:number;localUnmatched?:number;refresh:()=>void;legacyCount?:number;legacyImport?:()=>void;importing?:boolean;importNotice?:string};
+  onSelectAccountThread?:(row:AccountThreadRow)=>void;
   t: UiTranslator;
 }
 
@@ -36,6 +40,7 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
   onStartNewThread,
   onSelectThread,
   onDeleteThread,
+  accountRows,accountSync,onSelectAccountThread,
   t,
 }: ConversationThreadSwitcherProps) {
   const [open, setOpen] = useState(false);
@@ -69,9 +74,10 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
     currentMessages,
     t("当前新对话", "Current chat"),
   );
-  const totalCount = sortedThreads.length + (currentMessages.length > 0 ? 1 : 0);
+  const rows=accountRows??sortedThreads.map(item=>({key:item.scopeTag+":"+item.id,id:item.id,title:item.title,updatedAt:item.updatedAt,messageCount:item.messages.length,local:item}));
+  const totalCount = rows.length + (currentMessages.length > 0 ? 1 : 0);
   const canStartNew = !disabled && (currentMessages.length > 0 || Boolean(activeThreadId));
-  const shouldRenderNewButton = showNewWhenEmpty || currentMessages.length > 0 || sortedThreads.length > 0;
+  const shouldRenderNewButton = showNewWhenEmpty || currentMessages.length > 0 || rows.length > 0||Boolean(accountSync);
 
   const btnSurfaceClass = isDark
     ? "border-[var(--ui-border,#484b58)] bg-[var(--ui-surface,#27282f)] text-[var(--ui-text-secondary,#c7cad4)] hover:border-emerald-500/45 hover:text-emerald-300"
@@ -89,18 +95,18 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
       ref={containerRef}
       className={`agent-thread-switcher ${popoverAlign === "stretch" ? "" : "relative "}inline-flex items-center gap-1.5`.trim()}
     >
-      {sortedThreads.length > 0 && (
+      {(rows.length > 0||Boolean(accountSync)) && (
         <button
           type="button"
           data-testid={historyButtonTestId}
           aria-expanded={open}
-          disabled={disabled}
-          onClick={() => setOpen((prev) => !prev)}
+          disabled={disabled&&!accountSync}
+          onClick={() => { if(!open&&accountSync&&!accountSync.busy)accountSync.refresh();setOpen(prev=>!prev); }}
           title={t("切换历史会话或查看先前对话记录", "Switch between saved conversation threads")}
           className={`agent-thread-switcher-btn is-history inline-flex items-center gap-1 rounded-lg border ${compact ? "h-[26px] px-2 text-[10.5px]" : "px-2.5 py-1 text-[11px]"} font-semibold whitespace-nowrap transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 disabled:opacity-50 cursor-pointer ${btnSurfaceClass}`}
         >
           <History size={11} aria-hidden="true" />
-          <span>{t(`会话 (${totalCount})`, `Threads (${totalCount})`)}</span>
+          <span>{accountSync?(accountSync.synced&&accountSync.accountTotal!==undefined?t(`账号会话 (${accountSync.accountTotal})`,`Account threads (${accountSync.accountTotal})`):accountSync.accountTotal!==undefined?t(`账号会话 (${accountSync.accountTotal}) · 未同步`,`Account threads (${accountSync.accountTotal}) · not synced`):t(`本机会话 (${totalCount})`,`Local threads (${totalCount})`)):t(`会话 (${totalCount})`, `Threads (${totalCount})`)}</span>
         </button>
       )}
 
@@ -124,7 +130,7 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
         </button>
       )}
 
-      {open && sortedThreads.length > 0 && (
+      {open && (rows.length > 0||Boolean(accountSync)) && (
         <div
           role="dialog"
           aria-label={t("历史会话列表", "Conversation threads")}
@@ -161,10 +167,20 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
             <Check size={12} className="shrink-0" aria-hidden="true" />
           </div>
 
+          {accountSync&&<div className="flex flex-wrap items-center gap-1 px-1.5 text-[11px]">
+            <span role="status">{accountSync.busy?t("正在核对账号会话","Checking account threads"):accountSync.error?t("本机记录 · 未同步","Local history · not synchronized"):accountSync.synced?t("同账号目录已核对 · 本机草稿独立","Account directory checked · drafts stay local"):t("本机记录 · 待同步","Local history · sync pending")}</span>
+            <button type="button" disabled={accountSync.busy} onClick={accountSync.refresh} className="ml-auto inline-flex items-center gap-1 cursor-pointer disabled:opacity-40" aria-label={t("同步账号会话","Sync account conversations")}><RefreshCw size={11} aria-hidden="true"/>{t("同步","Sync")}</button>
+            {accountSync.error&&<p className="w-full text-[10px] break-words" role="alert">{accountSync.error}</p>}
+            {accountSync.synced&&accountSync.accountTotal!==undefined&&<p className="w-full text-[10px]">{t(`账号 ${accountSync.accountTotal} 条 · 另有本机未同步 ${accountSync.localUnmatched??0} 条`,`Account: ${accountSync.accountTotal} · additional local-only: ${accountSync.localUnmatched??0}`)}</p>}
+            {Boolean(accountSync.legacyCount)&&<button type="button" disabled={disabled||accountSync.busy||accountSync.importing||!accountSync.synced} className="w-full text-left border border-[var(--ui-border)] rounded-md px-2 py-1.5 disabled:opacity-40 cursor-pointer"
+              onClick={accountSync.legacyImport}>{accountSync.importing?t("正在同步本机旧记录…","Importing local records…"):t(`同步本机旧记录（${accountSync.legacyCount}）`,`Import local completed chats (${accountSync.legacyCount})`)}</button>}
+            {accountSync.importNotice&&<p className="w-full text-[10px] break-words" role="status">{accountSync.importNotice}</p>}
+            {disabled&&<p className="w-full text-[10px]">{t("原任务仍在执行或待核对，可查看目录；暂不切换本地会话。","Current turn is running or pending verification. Browse the directory without switching local chats.")}</p>}
+          </div>}
           <div className="max-h-56 overflow-y-auto space-y-1">
-            {sortedThreads.map((item) => (
+            {rows.map((item:AccountThreadRow) => (
               <div
-                key={`${item.scopeTag}:${item.id}`}
+                key={item.key}
                 className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] transition-colors ${
                   isDark
                     ? "border-transparent hover:border-[var(--ui-border,#484b58)] hover:bg-[var(--ui-surface,#27282f)]"
@@ -174,21 +190,22 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
                 <button
                   type="button"
                   data-testid={`thread-history-item-${item.id}`}
+                  disabled={disabled&&!item.remote}
                   onClick={() => {
-                    setOpen(false);
-                    onSelectThread(item.id);
+                    if(item.remote&&onSelectAccountThread&&!(item.local&&item.remote.source==="legacy")){setOpen(false);onSelectAccountThread(item);}
+                    else if(!disabled){setOpen(false);onSelectThread(item.id);}
                   }}
                   className="min-w-0 flex-1 text-left cursor-pointer"
                 >
                   <div className="truncate font-medium">{item.title}</div>
                   <div className="text-[10px] opacity-65">
-                    {t(`${item.messages.length} 条消息 · 点击切回`, `${item.messages.length} msgs · switch`)}
+                    {item.remote?.restricted?t("受保护 · 仅目录","Protected · directory only"):item.remote?t(`${item.messageCount} 条 · ${item.conflict?"待核对":"账号记录"}`,`${item.messageCount} msgs · ${item.conflict?"check needed":"account"}`):t(`${item.messageCount} 条 · 本机`, `${item.messageCount} msgs · local`)}
                   </div>
                 </button>
-                {onDeleteThread && (
+                {item.local&&onDeleteThread&&!disabled && (
                   <button
                     type="button"
-                    aria-label={t(`删除会话 ${item.title}`, `Delete thread ${item.title}`)}
+                    aria-label={accountSync?t(`移除本机副本 ${item.title}`,`Remove local copy of ${item.title}`):t(`删除会话 ${item.title}`, `Delete thread ${item.title}`)}
                     onClick={() => onDeleteThread(item.id)}
                     className="shrink-0 rounded p-1 opacity-55 hover:opacity-100 hover:text-rose-500 cursor-pointer"
                   >

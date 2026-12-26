@@ -1,22 +1,16 @@
 /** @jsxRuntime automatic */
 import { useEffect, useRef, useState } from "react";
-import { LlmConfigSchema } from "@better-me/core";
 import { AppWindow, ChevronRight, MonitorCog, Play, RefreshCw, ShieldAlert } from "lucide-react";
 import { Button } from "../../design-system";
-import { privateStorage } from "../../lib/identity";
-import { upgradeGeminiDefault } from "../../lib/llm-config";
+import { readSavedLlmConfig } from "../../lib/llm-config";
 import { useUiPreferences } from "../../lib/ui-preferences";
 import type { CuaClient, CuaInvokeResponse, CuaRunResponse, CuaStatusResponse } from "../../services/cua-client";
 
 function readSavedGeminiKey(): string {
   if (typeof window === "undefined") return "";
   try {
-    const raw = privateStorage.getItem("better-me:llm-config");
-    if (!raw) return "";
-    const parsed = LlmConfigSchema.safeParse(JSON.parse(raw));
-    if (!parsed.success) return "";
-    const upgraded = upgradeGeminiDefault(parsed.data);
-    return upgraded.provider === "gemini" ? upgraded.apiKey.trim() : "";
+    const config=readSavedLlmConfig();
+    return config?.provider==="gemini"?config.apiKey.trim():"";
   } catch {
     return "";
   }

@@ -13,6 +13,7 @@ import {
 import type { LlmConfig } from "@better-me/core";
 import { understandingModelRuntime, type UnderstandingRuntime } from "../services/understanding-client";
 import { useAgentRouting } from "./agent-routing";
+import type { NativeLocalSelection, NativeLocalExecutorId } from "./betterme-agent/kernel";
 import { useBetterMeAgent } from "./betterme-agent/react";
 
 export const NATIVE_PROVIDER_DISPLAY_NAMES: Readonly<Record<NativeProviderId, string>> = {
@@ -22,6 +23,9 @@ export const NATIVE_PROVIDER_DISPLAY_NAMES: Readonly<Record<NativeProviderId, st
   opencode: "OpenCode",
 };
 
+export function formatNativeLocalExecutorName(id:NativeLocalExecutorId):string {
+  return id==="os-agent"?"OSAgent":NATIVE_PROVIDER_DISPLAY_NAMES[id];
+}
 type AccountSelection = {
   kind: "current" | "chatgpt" | "antigravity" | "native";
   providerId?: NativeProviderId;
@@ -98,7 +102,7 @@ export function formatNativeSelectionLabel(selection: {
   const catalog = resolved.providerId ? getNativeCliModelCatalog(resolved.providerId) : [];
   const descriptor = trimmedModel ? catalog.find(item => item.id === trimmedModel) : undefined;
   const modelLabel = descriptor?.shortName ?? trimmedModel;
-  const effortLabel = formatReasoningEffortBadge(selection.effort);
+  const effortLabel = resolved.providerId === "gemini-cli" ? "" : formatReasoningEffortBadge(selection.effort);
   const parts = [providerName];
   if (modelLabel) parts.push(modelLabel);
   if (effortLabel) parts.push(effortLabel);
@@ -107,7 +111,14 @@ export function formatNativeSelectionLabel(selection: {
 
 /** Select only the explicitly chosen transport. Readiness never changes billing
  * or credentials; an unavailable selection remains selected and fails closed. */
-export function selectAgentTaskRuntime(config: LlmConfig, routing?: RoutingSelection, account?: AccountSelection) {
+export function selectAgentTaskRuntime(config: LlmConfig, routing?: RoutingSelection, account?: AccountSelection, local?:NativeLocalSelection) {
+  // Explicit local consent is independent of the account and routing policy;
+  // an expired/closed local selection never falls through to a cloud slot.
+  if(local){
+    const runtime:UnderstandingRuntime={kind:"native-local",executorId:local.executorId,leaseId:local.leaseId,model:local.model};
+    const error=local.closed||local.expiresAt<=Date.now()?"本地模型会话已结束或过期；请重新明确启用，未切换云端模型。":undefined;
+    return {runtime,preferredRuntimeId:undefined,label:`${formatNativeLocalExecutorName(local.executorId)} · ${local.model}（本地）`,error};
+  }
   let runtime: UnderstandingRuntime;
   if (routing?.enabled) {
     runtime = { kind: "unified", expectedRevision: routing.policy?.revision ?? 0 };
@@ -135,7 +146,7 @@ export function selectAgentTaskRuntime(config: LlmConfig, routing?: RoutingSelec
       kind: "native",
       runtimeId: resolved.runtimeId,
       ...(trimmedModel ? { model: trimmedModel } : {}),
-      ...(account.effort ? { effort: account.effort } : {}),
+      ...(account.effort && resolved.providerId !== "gemini-cli" ? { effort: account.effort } : {}),
     };
   } else {
     runtime = understandingModelRuntime(config);
@@ -185,17 +196,21 @@ export function useAgentTaskRuntime(config: LlmConfig, account?: AccountSelectio
           ? snapshot.nativeReady
           : snapshot.chatGptReady,
   } : undefined);
-  const selected = useMemo(() => selectAgentTaskRuntime(config, routing, choice),
+  const local=snapshot?.nativeLocalSelection;
+  const selected = useMemo(() => selectAgentTaskRuntime(config, routing, choice, local),
     // Only actual selection changes invalidate a frozen request, not a task's
     // unrelated display/history updates in the same provider.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [config, routing?.enabled, routing?.blocked, routing?.policy?.revision, routing?.policy?.preferred,
-      choice?.kind, choice?.providerId, choice?.profileId, choice?.model, choice?.effort, choice?.permissionMode, choice?.ready]);
+      choice?.kind, choice?.providerId, choice?.profileId, choice?.model, choice?.effort, choice?.permissionMode, choice?.ready,
+      local?.executorId,local?.leaseId,local?.model,local?.expiresAt,local?.closed]);
   const key = JSON.stringify(selected);
   const current = useRef(key); current.current = key;
   return useMemo(() => ({ ...selected, key, assertSelected: () => {
     if (current.current !== key) throw new Error("账号或底座选择已变化，未采用旧请求结果；原记录和草稿保留。");
-    routing?.assertSelected();
+    if (selected.runtime.kind==="native-local") {
+      if(!local||local.closed||local.expiresAt<=Date.now())throw new Error("本地模型会话已结束或过期，未切换云端模型。");
+    } else routing?.assertSelected();
     if (selected.error) throw new Error(selected.error);
-  } }), [selected, key, routing]);
+  } }), [selected, key, routing,local]);
 }

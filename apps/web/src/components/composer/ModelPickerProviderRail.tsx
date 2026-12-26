@@ -154,7 +154,7 @@ export interface ModelPickerThinkingColumnProps {
   activeAntigravityDescriptor: AntigravityModelDescriptor;
   orchestratorPlanners: readonly AntigravityModelDescriptor[];
   activeOrchestratorId?: string;
-  selectedSelectionKind: "current" | "chatgpt" | "antigravity" | "native";
+  selectedSelectionKind: "current" | "chatgpt" | "antigravity" | "native" | "native-local";
   selectedNativeProviderId?: string;
   selectedNativeEffortByProvider: Record<"claude-code" | "codex" | "gemini-cli", AntigravityEffortLevel>;
   selectedEffort: AntigravityEffortLevel;
@@ -372,7 +372,9 @@ export function ModelPickerThinkingColumn({
             </div>
           )}
 
-          {activeNativeProvider && activeNativeDescriptor ? (
+          {activeNativeProvider === "gemini-cli" ? (
+            <p className="bm-account-hint">{t("当前 Gemini CLI 适配器不发送显式推理强度；由 CLI 和模型默认设置决定。", "This Gemini CLI adapter does not send an explicit reasoning effort; the CLI/model defaults apply.")}</p>
+          ) : activeNativeProvider && activeNativeDescriptor ? (
             <ThinkingDepthSlider
               effort={selectedNativeEffortByProvider[activeNativeProvider]}
               supportedEfforts={activeNativeDescriptor.supportedEfforts}

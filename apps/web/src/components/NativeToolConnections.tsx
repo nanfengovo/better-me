@@ -6,7 +6,8 @@ import {
   type AntigravityAcpClient,
 } from "../services/acp-client";
 import { invalidateProbeCache } from "../services/probe-cache";
-import type { NativeLoginState, UnderstandingClient } from "../services/understanding-client";
+import type { NativeApiAuthorization, NativeLoginState, UnderstandingClient } from "../services/understanding-client";
+import type {ModelProfile} from "../services/model-profiles-client";
 import { describeNativeLoginFailure, nativeToolStatus } from "../lib/native-tool-status";
 import { safeHref } from "../lib/safe-href";
 import { useUiPreferences } from "../lib/ui-preferences";
@@ -25,6 +26,20 @@ export function NativeToolConnections({ items, client, acpClient = defaultAntigr
   const { t } = useUiPreferences();
   const [form, setForm] = useState<string>(), [key, setKey] = useState(""), [model, setModel] = useState(""), [endpoint, setEndpoint] = useState("");
   const [slotLabel, setSlotLabel] = useState("");
+  const [savedProfiles,setSavedProfiles]=useState<ModelProfile[]>([]),[savedProfileId,setSavedProfileId]=useState("");
+  const [savedStatus,setSavedStatus]=useState<"loading"|"ready"|"unavailable">("unavailable");
+  const compatibleSaved=savedProfiles.filter(p=>p.revision&&p.hasKey&&p.nativeTargets?.some(target=>target.id===form));
+  const selectedSaved=compatibleSaved.find(p=>p.id===savedProfileId);
+  const selectedTarget=selectedSaved?.nativeTargets?.find(target=>target.id===form);
+  useEffect(()=>{
+    if(!form||form==="antigravity-slot"||!client.listSavedModelProfiles)return;
+    const controller=new AbortController();
+    void client.listSavedModelProfiles(controller.signal).then(result=>{
+      if(controller.signal.aborted)return;
+      setSavedProfiles(result.available?result.profiles:[]);setSavedStatus(result.available?"ready":"unavailable");
+    }).catch(()=>{if(!controller.signal.aborted){setSavedProfiles([]);setSavedStatus("unavailable");}});
+    return ()=>controller.abort();
+  },[form,client]);
   const [acpState, setAcpState] = useState<AntigravityAcpState>();
   const [consent, setConsent] = useState(false), [busy, setBusy] = useState(false), [notice, setNotice] = useState(""), [noticeTarget, setNoticeTarget] = useState<string>();
   const [login, setLogin] = useState<NativeLoginState>();
@@ -186,7 +201,7 @@ export function NativeToolConnections({ items, client, acpClient = defaultAntigr
       invalidateProbeCache("understanding:capabilities");
     }
   }
-  function openForm(id?: string) { setKey(""); setModel(""); setEndpoint(""); setSlotLabel(""); setConsent(false); setForm(id); }
+  function openForm(id?: string) { setKey(""); setModel(""); setEndpoint(""); setSlotLabel(""); setConsent(false); setSavedProfileId(""); setSavedProfiles([]); setSavedStatus(id&&client.listSavedModelProfiles?"loading":"unavailable"); setForm(id); }
   const pendingRuntimeId = login?.state === "pending" ? (login.runtimeId ?? "codex") : undefined;
   const renderPendingNativeLogin = (activeLogin: NativeLoginState, targetId: string) => (
     <section className="native-tool-device" aria-label={targetId === "claude-code" ? t("Claude 本账号原生登录", "Native Claude sign-in for this account") : t("Codex 本账号设备登录", "Codex device sign-in for this account")}>
@@ -500,7 +515,10 @@ export function NativeToolConnections({ items, client, acpClient = defaultAntigr
         {pendingRuntimeId === item.id && login && renderPendingNativeLogin(login, item.id)}
         {form === item.id && <form className="native-tool-form" onSubmit={event => {
           event.preventDefault(); if (!consent || !client.authorizeNative) return;
-          const input = { mode: "api-key" as const, apiKey: key, model, ...(endpoint ? { endpoint } : {}), consent: true as const };
+          if(savedProfileId&&(!selectedSaved?.revision||!selectedTarget))return;
+          const input:NativeApiAuthorization = selectedSaved?.revision&&selectedTarget
+            ? {mode:"saved-model-profile",modelProfileId:selectedSaved.id,expectedRevision:selectedSaved.revision,consent:true}
+            : { mode: "api-key", apiKey: key, model, ...(endpoint ? { endpoint } : {}), consent: true };
           setKey("");
           void perform(async signal => {
             await client.authorizeNative!(item.id, input, signal);
@@ -510,14 +528,24 @@ export function NativeToolConnections({ items, client, acpClient = defaultAntigr
             }
           }, item.id);
         }}>
-          <p>{t("这是工具的独立 API 通道，可能产生费用。不会使用或替换上方模型配置，也不会自动创建 Key。", "This is the tool's own API channel and may incur charges. It does not use or replace the model settings above, and no key is created automatically.")}</p>
+          <p>{t("独立 API 授权可能产生费用。不切换当前模型；可明确选择已保存的兼容连接，也可新配置独立 Key。", "Separate API authorization may incur charges. It does not change the selected model; choose a compatible saved connection or configure a separate key.")}</p>
+          {client.listSavedModelProfiles&&<>
+            <label>{t("凭据来源", "Credential source")}
+              <select value={savedProfileId} disabled={busy||savedStatus==="loading"} onChange={event=>{setSavedProfileId(event.target.value);setKey("");setModel("");setEndpoint("");setConsent(false);}}>
+                <option value="">{t("输入独立 API Key", "Enter a separate API key")}</option>
+                {compatibleSaved.map(profile=><option key={profile.id} value={profile.id}>{profile.model} · {profile.baseUrl}</option>)}
+              </select>
+            </label>
+            {savedStatus==="loading"?<small role="status">{t("正在核对已保存连接…", "Checking saved connections…")}</small>:savedStatus==="unavailable"?<small>{t("安全凭据库不可用；不能复用现有密钥。", "Secure credential vault unavailable; existing credentials cannot be reused.")}</small>:compatibleSaved.length===0?<small>{t("没有与该 Agent 协议兼容的已保存连接；不会尝试跨协议发送密钥。", "No saved connection matches this Agent protocol; keys will not be sent across incompatible protocols.")}</small>:null}
+          </>}
+          {selectedSaved&&selectedTarget?<div className="native-tool-saved-profile"><strong>{selectedSaved.model}</strong><small>{selectedTarget.endpoint}</small><p>{t("只保存加密凭据的引用，不复制 Key；密钥更新后需要重新授权该 Agent。", "Only a reference to the encrypted credential is saved; reauthorize this Agent if the key changes.")}</p></div>:<>
           <label>API Key<input type="password" value={key} autoComplete="new-password" required minLength={8} disabled={busy} onChange={event => setKey(event.target.value)} /></label>
           <div className="native-tool-form-grid">
             <label>{t("模型", "Model")}<input value={model} required maxLength={120} disabled={busy} placeholder={t("填写本工具实际支持的模型", "Enter a model this tool actually supports")} onChange={event => setModel(event.target.value)} /></label>
             <label>{t("API 基础地址（可选）", "API base URL (optional)")}<input type="url" value={endpoint} disabled={busy} placeholder={item.id === "claude-code" ? "https://api.anthropic.com" : item.id === "gemini-cli" ? "https://generativelanguage.googleapis.com" : "https://api.openai.com/v1"} onChange={event => setEndpoint(event.target.value)} /></label>
-          </div>
-          <label className="native-tool-consent"><input type="checkbox" checked={consent} disabled={busy} onChange={event => setConsent(event.target.checked)} />{t("我确认此凭据属于当前账号，并同意仅在本机私有目录保存；实际调用可能消耗配额或产生费用。", "I confirm this credential belongs to the current account and agree to store it only in a private folder on this computer; actual calls may use quota or incur charges.")}</label>
-          <div className="native-tool-actions"><button type="submit" data-tone="primary" disabled={busy || !consent || !key.trim() || !model.trim()}>{t("保存本账号授权", "Save authorization for this account")}</button><button type="button" disabled={busy} onClick={() => openForm()}>{t("取消", "Cancel")}</button></div>
+          </div></>}
+          <label className="native-tool-consent"><input type="checkbox" checked={consent} disabled={busy} onChange={event => setConsent(event.target.checked)} />{selectedSaved?t(`我授权 ${item.name} 使用此连接的模型和 API 凭据；实际调用可能消耗额度或产生费用。`, `I authorize ${item.name} to use this connection's model and API credential; calls may use quota or incur charges.`):t("我确认此凭据属于当前账号，并同意仅在本机私有目录保存；实际调用可能消耗配额或产生费用。", "I confirm this credential belongs to the current account and agree to store it only in a private folder on this computer; actual calls may use quota or incur charges.")}</label>
+          <div className="native-tool-actions"><button type="submit" data-tone="primary" disabled={busy || !consent || (savedProfileId? !selectedSaved?.revision||!selectedTarget:!key.trim()||!model.trim())}>{t("保存本账号授权", "Save authorization for this account")}</button><button type="button" disabled={busy} onClick={() => openForm()}>{t("取消", "Cancel")}</button></div>
         </form>}
         {notice && noticeTarget === item.id && <p className="native-tool-notice" role="status">{notice}</p>}
       </li>;

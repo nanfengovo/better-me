@@ -2,7 +2,7 @@ import { DEFAULT_ANTIGRAVITY_MODEL_CATALOG, parseAntigravityModelSlug, parseNati
 import { deepSeekRequestParameters, isOfficialDeepSeek, type LlmConfig } from "@better-me/core";
 import type { UnderstandingRuntime } from "../services/understanding-client";
 import { modelFamily, type AgentPetCharacterId } from "./agent-pet-characters";
-import { NATIVE_PROVIDER_DISPLAY_NAMES } from "./agent-task-runtime";
+import { NATIVE_PROVIDER_DISPLAY_NAMES, formatNativeLocalExecutorName } from "./agent-task-runtime";
 import type { AgentPetEffortForm } from "../components/AgentPetEffortBadge";
 
 export type PetAgentFamily = AgentPetCharacterId;
@@ -101,6 +101,7 @@ function identifyModel(provider: string, model: string, baseUrl?: string): Agent
 
 export function identifySelectedPetAgent(runtime: UnderstandingRuntime, preferredRuntimeId?: string): AgentIdentity | undefined {
   switch (runtime.kind) {
+    case "native-local": return identify(`${formatNativeLocalExecutorName(runtime.executorId)} · Ollama local`,runtime.model,"local");
     case "native": return identifyNative(runtime.runtimeId, runtime.model);
     case "unified": return identifyNative(preferredRuntimeId);
     case "chatgpt": return identify("ChatGPT", runtime.model, "codex");
@@ -116,6 +117,7 @@ export function identifySelectedPetAgent(runtime: UnderstandingRuntime, preferre
 /** Use the validated task binding so changing the picker can't relabel a pending dispatch. */
 export function identifyBoundPetAgent(binding: CareerRuntimeBinding): AgentIdentity | undefined {
   const { id } = binding;
+  if (id.startsWith("native-local:")) return {...identify("Ollama local",binding.model??binding.label,"local"),location:binding.location};
   if (id.startsWith("native:")) return identifyNative(id.split(":")[1], binding.model);
   if (id.startsWith("unified:")) return identifyNative(id.split(":")[1]);
   if (id.startsWith("chatgpt:")) return identify("ChatGPT", binding.label, "codex");

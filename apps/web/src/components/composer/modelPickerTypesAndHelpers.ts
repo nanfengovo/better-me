@@ -13,8 +13,9 @@ import type {
   NativeProviderId,
   NativeProviderProfilesState,
 } from "@better-me/agent-contracts";
+import type { NativeLocalSelection } from "../../lib/betterme-agent/kernel";
 import type { LlmConfig } from "@better-me/core";
-import type { NativeLoginStatus } from "../../services/native-accounts-client";
+import type { NativeLoginStatus, NativeApiKeyAuthorizationInput } from "../../services/native-accounts-client";
 import type { ChatGptSignInOptions } from "../../services/chatgpt-client";
 
 export type PickerProviderTab =
@@ -88,7 +89,7 @@ export interface ModelPickerPopoverProps {
   acpLoginPending?: boolean;
   acpLoginUrl?: string;
   onCancelAntigravityLogin?: () => Promise<void>;
-  selectedSelectionKind: "current" | "chatgpt" | "antigravity" | "native";
+  selectedSelectionKind: "current" | "chatgpt" | "antigravity" | "native" | "native-local";
   selectedAntigravityProfileId: string;
   selectedAntigravityModelId: string;
   selectedEffort: AntigravityEffortLevel;
@@ -129,10 +130,13 @@ export interface ModelPickerPopoverProps {
   onCancelNativeLogin: (providerId: "claude-code" | "codex", profileId: string) => Promise<void>;
   onAuthorizeNativeApiKey: (
     providerId: NativeProviderId,
-    input: { apiKey: string; model: string; profileId: string },
+    input: NativeApiKeyAuthorizationInput,
   ) => Promise<void>;
   onOpenExternalUrl: (url: string) => void;
 
+  nativeLocalSelection?:NativeLocalSelection;
+  onSelectNativeLocal?:(selection:NativeLocalSelection)=>void;
+  onStopNativeLocal?:(leaseId:string)=>void;
   /* Configured API & Unified Local CLI Actions + Auto-Discovered Local Free Models */
   localFreeModels?: readonly LocalFreeModelDescriptor[];
   localFreeLoading?: boolean;
@@ -142,7 +146,7 @@ export interface ModelPickerPopoverProps {
   isRoutingManaged: boolean;
   routingPolicy?: AgentRoutingPolicy;
   onSelectConfiguredApi: () => void;
-  onSelectOpenCodeSlot: () => void;
+  onSelectOpenCodeSlot: (profileId: string) => void;
   onSelectLocalCli: (runtimeId: string) => void;
   onOpenSettings: () => void;
   onClosePopover?: () => void;
@@ -160,7 +164,7 @@ export interface ModelPickerPopoverProps {
 
 export function getOtherLocalCliOptions(t: (zh: string, en: string) => string) {
   return [
-    { id: "opencode", label: "OpenCode CLI", sub: "CLI" },
+    { id: "opencode", label: t("OpenCode (统一路由)", "OpenCode (Unified policy)"), sub: "Policy" },
     { id: "claude-code", label: t("Claude Code (统一路由)", "Claude Code (Unified policy)"), sub: "Policy" },
     { id: "codex", label: t("OpenAI Codex (统一路由)", "OpenAI Codex (Unified policy)"), sub: "Policy" },
     { id: "gemini-cli", label: t("Gemini CLI (统一路由)", "Gemini CLI (Unified policy)"), sub: "Policy" },
