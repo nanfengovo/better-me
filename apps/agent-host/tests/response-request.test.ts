@@ -160,6 +160,23 @@ test("a selection ratio qualifies each question instead of overriding the total"
   }
 });
 
+test("negative requests veto exercises but withholding the key does not", () => {
+  for (const request of [
+    "Don’t make an interactive quiz.",
+    "Please don't prepare any multiple-choice questions.",
+    "Do not design an interactive quiz.",
+    "Never write an interactive quiz.",
+    "Please don’t show me a multiple-choice question.",
+  ]) {
+    assert.equal(requestedResponseControl(request), undefined, request);
+    assert.equal(requiresChoiceDelivery(request), false, request);
+  }
+  for (const request of [
+    "Make an interactive quiz. Don’t show answers before submission.",
+    "Create an interactive quiz but don't give away the answer to each question.",
+  ]) assert.equal(requestedResponseControl(request), "choice", request);
+});
+
 test("the subject of an exercise is local to the related noun", () => {
   for (const request of [
     "设计两道关于速度的单选题并绘制一个折线图。",

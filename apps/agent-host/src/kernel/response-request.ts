@@ -31,7 +31,7 @@ function responseIntent(request: string) {
   const text = instructionText(request);
   // Requests to withhold hints/solutions until submission regulate feedback,
   // not whether the user can answer. Only cancel an actual UI deliverable.
-  const excludesUi = /(?:只用|仅用|只要|纯)(?:纯)?(?:文字|文本)|(?:不要|不用|无需|不必|不需要)(?![^。!?;,\n]{0,18}(?:提前|提示|揭晓|公布|剧透|提交前|作答前))[^。!?;,\n]{0,18}(?:交互|界面|选项|选择题|单选题|出题|答题|作答|编辑|输入|反馈)|\b(?:text only|plain text|no (?:ui|quiz|questions?)|(?:do not|don't|never) (?:add|use|make|create|give|generate|ask|build)\b[^.!?\n]{0,32}\b(?:an? )?(?:questions?|quiz|ui|controls?|widgets?|editor|form|interactive (?:elements?|features?|components?)))\b/iu;
+  const excludesUi = /(?:只用|仅用|只要|纯)(?:纯)?(?:文字|文本)|(?:不要|不用|无需|不必|不需要)(?![^。!?;,\n]{0,18}(?:提前|提示|揭晓|公布|剧透|提交前|作答前))[^。!?;,\n]{0,18}(?:交互|界面|选项|选择题|单选题|出题|答题|作答|编辑|输入|反馈)|\b(?:text only|plain text|no (?:ui|quiz|questions?)|(?:do not|don['’]t|never)\s+(?:add|use|make|create|give|generate|ask|build|prepare|design|write|show|provide)\b(?![^.!?\n]{0,24}\b(?:answers?|keys?|solutions?|explanations?|hints?|feedback)\b)[^.!?\n]{0,32}\b(?:an? )?(?:questions?|quiz|ui|controls?|widgets?|editor|form|interactive (?:elements?|features?|components?)))\b/iu;
   const codeOrChat = /(?:如何|怎么)(?:才能|去)?(?:设计|实现|写|制作|开发)|(?:编写|示例|生成|实现|一段)[^。!?]{0,18}代码|(?:逐轮|逐句|角色扮演|等我回复)|\b(?:role[ -]?play|how (?:do|can|to)|(?:write|implement|show)[^.!?\n]{0,24}code)\b/iu;
   if (excludesUi.test(text) || codeOrChat.test(text)) return;
   const editable = /(?:可(?:以)?(?:直接)?编辑|写作区|文本框|草稿区|(?:让我|允许我|我可以|支持)[^。!?]{0,12}(?:输入|填写|写下|写出|先写|撰写|编辑))[^。!?]{0,36}(?:练习|写作|回答|答案|草稿|回复|点评|反馈|批改|内容|文字)|\b(?:let me|I can|allow me to) (?:type|enter|edit|write) (?:my |an? |the )?(?:answer|draft|text|response)\b/iu.test(text);
