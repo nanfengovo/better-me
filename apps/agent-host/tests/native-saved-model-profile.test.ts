@@ -1,17 +1,138 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test,{type TestContext} from "node:test";
+import {EventEmitter} from "node:events";
+import type {IncomingMessage,ServerResponse} from "node:http";
+import https from "node:https";
+import {Socket} from "node:net";
+import {Readable} from "node:stream";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { ModelProfileVault } from "../src/model-profiles/vault.js";
 import { createTestCredentialEncryption } from "../src/chatgpt/credential-encryption.js";
 import { NativeAccountTools } from "../src/native-tools/service.js";
+import {codexRelayHandler,consumeCodexRelayAnswer,createCodexRelayPlan,type CodexRelayPlan} from "../src/native-tools/codex-public-relay.js";
 import { RuntimeRegistry, BUILTIN_RUNTIME_DEFINITIONS } from "../src/runtime/registry.js";
 import type {NativeProcessInput} from "../src/native-tools/process.js";
 import {nativeDispatchIdentity} from "../src/native-tools/dispatch-observation.js";
 import { FixtureNativeProcess } from "./fixtures/native-process.js";
 const lease={session:"fixture-session",valid:async()=>true};
 const config={provider:"openai-compatible" as const,baseUrl:"https://api.openai.com/v1",model:"gpt-6.2-sol",apiKey:"synthetic-vault-only-key",temperature:0.3};
+
+// Exercise the real one-shot relay with in-memory TLS response bytes. No
+// public "verified" flag or fixture shortcut may grant a model receipt.
+const codexItem=(text:string,id="msg_private_id")=>({id,type:"message",role:"assistant",status:"completed",content:[{type:"output_text",text}]});
+const codexTerminal=(items:object[],id="response_private_id")=>({
+  type:"response.completed",response:{model:config.model,id,status:"completed",output:items},
+});
+async function relayFrames(t:TestContext,plan:CodexRelayPlan,events:object[]){
+  const wire=events.map(value=>"data: "+JSON.stringify(value)+"\n\n").join("");
+  const upstream=Object.assign(Readable.from([Buffer.from(wire)]),{statusCode:200,headers:{"content-type":"text/event-stream"}});
+  const request=t.mock.method(https,"request",(_options:unknown,receive:(response:unknown)=>void)=>
+    Object.assign(new EventEmitter(),{end:()=>receive(upstream)}));
+  const body={model:plan.model,stream:true,store:false,reasoning:{effort:plan.effort},
+    input:[{type:"message",role:"user",content:[{type:"input_text",text:"fixture"}]}]};
+  const req=Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]),{
+    method:"POST",url:"http://betterme.invalid/v1/responses",
+    headers:{host:"betterme.invalid","content-type":"application/json","proxy-authorization":"Basic fixture",authorization:"Bearer "+plan.nonce},
+  });
+  let terminal=false;
+  const res=Object.assign(new EventEmitter(),{
+    headersSent:false,writeHead:()=>{res.headersSent=true;},write:()=>true,destroy:()=>{},
+    end:(chunk:string)=>{terminal=chunk.includes("response.completed");},
+  });
+  try{
+    const handler=codexRelayHandler(plan,"Basic fixture",async()=>new Socket());
+    await handler(req as unknown as IncomingMessage,res as unknown as ServerResponse);
+    assert.equal(request.mock.callCount(),1);
+    return terminal;
+  }finally{request.mock.restore();}
+}
+
+test("Codex relay refuses conflicting response, item and part evidence before forwarding a terminal frame",async t=>{
+  const created={type:"response.created",response:{model:config.model,id:"response_private_id",status:"in_progress",output:[]}};
+  const first=codexItem("One_private"),second=codexItem("Two_private");
+  const scope={item_id:first.id,output_index:0,content_index:0};
+  const delta={type:"response.output_text.delta",...scope,delta:"One_private"};
+  const done={type:"response.output_item.done",output_index:0,item:first};
+  for(const events of [
+    [created,codexTerminal([first],"different_id")],
+    [created,{type:"response.completed",response:{model:config.model,status:"completed",output:[first]}}],
+    [created,{...delta,model:"different_model"},codexTerminal([first])],
+    [created,{...delta,response_id:"different_id"},codexTerminal([first])],
+    [created,delta,codexTerminal([second])],
+    [{type:delta.type,delta:delta.delta},codexTerminal([second])],
+    [created,delta,codexTerminal([codexItem(delta.delta,"different_id")])],
+    [created,{...delta,content_index:1},codexTerminal([first])],
+    [created,delta,{type:"response.output_text.done",...scope,text:"Two_private"},codexTerminal([first])],
+    [created,{type:"response.content_part.done",...scope,part:first.content[0]},codexTerminal([second])],
+    [created,done,codexTerminal([second])],
+    [created,done,codexTerminal([])],
+    [created,done,codexTerminal([first,first])],
+    [created,codexTerminal([first]),delta],
+  ]){
+    const plan=createCodexRelayPlan(config.model,undefined,config.apiKey);
+    assert.equal(await relayFrames(t,plan,events),false);
+    assert.equal(plan.reportedModel,undefined);
+    assert.doesNotMatch(JSON.stringify(plan),/private|synthetic-vault/);
+  }
+  for(const events of [
+    [codexTerminal([first])],
+    [created,{...delta,delta:"One"},{...delta,delta:"_private"},done,codexTerminal([first])],
+    [created,{...delta,output_index:1},codexTerminal([{type:"reasoning",summary:[]},first])],
+  ]){
+    const plan=createCodexRelayPlan(config.model,undefined,config.apiKey);
+    assert.equal(await relayFrames(t,plan,events),true);
+    assert.equal(plan.reportedModel,config.model);
+    assert.doesNotMatch(JSON.stringify(plan),/private|synthetic-vault/);
+    assert.equal(consumeCodexRelayAnswer(plan,delta.delta),true);
+    assert.equal(consumeCodexRelayAnswer(plan,delta.delta),false);
+    assert.throws(()=>codexRelayHandler(plan,"Basic fixture",async()=>new Socket()),/^Error: invalid_request$/);
+  }
+});
+
+test("Codex saved profile requires a one-shot relay result matching the CLI, with or without previews",async t=>{
+  const directory=await fs.mkdtemp(path.join(os.tmpdir(),"bm-codex-receipt-"));
+  const registry=new RuntimeRegistry({definitions:BUILTIN_RUNTIME_DEFINITIONS.map(d=>({...d,command:process.execPath,fallbackCommands:[]}))});
+  await registry.discoverExecutables();
+  const vault=new ModelProfileVault({ownerId:"synthetic",directory,encryption:createTestCredentialEncryption()});
+  const profile=await vault.save(config);
+  const runner=new FixtureNativeProcess();
+  const native=new NativeAccountTools({directory:path.join(directory,"native"),registry,runner,modelProfileVault:vault});
+  t.after(async()=>{await native.close();await fs.rm(directory,{recursive:true,force:true});});
+  await native.authorizeApi("codex",{mode:"saved-model-profile",modelProfileId:profile.id,expectedRevision:profile.revision,consent:true},lease);
+  const execute=await native.reasoner("codex",lease);
+  const original=runner.run.bind(runner);
+  for(const mode of ["forged","wrong-text","wrong-preview","valid"] as const){
+    let receipt:unknown,output="";
+    runner.text=mode==="valid"?"One_private\n\nTwo_private":"One_private";
+    runner.run=async input=>{
+      if(input.codexRelay){
+        const plan=input.codexRelay;
+        if(mode==="forged")plan.reportedModel=plan.model;
+        else{
+          const items=mode==="valid"?[codexItem("One_private"),codexItem("Two_private","second_id")]:[codexItem("Two_private")];
+          assert.ok(await relayFrames(t,plan,[codexTerminal(items)]));
+        }
+      }
+      return original(input);
+    };
+    const reply=execute("Synthetic input",new AbortController().signal,undefined,r=>{receipt=r;},undefined,
+      mode==="wrong-preview"||mode==="valid"?delta=>{output+=delta;}:undefined);
+    if(mode==="valid"){
+      assert.equal(await reply,runner.text);
+      assert.equal(output,runner.text);
+      assert.equal(nativeDispatchIdentity(receipt)?.reportedModel,config.model);
+      assert.doesNotMatch(JSON.stringify({receipt,identity:nativeDispatchIdentity(receipt)}),/private|synthetic-vault/);
+    }else{
+      await assert.rejects(reply,(error:unknown)=>error instanceof Error&&error.message==="native_cli_codex_relay_unverified"&&
+        !/private|synthetic-vault/.test(JSON.stringify(error)));
+      assert.equal(receipt,undefined);
+      assert.equal(output,"");
+    }
+  }
+  assert.equal(runner.executions.length,4,"one request per attempt");
+});
 
 test("reuse a sealed owner profile only after explicit consent; persist reference, never the copied key",async t=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),"bm-native-profile-"));
@@ -24,7 +145,7 @@ test("reuse a sealed owner profile only after explicit consent; persist referenc
     verified=false;
     override async run(input:NativeProcessInput){
       const result=await super.run(input);
-      if(this.verified&&input.codexRelay)input.codexRelay.reportedModel=input.codexRelay.model;
+      if(this.verified&&input.codexRelay)assert.ok(await relayFrames(t,input.codexRelay,[codexTerminal([codexItem(this.text)])]));
       return result;
     }
   }

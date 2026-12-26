@@ -1,4 +1,5 @@
 import type {NativeLocalTools} from "./native-local-tools.js";
+import {consumeCodexRelayAnswer} from "./codex-public-relay.js";
 import {recordCompletedNativeDispatch,recordNativeFailure,preserveNativeProtocolIssueReceipt} from "./dispatch-observation.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -1542,7 +1543,7 @@ export class NativeAccountTools {
       let answer: string;
       try {
         answer = decoder.finish();
-        if(resolvedLaunch.codexRelay&&resolvedLaunch.codexRelay.reportedModel!==resolvedLaunch.codexRelay.model)
+        if(resolvedLaunch.codexRelay&&!consumeCodexRelayAnswer(resolvedLaunch.codexRelay,answer))
           throw new NativeToolError("native_cli_codex_relay_unverified",502);
         if(resolvedLaunch.claudeRelay&&resolvedLaunch.claudeRelay.reportedModel!==resolvedLaunch.claudeRelay.model)
           throw new NativeToolError("native_cli_claude_relay_unverified",502);

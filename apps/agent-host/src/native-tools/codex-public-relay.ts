@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import https from "node:https";
 import tls from "node:tls";
 import type net from "node:net";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { TextDecoder } from "node:util";
 import { ResponsesTextPreview } from "./relay-preview.js";
 
@@ -23,6 +23,17 @@ function guard(condition:unknown):asserts condition{if(!condition)throw new Rela
 function streamGuard(condition:unknown):asserts condition{if(!condition)throw new RelayError("invalid_stream",502);}
 export type CodexRelayPlan={model:string;effort?:string;nonce:string;reportedModel?:string};
 const relayKeys=new WeakMap<CodexRelayPlan,string>();
+// Keep the terminal answer binding private and single-use. Never attach
+// provider IDs, text or its digest to a plan, error or dispatch receipt.
+const terminalAnswers=new WeakMap<CodexRelayPlan,{model:string;digest:string}>();
+const fingerprint=(answer:string)=>createHash("sha256").update(answer,"utf16le").digest("hex");
+export function consumeCodexRelayAnswer(plan:CodexRelayPlan,answer:string):boolean{
+ const proof=terminalAnswers.get(plan);
+ terminalAnswers.delete(plan);
+ if(proof&&proof.model===plan.model&&proof.model===plan.reportedModel&&proof.digest===fingerprint(answer))return true;
+ delete plan.reportedModel;
+ return false;
+}
 export function createCodexRelayPlan(model:string,effort:string|undefined,apiKey:string):CodexRelayPlan{
  const plan={model,effort,nonce:randomBytes(32).toString("hex")};
  relayKeys.set(plan,apiKey);return plan;
@@ -70,9 +81,113 @@ function outputItemValid(candidate:unknown):boolean{
  if(item.type==="reasoning")return Array.isArray(item.summary)&&item.summary.length===0&&(!item.content||Array.isArray(item.content)&&item.content.length===0);
  return item.type==="message"&&item.role==="assistant"&&Array.isArray(item.content)&&item.content.every(textPartValid);
 }
+type PartEvidence={type:string;text:string;delta:boolean;done:boolean};
+type ItemEvidence={type:string;id?:string;phase?:string;size?:number;parts:Map<number,PartEvidence>};
+function ordinal(value:unknown):number{
+ if(value===undefined)return 0;
+ streamGuard(typeof value==="number"&&Number.isSafeInteger(value)&&value>=0&&value<MAX_FRAME);
+ return value;
+}
+function bindId(known:string|undefined,value:unknown){
+ if(value===undefined)return known;
+ streamGuard(typeof value==="string"&&value.length>0&&value.length<=256&&value.trim()===value&&(!known||known===value));
+ return value;
+}
+/** Independent of the optional preview. Even a terminal-only consumer must
+ * reject a different response or output from the one the CLI was sent. */
+class CodexOutputEvidence {
+ private responseId?:string;
+ private readonly items=new Map<number,ItemEvidence>();
+ private readonly indices=new Map<string,number>();
+ digest?:string;
+ constructor(private readonly model:string){}
+
+ private slot(index:number,type:string,id:unknown):ItemEvidence{
+  const item:ItemEvidence=this.items.get(index)??{type,parts:new Map()};
+  streamGuard(item.type===type);
+  item.id=bindId(item.id,id);
+  if(item.id){
+   const prior=this.indices.get(item.id);
+   streamGuard(prior===undefined||prior===index);
+   this.indices.set(item.id,index);
+  }
+  this.items.set(index,item);
+  return item;
+ }
+
+ private part(item:ItemEvidence,index:number,type:unknown,text:unknown,stage:"initial"|"delta"|"done"){
+  streamGuard((type==="output_text"||type==="refusal")&&typeof text==="string"&&(item.size===undefined||index<item.size));
+  const part=item.parts.get(index)??{type,text:"",delta:false,done:false};
+  streamGuard(part.type===type);
+  if(stage==="delta"){
+   streamGuard(!part.done);
+   part.delta=true;part.text+=text;
+  }else{
+   streamGuard(part.done||part.delta?part.text===text:text.startsWith(part.text));
+   part.text=text;
+   if(stage==="done")part.done=true;
+  }
+  item.parts.set(index,part);
+  return type==="output_text"?text:"";
+ }
+
+ private snapshot(value:Obj,index:number,complete:boolean,terminal=false):string{
+  const item=this.slot(index,String(value.type),value.id);
+  if(terminal&&item.id)streamGuard(value.id===item.id);
+  if(value.phase!=null)item.phase=bindId(item.phase,value.phase);
+  if(item.type==="reasoning")return "";
+  if(complete&&value.status!==undefined)streamGuard(value.status==="completed");
+  const content=value.content as Obj[];
+  let text="";
+  content.forEach((part,i)=>{
+   text+=this.part(item,i,part.type,part.type==="refusal"?part.refusal:part.text,complete?"done":"initial");
+  });
+  if(complete){
+   streamGuard(item.parts.size===content.length);
+   item.size=content.length;
+  }
+  return text;
+ }
+
+ accept=(frame:Obj):void=>{
+  const type=String(frame.type),response=obj(frame.response);
+  streamGuard((frame.model===undefined||frame.model===this.model)&&(response?.model===undefined||response.model===this.model));
+  this.responseId=bindId(bindId(this.responseId,frame.response_id),response?.id);
+  if(type==="response.created"||type==="response.in_progress"||type==="response.completed"){
+   const terminal=type==="response.completed";
+   streamGuard(response&&Array.isArray(response.output));
+   if(terminal&&this.responseId)streamGuard(response.id===this.responseId);
+   let answer="";
+   response.output.forEach((value:Obj,index:number)=>{
+    const text=this.snapshot(value,index,terminal,terminal);
+    // NativeOutput separates successive agent_message items with two newlines.
+    if(terminal&&value.type==="message")answer+=(answer?"\n\n":"")+text;
+   });
+   if(terminal){
+    streamGuard(this.items.size===response.output.length&&answer.trim());
+    this.digest=fingerprint(answer);
+   }
+   return;
+  }
+  const index=ordinal(frame.output_index);
+  const done=type.endsWith(".done");
+  if(type.startsWith("response.output_item.")){
+   const item=frame.item as Obj;
+   this.slot(index,String(item.type),frame.item_id);
+   this.snapshot(item,index,done);
+   return;
+  }
+  const item=this.slot(index,"message",frame.item_id);
+  const part=type.startsWith("response.content_part.")?frame.part as Obj:undefined;
+  const kind=part?part.type:type.startsWith("response.refusal.")?"refusal":"output_text";
+  const source=part??frame;
+  const text=type.endsWith(".delta")?frame.delta:kind==="refusal"?source.refusal:source.text;
+  this.part(item,ordinal(frame.content_index),kind,text,done?"done":part?"initial":"delta");
+ };
+}
 /** Validate each SSE frame before forwarding. Ignore neither tool calls nor
  * unknown protocol events. Exact terminal model evidence is mandatory. */
-export function inspectCodexFrame(frame:string,model:string,preview?:ResponsesTextPreview):{terminal:boolean}{
+export function inspectCodexFrame(frame:string,model:string,preview?:ResponsesTextPreview,observe?:(value:Obj)=>void):{terminal:boolean}{
  const lines=frame.split(/\r?\n/).filter(Boolean);
  const event=lines.find(l=>l.startsWith("event:"))?.slice(6).trim();
  const data=lines.filter(l=>l.startsWith("data:")).map(l=>l.slice(5).trimStart()).join("\n");
@@ -88,9 +203,11 @@ export function inspectCodexFrame(frame:string,model:string,preview?:ResponsesTe
   if(resp.model!==undefined&&resp.model!==model)throw new RelayError("model_mismatch",502);
   if(type==="response.completed"){
    streamGuard(resp.status==="completed"&&resp.model===model);
+   observe?.(value);
    return {terminal:true};
   }
  }
+ observe?.(value);
  preview?.accept(value);
  return {terminal:false};
 }
@@ -109,6 +226,8 @@ type Connector=(signal:AbortSignal)=>Promise<net.Socket>;
 export function codexRelayHandler(plan:CodexRelayPlan,proxyAuthorization:string,connect:Connector,signal?:AbortSignal,ca?:string){
  const apiKey=relayKeys.get(plan);
  if(!apiKey)throw new RelayError("invalid_request");
+ relayKeys.delete(plan);
+ const model=plan.model;
  let dispatched=false;
  return async (req:IncomingMessage,res:ServerResponse):Promise<void>=>{
   if(req.url!==URL||req.method!=="POST"||req.headers.host!=="betterme.invalid"||req.headers["proxy-authorization"]!==proxyAuthorization||req.headers.authorization!==`Bearer ${plan.nonce}`||dispatched||signal?.aborted){req.resume();fail(res,403);return;}
@@ -123,7 +242,7 @@ export function codexRelayHandler(plan:CodexRelayPlan,proxyAuthorization:string,
    for await(const chunk of req){size+=chunk.length;guard(size<=MAX_REQUEST);chunks.push(Buffer.from(chunk));}
    abort.signal.throwIfAborted();
    let parsed:unknown;try{parsed=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new RelayError("invalid_request");}
-   const body=JSON.stringify(publicCodexRequest(parsed,plan.model,plan.effort));
+   const body=JSON.stringify(publicCodexRequest(parsed,model,plan.effort));
    raw=await connect(abort.signal);abort.signal.throwIfAborted();
    agent=new https.Agent({keepAlive:false});
    const socket=raw;
@@ -147,6 +266,7 @@ export function codexRelayHandler(plan:CodexRelayPlan,proxyAuthorization:string,
    }
    streamGuard((upstream.headers["content-type"]??"").startsWith("text/event-stream"));
    const preview=new ResponsesTextPreview(plan);
+   const evidence=new CodexOutputEvidence(model);
    const utf8=new TextDecoder("utf-8",{fatal:true});let pending="",total=0,terminalFrame:string|undefined;
    for await(const chunk of upstream){
     total+=chunk.length;streamGuard(total<=MAX_STREAM);pending+=utf8.decode(chunk,{stream:true});let boundary;
@@ -157,7 +277,7 @@ export function codexRelayHandler(plan:CodexRelayPlan,proxyAuthorization:string,
       streamGuard(frame.split(/\r?\n/).every(line=>!line.trim()||line.startsWith(":")||line.trim()==="data: [DONE]"));continue;
      }
      if(frame.split(/\r?\n/).every(line=>!line.trim()||line.startsWith(":")))continue;
-     const checked=inspectCodexFrame(frame,plan.model,preview);
+     const checked=inspectCodexFrame(frame,model,preview,evidence.accept);
      if(checked.terminal){terminalFrame=frame;continue;}
      if(!res.headersSent)res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-store"});
      if(!res.write(frame+"\n\n"))await new Promise<void>((resolve,reject)=>{
@@ -169,11 +289,15 @@ export function codexRelayHandler(plan:CodexRelayPlan,proxyAuthorization:string,
     }
     streamGuard(Buffer.byteLength(pending)<=MAX_FRAME);
    }
-   pending+=utf8.decode();streamGuard(terminalFrame&&!pending.trim());abort.signal.throwIfAborted();
+   pending+=utf8.decode();streamGuard(terminalFrame&&evidence.digest&&!pending.trim());abort.signal.throwIfAborted();
    if(!res.headersSent)res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-store"});
-   plan.reportedModel=plan.model;
+   terminalAnswers.set(plan,{model,digest:evidence.digest});
+   plan.reportedModel=model;
    res.end(terminalFrame+"\n\n");
-  }catch(error){fail(res,error instanceof RelayError?error.status:502);}
+  }catch(error){
+   terminalAnswers.delete(plan);delete plan.reportedModel;
+   fail(res,error instanceof RelayError?error.status:502);
+  }
   finally{clearTimeout(deadline);signal?.removeEventListener("abort",cancel);agent?.destroy();raw?.destroy();}
  };
 }
