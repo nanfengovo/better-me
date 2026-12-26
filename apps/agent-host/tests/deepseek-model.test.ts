@@ -100,11 +100,16 @@ test("authenticated task chat honors DeepSeek controls and persists only safe pr
     const body = JSON.parse(String(init?.body));
     assert.equal(body.reasoning_effort, "max");
     assert.equal(body.max_tokens, 32768);
-    const plan = syntheticIntent(body.messages);
-    assert.equal(Boolean(plan), calls !== 2, "plan -> reply -> failed plan");
-    return calls <= 2
-      ? Response.json({ id: "synthetic", object: "chat.completion", created: 1, model: settings.model, choices: [{ index: 0, message: { role: "assistant", content: plan ?? JSON.stringify({kind:"reply",content:"Synthetic HTTP response"}), reasoning_content: "never displayed" }, finish_reason: "stop" }] })
-      : Response.json({ error: { message: settings.apiKey } }, { status: 402 });
+    assert.equal(syntheticIntent(body.messages), undefined, "source-free chat dispatches directly");
+    assert.equal(body.stream, true);
+    assert.equal(body.model, settings.model);
+    if (calls !== 1) return Response.json({ error: { message: settings.apiKey } }, { status: 402 });
+    const frame = (chunk: unknown) => "data: " + JSON.stringify(chunk) + "\n\n";
+    return new Response(
+      frame({ choices: [{ index: 0, delta: { content: "Synthetic HTTP ", reasoning_content: "never displayed" } }] }) +
+      frame({ choices: [{ index: 0, delta: { content: "response" }, finish_reason: "stop" }] }) +
+      "data: [DONE]\n\n", { headers: { "Content-Type": "text/event-stream" } },
+    );
   });
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-deepseek-http-"));
   const server = createAgentServer({ host: "127.0.0.1", port: 0, authToken: "synthetic-host-token", allowedOrigins: ["http://127.0.0.1:5173"], checkpointer: new MemorySaver() as never, runsDirectory: directory });
@@ -123,9 +128,10 @@ test("authenticated task chat honors DeepSeek controls and persists only safe pr
       throw Error("synthetic DeepSeek task did not settle");
     };
     const first=await send("synthetic-first-request");assert.equal(first.status,"awaiting_answer");assert.equal(first.reply?.content,"Synthetic HTTP response");assert.equal(first.reply?.meta?.source,"agent-host");assert.ok(!JSON.stringify(first).includes("never displayed"));
-    const second=await send("synthetic-second-request");assert.equal(second.status,"failed");assert.equal(second.error,"model_provider_402");assert.equal(second.rootLedger!.usage.modelCalls,3);assert.ok(!JSON.stringify(second).includes(settings.apiKey));
+    assert.equal(calls, 1);
+    const second=await send("synthetic-second-request");assert.equal(second.status,"failed");assert.equal(second.error,"model_provider_402");assert.equal(second.rootLedger!.usage.modelCalls,2);assert.ok(!JSON.stringify(second).includes(settings.apiKey));
     const retired=await request("/chat",{modelSettings:settings,messages:[{id:"old",role:"user",content:"no inference"}]});assert.equal(retired.status,410);
-    assert.equal(calls, 3);
+    assert.equal(calls, 2);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
 });
 
