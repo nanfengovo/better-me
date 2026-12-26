@@ -248,3 +248,14 @@ test("English event nouns in fictional handoff evidence do not become external o
   handoff+"But check my files.",
  ])assert.equal(asksForExternalEvidence(text),true,text);
 });
+
+test("the user can keep control of a staged message without granting external delivery", async()=>{
+ const {asksForExternalEvidence}=await import("../src/kernel/presentation-coverage.js");
+ for(const text of [
+  "用虚构项目练习英文代码评审。给我可编辑的多行写作区，允许我写好后把内容放到聊天草稿，再由我手动发送给你。",
+  "给我准备一段草稿，最后我自己点击发送给你。",
+  "先留在当前输入框，由我手动确认后发送下一条消息。",
+ ])assert.equal(asksForExternalEvidence(text),false,text);
+ for(const text of ["请替我发送给你。","再由我手动发送给客户。","再由我手动发送给你并上传到网站。","再由我手动发送给你，但请先读取简历。","请直接发送邮件。","再由我手动发送给你，然后请上传到网站。","请将草稿上传到网站。","再由我手动发送给你，但请先查阅我的个人资料。","I will send the reply, but upload the draft to our portal."])
+  assert.equal(asksForExternalEvidence(text),true,text);
+});

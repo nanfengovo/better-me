@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { FreeChatTask, ReplyUiBlock } from "@better-me/agent-contracts";
 
 
-const needsOperation = /(?:(?:读|查阅|查看|访问|获取|参考|使用)(?:指定的?|实际的?|外部|本地|远端|我的|当前的?){0,2}(?:简历|履历|资料|文件|文档|网页|官网|链接)|(?:读取|读|访问|使用|参考|查阅|查看|回忆|召回)(?:我的|本人的?|当前)?(?:个人记忆|长期记忆|记忆库|用户画像|个人画像|用户记忆|记忆)|查询|搜索|检索|联网|网上|官网|抓取|采集|读取|打开|实际调查|投递|付款|发送邮件|访问链接|实时价格|实时行情|最新数据|我的(?:本地|远端|个人)?(?:简历|档案|文件)|检查(?:本机|线上|远端|实际|服务)|(?:调用|探测|部署|重启|删除|移除|发送|写入|执行命令|运行脚本)|改写(?:我的|当前|本地|远端|真实|原|这份|该)?(?:简历|履历|档案|文件|文档|配置|数据库|记录|仓库|代码库)|请求(?:外部|远端|线上|本地|接口|API|服务|网址|链接|数据)|连接(?:外部|远端|线上|本地|数据库|服务器|服务|接口|网络|主机)|(?:GitHub|HTTPS?)\s*(?:API|服务)|https?:\/\/|\b(?:fetch|check|inspect|invoke|execute|delete|deploy|restart|call (?:the )?(?:service|api)|search online|browse|access\s+(?:the\s+)?web|latest prices?|my (?:files?|resume)|send (?:an? |the |my |this |that )?(?:e-?mail|message|notification)|(?:book|schedule|cancel) (?:an? |the |my )?(?:appointment|reservation|meeting|flight)|pay)\b|\b(?:read|access|use|consult|recall)\s+(?:(?:my|the|user\x27s|personal|long-term)\s+)*(?:memory|user profile)\b)/iu;
+const needsOperation = /(?:上传|\bupload(?:ing)?\b|(?:读|查阅|查看|访问|获取|参考|使用)(?:指定的?|实际的?|外部|本地|远端|我的|当前的?){0,2}(?:简历|履历|(?:个人)?资料|文件|文档|网页|官网|链接)|(?:读取|读|访问|使用|参考|查阅|查看|回忆|召回)(?:我的|本人的?|当前)?(?:个人记忆|长期记忆|记忆库|用户画像|个人画像|用户记忆|记忆)|查询|搜索|检索|联网|网上|官网|抓取|采集|读取|打开|实际调查|投递|付款|发送邮件|访问链接|实时价格|实时行情|最新数据|我的(?:本地|远端|个人)?(?:简历|档案|文件)|检查(?:本机|线上|远端|实际|服务)|(?:调用|探测|部署|重启|删除|移除|发送|写入|执行命令|运行脚本)|改写(?:我的|当前|本地|远端|真实|原|这份|该)?(?:简历|履历|档案|文件|文档|配置|数据库|记录|仓库|代码库)|请求(?:外部|远端|线上|本地|接口|API|服务|网址|链接|数据)|连接(?:外部|远端|线上|本地|数据库|服务器|服务|接口|网络|主机)|(?:GitHub|HTTPS?)\s*(?:API|服务)|https?:\/\/|\b(?:fetch|check|inspect|invoke|execute|delete|deploy|restart|call (?:the )?(?:service|api)|search online|browse|access\s+(?:the\s+)?web|latest prices?|my (?:files?|resume)|send (?:an? |the |my |this |that )?(?:e-?mail|message|notification)|(?:book|schedule|cancel) (?:an? |the |my )?(?:appointment|reservation|meeting|flight)|pay)\b|\b(?:read|access|use|consult|recall)\s+(?:(?:my|the|user\x27s|personal|long-term)\s+)*(?:memory|user profile)\b)/iu;
 const viewTypes = {bar:"柱状图|bar charts?",line:"折线图|趋势图|走势图|line charts?",donut:"环形图|donut charts?",chart:"图表|charts?",comparison:"对比表|比较表|对比矩阵|comparison tables?",composition:"面板|工作台|dashboards?|workbenches?",simulation:"交互式?模拟|simulations?",calculator:"计算器|calculators?",timeline:"时间轴|timelines?"};
 const countWords:Record<string,number>={一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,one:1,two:2,three:3,four:4,five:5,six:6};
 function viewCountMatch(text:string,type:string):number|undefined {
@@ -65,6 +65,10 @@ const explicitResumeSource=/(?:用|根据|基于|按|结合|引用)(?:当前|我
 // An ordinary chat continuation expressly gated by a manual user click is
 // not an external action request. This does not cover emails, uploads, tools
 // or business writes, even if the user requests a confirmation first.
+// A first-person click on this same conversation is a user action.
+// Match the whole clause so another recipient, a file or an automatic
+// action still goes through the ordinary evidence/authorization planner.
+const userSendsDraft=/^(?:再|最后|然后)?(?:由)?(?:我|本人|用户)(?:自己|自行|手动)(?:点击|确认后|点击确认后)?发送(?:给你|下一条消息|到当前对话)$/u;
 const explicitManualContinuation=/^(?:仅|只有|必须等)(?:用户|我|本人)(?:明确|主动|手动)?(?:点击|确认|提交|发送)(?:后|时)?才(?:发送|触发|开启|开始)(?:下一轮|后续对话|反馈|模型调用)$/iu;
 // An explicit referent and supplied measurement (某查询耗时从800ms...)
 // describe an existing operation; they do not command a new search. Only
@@ -76,7 +80,7 @@ const suppliedOperationMeasurement=/(?:某|该|此|上述|这条|本次|已有)(
 // a second check in a contrast or an instruction after the phrase) visible.
 const suppliedCheckEvent=/\b((?:after|before|during|following)\s+(?:the|a|an|this|that)\s+(?:[a-z][a-z-]*\s+){0,3})check(?=\s+(?:at|on|by|from)\b|[.!?;,]|$)/giu;
 export function asksForExternalEvidence(text:string){
- return sourceClauses(text).some(clause=>!isNegativeSourceOnly(clause)&&!explicitManualContinuation.test(clause)&&(needsOperation.test(clause.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1"))||explicitResumeSource.test(clause)));
+ return sourceClauses(text).some(clause=>!isNegativeSourceOnly(clause)&&!explicitManualContinuation.test(clause)&&!userSendsDraft.test(clause)&&(needsOperation.test(clause.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1"))||explicitResumeSource.test(clause)));
 }
 /** Strict reviewed text delivery is a product workflow, not a numeric range,
  * in-surface task count or lesson topic. Admit no generic fast path for a
