@@ -444,7 +444,7 @@ test("incomplete charts distinguish 0, missing, and N/A without fabricating zero
   assert.doesNotMatch(badCalcHtml, /198/);
 });
 
-test("LiveStreamingReplyPreview renders provisional bm-ui placeholders consistently for companion and advisor", () => {
+test("companion and advisor keep the prose but withhold raw bm-ui until a Host receipt", () => {
   const previewState = {
     status: "running" as const,
     streamingPreviewText: '分析如下：\n\n```bm-ui\n{"kind":"comparison","title":"Offer 对比","rows":[{"label":"A"',
@@ -462,8 +462,8 @@ test("LiveStreamingReplyPreview renders provisional bm-ui placeholders consisten
       html,
       variant === "companion" ? /data-testid="agent-companion-live-stream"/ : /data-testid="advisor-live-reply"/,
     );
-    assert.match(html, /data-block-status="provisional"/);
-    assert.match(html, /Offer 对比/);
+    assert.match(html, /分析如下：/);
+    assert.doesNotMatch(html, /Offer 对比|data-block-status=/);
     assert.doesNotMatch(html, /<button|<input|```bm-ui|&quot;kind&quot;/);
   }
 });
@@ -504,7 +504,8 @@ test("ordinary deltas with closed UI blocks and encoded envelope never expose mo
   const render = (text: string, provisionalProse: boolean) => renderToStaticMarkup(<LiveStreamingReplyPreview variant="companion" state={{ status: "running", streamingPreviewText: text, provisionalProse, previewHasText: true, steps: [] } as unknown as Parameters<typeof LiveStreamingReplyPreview>[0]["state"]} isDark={false} t={zh => zh} />);
   for (const provisional of [true, false]) {
     const closed = render(body, provisional);
-    assert.match(closed, /data-block-status="provisional"/);
+    assert.match(closed, /交互内容生成中/);
+    assert.doesNotMatch(closed, /Synthetic calc|data-block-status=/);
     assert.doesNotMatch(closed, /<input|<button|&quot;formula&quot;|```reply-ui/);
     const envelope = render(JSON.stringify({ kind: "reply", content: body }), provisional);
     assert.match(envelope, /交互内容生成中/);
