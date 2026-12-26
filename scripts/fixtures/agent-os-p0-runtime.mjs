@@ -102,7 +102,7 @@ export async function launchApplication({ bundle, provider, cleanup, report }) {
     await fs.mkdir(env.APPDATA, { recursive: true });
     await fs.mkdir(env.LOCALAPPDATA, { recursive: true });
   }
-  let page, context, origin;
+  let page, context, origin, capture;
   if (!bundle) {
     const html = await fs.readFile(path.join(root, "apps/web/dist/index.html"));
     report.webIndexSha256 = createHash("sha256").update(html).digest("hex");
@@ -165,6 +165,18 @@ export async function launchApplication({ bundle, provider, cleanup, report }) {
     report.packagedVersion = appState.version;
     report.browser = "Electron " + appState.electron;
     page = await desktop.firstWindow();
+    // DevTools screenshot waits for a compositor frame which may never arrive
+    // for a hidden Windows window. Capture this isolated WebContents directly.
+    const windowHandle = await desktop.browserWindow(page);
+    capture = async () => {
+      const encoded = await windowHandle.evaluate(async win => {
+        if (win.isVisible() || win.isFocused()) throw Error("Unexpected foreground test window");
+        const image = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+        if (image.isEmpty()) throw Error("Empty packaged renderer capture");
+        return image.toPNG().toString("base64");
+      });
+      return Buffer.from(encoded, "base64");
+    };
     context = page.context();
     origin = validateOrigin(page.url());
     assert.equal(origin, validateOrigin(smoke.origin));
@@ -198,5 +210,5 @@ export async function launchApplication({ bundle, provider, cleanup, report }) {
     }
   });
   if (!bundle) await page.goto(origin + "/?workspace=resume", { waitUntil: "domcontentloaded" });
-  return page;
+  return { page, capture };
 }

@@ -30,11 +30,18 @@ const report = {
   passed: false, steps: [], pageErrors: [], taskWrites: [], timing: {},
 };
 const cleanup = [];
-let page, provider, composer;
-const snapshot = async name => page.screenshot({
-  path: path.join(out, name + ".png"), animations: "disabled",
-  mask: [page.locator('input[name="password"],input[type="password"],#ai-api-key')],
-});
+let page, provider, composer, capture;
+async function snapshot(name) {
+  const file = path.join(out, name + ".png");
+  const secrets = page.locator('input[name="password"],input[type="password"],#ai-api-key');
+  if (capture && name !== "failure" && !await secrets.count()) {
+    const png = await capture();
+    assert.equal(png.subarray(1, 4).toString(), "PNG");
+    await fs.writeFile(file, png, { mode: 0o600 });
+    return;
+  }
+  await page.screenshot({ path: file, animations: "disabled", mask: [secrets] });
+}
 function checkpoint(step) {
   assert.deepEqual(report.pageErrors, []);
   assert.deepEqual(provider.failures, []);
@@ -419,7 +426,7 @@ async function studio() {
 try {
   provider = await startProvider(wire);
   cleanup.push(() => provider.close());
-  page = await launchApplication({ bundle, provider, cleanup, report });
+  ({ page, capture } = await launchApplication({ bundle, provider, cleanup, report }));
   composer = page.locator('textarea[aria-label="发送给 Agent"]');
   await signUpAndConfigure();
   await openConversation();
