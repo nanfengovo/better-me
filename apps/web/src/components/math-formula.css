@@ -1,0 +1,25 @@
+.bm-math {
+  color: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: normal;
+  unicode-bidi: isolate;
+}
+.bm-math .katex {
+  font-size: 1.09em;
+}
+.bm-math[data-math-display="true"] {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+.bm-math .katex-display {
+  margin: .4em auto;
+  width: max-content;
+  min-width: 100%;
+}
+.bm-math .katex-display .katex {
+  font-size: 1.16em;
+}

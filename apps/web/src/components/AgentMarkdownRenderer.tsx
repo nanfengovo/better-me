@@ -3,10 +3,11 @@ import { ReplyRenderMeasurement } from "./agent-workspace/ReplyRenderMeasurement
 import type { LiveReplyRender } from "../lib/reply-render-binding";
 import { useReplyBlockStates } from "../lib/reply-block-state";
 import { currentPrincipal, identityGenerationSnapshot, subscribeIdentityChange } from "../lib/identity";
-import { createContext, useContext, memo, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, Fragment, useContext, memo, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AlertTriangle, Check, Copy, RefreshCw, Terminal, Sparkles } from "lucide-react";
-import { deriveReplyBlockId, isInteractiveHtmlFenceLang, isInteractiveUiFenceLang, isInteractiveUiJsxBlock, isReplyUiFenceLang, REPLY_DOCUMENT_VERSION, validateReplyDocumentOrder, resolveReplyDataReference, type ReplyDocumentOrder, type ReplyDocumentFailure, type ReplyUiBlock } from "@better-me/agent-contracts";
+import { buildAdaptiveRepairPrompt, deriveReplyBlockId, isInteractiveHtmlFenceLang, isInteractiveUiFenceLang, isInteractiveUiJsxBlock, isReplyUiFenceLang, REPLY_DOCUMENT_VERSION, validateReplyDocumentOrder, resolveReplyDataReference, type ReplyDocumentOrder, type ReplyDocumentFailure, type ReplyUiBlock } from "@better-me/agent-contracts";
 import { normalizeDisplayMarkdown } from "../lib/clarification-normalize";
+import { MAX_FORMULA, mathSpans, normalizeMathMarkdown, renderMathText } from "./MathFormula";
 import { AgentMermaidDiagram } from "./AgentMermaidDiagram";
 import { ReplyDocumentBlock } from "./agent-workspace/ReplyDocumentBlock";
 import { InteractiveUiFenceBlock, InteractiveUiReplyProvider } from "./agent-workspace/InteractiveUiCatalogRenderer";
@@ -84,7 +85,7 @@ const MarkdownContent = memo(function MarkdownContent({
       streamCacheRef.current = { prefix: "", blocks: [] };
       return [];
     }
-    const normalized = normalizeDisplayMarkdown(content);
+    const normalized = normalizeMathMarkdown(content, normalizeDisplayMarkdown);
     const cache = streamCacheRef.current;
     if (cache.prefix && normalized.startsWith(cache.prefix)) {
       const tail = normalized.slice(cache.prefix.length);
@@ -208,7 +209,7 @@ function PartialDeliveryNotice({ failure, retained, disabled, onRetry }: {
       <div><strong>部分交付</strong><p>{detail} {retained>0?`已保留 ${retained} 个通过校验的组件及正文。`:"已保留可用正文。"}未交付的交互不可用。</p></div>
     </div>
     {onRetry && <div className="agent-reply-partial-actions">
-      <button type="button" disabled={disabled} onClick={()=>onRetry(`请仅补齐上一条回复中未通过校验的第 ${positions} 个交互组件，保留已通过的内容，不要重复已完成的正文，并且不要再次执行任何外部工具或业务操作。如果无法生成可校验的组件，请直接说明限制。`)}>
+      <button type="button" disabled={disabled} onClick={()=>onRetry(buildAdaptiveRepairPrompt(positions))}>
         <RefreshCw size={12} aria-hidden="true"/>补齐未通过组件
       </button>
       <small>将发起新的生成请求</small>
@@ -238,8 +239,17 @@ function splitTableRow(line: string): string[] {
   const cells: string[] = [];
   let current = "";
   let inCode = false;
+  const formulas = mathSpans(trimmed);
+  let formula = 0;
 
   for (let idx = 0; idx < trimmed.length; idx++) {
+    const span = formulas[formula];
+    if (span?.start === idx) {
+      current += trimmed.slice(idx, span.end);
+      idx = span.end - 1;
+      formula++;
+      continue;
+    }
     const ch = trimmed[idx]!;
     const next = trimmed[idx + 1];
     if (ch === "\\" && next === "|") {
@@ -323,6 +333,7 @@ function parseBlocksWithSafeCut(markdown: string): {
   const lineOffsets = computeLineStartOffsets(markdown);
   let frozenBlockCount = 0;
   let safeCutOffset = 0;
+  let openDisplay = false;
   let i = 0;
 
   while (i < lines.length) {
@@ -346,6 +357,27 @@ function parseBlocksWithSafeCut(markdown: string): {
       blocks.push({ type: "code", lang, code: codeLines.join("\n"), closed: /^`{3,}\s*$/.test(lines[i]?.trim() ?? "") });
       i++;
       continue;
+    }
+
+    // Standalone display math can contain lines beginning with a minus
+    // sign, a blank line or a table-like expression. Keep it one paragraph.
+    if (line.trim() === "$$" || line.trim() === "\\[") {
+      const end = line.trim() === "$$" ? "$$" : "\\]";
+      let size = 0, closing = i + 1;
+      while (closing < lines.length && size < MAX_FORMULA) {
+        const current = lines[closing]!;
+        if (current.trim() === end || current.trim().startsWith("```")) break;
+        size += current.length + 1;
+        closing++;
+      }
+      if (lines[closing]?.trim() === end && size < MAX_FORMULA) {
+        blocks.push({ type: "paragraph", text: lines.slice(i, closing + 1).join("\n").trim() });
+        i = closing + 1;
+        continue;
+      }
+      // A stream can stop on an empty line before the closing delimiter.
+      // Its tail must stay eligible for reparsing when the next chunk arrives.
+      if (closing === lines.length && size < MAX_FORMULA) openDisplay = true;
     }
 
     // 2. Horizontal Rule
@@ -426,7 +458,7 @@ function parseBlocksWithSafeCut(markdown: string): {
 
     // 8. Empty line outside any code fence: safe blank-line block boundary when terminated by newline
     if (!line.trim()) {
-      if (blocks.length > 0 && i + 1 < lineOffsets.length) {
+      if (!openDisplay && blocks.length > 0 && i + 1 < lineOffsets.length) {
         frozenBlockCount = blocks.length;
         safeCutOffset = lineOffsets[i + 1]!;
       }
@@ -441,6 +473,7 @@ function parseBlocksWithSafeCut(markdown: string): {
       if (cur === undefined || !cur.trim()) break;
       const trimmed = cur.trim();
       if (
+        (paraLines.length > 0 && (trimmed === "$$" || trimmed === "\\[")) ||
         trimmed.startsWith("```") ||
         trimmed.startsWith(">") ||
         /^(#{1,4})\s+/.test(cur) ||
@@ -930,7 +963,8 @@ function renderInline(text: string, isDark: boolean, allowBold = true, paragraph
       );
     }
 
-    if (part.includes("\uE000")) return <span key={index}>{renderDataText(part)}</span>;
-    return paragraph ? renderLongParagraphText(part) : part;
+    const plain = (text: string) => text.includes("\uE000") ? renderDataText(text)
+      : paragraph ? renderLongParagraphText(text) : text;
+    return <Fragment key={index}>{renderMathText(part, plain)}</Fragment>;
   });
 }
