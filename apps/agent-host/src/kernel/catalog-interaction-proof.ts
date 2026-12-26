@@ -11,7 +11,10 @@ import {scanInteractiveUiMarkdown,type InteractiveUiEvalRequest,type Interactive
  * proof of semantic correctness. No source, state, text or sample is exposed. */
 export type CatalogIssue={index:number;kind:"undeclared_reference"|"invalid_tree"|"missing_return"|"callback_failed"|"guest_failed"};
 export type CatalogInteractionProof={valid:boolean;answeredChoices?:number;submittedFeedback?:boolean;initialValidIndices?:readonly number[];issues?:readonly CatalogIssue[];sharedStateUsed?:boolean;sampled:number;editors:number;edited:number;selection:boolean;numeric:boolean;localAction:boolean;visibleChange:boolean;linkedInput:boolean;numericLinked:boolean;selectionLinked:boolean;editorFeedback:boolean;geometry:boolean;reset:boolean;insert:boolean;feedback:boolean;stageDraft:boolean;resetEditors:number;insertEditors:number;stageEditors:number;groupReset:boolean;chartTypes:readonly string[];table:boolean;timeline:boolean;scene:boolean};
-const MAX_PROBES=10,MAX_WALL_MS=2000;
+const MAX_PROBES=10,MAX_WALL_MS=2000,MAX_STARTUP_MS=6500;
+// Six selections, a submission, then up to five alternate answers and
+// submissions. The time limit and the guest's per-evaluation quotas still apply.
+const MAX_CHOICE_PROBES=6+1+5*2;
 // Same trusted-worker/empty-environment boundary as capabilities/sandbox.ts.
 // The only Node code is this fixed bootstrap. Model code goes to the existing
 // QuickJS guest API as data. An engine abort cannot poison the main Host.
@@ -21,6 +24,7 @@ const {parentPort,workerData:d}=require('node:worker_threads');
  const {getQuickJS}=await import(d.engine);
  const {evaluateInteractiveUiInQuickJs}=await import(d.guest);
  const engine=await getQuickJS();
+ parentPort.postMessage({ready:true});
  parentPort.on('message',({id,request})=>{
   try {parentPort.postMessage({id,result:evaluateInteractiveUiInQuickJs(engine,request)});}
   catch {parentPort.postMessage({id});}
@@ -30,29 +34,41 @@ const {parentPort,workerData:d}=require('node:worker_threads');
 type PendingGuest={id:number;resolve:(result:InteractiveUiEvalResponse|undefined)=>void};
 class IsolatedCatalogGuest {
  private pending?:PendingGuest;private id=0;private closed=false;private timer:ReturnType<typeof setTimeout>;private stopping?:Promise<number>;
+ private releaseReady!:(ready:boolean)=>void;
+ private readonly ready=new Promise<boolean>(resolve=>{this.releaseReady=resolve;});
  private readonly worker:Worker;
  constructor(private readonly signal:AbortSignal){
   const require=createRequire(import.meta.url);
   const guest=pathToFileURL(join(dirname(require.resolve("@better-me/agent-contracts")),"interactive-ui-guest.js")).href;
   this.worker=new Worker(BOOTSTRAP,{eval:true,env:{},execArgv:[],stdout:true,stderr:true,resourceLimits:{maxOldGenerationSizeMb:64,maxYoungGenerationSizeMb:16,stackSizeMb:2},workerData:{guest,engine:import.meta.resolve("quickjs-emscripten")}});
   this.worker.stdout?.resume();this.worker.stderr?.resume();
-  this.worker.on("message",(message:{id?:number;result?:InteractiveUiEvalResponse;failed?:boolean})=>{
+  this.worker.on("message",(message:{ready?:boolean;id?:number;result?:InteractiveUiEvalResponse;failed?:boolean})=>{
+   if(this.closed)return;
+   if(message.ready===true){
+    // The worker only receives authored data after the trusted imports and
+    // engine startup. A slow cold start never extends the execution watchdog.
+    clearTimeout(this.timer);
+    this.timer=setTimeout(()=>void this.close(),MAX_WALL_MS+1500);this.timer.unref();
+    this.releaseReady(true);return;
+   }
    if(message.failed){void this.close();return;}
    if(this.pending&&message.id===this.pending.id){const pending=this.pending;this.pending=undefined;pending.resolve(message.result);}
   });
   this.worker.once("error",()=>{void this.close();});this.worker.once("exit",()=>{void this.close();});
-  this.timer=setTimeout(()=>void this.close(),MAX_WALL_MS+1500);this.timer.unref();
+  this.timer=setTimeout(()=>void this.close(),MAX_STARTUP_MS);this.timer.unref();
   this.signal.addEventListener("abort",this.cancel,{once:true});if(this.signal.aborted)this.cancel();
  }
  private cancel=()=>{void this.close();};
  async evaluate(request:InteractiveUiEvalRequest):Promise<InteractiveUiEvalResponse|undefined>{
-  this.signal.throwIfAborted();if(this.closed||this.pending)return;
+  this.signal.throwIfAborted();
+  if(!await this.ready||this.closed||this.pending)return;
   return new Promise(resolve=>{
    const id=++this.id;this.pending={id,resolve};
    try{this.worker.postMessage({id,request});}catch{void this.close();}
   });
  }
  async close(){
+  this.releaseReady(false);
   if(!this.closed){this.closed=true;clearTimeout(this.timer);this.signal.removeEventListener("abort",this.cancel);const pending=this.pending;this.pending=undefined;pending?.resolve(undefined);this.stopping=this.worker.terminate().catch(()=>-1);}
   await this.stopping;
  }
@@ -137,8 +153,10 @@ export async function probeCatalogInteraction(content:string,request:string,sign
  try{
  const blocks:InteractiveUiBlockSource[]=surfaces.map((s,index)=>({blockIndex:index,source:s.code}));
  const env={locale:/\p{Script=Han}/u.test(request)?"zh" as const:"en" as const,theme:"light" as const,reducedMotion:true};
- const started=performance.now();
+ const choiceRequest=requestedResponseControl(request)==="choice";
+ const probeLimit=choiceRequest?MAX_CHOICE_PROBES:MAX_PROBES;
  const initial=await guest.evaluate({blocks,env});signal.throwIfAborted();
+ const started=performance.now();
  const complete=(result:InteractiveUiEvalResponse)=>result.ok&&result.blocks.length===blocks.length&&result.blocks.every(b=>b.ok&&b.tree);
  if(initial){
   proof.initialValidIndices=initial.blocks.filter(b=>b.ok&&b.tree).map(b=>b.blockIndex);
@@ -153,7 +171,7 @@ export async function probeCatalogInteraction(content:string,request:string,sign
  const run=async(result:InteractiveUiEvalResponse,at:Located,id:string,p?:unknown)=>{
   // A fresh bounded guest may take up to its watchdog. Yield between samples
   // so Host lease/cancellation and unrelated work can make progress.
-  await yieldToHost();signal.throwIfAborted();if(proof.sampled>=MAX_PROBES||performance.now()-started>MAX_WALL_MS)return;
+  await yieldToHost();signal.throwIfAborted();if(proof.sampled>=probeLimit||performance.now()-started>MAX_WALL_MS)return;
   proof.sampled++;const next=await guest.evaluate({blocks,env,state:result.state,action:{blockIndex:at.blockIndex,callbackId:id,payload:p}});signal.throwIfAborted();
   if(next){proof.sharedStateUsed ||=Object.keys(next.state.shared??{}).length>0;}
   if(!next||!complete(next)){proof.valid=false;proof.issues=[{index:at.blockIndex,kind:"callback_failed"}];return;}
@@ -165,12 +183,12 @@ export async function probeCatalogInteraction(content:string,request:string,sign
  // selections are present. Exercise that path in order, retaining every prior
  // value and re-resolving callbacks in the latest view. A reset and a changed
  // progress meter are not evidence of feedback.
- if(requestedResponseControl(request)==="choice"){
+ if(choiceRequest){
   let filled=initial;
   const selected:Array<{at:Located;value:unknown}>=[];
-  const answersPresent=(result:InteractiveUiEvalResponse)=>selected.every(({at,value})=>{
+  const answersPresent=(result:InteractiveUiEvalResponse,changed?:Located,alternative?:unknown)=>selected.every(({at,value})=>{
    const field=find(result,at);
-   return !!field&&matchesPayload(field.node,value);
+   return !!field&&matchesPayload(field.node,at===changed?alternative:value);
   });
   for(const field of initialNodes.filter(({node})=>["Radio","Tabs","Select"].includes(node.tag)).slice(0,6)){
    const at=find(filled,field);
@@ -188,14 +206,41 @@ export async function probeCatalogInteraction(content:string,request:string,sign
     .filter(({node})=>["Text","Callout","Heading"].includes(node.tag)&&node.props.opacity!==0)
     .map(({node})=>[str(node.props.text),str(node.props.title),...node.children.filter(v=>typeof v==="string")].join(" ").trim())
     .filter(Boolean);
-   const before=feedbackText(filled);
+   const feedback=(before:InteractiveUiEvalResponse,after:InteractiveUiEvalResponse)=>{
+    const prior=new Set(feedbackText(before));
+    return feedbackText(after).filter(line=>!prior.has(line));
+   };
    for(const target of nodes(filled).filter(({node})=>node.tag==="Button"&&!node.props.disabled&&!node.props.stageDraft)){
     const id=callback(target.node.props.onClick??target.node.props.onPress);if(!id)continue;
     const next=await run(filled,target,id);
     if(!next){if(!proof.valid)return proof;break;}
-    if(answersPresent(next)&&feedbackText(next).some(line=>!before.includes(line))){
-     proof.submittedFeedback=true;proof.feedback=true;proof.localAction=true;break;
+    const received=feedback(filled,next);
+    if(!answersPresent(next)||!received.length)continue;
+    // A theme toggle, a fixed solution or a thank-you label can change the
+    // screen after a click. Replay the same action from the pre-submit state
+    // with one different choice and require a different, newly visible result.
+    const last=selected.at(-1)!.at;
+    const at=find(filled,last),change=callback(at?.node.props.onChange);
+    if(!at||!change||at.node.props.disabled)continue;
+    for(const other of options(at.node.props.options).filter(v=>String(v)!==String(at.node.props.value)).slice(0,5)){
+     const alternate=await run(filled,at,change,other);
+     if(!alternate){if(!proof.valid)return proof;break;}
+     if(!answersPresent(alternate,last,other))continue;
+     const button=find(alternate,target);
+     if(!button||button.node.props.disabled||button.node.props.stageDraft||button.node.props.label!==target.node.props.label)continue;
+     const submit=callback(button.node.props.onClick??button.node.props.onPress);
+     if(!submit)continue;
+     const again=await run(alternate,button,submit);
+     if(!again){if(!proof.valid)return proof;break;}
+     const revised=feedback(alternate,again);
+     const withoutEcho=(lines:string[],answer:unknown)=>lines.filter(line=>line!==String(answer));
+     const a=withoutEcho(received,at.node.props.value),b=withoutEcho(revised,other);
+     if(answersPresent(again,last,other)&&a.length&&b.length&&
+       (a.length!==b.length||a.some((line,index)=>b[index]!==line))){
+      proof.submittedFeedback=true;proof.feedback=true;proof.localAction=true;break;
+     }
     }
+    if(proof.submittedFeedback)break;
    }
   }
  }

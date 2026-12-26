@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {probeCatalogInteraction} from "../src/kernel/catalog-interaction-proof.js";
 import {parseSourceFreeMarkdownReply} from "../src/kernel/markdown-reply-wire.js";
-import {careerTaskProtocol} from "../src/kernel/model-protocol.js";
+import {careerTaskProtocol,PlainChatReplySchema} from "../src/kernel/model-protocol.js";
 import {requestedResponseControl} from "../src/kernel/response-controls.js";
 import {validateExplicitPresentation} from "../src/kernel/reply-document-acceptance.js";
 
@@ -13,6 +13,41 @@ const first = {prompt:"When does the exhibit open?", options:["Monday","Tuesday"
 const second = {prompt:"When are tickets free?", options:["Sunday","Tuesday"], answer:"Tuesday", explanation:"This concerns the ticket price.", evidence:"free on Tuesday"};
 const wire=(data:unknown)=>passage+"\n\n\x60\x60\x60bm-form\n"+JSON.stringify(data)+"\n\x60\x60\x60";
 const signal = new AbortController().signal;
+
+test("an unrelated legacy block cannot replace an answer sheet or an editable draft",()=>{
+  const reply=PlainChatReplySchema.parse({kind:"reply",content:"Look at these numbers.",blocks:[
+    {kind:"calculator",title:"Unrelated",inputs:[{id:"x",label:"X",min:0,max:5,defaultValue:2}],outputs:[{label:"Y",formula:"x*2"}]},
+  ]});
+  for(const request of [choice,draft,"Make an interactive quiz.","Let me edit my draft and get feedback."]){
+    assert.throws(()=>validateExplicitPresentation(request,reply),/requested_(?:surface|text)_control_missing/);
+  }
+});
+
+test("only feedback that depends on the submitted choice counts as a result",async()=>{
+  const request="Make a short quiz. Let me choose an answer and show feedback after I submit.";
+  const render=(body:string)=>"Answer here.\n\x60\x60\x60bm-ui\n"+
+    'const [x,setX]=useState(""); const [done,setDone]=useState(false);'+
+    'return <Stack><Radio label="Day" value={x} options={["A","B"]} onChange={setX}/>'+
+    '<Button label="Check" onClick={()=>setDone(true)}/>'+body+'</Stack>;\n\x60\x60\x60';
+  for(const body of ['<Text text={done?"Dark":"Light"}/>','{done&&<Text text="Thanks!"/>}']){
+    const content=render(body);
+    const proof=await probeCatalogInteraction(content,request,signal);
+    assert.ok(proof?.valid&&proof.selection,JSON.stringify(proof));
+    assert.throws(()=>validateExplicitPresentation(request,{content},proof),/requested_surface_control_missing/);
+  }
+  const content=render('{done&&<Text text={x==="A"?"Correct.":"Try again."}/>}');
+  const proof=await probeCatalogInteraction(content,request,signal);
+  assert.doesNotThrow(()=>validateExplicitPresentation(request,{content},proof));
+});
+
+test("a six-question response also works when the first two alternatives are both incorrect",async()=>{
+  const request="Please make an interactive quiz with six questions.";
+  const items=Array.from({length:6},(_,i)=>({...first,prompt:"Question "+i,options:["Tuesday","Wednesday","Monday"]}));
+  const content=parseSourceFreeMarkdownReply(wire({items}),{request,kind:"choice"}).content;
+  const proof=await probeCatalogInteraction(content,request,signal);
+  assert.equal(proof?.answeredChoices,6,JSON.stringify(proof));
+  assert.doesNotThrow(()=>validateExplicitPresentation(request,{content},proof));
+});
 
 test("specific response affordances are independent of subject, ordinary conversation stays ordinary",()=>{
   for(const prompt of [choice,"给我两个能答题的例子，最后再展示解释","用虚构数据出一道可选答案的交互题，提交后显示原文依据。","Make a short quiz. Let me choose an answer and show feedback after I submit."])assert.equal(requestedResponseControl(prompt),"choice",prompt);

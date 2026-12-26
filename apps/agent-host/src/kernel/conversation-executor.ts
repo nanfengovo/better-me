@@ -609,7 +609,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
           if (latestUiMode !== "text" && !explicitForm && !repairDisposition && (!partialDocument || isIndependentPresentation(task))) {
             const catalogAuthored=scanInteractiveUiMarkdown(decision.content).some(s=>s.kind==="interactive-ui");
             if(planned.cloudPresentation&&!planned.cloudUiAuthorProfile&&catalogAuthored)catalogFenceCandidate=decision.content;
-            if(planned.responseControl&&!catalogAuthored&&!decision.blocks?.length&&!decision.actions?.length
+            if(planned.responseControl&&!catalogAuthored&&!decision.actions?.length&&decision.content.trim()
                 &&scanInteractiveUiMarkdown(decision.content).every(part=>part.kind==="prose")){
               // The user requested a control, but the model may have provided
               // only a useful question or passage. No automatic second charge.

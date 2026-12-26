@@ -354,11 +354,13 @@ export function validateExplicitPresentation(request: string, reply: { content: 
     throw new ReplyDocumentValidationError("requested_surface_invalid_state",["The catalog surface did not produce valid bounded ViewIR in the local guest. A syntax-only declaration does not prove rendering or interaction.",...hint].join(" ").slice(0,800));
   }
   const responseControl=requestedResponseControl(request);
-  if(responseControl&&!reply.blocks?.length){
+  if(responseControl){
     if(responseControl==="choice"&&(!catalogProof?.selection||!catalogProof.submittedFeedback||
         (catalogProof.answeredChoices??0)<(requestedChoiceCount(request)??1)))
       throw new ReplyDocumentValidationError("requested_surface_control_missing","Supply enabled answer controls and show distinct feedback only after actual selection and submission. Progress alone is not feedback.");
-    if(responseControl==="draft"&&(!catalogProof?.edited||!catalogProof.stageDraft))
+    const hasBoundDraft=reply.blocks?.some(block=>block.kind==="composition"&&block.nodes.some(node=>
+      node.kind==="draftButton"&&block.nodes.some(editor=>editor.kind==="editor"&&editor.id===node.target)));
+    if(responseControl==="draft"&&!hasBoundDraft&&(!catalogProof?.edited||!catalogProof.stageDraft))
       throw new ReplyDocumentValidationError("requested_text_control_missing","Supply an editable response and stage the exact current value for user-confirmed feedback.");
   }
   if (!requirements.length) return;
