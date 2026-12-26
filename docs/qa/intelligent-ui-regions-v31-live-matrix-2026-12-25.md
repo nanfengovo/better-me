@@ -1,0 +1,16 @@
+# Region V3.1 actual fleet comparison (Dec 24–25 CST)
+
+Frozen candidate base 05d5aac1, 311 changed source entries manifest SHA256 4732571f14dc4ce5643783958e703e42fa461681a406d14ba5c2f38f30b26ec3, before and after identical. Foreground experimental Host84957, flag `program-region-experiment` verified before dispatch and after both; author cohort v3.1. Two distinct fresh actual account conversations, same synthetic fleet prompt SHA256 26f6e6bfcb88b2cf71c6d2d6b93ac97f40cdc9539c6bfae781af4ae9a3597d1c, resume unshared, no tools or external business system. No source changes during matrix; no auto retry or extra call. Safe journal summary `output/verification/program-regions-v3-2026-12-24/v31-live-matrix.json`.
+
+| Model | Terminal | Active seconds | Model/tool calls | Tokens in/out | Regions |
+|---|---|---:|---:|---:|---:|
+| DeepSeek V4 Pro | failed, operation_failed, no artifact/receipt | 5.185 | 1/0 | unreported | 0 |
+| GPT-6.2 Sol | complete | 45.355 | 1/0 | 1685/1232 | 1 |
+
+DS ct_6889b139846faaf78398154229608308 stopped before a model response was recorded; trace model elapsed 5120ms, no recent output. `operation_failed` is a generic classification, not verified HTTP status, quota, network, or application UI contract failure. No UI author result exists to rate. Sol ct_31f8a814f2d7f865d326a106cfe6a7d7 provider observation 45089ms; verified source reuse, probe started 45074.987ms and finished 45298.527ms, return 45087.971ms, final take 196.444ms. 2 probes tested/changed, zero failed; button, slider, geometry proved. These are Host monotonic timings, not first DOM/paint/action. One accepted region chosen by model; no actual second-region append in this run. 1/2 end-to-end; only 1 output received, 1/1 accepted in this sample, not model-wide ranking.
+
+## Actual side browser review
+Native slider domain -1..10 seconds, step 0.1, A/B selector and graphical state band. Initial t0 A moving, event0. Home t-1 seq1 unknown, no observation; PageUp 0.1/1.2/2.3/3.4 all A moving/evidence0; at 4.5 seq6 A waiting/event4; clicking B seq7 retains 4.5 and shows moving/event4; End t10 seq8 B idle/event9; clicking A seq9 retains t10 and shows moving/event9. State, visible labels and evidence read from actual DOM after acknowledgement. Terminal journal remains 1 model/0 tools; no tool or real dispatch. First preterminal actionable moment not observed; control actions occurred after terminal. Native view screenshot observed in side browser, crop misaligned with surrounding resume; no private screenshot saved or distributed. User's visible Sol success conversation left open with original DS selected for new turns.
+
+## Closeout
+Restored saved DeepSeek profile via actual connection receipt; temporary host stopped only after all 169 current-owner journals had zero running. Normal Vite-managed Host92923 started (experiment flag unset), Web200/unauth Host401. Candidate manifest unchanged. No Git push, new build, installed package replacement or remote CI. Prior V3.1 engineering build/tests remain recorded separately. Next: diagnose generic pre-response error classification in Harness; fresh different-domain original prompt and qualified provider/Agent cohort when authorized; first actionable timing needs browser instrumentation, not total response time. No blind paid repeat.
