@@ -45,10 +45,12 @@ function activity() {
   return { providerCalls: provider.calls.length, taskWrites: report.taskWrites.length };
 }
 
-async function revealDock() {
-  const { width, height } = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-  await page.mouse.move(width / 2, height / 2);
-  await page.mouse.move(width / 2, height - 3);
+async function activateDockButton(name) {
+  const button = page.getByRole("button", { name, exact: true });
+  // The dock auto-hides after the pointer leaves the screen edge. Keyboard
+  // focus holds it open even during a reload or Electron window animation.
+  await button.focus();
+  if (await button.getAttribute("aria-expanded") !== "true") await button.press("Enter");
 }
 
 async function readyWorkspace() {
@@ -90,8 +92,7 @@ async function signUpAndConfigure() {
 
 async function openConversation() {
   if (!await composer.isVisible()) {
-    await revealDock();
-    await page.getByRole("button", { name: "切换 BetterMe Agent 伴写助手栏" }).click();
+    await activateDockButton("切换 BetterMe Agent 伴写助手栏");
     await page.getByRole("tab", { name: "伴写对话" }).click();
   }
   const free = page.getByRole("group", { name: "对话上下文" }).getByRole("button", { name: "自由对话" });
@@ -369,8 +370,7 @@ async function studio() {
   const before = activity();
   await page.getByRole("button", { name: "收起 BetterMe Agent", exact: true }).click();
   await composer.waitFor({ state: "hidden" });
-  await revealDock();
-  await page.getByRole("button", { name: "自动化", exact: true }).click();
+  await activateDockButton("自动化");
   await page.getByTestId("open-design-studio").click();
   const workspace = page.locator(".ds-workspace");
   const preview = workspace.locator("[data-design-preview]");
