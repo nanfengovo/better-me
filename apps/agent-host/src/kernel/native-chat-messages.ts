@@ -1,5 +1,5 @@
 import { simulationSourceGuidance } from "./simulation-source.js";
-import { requestedChoiceCount } from "./response-request.js";
+import { requestedChoiceCount, requestsTextOnly } from "./response-request.js";
 import { INTELLIGENT_UI_COMPACT_GUIDANCE, INTELLIGENT_UI_MINIMAL_GUIDANCE } from "../chat/instructions.js";
 import { presentationReplyGuidance, type PresentationKind } from "./reply-document-acceptance.js";
 import {
@@ -240,7 +240,9 @@ export function buildNativeFreeChatMessages(input: {
   }
 
   const latest = history.at(-1);
-  const latestUserUiMode = latest?.role === "user" ? latest.uiMode : undefined;
+  const latestUserUiMode = latest?.role === "user"
+    ? input.sourceFreeReply && requestsTextOnly(latest.content) ? "text" : latest.uiMode
+    : undefined;
   const countHint = input.responseControl === "choice" && latest?.role === "user"
     ? requestedChoiceCount(latest.content) : undefined;
   const assemble = (profile: "full" | "compact" | "minimal"): NativeChatMessage[] => {

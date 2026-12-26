@@ -1,4 +1,5 @@
 import {requestedResponseControl,type ResponseControl} from "./response-controls.js";
+import {requestsTextOnly} from "./response-request.js";
 import { selectCloudUiAuthorProfile, type CloudUiAuthorProfile } from "./cloud-ui-author-profile.js";
 import { canAuthorProgramUi } from "./program-reply.js";
 import { reviewSourceForTask, TEXT_REVIEW_GUIDANCE } from "./text-review.js";
@@ -143,7 +144,8 @@ export async function prepareConversationAttempt(
       const cloudPresentation = !textReview && host.supportsChatPlanning === true
         && admitsCloudPresentation(s.task, checkpoint, process.env.BETTERME_DIRECT_FREE_CHAT,host.sourceFreeNativeReply);
       planned.cloudPresentation = cloudPresentation;
-      const candidateProgram = cloudPresentation && canAuthorProgramUi(s.task);
+      if (cloudPresentation && requestsTextOnly(latest?.content ?? "")) planned.cloudUiMode = "text";
+      const candidateProgram = cloudPresentation && planned.cloudUiMode !== "text" && canAuthorProgramUi(s.task);
       planned.cloudUiAuthorProfile = selectCloudUiAuthorProfile(s.task, candidateProgram, process.env.BETTERME_CLOUD_UI_AUTHOR_PROFILE);
       // Ordinary Free Chat turns carrying composer uiMode use the lean
       // Catalog-First `bm-ui` JSX lane instead of legacy 8.5k `program` prompts,

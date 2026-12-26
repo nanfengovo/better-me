@@ -42,14 +42,31 @@ function refusesEnglishControl(text: string): boolean {
   return false;
 }
 
+function skipNegatedStyle(text: string): string {
+  return text
+    .replace(/(?:不要|不必|无需|不用|别|不能|不想|拒绝)\s*(?:只用|仅用|只要|仅需|只需|用)?\s*(?:纯)?(?:文字|文本)/gu, " ")
+    .replace(/\b(?:(?:do not|don['’]t|never|not)\s+(?:(?:use|give|want|send|respond|reply|answer)(?:\s+(?:with|in))?\s+)?|avoid\s+)(?:(?:plain[ -])?text[ -]only|plain[ -]text)\b/giu, " ");
+}
+
+function textDirective(text: string): boolean {
+  return /(?:只用|仅用|只要|仅需|只需)\s*(?:纯)?(?:文字|文本)|(?:^|[。!?,;，\n])\s*(?:请)?(?:用|以)?纯(?:文字|文本)(?:回答|回复|说明|讲解|输出|给|[。!?,;\n]|$)|\b(?:(?:plain[ -])?text[ -]only(?=[.!?,;:\n]|$)|(?:respond|answer|reply|write|explain)(?:\s+\w+){0,2}\s+(?:in|with)\s+plain text)\b/iu.test(text);
+}
+
+/** The latest user's own instruction can narrow the composer preference.
+ * An example in a quotation or a code block is not such an instruction. */
+export function requestsTextOnly(request: string): boolean {
+  if (!request || request.length > 24_000) return false;
+  return textDirective(skipNegatedStyle(instructionText(request)).trim());
+}
+
 function responseIntent(request: string) {
   if (!request || request.length > 24_000) return;
-  const text = instructionText(request);
+  const text = skipNegatedStyle(instructionText(request)).trim();
   // Requests to withhold hints/solutions until submission regulate feedback,
   // not whether the user can answer. Only cancel an actual UI deliverable.
   const excludesUi = /(?:只用|仅用|只要|纯)(?:纯)?(?:文字|文本)|(?:不要|不用|无需|不必|不需要)(?![^。!?;,\n]{0,18}(?:提前|提示|揭晓|公布|剧透|提交前|作答前))[^。!?;,\n]{0,18}(?:交互|界面|选项|选择题|单选题|出题|答题|作答|编辑|输入|反馈)|\b(?:text only|plain text)\b/iu;
   const codeOrChat = /(?:如何|怎么)(?:才能|去)?(?:设计|实现|写|制作|开发)|(?:编写|示例|生成|实现|一段)[^。!?]{0,18}代码|(?:逐轮|逐句|角色扮演|等我回复)|\b(?:role[ -]?play|how (?:do|can|to)|(?:write|implement|show)[^.!?\n]{0,24}code)\b/iu;
-  if (excludesUi.test(text) || refusesEnglishControl(text) || codeOrChat.test(text)) return;
+  if (textDirective(text) || excludesUi.test(text) || refusesEnglishControl(text) || codeOrChat.test(text)) return;
   const editable = /(?:可(?:以)?(?:直接)?编辑|写作区|文本框|草稿区|(?:让我|允许我|我可以|支持)[^。!?]{0,12}(?:输入|填写|写下|写出|先写|撰写|编辑))[^。!?]{0,36}(?:练习|写作|回答|答案|草稿|回复|点评|反馈|批改|内容|文字)|\b(?:let me|I can|allow me to) (?:type|enter|edit|write) (?:my |an? |the )?(?:answer|draft|text|response)\b/iu.test(text);
   return {text, editable, answerable: asksForChoices(text, editable)};
 }

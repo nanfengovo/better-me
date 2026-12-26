@@ -6,6 +6,7 @@ import { ProgramRegionCandidateAttempt } from "./program-region-attempt.js";
 import { candidateUiRoute, type ShadowCandidateRoute, type ShadowAuthorReceipt } from "./ui-capability-shadow.js";
 import { ConversationValidationTiming, decisionSequence } from "./conversation-validation-timing.js";
 import { sealTextReviewReplyBlocks, parseTextReviewWire } from "./text-review.js";
+import { parseTextOnlyReply } from "./text-only-reply.js";
 import { canAuthorProgramUi, ProgramReplyCandidateAttempt, sealProgramReplyBlocks } from "./program-reply.js";
 import { checkOrderedWire, preparePartialReplyDocument, partialPresentationStatus, stripTrailingPresentationFragment } from "./ordered-reply.js";
 import { resolveReplyDataReference, scanInteractiveUiMarkdown, type ReplyDocumentOrder } from "@better-me/agent-contracts";
@@ -149,6 +150,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
           })
         : undefined);
     const authorScope=allowProvisionalReply&&!task.responseContract&&!planned.intent&&!planned.delivery&&!planned.reading&&!step;
+    const proseOnly=planned.cloudPresentation && planned.cloudUiMode==="text" && !planned.cloudUiAuthorProfile;
     let firstAuthor=authorScope?++authorAttempts===1:false;
     let authorCall=task.usage.modelCalls;
     let shadowRoute:ShadowCandidateRoute="unknown";
@@ -251,6 +253,11 @@ export async function executeConversationTask(id: string, host: ConversationExec
         try {
           wire = timing.sync("wire_parse", () => {
             if(planned.textReview)return parseTextReviewWire(output,task);
+            if(proseOnly){
+              const accepted=parseTextOnlyReply(output);
+              rawMarkdownAccepted=true;
+              return accepted;
+            }
             const responseControl=planned.responseControl&&task.kind==="free_chat"?
               {kind:planned.responseControl,request:task.conversation.messages.at(-1)?.content??""}:undefined;
             const markdownWire=planned.cloudPresentation&&!planned.cloudUiAuthorProfile&&(planned.cloudUiMode==="auto"||planned.cloudUiMode==="interactive");
@@ -603,7 +610,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
         if(partialDocument?.length&&decision.blocks?.length&&!decision.actions?.length)scopedPartial=decision;
         if (!planned.textReview && !contract && !requestsVisualArtifact(task) && !planned.reading) {
           const request = task.conversation.messages.at(-1)?.content ?? "";
-          const latestUiMode = task.conversation.messages.at(-1)?.uiMode;
+          const latestUiMode = planned.cloudUiMode ?? task.conversation.messages.at(-1)?.uiMode;
           // Partial is a Host-issued disposition, never a model claim of completion.
           const explicitForm=task.conversation.messages.at(-1)?.requestedAction==="a2ui" && decision.actions?.some(card=>card.type==="a2ui");
           if (latestUiMode !== "text" && !explicitForm && !repairDisposition && (!partialDocument || isIndependentPresentation(task))) {
@@ -746,11 +753,12 @@ export async function executeConversationTask(id: string, host: ConversationExec
           ...(task.kind === "experience_refine" && error instanceof Error ? { validation: error.message } : {}),
         });
         event(s.task, "decision", `Rejected conversational output: ${code}; complete output retained.`+(planned.textReview?" Automatic text review retry stopped.":retryStop?" Automatic interactive repair stopped: "+retryStop+".":""),
-          task.kind === "free_chat" && !contract && !planned.textReview && rejected < 2 && !deliveryLimit && !retryStop ? { stage: "retry", reason: "invalid_reply",
+          task.kind === "free_chat" && !contract && !planned.textReview && !proseOnly && rejected < 2 && !deliveryLimit && !retryStop ? { stage: "retry", reason: "invalid_reply",
             assessment: replan ? "replan" : delivery?.items ? "invalid_evidence" : undefined } : undefined);
         timing.record(s, before, "rejected");
       });
       observe(rejectedStore,providerFields.providerObservation,code);
+      if(proseOnly)fail("invalid_plain_chat_reply",422);
       if (contract === "employer_discovery_v1") fail("invalid_employer_discovery", 422);
       if (contract === "job_search_comparison_v1") fail("invalid_job_search_comparison", 422);
       if (contract === "resume_replacement_v1") fail("invalid_resume_replacement", 422);
