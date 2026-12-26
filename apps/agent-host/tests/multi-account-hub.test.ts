@@ -40,6 +40,7 @@ function createMultiAccountMockAcpSpawner(options: {
   failPromptWith429ForGeminiDir?: Set<string>;
 } = {}) {
   const spawnCalls: Array<{ args: string[]; geminiDir?: string; appDataDir?: string }> = [];
+  const promptDirs: string[] = [];
 
   const spawnProcess: AntigravitySpawnFn = (_command, args) => {
     const geminiIdx = args.indexOf("--gemini-dir");
@@ -180,6 +181,7 @@ function createMultiAccountMockAcpSpawner(options: {
         }
 
         if (method === "session/prompt") {
+          promptDirs.push(geminiDir ?? "default");
           const sessionId = String(params["sessionId"] ?? "");
           const key = geminiDir ?? "default";
           if (options.failPromptWith429ForGeminiDir?.has(key)) {
@@ -258,7 +260,7 @@ function createMultiAccountMockAcpSpawner(options: {
     return proc;
   };
 
-  return { spawnProcess, spawnCalls };
+  return { spawnProcess, spawnCalls, promptDirs };
 }
 
 test("Antigravity multi-account slot pool enforces --gemini-dir traversal guards, isolates tiers & logins, tracks 429 rate_limited status, and protects default profile", async () => {
@@ -576,7 +578,7 @@ test("IsolatedNativeProcess preserves NativeToolError('rate_limited', 429) from 
         (err: unknown) => err instanceof NativeToolError && err.code === "rate_limited" && err.status === 429,
       );
 
-      // Non-NativeToolError (malformed JSON) still collapses safely to protocol_violation
+      // Malformed JSON retains only the bounded decoder failure stage.
       const badDecoder = new NativeOutput("claude-code");
       await assert.rejects(
         isolatedRunner.run({
@@ -587,7 +589,7 @@ test("IsolatedNativeProcess preserves NativeToolError('rate_limited', 429) from 
           timeoutMs: 10_000,
           onOutput: (chunk) => badDecoder.feed(chunk),
         }),
-        (err: unknown) => err instanceof NativeToolError && err.code === "protocol_violation" && err.status === 422,
+        (err: unknown) => err instanceof NativeToolError && err.code === "native_cli_claude_protocol_violation_invalid_json" && err.status === 422,
       );
     } finally {
       await fs.rm(sandboxDir, { recursive: true, force: true });
@@ -680,7 +682,7 @@ test("End-to-end HTTP multi-account routes, cryptographic model/effort task bind
   };
   runner.usage = { input_tokens: 600, cached_input_tokens: 200, output_tokens: 120 };
 
-  const { spawnProcess } = createMultiAccountMockAcpSpawner();
+  const { spawnProcess, promptDirs } = createMultiAccountMockAcpSpawner();
   const agyService = new AntigravityAcpService({
     ownerId: "alice-hub",
     directory: path.join(rootDir, "agy"),
@@ -930,6 +932,10 @@ test("End-to-end HTTP multi-account routes, cryptographic model/effort task bind
     }
     assert.equal(agyTask.status, "awaiting_answer");
     assert.equal(agyTask.kind, "free_chat");
+    // Antigravity answers directly. Only Codex has an additional planning call.
+    assert.equal(promptDirs.length, 1);
+    assert.ok(promptDirs[0]?.includes(agySubId));
+    assert.equal(agyTask.usage.modelCalls, promptDirs.length);
     assert.match(agyTask.reply?.content ?? "", new RegExp(`.betterme-agy-profiles/(?:owners/[a-f0-9]{12}/)?${agySubId}`));
 
     // 5. Verify /api/v1/agent/usage buckets codex@acct_* under "codex" and Antigravity (agy_*) under "antigravity"
@@ -942,11 +948,11 @@ test("End-to-end HTTP multi-account routes, cryptographic model/effort task bind
     assert.ok(usageSnap.models.some((m) => m.label === `codex@${codexSubId} · o3` && m.calls === 2));
     assert.ok(
       usageSnap.models.some(
-        (m) => m.label === `Antigravity (${agySubId}) · gemini-4-neon-high` && m.calls === 2,
+        (m) => m.label === `Antigravity (${agySubId}) · gemini-4-neon-high` && m.calls === promptDirs.length,
       ),
     );
     assert.equal(usageSnap.history?.[0]?.providers?.["codex"]?.calls, 2);
-    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, 2);
+    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, promptDirs.length);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await agyService.close();
