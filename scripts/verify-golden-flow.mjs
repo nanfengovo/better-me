@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -157,14 +158,25 @@ function createMockOpenAiServer(replyGate) {
       for await (const chunk of req) chunks.push(chunk);
       let response;
       let streamReply = false;
+      let plain = false;
       try {
         const { response_format, messages, stream } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         const contract = response_format?.json_schema?.name;
+        const publicGreeting = Boolean(replyGate && JSON.stringify(messages).includes("日常问候示例"));
         if (contract === "chat_intent") {
           response = { operation: "对话交互", action: "text", skills: [], count: 0, languages: [],
             criteria: [], topics: [], layout: "without_headings", question: "" };
+        } else if (publicGreeting && stream && !contract) {
+          response = "Golden Flow 公开示例。\n\n这是一句问候。";
+          streamReply = true;
+          plain = true;
         } else if (contract === "agent_free_chat_reply") {
           response = { kind: "reply", content: "Golden Flow 模型已就绪" };
+          // The advisor has an attached job and workspace context. It must
+          // never stream a private draft, even for a simple greeting.
+          if (replyGate && !publicGreeting) {
+            assert.notEqual(stream, true, "Context-bearing advisor reply requested a preview");
+          }
           streamReply = stream === true && Boolean(replyGate);
         } else if (contract === "agent_jd_match") {
           const prompt = messages.findLast(message => message.role === "user").content;
@@ -190,9 +202,9 @@ function createMockOpenAiServer(replyGate) {
         res.end(JSON.stringify({ error: { message: "Golden Flow model fixture contract mismatch" } }));
         return;
       }
-      const replyJson = JSON.stringify(response);
+      const replyJson = plain ? response : JSON.stringify(response);
       if (streamReply) {
-        const cut = replyJson.indexOf("Flow") + 4;
+        const cut = plain ? replyJson.indexOf("这是一句") : replyJson.indexOf("Flow") + 4;
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         const send = value => res.write(`data: ${JSON.stringify(value)}\n\n`);
         send({ choices: [{ index: 0, delta: { content: replyJson.slice(0, cut), reasoning_content: "PRIVATE_FIXTURE" } }] });
@@ -236,28 +248,20 @@ async function main() {
   const origin = `http://127.0.0.1:${gatewayPort}`;
   const agentOrigin = `http://127.0.0.1:${agentPort}`;
   const mockModelBaseUrl = `http://127.0.0.1:${mockModelPort}/v1`;
+  // This static fixture uses the Web client's development loopback token.
   const token = "better-me-agent-token";
 
   const req = createRequire(path.join(agentHostDir, "package.json"));
   const tsxLoader = req.resolve("tsx");
-  const agentCli = path.join(agentHostDir, "src", "cli.ts");
   const agentLogs = [];
-  const agentChild = spawn(
-    process.execPath,
-    [
-      "--import", tsxLoader, agentCli,
-      "--host", "127.0.0.1",
-      "--port", String(agentPort),
-      "--origin", origin,
-      "--token", token,
-      "--checkpoint-dir", path.join(tempDir, "checkpoints"),
-      "--runs-dir", path.join(tempDir, "runs"),
-      "--sandbox", "disabled",
-    ],
+  const agentChild = fork(
+    new URL("./fixtures/golden-flow-host.mjs", import.meta.url),
+    [String(agentPort), origin, token],
     {
       cwd: agentHostDir,
-      env: { ...process.env, HOME: tempDir },
-      stdio: ["ignore", "pipe", "pipe"],
+      execArgv: ["--import", tsxLoader],
+      env: { ...process.env, HOME: tempDir, NODE_ENV: "test" },
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
     },
   );
   agentChild.stdout.on("data", (d) => agentLogs.push(String(d)));
@@ -357,43 +361,38 @@ async function main() {
     await page.locator('button:has-text("模型与 AI 配置")').click();
     await page.locator('button:has-text("Ollama（本地服务）")').click();
     await page.locator("#ai-base-url").fill(mockModelBaseUrl);
-    await page.locator('button:has-text("保存配置")').click();
-    await page.locator('dialog.ai-config-modal button:has-text("选择 Agent 来源")').click();
-    await page.locator("dialog.ai-config-modal").waitFor({ state: "detached", timeout: 5_000 }).catch(() => {});
+    const config = page.locator("dialog.ai-config-modal");
+    const manual = config.getByText("手动输入", { exact: true });
+    if (await manual.isVisible()) await manual.click();
+    await config.locator("input#ai-model").fill("qwen2.5:latest");
+    await config.getByRole("button", { name: "保存配置", exact: true }).click();
+    await config.getByText("已保存「qwen2.5:latest」的连接配置", { exact: true }).waitFor({ timeout: 10_000 });
+    await config.getByRole("button", { name: "选择 Agent 来源", exact: true }).click({ timeout: 5_000 });
+    await config.waitFor({ state: "detached", timeout: 5_000 });
 
     await page.locator('select[aria-label="统一 Agent 来源"]').selectOption("current");
     await page.locator(".os-settings-window .os-traffic button").first().click();
 
-    // Step 5: Navigate to AI 顾问, submit a sample JD, enable auto-read, send a chat prompt, and verify reply + speech
-    await page.locator('summary[aria-label="应用菜单"]').click();
-    await page.locator('nav[aria-label="切换应用"] button:has-text("AI 顾问")').click();
-
-    await page.locator('.cs-advisor-slot .advisor-job-options > summary').click();
-    const jdTitle = page.locator('.cs-advisor-slot input[placeholder*="例如：资深前端工程师"]').first();
-    await jdTitle.waitFor({ state: "visible", timeout: 10_000 });
-    await jdTitle.fill("Senior Fullstack Engineer");
-    const jdDesc = page.locator('.cs-advisor-slot textarea[placeholder*="请在此粘贴招聘 JD"]').first();
-    await jdDesc.fill("1. Lead fullstack TypeScript, React, and Node.js systems.\n2. Own automated testing and performance tuning.");
-    await page.locator('.cs-advisor-slot button:has-text("授权当前简历并开始拆解")').click();
-    await page.locator(".cs-advisor-slot").getByText("请补充可核对的项目实例。", { exact: true })
-      .first().waitFor({ state: "visible", timeout: 15_000 });
-
-    const toggle = page.locator('.cs-advisor-slot [data-testid="agent-auto-speech-toggle"]');
-    await toggle.waitFor({ state: "visible", timeout: 10_000 });
-    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
-    await toggle.click();
-    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
-
-    const chatInput = page.locator(".cs-advisor-slot textarea.agent-chat-textarea");
-    // This smoke exercises delivery and speech, not claims about unshared résumé fields.
+    // Verify safe provisional delivery in a context-free conversation.
+    // The advisor below has a job attached and must use final-only delivery.
+    const dock = page.getByRole("button", { name: "切换 BetterMe Agent 伴写助手栏" });
+    const setSidebarOpen = async open => {
+      // Keyboard focus reveals the auto-hidden dock and keeps it on screen.
+      await dock.focus();
+      if ((await dock.getAttribute("aria-expanded") === "true") !== open) await dock.press("Enter");
+    };
+    await setSidebarOpen(true);
+    await page.getByRole("tab", { name: "伴写对话" }).click();
+    const free = page.getByRole("group", { name: "对话上下文" }).getByRole("button", { name: "自由对话" });
+    if (await free.isVisible() && await free.getAttribute("aria-pressed") !== "true") await free.click();
+    const composer = page.locator('textarea[aria-label="发送给 Agent"]');
     const started = page.waitForResponse(response => response.status() === 202 &&
       response.request().method() === "POST" &&
       /^\/api\/v1\/agent\/tasks\/ct_[a-f0-9]{32}\/(?:start|answer)$/.test(new URL(response.url()).pathname));
-    await chatInput.fill("你好，打个招呼，不需要查看任何材料。");
-    await chatInput.press("Enter");
-
-    const preview = page.getByTestId("advisor-live-reply");
-    await page.waitForFunction(() => document.querySelector('[data-testid="advisor-live-reply"]')?.textContent?.includes("Golden Flow"),
+    await composer.fill("给我一个日常问候示例，不需要查看任何材料。");
+    await composer.press("Enter");
+    const preview = page.getByTestId("agent-companion-live-stream");
+    await page.waitForFunction(() => document.querySelector('[data-testid="agent-companion-live-stream"]')?.textContent?.includes("Golden Flow"),
       undefined, { timeout: 15_000 });
     assert.doesNotMatch(await preview.innerText(), /PRIVATE_FIXTURE|["']kind["']/);
     // Same isolated account, a second read-only observer on the real HTTP
@@ -434,6 +433,36 @@ async function main() {
     assert.doesNotMatch(observed, /PRIVATE_FIXTURE|["']kind["']/);
     assert.equal(await page.evaluate(() => window.__goldenSpoken.length), 0, "Draft must not be spoken");
     replyGate.resolve();
+    await preview.waitFor({ state: "hidden", timeout: 15_000 });
+    await page.locator("article.agent-companion-chat-message.is-assistant").filter({ hasText: "Golden Flow" }).waitFor();
+    await setSidebarOpen(false);
+    await composer.waitFor({ state: "hidden" });
+
+    // Step 5: Navigate to AI 顾问, submit a sample JD, enable auto-read, send a chat prompt, and verify reply + speech
+    await page.locator('summary[aria-label="应用菜单"]').click();
+    await page.locator('nav[aria-label="切换应用"] button:has-text("AI 顾问")').click();
+
+    await page.locator('.cs-advisor-slot .advisor-job-options > summary').click();
+    const jdTitle = page.locator('.cs-advisor-slot input[placeholder*="例如：资深前端工程师"]').first();
+    await jdTitle.waitFor({ state: "visible", timeout: 10_000 });
+    await jdTitle.fill("Senior Fullstack Engineer");
+    const jdDesc = page.locator('.cs-advisor-slot textarea[placeholder*="请在此粘贴招聘 JD"]').first();
+    await jdDesc.fill("1. Lead fullstack TypeScript, React, and Node.js systems.\n2. Own automated testing and performance tuning.");
+    await page.locator('.cs-advisor-slot button:has-text("授权当前简历并开始拆解")').click();
+    await page.locator(".cs-advisor-slot").getByText("请补充可核对的项目实例。", { exact: true })
+      .first().waitFor({ state: "visible", timeout: 15_000 });
+
+    const toggle = page.locator('.cs-advisor-slot [data-testid="agent-auto-speech-toggle"]');
+    await toggle.waitFor({ state: "visible", timeout: 10_000 });
+    assert.equal(await toggle.getAttribute("aria-pressed"), "false");
+    await toggle.click();
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+
+    const chatInput = page.locator(".cs-advisor-slot textarea.agent-chat-textarea");
+    // This smoke exercises delivery and speech, not claims about unshared résumé fields.
+    await chatInput.fill("你好，打个招呼，不需要查看任何材料。");
+    await chatInput.press("Enter");
+
     await page.locator(".cs-advisor-slot .advisor-chat-msg-row.items-start")
       .getByText("Golden Flow 模型已就绪", { exact: true })
       .waitFor({ state: "visible", timeout: 15_000 });
@@ -442,7 +471,7 @@ async function main() {
       undefined,
       { timeout: 5_000 },
     );
-    await preview.waitFor({ state: "hidden", timeout: 5_000 });
+    assert.equal(await page.getByTestId("advisor-live-reply").count(), 0);
     const spokenTexts = await page.evaluate(() => window.__goldenSpoken);
     assert.match(spokenTexts[0] ?? "", /Golden Flow 模型已就绪/);
 
@@ -489,7 +518,13 @@ async function main() {
     await new Promise((resolve) => mockModelServer.close(() => resolve()));
     gateway.closeAllConnections?.();
     await new Promise((resolve) => gateway.close(() => resolve()));
-    agentChild.kill("SIGTERM");
+    if (agentChild.exitCode === null && agentChild.signalCode === null) {
+      const exited = once(agentChild, "exit");
+      const deadline = setTimeout(() => agentChild.kill("SIGKILL"), 5_000);
+      if (agentChild.connected) agentChild.disconnect();
+      else agentChild.kill("SIGTERM");
+      await exited.finally(() => clearTimeout(deadline));
+    }
     await fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 }
