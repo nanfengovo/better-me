@@ -159,6 +159,7 @@ export type AgentResponseStatus = "ready" | "fallback" | "error" | "truncated";
 /** Safe, non-secret provenance shown beside every assistant response. */
 export interface AgentMessageMeta {
   localInvestigation?: true;
+  modelReport?: import("@better-me/agent-contracts").AgentMessageMeta["modelReport"];
   provider: LlmConfig["provider"] | "antigravity";
   providerLabel: string;
   model: string;

@@ -115,6 +115,17 @@ export function normalizeReplyProvenance(meta: AgentMessageMeta): {
   };
 }
 
+function modelReportLabel(report: AgentMessageMeta["modelReport"], t: (zh: string, en: string) => string) {
+  switch (report) {
+    case "matched": return t("供应商报告一致", "Provider reported the requested model");
+    case "different": return t("供应商报告了其他模型名", "Provider reported a different model name");
+    case "conflicting": return t("供应商报告不一致", "Conflicting model reports");
+    case "invalid": return t("供应商报告无效", "Invalid provider model report");
+    case "not_reported": return t("供应商未报告模型", "No model reported");
+    case "unverified": return t("仅确认请求模型", "Requested model only");
+  }
+}
+
 function sourceLabel(source: AgentMessageMeta["source"], t: (zh: string, en: string) => string): string {
   return source === "agent-host"
     ? t("Agent Host", "Agent Host")
@@ -201,6 +212,9 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
       {observedLabel && <time className="agent-reply-observed" dateTime={safeMeta.observedAt}>{observedLabel}</time>}
   </>;
   const prominent=displayStatus!=="ready"||Boolean(safeMeta.warning);
+  const report = modelReportLabel(safeMeta.modelReport, t);
+  const reportVisible = !compact || ["different", "conflicting", "invalid"].includes(safeMeta.modelReport ?? "");
+  const reportBadge = report && <span className="agent-reply-badge agent-reply-model-report" title={report}>{report}</span>;
   return (
     <div className={`agent-reply-meta ${compact ? "is-compact" : ""} ${isDark ? "is-dark" : ""}`} aria-label={t("回复来源与状态", "Reply provenance and status")}>
       <span className={`agent-reply-badge agent-reply-provider tone-${provenance.tone}`} title={provenance.providerTitle}>
@@ -209,15 +223,18 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
       </span>
       {provenance.modelDisplay && (
         <span className="agent-reply-badge agent-reply-model" title={provenance.modelTitle}>
-          {!compact && <span className="agent-reply-badge-kicker">{t("模型", "Model")}</span>}
+          {(!compact || (report && safeMeta.modelReport !== "matched")) && (
+            <span className="agent-reply-badge-kicker">{report ? t("所选模型", "Selected model") : t("模型", "Model")}</span>
+          )}
           <span className="agent-reply-badge-label">{provenance.modelDisplay}</span>
         </span>
       )}
+      {reportVisible && reportBadge}
       {compact?<>
         {prominent&&statusBadge}
         {safeMeta.source==="browser-direct"&&sourceBadge}
         <details className="agent-reply-details"><summary>{t("执行详情","Execution details")}</summary>
-          <div className="agent-reply-detail-content">{!prominent&&statusBadge}{safeMeta.source==="agent-host"&&sourceBadge}{timingBadges}</div>
+          <div className="agent-reply-detail-content">{!reportVisible&&reportBadge}{!prominent&&statusBadge}{safeMeta.source==="agent-host"&&sourceBadge}{timingBadges}</div>
         </details>
       </>:<>{timingBadges}{sourceBadge}{statusBadge}</>}
       {safeMeta.warning && (

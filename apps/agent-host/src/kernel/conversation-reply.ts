@@ -5,11 +5,21 @@ import {
 } from "@better-me/agent-contracts";
 import type { z } from "zod";
 import { digest } from "../tasks/evidence.js";
-import type { ProviderObservation } from "../tasks/provider-observation.js";
+import { providerDispatchIdentity, type ProviderObservation } from "../tasks/provider-observation.js";
+import { nativeDispatchIdentity } from "../native-tools/dispatch-observation.js";
 import type { ConversationExecutionHost } from "./conversation-executor.js";
 import { freeChatVisualSourceHash } from "./free-chat.js";
 import { decisionSequence, type ConversationValidationTiming } from "./conversation-validation-timing.js";
 import { date, event, fail, hold } from "./kernel-helpers.js";
+
+function modelReportForReply(observation?: ProviderObservation): import("@better-me/agent-contracts").AgentMessageMeta["modelReport"] {
+  const identity = providerDispatchIdentity(observation) ?? nativeDispatchIdentity(observation?.nativeDispatch);
+  if (!identity) return observation?.nativeDispatch ? "unverified" : undefined;
+  if (identity.modelEvidence === "cli_argument") return "unverified";
+  if (identity.modelEvidence !== "protocol_reported") return identity.modelEvidence;
+  if (!identity.requestedModel || !identity.reportedModel) return "unverified";
+  return identity.reportedModel === identity.requestedModel ? "matched" : "different";
+}
 
 export async function publishConversationReply(
   id: string,
@@ -44,17 +54,13 @@ export async function publishConversationReply(
     const splitIdx = current.runtimeBinding.label.indexOf("·");
     const rawLeft = splitIdx > 0 ? current.runtimeBinding.label.slice(0, splitIdx).trim() : current.runtimeBinding.label.trim();
     const rawRight = splitIdx > 0 ? current.runtimeBinding.label.slice(splitIdx + 1).trim() : "";
-    const lowerBinding = current.runtimeBinding.label.toLowerCase();
-    const inferredProvider: "antigravity" | "gemini" | "ollama" | "openai-compatible" | "custom" =
-      isAntigravity
-        ? "antigravity"
-        : /generativelanguage\.googleapis\.com|\bgemini\b/.test(lowerBinding)
-          ? "gemini"
-          : /localhost|127\.0\.0\.1|\[::1\]|\bollama\b/.test(lowerBinding)
-            ? "ollama"
-            : /api\.openai\.com|chatgpt|\bopenai\b|deepseek|openrouter|anthropic/.test(lowerBinding)
-              ? "openai-compatible"
-              : "custom";
+    const bindingId = current.runtimeBinding.id;
+    const inferredProvider: import("@better-me/agent-contracts").AgentMessageMeta["provider"] = isAntigravity ? "antigravity"
+      : bindingId.startsWith("model:openai-compatible:") ? "openai-compatible"
+      : bindingId.startsWith("model:gemini:") ? "gemini"
+      : bindingId.startsWith("model:ollama:") || bindingId.startsWith("native-local:") ? "ollama"
+      : "custom";
+    const modelReport = fromHost ? undefined : modelReportForReply(observation);
     const effectiveDurationMs = observation?.durationMs ?? observation?.wallMs;
     const createdAt = date();
     const runTrace = current.kind === "free_chat" ? conversationRunTrace(current.events, createdAt) : undefined;
@@ -74,6 +80,7 @@ export async function publishConversationReply(
         provider: fromHost ? "custom" : inferredProvider,
         providerLabel: fromHost ? "Agent Host" : rawRight ? rawLeft : current.runtimeBinding.label,
         model: fromHost ? "Agent Host" : observation?.executionSummary?.model ?? (rawRight || current.runtimeBinding.label),
+        ...(modelReport ? { modelReport } : {}),
         source: "agent-host",
         status: "ready",
         observedAt: date(),

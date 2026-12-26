@@ -274,6 +274,9 @@ export const AgentMessageMetaSchema = z.object({
   // Local source-derived replies are display history, never implicit future model input.
   localInvestigation: z.literal(true).optional(),
   provider:z.enum(["openai-compatible","gemini","ollama","antigravity","custom"]), providerLabel:z.string().optional(), model:z.string().min(1),
+  // Describe the relationship only. Protocol labels, slot IDs and provider
+  // session information are never copied into the persisted transcript.
+  modelReport:z.enum(["matched","different","conflicting","invalid","not_reported","unverified"]).optional(),
   source:z.enum(["agent-host","browser-direct"]), status:z.enum(["ready","fallback","error","truncated"]),
   completeness:z.enum(["complete","partial","truncated","empty"]).optional(), observedAt:z.string().datetime().optional(), finishReason:z.string().optional(), warning:z.string().optional(),
   taskId:z.string().regex(/^ct_[a-f0-9]{32}$/).optional(),

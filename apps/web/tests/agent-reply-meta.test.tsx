@@ -49,6 +49,29 @@ test("a loopback relay does not prove the model runs locally or uses Ollama", ()
   assert.equal(normalizeReplyProvenance({ ...meta, providerLabel: "https://api.openai.com.example.invalid" }).providerDisplay, "api.openai.com.example.invalid");
 });
 
+test("provider evidence qualifies the selected model without replacing the answer status", async () => {
+  dom.document.body.innerHTML = '<main id="fixture"></main>';
+  const root = createRoot(dom.document.getElementById("fixture")!);
+  for (const [modelReport, expected] of [
+    ["matched", "供应商报告一致"], ["different", "供应商报告了其他模型名"],
+    ["conflicting", "供应商报告不一致"], ["not_reported", "供应商未报告模型"],
+    ["invalid", "供应商报告无效"], ["unverified", "仅确认请求模型"],
+  ] as const) {
+    const meta: AgentMessageMeta = {
+      provider: "openai-compatible", providerLabel: "Synthetic", model: "my-model", modelReport,
+      source: "agent-host", status: "ready", observedAt: "2026-12-26T00:00:00.000Z",
+    };
+    await act(async () => {
+      root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "dark" } }, h(AgentReplyMeta, { meta, compact: true })));
+    });
+    const view = dom.document.querySelector(".agent-reply-meta")!;
+    assert.ok(view.textContent?.includes(expected), modelReport);
+    assert.ok(view.textContent?.includes("my-model"));
+    assert.ok(view.textContent?.includes("回复完成"));
+  }
+  await act(async () => root.unmount());
+});
+
 test("AgentReplyMeta exposes provider, model, source, status and fallback reason in readable text", async () => {
   dom.document.body.innerHTML = '<main id="fixture"></main>';
   const root = createRoot(dom.document.getElementById("fixture")!);
