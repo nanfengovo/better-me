@@ -47,11 +47,24 @@ test("real Host kernel natural source-free task goes through native-local only a
   assert.equal(calls,0);
   const task=await create("Tell me a simple fictional example.","good");
   const selected=await resolve(runtime,session,task,async()=>{});
-  await kernel.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:binding,consent:true},selected,session);
+  const dispatch=selected.reasoner;
+  assert.ok(dispatch);
+  const receipts:ReturnType<typeof nativeDispatchIdentity>[]=[];
+  const observed:typeof dispatch=async(...args)=>{
+   const output=await dispatch(...args);
+   receipts.push(nativeDispatchIdentity(providerObservation(output)?.nativeDispatch));
+   return output;
+  };
+  await kernel.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:binding,consent:true},{...selected,reasoner:observed},session);
   let done=FreeChatTaskSchema.parse(await kernel.readTask(task.id));
   for(let i=0;i<300&&done.status==="running";i++){await new Promise(r=>setTimeout(r,10));done=FreeChatTaskSchema.parse(await kernel.readTask(task.id));}
   assert.equal(done.status,"awaiting_answer",JSON.stringify({error:done.error,modelCalls:done.usage.modelCalls,toolCalls:done.usage.toolCalls,calls,events:done.events.map(e=>({kind:e.kind,stage:e.trace?.outcome}))}));assert.equal(done.usage.modelCalls,1);assert.equal(done.usage.toolCalls,0);assert.equal(calls,1);
   assert.equal(done.reply?.content,"A concise fictional explanation.");
+  assert.equal(receipts.length,1);
+  assert.equal(receipts[0]?.executorId,"codex");
+  assert.equal(receipts[0]?.reportedModel,model);
+  assert.equal(receipts[0]?.verifiedLocal,true);
+  assert.equal(done.reply?.meta?.modelReport,"matched");
   selected.release?.();
   const message={id:"u2",role:"user" as const,content:"Explain the fictional example in one more sentence."};
   const projected={...done,conversation:{...done.conversation,messages:[...done.conversation.messages,message]}};
