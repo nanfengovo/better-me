@@ -110,8 +110,12 @@ test("desktop runtime server wires BUILTIN_RUNTIME_DEFINITIONS (without echo), p
   // Desktop Electron security hardening assertions
   assert.match(desktopServer, /sandboxMode:\s*"auto"/);
   assert.doesNotMatch(desktopServer, /sandboxMode:\s*"disabled"/);
-  assert.match(packagedSrc, /DYLD_\.\*/);
-  assert.match(packagedSrc, /LD_PRELOAD/);
+  assert.match(packagedSrc, /packagedRuntimeEnv\(process\.env, process\.resourcesPath\)/);
+  const { sanitizePackagedRuntimeEnv } = await import("../src/main/packaged-runtime-env.js");
+  assert.deepEqual(sanitizePackagedRuntimeEnv({
+    DYLD_INSERT_LIBRARIES: "fixture", DYLD_LIBRARY_PATH: "fixture", LD_PRELOAD: "fixture",
+    ESBUILD_BINARY_PATH: "fixture", LANG: "en",
+  }), { LANG: "en" });
   assert.match(packagedSrc, /\.\.\/preload\/hud\.cjs/);
   assert.match(mainIndexSrc, /\.\.\/preload\/hud\.cjs/);
 
