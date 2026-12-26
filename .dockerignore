@@ -8,6 +8,7 @@
 !pnpm-workspace.yaml
 !turbo.json
 !tsconfig.base.json
+!vendor/better-me-ui/better-me-ui-0.1.0-alpha.1-c37d95b.tgz
 
 !config/geography/countries.json
 !config/sources/catalog.json

@@ -1,0 +1,51 @@
+{
+  "package": "@better-me/ui",
+  "version": "0.1.0-alpha.1",
+  "repository": "https://github.com/nanfengovo/better-me-ui",
+  "sourceCommit": "c37d95b6c58d93f5aa271194a5905bd2fbb707cf",
+  "sourceTree": "de4763d99e469c9eb0ec8d810e0501e0dce985e1",
+  "sourceReleaseManifestSha256": "5592a66bdfd62c9ca99ec515975f3ac6594ede80f3718c49918599b0e5b8cbb9",
+  "tarball": "better-me-ui-0.1.0-alpha.1-c37d95b.tgz",
+  "sha256": "5f3762b46eede2a9dee2e90f917eb87c10f82c9ec1b808edc5adbdb2d18805d0",
+  "license": "Apache-2.0",
+  "build": {
+    "node": "26.7.0",
+    "pnpm": "11.9.0",
+    "steps": [
+      "git archive <sourceCommit> | tar -xf -",
+      "pnpm install --offline --frozen-lockfile --ignore-scripts",
+      "pnpm run check:release",
+      "pnpm run typecheck",
+      "pnpm test",
+      "pnpm pack --pack-destination .pack"
+    ]
+  },
+  "ci": {
+    "run": "https://github.com/nanfengovo/better-me-ui/actions/runs/51867113527",
+    "exactCommit": "c37d95b6c58d93f5aa271194a5905bd2fbb707cf",
+    "jobsPassed": 12
+  },
+  "rollback": {
+    "package": "@better-me/ui",
+    "version": "0.1.0-alpha.0",
+    "repository": "https://github.com/nanfengovo/better-me-ui",
+    "sourceCommit": "c59652a2573eb435013d304ebb6f463f94154da9",
+    "sourceTree": "0961b9c2a23cfb87f8acbc940e451741c44e7fda",
+    "sourceReleaseManifestSha256": "a68926048f9bee1ce6f1f9b3d61e466f2bbd895d1a09c3f9ca8c7031c2abbb0f",
+    "tarball": "better-me-ui-0.1.0-alpha.0-c59652a.tgz",
+    "sha256": "8eb22156dbe38cc424aa58f3e1ade637e1dd845b5e9990c0d6244af16d04a4d9",
+    "license": "Apache-2.0",
+    "build": {
+      "node": "26.7.0",
+      "pnpm": "11.9.0",
+      "steps": [
+        "git archive <sourceCommit> | tar -xf -",
+        "pnpm install --offline --frozen-lockfile --ignore-scripts",
+        "pnpm run check:release",
+        "pnpm run typecheck",
+        "pnpm test",
+        "pnpm pack --pack-destination .pack"
+      ]
+    }
+  }
+}

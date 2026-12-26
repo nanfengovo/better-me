@@ -14,6 +14,7 @@ RUN apt-get update \
 RUN npm install --global pnpm@11.9.0
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
+COPY vendor/better-me-ui/better-me-ui-0.1.0-alpha.1-c37d95b.tgz ./vendor/better-me-ui/
 COPY apps/web/package.json ./apps/web/package.json
 COPY apps/job-service/package.json ./apps/job-service/package.json
 COPY apps/agent-host/package.json ./apps/agent-host/package.json
