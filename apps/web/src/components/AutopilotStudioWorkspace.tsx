@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, startTransition, useEffect, useRef, useState } from "react";
 import type { FactBase, ProjectedResume, LlmConfig } from "@better-me/core";
 import useSWR from "swr";
 import type { InstalledMicroApp } from "../lib/micro-app-registry";
@@ -15,6 +15,7 @@ import {
 import {
   Play,
   Pause,
+  Palette,
   SkipForward,
   SkipBack,
   Terminal,
@@ -53,6 +54,7 @@ export {
 };
 
 const EMPTY_OPPORTUNITIES: Opportunity[] = [];
+const DesignStudio = lazy(() => import("./design-studio/DesignStudio").then(m => ({default:m.DesignStudio})));
 
 export type AutopilotStudioWorkspaceProps = {
   active?: boolean;
@@ -72,7 +74,10 @@ export type AutopilotStudioWorkspaceProps = {
 };
 
 export function AutopilotStudioWorkspace(props: AutopilotStudioWorkspaceProps) {
-  const active = props.active ?? true;
+  const [designStudioOpen,setDesignStudioOpen]=useState(false);
+  const workspaceActive=props.active??true;
+  const active = workspaceActive&&!designStudioOpen;
+  const {t}=useUiPreferences();
   const ownerId = currentPrincipal()?.id;
   const libraryKey = ownerId ? ["studio:opportunity-library", ownerId] : "studio:opportunity-library";
   // Retain the current owner's snapshot while hidden instead of toggling
@@ -109,8 +114,11 @@ export function AutopilotStudioWorkspace(props: AutopilotStudioWorkspaceProps) {
   }, [active, mutate, mutateTelemetry]);
   const jobs = libraryState?.library?.jobs ?? EMPTY_OPPORTUNITIES;
   return (
+    <>
+    <div style={{display:designStudioOpen?"none":"contents"}} hidden={designStudioOpen}>
     <AutopilotWorkbenchPrototype
       {...props}
+      onOpenDesignStudio={()=>setDesignStudioOpen(true)}
       active={active}
       opportunities={jobs}
       loadingOpportunities={!libraryState}
@@ -118,6 +126,9 @@ export function AutopilotStudioWorkspace(props: AutopilotStudioWorkspaceProps) {
       kernelTelemetry={kernelTelemetry}
       onRefreshOpportunities={active ? () => { void mutate(); void mutateTelemetry(); } : undefined}
     />
+    </div>
+    {designStudioOpen&&<Suspense fallback={<div role="status">{t("正在打开设计工作室…","Opening Design Studio…")}</div>}><DesignStudio active={workspaceActive} onClose={()=>setDesignStudioOpen(false)}/></Suspense>}
+    </>
   );
 }
 
@@ -134,6 +145,7 @@ export function AutopilotWorkbenchPrototype({
   opportunityError = "",
   kernelTelemetry = EMPTY_AUTOPILOT_TELEMETRY,
   onRefreshOpportunities,
+  onOpenDesignStudio,
   onOpenMicroApp,
   onOpenOpportunity,
   onOpenOpportunitySources,
@@ -147,6 +159,7 @@ export function AutopilotWorkbenchPrototype({
   opportunityError?: string;
   kernelTelemetry?: AutopilotKernelTelemetry;
   onRefreshOpportunities?: () => void;
+  onOpenDesignStudio?: () => void;
 }) {
   const { locale, theme, setTheme, t } = useUiPreferences();
   const isHappyDom = typeof navigator !== "undefined" && /HappyDOM/i.test(navigator.userAgent || "");
@@ -277,6 +290,7 @@ export function AutopilotWorkbenchPrototype({
               <RotateCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             </button>
           )}
+          {onOpenDesignStudio&&<button type="button" data-testid="open-design-studio" aria-label={t("打开设计工作室","Open Design Studio")} title={t("浏览组件、编辑设计主题","Browse components and edit design themes")} onClick={onOpenDesignStudio} className="studio-header-btn h-9 px-3 rounded-full border flex items-center gap-1.5 font-sans text-[11.5px] font-semibold whitespace-nowrap shrink-0"><Palette className="w-3.5 h-3.5"/><span>{t("设计","Design Studio")}</span></button>}
           <button type="button" onClick={() => openSystemSettings("tools")} className="studio-header-btn h-9 px-3 rounded-full border flex items-center gap-1.5 font-sans text-[11.5px] font-semibold whitespace-nowrap shrink-0 backdrop-blur-md" title={t("在系统设置中配置模型与工具", "Configure models and tools in System settings")}>
             <Sliders className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             <span>{t("设置", "Settings")}</span>

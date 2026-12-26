@@ -107,6 +107,19 @@
 .a4-sheet { box-shadow:0 8px 36px #33472812,0 1px 5px #32442a12; }
 .studio-footer { display:flex; justify-content:space-between; flex-shrink:0; padding:12px 76px 12px 32px; font-size:9px; color:#97a28b; letter-spacing:.02em; }
 .studio-footer span { display:flex; gap:5px; align-items:center; }
+/* The width of the workspace can be far smaller than the viewport when the
+   Agent companion is expanded. Preserve a one-line status and keep the
+   existing right-hand reserve for the floating companion/HUD. */
+.studio-footer { container: studio-status / inline-size; min-width:0; flex-wrap:nowrap; }
+.studio-footer > .studio-footer-status,
+.studio-footer > .studio-footer-hint { min-width:0; flex:0 1 auto; white-space:nowrap; overflow:hidden; }
+.studio-footer > .studio-footer-status > svg { flex:none; }
+.studio-footer .studio-footer-copy { display:block; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.studio-footer .studio-footer-copy .bm-undo-feedback { display:inline; }
+@container studio-status (max-width: 420px) {
+  .studio-footer > .studio-footer-hint { display:none; }
+  .studio-footer > .studio-footer-status { flex:1 1 auto; }
+}
 .formatted-field { border:1px solid #dfe5d7; border-radius:7px; background:#fffefb; overflow:hidden; transition:border-color 150ms cubic-bezier(.23,1,.32,1); }
 .formatted-field:focus-within { border-color:#8daa7e; box-shadow:0 0 0 2px #a6bf8915; }
 .formatted-field textarea { display:block; width:100%; resize:vertical; padding:9px 10px; min-height:34px; border:0; outline:0; background:#fffefb; font-size:12px; line-height:1.8; color:#455342; }

@@ -31,7 +31,7 @@ test("all four workspace palettes have readable light and dark surfaces", () => 
   for (const theme of WORKSPACE_THEMES) {
     for (const mode of ["light", "dark"] as const) {
       const colors = theme[mode];
-      for (const [foreground, background] of [["text", "surface"], ["textSecondary", "surface"], ["onAction", "action"], ["railText", "rail"]] as const) {
+      for (const [foreground, background] of [["text", "surface"], ["textSecondary", "surface"], ["onAction", "action"], ["onAction", "actionHover"], ["railText", "rail"]] as const) {
         assert.ok(contrast(colors[foreground], colors[background]) >= 4.5, `${theme.id}/${mode}: ${foreground}/${background}`);
       }
       assert.ok(contrast(colors.textMuted, colors.surface) >= 3, `${theme.id}/${mode}: muted text`);

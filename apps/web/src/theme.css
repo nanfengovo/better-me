@@ -70,7 +70,7 @@
     --ui-accent: #7dd3fc;
     --ui-accent-soft: #142e46;
     --ui-action: #1864d9;
-    --ui-action-hover: #2574eb;
+    --ui-action-hover: #2471e5;
     --ui-on-action: #ffffff;
     --ui-focus: #53cdef;
     --ui-warning: #ffd27d;
@@ -353,6 +353,11 @@ html .ai-config-modal .ai-config-privacy { margin-top:14px; padding:2px 2px 0; b
 .ai-config-modal .ai-config-body p { line-height:1.65; }
 .ai-config-modal button { min-height:36px; }
 .ai-config-modal button[aria-pressed] { min-height:42px; }
+.ai-config-modal [aria-label="已保存连接"] button,
+.ai-config-modal [aria-label="Saved connections"] button { border-color:var(--ui-border); color:var(--ui-text); background:var(--ui-surface-soft); }
+.ai-config-modal [aria-label="已保存连接"] button small,
+.ai-config-modal [aria-label="Saved connections"] button small { color:var(--ui-text-muted); }
+
 .ai-config-modal .ai-config-body button[aria-pressed=true] { background:var(--color-accent-soft); color:var(--ui-text); border-color:var(--color-accent); }
 .ai-config-modal :is(button,a,input,select):focus-visible { outline:2px solid var(--color-accent); outline-offset:3px; }
 .ai-config-modal .ai-config-connection-card {
