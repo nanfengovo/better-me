@@ -1,4 +1,4 @@
-import type { Experience, FactBase, FactClaim, Locale, LocalizedString, ResumeView } from "@better-me/core";
+import type { Experience, FactBase, FactClaim, Locale, LocalizedString, ProjectedClaim, ProjectedResume, ResumeView } from "@better-me/core";
 
 export interface EvidenceClaimNode {
   claimId: string;
@@ -46,7 +46,8 @@ export interface SkillEvidenceGraph {
   verifiedMetrics: number;
 }
 
-function pick(loc: LocalizedString | undefined, locale: Locale): string {
+function pick(loc: LocalizedString | string | undefined, locale: Locale): string {
+  if (typeof loc === "string") return loc;
   if (!loc) return "";
   return locale === "en" ? loc.en?.trim() || loc.zh : loc.zh || loc.en?.trim() || "";
 }
@@ -79,10 +80,10 @@ function shortKeycap(name: string): string {
   return clean.slice(0, 6);
 }
 
-function claimMentionsSkill(claim: FactClaim, skillLower: string): boolean {
+function claimMentionsSkill(claim: FactClaim | ProjectedClaim, skillLower: string): boolean {
   if (claim.tags.some((t) => t.trim().toLowerCase() === skillLower)) return true;
-  const hay = `${claim.text.zh} ${claim.text.en ?? ""}`.toLowerCase();
-  return hay.includes(skillLower);
+  const text = typeof claim.text === "string" ? claim.text : `${claim.text.zh} ${claim.text.en ?? ""}`;
+  return text.toLowerCase().includes(skillLower);
 }
 
 /**
@@ -90,8 +91,17 @@ function claimMentionsSkill(claim: FactClaim, skillLower: string): boolean {
  * Every skill traces back to concrete experiences, verified metrics, and active resume inclusion state.
  */
 export function buildSkillEvidenceGraph(factBase: FactBase, view: ResumeView, locale: Locale): SkillEvidenceGraph {
+  return buildGraph(factBase, locale, view);
+}
+
+/** Public exports must index only the already selected, localized, public facts. */
+export function buildProjectedSkillEvidenceGraph(resume: ProjectedResume): SkillEvidenceGraph {
+  return buildGraph(resume, resume.locale);
+}
+
+function buildGraph(factBase: FactBase | ProjectedResume, locale: Locale, view?: ResumeView): SkillEvidenceGraph {
   const timeline: LinkedExperienceEvidence[] = factBase.experiences.map((exp) => {
-    const expIncluded = isExperienceIncluded(view, exp.id);
+    const expIncluded = !view || isExperienceIncluded(view, exp.id);
     return {
       experienceId: exp.id,
       type: exp.type,
@@ -106,7 +116,7 @@ export function buildSkillEvidenceGraph(factBase: FactBase, view: ResumeView, lo
         text: pick(claim.text, locale),
         kind: claim.kind,
         tags: claim.tags,
-        includedInResume: isClaimIncluded(view, exp.id, claim.id),
+        includedInResume: !view || isClaimIncluded(view, exp.id, claim.id),
         metric: claim.metric
           ? {
               value: claim.metric.value,

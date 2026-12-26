@@ -479,8 +479,7 @@ export function useResumeDocumentController(params: UseResumeDocumentControllerP
     const current = docRef.current;
     const view = current?.resumeViews.find(item => item.id === current.activeResumeId) ?? current?.resumeViews[0];
     if (!current || !view) return;
-    const facts = resolveResumeFactBase(current.factBase, view);
-    const jsonResume = factBaseToJsonResume(facts, view.locale);
+    const jsonResume = factBaseToJsonResume(current.factBase, view.locale, view);
     downloadJson(`${JSON.stringify(jsonResume, null, 2)}\n`, `resume-jsonresume-${new Date().toISOString().slice(0, 10)}.json`);
     setIsMenuOpen(false);
   }, [docRef, setIsMenuOpen]);

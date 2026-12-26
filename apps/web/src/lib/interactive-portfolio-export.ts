@@ -1,5 +1,5 @@
-import { projectResume, type FactBase, type Locale, type ResumeView } from "@better-me/core";
-import { buildSkillEvidenceGraph } from "./skill-evidence-graph";
+import { isResumeSectionVisible, projectResume, type FactBase, type Locale, type ResumeView } from "@better-me/core";
+import { buildProjectedSkillEvidenceGraph } from "./skill-evidence-graph";
 import { extractPortfolioShowcaseItems, getSnapshotForUrl, type PortfolioSnapshotRecord } from "./portfolio-links";
 
 export interface InteractivePortfolioExportOptions {
@@ -72,36 +72,21 @@ export function exportInteractivePortfolioHtml({
   const locale = explicitLocale ?? view.locale ?? "zh";
   const isEn = locale === "en";
   const projected = projectResume(factBase, { ...view, locale });
-  const graph = buildSkillEvidenceGraph(factBase, { ...view, locale }, locale);
-
-  const visibleTimeline = graph.timeline
-    .filter((exp) => exp.includedInResume)
-    .map((exp) => ({
-      ...exp,
-      claims: exp.claims
-        .filter((c) => c.includedInResume)
-        .map((c) => ({
-          claimId: c.claimId,
-          text: c.text,
-          verifiedMetric: c.metric?.confirmed
-            ? `${c.metric.value}${c.metric.unit}${c.metric.baseline ? ` (${c.metric.baseline})` : ""}`
-            : undefined,
-        })),
-    }));
-
-  const visibleSkills = graph.skills
-    .map((s) => ({
-      id: s.id,
-      name: s.name,
-      experienceIds: s.experiences.filter((e) => e.includedInResume).map((e) => e.experienceId),
-      claimCount: s.experiences
-        .filter((e) => e.includedInResume)
-        .reduce((sum, e) => sum + e.claims.filter((c) => c.includedInResume).length, 0),
-      verifiedMetricCount: s.experiences
-        .filter((e) => e.includedInResume)
-        .reduce((sum, e) => sum + e.claims.filter((c) => c.includedInResume && c.metric?.confirmed).length, 0),
-    }))
-    .filter((s) => s.experienceIds.length > 0);
+  const graph = buildProjectedSkillEvidenceGraph(projected);
+  const visibleTimeline = graph.timeline.map(({ experienceId, org, title, period, claims }) => ({
+    experienceId, org, title, period,
+    claims: claims.map(({ claimId, text, metric }) => ({
+      claimId, text,
+      verifiedMetric: metric?.confirmed
+        ? `${metric.value}${metric.unit}${metric.baseline ? ` (${metric.baseline})` : ""}`
+        : undefined,
+    })),
+  }));
+  const visibleSkills = isResumeSectionVisible(view, "skills") ? graph.skills
+    .filter((s) => s.experiences.length > 0)
+    .map(({ id, name, experiences, claimCount, verifiedMetricCount }) => ({
+      id, name, experienceIds: experiences.map((e) => e.experienceId), claimCount, verifiedMetricCount,
+    })) : [];
 
   const contactBits = [
     projected.profile.location,

@@ -99,8 +99,7 @@ test("stabilizeSyncedResumeViews preserves unchanged reference and detects chang
   }
 });
 
-test("useResumeDocumentController clears docUndo across full document replacements and records restore source for backups", async () => {
-  let currentDoc = createInitialDocument();
+async function mountDocumentController(currentDoc = createInitialDocument()) {
   const docRef = { current: currentDoc as BetterMeDocument | null };
   const replaceCalls: Array<{ doc: BetterMeDocument; label: string; source?: "import" | "restore" }> = [];
   let controller!: ReturnType<typeof useResumeDocumentController>;
@@ -151,60 +150,91 @@ test("useResumeDocumentController clears docUndo across full document replacemen
     root!.render(h(Harness));
   });
 
+  return { get controller() { return controller; }, get currentDoc() { return currentDoc; }, replaceCalls };
+}
+
+test("JSON Resume download uses the active edition and its visibility rules", async (t) => {
+  const doc = createInitialDocument();
+  const facts = structuredClone(doc.factBase);
+  facts.profile.displayName = { zh: "PUBLIC_EDITION" };
+  facts.profile.email = "hidden@example.invalid";
+  facts.profile.phone = "000-12345678";
+  const active = { ...createDefaultResumeView(facts), id: "public", isolatedFactBase: facts,
+    profileVisibility: { email: false, phone: false }, experienceSelection: "selected" as const,
+    includedExperienceIds: [facts.experiences[0]!.id] };
+  doc.resumeViews.push(active);
+  doc.activeResumeId = active.id;
+  const { controller } = await mountDocumentController(doc);
+  const downloads: Blob[] = [];
+  t.mock.method(URL, "createObjectURL", (blob: Blob) => { downloads.push(blob); return "blob:fixture"; });
+  t.mock.method(dom.HTMLAnchorElement.prototype, "click", () => {});
+  controller.handleExportJsonResume();
+  assert.equal(downloads.length, 1);
+  const download = JSON.parse(await downloads[0]!.text());
+  assert.equal(download.basics.name, "PUBLIC_EDITION");
+  assert.equal(download.basics.email, undefined);
+  assert.equal(download.basics.phone, undefined);
+  assert.equal(download.work.length, 1);
+  assert.equal(download.projects?.length ?? 0, 0);
+});
+
+test("useResumeDocumentController clears docUndo across full document replacements and records restore source for backups", async () => {
+  const fixture = await mountDocumentController();
+  const { replaceCalls } = fixture;
   const editedDoc: BetterMeDocument = {
-    ...currentDoc,
+    ...fixture.currentDoc,
     factBase: {
-      ...currentDoc.factBase,
-      profile: { ...currentDoc.factBase.profile, displayName: { zh: "修改前姓名", en: "Before Import" } },
+      ...fixture.currentDoc.factBase,
+      profile: { ...fixture.currentDoc.factBase.profile, displayName: { zh: "修改前姓名", en: "Before Import" } },
     },
   };
   await act(async () => {
-    controller.edit(editedDoc);
+    fixture.controller.edit(editedDoc);
   });
 
   // 1. Importing a new resume replaces the document and clears stale undo history from the previous documentId
-  const importedFacts = structuredClone(currentDoc.factBase);
+  const importedFacts = structuredClone(fixture.currentDoc.factBase);
   importedFacts.profile.displayName = { zh: "新导入候选人", en: "Imported Candidate" };
   await act(async () => {
-    await controller.handleImportResumeSuccess(importedFacts, "raw", "candidate.pdf");
+    await fixture.controller.handleImportResumeSuccess(importedFacts, "raw", "candidate.pdf");
   });
-  assert.equal(controller.undoCurrent(), false, "undo stack must be cleared after handleImportResumeSuccess");
+  assert.equal(fixture.controller.undoCurrent(), false, "undo stack must be cleared after handleImportResumeSuccess");
 
   // 2. Restoring a BetterMe JSON backup clears undo and tags version source as 'restore' (not 'import')
   await act(async () => {
-    controller.edit({
-      ...currentDoc,
+    fixture.controller.edit({
+      ...fixture.currentDoc,
       factBase: {
-        ...currentDoc.factBase,
-        profile: { ...currentDoc.factBase.profile, email: "temp@example.org" },
+        ...fixture.currentDoc.factBase,
+        profile: { ...fixture.currentDoc.factBase.profile, email: "temp@example.org" },
       },
     });
   });
   const backupJson = exportDocumentJson(createInitialDocument());
   const backupFile = new File([backupJson], "backup.json", { type: "application/json" });
   await act(async () => {
-    controller.handleFileSelected({
+    fixture.controller.handleFileSelected({
       target: { files: [backupFile], value: "backup.json" },
     } as unknown as React.ChangeEvent<HTMLInputElement>);
     for (let i = 0; i < 8; i++) await nextTurn();
   });
   assert.equal(replaceCalls.at(-1)?.source, "restore", "BetterMe backup restore must use 'restore' history kind");
-  assert.equal(controller.undoCurrent(), false, "undo stack must be cleared after backup file restore");
+  assert.equal(fixture.controller.undoCurrent(), false, "undo stack must be cleared after backup file restore");
 
   // 3. resetDemo also clears undo stack
   await act(async () => {
-    controller.edit({
-      ...currentDoc,
+    fixture.controller.edit({
+      ...fixture.currentDoc,
       factBase: {
-        ...currentDoc.factBase,
-        profile: { ...currentDoc.factBase.profile, email: "before-reset@example.org" },
+        ...fixture.currentDoc.factBase,
+        profile: { ...fixture.currentDoc.factBase.profile, email: "before-reset@example.org" },
       },
     });
   });
   await act(async () => {
-    await controller.resetDemo();
+    await fixture.controller.resetDemo();
   });
-  assert.equal(controller.undoCurrent(), false, "undo stack must be cleared after resetDemo");
+  assert.equal(fixture.controller.undoCurrent(), false, "undo stack must be cleared after resetDemo");
 });
 
 test("compileAndVerifyRefactorPlan preserves isolatedFactBase on tailored views and VersionHistoryPanel projects isolated facts", async () => {

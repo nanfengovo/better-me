@@ -79,3 +79,37 @@ test("exportInteractivePortfolioHtml builds self-contained dual-mode HTML, redac
   assert.equal(/<script[^>]+src=/i.test(html), false);
   assert.equal(/fonts\.googleapis\.com/i.test(html), false);
 });
+
+test("portfolio HTML, embedded search data and skill links use only the public projection", () => {
+  const base = createDemoFactBase();
+  base.experiences[0]!.org = { zh: "OTHER_EDITION" };
+  const facts = createDemoFactBase();
+  const work = facts.experiences[0]!;
+  work.org = { zh: "PUBLIC_WORK" };
+  work.techStack = ["PublicTech"];
+  const sample = work.claims[0]!;
+  work.claims = [
+    { ...sample, id: "public", kind: "action", text: { zh: "PUBLIC_DETAIL" }, metric: undefined, tags: ["PublicTag"] },
+    { ...sample, id: "pitfall", kind: "pitfall", text: { zh: "PRIVATE_REVIEW" }, tags: ["PrivateSkill"] },
+    { ...sample, id: "interview", kind: "interview", text: { zh: "PRIVATE_INTERVIEW" }, tags: [] },
+    { ...sample, id: "pending", text: { zh: "UNCONFIRMED_777%" }, metric: { value: 777, unit: "%", confirmed: false }, tags: ["PendingTag"] },
+    { ...sample, id: "excluded", kind: "action", text: { zh: "EXCLUDED_LINE" }, metric: undefined, tags: ["ExcludedTag"] },
+  ];
+  facts.experiences[1]!.techStack = ["ExcludedTech"];
+  const view = createDefaultResumeView(base);
+  view.isolatedFactBase = facts;
+  view.experienceSelection = "selected";
+  view.includedExperienceIds = [work.id];
+  view.claimSelection = "selected";
+  view.includedClaimIds = ["public", "pitfall", "interview", "pending"];
+  const html = exportInteractivePortfolioHtml({ factBase: base, view });
+  assert.doesNotMatch(html, /OTHER_EDITION|PRIVATE_|UNCONFIRMED_|PrivateSkill|PendingTag|EXCLUDED_LINE|ExcludedTag|ExcludedTech/);
+  const [body, script] = html.split("const DATA = ");
+  for (const part of [body!, script!]) {
+    assert.match(part, /PUBLIC_WORK/);
+    assert.match(part, /PUBLIC_DETAIL/);
+    assert.match(part, /PublicTag/);
+  }
+  view.sectionVisibility = { experience: false };
+  assert.doesNotMatch(exportInteractivePortfolioHtml({ factBase: base, view }), /PUBLIC_WORK|PUBLIC_DETAIL|PublicTag|PublicTech/);
+});
