@@ -1,3 +1,7 @@
+import {createGeminiLocalConnect,nativeLocalRelayHandler,type NativeLocalRelayPlan,type LocalRelayOptions} from "./local-ollama-relay.js";
+import {claudeRelayHandler,claudeRelayTarget,type ClaudeRelayPlan} from "./claude-public-relay.js";
+import {codexRelayHandler,type CodexRelayPlan} from "./codex-public-relay.js";
+import {recordNativeProcessStop,nativeProcessStopReceipt} from "./dispatch-observation.js";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -14,8 +18,15 @@ export class NativeToolError extends Error {
 }
 export type NativeProcessInput = {
   command: string; args: string[]; directory: string; environment?: Record<string, string>;
-  hosts: string[]; stdin?: string; signal?: AbortSignal; timeoutMs?: number;
+  hosts: string[]; codexRelay?: CodexRelayPlan; claudeRelay?: ClaudeRelayPlan; localRelay?:NativeLocalRelayPlan; stdin?: string; signal?: AbortSignal; timeoutMs?: number;
   onOutput?: (chunk: string) => void;
+  /** Trusted decoder progress only. Raw stdout/stderr does not keep an inference alive. */
+  noProgressTimeoutMs?: number;
+  /** Optional extended window before the first accepted content progress (e.g. non-streaming reasoning CLIs). */
+  firstProgressTimeoutMs?: number;
+  /** Optional predicate distinguishing content/reasoning frames from early lifecycle frames like `step_started`. */
+  hasContentProgress?: () => boolean;
+  progressVersion?: () => number;
   /** Device login only: parsed in memory, never returned as diagnostics. */
   onControlOutput?: (chunk: string) => void;
   /** Trusted login adapter only. No HTTP caller can set sandbox capabilities. */
@@ -169,6 +180,7 @@ async function providerProxy(
   connector?: ProviderConnector,
   resolveUpstreamProxy?: UpstreamProxyResolver,
   idleTimeoutMs = 120_000,
+  relay?: CodexRelayPlan, signal?: AbortSignal, relayCa?: string, claudeRelay?: ClaudeRelayPlan, localRelay?:NativeLocalRelayPlan,localRelayFixture?:LocalRelayOptions["fixture"],
 ) {
   const token = randomBytes(32).toString("hex");
   const authorization = `Basic ${Buffer.from(`betterme:${token}`).toString("base64")}`;
@@ -176,11 +188,60 @@ async function providerProxy(
   const sockets = new Set<net.Socket>();
   let closed = false;
   let blockedByNonPublicAddress = false;
-  const server = http.createServer((_req, res) => { res.writeHead(403); res.end(); });
+  let connectRequested=false,tunnelEstablished=false,connectionFailed=false;
+  const relayConnect=async(relaySignal:AbortSignal):Promise<net.Socket>=>{
+    const host=claudeRelay?claudeRelayTarget(claudeRelay.provider,claudeRelay.model).host:"api.openai.com";
+    const check=()=>{if(closed||relaySignal.aborted||signal?.aborted)throw new NativeToolError("cancelled");};
+    check();connectRequested=true;
+    let socket:net.Socket|undefined;
+    try{
+      if(connector)socket=await connector(host);
+      else{
+        const upstreamProxy=await resolveUpstreamProxy?.().catch(()=>undefined);
+        check();
+        if(upstreamProxy){
+          const tunneled=await connectViaUpstreamHttpProxy(upstreamProxy,host,443);
+          socket=tunneled.socket;
+          if(tunneled.head.length)throw new NativeToolError("network_proxy_blocked");
+        }else{
+          const addresses=await dns.lookup(host,{all:true});
+          check();
+          if(!addresses.length||addresses.some(item=>!isPublicProviderAddress(item.address))){blockedByNonPublicAddress=true;throw new NativeToolError("network_proxy_blocked");}
+          socket=net.connect({host:addresses[0]!.address,port:443});
+        }
+      }
+      const connected=socket;
+      sockets.add(connected);connected.once("close",()=>sockets.delete(connected));
+      connected.on("error",()=>connected.destroy());
+      connected.setTimeout(idleTimeoutMs,()=>connected.destroy());
+      check();
+      if(connected.connecting)await new Promise<void>((resolve,reject)=>{
+        const cleanup=()=>{connected.removeListener("connect",ready);connected.removeListener("error",failed);connected.removeListener("close",failed);relaySignal.removeEventListener("abort",cancel);};
+        const ready=()=>{cleanup();resolve();};
+        const failed=()=>{cleanup();reject(new NativeToolError("network_proxy_blocked"));};
+        const cancel=()=>{cleanup();connected.destroy();reject(new NativeToolError("cancelled"));};
+        connected.once("connect",ready);connected.once("error",failed);connected.once("close",failed);relaySignal.addEventListener("abort",cancel,{once:true});
+        if(relaySignal.aborted)cancel();
+      });
+      check();if(connected.destroyed)throw new NativeToolError("network_proxy_blocked");
+      tunnelEstablished=true;
+      return connected;
+    }catch(error){socket?.destroy();if(!blockedByNonPublicAddress&&!relaySignal.aborted&&!signal?.aborted)connectionFailed=true;throw error;}
+  };
+  if(Number(Boolean(relay))+Number(Boolean(claudeRelay))+Number(Boolean(localRelay))>1||(relay||claudeRelay||localRelay)&&(hosts.length||relayCa&&!connector)||localRelay&&relayCa)throw new NativeToolError("sandbox_unavailable");
+  const handler=localRelay?nativeLocalRelayHandler(localRelay,authorization,signal,localRelayFixture):relay?codexRelayHandler(relay,authorization,relayConnect,signal,relayCa):claudeRelay?claudeRelayHandler(claudeRelay,authorization,relayConnect,signal,relayCa):undefined;
+  const handle: http.RequestListener = (req, res) => {
+    if(handler){void handler(req,res).catch(()=>res.destroy());return;}
+    res.writeHead(403);res.end();
+  };
+  const localConnect=localRelay&&createGeminiLocalConnect(localRelay.protocol,authorization,handle,signal);
+  const server = http.createServer(handle);
   server.on("connect", (req, client, head) => {
     const denied = () => { client.end("HTTP/1.1 403 Forbidden\r\n\r\n"); };
+    if(localConnect){if(!localConnect(req,client,head))denied();return;}
     const match = req.url?.match(/^([a-z0-9.-]+):443$/i);
     if (req.headers["proxy-authorization"] !== authorization || !match || !allowed.has(match[1]!.toLowerCase())) { denied(); return; }
+    connectRequested=true;
     void (async () => {
       let upstream: net.Socket | undefined;
       let upstreamHead: Buffer | undefined;
@@ -212,9 +273,10 @@ async function providerProxy(
         sockets.delete(upstream);
         if (hadError || !client.writableEnded) client.destroy();
       });
-      upstream.on("error", () => client.destroy()); client.on("error", () => upstream.destroy());
+      upstream.on("error", () => {connectionFailed=true;client.destroy();}); client.on("error", () => upstream.destroy());
       upstream.setTimeout(idleTimeoutMs, () => upstream.destroy());
       const connected = () => {
+        tunnelEstablished=true;
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (upstreamHead?.length) client.write(upstreamHead);
         if (head.length) upstream.write(head);
@@ -222,7 +284,7 @@ async function providerProxy(
       };
       if (upstream.connecting) upstream.once("connect", connected); else connected();
       client.on("close", () => upstream.destroy());
-    })().catch(denied);
+    })().catch(()=>{connectionFailed=true;denied();});
   });
   server.on("connection", socket => { sockets.add(socket); socket.on("error", () => socket.destroy()); socket.on("close", () => sockets.delete(socket)); });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
@@ -230,6 +292,7 @@ async function providerProxy(
   if (!address || typeof address === "string") throw new NativeToolError("sandbox_unavailable");
   return { port: address.port, url: `http://betterme:${token}@127.0.0.1:${address.port}`,
     wasBlockedByNonPublicAddress() { return blockedByNonPublicAddress; },
+    connectObservation(){return tunnelEstablished?"tunnel_established" as const:blockedByNonPublicAddress?"blocked_non_public" as const:connectionFailed?"connection_failed" as const:connectRequested?"connect_requested" as const:"no_connect_observed" as const;},
     async close() { closed = true; for (const socket of sockets) socket.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); } };
 }
 
@@ -237,22 +300,51 @@ function execute(input: NativeProcessInput, command: string, args: string[], env
   input.signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: input.directory, env: environment, shell: false, detached: true, stdio: "pipe" });
-    let output = "", size = 0, issue: unknown, diagnosticTail = "", managedPolicyFailed = false;
+    let output = "", size = 0, issue: unknown, diagnosticTail = "", managedPolicyFailed = false, stdoutObserved=false;
     let force: ReturnType<typeof setTimeout> | undefined;
+    let noProgressTimer: ReturnType<typeof setTimeout> | undefined;
+    let timeoutKind: "hard_deadline" | "no_observed_progress" | undefined;
+    let lastProgress = input.progressVersion?.() ?? 0;
     const kill = (signal: NodeJS.Signals) => { try { if (child.pid) process.kill(-child.pid, signal); } catch { /* already exited */ } };
     const stop = (error: unknown) => {
       if (issue) return; issue = error; kill("SIGTERM"); force = setTimeout(() => kill("SIGKILL"), 250); force.unref();
     };
     const abort = () => stop(new NativeToolError("cancelled", 409));
-    const timer = setTimeout(() => stop(new NativeToolError("timeout", 408)), input.timeoutMs ?? 120_000); timer.unref();
+    const timeout = (kind: NonNullable<typeof timeoutKind>) => {
+      if (issue) return;
+      timeoutKind = kind;
+      stop(new NativeToolError("timeout", 408));
+    };
+    const timer = setTimeout(() => timeout("hard_deadline"), input.timeoutMs ?? 120_000); timer.unref();
+    const restartNoProgressTimer = () => {
+      if (noProgressTimer) clearTimeout(noProgressTimer);
+      if (input.noProgressTimeoutMs && input.progressVersion && !issue) {
+        const awaitingFirstContent = input.hasContentProgress ? !input.hasContentProgress() : lastProgress === 0;
+        const waitMs =
+          awaitingFirstContent && input.firstProgressTimeoutMs && input.firstProgressTimeoutMs > input.noProgressTimeoutMs
+            ? input.firstProgressTimeoutMs
+            : input.noProgressTimeoutMs;
+        noProgressTimer = setTimeout(() => timeout("no_observed_progress"), waitMs);
+        noProgressTimer.unref();
+      }
+    };
+    restartNoProgressTimer();
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      if(chunk.length)stdoutObserved=true;
       size += Buffer.byteLength(chunk);
       if (size > 2_000_000) { stop(new NativeToolError("output_limit")); return; }
       output += chunk;
-      try { input.onOutput?.(chunk); input.onControlOutput?.(chunk); } catch (error) { stop(error instanceof NativeToolError ? error : new NativeToolError("protocol_violation")); }
+      try {
+        input.onOutput?.(chunk); input.onControlOutput?.(chunk);
+        const progress = input.progressVersion?.();
+        if (progress !== undefined && Number.isFinite(progress) && progress > lastProgress) {
+          lastProgress = progress;
+          restartNoProgressTimer();
+        }
+      } catch (error) { stop(error instanceof NativeToolError ? error : new NativeToolError("protocol_violation")); }
     });
     child.stderr.on("data", (chunk: Buffer) => {
       size += chunk.length; if (size > 2_000_000) stop(new NativeToolError("output_limit"));
@@ -264,10 +356,17 @@ function execute(input: NativeProcessInput, command: string, args: string[], env
     child.once("error", () => stop(new NativeToolError("process_failed")));
     child.once("close", (code, signal) => {
       kill("SIGKILL"); // also stop helpers that inherited the CLI's process group
-      clearTimeout(timer); if (force) clearTimeout(force); input.signal?.removeEventListener("abort", abort);
+      clearTimeout(timer); if (noProgressTimer) clearTimeout(noProgressTimer); if (force) clearTimeout(force); input.signal?.removeEventListener("abort", abort);
       // Never return stderr or attach provider/process errors to persistent state.
       diagnosticTail = "";
-      if (issue) reject(issue);
+      if (issue) {
+        if(issue instanceof NativeToolError&&(issue.code==="timeout"||issue.code==="cancelled")){
+          recordNativeProcessStop(issue,{version:1,reason:issue.code,localProcessClose:"observed",
+            localExitSignal:signal==="SIGTERM"?"sigterm":signal==="SIGKILL"?"sigkill":signal?"other":"none",
+            stdoutObserved,remoteTermination:"unknown",retryable:false,...(timeoutKind?{timeoutKind}:{})});
+        }
+        reject(issue);
+      }
       else if (managedPolicyFailed) reject(new NativeToolError("managed_policy_unavailable"));
       else if (signal) reject(new NativeToolError("runtime_terminated"));
       else if (code !== 0) reject(new NativeToolError("process_failed")); else resolve(output);
@@ -283,6 +382,9 @@ export class IsolatedNativeProcess implements NativeProcessRunner {
    * from HTTP or installation settings; direct connections always validate public DNS. */
   constructor(private readonly acceptance?: {
     connectProvider?: ProviderConnector;
+    /** Synthetic TLS acceptance CA only, never sourced from CLI environment. */
+    relayCa?: string;
+    localRelayFixture?:LocalRelayOptions["fixture"];
     networkSettingsPath?: string;
     resolveUpstreamProxy?: UpstreamProxyResolver;
   }) {}
@@ -323,6 +425,7 @@ export class IsolatedNativeProcess implements NativeProcessRunner {
       this.acceptance?.connectProvider,
       resolveProxy,
       Math.max(120_000, input.timeoutMs ?? 120_000),
+      input.codexRelay,input.signal,this.acceptance?.relayCa,input.claudeRelay,input.localRelay,this.acceptance?.localRelayFixture,
     );
     try {
       const environment = { ...nativeEnvironment(directory), ...input.environment,
@@ -330,6 +433,8 @@ export class IsolatedNativeProcess implements NativeProcessRunner {
       return await execute({ ...input, directory }, "/usr/bin/sandbox-exec",
         ["-p", nativeSandboxProfile(directory, plan.readable, proxy.port, input.loopbackLoginListener, input.codexManagedPreferences), plan.command, ...plan.prefix, ...input.args], environment);
     } catch (error) {
+      const stopReceipt=nativeProcessStopReceipt(error);
+      if(stopReceipt&&error instanceof NativeToolError)recordNativeProcessStop(error,{...stopReceipt,proxyConnect:proxy.connectObservation()});
       if (error instanceof NativeToolError && error.code === "process_failed" && proxy.wasBlockedByNonPublicAddress()) {
         throw new NativeToolError("network_proxy_blocked");
       }

@@ -11,6 +11,7 @@ import { createAgentServer } from "../src/server.js";
 import { RuntimeRegistry, BUILTIN_RUNTIME_DEFINITIONS } from "../src/runtime/registry.js";
 import { registerTestIdentity } from "./fixtures/identity.js";
 import { FixtureNativeProcess } from "./fixtures/native-process.js";
+import {createTestCredentialEncryption} from "../src/chatgpt/credential-encryption.js";
 import {projectTaskHttp} from "./fixtures/project-task-http.js";
 import type {UnderstandingRuntime} from "../src/understanding/http.js";
 
@@ -21,7 +22,7 @@ async function fixture() {
     understanding: { summary: "合成项目只做任务编排。", terms: [], boundaries: ["不推断个人贡献"], claims: [], unknowns: ["个人贡献未确认"] } });
   const legacy = path.join(directory, "legacy.json"); await fs.writeFile(legacy, '{"real-record-sentinel":"untouched"}');
   const server = createAgentServer({ host: "127.0.0.1", port: 0, authToken: "fixture-native-token", allowedOrigins: ["http://fixture.invalid"],
-    checkpointer: new MemorySaver() as never, identityDirectory: path.join(directory, "identity"), nativeProcessRunner: runner,
+    checkpointer: new MemorySaver() as never, identityDirectory: path.join(directory, "identity"), nativeProcessRunner: runner, sourceCredentialEncryption:createTestCredentialEncryption(),
     runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.map(value => ({ ...value, command: process.execPath, fallbackCommands: [] })),
   });
   await once(server, "listening"); const address = server.address(); assert.ok(address && typeof address !== "string");
@@ -173,4 +174,22 @@ test("unified broker turn retains its cancellation fence across idempotent retri
       assert.ok(!final.messages.some(message => message.text.includes("请核对合成项目")));
     }
   } finally { release?.(); await f.close(); }
+});
+
+test("saved profile authorization HTTP rejects cross-owner, incompatible protocol and stale credential revision",async()=>{
+ const f=await fixture();try{
+  const gpt={provider:"openai-compatible",baseUrl:"https://api.openai.com/v1",model:"gpt-6.2-sol",apiKey:"synthetic-vault-http-key",temperature:0.3};
+  const response=await f.call(f.a.headers,"/model-profiles",gpt);assert.equal(response.status,200);const raw=await response.text();assert.ok(!raw.includes(gpt.apiKey));const {profile}=JSON.parse(raw);
+  const ref={mode:"saved-model-profile",modelProfileId:profile.id,expectedRevision:profile.revision,consent:true};
+  const route="/understanding/native/codex/authorization";
+  assert.equal((await f.call(f.b.headers,route,ref)).status,404);
+  assert.equal((await f.call(f.a.headers,"/understanding/native/gemini-cli/authorization",ref)).status,422);
+  assert.equal((await f.call(f.a.headers,route,{...ref,endpoint:"https://fixture.invalid"})).status,400);
+  assert.equal((await f.call(f.a.headers,route,{...ref,consent:false})).status,400);
+  assert.equal((await f.call(f.a.headers,route,ref)).status,200);assert.equal(f.runner.executions.length,0);
+  const ownerStatus=await(await f.call(f.a.headers,"/understanding/capabilities")).json();assert.equal(ownerStatus.runtimes.find((r:{id:string})=>r.id==="codex").authorized,true);
+  const foreignStatus=await(await f.call(f.b.headers,"/understanding/capabilities")).json();assert.equal(foreignStatus.runtimes.find((r:{id:string})=>r.id==="codex").authorized,false);
+  await f.call(f.a.headers,"/model-profiles",{...gpt,apiKey:"synthetic-rotated-http-key"});
+  assert.equal((await f.call(f.a.headers,route,ref)).status,409);assert.equal(f.runner.executions.length,0);
+ }finally{await f.close();}
 });

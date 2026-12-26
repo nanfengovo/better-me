@@ -391,7 +391,9 @@ export async function inspectLoopbackOllamaDaemon(
     }
     return { confirmed: true, source: "local_daemon_env" };
   } catch {
-    return { confirmed: false, reason: "ollama_cloud_not_disabled" };
+    // A process inspection timeout is not evidence that cloud is enabled.
+    // Keep the proof unverified, but let the isolated lane recheck metadata.
+    return { confirmed: false, reason: timeout.aborted&&!signal?.aborted?"ollama_listener_inspection_timeout":"ollama_listener_inspection_failed" };
   }
 }
 
@@ -525,7 +527,7 @@ export function createLocalOllamaVerifier(deps: {
 
     const daemonCheck = await inspectDaemon(endpoint.origin, combined);
     if (!daemonCheck.confirmed) {
-      return { verifiedLocal: false, reason: daemonCheck.reason };
+      return { verifiedLocal: false, reason: timeout.aborted&&!signal?.aborted?"ollama_verification_timeout":daemonCheck.reason };
     }
 
     try {
@@ -602,7 +604,7 @@ export function createLocalOllamaVerifier(deps: {
         cloudDisabledSource: daemonCheck.source,
       };
     } catch {
-      return { verifiedLocal: false, reason: "ollama_verification_failed" };
+      return { verifiedLocal: false, reason: timeout.aborted&&!signal?.aborted?"ollama_verification_timeout":"ollama_verification_failed" };
     }
   };
 }

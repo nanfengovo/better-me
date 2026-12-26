@@ -16,8 +16,10 @@ import { windowsPowerShellEnvironment } from "./fixtures/windows-powershell.js";
 import { createCareerTaskRuntimeResolver } from "../src/tasks/runtime.js";
 import { ModelUsageMeter } from "../src/tasks/usage-meter.js";
 import { providerJournalFields } from "../src/tasks/provider-observation.js";
-import { careerRuntimeBinding } from "@better-me/agent-contracts";
+import { careerRuntimeBinding,FreeChatTaskSchema,CareerTaskEventTraceSchema } from "@better-me/agent-contracts";
 import type { AgentRouting } from "../src/routing/service.js";
+import {AgentTaskKernel} from "../src/kernel/service.js";
+import {nativeProtocolIssueReceipt} from "../src/native-tools/dispatch-observation.js";
 
 const lease = (session = "session-a"): NativeLease => ({ session, valid: async () => true });
 const authorization = (apiKey = "synthetic-account-a-key") => ({ mode: "api-key", apiKey, model: "synthetic-model", consent: true });
@@ -89,6 +91,10 @@ test("Codex terminal usage reaches the owner meter through the actual career tas
     const firstReceipt = providerJournalFields(first, 1).providerObservation?.nativeDispatch;
     const secondReceipt = providerJournalFields(second, 2).providerObservation?.nativeDispatch;
     assert.equal(firstReceipt?.mode, "one-shot-isolated");
+    assert.equal(firstReceipt?.timeline?.deliveryPolicy,"not_requested");
+    assert.equal(firstReceipt?.timeline?.firstHostReplyReleaseMs,null);
+    assert.ok(typeof firstReceipt?.timeline?.terminalFrameMs==="number");
+    assert.equal(secondReceipt?.timeline?.deliveryPolicy,"not_requested");
     assert.equal(providerJournalFields(first,1).providerObservation?.cachedInputTokens,1000);
     assert.equal(secondReceipt?.mode, "one-shot-isolated", "missing usage must not suppress a completed dispatch receipt");
     assert.match(firstReceipt!.dispatchId, /^[0-9a-f-]{36}$/);
@@ -558,4 +564,78 @@ test("providerProxy tears down the client tunnel immediately when an upstream co
     await fs.rm(tempDir, { recursive: true, force: true });
     await new Promise<void>(resolve => dropServer.close(() => resolve()));
   }
+});
+
+test("Claude 2.1.330 startup UI invalidation admits only one exact inert metadata envelope before init",()=>{
+ const data=nativeFrames("claude-code","synthetic response"),init=data.trim().split("\n")[0]!+"\n";
+ const harmless={type:"system",subtype:"ui_invalidate",event:"ui.render",session_id:"fixture-session",uuid:"fixture-event"};
+ const line=(v:unknown)=>JSON.stringify(v)+"\n";
+ const valid=new NativeOutput("claude-code");valid.feed(line(harmless));assert.equal(valid.acceptedReply,"");assert.equal(valid.dispatchStarted,false);valid.feed(data);assert.equal(valid.finish(),"synthetic response");
+ for(const bad of [{...harmless,event:"tool.use"},{...harmless,tool_use:{name:"shell"}},{...harmless,uuid:undefined}])assert.throws(()=>new NativeOutput("claude-code").feed(line(bad)));
+ const duplicate=new NativeOutput("claude-code");duplicate.feed(line(harmless));assert.throws(()=>duplicate.feed(line(harmless)),/protocol_violation/);
+ const late=new NativeOutput("claude-code");late.feed(init);assert.throws(()=>late.feed(line(harmless)),/protocol_violation/);
+});
+
+test("Claude API error metadata reports only trusted HTTP status, never text or tool output",()=>{
+ const initial=nativeFrames("claude-code","fixture").trim().split("\n")[0]!+"\n";
+ const line=(v:unknown)=>JSON.stringify(v)+"\n";
+ for(const status of [400,401,429,503]){
+  const decoder=new NativeOutput("claude-code");decoder.feed(initial);
+  const event={type:"assistant",is_api_error_message:true,api_error_status:status,error:"synthetic-private-message",message:{content:[{type:"text",text:"synthetic-private-message"}]}};
+  assert.throws(()=>decoder.feed(line(event)),e=>e instanceof NativeToolError&&e.status===status&&e.code===(status===429?"rate_limited":`model_provider_${status}`)&&!String(e).includes("synthetic-private-message"));
+  assert.equal(decoder.acceptedReply,"");
+ }
+ const late=new NativeOutput("claude-code");late.feed(initial);assert.throws(()=>late.feed(line({type:"result",subtype:"success",is_error:true,api_error_status:400,result:"synthetic-private-message"})),e=>e instanceof NativeToolError&&e.code==="model_provider_400"&&!String(e).includes("synthetic-private-message"));
+ const unsafe=new NativeOutput("claude-code");unsafe.feed(initial);assert.throws(()=>unsafe.feed(line({type:"assistant",is_api_error_message:true,api_error_status:400,message:{content:[{type:"tool_use"}]}})),/native_tools_denied/);
+ const unknown=new NativeOutput("claude-code");unknown.feed(initial);assert.throws(()=>unknown.feed(line({type:"assistant",is_api_error_message:true,api_error_status:200,message:{content:[{type:"text",text:"synthetic-private-message"}]}})),/native_provider_error/);
+});
+
+test("Claude decoder diagnosis is finite; raw unknown subtype, text, sessions and tools cannot leak",()=>{
+ const line=(v:unknown)=>JSON.stringify(v)+"\n";const init={type:"system",subtype:"init",tools:[],mcp_servers:[],plugins:[],session_id:"fixture-session"};
+ const cases:[string,unknown[],string, string][]=[
+  ["invalid_json",[],"{not-json synthetic-secret\n","none"],
+  ["invalid_session",[init],line({type:"assistant",session_id:"synthetic-secret",message:{content:[]}}),"assistant"],
+  ["duplicate_init",[init],line(init),"system"],
+  ["init_tools",[],line({...init,tools:["shell"]}),"system"],
+  ["init_mcp",[],line({...init,mcp_servers:["synthetic-secret"]}),"system"],
+  ["init_plugins",[],line({...init,plugins:["synthetic-secret"]}),"system"],
+  ["preinit_event",[],line({type:"assistant",message:{content:[]}}),"assistant"],
+  ["assistant_content",[init],line({type:"assistant",message:{content:[{type:"tool_use",name:"synthetic-secret"}]}}),"assistant"],
+  ["user_result",[init],line({type:"user",message:{content:[{type:"tool_result",result:"synthetic-secret"}]}}),"user"],
+  ["system_subtype",[init],line({type:"system",subtype:"synthetic-secret"}),"system"],
+  ["final_result",[init],line({type:"result",subtype:"synthetic-secret",is_error:false}),"result"],
+  ["unknown_event",[init],line({type:"synthetic-secret"}),"unknown"],
+ ];
+ for(const [stage,prefix,invalid,eventType] of cases){
+  const decoder=new NativeOutput("claude-code");for(const e of prefix)decoder.feed(line(e));
+  assert.throws(()=>decoder.feed(invalid),error=>{const issue=nativeProtocolIssueReceipt(error);assert.ok(issue);assert.equal(issue.stage,stage);assert.equal(issue.eventType,eventType);assert.doesNotMatch(JSON.stringify(issue),/synthetic-secret|fixture-session/);assert.equal(CareerTaskEventTraceSchema.safeParse({generation:1,nativeProtocolIssue:issue}).success,true);return true;});
+ }
+ const multiple=new NativeOutput("claude-code");multiple.feed(line(init)+line({type:"assistant",message:{content:[{type:"thinking",thinking:"synthetic-secret"},{type:"redacted_thinking",data:"synthetic-secret"}]}})+line({type:"assistant",message:{content:[{type:"text",text:"fixture"}]}})+line({type:"result",subtype:"success",is_error:false,result:"fixture"}));assert.equal(multiple.finish(),"fixture");
+ assert.throws(()=>multiple.feed(line({type:"result",result:"synthetic-secret"})),error=>nativeProtocolIssueReceipt(error)?.stage==="postterminal");
+});
+
+test("Claude decoder diagnosis survives isolated runtime and correlates to the owner terminal trace",async()=>{
+ const f=await setup();const kernel=new AgentTaskKernel({directory:path.join(f.directory,"kernel"),ownerId:"synthetic-claude-issue"});
+ try{
+  const access=lease();await f.a.authorizeApi("claude-code",authorization(),access);
+  const original=f.runner.run.bind(f.runner);f.runner.run=async input=>{if(input.args.includes("--help"))return original(input);f.runner.executions.push(input);input.onOutput?.('{"type":"system","subtype":"init","tools":[],"mcp_servers":[],"plugins":[]}\n{"type":"system","subtype":"status","status":"synthetic-private-value"}\n');return "";};
+  const selected={kind:"native" as const,runtimeId:"claude-code"};const binding=careerRuntimeBinding(selected);
+  const task=FreeChatTaskSchema.parse(await kernel.createTask({kind:"free_chat",workspaceKey:"fixture",objective:"fixture",idempotencyKey:"fixture-claude-issue",consent:true,runtimeBinding:binding,budget:{maxModelCalls:1,maxToolCalls:1,maxActiveMs:60_000},conversation:{messages:[{id:"u",role:"user",content:"Explain a fictional English phrase; no private sources."}]}},access));
+  const resolve=createCareerTaskRuntimeResolver({nativeTools:f.a,routing:{} as AgentRouting,scan:async()=>{}});const runtime=await resolve(selected,access,task,async()=>{});
+  await kernel.run(task.id,"start",{expectedRevision:task.revision,sourceFingerprint:task.sourceFingerprint,runtimeBinding:task.runtimeBinding,consent:true},runtime,access);
+  let done=FreeChatTaskSchema.parse(await kernel.readTask(task.id));for(let i=0;i<300&&done.status==="running";i++){await new Promise(r=>setTimeout(r,10));done=FreeChatTaskSchema.parse(await kernel.readTask(task.id));}
+  assert.equal(done.status,"failed");assert.equal(done.error,"native_cli_claude_protocol_violation_system_subtype");assert.equal(done.usage.modelCalls,1);assert.equal(done.usage.toolCalls,0);
+  const terminal=done.events.at(-1)!;assert.equal(terminal.kind,"stopped");assert.ok(terminal.trace?.resultOf);assert.deepEqual(terminal.trace?.nativeProtocolIssue,{version:1,executorId:"claude-code",stage:"system_subtype",eventType:"system",systemSubtype:"status"});
+  assert.equal(CareerTaskEventTraceSchema.safeParse({...terminal.trace,nativeProtocolIssue:{...terminal.trace?.nativeProtocolIssue,raw:"synthetic-private-value"}}).success,false);
+  assert.doesNotMatch(JSON.stringify(terminal.trace),/synthetic-private-value/);assert.equal(f.runner.executions.length,1);
+ }finally{await kernel.close();await f.close();}
+});
+
+test("Claude thinking progress accepts only bounded numeric metadata after init and never exposes reasoning",()=>{
+ const line=(v:unknown)=>JSON.stringify(v)+"\n";const init={type:"system",subtype:"init",tools:[],mcp_servers:[],plugins:[],session_id:"fixture-session"};
+ const progress={type:"system",subtype:"thinking_tokens",estimated_tokens:12,estimated_tokens_delta:4,session_id:"fixture-session",uuid:"fixture-event"};
+ const decoder=new NativeOutput("claude-code");decoder.feed(line(init)+line(progress)+line({...progress,estimated_tokens:13,estimated_tokens_delta:1}));
+ assert.equal(decoder.acceptedReply,"");decoder.feed(line({type:"assistant",message:{content:[{type:"thinking",thinking:"synthetic private reasoning"},{type:"text",text:"fixture"}]}})+line({type:"result",subtype:"success",is_error:false,result:"fixture"}));assert.equal(decoder.finish(),"fixture");
+ for(const invalid of [{...progress,estimated_tokens:"synthetic-secret"},{...progress,estimated_tokens:1e30},{...progress,estimated_tokens_delta:-1},{...progress,thinking:"synthetic-secret"}]){const denied=new NativeOutput("claude-code");denied.feed(line(init));assert.throws(()=>denied.feed(line(invalid)),error=>nativeProtocolIssueReceipt(error)?.systemSubtype==="thinking_tokens");assert.equal(denied.acceptedReply,"");}
+ assert.throws(()=>new NativeOutput("claude-code").feed(line(progress)),error=>nativeProtocolIssueReceipt(error)?.stage==="preinit_event");
 });

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { LOCAL_CHAT_WINDOW } from "@better-me/agent-contracts";
 import { isLoopbackHost, readBoundedJson } from "../privacy/http-cloud.js";
 import { CareerTaskError } from "./evidence.js";
-import { readTaskStream } from "./task-reply-stream.js";
+import { boundedReplyText, readTaskStream, REPLY_TEXT_LIMIT } from "./task-reply-stream.js";
 
 export function localOllamaNativeOrigin(endpoint: string): string | undefined {
   const url = new URL(endpoint);
@@ -59,6 +59,19 @@ const completion = z.object({
   prompt_eval_cached_count: z.number().int().nonnegative().optional(),
 });
 
+/** Reduce untrusted provider detail to a stable category. Never attach its text,
+ * request, model content, raw headers or an arbitrary field name to the error. */
+function ollamaBadRequest(body: unknown): CareerTaskError {
+  const parsed=z.object({error:z.string()}).safeParse(body);
+  if (!parsed.success) return new CareerTaskError("model_provider_400",400);
+  const message=parsed.data.error;
+  if (/input (?:is )?too long|exceeds?.{0,80}(?:context|token limit)|context (?:window|length|limit)/i.test(message)) return new CareerTaskError("local_chat_context_limit",422);
+  if (/invalid (?:response )?format|(?:json schema|grammar|structured output|response format|output format)[\s\S]{0,160}(?:fail|invalid|unsupported|not supported|not allowed)|(?:invalid|unsupported|failed to (?:compile|parse|convert))[^\n]{0,50}(?:schema|grammar|structured output)/i.test(message)) return new CareerTaskError("local_chat_format_rejected",400);
+  if (/(?:not support(?:ed)?|unsupported|invalid)[^\n]{0,50}think(?:ing)?|think(?:ing)?[^\n]{0,50}(?:not supported|unsupported|not allowed)/i.test(message)) return new CareerTaskError("local_chat_thinking_unsupported",400);
+  if (/(?:invalid|unsupported|unknown) (?:parameter|option).{0,16}(?:num_ctx|num_predict|temperature|shift|truncate)\b/i.test(message)) return new CareerTaskError("local_chat_option_rejected",400);
+  return new CareerTaskError("model_provider_400",400);
+}
+
 export async function sendOllamaBudgetedChat(params: {
   origin: string;
   model: string;
@@ -88,34 +101,30 @@ export async function sendOllamaBudgetedChat(params: {
       const envelope = new Response(response.body, { headers: response.headers });
       const body = await readBoundedJson(envelope, 16_384, params.signal).catch(() => undefined);
       params.signal.throwIfAborted();
-      const message = z.object({ error: z.string() }).safeParse(body);
-      if (message.success && /input (?:is )?too long|exceeds?.{0,80}(?:context|token limit)|context (?:window|length|limit)/i.test(message.data.error)) {
-        throw new CareerTaskError("local_chat_context_limit", 422);
-      }
-      throw new CareerTaskError("model_provider_400", 400);
+      throw ollamaBadRequest(body);
     }
     await response.body?.cancel();
     throw new CareerTaskError(`model_provider_${response.status}`, response.status);
   }
   if (params.onReplyDelta && response.headers.get("content-type")?.toLowerCase().includes("ndjson")) {
     const frame = z.object({ done: z.boolean(), message: z.object({ content: z.string() }).optional(), error: z.unknown().optional() });
-    let text = "";
+    const text=boundedReplyText();
     let terminal: z.infer<typeof completion> | undefined;
     await readTaskStream(response, params.signal, "ndjson", raw => {
       const parsed = frame.safeParse(raw);
       if (terminal || !parsed.success || parsed.data.error != null) throw new CareerTaskError("invalid_local_chat_completion", 422);
       const content = parsed.data.message?.content;
-      if (content) { text += content; params.onReplyDelta?.(content); }
+      if (content) { text.append(content); params.onReplyDelta?.(content); }
       if (parsed.data.done) {
-        const end = completion.safeParse({ ...(raw as object), message: { content: text } });
+        const end = completion.safeParse({ ...(raw as object), message: { content: text.value } });
         if (!end.success) throw new CareerTaskError("invalid_local_chat_completion", 422);
         terminal = end.data;
       }
     });
-    if (!terminal && !text) throw new CareerTaskError("empty_model_stream", 502);
-    return terminal ?? { done: true as const, done_reason: "length" as const, message: { content: text } };
+    if (!terminal && !text.value) throw new CareerTaskError("empty_model_stream", 502);
+    return terminal ?? { done: true as const, done_reason: "length" as const, message: { content: text.value } };
   }
-  const raw = await readBoundedJson(response, 1_000_000, params.signal).catch(error => {
+  const raw = await readBoundedJson(response, REPLY_TEXT_LIMIT, params.signal).catch(error => {
     params.signal.throwIfAborted();
     if (params.decision) throw new CareerTaskError("invalid_local_decision_completion", 422);
     throw error;

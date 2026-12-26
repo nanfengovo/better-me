@@ -1,3 +1,5 @@
+import type {NativeLocalTools} from "./native-local-tools.js";
+import {recordCompletedNativeDispatch,recordNativeFailure,preserveNativeProtocolIssueReceipt} from "./dispatch-observation.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -33,9 +35,13 @@ import {
 } from "./adapters.js";
 import { IsolatedNativeProcess, NativeToolError, type NativeProcessRunner } from "./process.js";
 import { discoverNativeCliModels } from "./model-discovery.js";
+import { assertNativeReplySafe, NativeReplyObservation } from "./reply-observation.js";
 import type { ProviderTokenUsage } from "../tasks/usage-meter.js";
 import type { NativeDispatchReceipt } from "../tasks/provider-observation.js";
+import { NativeDispatchClock } from "./dispatch-timeline.js";
+import { watchRelayText } from "./relay-preview.js";
 import type { ReportAppliedEffort } from "../kernel/model-protocol.js";
+import { ModelProfileError, type ModelProfileVault, type ModelProfileReference } from "../model-profiles/vault.js";
 
 export type NativeLease = { session: string; valid: () => Promise<boolean> };
 export type NativeCapability = UnderstandingCapability & {
@@ -141,11 +147,15 @@ export class NativeAccountTools {
       runner?: NativeProcessRunner;
       antigravity?: AntigravityAcpService;
       networkSettingsPath?: string;
+      modelProfileVault?: ModelProfileVault;
+      localTools?:NativeLocalTools;
     },
   ) {
     this.usesDefaultRunner = !options.runner;
     this.runner = options.runner ?? new IsolatedNativeProcess({ networkSettingsPath: options.networkSettingsPath });
   }
+
+  get localTools(){return this.options.localTools;}
 
   private filename(id: NativeId, name = "connection.json", profileId: NativeProfileId = "default") {
     if (profileId === "default") {
@@ -252,7 +262,30 @@ export class NativeAccountTools {
 
   private async current(id: NativeId, profileId: NativeProfileId = "default"): Promise<NativeCredential | undefined> {
     const raw = await readPrivateJson(this.filename(id, "connection.json", profileId));
-    return raw === undefined ? undefined : NativeCredential.parse(raw);
+    if(raw===undefined)return undefined;
+    const credential=NativeCredential.parse(raw);
+    if(credential.modelProfile){
+      // A replacement key requires fresh consent; an old runtime cannot silently inherit it.
+      try{
+        const {metadata,target}=await this.savedProfile(id,credential.modelProfile);
+        if(metadata.model!==credential.model||target.endpoint!==credential.endpoint)return undefined;
+      }catch{return undefined;}
+    }
+    return credential;
+  }
+
+  private async savedProfile(id:NativeId,reference:ModelProfileReference){
+    const vault=this.options.modelProfileVault;
+    if(!vault)throw new NativeToolError("model_profile_unavailable",403);
+    try{
+      const metadata=await vault.describePinned(reference);
+      const target=metadata.nativeTargets.find(item=>item.id===id);
+      if(!target)throw new NativeToolError("model_profile_protocol_incompatible",422);
+      return {metadata,target,vault};
+    }catch(error){
+      if(error instanceof ModelProfileError)throw new NativeToolError(error.code,error.status);
+      throw error;
+    }
   }
 
   private async assertLease(lease: NativeLease): Promise<void> {
@@ -554,6 +587,7 @@ export class NativeAccountTools {
           ...(credential ? { authorizationMode: credential.mode } : {}),
           status,
           ...(credential?.model ? { model: credential.model } : {}),
+          ...(id==="claude-code"&&credential?.modelProfile&&credential.endpoint==="https://generativelanguage.googleapis.com/v1beta/openai/"?{effortMode:"provider-default" as const}:{}),
           ...(credential?.verifiedAt ? { verifiedAt: credential.verifiedAt } : {}),
           ...(meta.rateLimitedAt ? { rateLimitedAt: meta.rateLimitedAt } : {}),
           ...(meta.lastError ? { lastError: meta.lastError } : {}),
@@ -725,10 +759,19 @@ export class NativeAccountTools {
       await this.usable(id);
       await this.assertLease(lease);
       await this.assertProfileExists(id, profileId);
+      const reference=input.mode==="saved-model-profile"?{id:input.modelProfileId,revision:input.expectedRevision}:undefined;
+      // Resolve the compatibility and owner binding before touching prior work.
+      if(reference)await this.savedProfile(id,reference);
       await this.revokeWork(slotKey);
       await this.transaction(async () => {
         await this.assertLease(lease);
-        const credential: NativeCredential = {
+        const credential: NativeCredential = input.mode==="saved-model-profile" ? await (async()=>{
+          const {metadata,target,vault}=await this.savedProfile(id,reference!);
+          const config=await vault.resolvePinned(reference!).catch(error=>{if(error instanceof ModelProfileError)throw new NativeToolError(error.code,error.status);throw error;});
+          if(config.apiKey.trim().length<8)throw new NativeToolError("model_profile_key_required",422);
+          await this.assertLease(lease);
+          return {generation:randomUUID(),mode:"api-key",model:metadata.model,endpoint:target.endpoint,modelProfile:reference};
+        })() : {
           generation: randomUUID(),
           mode: "api-key",
           model: input.model,
@@ -1063,6 +1106,7 @@ export class NativeAccountTools {
 
   async invalidateSession(session: string): Promise<void> {
     this.revokedSessions.add(session);
+    await this.options.localTools?.invalidateSession(session).catch(()=>undefined);
     this.options.antigravity?.invalidateSession(session);
     for (const controller of this.sessionProcesses.get(session) ?? []) controller.abort();
     if (this.pending?.lease.session === session) {
@@ -1134,6 +1178,7 @@ export class NativeAccountTools {
       onUsage?: (usage: ProviderTokenUsage) => void,
       onReceipt?: (receipt: NativeDispatchReceipt) => void,
       onEffortApplied?: ReportAppliedEffort,
+      onReplyDelta?: (delta: string) => void,
     ) => Promise<string>
   > {
     const agySlot = this.parseAntigravitySlot(idValue);
@@ -1149,27 +1194,43 @@ export class NativeAccountTools {
       if (!state.installed) throw new NativeToolError("not_installed", 422);
       if (!state.authenticated) throw new NativeToolError("authorization_required", 403);
       const model = overrideModel ?? (state.defaultModelId || "gemini-4-neon");
-      const resolvedEffort = effort ?? (state.defaultEffort || "high");
-      return async (prompt, signal, onUsage, onReceipt, onEffortApplied) => {
+      return async (prompt, signal, onUsage, onReceipt, onEffortApplied, onReplyDelta) => {
         signal.throwIfAborted();
         await this.assertLease(lease);
         if (!prompt.trim() || Buffer.byteLength(prompt) > 1_000_000) throw new NativeToolError("prompt_limit");
         if ((await this.authorizationFingerprint(idValue, lease)) !== initialPin) {
           throw new NativeToolError("authorization_changed", 409);
         }
+        const controller=new AbortController();
+        const observedSignal=AbortSignal.any([signal,controller.signal]);
+        const check=async()=>{
+          observedSignal.throwIfAborted();
+          await this.assertLease(lease);
+          if((await this.authorizationFingerprint(idValue,lease))!==initialPin)throw new NativeToolError("authorization_changed",409);
+          observedSignal.throwIfAborted();
+        };
+        // ACP's scoped session already filters assistant-only/resource/tool
+        // updates. The outer native-slot observer additionally checks the lease
+        // and the authorization generation for every actual accepted delta.
+        const observation=onReplyDelta?new NativeReplyObservation({check,signal:observedSignal,secrets:[],emit:onReplyDelta,abort:error=>controller.abort(error)}):undefined;
+        let accepted="";
         try {
           const result = await acp.runTaskPrompt(
             {
               ...(agySlot.profileId ? { profileId: agySlot.profileId } : {}),
               prompt,
               model,
-              effort: resolvedEffort,
+              ...(effort!==undefined?{effort}:{}),
               permissionMode: "plan",
-              signal,
+              signal:observedSignal,
               onEffortApplied,
+              allowProvisionalReply:Boolean(observation),
+              onReplyDelta:observation?delta=>{accepted+=delta;observation.observe(accepted);}:undefined,
             },
             lease.session,
           );
+          await observation?.flush();
+          await check();
           if (result.usage) {
             onUsage?.({
               inputTokens: result.usage.inputTokens,
@@ -1186,7 +1247,8 @@ export class NativeAccountTools {
           });
           return result.text;
         } catch (error) {
-          return this.mapAntigravityError(error);
+          observation?.stop();
+          return this.mapAntigravityError(observation?.error??error);
         }
       };
     }
@@ -1204,11 +1266,13 @@ export class NativeAccountTools {
     await this.assertProfileExists(id, profileId);
     const initial = await this.current(id, profileId);
     if (!initial) throw new NativeToolError("authorization_required", 403);
+    if(initial.modelProfile&&overrideModel&&overrideModel!==initial.model)throw new NativeToolError("model_profile_binding_mismatch",403);
+    if(effort!==undefined&&id==="claude-code"&&initial.modelProfile&&initial.endpoint==="https://generativelanguage.googleapis.com/v1beta/openai/")throw new NativeToolError("native_cli_claude_effort_unsupported",422);
     if (!this.generation.has(slotKey)) this.generation.set(slotKey, initial.generation);
     if (this.generation.get(slotKey) !== initial.generation) {
       throw new NativeToolError("authorization_changed", 409);
     }
-    return (prompt, signal, onUsage, onReceipt, onEffortApplied) => {
+    return (prompt, signal, onUsage, onReceipt, onEffortApplied, onReplyDelta) => {
       if (signal.aborted) return Promise.reject(signal.reason);
       const previous = this.execution.get(slotKey) ?? Promise.resolve();
       let waiting = true;
@@ -1218,7 +1282,7 @@ export class NativeAccountTools {
         const result = await this.execute(id, profileId, slotKey, command, initial.generation, prompt, signal, lease, {
           overrideModel,
           effort,
-        }, onEffortApplied);
+        }, onEffortApplied, onReplyDelta);
         if (result.usage) onUsage?.(result.usage);
         onReceipt?.(result.receipt);
         return result.text;
@@ -1278,6 +1342,7 @@ export class NativeAccountTools {
           credential.mode,
           credential.model,
           credential.endpoint,
+          credential.modelProfile,
         ]),
       )
       .digest("hex");
@@ -1314,6 +1379,7 @@ export class NativeAccountTools {
     lease: NativeLease,
     launchOptions?: { overrideModel?: string; effort?: AntigravityEffortLevel },
     onEffortApplied?: ReportAppliedEffort,
+    onReplyDelta?: (delta: string) => void,
   ): Promise<{ text: string; usage?: ProviderTokenUsage; receipt: NativeDispatchReceipt }> {
     signal.throwIfAborted();
     await this.assertLease(lease);
@@ -1354,36 +1420,114 @@ export class NativeAccountTools {
           auth,
         );
       }
-      const { requestEffort, ...launch } = await nativeLaunch(id, credential, directory, launchOptions);
-      const decoder = new NativeOutput(id);
+      let launchCredential=credential;
+      if(credential.modelProfile){
+        if(launchOptions?.overrideModel&&launchOptions.overrideModel!==credential.model)throw new NativeToolError("model_profile_binding_mismatch",403);
+        const {vault}=await this.savedProfile(id,credential.modelProfile);
+        const config=await vault.resolvePinned(credential.modelProfile).catch(error=>{if(error instanceof ModelProfileError)throw new NativeToolError(error.code,error.status);throw error;});
+        if(config.apiKey.trim().length<8)throw new NativeToolError("model_profile_key_required",422);
+        secrets.push(config.apiKey);
+        launchCredential={...credential,apiKey:config.apiKey};
+      }
+      const resolvedLaunch=await nativeLaunch(id, launchCredential, directory, {...launchOptions,officialCodexPublicRelay:!!credential.modelProfile,officialClaudePublicRelay:!!credential.modelProfile});
+      if(resolvedLaunch.claudeRelay)secrets.push(resolvedLaunch.claudeRelay.nonce);
+      if(resolvedLaunch.codexRelay)secrets.push(resolvedLaunch.codexRelay.nonce);
+      const { requestEffort, ...launch } = resolvedLaunch;
+      const relay=resolvedLaunch.codexRelay??resolvedLaunch.claudeRelay;
+      // Only the explicit, owner-pinned Messages endpoints can opt into
+      // Claude's exact assistant stream. Other API endpoints and OAuth
+      // still wait for the checked terminal result and refreshed tokens.
+      const claudeModel=id==="claude-code"&&credential.modelProfile&&
+          (credential.endpoint==="https://api.deepseek.com/anthropic"||credential.endpoint==="https://api.anthropic.com")
+        ? credential.model : undefined;
+      const incremental=credential.mode==="api-key"&&(id!=="claude-code"||!!relay||!!claudeModel);
+      const timeline=new NativeDispatchClock(!onReplyDelta?"not_requested":incremental?"accepted_fragments":"terminal_only");
+      const emitReply=(delta:string)=>{timeline.hostReplyReleased();onReplyDelta?.(delta);};
       combined.throwIfAborted();
       await this.assertLease(lease);
-      if (this.generation.get(slotKey) !== generation) {
+      if (this.generation.get(slotKey) !== generation || credential.modelProfile && (await this.current(id,profileId))?.generation!==generation) {
         throw new NativeToolError("authorization_changed", 409);
       }
       combined.throwIfAborted();
       const dispatchId = randomUUID();
       let effortReported = false;
       const reportStartedEffort = () => {
-        if (requestEffort && !effortReported && decoder.dispatchStarted) {
+        if (requestEffort && !effortReported && decoder.dispatchStarted && (!resolvedLaunch.claudeRelay||resolvedLaunch.claudeRelay.reportedModel===resolvedLaunch.claudeRelay.model)) {
           effortReported = true;
           onEffortApplied?.(requestEffort);
         }
       };
+      const checkObservation = async () => {
+        combined.throwIfAborted();
+        await this.assertLease(lease);
+        if (this.generation.get(slotKey) !== generation
+          || credential.modelProfile && (await this.current(id, profileId))?.generation !== generation)
+          throw new NativeToolError("authorization_changed", 409);
+        combined.throwIfAborted();
+        await this.assertLease(lease);
+        if (this.generation.get(slotKey) !== generation) throw new NativeToolError("authorization_changed", 409);
+        combined.throwIfAborted();
+      };
+      const observation = onReplyDelta && incremental
+        ? new NativeReplyObservation({ check: checkObservation, signal: combined, secrets,
+          emit: emitReply, abort: error => controller.abort(error) }) : undefined;
+      const decoder = new NativeOutput(id,{
+        onAcceptedFrame:progress=>timeline.observeFrame(progress),
+        ...(observation&&claudeModel?{claudePreview:{model:claudeModel,onText:text=>observation.append(text,true)}}:{}),
+      });
+      const unwatch=relay&&observation?watchRelayText(relay,text=>{
+        timeline.observeFrame("provider_stream_started");
+        timeline.observeFrame("text_frame");
+        observation.append(text,decoder.dispatchStarted);
+      }):undefined;
       try {
+        timeline.start();
         await this.runner.run({
           command,
           ...launch,
           directory,
           stdin: prompt,
           signal: combined,
+          // All supported CLI adapters have bounded local silence, independent of the hard deadline.
+          // Only accepted decoder progress resets this window; remote failure is not inferred.
+          noProgressTimeoutMs: 60_000,
+          ...(id === "codex" || id === "opencode"
+            ? {
+                firstProgressTimeoutMs: 105_000,
+                hasContentProgress: () =>
+                  decoder.observedProgress !== "none" &&
+                  decoder.observedProgress !== "session_initialized" &&
+                  decoder.observedProgress !== "step_started",
+              }
+            : {}),
+          progressVersion: () => decoder.progressVersion,
           onOutput: (chunk) => {
-            decoder.feed(chunk);
-            reportStartedEffort();
+            try {
+              decoder.feed(chunk);
+              reportStartedEffort();
+              if (relay) observation?.append("",decoder.dispatchStarted);
+              else if (!claudeModel) observation?.observe(decoder.acceptedReply);
+            } catch (error) {
+              observation?.stop();
+              throw error;
+            }
           },
         });
+        timeline.runnerReturned();
       } catch (runError) {
-        if (runError instanceof NativeToolError && runError.code === "rate_limited") {
+        observation?.stop();
+        if (observation?.error) throw observation.error;
+        if(runError instanceof NativeToolError&&(runError.code==="timeout"||runError.code==="cancelled"))recordNativeFailure(runError,id,runError.code,decoder.observedProgress);
+        // The relay makes exactly one upstream request; CLI retries are denied locally.
+        // Preserve an observed upstream status, never replace a cancellation or local timeout.
+        const upstreamStatus=resolvedLaunch.claudeRelay?.upstreamStatus;
+        const relayFailure=resolvedLaunch.claudeRelay?.failureCode;
+        const canMap=runError instanceof NativeToolError&&!["timeout","cancelled","native_tools_denied"].includes(runError.code);
+        const failure=canMap&&upstreamStatus!==undefined
+          ?new NativeToolError(upstreamStatus===429?"rate_limited":"model_provider_"+upstreamStatus,upstreamStatus)
+          :canMap&&relayFailure?new NativeToolError("native_cli_claude_relay_"+relayFailure,502):runError;
+        if(failure!==runError&&failure instanceof NativeToolError)preserveNativeProtocolIssueReceipt(runError,failure);
+        if (failure instanceof NativeToolError && failure.code === "rate_limited") {
           await this.transaction(() =>
             this.updateProfileRateLimitState(id, profileId, {
               rateLimitedAt: new Date().toISOString(),
@@ -1391,10 +1535,24 @@ export class NativeAccountTools {
             }),
           ).catch(() => undefined);
         }
-        throw runError;
+        throw failure;
+      } finally {
+        unwatch?.();
       }
-      const answer = decoder.finish();
-      reportStartedEffort();
+      let answer: string;
+      try {
+        answer = decoder.finish();
+        if(resolvedLaunch.codexRelay&&resolvedLaunch.codexRelay.reportedModel!==resolvedLaunch.codexRelay.model)
+          throw new NativeToolError("native_cli_codex_relay_unverified",502);
+        if(resolvedLaunch.claudeRelay&&resolvedLaunch.claudeRelay.reportedModel!==resolvedLaunch.claudeRelay.model)
+          throw new NativeToolError("native_cli_claude_relay_unverified",502);
+        reportStartedEffort();
+        observation?.observe(answer,true);
+        await observation?.flush();
+      } catch (error) {
+        observation?.stop();
+        throw error;
+      }
       const refreshed =
         credential.mode === "native"
           ? await readPrivateJson(
@@ -1412,7 +1570,7 @@ export class NativeAccountTools {
       for (const value of Object.values(tokens)) {
         if (typeof value === "string" && value.length > 16) secrets.push(value);
       }
-      if (secrets.some((secret) => answer.includes(secret))) throw new NativeToolError("sensitive_output");
+      assertNativeReplySafe(answer, secrets);
       await this.transaction(async () => {
         combined.throwIfAborted();
         await this.assertLease(lease);
@@ -1429,15 +1587,13 @@ export class NativeAccountTools {
         });
         await this.updateProfileRateLimitState(id, profileId, null);
       });
-      return {
-        text: answer,
-        usage: decoder.usage,
-        receipt: {
-          dispatchId,
-          mode: "one-shot-isolated",
-          providerSessionObserved: decoder.providerSessionObserved,
-        },
-      };
+      if (onReplyDelta && !observation) {
+        await checkObservation();
+        emitReply(answer);
+      }
+      const receipt:NativeDispatchReceipt={dispatchId,mode:"one-shot-isolated",providerSessionObserved:decoder.providerSessionObserved,timeline:timeline.snapshot(),...(resolvedLaunch.codexRelay?{adapter:"codex-public-responses-relay-v1" as const,providerModelVerified:true as const}:resolvedLaunch.claudeRelay?{adapter:resolvedLaunch.claudeRelay.provider==="openai-responses"?"claude-openai-responses-relay-v1" as const:"claude-google-native-relay-v1" as const,providerModelVerified:true as const}:{})};
+      recordCompletedNativeDispatch(receipt,resolvedLaunch);
+      return {text:answer,usage:resolvedLaunch.claudeRelay?.usage??decoder.usage,receipt};
     } finally {
       active.delete(controller);
       processes.delete(controller);
@@ -1448,6 +1604,7 @@ export class NativeAccountTools {
 
   async close(): Promise<void> {
     this.closed = true;
+    await this.options.localTools?.close().catch(()=>undefined);
     if (this.pending) {
       this.pending.controller.abort();
       await this.pending.done;
