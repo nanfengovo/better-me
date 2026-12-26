@@ -31,6 +31,7 @@ import type { z } from "zod";
 import type { EvidenceBroker } from "../understanding/evidence-broker.js";
 import { CareerTaskError, safeCode } from "../tasks/evidence.js";
 import { providerJournalFields } from "../tasks/provider-observation.js";
+import { nativeDispatchIdentity } from "../native-tools/dispatch-observation.js";
 import { planLocalWindow, type ChatResources } from "../tasks/local-resource-policy.js";
 import { finishResumePage } from "./resume-reading.js";
 import { traceModelInput, traceModelReturn } from "./agent-execution-trace.js";
@@ -265,7 +266,11 @@ export async function executeConversationTask(id: string, host: ConversationExec
               if(markdownWire){
                 if(responseControl){
                   const clean=stripLeadingMarkdownReasoning(output);
-                  const verifiedLocal=task.runtimeBinding.id.startsWith("native-local:")&&providerFields.providerObservation?.nativeDispatch?.providerModelVerified;
+                  // Only the current relay's in-process identity can authorize a missing closing fence.
+                  const identity=nativeDispatchIdentity(providerFields.providerObservation?.nativeDispatch);
+                  const verifiedLocal=identity&&"verifiedLocal" in identity&&identity.verifiedLocal&&
+                    task.runtimeBinding.model===identity.reportedModel&&
+                    task.runtimeBinding.id===`native-local:${identity.executorId}:${identity.reportedModel}`.slice(0,300);
                   const normalized=normalizeControlWire(clean,responseControl.kind,verifiedLocal?finishReason:undefined);
                   if(normalized!==clean){
                     normalizedForm=normalized;
