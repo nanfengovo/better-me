@@ -54,6 +54,18 @@ function choiceSource(data:z.infer<typeof choice>):string{
     '</Stack>;',
   ].join("\n");
 }
+/** For our own exact renderer, exercise a correct submission first. This
+ * keeps the sample count linear even with six options in each question.
+ * Labels from arbitrary authored code never grant a successful result. */
+export function choiceProbeValues(source:string):string[]|undefined{
+  const first=/^const items=(\[[^\n]*\]);\n/u.exec(source);
+  if(!first||source.length>126000)return;
+  let items:unknown;
+  try{items=JSON.parse(first[1]!);}catch{return;}
+  const decoded=choice.safeParse({items});
+  if(!decoded.success||choiceSource(decoded.data)!==source)return;
+  return decoded.data.items.map(q=>q.answer);
+}
 function draftSource(data:z.infer<typeof draft>):string{
   return [
     "const field="+literal(data)+";",

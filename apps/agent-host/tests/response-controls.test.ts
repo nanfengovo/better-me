@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {probeCatalogInteraction} from "../src/kernel/catalog-interaction-proof.js";
+import {distinctChoiceFeedback} from "../src/kernel/choice-feedback.js";
 import {parseSourceFreeMarkdownReply} from "../src/kernel/markdown-reply-wire.js";
 import {careerTaskProtocol,PlainChatReplySchema} from "../src/kernel/model-protocol.js";
 import {requestedChoiceCount,requestedResponseControl} from "../src/kernel/response-controls.js";
@@ -45,21 +46,49 @@ test("an unrelated legacy block cannot replace an answer sheet or an editable dr
   }
 });
 
+test("formatting an option ID or display name does not add feedback",()=>{
+  const options=[{value:"a",label:"Morning"},{value:"b",label:"Evening"}];
+  const distinct=(a:string,b:string)=>distinctChoiceFeedback([a],[b],options,"a","b");
+  assert.equal(distinct("You selected “Morning”", "You selected ‘Evening’"),false);
+  assert.equal(distinct("已提交　Ａ", "已提交 B"),false);
+  assert.equal(distinct("Morning — correct", "Evening — please try again"),true);
+  assert.equal(distinctChoiceFeedback(["You chose .*"], ["You chose [x]"], [".*","[x]"], ".*", "[x]"),false);
+});
 test("only feedback that depends on the submitted choice counts as a result",async()=>{
   const request="Make a short quiz. Let me choose an answer and show feedback after I submit.";
   const render=(body:string)=>"Answer here.\n\x60\x60\x60bm-ui\n"+
     'const [x,setX]=useState(""); const [done,setDone]=useState(false);'+
     'return <Stack><Radio label="Day" value={x} options={["A","B"]} onChange={setX}/>'+
     '<Button label="Check" onClick={()=>setDone(true)}/>'+body+'</Stack>;\n\x60\x60\x60';
-  for(const body of ['<Text text={done?"Dark":"Light"}/>','{done&&<Text text="Thanks!"/>}']){
+  for(const body of [
+    '<Text text={done?"Dark":"Light"}/>','{done&&<Text text="Thanks!"/>}',
+    '{done&&<Text text={"You selected "+x}/>}','{done&&<Callout title={"你选了 “"+x+"”"}>已提交</Callout>}',
+  ]){
     const content=render(body);
     const proof=await probeCatalogInteraction(content,request,signal);
     assert.ok(proof?.valid&&proof.selection,JSON.stringify(proof));
-    assert.throws(()=>validateExplicitPresentation(request,{content},proof),/requested_surface_control_missing/);
+    assert.throws(()=>validateExplicitPresentation(request,{content},proof),/requested_surface_control_missing/,body);
   }
   const content=render('{done&&<Text text={x==="A"?"Correct.":"Try again."}/>}');
   const proof=await probeCatalogInteraction(content,request,signal);
   assert.doesNotThrow(()=>validateExplicitPresentation(request,{content},proof));
+});
+
+test("a form that grades just its last selector cannot stand in for two answers",async()=>{
+  const request="Make an interactive quiz with two questions.";
+  const render=(feedback:string)=>"Answer both.\n\x60\x60\x60bm-ui\n"+
+    'const [x,setX]=useState("");const [y,setY]=useState("");const [done,setDone]=useState(false);'+
+    'return <Stack><Radio label="First" value={x} options={["A","B"]} onChange={setX}/>'+
+    '<Radio label="Second" value={y} options={["A","B"]} onChange={setY}/>'+
+    '<Button label="Check" disabled={!x||!y} onClick={()=>setDone(true)}/>'+
+    '{done&&<Text text={'+feedback+'}/>}</Stack>;\n\x60\x60\x60';
+  const secondOnly=render('y==="A"?"Correct.":"Try again."');
+  const incomplete=await probeCatalogInteraction(secondOnly,request,signal);
+  assert.equal(incomplete?.answeredChoices,2);
+  assert.equal(incomplete?.submittedFeedback,false);
+  const both=render('(x==="B"?"Right.":"Wrong.")+(y==="A"?"Correct.":"Try again.")');
+  const complete=await probeCatalogInteraction(both,request,signal);
+  assert.doesNotThrow(()=>validateExplicitPresentation(request,{content:both},complete));
 });
 
 test("a six-question response also works when the first two alternatives are both incorrect",async()=>{

@@ -1,4 +1,6 @@
 import {requiresChoiceDelivery} from "./response-request.js";
+import {distinctChoiceFeedback} from "./choice-feedback.js";
+import {choiceProbeValues} from "./response-controls.js";
 import {failedMarkdownFenceDelivery} from "./markdown-reply-wire.js";
 import {setImmediate as yieldToHost} from "node:timers/promises";
 import {Worker} from "node:worker_threads";
@@ -12,9 +14,9 @@ import {scanInteractiveUiMarkdown,type InteractiveUiEvalRequest,type Interactive
 export type CatalogIssue={index:number;kind:"undeclared_reference"|"invalid_tree"|"missing_return"|"callback_failed"|"guest_failed"};
 export type CatalogInteractionProof={valid:boolean;answeredChoices?:number;submittedFeedback?:boolean;initialValidIndices?:readonly number[];issues?:readonly CatalogIssue[];sharedStateUsed?:boolean;sampled:number;editors:number;edited:number;selection:boolean;numeric:boolean;localAction:boolean;visibleChange:boolean;linkedInput:boolean;numericLinked:boolean;selectionLinked:boolean;editorFeedback:boolean;geometry:boolean;reset:boolean;insert:boolean;feedback:boolean;stageDraft:boolean;resetEditors:number;insertEditors:number;stageEditors:number;groupReset:boolean;chartTypes:readonly string[];table:boolean;timeline:boolean;scene:boolean};
 const MAX_PROBES=10,MAX_WALL_MS=2000,MAX_STARTUP_MS=6500;
-// Six selections, a submission, then up to five alternate answers and
-// submissions. The time limit and the guest's per-evaluation quotas still apply.
-const MAX_CHOICE_PROBES=6+1+5*2;
+// Six selections, a submission and a second selection/submission for each.
+// The time limit and per-evaluation quotas still apply to all callbacks.
+const MAX_CHOICE_PROBES=6+1+6*2;
 // Same trusted-worker/empty-environment boundary as capabilities/sandbox.ts.
 // The only Node code is this fixed bootstrap. Model code goes to the existing
 // QuickJS guest API as data. An engine abort cannot poison the main Host.
@@ -184,16 +186,20 @@ export async function probeCatalogInteraction(content:string,request:string,sign
  // value and re-resolving callbacks in the latest view. A reset and a changed
  // progress meter are not evidence of feedback.
  if(choiceRequest){
+  const expected=surfaces.length===1?choiceProbeValues(surfaces[0]!.code):undefined;
+  proof.submittedFeedback=false;
   let filled=initial;
   const selected:Array<{at:Located;value:unknown}>=[];
   const answersPresent=(result:InteractiveUiEvalResponse,changed?:Located,alternative?:unknown)=>selected.every(({at,value})=>{
    const field=find(result,at);
    return !!field&&matchesPayload(field.node,at===changed?alternative:value);
   });
-  for(const field of initialNodes.filter(({node})=>["Radio","Tabs","Select"].includes(node.tag)).slice(0,6)){
+  const fields=initialNodes.filter(({node})=>["Radio","Tabs","Select"].includes(node.tag)&&!node.props.disabled);
+  if(fields.length>6)return proof;
+  for(const field of fields){
    const at=find(filled,field);
    if(!at||at.node.props.disabled)continue;
-   const id=callback(at.node.props.onChange),value=payload(at.node);
+   const id=callback(at.node.props.onChange),value=expected?.[selected.length]??payload(at.node);
    if(!id||value===undefined)continue;
    const next=await run(filled,at,id,value);
    if(!next){if(!proof.valid)return proof;break;}
@@ -201,7 +207,7 @@ export async function probeCatalogInteraction(content:string,request:string,sign
    if(!answersPresent(next)){selected.pop();break;}
    filled=next;proof.selection=true;proof.answeredChoices=selected.length;
   }
-  if(selected.length){
+  if(selected.length&&selected.length===fields.length){
    const feedbackText=(result:InteractiveUiEvalResponse)=>nodes(result)
     .filter(({node})=>["Text","Callout","Heading"].includes(node.tag)&&node.props.opacity!==0)
     .map(({node})=>[str(node.props.text),str(node.props.title),...node.children.filter(v=>typeof v==="string")].join(" ").trim())
@@ -218,29 +224,32 @@ export async function probeCatalogInteraction(content:string,request:string,sign
     if(!answersPresent(next)||!received.length)continue;
     // A theme toggle, a fixed solution or a thank-you label can change the
     // screen after a click. Replay the same action from the pre-submit state
-    // with one different choice and require a different, newly visible result.
-    const last=selected.at(-1)!.at;
-    const at=find(filled,last),change=callback(at?.node.props.onChange);
-    if(!at||!change||at.node.props.disabled)continue;
-    for(const other of options(at.node.props.options).filter(v=>String(v)!==String(at.node.props.value)).slice(0,5)){
-     const alternate=await run(filled,at,change,other);
-     if(!alternate){if(!proof.valid)return proof;break;}
-     if(!answersPresent(alternate,last,other))continue;
-     const button=find(alternate,target);
-     if(!button||button.node.props.disabled||button.node.props.stageDraft||button.node.props.label!==target.node.props.label)continue;
-     const submit=callback(button.node.props.onClick??button.node.props.onPress);
-     if(!submit)continue;
-     const again=await run(alternate,button,submit);
-     if(!again){if(!proof.valid)return proof;break;}
-     const revised=feedback(alternate,again);
-     const withoutEcho=(lines:string[],answer:unknown)=>lines.filter(line=>line!==String(answer));
-     const a=withoutEcho(received,at.node.props.value),b=withoutEcho(revised,other);
-     if(answersPresent(again,last,other)&&a.length&&b.length&&
-       (a.length!==b.length||a.some((line,index)=>b[index]!==line))){
-      proof.submittedFeedback=true;proof.feedback=true;proof.localAction=true;break;
+    // for each field independently. A quiz that ignores earlier answers
+    // must not pass merely because the last selector works.
+    const dependsOn=async(field:Located)=>{
+     const at=find(filled,field),change=callback(at?.node.props.onChange);
+     if(!at||!change||at.node.props.disabled)return false;
+     for(const other of options(at.node.props.options).filter(v=>String(v)!==String(at.node.props.value)).slice(0,5)){
+      const alternate=await run(filled,at,change,other);
+      if(!alternate)return false;
+      if(!answersPresent(alternate,field,other))continue;
+      const button=find(alternate,target);
+      if(!button||button.node.props.disabled||button.node.props.stageDraft||button.node.props.label!==target.node.props.label)continue;
+      const submit=callback(button.node.props.onClick??button.node.props.onPress);
+      if(!submit)continue;
+      const again=await run(alternate,button,submit);
+      if(!again)return false;
+      if(answersPresent(again,field,other)&&distinctChoiceFeedback(
+        received,feedback(alternate,again),at.node.props.options,at.node.props.value,other))return true;
      }
+     return false;
+    };
+    let responsive=true;
+    for(const {at} of selected){
+     if(!await dependsOn(at)){responsive=false;break;}
     }
-    if(proof.submittedFeedback)break;
+    if(!proof.valid)return proof;
+    if(responsive){proof.submittedFeedback=true;proof.feedback=true;proof.localAction=true;break;}
    }
   }
  }
