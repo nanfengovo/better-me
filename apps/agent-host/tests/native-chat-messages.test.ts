@@ -85,6 +85,20 @@ test("a negotiated form has one format and takes its count only from the latest 
   }
 });
 
+test("writing exercises need an actual situation and task before the blank editor",()=>{
+  const content="Give me a fictional museum incident and an editable practice response. Let me write first.";
+  const task=makeTask({conversation:{messages:[{id:"prompt",role:"user",content}]}});
+  const messages=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true,responseControl:"draft"});
+  const header=String(messages?.[0]?.content);
+  assert.match(header,/concrete situation/i);
+  assert.match(header,/what the learner should write/i);
+  assert.match(header,/before the form/i);
+  assert.doesNotMatch(header,/fictional museum|never invent facts|exactly \d+ items/i);
+  assert.equal(messages?.at(-1)?.content,content);
+  const quiz=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true,responseControl:"choice"});
+  assert.doesNotMatch(String(quiz?.[0]?.content),/what the learner should write/i);
+});
+
 test("compact exercises keep untrusted notes and memory in data, never in the Host guidance",()=>{
   const task=makeTask({runtimeBinding:{id:"model:ollama:fixture",label:"Synthetic local",location:"local"},conversation:{messages:[
     {id:"note",role:"system",content:"CLIENT_FIXTURE"},

@@ -256,7 +256,9 @@ export function buildNativeFreeChatMessages(input: {
           ...(input.responseControl === "choice" ? [
             "Read the entire latest message. Source material may follow the question in the same message or in another language. Copy evidence verbatim from the material, never from the directions.",
             ...(countHint && countHint <= 6 ? ["Include exactly " + countHint + " items in the array."] : []),
-          ] : []),
+          ] : [
+            "For writing practice, give the actual exercise in Markdown BEFORE the form. State a concrete situation, the specific problem and what the learner should write. Include any material they need to review. Do not merely announce the exercise or give the answer.",
+          ]),
         ].join(" ")
       : latestUserUiMode === "text"
         ? "User UI preference: text-only. Reply in clean Markdown prose only; do not output ```bm-ui fences or interactive blocks."
@@ -267,7 +269,9 @@ export function buildNativeFreeChatMessages(input: {
             : undefined;
     const guidance = input.sourceFreeReply
       ? [
-          input.responseControl
+          input.responseControl === "draft"
+            ? "Follow the Host form schema. Preserve supplied facts. Create a clearly fictional scenario when requested. Never invent personal facts, execute tools, or claim writes."
+            : input.responseControl
             ? "Follow the Host form schema. Use supplied facts and explicit illustrative assumptions. Never invent facts, execute tools, or claim writes."
             : input.sourceFreeMarkdown
             ? "Follow the current Host reply protocol above: write ordinary Markdown directly with optional closed advertised interactive fences. Never wrap it in JSON. Use supplied facts and explicit illustrative assumptions; never invent facts, execute tools, or claim writes."
