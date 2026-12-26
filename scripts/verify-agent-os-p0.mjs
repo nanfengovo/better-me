@@ -96,15 +96,31 @@ async function openConversation() {
 
 // Time from the real Enter event to the first rendering opportunities after
 // visibility and hit-testing. The initial body is held open by the fixture
-// until the real live preview is visible. This is not provider/network TTFT.
+// until the real live preview is visible. Report that deliberate hold separately.
+// Read the final message separately from the first enabled control because
+// a verified control may be usable before the thread leaves streaming mode.
+async function markSend() {
+  await composer.evaluate(element => {
+    element.addEventListener("keydown", () => {
+      performance.clearMarks("p0-start");
+      performance.mark("p0-start");
+    }, { once: true });
+  });
+}
+
+async function finalDisplay(control) {
+  await page.getByTestId("agent-companion-live-stream").waitFor({ state: "hidden" });
+  const answer = page.locator("article.agent-companion-chat-message.is-assistant").last();
+  await answer.waitFor();
+  return renderedAfterSend(answer.locator(control));
+}
+
 async function sendFirstTurn() {
   await composer.fill(scenarios.reading.prompt);
   const release = provider.expect("reading", true);
   const live = page.getByTestId("agent-companion-live-stream");
   try {
-    await composer.evaluate(element => {
-      element.addEventListener("keydown", () => performance.mark("p0-start"), { once: true });
-    });
+    await markSend();
     await composer.press("Enter");
     const first = live.getByText(scenarios.reading.prose, { exact: false }).first();
     await provider.waitForUi(first.waitFor());
@@ -120,9 +136,10 @@ async function sendFirstTurn() {
   const choice = page.getByRole("radio", { name: "Thursday", disabled: false });
   await provider.waitForUi(choice.waitFor());
   report.timing.interactiveMs = await renderedAfterSend(choice);
-  await live.waitFor({ state: "hidden" });
+  report.timing.finalMs = await finalDisplay(choice);
   report.timing.afterReleaseMs = report.timing.interactiveMs - report.timing.releaseMs;
   assert.ok(report.timing.afterReleaseMs >= 0);
+  assert.ok(report.timing.finalMs >= report.timing.interactiveMs);
   assert.equal(await choice.isEnabled(), true);
   assert.equal(provider.calls.length, 1);
   checkpoint("safe prose reached live preview before terminal; first real control enabled");
@@ -206,7 +223,9 @@ async function writing() {
   await newThread();
   const editor = page.getByRole("textbox", { name: "Code review comment" });
   await composer.fill(scenarios.writing.prompt);
+  await markSend();
   await dispatch("writing", () => composer.press("Enter"), editor);
+  report.timing.writingFinalMs = await finalDisplay(editor);
   const form = provider.calls.at(-1).format === "bm-form";
   const stage = page.getByRole("button", { name: form ? /^(?:放入聊天草稿|Prepare review)$/ : /^Prepare feedback$/ });
   assert.ok(await stage.isDisabled());
