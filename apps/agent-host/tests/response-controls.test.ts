@@ -137,6 +137,23 @@ test("a draft is editable, resettable and staged exactly, never auto-sent or gra
   assert.throws(()=>validateExplicitPresentation(draft,{content:passage}),/requested_/);
 });
 
+test("a missing evidence field may use one literal, complete quotation from the user's source",()=>{
+  const context={kind:"choice" as const,request:"根据原文给我一道可作答的单选题，提交后解释原文依据。"+passage};
+  const quoted={...first,evidence:undefined,explanation:"The announcement says: 'The exhibit opens Monday.'"};
+  const reply=(item:typeof quoted,request=context.request)=>parseSourceFreeMarkdownReply(
+    wire({items:[item]}).slice(passage.length),{...context,request});
+  assert.match(reply(quoted).content,/"evidence":"The exhibit opens Monday\."/);
+  assert.match(reply({...quoted,explanation:"依据是“原文说 Monday 开放。”"},"请出一道单选题，给出依据。原文说 Monday 开放。").content,/原文说 Monday 开放。/);
+  for(const explanation of [
+    "It must be Monday.","It says 'Monday'.","The note says 'opens Monday.'",
+    "It says 'The exhibit opens Tuesday.'", "It says 'The exhibit opens Monday.' or 'Tickets are free on Tuesday.'",
+  ]) assert.throws(()=>reply({...quoted,explanation}),/invalid_plain_chat_reply/,explanation);
+  assert.throws(()=>reply({...quoted,answer:"Tuesday"}),/invalid_plain_chat_reply/);
+  assert.throws(()=>reply(quoted,context.request+" The exhibit opens Monday."),/invalid_plain_chat_reply/);
+  assert.throws(()=>reply({...quoted,explanation:"It says 'The exhibit is not open Monday.'"},
+    "请出一道单选题，给出依据。The exhibit is not open Monday."),/invalid_plain_chat_reply/);
+});
+
 test("a CLI-escaped draft wrapper is data only, with no actions, initial content or executable markup",()=>{
   const tick="\\\x60", marker=tick.repeat(3);
   const envelope=(body:string,tail=tick)=>marker+"bm-form\n"+body+"\n"+tail;

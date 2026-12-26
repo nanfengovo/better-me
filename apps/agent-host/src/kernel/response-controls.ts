@@ -1,4 +1,5 @@
 import {z} from "zod";
+import {recoverChoiceQuotation} from "./choice-quotation.js";
 import {satisfiesChoiceCount} from "./response-request.js";
 export {requestedChoiceCount,requestedResponseControl} from "./response-request.js";
 
@@ -154,6 +155,7 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
     if(!satisfiesChoiceCount(context.request,items.length)||new Set(items.map(q=>q.prompt)).size!==items.length)return;
     const cites=/(?:原文|引用|依据)|\b(?:verbatim|quote|cite|evidence)\b/iu.test(context.request);
     for(const q of items){
+      if(cites&&!q.evidence)q.evidence=recoverChoiceQuotation(context.request,q);
       if(cites&&!q.evidence||q.evidence&&!context.request.includes(q.evidence)&&!prose.includes(q.evidence))return;
       if([q.prompt,...q.options,q.explanation,q.evidence??""].some(unsafe))return;
     }
