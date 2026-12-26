@@ -2,6 +2,8 @@
 export {
   evaluateInteractiveUiInQuickJs,
   handleInteractiveUiWorkerMessage,
+  interactiveUiSliderOrigin,
+  INTERACTIVE_UI_MAX_SLIDER_BATCH,
   type InteractiveUiAction,
   type InteractiveUiBlockEvalResult,
   type InteractiveUiBlockSource,

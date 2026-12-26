@@ -477,6 +477,7 @@ class JsxTranspiler {
 
   private parseJsxElement(): string {
     if (this.src[this.pos] !== "<") throw new Error("Expected '<'");
+    const site = this.pos;
     this.pos++; // skip '<'
 
     // Fragment <>...</>
@@ -554,6 +555,9 @@ class JsxTranspiler {
       }
     }
 
+    // Callback numbers are assigned in render order and can be reused by a
+    // conditional branch. Keep a stable source location across projections.
+    if (/^[A-Z]/.test(tagName) || /^(slider|range)$/i.test(tagName)) propEntries.push(`__bmSite:${site}`);
     const propsCode = propEntries.length ? `{${propEntries.join(",")}}` : "null";
     const tagRef = this.emitTagRef(tagName);
     if (selfClosing) {

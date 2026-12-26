@@ -602,10 +602,10 @@ function InteractiveTextEditor({
 /** Draft follows native pointer/keyboard immediately; no callback is skipped,
  * and no computed value is guessed. An exact receipt clears only its own
  * latest draft. The fixed accepted tree remains the source of derived results. */
-function InteractiveNativeSlider({label, min, max, step, value, unit, disabled, callbackId, acceptedSourceRevision, onDispatch}: {
+function InteractiveNativeSlider({label, min, max, step, value, unit, disabled, callbackId, sliderOrigin, acceptedSourceRevision, onDispatch}: {
   label: string; min: number; max: number; step: number; value: number; unit: string;
-  disabled: boolean; callbackId?: string; acceptedSourceRevision?: number;
-  onDispatch: (cbId: string, payload?: unknown, expectedSourceRevision?: number) => Promise<InteractiveUiActionReceipt> | undefined;
+  disabled: boolean; callbackId?: string; sliderOrigin: string; acceptedSourceRevision?: number;
+  onDispatch: (cbId: string, payload?: unknown, expectedSourceRevision?: number, sliderOrigin?: string) => Promise<InteractiveUiActionReceipt> | undefined;
 }) {
   const controller = useContext(InteractiveUiControllerContext);
   const {t} = useUiPreferences();
@@ -615,7 +615,7 @@ function InteractiveNativeSlider({label, min, max, step, value, unit, disabled, 
     () => -1,
   );
   const unavailable = disabled || acceptedSourceRevision !== revision;
-  const identity = JSON.stringify([revision, callbackId, label, min, max, step, unit]);
+  const identity = JSON.stringify([revision, callbackId, sliderOrigin, min, max, step]);
   const serial = useRef(0);
   const [draft, setDraft] = useState<{identity: string; controller: InteractiveUiReplyController; serial: number; value: number} | null>(null);
   const [failure, setFailure] = useState<{identity: string; controller: InteractiveUiReplyController} | null>(null);
@@ -624,7 +624,7 @@ function InteractiveNativeSlider({label, min, max, step, value, unit, disabled, 
   const rejected = !unavailable && !currentDraft && failure?.identity === identity && failure.controller === controller;
   const change = (next: number) => {
     if (unavailable || !callbackId || !controller || !Number.isFinite(next)) return;
-    const receipt = onDispatch(callbackId, next, revision);
+    const receipt = onDispatch(callbackId, next, revision, sliderOrigin);
     if (!receipt) return;
     const issued = ++serial.current;
     setFailure(null);
@@ -662,7 +662,7 @@ function NativeNumericMetric({ props, size, tone, allowMotion }: { props: Record
 function renderInteractiveNode(
   node: InteractiveUiNode,
   key: number,
-  onDispatch: (cbId: string, payload?: unknown, expectedSourceRevision?: number) => Promise<InteractiveUiActionReceipt> | undefined,
+  onDispatch: (cbId: string, payload?: unknown, expectedSourceRevision?: number, sliderOrigin?: string) => Promise<InteractiveUiActionReceipt> | undefined,
   disabled: boolean,
   reducedMotion: boolean,
   highlightNeedle?: string,
@@ -1031,7 +1031,8 @@ function renderInteractiveNode(
       const cbId = asCb(p.onChange);
       const isDisabled = disabled || asBool(p.disabled) || !cbId;
       return <InteractiveNativeSlider key={key} label={label} min={min} max={max} step={step}
-        value={val} unit={unit} callbackId={cbId} disabled={isDisabled} acceptedSourceRevision={acceptedSourceRevision} onDispatch={onDispatch} />;
+        value={val} unit={unit} callbackId={cbId} sliderOrigin={asString(p.__bmSliderOrigin)}
+        disabled={isDisabled} acceptedSourceRevision={acceptedSourceRevision} onDispatch={onDispatch} />;
     }
 
     case "Input": {
@@ -1188,9 +1189,9 @@ export const InteractiveUiFenceBlock = memo(function InteractiveUiFenceBlock({
   }, [controller, onStageDraft]);
 
   const handleDispatch = useCallback(
-    (callbackId: string, payload?: unknown, expectedSourceRevision?: number) => {
+    (callbackId: string, payload?: unknown, expectedSourceRevision?: number, sliderOrigin?: string) => {
       if (!controller || interactiveDisabled) return;
-      return controller.dispatch({ blockIndex, callbackId, payload }, expectedSourceRevision);
+      return controller.dispatch({ blockIndex, callbackId, payload, sliderOrigin }, expectedSourceRevision);
     },
     [controller, blockIndex, interactiveDisabled],
   );

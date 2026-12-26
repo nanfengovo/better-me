@@ -1,5 +1,7 @@
 import {
   closeStreamingJsxPrefix,
+  interactiveUiSliderOrigin,
+  INTERACTIVE_UI_MAX_SLIDER_BATCH,
   transpileInteractiveJsx,
   type InteractiveUiAction,
   type InteractiveUiBlockEvalResult,
@@ -32,6 +34,7 @@ export type InteractiveUiActionReceipt = "accepted" | "rejected" | "stale";
 
 export interface InteractiveUiEvaluatorPort {
   evaluate(request: InteractiveUiEvalRequest): Promise<InteractiveUiEvalResponse>;
+  evaluateSliderBatch?(request: InteractiveUiEvalRequest, tail: readonly number[]): Promise<InteractiveUiEvalResponse[]>;
   dispose(): void;
 }
 
@@ -51,7 +54,7 @@ function createBrowserWorkerEvaluator(timeoutMs = 8000): InteractiveUiEvaluatorP
   let pending: {
     id: number;
     timer: ReturnType<typeof setTimeout>;
-    resolve: (res: InteractiveUiEvalResponse) => void;
+    resolve: (res: InteractiveUiWorkerResponseMessage) => void;
     reject: (err: Error) => void;
   } | null = null;
 
@@ -75,12 +78,13 @@ function createBrowserWorkerEvaluator(timeoutMs = 8000): InteractiveUiEvaluatorP
       name: "betterme-interactive-ui",
     });
     w.addEventListener("message", (event: MessageEvent<unknown>) => {
-      const msg = event.data as Partial<InteractiveUiWorkerResponseMessage> | undefined;
+      const msg = event.data as InteractiveUiWorkerResponseMessage | undefined;
       if (!msg || msg.kind !== "interactive-ui-result" || !pending || msg.id !== pending.id) return;
       const p = pending;
       pending = null;
       clearTimeout(p.timer);
-      p.resolve(msg.response!);
+      if (!msg.response) p.reject(new Error("missing_worker_response"));
+      else p.resolve(msg);
     });
     w.addEventListener("error", () => {
       terminate();
@@ -92,33 +96,34 @@ function createBrowserWorkerEvaluator(timeoutMs = 8000): InteractiveUiEvaluatorP
     return w;
   };
 
-  return {
-    evaluate(request: InteractiveUiEvalRequest): Promise<InteractiveUiEvalResponse> {
-      if (closed) return Promise.reject(new Error("evaluator_closed"));
-      if (pending) {
-        // Supersede any stale in-flight evaluation safely
+  function send(request: InteractiveUiEvalRequest, sliderTail?: readonly number[]): Promise<InteractiveUiWorkerResponseMessage> {
+    if (closed) return Promise.reject(new Error("evaluator_closed"));
+    if (pending) terminate();
+    const id = ++nextId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
         terminate();
+        reject(new Error("worker_timeout"));
+      }, timeoutMs);
+      pending = { id, timer, resolve, reject };
+      try {
+        const payload: InteractiveUiWorkerRequestMessage = { id, kind: "interactive-ui-eval", request, sliderTail };
+        ensureWorker().postMessage(payload);
+      } catch (err) {
+        terminate();
+        reject(err instanceof Error ? err : new Error("worker_post_failed"));
       }
-      const id = ++nextId;
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          terminate();
-          reject(new Error("worker_timeout"));
-        }, timeoutMs);
-        pending = { id, timer, resolve, reject };
-        try {
-          const w = ensureWorker();
-          const payload: InteractiveUiWorkerRequestMessage = {
-            id,
-            kind: "interactive-ui-eval",
-            request,
-          };
-          w.postMessage(payload);
-        } catch (err) {
-          terminate();
-          reject(err instanceof Error ? err : new Error("worker_post_failed"));
-        }
-      });
+    });
+  }
+
+  return {
+    async evaluate(request) {
+      return (await send(request)).response;
+    },
+    async evaluateSliderBatch(request, tail) {
+      const { response, sliderTail } = await send(request, tail);
+      if (!Array.isArray(sliderTail) || sliderTail.length !== tail.length) throw new Error("incomplete_slider_batch");
+      return [response, ...sliderTail];
     },
     dispose() {
       closed = true;
@@ -246,6 +251,15 @@ function containsContinuousControl(node: InteractiveUiElementNode): boolean {
     node.children.some((child) => typeof child !== "string" && containsContinuousControl(child));
 }
 
+type SliderBatch = {
+  revision: number;
+  blockIndex: number;
+  callbackId: string;
+  sliderOrigin?: string;
+  tail: number[];
+  responses?: InteractiveUiEvalResponse[];
+};
+
 export class InteractiveUiReplyController {
   private readonly evaluator: InteractiveUiEvaluatorPort;
   private readonly storageKey?: string;
@@ -259,7 +273,9 @@ export class InteractiveUiReplyController {
   private compiledSources?: InteractiveUiBlockSource[];
   private disposed = false;
   private queue: Promise<void> = Promise.resolve();
+  private openSliderBatch?: SliderBatch;
   private pendingActions = 0;
+  private awaitingSliderReplacement = false;
   private readonly rejectedActionBlocks = new Set<number>();
   private metricMotionReady = false;
   private continuousControlSeen = false;
@@ -311,8 +327,8 @@ export class InteractiveUiReplyController {
     // A newly streaming or changed source cannot inherit permission to animate
     // from the previous accepted trees while its next projection is pending.
     this.metricMotionReady = false;
-    this.emit();
     this.scheduleEvaluate();
+    this.emit();
   }
 
   getSourceRevision(): number {
@@ -324,13 +340,17 @@ export class InteractiveUiReplyController {
    * authoritative. Every admitted event still executes FIFO. */
   dispatch(action: InteractiveUiAction, expectedSourceRevision?: number): Promise<InteractiveUiActionReceipt> {
     if (this.disposed || (expectedSourceRevision !== undefined && expectedSourceRevision !== this.sourceRevision)) return Promise.resolve("stale");
+    if (typeof action.payload === "number" && action.sliderOrigin === undefined) {
+      const origin = interactiveUiSliderOrigin(this.viewByBlock.get(action.blockIndex)?.tree, action.callbackId);
+      if (origin !== undefined || expectedSourceRevision !== undefined) action = { ...action, sliderOrigin: origin ?? "" };
+    }
     return this.scheduleEvaluate(action, expectedSourceRevision);
   }
 
   /** A stage button must never use the last-good view while a newer user edit
    * is queued, or after the worker rejected that edit. */
   isStageBlocked(): boolean {
-    return this.pendingActions > 0 || this.rejectedActionBlocks.size > 0;
+    return this.pendingActions > 0 || this.awaitingSliderReplacement || this.rejectedActionBlocks.size > 0;
   }
 
   /** Visual-only permission, scoped to the whole current reply. Once a
@@ -364,21 +384,53 @@ export class InteractiveUiReplyController {
     return out;
   }
 
-  private scheduleEvaluate(action?: InteractiveUiAction, expectedSourceRevision?: number): Promise<InteractiveUiActionReceipt> {
-    let outcome: InteractiveUiActionReceipt = "rejected";
-    if (action) {
-      this.pendingActions++;
-      // Notify subscribers immediately, before the queued worker begins.
-      this.emit();
+  /** Collect only adjacent range samples already waiting on the FIFO. There
+   * is no debounce timer: the first available sample always runs immediately.
+   * Discrete actions, other controls and source changes are strict barriers. */
+  private collectSlider(action?: InteractiveUiAction, revision?: number) {
+    if (!this.evaluator.evaluateSliderBatch || revision === undefined ||
+        typeof action?.payload !== "number" || !Number.isFinite(action.payload)) {
+      this.openSliderBatch = undefined;
+      return;
     }
+    const batch = this.openSliderBatch;
+    if (batch && batch.revision === revision && batch.blockIndex === action.blockIndex &&
+        batch.callbackId === action.callbackId && batch.sliderOrigin === action.sliderOrigin &&
+        batch.tail.length + 1 < INTERACTIVE_UI_MAX_SLIDER_BATCH) {
+      return { batch, index: batch.tail.push(action.payload) };
+    }
+    this.openSliderBatch = { revision, blockIndex: action.blockIndex, callbackId: action.callbackId, sliderOrigin: action.sliderOrigin, tail: [] };
+    return { batch: this.openSliderBatch, index: 0 };
+  }
+
+  private async evaluateNext(request: InteractiveUiEvalRequest, sample?: { batch: SliderBatch; index: number }) {
+    if (!sample || !this.evaluator.evaluateSliderBatch) return this.evaluator.evaluate(request);
+    const { batch, index } = sample;
+    if (this.openSliderBatch === batch) this.openSliderBatch = undefined;
+    if (!batch.tail.length) return this.evaluator.evaluate(request);
+    if (index === 0) batch.responses = await this.evaluator.evaluateSliderBatch(request, batch.tail);
+    // Every input keeps its own receipt, rejection handling, state and source
+    // guard. If the worker died, do not replay a possibly executed callback.
+    const response = batch.responses?.[index];
+    if (!response) throw new Error("missing_slider_receipt");
+    return response;
+  }
+
+  private scheduleEvaluate(action?: InteractiveUiAction, expectedSourceRevision?: number): Promise<InteractiveUiActionReceipt> {
+    const sample = this.collectSlider(action, expectedSourceRevision);
+    let outcome: InteractiveUiActionReceipt = "rejected";
+    const discardStale = () => {
+      if (!action || expectedSourceRevision === undefined || expectedSourceRevision === this.sourceRevision) return false;
+      outcome = "stale";
+      // Block the old view until the replacement has actually rendered.
+      // The next source may have no slider to clear a per-block rejection.
+      this.awaitingSliderReplacement = true;
+      return true;
+    };
+    if (action) this.pendingActions++;
     this.queue = this.queue
       .then(async () => {
-        if (this.disposed) return;
-        if (action && expectedSourceRevision !== undefined && expectedSourceRevision !== this.sourceRevision) {
-          outcome = "stale";
-          this.rejectedActionBlocks.add(action.blockIndex);
-          return;
-        }
+        if (this.disposed || discardStale()) return;
         const sources = this.buildSources();
         if (sources.length === 0) {
           this.metricMotionReady = false;
@@ -396,24 +448,21 @@ export class InteractiveUiReplyController {
           return;
         }
 
-        const evaluatedSignature = this.lastSignature;
         const evaluatedSourceRevision = this.sourceRevision;
-        const response = await this.evaluator.evaluate({
+        const response = await this.evaluateNext({
           blocks: sources,
           state: this.state,
           env: this.env,
           action,
-        });
-        if (this.disposed) return;
+        }, sample);
         // An old range event must not mutate the accepted state of a newly
         // streamed/replaced source. Its result is discarded, never replayed.
-        if (action && expectedSourceRevision !== undefined && expectedSourceRevision !== this.sourceRevision) {
-          outcome = "stale";
-          this.rejectedActionBlocks.add(action.blockIndex);
-          return;
-        }
+        if (this.disposed || discardStale()) return;
 
-        if (!response.ok) {
+        const resultByIndex = new Map<number, InteractiveUiBlockEvalResult>();
+        for (const r of response.blocks) resultByIndex.set(r.blockIndex, r);
+        const target = action && resultByIndex.get(action.blockIndex);
+        if (!response.ok || (action && (!target?.ok || !target.tree))) {
           this.metricMotionReady = false;
           if (action) this.rejectedActionBlocks.add(action.blockIndex);
           // Preserve last accepted trees on failed action; only show error if no tree exists yet.
@@ -435,21 +484,19 @@ export class InteractiveUiReplyController {
         if (this.storageKey) {
           savePersistedInteractiveUiState(this.storageKey, this.state);
         }
-        const resultByIndex = new Map<number, InteractiveUiBlockEvalResult>();
-        for (const r of response.blocks) resultByIndex.set(r.blockIndex, r);
-        this.metricMotionReady = evaluatedSignature === this.lastSignature && this.blocks.length > 0 && this.blocks.every((draft) => {
-          const result = resultByIndex.get(draft.blockIndex);
-          return draft.closed && result?.ok && Boolean(result.tree);
-        });
+        const completeProjection = evaluatedSourceRevision === this.sourceRevision && this.blocks.length > 0 &&
+          this.blocks.every((draft) => {
+            const result = resultByIndex.get(draft.blockIndex);
+            return draft.closed && result?.ok && Boolean(result.tree);
+          });
+        this.metricMotionReady = completeProjection;
+        if (completeProjection) this.awaitingSliderReplacement = false;
         for (const result of response.blocks) {
           if (result.ok && result.tree && containsContinuousControl(result.tree)) this.continuousControlSeen = true;
         }
         if (action) {
-          const result = resultByIndex.get(action.blockIndex);
-          if (result?.ok && result.tree) {
-            outcome = "accepted";
-            this.rejectedActionBlocks.delete(action.blockIndex);
-          } else this.rejectedActionBlocks.add(action.blockIndex);
+          outcome = "accepted";
+          this.rejectedActionBlocks.delete(action.blockIndex);
         }
 
         for (const draft of this.blocks) {
@@ -484,7 +531,7 @@ export class InteractiveUiReplyController {
         this.emit();
       })
       .catch(() => {
-        if (this.disposed) return;
+        if (this.disposed || discardStale()) return;
         this.metricMotionReady = false;
         if (action) this.rejectedActionBlocks.add(action.blockIndex);
         for (const draft of this.blocks) {
@@ -504,7 +551,11 @@ export class InteractiveUiReplyController {
           if (!this.disposed) this.emit();
         }
       });
-    return this.queue.then(() => this.disposed ? "stale" : outcome);
+    const scheduled = this.queue;
+    // Notify synchronously, but only after reserving the FIFO position. A
+    // subscriber can enqueue another input before this call returns.
+    if (action) this.emit();
+    return scheduled.then(() => this.disposed ? "stale" : outcome);
   }
 
   dispose(): void {

@@ -38,6 +38,23 @@ export interface InteractiveUiAction {
   blockIndex: number;
   callbackId: string;
   payload?: unknown;
+  /** Captured from the rendered range, never inferred from its mutable value or label. */
+  sliderOrigin?: string;
+}
+
+/** Capture a rendered range before queuing input. The guest rechecks its own
+ * freshly rebuilt callback and tree before invoking it. */
+export function interactiveUiSliderOrigin(tree: InteractiveUiElementNode | undefined, callbackId: string): string | undefined {
+  if (!tree) return;
+  const ref = tree.props.onChange;
+  if (tree.tag === "Slider" && ref && typeof ref === "object" && "__bmCb" in ref && ref.__bmCb === callbackId) {
+    return typeof tree.props.__bmSliderOrigin === "string" ? tree.props.__bmSliderOrigin : "";
+  }
+  for (const child of tree.children) {
+    if (typeof child === "string") continue;
+    const origin = interactiveUiSliderOrigin(child, callbackId);
+    if (origin !== undefined) return origin;
+  }
 }
 
 export interface InteractiveUiEvalRequest {
@@ -111,6 +128,8 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
   var hookCursor = 0;
   var cbCounter = 0;
   var callbacksByBlock = Object.create(null);
+  var setterSlots = new WeakMap();
+  var componentPath = [];
 
   function ensureHooks(key){
     if (!Array.isArray(locals[key])) locals[key] = [];
@@ -129,6 +148,7 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
       var prev = target[idx];
       target[idx] = typeof next === "function" ? next(prev) : next;
     };
+    setterSlots.set(setter, ["local", key, idx]);
     return [slots[idx], setter];
   }
 
@@ -143,6 +163,7 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
       var target = ensureHooks(key);
       target[idx] = reducer(target[idx], action);
     };
+    setterSlots.set(dispatch, ["reducer", key, idx]);
     return [slots[idx], dispatch];
   }
 
@@ -155,6 +176,7 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
       var prev = shared[k];
       shared[k] = typeof next === "function" ? next(prev) : next;
     };
+    setterSlots.set(setter, ["shared", k]);
     return [shared[k], setter];
   }
 
@@ -191,6 +213,7 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
     var keys = Object.keys(rawProps);
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
+      if (k === "__bmSite" || k === "__bmSliderOrigin") continue;
       if (k === "children" || k === "key" || k === "__proto__" || k === "constructor" || k === "prototype") continue;
       var v = rawProps[k];
       if (typeof v === "function") {
@@ -227,16 +250,18 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
 
     if (typeof type === "function") {
       if (++componentDepth > 24) throw new Error("component_depth_exceeded");
+      componentPath.push(props && [props.__bmSite, props.key]);
       try {
         var merged = {};
         if (props && typeof props === "object") {
           var pk = Object.keys(props);
-          for (var j = 0; j < pk.length; j++) merged[pk[j]] = props[pk[j]];
+          for (var j = 0; j < pk.length; j++) if (pk[j] !== "__bmSite") merged[pk[j]] = props[pk[j]];
         }
         if (rawChildren.length === 1) merged.children = rawChildren[0];
         else if (rawChildren.length > 1) merged.children = rawChildren;
         return type(merged);
       } finally {
+        componentPath.pop();
         componentDepth--;
       }
     }
@@ -247,10 +272,14 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
     if (props && props.children !== undefined && children.length === 0) {
       flattenChildren(props.children, children, 0);
     }
+    var serialized = serializeProps(props, activeBlockKey);
+    if (/^(slider|range)$/i.test(tag) && props && typeof props.onChange === "function") {
+      serialized.__bmSliderOrigin = JSON.stringify([componentPath, props.__bmSite, props.key, setterSlots.get(props.onChange)]);
+    }
     return {
       kind: "element",
       tag: tag,
-      props: serializeProps(props, activeBlockKey),
+      props: serialized,
       children: children
     };
   }
@@ -283,25 +312,42 @@ const GUEST_HARNESS_SOURCE = `(function __bmRun(payload){
 
   var blocks = Array.isArray(payload.blocks) ? payload.blocks : [];
 
+  function matchesSlider(tree, action){
+    var matches = 0, enabled = false;
+    function visit(node) {
+      if (!node || node.kind !== "element") return;
+      var props = node.props;
+      if (/^(slider|range)$/i.test(node.tag) && props && props.__bmSliderOrigin === action.sliderOrigin) {
+        matches++;
+        enabled = props.disabled !== true && props.onChange && props.onChange.__bmCb === action.callbackId;
+      }
+      if (Array.isArray(node.children)) node.children.forEach(visit);
+    }
+    visit(tree);
+    return matches === 1 && enabled;
+  }
+
   // Phase 1: If an interaction action is dispatched, rebuild callbacks and invoke it
-  if (payload.action && typeof payload.action.callbackId === "string") {
+  if (payload.action) {
+    var target;
     for (var p = 0; p < blocks.length; p++) {
-      renderOne(blocks[p]);
+      var before = renderOne(blocks[p]);
+      if (before.blockIndex === payload.action.blockIndex) target = before;
     }
     var targetKey = String(payload.action.blockIndex);
     var table = callbacksByBlock[targetKey];
     var cb = table && table[payload.action.callbackId];
-    if (typeof cb === "function") {
-      try {
-        cb(payload.action.payload);
-      } catch (cbErr) {
-        return JSON.stringify({
-          ok: false,
-          error: "callback_failed:" + String(cbErr && cbErr.message ? cbErr.message : cbErr),
-          blocks: [],
-          state: { shared: safeClone(shared, 0) || {}, locals: safeClone(locals, 0) || {} }
-        });
-      }
+    if (!target || !target.ok || typeof cb !== "function" ||
+        (payload.action.sliderOrigin !== undefined && !matchesSlider(target.tree, payload.action))) {
+      return JSON.stringify({ ok: false, error: "stale_callback" });
+    }
+    try {
+      cb(payload.action.payload);
+    } catch (cbErr) {
+      return JSON.stringify({
+        ok: false,
+        error: "callback_failed:" + String(cbErr && cbErr.message ? cbErr.message : cbErr)
+      });
     }
   }
 
@@ -347,7 +393,7 @@ export function evaluateInteractiveUiInQuickJs<H extends { dispose(): void }>(
   };
 
   if (request.blocks.length === 0) {
-    return { ok: true, blocks: [], state: emptyState };
+    return { ok: !request.action, blocks: [], state: emptyState };
   }
   if (request.blocks.length > INTERACTIVE_UI_LIMITS.maxBlocksPerReply) {
     return { ok: false, blocks: [], state: emptyState, error: "too_many_blocks" };
@@ -371,7 +417,7 @@ export function evaluateInteractiveUiInQuickJs<H extends { dispose(): void }>(
 
   if (preparedBlocks.length === 0) {
     return {
-      ok: true,
+      ok: !request.action,
       blocks: request.blocks.map((b) => ({
         blockIndex: b.blockIndex,
         ok: false,
@@ -446,11 +492,8 @@ export function evaluateInteractiveUiInQuickJs<H extends { dispose(): void }>(
       };
     }
 
-    const nextStateJson = JSON.stringify(decoded.state ?? emptyState);
-    const nextState: InteractiveUiStateSnapshot =
-      encoder.encode(nextStateJson).length <= INTERACTIVE_UI_LIMITS.maxStateBytes && decoded.state
-        ? decoded.state
-        : emptyState;
+    const nextState = decoded.state && encoder.encode(JSON.stringify(decoded.state)).length <= INTERACTIVE_UI_LIMITS.maxStateBytes
+      ? decoded.state : undefined;
 
     const byIndex = new Map<number, InteractiveUiBlockEvalResult>();
     for (const entry of decoded.blocks ?? []) {
@@ -485,7 +528,15 @@ export function evaluateInteractiveUiInQuickJs<H extends { dispose(): void }>(
       return byIndex.get(b.blockIndex) ?? { blockIndex: b.blockIndex, ok: false, error: "missing_block_result" };
     });
 
-    return { ok: true, blocks: finalBlocks, state: nextState };
+    const action = request.action;
+    if (action) {
+      const target = finalBlocks.find(b => b.blockIndex === action.blockIndex);
+      if (!target?.ok || !target.tree) {
+        return { ok: false, blocks: [], state: emptyState, error: target?.error ?? "missing_action_target" };
+      }
+      if (!nextState) return { ok: false, blocks: [], state: emptyState, error: "invalid_action_state" };
+    }
+    return { ok: true, blocks: finalBlocks, state: nextState ?? emptyState };
   } catch (err) {
     return {
       ok: false,
@@ -509,16 +560,23 @@ export function evaluateInteractiveUiInQuickJs<H extends { dispose(): void }>(
 
 // ── Worker RPC Protocol ─────────────────────────────────────────────────
 
+// Bound a round trip even for pathological callbacks. Each sample retains
+// its own QuickJS runtime, 750 ms watchdog, output limit and validation.
+export const INTERACTIVE_UI_MAX_SLIDER_BATCH = 6;
+
 export interface InteractiveUiWorkerRequestMessage {
   id: number;
   kind: "interactive-ui-eval";
   request: InteractiveUiEvalRequest;
+  /** Following inputs for the same callback. Never exposed to authored JS. */
+  sliderTail?: readonly number[];
 }
 
 export interface InteractiveUiWorkerResponseMessage {
   id: number;
   kind: "interactive-ui-result";
   response: InteractiveUiEvalResponse;
+  sliderTail?: InteractiveUiEvalResponse[];
 }
 
 export async function handleInteractiveUiWorkerMessage<H extends { dispose(): void }>(
@@ -530,10 +588,39 @@ export async function handleInteractiveUiWorkerMessage<H extends { dispose(): vo
   if (msg.kind !== "interactive-ui-eval" || typeof msg.id !== "number" || !msg.request) {
     return undefined;
   }
+  const { action } = msg.request;
+  const tail = msg.sliderTail;
+  if (tail !== undefined && (
+    !action || !Number.isFinite(action.payload) || !Array.isArray(tail) ||
+    !tail.length || tail.length >= INTERACTIVE_UI_MAX_SLIDER_BATCH ||
+    !Array.from(tail).every(Number.isFinite)
+  )) return undefined;
   try {
     const engine = await getEngine();
-    const response = evaluateInteractiveUiInQuickJs(engine, msg.request);
-    return { id: msg.id, kind: "interactive-ui-result", response };
+    let request = msg.request;
+    // Direct RPC callers may not have a rendered view. Bind the batch to the
+    // initial range once. The browser always supplies its captured origin.
+    if (tail && action && action.sliderOrigin === undefined) {
+      const initial = evaluateInteractiveUiInQuickJs(engine, { ...request, action: undefined });
+      const tree = initial.blocks.find(block => block.blockIndex === action.blockIndex)?.tree;
+      request = { ...request, action: { ...action, sliderOrigin: interactiveUiSliderOrigin(tree, action.callbackId) ?? "" } };
+    }
+    const response = evaluateInteractiveUiInQuickJs(engine, request);
+    const result: InteractiveUiWorkerResponseMessage = { id: msg.id, kind: "interactive-ui-result", response };
+    if (tail && request.action) {
+      // Mirror the controller's FIFO state transitions. A throwing callback
+      // must not leak tentative state into the next, independently run input.
+      let state = response.ok ? response.state : msg.request.state;
+      result.sliderTail = [];
+      for (const payload of tail) {
+        const next = evaluateInteractiveUiInQuickJs(engine, {
+          ...request, state, action: { ...request.action, payload },
+        });
+        if (next.ok) state = next.state;
+        result.sliderTail.push(next);
+      }
+    }
+    return result;
   } catch (err) {
     return {
       id: msg.id,
