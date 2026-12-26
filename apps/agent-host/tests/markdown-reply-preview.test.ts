@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {MarkdownReplyPreview,type MarkdownPreviewBlock} from "../src/tasks/markdown-reply-preview.js";
+import {parseSourceFreeMarkdownReply} from "../src/kernel/markdown-reply-wire.js";
 import {TaskExecutionStreamHub} from "../src/tasks/execution-stream.js";
 import {createCareerTaskRuntimeResolver} from "../src/tasks/runtime.js";
 import {careerRuntimeBinding,type CareerTask} from "@better-me/agent-contracts";
@@ -63,15 +64,27 @@ test("data-only fields and answers stay out of provisional text and replay",()=>
  assert.ok(f.prose.join("").includes("fictional note"));
  assert.doesNotMatch(JSON.stringify([f.prose,f.blocks]),/HIDDEN_KEY|bm-form/);
  assert.equal(f.blocks[0]?.status,"declared");
+ assert.equal(f.blocks.at(-1)?.status,"awaiting_commit");
+ assert.equal(f.p.reconcile(rawForm),true);
 });
 
 test("escaped protocol markers cannot expose data fields while the CLI is streaming",()=>{
- const marker="\\\x60".repeat(3);
- for (const lang of ["bm-form","bm-ui","bm-html"]){
+ const tick="\x60", escaped="\\"+tick;
+ for (const marker of [escaped.repeat(3),escaped+tick+tick,tick+escaped+tick,tick+tick+escaped,
+   ("\\\\"+tick).repeat(3),"\\~"+"~~"]) for (const lang of ["bm-form","bm-ui","bm-html","reply-ui","betterme-ui"]){
   const f=preview();
   const raw="Public text.\n"+marker+lang+"\n"+'{"answer":"NOT_PUBLIC"}\n'+marker+"\n";
   for(const c of raw)f.p.push(c);
-  assert.equal(f.prose.join(""),"Public text.\n");
+  assert.equal(f.prose.join(""),"Public text.\n",marker+lang);
   assert.deepEqual(f.blocks,[]);
+  assert.throws(()=>parseSourceFreeMarkdownReply(raw),/invalid_plain_chat_reply/);
  }
+});
+
+test("an unnegotiated data form cannot be replayed as an ordinary Markdown example",()=>{
+ for (const lang of ["bm-form","BM-FORM","bm\\-form"]) {
+  const raw="Public text.\n\x60\x60\x60"+lang+"\n"+'{"answer":"NOT_PUBLIC"}\n\x60\x60\x60';
+  assert.throws(()=>parseSourceFreeMarkdownReply(raw),/invalid_plain_chat_reply/);
+ }
+ assert.doesNotThrow(()=>parseSourceFreeMarkdownReply("Example\n\x60\x60\x60js\nconst path = 'a\\\\b';\n\x60\x60\x60"));
 });

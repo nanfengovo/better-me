@@ -1,5 +1,5 @@
 import {isInteractiveUiFenceLang,isInteractiveHtmlFenceLang} from "@better-me/agent-contracts";
-import {parseSourceFreeMarkdownReply} from "../kernel/markdown-reply-wire.js";
+import {parseSourceFreeMarkdownReply,validateMarkdownPreview} from "../kernel/markdown-reply-wire.js";
 import {replyDraftObserver} from "./task-reply-stream.js";
 
 export type MarkdownPreviewBlock={blockIndex:number;status:"declared"|"awaiting_commit"|"degraded"};
@@ -28,7 +28,7 @@ class SafeMarkdownLines {
    if(open.source.length>MAX_PREVIEW){if(open.index!==undefined)this.block({blockIndex:open.index,status:"degraded"});this.stopped=true;return;}
    if(marker&&marker[1]![0]===open.marker[0]&&marker[1]!.length>=open.marker.length&&!marker[2]!.trim()){
     this.fence=undefined;if(open.index!==undefined){
-     try{parseSourceFreeMarkdownReply(open.source);this.block({blockIndex:open.index,status:"awaiting_commit"});}
+     try{validateMarkdownPreview(open.source);this.block({blockIndex:open.index,status:"awaiting_commit"});}
      catch{this.block({blockIndex:open.index,status:"degraded"});this.stopped=true;}
     }
    }
@@ -94,7 +94,7 @@ export class MarkdownReplyPreview {
  reconcile(finalWire:string):boolean{
   if(!this.emitted&&this.mode!=="legacy")return true;
   if(this.overflow||this.wire!==finalWire)return false;
-  if(this.mode==="markdown")try{parseSourceFreeMarkdownReply(finalWire);}catch{return false;}
+  if(this.mode==="markdown")try{validateMarkdownPreview(finalWire);}catch{return false;}
   return true;
  }
 }

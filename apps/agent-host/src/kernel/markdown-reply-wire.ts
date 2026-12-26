@@ -27,13 +27,24 @@ export function stripLeadingMarkdownReasoning(raw:string):string{
 /** Escaped CLI openers are ordinary Markdown as far as a renderer is
  * concerned. Never display their transport data as provisional or final prose. */
 export function containsEscapedControl(text:string):boolean{
- return /(?:\\\x60){3,}[ \t]*(?:(?:bm|betterme)-(?:form|ui|html)|reply-ui)\b/iu.test(text);
+ if(!text.includes("\\"))return false;
+ // Classification only. Never unescape model code or pass it to a guest.
+ return /(?:\x60{3}|~{3})[ \t]*(?:(?:bm|betterme)-(?:form|ui|html)|reply-ui)\b/iu.test(text.replace(/\\/gu,""));
 }
 
 /** Source-free, Host-selected Markdown wire only. Canonical reply validation
  * still happens in the caller. No code is executed here; author fences must
  * pass the same shared grammar/HTML validation as the real renderer. */
 export function parseSourceFreeMarkdownReply(raw:string,control?:ResponseControlContext){
+ return parseMarkdownWire(raw,control,false);
+}
+
+/** A preview can acknowledge an opaque data fence without publishing it.
+ * Only the final, negotiated parser above may produce a reply. */
+export function validateMarkdownPreview(raw:string):void{
+ parseMarkdownWire(raw,undefined,true);
+}
+function parseMarkdownWire(raw:string,control:ResponseControlContext|undefined,preview:boolean){
  const original=stripLeadingMarkdownReasoning(raw).trim();
  const text=control&&original.length<=126000?expandResponseControl(original,control,hasUnverifiedPlainReplyAuthorityClaim):original;
  const invalid=()=>{throw new ReplyDocumentValidationError("invalid_plain_chat_reply","Return complete Markdown and closed, valid advertised UI fences; no partial JSON, action or tool wire.");};
@@ -54,6 +65,8 @@ export function parseSourceFreeMarkdownReply(raw:string,control?:ResponseControl
    if(marker){if(fence&&fence[1]![0]===marker[0]&&fence[1]!.length>=marker.length&&!fence[2]!.trim())marker=undefined;continue;}
    if(fence){
     const tag=fence[2]!.trim().toLowerCase().split(/\s+/u)[0];
+    if(containsEscapedControl(line))return invalid();
+    if(tag==="bm-form"&&!(preview&&fence[1]!.length===3&&fence[2]!.trim()==="bm-form"))return invalid();
     if(fence[1]!.length===3&&["bm-ui","betterme-ui","bm-ui-jsx","reply-ui","bm-html","betterme-html"].includes(tag??""))return invalid();
     // An entire fenced JSON object is an ambiguous transport, not Markdown.
     if(!plain.trim()&&segment.text.trim()===text&&tag==="json")return invalid();
