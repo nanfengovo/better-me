@@ -15,6 +15,23 @@ const { chromium, _electron } = createRequire(new URL("../../apps/web/package.js
 const args = ["--use-mock-keychain", "--password-store=basic", "--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"];
 const temp = await fs.realpath(os.tmpdir());
 
+export function resolveBundle({ web, app, packaged }) {
+  assert.equal([Boolean(web), app !== undefined, Boolean(packaged)].filter(Boolean).length, 1,
+    "Choose exactly one of --web, --app <path> or --packaged");
+  if (web) return;
+  if (packaged) {
+    assert.ok(process.platform === "win32" && process.arch === "x64", "--packaged requires the Windows x64 build");
+    return path.join(root, "release", "win32-x64", "win-unpacked", "BetterMe.exe");
+  }
+  if (process.platform === "win32") {
+    assert.ok(/[\\/]/.test(app) && path.basename(app).toLowerCase() === "betterme.exe",
+      "Provide the explicit path to the packaged BetterMe.exe");
+  } else {
+    assert.ok(process.platform === "darwin" && app.endsWith(".app"), "Provide the macOS .app bundle");
+  }
+  return path.resolve(app);
+}
+
 export async function until(check, reason, timeout = 15_000) {
   const end = Date.now() + timeout;
   do {
@@ -25,23 +42,38 @@ export async function until(check, reason, timeout = 15_000) {
   throw Error("Timed out: " + reason);
 }
 
-const createPrivateDir = async prefix => fs.realpath(await fs.mkdtemp(path.join(temp, prefix)));
-const isolatedEnv = home => ({
-  HOME: home, TMPDIR: temp, PATH: process.env.PATH, LANG: "zh_CN.UTF-8",
-  BETTERME_AUTH_MODE: "local", NODE_ENV: "test",
-});
+const createPrivateDir = async (prefix, parent = temp) => fs.realpath(await fs.mkdtemp(path.join(parent, prefix)));
 
-function webApp(home, signal) {
+// Never inherit a runner's profile, shell configuration, proxy, model keys or
+// Node startup options. Windows uses TEMP/TMP and USERPROFILE rather than HOME.
+function isolatedEnv(home, scratch = home) {
+  const env = {
+    HOME: home, TMPDIR: scratch, TEMP: scratch, TMP: scratch, LANG: "zh_CN.UTF-8",
+    PATH: [path.dirname(process.execPath), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(path.delimiter),
+    BETTERME_AUTH_MODE: "local", NODE_ENV: "test",
+  };
+  if (process.platform !== "win32") return env;
+  const windows = process.env.SystemRoot;
+  assert.ok(windows && path.isAbsolute(windows), "Windows system directory unavailable");
+  const system32 = path.join(windows, "System32");
+  return {
+    ...env, USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"),
+    SystemRoot: windows, WINDIR: windows, ComSpec: path.join(system32, "cmd.exe"),
+    PATH: [path.dirname(process.execPath), system32, windows, path.join(system32, "WindowsPowerShell", "v1.0")].join(path.delimiter),
+    PATHEXT: ".COM;.EXE;.BAT;.CMD",
+  };
+}
+
+function webApp(env, signal) {
   const child = fork(new URL("./agent-os-p0-web.mjs", import.meta.url), [], {
-    cwd: root, execArgv: ["--import", "tsx"], env: { ...isolatedEnv(home), TMPDIR: home }, silent: true,
+    cwd: root, execArgv: ["--import", "tsx"], env, silent: true,
   });
   const exited = once(child, "exit");
-  let diagnostic = "";
-  child.stderr.on("data", data => diagnostic = (diagnostic + data.toString()).slice(-2_000));
+  child.stderr.resume();
   child.stdout.resume();
   const ready = Promise.race([
     once(child, "message", { signal }).then(([result]) => result.origin),
-    exited.then(() => { throw Error("Isolated web runtime exited before startup. " + diagnostic); }),
+    exited.then(([code]) => { throw Error("Isolated web runtime exited before startup, code " + code); }),
   ]);
   return { ready, async close() {
     if (child.connected) child.disconnect();
@@ -63,33 +95,46 @@ function validateOrigin(value) {
 
 export async function launchApplication({ bundle, provider, cleanup, report }) {
   const home = await createPrivateDir("betterme-agent-os-p0-");
-  cleanup.push(() => fs.rm(home, { recursive: true, force: true }));
+  cleanup.push(() => fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }));
+  // Preserve the short macOS smoke profile path for native IPC sockets.
+  const env = isolatedEnv(home, bundle && process.platform === "darwin" ? temp : home);
+  if (process.platform === "win32") {
+    await fs.mkdir(env.APPDATA, { recursive: true });
+    await fs.mkdir(env.LOCALAPPDATA, { recursive: true });
+  }
   let page, context, origin;
   if (!bundle) {
     const html = await fs.readFile(path.join(root, "apps/web/dist/index.html"));
     report.webIndexSha256 = createHash("sha256").update(html).digest("hex");
-    const web = webApp(home, AbortSignal.timeout(90_000));
+    const web = webApp(env, AbortSignal.timeout(90_000));
     cleanup.push(() => web.close());
     origin = validateOrigin(await web.ready);
     console.log("Web gateway and isolated services ready");
-    const executablePath = [
+    const engine = process.platform === "win32" ? { channel: "msedge" } : { executablePath: [
       process.env.CHROME_PATH,
       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
       "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
       "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
-    ].find(candidate => candidate && existsSync(candidate));
-    const browser = await chromium.launch({ executablePath, headless: true, args, env: isolatedEnv(home) });
+    ].find(candidate => candidate && existsSync(candidate)) };
+    const browser = await chromium.launch({ ...engine, headless: true, args, env });
     cleanup.push(() => browser.close());
     context = await browser.newContext({ locale: "zh-CN", viewport: { width: 1500, height: 1020 } });
     page = await context.newPage();
     report.browser = browser.version();
   } else {
-    const profile = await createPrivateDir("betterme-desktop-smoke-");
-    cleanup.push(() => fs.rm(profile, { recursive: true, force: true }));
-    const executablePath = path.join(await fs.realpath(bundle), "Contents", "MacOS", "BetterMe");
+    // The packaged launch policy accepts only a fresh direct child of the
+    // process's canonical temp directory, including on Windows 8.3 paths.
+    const profile = await createPrivateDir("betterme-desktop-smoke-", env.TMPDIR);
+    if (env.TMPDIR !== home) cleanup.push(() => fs.rm(profile, { recursive: true, force: true }));
+    const target = await fs.realpath(bundle);
+    const executablePath = process.platform === "win32" ? target : path.join(target, "Contents", "MacOS", "BetterMe");
+    if (process.platform === "win32") {
+      assert.equal(path.basename(executablePath).toLowerCase(), "betterme.exe");
+      await fs.access(path.join(path.dirname(executablePath), "resources", "app.asar"));
+    }
     await fs.access(executablePath);
     const desktop = await _electron.launch({
-      executablePath, env: isolatedEnv(home), timeout: 60_000,
+      executablePath, env, timeout: 60_000,
       args: [...args, "--betterme-smoke-test", "--betterme-smoke-interactive", "--betterme-smoke-profile=" + profile],
     });
     const phases = async () => (await fs.readFile(path.join(profile, "smoke-phases.txt"), "utf8").catch(() => "")).trim().split("\n");
@@ -104,6 +149,8 @@ export async function launchApplication({ bundle, provider, cleanup, report }) {
     }, "packaged isolated profile ready", 50_000);
     const smoke = JSON.parse(await fs.readFile(path.join(profile, "smoke-result.json"), "utf8"));
     assert.ok(smoke.rendererMounted && smoke.recruitmentReady);
+    assert.equal(smoke.platform, process.platform);
+    assert.equal(smoke.arch, process.arch);
     const appState = await desktop.evaluate(({ app, BrowserWindow }) => ({
       packaged: app.isPackaged, name: app.getName(), userData: app.getPath("userData"),
       windows: BrowserWindow.getAllWindows().map(w => ({ visible: w.isVisible(), focused: w.isFocused() })),
@@ -111,7 +158,7 @@ export async function launchApplication({ bundle, provider, cleanup, report }) {
     }));
     assert.equal(appState.packaged, true);
     assert.equal(appState.name, "BetterMe");
-    assert.equal(appState.userData, profile);
+    assert.equal(path.relative(profile, await fs.realpath(appState.userData)), "");
     assert.deepEqual(appState.windows, [{ visible: false, focused: false }]);
     report.packagedVersion = appState.version;
     report.browser = "Electron " + appState.electron;
@@ -131,7 +178,7 @@ export async function launchApplication({ bundle, provider, cleanup, report }) {
   });
   await context.routeWebSocket("**/*", ws => ws.close());
   page.setDefaultTimeout(22_000);
-  page.on("pageerror", error => report.pageErrors.push(error.name + " " + error.message.slice(0, 155)));
+  page.on("pageerror", error => report.pageErrors.push(error.name));
   const tasks = new Map();
   page.on("request", request => {
     const url = new URL(request.url());

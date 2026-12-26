@@ -2,6 +2,8 @@
 // node scripts/verify-agent-os-p0.mjs --web
 // node scripts/verify-agent-os-p0.mjs --web --wire=bm-ui   (JSX compatibility)
 // node scripts/verify-agent-os-p0.mjs --app /path/to/BetterMe.app
+// node scripts/verify-agent-os-p0.mjs --app C:\path\to\win-unpacked\BetterMe.exe
+// node scripts/verify-agent-os-p0.mjs --packaged           (Windows x64 CI build)
 // All interactions are performed through the login, Settings, chat and Studio
 // UI, with fresh private profiles and a loopback-only synthetic model.
 import assert from "node:assert/strict";
@@ -9,25 +11,30 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { launchApplication, root, until } from "./fixtures/agent-os-p0-runtime.mjs";
+import { launchApplication, resolveBundle, root, until } from "./fixtures/agent-os-p0-runtime.mjs";
 import { scenarios, startProvider } from "./fixtures/agent-os-p0-provider.mjs";
 
-const { values: { web, app: bundle, wire } } = parseArgs({ options: {
-  web: { type: "boolean" }, app: { type: "string" }, wire: { type: "string", default: "bm-form" },
+const { values } = parseArgs({ options: {
+  web: { type: "boolean" }, app: { type: "string" }, packaged: { type: "boolean" },
+  wire: { type: "string", default: "bm-form" },
 } });
-assert.ok((web && bundle === undefined || !web && bundle?.endsWith(".app")) && ["bm-ui", "bm-form"].includes(wire),
-  "Expected --web or --app /path/to/BetterMe.app, optionally --wire=bm-ui or --wire=bm-form");
+const bundle = resolveBundle(values);
+const { wire } = values;
+assert.ok(["bm-ui", "bm-form"].includes(wire), "Expected --wire=bm-ui or --wire=bm-form");
 const base = path.join(root, "output/verification/p0-1226/dual");
 await fs.mkdir(base, { recursive: true, mode: 0o700 });
 const out = await fs.mkdtemp(path.join(base, bundle ? "packaged-" : "web-"));
-console.log("P0 evidence", out);
+console.log("P0 evidence", path.relative(root, out));
 const report = {
   surface: bundle ? "packaged" : "web", wire, synthetic: true, started: new Date().toISOString(),
   passed: false, steps: [], pageErrors: [], taskWrites: [], timing: {},
 };
 const cleanup = [];
 let page, provider, composer;
-const snapshot = async name => page.screenshot({ path: path.join(out, name + ".png"), animations: "disabled" });
+const snapshot = async name => page.screenshot({
+  path: path.join(out, name + ".png"), animations: "disabled",
+  mask: [page.locator('input[name="password"],input[type="password"],#ai-api-key')],
+});
 function checkpoint(step) {
   assert.deepEqual(report.pageErrors, []);
   assert.deepEqual(provider.failures, []);
@@ -383,15 +390,17 @@ try {
   report.passed = true;
 } catch (error) {
   process.exitCode = 1;
-  report.failedAt = error.stack?.split("\n").find(line => line.includes("verify-agent-os-p0.mjs:"))?.trim();
-  console.error("P0 failure", String(error).slice(0, 650), report.failedAt);
+  // Playwright errors can include browser content, command lines or input
+  // values. Keep CI diagnostics limited to the failed step and source line.
+  report.failedAt = error.stack?.match(/(?:verify-agent-os-p0|agent-os-p0-runtime)\.mjs:\d+:\d+/)?.[0];
+  console.error("P0 failure", error.name, report.failedAt, "after", report.steps.at(-1) ?? "launch");
   if (page) await snapshot("failure").catch(() => {});
 } finally {
   for (const close of cleanup.reverse()) {
     try { await close(); } catch (error) {
       report.passed = false;
       process.exitCode = 1;
-      console.error("Cleanup failed", String(error).slice(0, 320));
+      console.error("Cleanup failed", error.name, error.code);
     }
   }
   report.providerCalls = provider?.calls;
@@ -402,5 +411,8 @@ try {
   report.protocolErrors = provider?.failures;
   report.finished = new Date().toISOString();
   await fs.writeFile(path.join(out, "report.json"), JSON.stringify(report, null, 2) + "\n");
-  console.log(JSON.stringify(report));
+  console.log(JSON.stringify({
+    surface: report.surface, wire, passed: report.passed, timing: report.timing,
+    calls: report.providerCalls?.length, pageErrors: report.pageErrors.length, protocolErrors: report.protocolErrors?.length,
+  }));
 }
