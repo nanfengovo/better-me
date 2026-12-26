@@ -68,7 +68,11 @@ function responseIntent(request: string) {
   const codeOrChat = /(?:如何|怎么)(?:才能|去)?(?:设计|实现|写|制作|开发)|(?:编写|示例|生成|实现|一段)[^。!?]{0,18}代码|(?:逐轮|逐句|角色扮演|等我回复)|\b(?:role[ -]?play|how (?:do|can|to)|(?:write|implement|show)[^.!?\n]{0,24}code)\b/iu;
   if (textDirective(text) || excludesUi.test(text) || refusesEnglishControl(text) || codeOrChat.test(text)) return;
   const editable = /(?:可(?:以)?(?:直接)?编辑|写作区|文本框|草稿区|(?:让我|允许我|我可以|支持)[^。!?]{0,12}(?:输入|填写|写下|写出|先写|撰写|编辑))[^。!?]{0,36}(?:练习|写作|回答|答案|草稿|回复|点评|反馈|批改|内容|文字)|\b(?:let me|I can|allow me to) (?:type|enter|edit|write) (?:my |an? |the )?(?:answer|draft|text|response)\b/iu.test(text);
-  return {text, editable, answerable: asksForChoices(text, editable)};
+  // A request for a writing exercise can name the editor directly without
+  // also saying "edit my draft". Keep examples, refusals and discussions out.
+  const exercise = /(?:^|[.!?;\n])\s*(?:please\s+)?(?:give me|make|create|provide|prepare|I want|I need)\b[^.!?;\n]{0,80}\beditable\s+(?:writing exercise|practice (?:response|answer|draft)|(?:response|answer) field)\b/iu.test(text)
+    && !/\b(?:no|not|never|without|avoid|don['’]t)\b[^.!?;\n]{0,60}\beditable\b/iu.test(text);
+  return {text, editable:editable||exercise, exercise, answerable: asksForChoices(text, editable||exercise)};
 }
 
 /** Choice delivery applies even if an additional requirement routes the
@@ -97,6 +101,7 @@ export function requestedResponseControl(request: string): ResponseControl | und
   const {text, answerable, editable} = intent;
   if (answerable === editable) return;
   if (answerable) return "choice";
+  if (intent.exercise) return "draft";
   if (/(?:反馈|点评|写作区|评阅|批改|草稿|润色|编辑[^。!?]{0,10}练习)|\b(?:review|feedback|critique|draft)\b/iu.test(text))return "draft";
 }
 

@@ -39,6 +39,24 @@ test("a direct request to click answers carries the requested count through acce
   }
 });
 
+test("English requests for an editable writing exercise are distinct from a discussion or a supplied solution",()=>{
+  for(const request of [
+    "Give me a fictional incident and an editable practice response. Let me write first.",
+    "Please provide an editable writing exercise with feedback after I submit.",
+    "I want an editable response field for practice.",
+  ])assert.equal(requestedResponseControl(request),"draft",request);
+  for(const request of [
+    "What is an editable writing exercise?",
+    "I reviewed an editable writing exercise yesterday.",
+    "Don't give me an editable writing exercise.",
+    "Give me a story but no editable writing exercise.",
+    "Don't provide an editable response field for practice.",
+    "Give me an editable sample response to copy.",
+    "Explain the phrase ‘give me an editable writing exercise’.",
+    "Give me an editable writing exercise. Text only.",
+  ])assert.equal(requestedResponseControl(request),undefined,request);
+});
+
 test("an unrelated legacy block cannot replace an answer sheet or an editable draft",()=>{
   const reply=PlainChatReplySchema.parse({kind:"reply",content:"Look at these numbers.",blocks:[
     {kind:"calculator",title:"Unrelated",inputs:[{id:"x",label:"X",min:0,max:5,defaultValue:2}],outputs:[{label:"Y",formula:"x*2"}]},

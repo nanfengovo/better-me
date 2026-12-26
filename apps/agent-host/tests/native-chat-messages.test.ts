@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { requestedResponseControl } from "../src/kernel/response-request.js";
 import {
   A2UI_BASIC,
   A2UI_CAPABILITIES,
@@ -88,7 +89,9 @@ test("a negotiated form has one format and takes its count only from the latest 
 test("writing exercises need an actual situation and task before the blank editor",()=>{
   const content="Give me a fictional museum incident and an editable practice response. Let me write first.";
   const task=makeTask({conversation:{messages:[{id:"prompt",role:"user",content}]}});
-  const messages=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true,responseControl:"draft"});
+  const responseControl=requestedResponseControl(content);
+  assert.equal(responseControl,"draft");
+  const messages=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true,responseControl});
   const header=String(messages?.[0]?.content);
   assert.match(header,/concrete situation/i);
   assert.match(header,/what the learner should write/i);
