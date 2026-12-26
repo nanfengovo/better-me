@@ -251,6 +251,12 @@ test("an instruction or practice passage cannot become the learner's initial ans
     ["给我可编辑的练习，把“周五”当作题目，写完后我再编辑草稿。","周五"],
     ['Let me edit my response. Do not prefill the draft: "Friday".',"Friday"],
     ['Let me edit my draft. Use "Friday" as the topic, then I can edit my response.',"Friday"],
+    ['Let me edit my draft about "Friday". Start blank, give feedback after I write.',"Friday"],
+    ['Let me edit my draft about "Friday". Give feedback after I write.',"Friday"],
+    ['Let me edit my draft: "Friday". Start blank and do not prefill.',"Friday"],
+    ["让我编辑下面的草稿并给反馈：\n第一行\n第二行","第一行"],
+    ["让我编辑下面的草稿并给反馈：\n第一行\n第二行","第二行"],
+    ["给我一个可编辑的练习。禁止预填。我的草稿是“周五”，让我编辑原稿。","周五"],
     ["Give me an exercise. Let me edit my draft and write first. Scenario: a delayed meeting.","a delayed meeting."],
   ] as const){
     const context={kind:"draft" as const,request};
@@ -271,12 +277,18 @@ test("an instruction or practice passage cannot become the learner's initial ans
     'Let me edit my draft: "'+original+'" and give feedback.',
     "给我可编辑的写作区，预填我的原稿“"+original+"”，让我先改再点评。",
     "我的原稿是“"+original+"”，让我编辑这份原稿并给反馈。",
+    "给我一个可编辑的写作区，预填我的原稿“"+original+"”，不要先评分。",
+    'Let me edit my draft: "'+original+'". Do not show me a sample answer.',
   ]){
     const context={kind:"draft" as const,request};
     const result=parseSourceFreeMarkdownReply(wire({label:"Original",initial:original}),context);
     assert.ok(result.content.includes(JSON.stringify(original)));
     assert.throws(()=>parseSourceFreeMarkdownReply(wire({label:"Original",initial:"Made up"}),context),/invalid_plain_chat_reply/);
   }
+  const both="第一行\n第二行";
+  const multiline={kind:"draft" as const,request:"让我编辑下面的草稿并给反馈：\n"+both};
+  const edited=parseSourceFreeMarkdownReply(wire({label:"Original",initial:both}),multiline);
+  assert.ok(edited.content.includes(JSON.stringify(both)));
 });
 
 test("a missing evidence field may use one literal, complete quotation from the user's source",()=>{

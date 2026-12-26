@@ -94,7 +94,7 @@ export function choiceProbeValues(source:string):string[]|undefined{
 function suppliedDraft(request:string,initial:string):boolean {
   if(!initial.trim())return false;
   const edit=/(?:编辑|修改|润色|预填|填入|载入)\s*(?:(?:下面|以下|这段|这份|我)的?)?\s*(?:原[文稿]|草稿|文字|文本|回复|答案|内容)|\b(?:edit|revise|polish|prefill|load)\s+(?:(?:my|the|this|following|original)\s+)*(?:draft|text|answer|response|reply)\b/iu;
-  const declined=/(?:不要|不必|不用|无需|禁止|别|留空|空白|让我先写)|\b(?:not|never|don['’]t|blank|empty|write first)\b/iu;
+  const declined=/(?:不要|不必|不用|无需|禁止|别|不)\s*(?:提前|自动|直接)?(?:预填|填入|载入|带入)|(?:留空|保持空白|空白(?:输入框|编辑器|草稿)|让我先写)|\b(?:(?:not|never|don['’]t)\s+(?:auto[ -]?)?(?:prefill|fill|load|populate)|(?:start|leave|keep)\s+(?:it\s+)?(?:blank|empty)|write first)\b/iu;
   const pairs:Record<string,string>={"“":"”","「":"」","‘":"’",'"':'"',"'":"'","\x60":"\x60"};
   let start=0;
   while((start=request.indexOf(initial,start))>=0){
@@ -103,12 +103,18 @@ function suppliedDraft(request:string,initial:string):boolean {
     const after=request.slice(end,end+128);
     const opening=before.at(-1);
     const quoted=opening&&pairs[opening]&&after.startsWith(pairs[opening]!);
-    const separate=/[:：\n][ \t]*$/u.test(before)&&(!after.trim()||/^[ \t]*\n/u.test(after));
+    const separate=/[:：\n][ \t]*$/u.test(before)&&end>=request.trimEnd().length;
     if(quoted||separate){
       const lead=before.replace(/[:：\s“「‘"'\x60]+$/u,"").split(/[.!?。！？;\n]/u).at(-1)!;
       const tail=after.slice(quoted?1:0).split(/[.!?。！？;\n]/u)[0]!;
       const ownDraft=/(?:我的(?:原稿|草稿)(?:是|为)?|\bmy (?:original )?draft(?: is)?)$/iu.test(lead);
-      if(!declined.test(lead+tail)&&(edit.test(lead)||ownDraft&&edit.test(tail)))return true;
+      const action=edit.exec(lead);
+      const direct=action&&/^(?:(?:并|再)(?:给(?:我)?反馈|点评|批改)|\s+and give(?: me)? feedback)?$/iu.test(lead.slice(action.index+action[0].length));
+      if(direct||ownDraft&&edit.test(tail)){
+        // A separate instruction may require an empty editor. Exclude the
+        // quoted draft itself and do not conflate delayed feedback with it.
+        return !declined.test(request.slice(0,start)+" "+request.slice(end));
+      }
     }
     start=end;
   }
