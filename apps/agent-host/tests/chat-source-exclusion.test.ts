@@ -8,7 +8,7 @@ import {AgentTaskKernel} from "../src/kernel/service.js";
 import {acceptResumeShareInterruption,decideChatStep,inspectChatCards,missingVisualSource} from "../src/kernel/chat-decision.js";
 import {explicitPresentationKind,presentationReplyGuidance,validateExplicitPresentation} from "../src/kernel/reply-document-acceptance.js";
 import {acceptsSelfContainedPresentation,asksForExternalEvidence} from "../src/kernel/presentation-coverage.js";
-import {freeChatActions} from "../src/kernel/free-chat.js";
+import {freeChatActions,withTurnSourceScope} from "../src/kernel/free-chat.js";
 
 const math="用交互图形教我斜率和切线。函数 y=x²，x 可调 -3 到 3，默认 1；拖动后标记点和切线随 x 变化，展示当前斜率；提供可快速切换到 x=2、x=-2 的本地按钮。请自由设计布局和视觉层次，直接在当前对话中操作，不要只给文字或代码。无需读取简历或调用外部工具。";
 const color="使用可交互的图形解释颜色混合。参数默认2，范围0到10。不需要使用我的简历。";
@@ -67,7 +67,6 @@ test("excluded current-turn resume cannot be requested or injected by a mistaken
 test("local interaction wording and coordinated negative source exclusions do not become requests for a résumé",async()=>{
  const {excludesResumeSource}=await import("../src/kernel/presentation-coverage.js");
  const {shouldUseDirectFreeChat}=await import("../src/kernel/conversation-preparation.js");
- const {withTurnSourceScope}=await import("../src/kernel/free-chat.js");
  for(const brief of [
   "设计一个能在当前对话里播放的虚构教学实验。参数可选0.5、1、2，默认1，初始15。播放、暂停、重置；改变参数后轨迹同步变化。可在此对话操作。不读取简历或外部工具。",
   "给我一个能在这次对话内操作的配色练习。默认5，允许选择1、5、9，改变后显示色块。无需查阅我的简历和外部资料。",
@@ -258,4 +257,65 @@ test("the user can keep control of a staged message without granting external de
  ])assert.equal(asksForExternalEvidence(text),false,text);
  for(const text of ["请替我发送给你。","再由我手动发送给客户。","再由我手动发送给你并上传到网站。","再由我手动发送给你，但请先读取简历。","请直接发送邮件。","再由我手动发送给你，然后请上传到网站。","请将草稿上传到网站。","再由我手动发送给你，但请先查阅我的个人资料。","I will send the reply, but upload the draft to our portal."])
   assert.equal(asksForExternalEvidence(text),true,text);
+});
+
+test("a resume exclusion also scopes editable facts and linked project evidence for that turn only", () => {
+ const context = { resumeSummary: { headline: "private" }, resumeEditContext: { experiences: [] },
+  harvestedProjects: [{ name: "private project" }], sharedMemory: "allowed", currentJob: { title: "allowed" } };
+ const messages = [{ id: "1", role: "user", content: "这轮请不要读取我的简历，但请使用我的个人记忆。" }];
+ const task = { conversation: { context, messages } } as unknown as import("@better-me/agent-contracts").FreeChatTask;
+ assert.deepEqual(withTurnSourceScope(task).conversation.context, { sharedMemory: "allowed", currentJob: context.currentJob });
+ messages.push({ id: "2", role: "user", content: "现在请根据简历回答。" });
+ assert.equal(withTurnSourceScope(task).conversation.context, context);
+ assert.equal(context.harvestedProjects.length, 1);
+});
+
+test("each model attempt honours independent résumé and memory exclusions", async () => {
+ const dir = await mkdtemp(join(tmpdir(), "bm-private-turn-"));
+ const kernel = new AgentTaskKernel({ ownerId: "fictional-owner", directory: dir });
+ const access = { session: "synthetic-session", valid: async () => true };
+ const context = { resumeSummary: { headline: "RESUME_MARKER", skills: ["example"] }, sharedMemory: "MEMORY_MARKER" };
+ const cases = [
+  ["请解释潮汐。这轮请不要读取我的简历。", false, true],
+  ["请解释潮汐。不要查看我的个人记忆。", true, false],
+  ["请解释潮汐。不读取简历或个人记忆。", false, false],
+  ["这轮请不要读取简历或使用个人记忆，解释潮汐。", false, false],
+  ["This time don’t read my résumé or use my personal memory. Explain tides.", false, false],
+  ["Explain tides. Please do not read my resume or personal memory.", false, false],
+  ["Explain tides. Do not use my personal memory.", true, false],
+  ["请解释潮汐。", true, true],
+ ] as const;
+ try {
+  for (const [index, [content, resume, memory]] of cases.entries()) {
+   const task = FreeChatTaskSchema.parse(await kernel.createTask({
+    kind: "free_chat", workspaceKey: "scope", objective: "解释普通问题", consent: true,
+    idempotencyKey: "turn-scope-" + index, runtimeBinding: careerRuntimeBinding({ kind: "native", runtimeId: "codex" }),
+    conversation: { context, messages: [{ id: "u", role: "user", content }] },
+   }, access));
+   const prompts: string[] = [];
+   await kernel.run(task.id, "start", { expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding: task.runtimeBinding, consent: true }, {
+    runtimeFingerprint: "fixture-only", supportsChatPlanning: true, directFreeChatFastPath: false,
+    reasoner: async prompt => {
+     prompts.push(prompt);
+     return JSON.stringify(prompts.length === 1
+      ? { ...inferred, operation: "对话交互", action: "text", criteria: [], languages: [], layout: "without_headings" }
+      : { kind: "reply", content: "潮汐主要由月球和太阳引力产生。" });
+    },
+   }, access);
+   let done = task;
+   for (let i = 0; i < 300; i++) {
+    done = FreeChatTaskSchema.parse(await kernel.readTask(task.id));
+    if (done.status !== "running") break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+   }
+   assert.equal(done.status, "awaiting_answer", done.error);
+   assert.equal(prompts.length, 2);
+   assert.deepEqual(prompts.map(p => [p.includes("RESUME_MARKER"), p.includes("MEMORY_MARKER")]),
+    [[false, false], [resume, memory]], content);
+   assert.deepEqual(done.conversation.context, context);
+  }
+ } finally {
+  await kernel.close();
+  await rm(dir, { recursive: true, force: true });
+ }
 });

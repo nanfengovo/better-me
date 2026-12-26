@@ -1,4 +1,5 @@
 import { withLocalInferenceSlot } from "./local-inference-queue.js";
+import { adaptiveTurnId } from "./adaptive-reply-preview.js";
 import { acceptsEmployerOpenAIModel, requestEmployerOpenAI } from "./employer-openai.js";
 import type { EmployerConnection } from "./employer-connection.js";
 import { readChatResources } from "./local-resource-policy.js";
@@ -237,7 +238,7 @@ export function createCareerTaskRuntimeResolver(deps: {
           ...(runtime.effort ? { reasoningEffort: runtime.effort } : {}),
           instructions: careerProtocolInstructions(protocol),
           input: [{ role: "user", content: prompt }],
-        }, signal, pin, protocol.name === "agent_free_chat_reply" ? onReplyDelta : undefined));
+        }, signal, pin, protocol.name === "agent_free_chat_reply" || adaptiveTurnId(protocol.name, analysisContract) ? onReplyDelta : undefined));
         if (result.profileId !== runtime.profileId || result.model !== runtime.model) throw new NativeToolError("runtime_binding_changed", 409);
         const output = { text: result.text, finishReason: result.finishReason };
         recordProviderObservation(output, {
@@ -272,6 +273,7 @@ export function createCareerTaskRuntimeResolver(deps: {
         return async (prompt, signal, phase, images, candidateSource, analysisContract, _report, _before, _observeReply, allowProvisionalReply, _nativeMessages, onClosedProgram) => {
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
           const fullInstructions = careerProtocolInstructions(protocol);
+          const adaptiveUserId = adaptiveTurnId(protocol.name,analysisContract);
           const result = await antigravityCall(() => account.runTaskPrompt({
             taskId: task.id,
             ...(profileId ? { profileId } : {}),
@@ -283,7 +285,8 @@ export function createCareerTaskRuntimeResolver(deps: {
             images,
             signal,
             executionStreams: deps.executionStreams,
-            allowProvisionalReply: allowProvisionalReply && protocol.name === "agent_free_chat_reply",
+            adaptiveUserId,
+            allowProvisionalReply: allowProvisionalReply && (protocol.name === "agent_free_chat_reply" || !!adaptiveUserId),
             markdownReplyWire:protocol.wireFormat==="markdown",
             onClosedProgram,
             previewLease:lease,
@@ -366,8 +369,9 @@ export function createCareerTaskRuntimeResolver(deps: {
         const effort = configuredModelRequestEffort(model);
         return async (prompt, signal, phase, images, candidateSource, analysisContract, reportAppliedEffort, _before, observeReply, _allowProvisionalReply, nativeMessages) => {
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
-          const onReplyDelta = protocol.name === "agent_free_chat_reply" ? observeReply : undefined;
-          const draftInstructions = protocol.instructions + (onReplyDelta&&protocol.wireFormat!=="markdown"
+          const adaptive = adaptiveTurnId(protocol.name,analysisContract);
+          const onReplyDelta = protocol.name === "agent_free_chat_reply" || adaptive ? observeReply : undefined;
+          const draftInstructions = protocol.instructions + (!adaptive&&onReplyDelta&&protocol.wireFormat!=="markdown"
             ? FREE_CHAT_STREAM_LAYOUT_NOTE
             : "");
           const content=images?.length?[{type:"text" as const,text:prompt},...images.flatMap(image=>[
@@ -426,9 +430,12 @@ export function createCareerTaskRuntimeResolver(deps: {
             (structuredRead ? {nativeWindow:structuredRead.windowTokens,replyTokens:structuredRead.replyTokens} : undefined);
           if (nativeOrigin && nativeBudget?.nativeWindow && typeof content === "string" && localFormat) {
             const wire = await sendOllamaBudgetedChat({
-              origin: nativeOrigin, model: settings.model, temperature: settings.temperature ?? 0,
+              origin: nativeOrigin, model: settings.model,
+              // Local UI documents contain executable bindings and formulas. Use
+              // greedy decoding for this protocol only, leaving the profile intact.
+              temperature: adaptive ? 0 : settings.temperature ?? 0,
               window: nativeBudget.nativeWindow, reply: nativeBudget.replyTokens,
-              think: !practiceBudget && !structuredRead && !jdBudget && !budget?.retry && settings.reasoningEffort !== undefined,
+              think: !budget?.adaptivePlot && !practiceBudget && !structuredRead && !jdBudget && !budget?.retry && settings.reasoningEffort !== undefined,
               messages: ollamaMessages,
               schema: localFormat.json_schema.schema, signal, decision: Boolean(decisionBudget), onReplyDelta,
             });
@@ -621,6 +628,9 @@ export function createCareerTaskRuntimeResolver(deps: {
     return { runtimeFingerprint, localRestartProof, release, accountClosingId, supportsChatPlanning: runtime.kind==="native-local"||!deps.reasoner, directFreeChatFastPath, sourceFreeNativeReply, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>, _onDelta?: Parameters<CareerTaskReasoner>[8], allowProvisionalReply?: boolean, nativeMessages?: Parameters<CareerTaskReasoner>[10], onClosedProgram?: Parameters<CareerTaskReasoner>[11]) => {
       try{
         const turnProtocol=careerTaskProtocol(phase, candidateSource, analysisContract);
+        // The resolver is cached across turns. Only the live Host contract
+        // identifies the user message for this adaptive stream.
+        const adaptiveUserId=adaptiveTurnId(turnProtocol.name,analysisContract);
         const proseOnly=phase==="free_chat"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.uiMode==="text";
         if (phase === "employer_discovery" && !supportsEmployerDiscoveryRuntime(binding)) {
           throw new CareerTaskError("employer_discovery_text_only", 422);
@@ -657,18 +667,24 @@ export function createCareerTaskRuntimeResolver(deps: {
             dispatchSignal.throwIfAborted();
             await beforeDispatch?.();
             dispatchSignal.throwIfAborted();
+            const adaptiveData=allowProvisionalReply===true && analysisContract?.adaptivePrivate!==true &&
+              !pinnedModel && !images?.length && !activeEgressGrants?.length;
             const fallbackRecorder = runtime.kind !== "antigravity" && deps.executionStreams
               ? deps.executionStreams.beginTurn(task.id, { providerLabel: binding.label, model: usageLabel,
                 previewLease: lease,
+                previewSignal:dispatchSignal,
+                adaptiveUserId,
                 ...(runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-region-experiment"?{programAuthorFormat:"region-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-jsx-experiment"?{programAuthorFormat:"jsx-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-tree-experiment"?{programAuthorFormat:"tree-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-body-experiment"?{programAuthorFormat:"body-v1" as const}:{}),
-                onClosedProgram: !proseOnly && !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
+                onClosedProgram: !adaptiveUserId && !proseOnly && !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
                   ? (index,draft,onVerified)=>{if(!dispatchSignal.aborted)onClosedProgram?.(index,draft,onVerified);} : undefined })
               : undefined;
             fallbackRecorder?.phase("thinking");
             // Never expose unverified evidence-bearing investigation or résumé
             // material as live prose. The committed reply remains authoritative.
             const markdownWire=turnProtocol.wireFormat==="markdown";
-            const observeReply = fallbackRecorder && !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
+            const observeReply = adaptiveUserId && fallbackRecorder
+              ? (delta:string) => {if (!dispatchSignal.aborted) fallbackRecorder.observeAdaptiveReplyWire(delta,adaptiveData);}
+              : fallbackRecorder && !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
               ? (() => {
                 const prose = replyDraftObserver(delta => {
                   if (!dispatchSignal.aborted) fallbackRecorder.textDelta(delta, true);
@@ -689,8 +705,8 @@ export function createCareerTaskRuntimeResolver(deps: {
                 // ACP projects structured replies directly in its own recorder.
                 // For text-only it keeps timing and withholds that projection.
                 effort => fallbackRecorder?.effortApplied(effort), undefined, observeReply,
-                runtime.kind==="antigravity"&&proseOnly ? false : allowProvisionalReply, nativeMessages,
-                runtime.kind==="antigravity"&&!proseOnly ? onClosedProgram : undefined);
+                adaptiveUserId ? adaptiveData : runtime.kind==="antigravity"&&proseOnly ? false : allowProvisionalReply, nativeMessages,
+                runtime.kind==="antigravity"&&!proseOnly&&!adaptiveUserId ? onClosedProgram : undefined);
             } catch (wireError) {
               // Normalize only this model dispatch, not scope/admission or
               // cancellation errors outside the provider call. Stream and
@@ -713,7 +729,9 @@ export function createCareerTaskRuntimeResolver(deps: {
             }
             fallbackRecorder?.phase("drafting");
             const observed = providerObservation(result);
-            if((markdownWire||proseOnly)&&observeReply&&!fallbackRecorder?.reconcileMarkdownReplyWire(modelOutputText(result))){
+            if(adaptiveUserId && fallbackRecorder && !await fallbackRecorder.reconcileAdaptiveReplyWire(modelOutputText(result))){
+              fallbackRecorder.fail("adaptive_preview_withheld","临时预览已撤回，等待最终回复校验。");
+            } else if((markdownWire||proseOnly)&&observeReply&&!fallbackRecorder?.reconcileMarkdownReplyWire(modelOutputText(result))){
               fallbackRecorder?.fail("markdown_preview_withheld","临时预览已撤回，等待最终回复校验。");
             } else if (observeReply && modelOutputIncomplete(result)) {
               fallbackRecorder?.fail("model_output_incomplete", "模型未返回完整回复。");

@@ -103,6 +103,7 @@ export interface AntigravityPromptInput {
   recorder?: TaskExecutionRunRecorder;
   /** Host-only: free-chat with no private evidence/attachments, not selected by ACP. */
   allowProvisionalReply?: boolean;
+  adaptiveReplyWire?: boolean;
   markdownReplyWire?: boolean;
   /** Same accepted append-only text chunks for a unified outer recorder. */
   onReplyDelta?: (delta: string) => void;
@@ -1209,7 +1210,11 @@ export class AntigravityAcpClientProcess {
             if (text) {
               markProgress(kind,text);
               assembledText += text;
-              if (!previewAllowed) {
+              if (input.adaptiveReplyWire) {
+                // Private turns can announce a known layout, never its body.
+                // This wire must not fall through to the generic prose bridge.
+                input.recorder?.observeAdaptiveReplyWire(text,previewAllowed && verifiedTask);
+              } else if (!previewAllowed) {
                 input.recorder?.observeReplyTiming();
               } else if (!input.recorder) {
                 // Trusted, owner-scoped native adapter with its own projection.

@@ -4,6 +4,7 @@ import { invalidatePendingFacts, redactCareerSources } from "./career-source-acc
 import { recordReviewOutcome } from "../memory/usage.js";
 import { updatePractice, type ReadRetests } from "../memory/practice-cues.js";
 import { bindChatPreferences } from "../memory/working-context.js";
+import { turnSourceExclusions } from "./presentation-coverage.js";
 import { mountTaskMemory } from "../memory/mount.js";
 import { reviseDraft } from "../memory/draft-feedback.js";
 import { capturePractice, consolidate, groupMemory, practiceGaps, publishPages, visiblePages, withdrawPractice, type MemoryReasoner } from "../memory/consolidation.js";
@@ -691,8 +692,8 @@ export class AgentTaskKernel {
       this.lifecycle.assertOwned(s, a);
       await this.assertAccess(a.access);
       if (s.task.kind === "free_chat" && !s.task.responseContract && s.task.runtimeBinding.location === "local") {
-        const store = this.availableMemory();
-        if (store) bindChatPreferences(s.task, new MemoryPreferences(store).current());
+        const store = turnSourceExclusions(s.task).memory ? undefined : this.availableMemory();
+        bindChatPreferences(s.task, store ? new MemoryPreferences(store).current() : []);
       }
       if (isCareerTask(s.task)) await this.checkWritingMemory(s.task, a.access);
       if (isCareerTask(s.task) || s.task.kind === "mock_interview") await this.mountMemory(s.task, a.access);

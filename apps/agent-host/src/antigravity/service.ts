@@ -99,6 +99,7 @@ export interface AntigravityTaskDispatchInput {
   executionStreams?: TaskExecutionStreamHub;
   /** Set only by the authorized free-chat runtime, never from ACP content. */
   allowProvisionalReply?: boolean;
+  adaptiveUserId?: string;
   markdownReplyWire?: boolean;
   onClosedProgram?: import("@better-me/agent-contracts").ClosedProgramCandidateObserver;
   previewLease?: import("../native-tools/service.js").NativeLease;
@@ -1395,7 +1396,9 @@ export class AntigravityAcpService {
             providerLabel: `${providerPrefix} · ${input.model}`,
             model: input.model,
             previewLease:input.previewLease,
-            onClosedProgram: input.allowProvisionalReply===true&&!input.images?.length
+            previewSignal:combined,
+            adaptiveUserId:input.adaptiveUserId,
+            onClosedProgram: !input.adaptiveUserId&&input.allowProvisionalReply===true&&!input.images?.length
               ? (index,draft,onVerified)=>{if(!combined.aborted)input.onClosedProgram?.(index,draft,onVerified);} : undefined,
           })
         : undefined;
@@ -1425,6 +1428,7 @@ export class AntigravityAcpService {
           firstProgressTimeoutMs:this.options.taskPromptLimits?.firstProgressMs,
         }:{}),
         recorder,
+        adaptiveReplyWire:!!input.adaptiveUserId,
         allowProvisionalReply: input.allowProvisionalReply === true && !input.images?.length,
         markdownReplyWire:input.markdownReplyWire===true,
         onReplyDelta: !recorder ? input.onReplyDelta : undefined,
@@ -1455,7 +1459,10 @@ export class AntigravityAcpService {
 
       const durationMs = Math.max(0, Math.round(performance.now() - startedMs));
       const resolvedProviderLabel = `${providerPrefix} · ${wireResult.resolvedModelSlug}`;
-      if(input.markdownReplyWire&&recorder&&(!recorder.reconcileMarkdownReplyWire(wireResult.text)||wireResult.stopReason==="max_tokens")){
+      if(input.adaptiveUserId && recorder &&
+          (wireResult.stopReason==="max_tokens" || !await recorder.reconcileAdaptiveReplyWire(wireResult.text))){
+        recorder.fail("adaptive_preview_withheld","临时预览已撤回，等待最终回复校验。");
+      } else if(input.markdownReplyWire&&recorder&&(!recorder.reconcileMarkdownReplyWire(wireResult.text)||wireResult.stopReason==="max_tokens")){
         recorder.fail("markdown_preview_withheld","临时预览已撤回，等待最终回复校验。");
       }
       const executionSummary = recorder

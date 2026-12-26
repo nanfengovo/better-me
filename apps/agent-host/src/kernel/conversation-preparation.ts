@@ -1,3 +1,4 @@
+import { prepareAdaptiveReply } from "./adaptive-reply.js";
 import {requestedResponseControl,type ResponseControl} from "./response-controls.js";
 import {parallelLanguageHint,requestsTextOnly} from "./response-request.js";
 import { selectCloudUiAuthorProfile, type CloudUiAuthorProfile } from "./cloud-ui-author-profile.js";
@@ -29,6 +30,10 @@ import { prepareResumeReading, selectedResume } from "./resume-reading.js";
 
 const STRICT_DELIVERY_CONSTRAINT_RE =
   /(?:\d+|[一二两三四五六七八九十百]+)\s*(?:条|项|点|段|句|道|题|篇|轮|种)|\d+\s*(?:个|份)|逐字|双语|中英|每行一|严格按|只用|\b(?:exact(?:ly)?|verbatim|bilingual|in english|one per line|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:items|points|steps|questions|lines|options|examples|suggestions))\b/iu;
+
+// An output quota needs coverage checks. A single passage or the requested
+// language alone does not require another model round-trip.
+const ADAPTIVE_QUOTA = /(?:[2-9]|\d{2,}|[二两三四五六七八九十百]+)\s*(?:条|项|点|段|句|道|题|篇|轮|种)|双语|中英对照|\b(?:bilingual|exactly|(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:items|questions|lines|examples|steps))\b/iu;
 
 export function shouldUseDirectFreeChat(
   task: Extract<ConversationTask, { kind: "free_chat" }>,
@@ -87,6 +92,7 @@ export async function prepareConversationAttempt(
     intent?: ReturnType<typeof planChatIntent>;
     directFreeChat?: boolean;
     textReview?: boolean;
+    adaptive?: ReturnType<typeof prepareAdaptiveReply>;
     cloudPresentation?: boolean;
     responseControl?: ResponseControl;
     parallelProse?: boolean;
@@ -142,7 +148,14 @@ export async function prepareConversationAttempt(
 
       const latestUiMode = latest?.uiMode;
       planned.cloudUiMode = latestUiMode??(freeTask.runtimeBinding.id.startsWith("native-local:")?"auto":undefined);
-      const cloudPresentation = !textReview && host.supportsChatPlanning === true
+      const adaptive = !checkpoint && !textReview && !loaded.length && host.supportsChatPlanning &&
+        process.env.BETTERME_DIRECT_FREE_CHAT !== "0" && !process.env.BETTERME_CLOUD_UI_AUTHOR_PROFILE &&
+        (freeTask.runtimeBinding.location === "cloud" || (host.directFreeChatFastPath && freeTask.runtimeBinding.id.startsWith("model:ollama:"))) &&
+        !requestsVisualArtifact(freeTask) && !requestedStrategy(freeTask)
+        ? prepareAdaptiveReply(freeTask, ADAPTIVE_QUOTA, windowTokens, count, !isSourceFreeReplyCandidate(s.task))
+        : undefined;
+      planned.adaptive = adaptive;
+      const cloudPresentation = !adaptive && !textReview && host.supportsChatPlanning === true
         && admitsCloudPresentation(s.task, checkpoint, process.env.BETTERME_DIRECT_FREE_CHAT,host.sourceFreeNativeReply);
       planned.cloudPresentation = cloudPresentation;
       if (cloudPresentation && requestsTextOnly(latest?.content ?? "")) planned.cloudUiMode = "text";
@@ -158,15 +171,18 @@ export async function prepareConversationAttempt(
       // Ordinary hosts never set this flag and retain normal fallback.
       if(process.env.BETTERME_CLOUD_UI_AUTHOR_REQUIRE_PROFILE === "1" && !planned.cloudUiAuthorProfile)
         fail("ui_author_cohort_not_admitted",422);
-      const directFreeChat = textReview || cloudPresentation || host.directFreeChatFastPath === true
+      const directFreeChat = Boolean(adaptive) || textReview || cloudPresentation || host.directFreeChatFastPath === true
         && eligible
         && (!local || (presentation ? boundedPresentation() : explicitDirect || ((measuredRunnerWindow ?? 0)>=4096 && (process.env.BETTERME_NATIVE_CHAT_MESSAGES==="0" || fitsNative()))));
       planned.directFreeChat = directFreeChat;
       const choosing = host.supportsChatPlanning && (checkpoint ? checkpoint.kind === "chat_replan" : !latest?.a2ui && !directFreeChat);
-      const canLoad = !textReview && !cloudPresentation && (choosing || !loaded.length) && availableModelCalls >= 2;
+      const canLoad = !adaptive && !textReview && !cloudPresentation && (choosing || !loaded.length) && availableModelCalls >= 2;
       planned.skills = { loaded, canLoad };
-      planned.delivery = textReview || cloudPresentation ? undefined : planChatDelivery(freeTask, s.recent, windowTokens, planned.skills, count);
-      if (choosing) {
+      planned.delivery = adaptive || textReview || cloudPresentation ? undefined : planChatDelivery(freeTask, s.recent, windowTokens, planned.skills, count);
+      if (adaptive) {
+        planned.local = adaptive.local;
+        modelActivity = { stage: "generating" };
+      } else if (choosing) {
         planned.intent = planChatIntent(freeTask, s.recent, planned.skills, windowTokens, count);
         planned.local = planned.intent.local;
         planned.skills.canLoad = planned.intent.canLoadSkills;
@@ -259,6 +275,8 @@ export async function prepareConversationAttempt(
         reason: planned.intent || planned.reading ? "context_projection" : "history_window",
         projectedKind: planned.reading ? "resume" : planned.intent ? "memory" : "history",
       });
+    } else if (planned.adaptive) {
+      traceModelInput(s, planned.adaptive.prompt);
     } else if (planned.cloudPresentationPrompt) {
       traceModelInput(s, planned.cloudPresentationPrompt);
     } else if (planned.intent || planned.delivery) {
@@ -271,7 +289,7 @@ export async function prepareConversationAttempt(
   const localPlan = planned.local;
   const reviewFailures=planned.textReview?state.recent.filter(row=>row&&typeof row==="object"&&"kind" in row&&row.kind==="free_chat_rejected"&&"turn" in row&&row.turn===task.turn):[];
   const prompt = planned.textReview ? TEXT_REVIEW_GUIDANCE+"\n"+(reviewFailures.length?"Previous candidate rejected. "+reviewFailures.flatMap(row=>row&&typeof row==="object"&&"code" in row&&row.code==="invalid_text_review"&&"feedback" in row&&typeof row.feedback==="string"?[row.feedback]:[]).slice(-1).join("")+" Use exact anchors or give honest ordinary text feedback.\n":"")+task.conversation.messages.at(-1)?.content : task.kind === "experience_refine" ? planned.refinement?.prompt ?? experienceRefinePrompt(task, state.recent)
-    : planned.cloudPresentationPrompt ?? planned.intent?.prompt ?? planned.delivery?.prompt ?? localPlan?.prompt ?? freeChatPrompt(task, state.recent, planned.skills);
+    : planned.adaptive?.prompt ?? planned.cloudPresentationPrompt ?? planned.intent?.prompt ?? planned.delivery?.prompt ?? localPlan?.prompt ?? freeChatPrompt(task, state.recent, planned.skills);
   const boundSource = task.kind === "free_chat" ? resumeCandidateSource(task) : undefined;
   const contract = task.kind === "free_chat" ? task.responseContract : undefined;
   const phase: CareerTaskModelPhase =
@@ -293,10 +311,12 @@ export async function prepareConversationAttempt(
         ...(planned.intent ? { assess: true, allowResumeRead: planned.intent.allowResumeRead } : {}),
         ...(planned.reading ? { readingIds: planned.reading.ids, selectSources: planned.reading.select } : {}),
         ...(step ? { delivery: step } : {}),
-        ...(localPlan.plainReply ? { plainReply: true, ...(!planned.textReview&&explicitPresentationKind(task.conversation.messages.at(-1)?.content ?? "") ? { presentation: explicitPresentationKind(task.conversation.messages.at(-1)?.content ?? "") } : {}) } : {}),
+        ...(localPlan.plainReply ? { plainReply: true, ...(!planned.adaptive&&!planned.textReview&&explicitPresentationKind(task.conversation.messages.at(-1)?.content ?? "") ? { presentation: explicitPresentationKind(task.conversation.messages.at(-1)?.content ?? "") } : {}) } : {}),
+        ...planned.adaptive?.flags,
         ...(planned.textReview?{textReview:true}:{}),
         ...(planned.directFreeChat ? { directNative: true } : {}),
         replyTokens: localPlan.budget.replyTokens, nativeWindow: windowTokens }
+    : planned.adaptive ? { mode:"adaptive_reply", ...planned.adaptive.flags }
     : planned.textReview?{mode:"text_review"}
     : planned.cloudPresentation?{mode:"cloud_presentation",program:planned.cloudPresentationProgram===true,...(planned.responseControl?{responseControl:planned.responseControl}:{}),...(planned.parallelProse?{parallelProse:true}:{}),...(planned.cloudUiMode?{uiMode:planned.cloudUiMode}:{}),...(planned.cloudUiAuthorProfile?{authorProfile:planned.cloudUiAuthorProfile}:{})}
     : planned.refinement ? planned.refinement.schema

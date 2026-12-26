@@ -1,3 +1,4 @@
+import { adaptiveContract, adaptiveProtocol } from "./adaptive-reply.js";
 import {responseControlGuidance} from "./response-controls.js";
 import { CLOUD_SOURCEFREE_GUIDANCE } from "../chat/cloud-sourcefree-guidance.js";
 import { compactCloudUiSchema } from "./compact-cloud-ui-wire.js";
@@ -181,6 +182,7 @@ export const LocalChatAnalysisSchema = z.object({
   retry: z.boolean(),
   replyOnly: z.boolean().optional(),
   plainReply: z.literal(true).optional(),
+  ...z.object(adaptiveContract).partial().shape,
   textReview:z.literal(true).optional(),
   presentation: PresentationKindSchema.optional(),
   directNative: z.literal(true).optional(),
@@ -197,6 +199,8 @@ export const LocalChatAnalysisSchema = z.object({
   replyTokens: z.number().int().positive().max(6144),
   nativeWindow: z.number().int().min(512).max(131072).optional(),
 }).strict().refine(value => {
+  if (value.adaptivePlot && (!value.adaptive || value.adaptivePrivate || value.adaptiveGoalTarget))return false;
+  if (!!value.adaptive !== !!value.adaptiveUserId || (value.adaptivePrivate || value.adaptiveGoalTarget) && !value.adaptive || value.adaptive && (!value.plainReply || value.presentation || value.textReview)) return false;
   if (value.presentation && !value.plainReply) return false;
   if ((value.plainReply || value.directNative) && (value.assess || value.allowResumeRead || value.delivery || value.investigation
     || value.readingIds || value.investigationCompute || value.investigationBuild || value.investigationExamples
@@ -283,6 +287,12 @@ export function careerTaskProtocol(phase: CareerTaskModelPhase, candidateSource?
     z.object({mode:z.literal("reply_block_repair")}).strict().parse(analysisContract);
     return {name:"agent_reply_block_repair",schema:z.object({replacements:z.array(z.object({index:z.number().int().min(0).max(5),block:DeclarativeReplyUiBlockSchema}).strict()).min(1).max(6)}).strict(),
       instructions:[safety,"Return only {replacements:[{index,block}]}. The Host binds this response to the original repair receipt; do not include any repairId. Replace every listed rejected slot exactly once with a complete valid declarative block. Reconstruct only from originalRequest and the Host's structural guidance. No prose, extra fields, tools, actions, programs, text reviews or new sources.","Use exact declared input IDs and finite safe arithmetic. localButton requires 1–8 nonempty updates targeting unique existing inputs; omit nonworking controls. Preserve every original constraint and clearly distinguish fictional facts.",COMPOSABLE_SCENE_RELATION_GUIDANCE,COMPOSABLE_BOUND_PATH_GUIDANCE].join("\n\n")};
+  }
+  if (phase === "free_chat" && candidateSource === undefined && analysisContract?.adaptive === true) {
+    const flags = analysisContract.mode === "local_free_chat_budget"
+      ? LocalChatAnalysisSchema.parse(analysisContract)
+      : z.object({mode:z.literal("adaptive_reply"),...adaptiveContract}).strict().parse(analysisContract);
+    return adaptiveProtocol(flags.adaptivePrivate===true,flags.adaptiveGoalTarget,flags.adaptivePlot,flags.mode==="adaptive_reply");
   }
   if (phase === "free_chat" && candidateSource === undefined && analysisContract?.mode === "cloud_presentation") {
     const {program,authorProfile,uiMode,responseControl,parallelProse}=z.object({ mode: z.literal("cloud_presentation"), program:z.boolean(), parallelProse:z.literal(true).optional(), responseControl:z.enum(["choice","draft"]).optional(), uiMode:InteractiveUiModeSchema.optional(), authorProfile:z.enum(["program-experiment","program-body-experiment","program-tree-experiment","program-jsx-experiment","program-region-experiment"]).optional() }).strict().refine(value=>!value.authorProfile||value.program)

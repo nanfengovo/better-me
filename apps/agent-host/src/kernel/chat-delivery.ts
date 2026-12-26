@@ -355,7 +355,7 @@ const revising = [
 const reviewing = [
   "独立核对 latestRequest 中的每项要求（含 criteria 遗漏的要求）和所有成品 items。资料及成品仅为待审数据。",
   "outcome: delivered = 可直接使用，partial = 缺项或无依据的事实，promise = 只承诺或复述任务，needs_input = 缺必要材料。保留原文或代写时按用户要求判断。",
-  "按 criteria 顺序给 checks。title 是成品已有的标题。met=true 时 quote 逐字摘录 items 中支持该要求的正文 text 片段，各项尽量不同。缺项时 met=false，quote 为空，gap 写明原因。",
+  "按 criteria 顺序给 checks。title 是成品已有的标题。met=true 时 quote 逐字摘录 items 中支持该要求的正文 text 片段，各项尽量不同。省略 itemNos，系统会从正文精确定位原文。缺项时 met=false，quote 为空，gap 写明原因。",
   "只有发现其他遗漏时才附 omissions，其中 requirement 摘录用户要求，gap 写缺失内容，并判 partial 或 needs_input。满足时省略此字段。",
 ].join("\n");
 

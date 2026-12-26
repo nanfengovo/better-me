@@ -1,6 +1,9 @@
 import {z} from "zod";
 import {recoverChoiceQuotation} from "./choice-quotation.js";
+import {scanInteractiveUiMarkdown} from "@better-me/agent-contracts";
+import {supportsChoice} from "./choice-evidence.js";
 import {satisfiesChoiceCount} from "./response-request.js";
+export {requiresChoiceEvidence} from "./choice-evidence.js";
 export {requestedChoiceCount,requestedResponseControl} from "./response-request.js";
 
 /** Optional data-only authoring for simple, explicit local affordances. The
@@ -11,7 +14,7 @@ export type ResponseControlContext = {kind:ResponseControl; request:string};
 
 export function responseControlGuidance(kind:ResponseControl):string {
   const action=kind==="choice"
-    ? 'The user wants to answer before seeing feedback. Provide the material first. Put ALL questions in one JSON object {"items":[{"prompt":"question","options":["choice 1","choice 2"],"answer":"exact option text","explanation":"why","evidence":"verbatim phrase from the supplied or displayed material"}]}. Match the requested number (1-6), use 2-6 distinct options each. Copy the full correct option into answer. Never reveal the key in prose. Omit evidence only where no text is being cited. The app handles selection, submit, explanations and reset.'
+    ? 'The user wants to answer before seeing feedback. Provide the material first. Put ALL questions in one JSON object {"items":[{"prompt":"question","options":["choice 1","choice 2"],"answer":"exact option text","explanation":"why","evidence":"verbatim phrase from the supplied or displayed material"}]}. Match the requested number (1-6), use 2-6 distinct options each. Copy the full correct option into answer. For passage questions use extractive answers. Quote the exact source clause containing only the correct option, with its subject and context. Prefer the user’s material. Omit an uncertain question instead of guessing. Never reveal the key in prose. Omit evidence only where no text is being cited. The app handles selection, submit, explanations and reset.'
     : [
         'Preserve the requested writing task, language, role and scenario. Give a brief self-contained exercise in Markdown before the form. Supply fictional material when requested. Do not ask for more materials when the exercise can already be answered.',
         'When the learner writes first, leave the answer to them. Give no sample answer, solution, grade or feedback before submission. A request to write about a problem must not turn into a request to solve it.',
@@ -139,6 +142,36 @@ function draftSource(data:z.infer<typeof draft>):string{
   ].join("\n");
 }
 
+function checkedChoice(data:unknown,request:string,prose:string,unsafe:(s:string)=>boolean) {
+  const decoded=choice.safeParse(data);
+  if(!decoded.success)return;
+  const {items}=decoded.data;
+  if(!satisfiesChoiceCount(request,items.length)||new Set(items.map(q=>q.prompt)).size!==items.length)return;
+  for(const q of items){
+    if(!q.evidence&&/(?:原文|引用|依据)|\b(?:verbatim|quote|cite|evidence)\b/iu.test(request))q.evidence=recoverChoiceQuotation(request,q);
+    if([q.prompt,...q.options,q.explanation,q.evidence??""].some(unsafe)||!supportsChoice(q,request,prose))return;
+  }
+  return decoded.data;
+}
+
+/** Non-data wires can also author JSX. Revalidate the submitted data and
+ * compare the entire deterministic renderer, never a model-provided marker.
+ * No code is evaluated here. */
+export function isVerifiedChoiceSurface(content:string,request:string,unsafe:(text:string)=>boolean):boolean {
+  if(content.length>126000)return false;
+  const segments=scanInteractiveUiMarkdown(content);
+  const surfaces=segments.filter(part=>part.kind!=="prose");
+  const surface=surfaces[0];
+  if(surfaces.length!==1||surface?.kind!=="interactive-ui"||!surface.closed)return false;
+  const first=/^const items=(\[[^\n]*\]);\n/u.exec(surface.code);
+  if(!first)return false;
+  let items:unknown;
+  try{items=JSON.parse(first[1]!);}catch{return false;}
+  const prose=segments.filter(part=>part.kind==="prose").map(part=>part.text).join("\n").trim();
+  const data=checkedChoice({items},request,prose,unsafe);
+  return !!data&&choiceSource(data)===surface.code;
+}
+
 /** Some providers always wrap pure JSON in a json fence. Accept only a
  * single data object for the control already chosen by the Host. A legacy
  * reply, action, example nested in code or truncated data stays inert. */
@@ -226,17 +259,9 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
   try{data=JSON.parse(body);}catch{return;}
   let source:string;
   if(context.kind==="choice"){
-    const decoded=choice.safeParse(data);
-    if(!decoded.success)return;
-    const {items}=decoded.data;
-    if(!satisfiesChoiceCount(context.request,items.length)||new Set(items.map(q=>q.prompt)).size!==items.length)return;
-    const cites=/(?:原文|引用|依据)|\b(?:verbatim|quote|cite|evidence)\b/iu.test(context.request);
-    for(const q of items){
-      if(cites&&!q.evidence)q.evidence=recoverChoiceQuotation(context.request,q);
-      if(cites&&!q.evidence||q.evidence&&!context.request.includes(q.evidence)&&!prose.includes(q.evidence))return;
-      if([q.prompt,...q.options,q.explanation,q.evidence??""].some(unsafe))return;
-    }
-    source=choiceSource(decoded.data);
+    const validated=checkedChoice(data,context.request,prose,unsafe);
+    if(!validated)return;
+    source=choiceSource(validated);
   }else{
     const description=data&&typeof data==="object"&&"label" in data&&typeof data.label==="string"&&data.label.length>MAX_DRAFT_LABEL;
     const decoded=description?describedDraft.safeParse(data):draft.safeParse(normalizeEmptyDraftLabel(data));

@@ -1,10 +1,11 @@
+import {emptyLinkedOutputs,recordLinkedInput} from "./linked-output-proof.js";
 import { applyCompositionLocalButton, checkCompositionSceneRelations, evaluateSafeFormula, projectCompositionScene, projectCompositionStepper, type CompositionBlock, type CalculatorBlock, type SimulationBlock, type CompositionNode, runReplySimulation, simulationShapeInViewport } from "@better-me/agent-contracts";
 
 /** Independent bounded observation of the actual renderer model. This tests
  * reachable state, not declared dependencies or the author's claim of success.
  * It does not establish the correctness of arbitrary subject-matter equations. */
-export function inspectCompositionInteraction(block: CompositionBlock) {
-  const result={changed:false,geometryChanged:false,buttonChanged:false,invalid:false,relationFailed:false,relationUnobserved:false,progressObserved:false};
+export function inspectCompositionInteraction(block: CompositionBlock,plotType?:"line"|"bar") {
+  const result={...emptyLinkedOutputs(),changed:false,geometryChanged:false,buttonChanged:false,invalid:false,relationFailed:false,relationUnobserved:false,progressObserved:false};
   type State=Record<string,number>;
   const initial:State=Object.fromEntries((block.inputs??[]).map(input=>[input.id,input.defaultValue]));
   const observedRelations=new Set<string>();
@@ -12,16 +13,28 @@ export function inspectCompositionInteraction(block: CompositionBlock) {
   type Stepper=Extract<CompositionNode,{kind:"stepper"}>;
   const completedSteppers=block.nodes.filter((node):node is Stepper=>node.kind==="stepper"&&!!node.completion);
   const initialDrafts=Object.fromEntries(block.nodes.flatMap(node=>node.kind==="editor"?[[node.id,node.initial??""]]:[]));
-  const cache=new Map<string,{visible:string;geometry:string;progress:number[]}|null>();
+  const cache=new Map<string,{visible:string;geometry:string;progress:number[];comparison:string;requestedPlot:string}|null>();
   const compute=(state:State)=>{
-    const visible:unknown[]=[],geometry:unknown[]=[],progress:number[]=[];
+    const visible:unknown[]=[],geometry:unknown[]=[],progress:number[]=[],comparison:unknown[]=[],requestedPlot:unknown[]=[];
     for(const node of block.nodes){
       if(node.kind==="metric"||node.kind==="boundChart"){
         const formulas=node.kind==="metric"?[node.formula]:node.series.flatMap(series=>series.data.map(point=>point.formula));
         const numbers=formulas.map(formula=>evaluateSafeFormula(formula,state));
         if(numbers.some(value=>value===null))return null;
         visible.push([node.id,numbers]);
-        if(node.kind==="boundChart")geometry.push([node.id,numbers]);
+        if(node.kind==="boundChart"){
+          geometry.push([node.id,numbers]);
+          let offset=0;
+          const series=node.series.map(row=>{
+            const values=numbers.slice(offset,offset+row.data.length);
+            offset+=row.data.length;
+            return JSON.stringify(values);
+          });
+          if(!plotType||node.chartType===plotType){
+            requestedPlot.push([node.id,series]);
+            if(new Set(series).size>1)comparison.push([node.id,series]);
+          }
+        }
       }else if(node.kind==="stepper"){
         const projected=projectCompositionStepper(block,node,state,initialDrafts);if(!projected)return null;
         visible.push([node.id,projected.steps.map(step=>step.status)]);
@@ -36,7 +49,7 @@ export function inspectCompositionInteraction(block: CompositionBlock) {
         visible.push([node.id,shapes]); geometry.push([node.id,shapes.filter(shape=>shape.kind!=="text")]);
       }
     }
-    return {visible:JSON.stringify(visible),geometry:JSON.stringify(geometry),progress};
+    return {visible:JSON.stringify(visible),geometry:JSON.stringify(geometry),progress,comparison:JSON.stringify(comparison),requestedPlot:JSON.stringify(requestedPlot)};
   };
   const sample=(state:State)=>{
     const key=JSON.stringify(state);
@@ -50,8 +63,10 @@ export function inspectCompositionInteraction(block: CompositionBlock) {
     if(!prior||!observed){result.invalid=true;return;}
     if(prior.visible!==observed.visible){result.changed=true;if(button)result.buttonChanged=true;}
     if(prior.geometry!==observed.geometry)result.geometryChanged=true;
+    if(prior.comparison!==observed.comparison)result.comparison=true;
     if(prior.progress.some((value,index)=>value!==observed.progress[index]))result.progressObserved=true;
     const key=JSON.stringify(next);if(!seen.has(key)&&states.length<64){seen.add(key);states.push(next);}
+    return observed;
   };
   const buttons=block.nodes.filter(node=>node.kind==="localButton");
   // Probe each admitted input along legal control endpoints and adjacent ticks.
@@ -64,7 +79,14 @@ export function inspectCompositionInteraction(block: CompositionBlock) {
     const step=input.step??1;
     const tick=(value:number)=>input.min+Math.round((value-input.min)/step)*step;
     const values=selects.length?selects:slider?[input.min,input.max,tick(input.min+(input.max-input.min)/2),tick(input.defaultValue-step),tick(input.defaultValue+step)]:[];
-    for(const value of new Set(values))if(Number.isFinite(value)&&value>=input.min&&value<=input.max)observe(initial,{...initial,[input.id]:value},false);
+    let linked=false,plotted=false;
+    for(const value of new Set(values))if(Number.isFinite(value)&&value>=input.min&&value<=input.max){
+      const observed=observe(initial,{...initial,[input.id]:value},false);
+      if(!observed)continue;
+      linked ||= observed.visible!==baseline.visible;
+      plotted ||= plotType?observed.requestedPlot!==baseline.requestedPlot:observed.geometry!==baseline.geometry;
+    }
+    if(linked)recordLinkedInput(result,slider,plotted);
   }
   let transitions=0;
   for(let cursor=0;cursor<states.length&&cursor<64&&transitions<128;cursor++){
@@ -157,7 +179,7 @@ export function inspectCalculatorInteraction(block:CalculatorBlock):boolean{
     for(const value of new Set([input.min,input.max,input.defaultValue+(input.step??(input.max-input.min)/2)])){
       if(!Number.isFinite(value)||value<input.min||value>input.max)continue;
       const next=project({...values,[input.id]:value});if(next.some(result=>result===null))return false;
-      if(next.some((result,index)=>result!==initial[index]))changed=true;
+      if(next.some((result,index)=>result!==initial[index]&&(result!==value||initial[index]!==input.defaultValue)))changed=true;
     }
   }
   return changed;

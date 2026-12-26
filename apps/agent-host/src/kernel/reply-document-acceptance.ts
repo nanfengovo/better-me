@@ -1,8 +1,11 @@
-import {requestedResponseControl} from "./response-controls.js";
+import {requiresChoiceEvidence,requestedResponseControl} from "./response-controls.js";
 import {requiresChoiceDelivery,satisfiesChoiceCount} from "./response-request.js";
+import {linkedPlotType,linkedVisualRequest} from "./linked-visual-request.js";
+import {showsLinkedOutputs} from "./linked-output-proof.js";
+import type {HtmlInteractionProof} from "./html-interaction-proof.js";
 import type {CatalogInteractionProof} from "./catalog-interaction-proof.js";
 import { z } from "zod";
-import { DeclarativeReplyDocumentBlocksSchema, scanInteractiveUiMarkdown, validateInteractiveHtmlApp } from "@better-me/agent-contracts";
+import { DeclarativeReplyDocumentBlocksSchema, scanInteractiveUiMarkdown } from "@better-me/agent-contracts";
 import { programRejectionFeedback } from "./program-rejection.js";
 import { inspectCompositionInteraction, inspectCalculatorInteraction, inspectSimulationInteraction } from "./interactive-fulfillment.js";
 import { COMPOSABLE_SURFACE_GUIDANCE, COMPOSABLE_VISUAL_GUIDANCE, COMPOSABLE_SCENE_RELATION_GUIDANCE, COMPOSABLE_TEXT_GUIDANCE, COMPOSABLE_TEXT_COMPACT_GUIDANCE } from "../chat/intelligent-surface-guidance.js";
@@ -293,7 +296,10 @@ function requestedIndependentEditorCount(request:string):number|undefined{
   return unique.length===1?unique[0]:undefined;
 }
 function explicitPresentationRequirements(request: string) {
-  if (request.length > 1500 || /(?:源码怎么写|代码怎么写|示例代码|生成[^。！？]{0,15}代码|实现[^。！？]{0,15}代码|write[^.!?]{0,20}code|implement[^.!?]{0,20}code)/i.test(request)) return [];
+  // Long supporting material should neither erase the requested controls
+  // nor expand the legacy classifier's bounded topic matching.
+  if(request.length>1500)return linkedVisualRequest(request)?[{kind:"canvas",chartType:undefined}]:[];
+  if ( /(?:源码怎么写|代码怎么写|示例代码|生成[^。！？]{0,15}代码|实现[^。！？]{0,15}代码|write[^.!?]{0,20}code|implement[^.!?]{0,20}code)/i.test(request)) return [];
   const types = [
     { kind: "chart", chartType: "donut", pattern: /(?:做成|生成|绘制|画出?|展示|create|draw|show)[^。！？\n]{0,20}(?:环形图|donut chart)/i },
     { kind: "chart", chartType: "bar", pattern: /(?:做成|生成|绘制|画出?|展示|create|draw|show)[^。！？\n]{0,20}(?:柱状图|bar chart)/i },
@@ -330,7 +336,7 @@ function explicitPresentationRequirements(request: string) {
   const directLocalSurface=localSurfaceLocation.test(affirmative)
     && localSurfaceAffordance.test(affirmative)
     && /(?:设计|制作|生成|提供|创建|构建|给我|解释|做|实现|\b(?:build|create|design|explain|show|provide)\b)/iu.test(affirmative);
-  if(!matched.length && (openSurface||useGraphic||directLocalSurface||explicitTextInteractionRequirements(affirmative).editor&&/(?:设计|制作|生成|提供|做|构建|创建|展示|给我|create|build|design|show|provide)/iu.test(affirmative)))return [{kind:"canvas",chartType:undefined}];
+  if(!matched.length && (openSurface||useGraphic||directLocalSurface||linkedVisualRequest(request)||explicitTextInteractionRequirements(affirmative).editor&&/(?:设计|制作|生成|提供|做|构建|创建|展示|给我|create|build|design|show|provide)/iu.test(affirmative)))return [{kind:"canvas",chartType:undefined}];
   return matched.filter(type=>type.kind!=="chart"||type.chartType||!matched.some(other=>other.kind==="chart"&&other.chartType));
 }
 export function hasExplicitPresentationRequest(request: string): boolean {
@@ -342,14 +348,15 @@ export function explicitPresentationKind(request: string): PresentationKind | un
   const parsed=PresentationKindSchema.safeParse(required[0]!.chartType??required[0]!.kind);
   return parsed.success?parsed.data:undefined;
 }
-export function validateExplicitPresentation(request: string, reply: { content: string; blocks?: readonly import("@better-me/agent-contracts").ReplyUiBlock[]; actions?: readonly unknown[] },catalogProof?:CatalogInteractionProof): void {
+export function validateExplicitPresentation(request: string, reply: { content: string; blocks?: readonly import("@better-me/agent-contracts").ReplyUiBlock[]; actions?: readonly unknown[] },catalogProof?:CatalogInteractionProof,htmlProof?:HtmlInteractionProof): void {
   const independent=acceptsSelfContainedPresentation(request,explicitPresentationKind(request));
   if (independent && reply.actions?.some(action => action && typeof action==="object" && "type" in action && action.type==="resume_share_request")) {
     throw new ReplyDocumentValidationError("presentation_unrelated_resume_request","The supplied presentation data are sufficient. Return the requested typed block. Do not request unrelated résumé evidence.");
   }
   if (!independent && reply.actions?.some(action => action && typeof action === "object" && "type" in action && (action.type === "clarification_bundle" || action.type === "resume_share_request"))) return;
   const requirements = explicitPresentationRequirements(request);
-  const catalogAuthored=scanInteractiveUiMarkdown(reply.content).some(s=>s.kind==="interactive-ui");
+  const surfaces=scanInteractiveUiMarkdown(reply.content).filter(s=>s.kind!=="prose");
+  const catalogAuthored=surfaces.some(s=>s.kind==="interactive-ui");
   if(catalogAuthored&&(!catalogProof||!catalogProof.valid)){
     const hint=(catalogProof?.issues??[]).slice(0,4).map(issue=>"Fence "+(issue.index+1)+": "+(issue.kind==="undeclared_reference"?"undeclared reference; declare every local variable and state hook before returning JSX in this fence":issue.kind==="missing_return"?"no returned view; use a top-level return":issue.kind==="invalid_tree"?"invalid catalog ViewIR; use advertised components and props":issue.kind==="callback_failed"?"sampled callback failed; use a bounded local state transition":"bounded guest evaluation failed"));
     throw new ReplyDocumentValidationError("requested_surface_invalid_state",["The catalog surface did not produce valid bounded ViewIR in the local guest. A syntax-only declaration does not prove rendering or interaction.",...hint].join(" ").slice(0,800));
@@ -357,8 +364,9 @@ export function validateExplicitPresentation(request: string, reply: { content: 
   const responseControl=requiresChoiceDelivery(request)?"choice":requestedResponseControl(request);
   if(responseControl){
     if(responseControl==="choice"&&(!catalogProof?.selection||!catalogProof.submittedFeedback||
-        !satisfiesChoiceCount(request,catalogProof.answeredChoices??0)))
-      throw new ReplyDocumentValidationError("requested_surface_control_missing","Supply enabled answer controls and show distinct feedback only after actual selection and submission. Progress alone is not feedback.");
+        !satisfiesChoiceCount(request,catalogProof.answeredChoices??0)||
+        requiresChoiceEvidence(request)&&!catalogProof.verifiedChoices))
+      throw new ReplyDocumentValidationError("requested_surface_control_missing","Deliver the requested number of independent choices and feedback after submission. For source-based grading use the Host form with one unambiguous supporting quote per answer.");
     const hasBoundDraft=reply.blocks?.some(block=>block.kind==="composition"&&block.nodes.some(node=>
       node.kind==="draftButton"&&block.nodes.some(editor=>editor.kind==="editor"&&editor.id===node.target)));
     if(responseControl==="draft"&&!hasBoundDraft&&(!catalogProof?.edited||!catalogProof.stageDraft))
@@ -375,6 +383,31 @@ export function validateExplicitPresentation(request: string, reply: { content: 
     } catch { /* Invalid fence does not satisfy delivery. */ }
   }
   const textNeeds=explicitTextInteractionRequirements(request);
+  const linked=linkedVisualRequest(request);
+  const plotType=linked&&linkedPlotType(request);
+  const interactiveRequested=/(?:交互|可操作|互动)|\binteractive\b/iu.test(request);
+  const linkMissing=()=>new ReplyDocumentValidationError("requested_presentation_missing",
+    "Exercise each requested parameter independently. Link it to the visible output, update the actual plot when requested, and show comparable configurations when requested.");
+  // A syntactically safe HTML document is only a candidate. Its proof is
+  // measured in an isolated browser by the Host and never read from a reply.
+  if(surfaces.some(s=>s.kind==="interactive-html")&&!blocks.length){
+    if(!htmlProof||surfaces.length!==1||!surfaces[0]?.closed||textNeeds.editor)
+      throw new ReplyDocumentValidationError("requested_presentation_missing","No verified HTML interaction. Use a supported catalog control or a typed deliverable.");
+    if(linked&&(!showsLinkedOutputs(linked,htmlProof)||plotType&&(!htmlProof.linkedChartTypes.includes(plotType)||htmlProof.linkedChartTypes.length!==1)))throw linkMissing();
+    for(const required of requirements){
+      const kind=required.kind;
+      const satisfied=kind==="canvas"?htmlProof.working:
+        kind==="calculator"?htmlProof.numericLinked:
+        kind==="composition"?htmlProof.linkedInput:
+        kind==="timeline"?htmlProof.timelineLinked:
+        kind==="comparison"?htmlProof.tableLinked:
+        kind==="chart"&&htmlProof.chartTypes.length>0&&(!required.chartType||htmlProof.chartTypes.includes(required.chartType))&&
+          (!interactiveRequested||(required.chartType?htmlProof.linkedChartTypes.includes(required.chartType):htmlProof.chartLinked));
+      if(!satisfied||(requestedViewCount(request,kind,required.chartType)??1)>1)
+        throw new ReplyDocumentValidationError("requested_presentation_missing","The requested HTML output could not be demonstrated. Supply the requested data and effective controls.");
+    }
+    return;
+  }
   // Catalog proof is generated from real guest IR/events, not author labels,
   // JSX source matching, or a guessed usefulness score. Keep typed legacy
   // requirements and source-bound simulation checks on their existing route.
@@ -392,15 +425,18 @@ export function validateExplicitPresentation(request: string, reply: { content: 
     const selectionRequested=/(?:单选题|多选题|选择题)|(?:选择|点选|勾选|单选|多选|切换)[^。！？]{0,20}(?:选项|答案|模式|场景)|(?:选项|答案)[^。！？]{0,16}(?:选择|勾选)|\b(?:choose|select|pick) (?:an? |the )?(?:option|answer|choice|scenario|mode)s?\b/iu.test(affirmative);
     const linkedRequested=/(?:实时|动态|自动|同步)?联动|(?:调整|拖动|修改|改变)[^。！？]{0,20}(?:参数|滑块|数值)[^。！？]{0,30}(?:更新|变化|计算|结果)|\b(?:linked|update(?:s)? (?:the )?(?:result|chart|metric)|change(?:s)? (?:the )?(?:inputs?|slider|parameter)s?)\b/iu.test(affirmative);
     const feedbackRequested=/(?:提交|选择|点击)[^。！？]{0,25}(?:反馈|正确|错误|结果)|\b(?:submit|check)(?: an? | the | your )?(?:answer|selection)?[^.!?]{0,24}(?:feedback|result)\b/iu.test(affirmative);
-    const working=p.edited>0||p.selection||p.numericLinked||p.localAction||p.stageDraft;
-    const interactiveRequested=/(?:交互|可操作|互动)|\binteractive\b/iu.test(affirmative);
+    // Plots and tables can be the result themselves. Only a calculator
+    // specifically needs a numerical result distinct from its input.
+    const working=p.edited>0||p.selection||p.numericLinked||p.localAction||p.stageDraft||
+      p.plottedNumbers>0||p.tableLinked||p.timelineLinked;
+    if(linked&&!showsLinkedOutputs(linked,p))throw linkMissing();
     const geometryRequested=/(?:可?交互(?:式|的)?|互动(?:式|的)?)(?:图形|示意图|图解|图像)|(?:图形|画面|场景|曲线|几何)(?:随[^。！？]{0,16}(?:变|动)|联动)|\binteractive (?:diagram|graphic|illustration)\b/iu.test(affirmative);
-    if(geometryRequested&&!p.geometry)missing("requested_surface_geometry_missing","The sampled control must change actual visible scene geometry, not only a caption.");
+    if(geometryRequested&&!p.geometry&&!p.linkedChartTypes.length)missing("requested_surface_geometry_missing","The sampled control must change actual visible scene geometry, not only a caption.");
     if(selectionRequested&&!p.selection)missing("requested_surface_control_missing","The requested selection must update the actual controlled selection through a sampled local callback.");
     if(linkedRequested&&!p.linkedInput)missing("requested_presentation_missing","Link a sampled input change to a distinguishable visible result, not just a control thumb or hidden state.");
     if(feedbackRequested&&!textNeeds.editor&&!p.feedback&&!p.selectionLinked)missing("requested_surface_control_missing","The requested feedback must visibly change after a sampled local action; no static answer or no-op button.");
     for(const required of requirements){
-      if(required.kind==="canvas"&&!working||required.kind==="calculator"&&!p.numericLinked||required.kind==="composition"&&(!working||!p.linkedInput)||required.kind==="comparison"&&(!p.table||!working)||required.kind==="chart"&&(!p.chartTypes.length||required.chartType&&!p.chartTypes.includes(required.chartType)||interactiveRequested&&!working)||required.kind==="timeline"&&(!p.timeline||!p.numeric))missing("requested_presentation_missing","Return the requested rendered surface with the relevant working local controls. Static text, hidden state and syntax-only components are not evidence.");
+      if(required.kind==="canvas"&&!working||required.kind==="calculator"&&!p.numericLinked||required.kind==="composition"&&(!working||!p.linkedInput)||required.kind==="comparison"&&(!p.table||!p.tableLinked)||required.kind==="chart"&&(!p.chartTypes.length||required.chartType&&!p.chartTypes.includes(required.chartType)||interactiveRequested&&!(required.chartType?p.linkedChartTypes.includes(required.chartType):p.linkedChartTypes.length))||required.kind==="timeline"&&(!p.timeline||!p.timelineLinked))missing("requested_presentation_missing","Return the requested rendered surface with the relevant working local controls. Static text, hidden state and syntax-only components are not evidence.");
       if(required.kind==="simulation")missing("requested_presentation_missing","Use the existing structured simulation route when a source-bound state-transition simulation is explicitly requested; catalog interaction checks are not proof of its equations.");
     }
     return;
@@ -545,28 +581,14 @@ export function validateExplicitPresentation(request: string, reply: { content: 
   if (requirements.some(r=>r.kind==="comparison") && comparisonCoverageIssue(request,blocks)) throw new ReplyDocumentValidationError("comparison_source_coverage","One comparison table must contain every provided alternative and its source values, including the last option. Preserve alignment. Use one labeled row per option.");
   if (requirements.some(r=>r.kind==="chart") && repeatedSingleView(request,blocks)) throw new ReplyDocumentValidationError("duplicate_presentation_view","Deliver ONE chart for a single dataset; put missing/zero annotations on its points, not in a duplicate chart.");
   const leaves = blocks.flatMap(block => block.kind === "composition" ? block.nodes.flatMap(node => node.kind === "block" ? [node.block] : []) : [block]);
-  const compositionChecks=blocks.flatMap(block=>block.kind==="composition"?[{block,check:inspectCompositionInteraction(block)}]:[]);
+  const compositionChecks=blocks.flatMap(block=>block.kind==="composition"?[{block,check:inspectCompositionInteraction(block,plotType)}]:[]);
   // Program receipts here are Host-sealed only (model draft cannot provide a
   // receipt). A successful init check alone does not substantiate interaction.
   const programs=blocks.filter(block=>block.kind==="program");
   const simulationChecks=blocks.filter(block=>block.kind==="simulation").map(inspectSimulationInteraction);
   const usablePrograms=programs.filter(block=>block.receipt.interactionChecked&&block.receipt.failedEvents===0);
-  const hasInteractiveSurface = scanInteractiveUiMarkdown(reply.content).some(
-    seg =>
-      (seg.kind === "interactive-html" && seg.closed && validateInteractiveHtmlApp(seg.code).ok),
-  );
   const hasLiveBinding=(block:import("@better-me/agent-contracts").ReplyUiBlock)=>editable.some(item=>item===block)||usablePrograms.some(item=>item===block)||compositionChecks.some(item=>item.block===block&&item.check.changed&&!item.check.invalid);
   for (const required of requirements) {
-    // A closed, syntactically valid `bm-ui` interactive JSX block or isolated
-    // `bm-html` mini-app satisfies open interactive surface / visualization requests.
-    if (
-      hasInteractiveSurface &&
-      !textNeeds.editor &&
-      !blocks.length &&
-      ["canvas", "composition", "calculator", "chart", "timeline", "comparison"].includes(required.kind)
-    ) {
-      continue;
-    }
     if(required.kind==="canvas"||required.kind==="composition"){
       // These are explicitly requested affordances, not topic or business
       // routing. An open surface may use any suitable working local primitive.
@@ -589,12 +611,23 @@ export function validateExplicitPresentation(request: string, reply: { content: 
       const nested=required.kind==="composition"?blocks.filter(hasLiveBinding).length:required.kind==="chart"?blocks.reduce((n,b)=>n+(b.kind==="composition"?b.nodes.filter(node=>node.kind==="boundChart"&&(!required.chartType||node.chartType===required.chartType)).length:0),0):0;
       if(direct+nested!==expectedCount)throw new ReplyDocumentValidationError("requested_presentation_count","Return exactly "+expectedCount+" requested "+(required.chartType??required.kind)+" views, each with its own matching evidence.");
     }
-    const composedCalculator = required.kind === "calculator" && compositionChecks.some(item=>item.check.changed&&!item.check.invalid);
+    if(required.kind==="calculator"&&!compositionChecks.some(item=>item.check.linkedNumbers&&!item.check.invalid)&&
+       !leaves.some(block=>block.kind==="calculator"&&inspectCalculatorInteraction(block)))
+      throw new ReplyDocumentValidationError("requested_presentation_missing","A calculator input must change a visible output.");
+    const composedCalculator = required.kind === "calculator" && compositionChecks.some(item=>item.check.linkedNumbers&&!item.check.invalid);
     const composedChart = required.kind === "chart" && blocks.some(block => block.kind === "composition" &&
       block.nodes.some(node => node.kind === "boundChart" && (!required.chartType || node.chartType === required.chartType)));
     if (!(required.kind === "composition" && blocks.some(hasLiveBinding)) && !composedCalculator && !composedChart && !leaves.some(block => block.kind === required.kind && (!required.chartType || block.kind === "chart" && block.chartType === required.chartType))) {
       throw new ReplyDocumentValidationError("requested_presentation_missing", "Required rendered presentation: " + (required.chartType ?? required.kind) + ". Return the actual typed block in blocks, not a promise or JSON sample.");
     }
+  }
+  if(linked&&!requirements.some(r=>r.kind==="simulation")){
+    const direct=linked.minimumInputs===1&&!linked.comparison;
+    const program=direct&&!plotType&&usablePrograms.some(b=>(!linked.sliders||b.receipt.sliderChanged)&&(!linked.plot||b.receipt.geometryChanged));
+    const composed=compositionChecks.some(({check})=>!check.invalid&&(showsLinkedOutputs(linked,check)||
+      direct&&!plotType&&!linked.sliders&&check.buttonChanged&&(!linked.plot||check.geometryChanged)));
+    const calculator=direct&&!linked.plot&&!linked.sliders&&leaves.some(b=>b.kind==="calculator"&&inspectCalculatorInteraction(b));
+    if(!program&&!composed&&!calculator)throw linkMissing();
   }
 }
 

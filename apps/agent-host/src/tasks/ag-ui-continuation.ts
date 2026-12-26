@@ -31,6 +31,7 @@ const agUiContinueSchema = z.object({
           createdAt: z.string().optional(),
           // Composer presentation preference is not permission, evidence, or an action.
           uiMode: InteractiveUiModeSchema.optional(),
+          adaptiveUi: z.literal(true).optional(),
         }).strict(),
       }).strict(),
     ]),

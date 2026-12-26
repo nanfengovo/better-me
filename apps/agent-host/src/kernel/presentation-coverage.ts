@@ -1,3 +1,4 @@
+import { feedbackMessage } from "./adaptive-continuation.js";
 import { z } from "zod";
 import type { FreeChatTask, ReplyUiBlock } from "@better-me/agent-contracts";
 
@@ -53,10 +54,43 @@ export const localSurfaceLocation=/(?:在(?:当前|本次|本轮|这次|这|此)
 export const localSurfaceAffordance=/(?:可操作|可(?:以)?直接(?:操作|玩)|交互(?:式|的)?|点击|选择|调整|改变|一键|拖动|滑块|重置|播放|暂停|单步|playable|interactive|click|select|adjust|drag|slider|reset|play|pause|step)/iu;
 export const localTextEditorAffordance=/(?:文本编辑器|文本输入框|多行输入框|草稿编辑区|编辑框|练习输入框|可编辑(?:的)?输入框|实际文本编辑|可编辑(?:的)?文本|可直接(?:输入|编辑)(?:文字|文本|草稿)|(?:输入框|编辑器|编辑区)[^。！？]{0,20}(?:文字|文本|草稿|原稿)|(?:文字|文本|草稿|原稿)[^。！？]{0,20}(?:输入框|编辑器|编辑区)|\b(?:text editor|draft editor|editable text|text input area|textarea)\b)/iu;
 
-/** A negative source instruction is never positive permission. Only inspect
- * explicit, whole directives of this turn, not the prior conversation. */
+// A refusal can be embedded in a longer request. Match only the negated
+// operands here, never use a partial match to authorise source-free routing.
+const zhOperand = String.raw`(?:(?:${zhSharedReadVerb}|用|回忆|召回|共享|分享|打开|看)\s*)?${zhSharedSourceNoun}`;
+const deniedZhSources = new RegExp(
+  String.raw`${zhNeg}\s*${zhOperand}(?:\s*(?:或|和|及|以及|、)\s*${zhOperand}){0,5}`, "gu",
+);
+const enRead = String.raw`(?:read(?:ing)?|access(?:ing)?|use|using|consult(?:ing)?|recall(?:ing)?|share|sharing)`;
+const enOperand = String.raw`(?:${enRead}\s+)?(?:(?:my|the|current|personal|long-term)\s+){0,3}(?:resume|résumé|cv|memor(?:y|ies)|user profile)(?![\p{L}\p{N}_])`;
+const deniedEnSources = new RegExp(
+  String.raw`\b${enNeg}\s+${enOperand}(?:\s+(?:or|and|nor)\s+${enOperand}){0,5}`, "giu",
+);
+
+function excludedPrivateSources(text: string) {
+  let resume = false, memory = false;
+  const mark = (operand: string) => {
+    if (/(?:简历|履历|个人资料|\b(?:resume|résumé|cv)(?![\p{L}\p{N}_]))/iu.test(operand)) resume = true;
+    if (/(?:记忆|用户画像|个人画像|\b(?:memor(?:y|ies)|user profile)\b)/iu.test(operand)) memory = true;
+  };
+  for (const clause of sourceClauses(text.replaceAll("’", "'"))) {
+    if (isNegativeSourceOnly(clause)) mark(clause);
+    else {
+      for (const [operand] of clause.matchAll(deniedZhSources)) mark(operand);
+      for (const [operand] of clause.matchAll(deniedEnSources)) mark(operand);
+    }
+  }
+  return { resume, memory };
+}
+
+export function turnSourceExclusions(task: FreeChatTask) {
+  const last = task.conversation.messages.at(-1);
+  return !task.responseContract && last?.role === "user"
+    ? excludedPrivateSources(last.content)
+    : { resume: false, memory: false };
+}
+
 export function excludesResumeSource(text:string):boolean {
- return sourceClauses(text).some(c=>isNegativeSourceOnly(c)&&/(?:简历|履历|\b(?:resume|résumé|cv)(?:\s|$))/iu.test(c));
+  return excludedPrivateSources(text).resume;
 }
 export function excludesExternalSource(text:string):boolean {
  return sourceClauses(text).some(c=>isNegativeSourceOnly(c)&&/(?:外部|联网|访问(?:外部)?网络|任何(?:文件|文档|资料)|(?:调用|使用)(?:任何)?(?:工具|API)|\bexternal\s+(?:tools?|apis?|sources?|data|resources?)|\b(?:use|call|invoke)\s+(?:any\s+)?(?:tools?|apis?)\b|\b(?:browse(?:\s+the\s+web)?|access\s+(?:the\s+)?web)\b)/iu.test(c));
@@ -112,6 +146,12 @@ export function asksForExternalEvidence(text:string){
 const strictTextDelivery=/(?:逐字|每行一|严格按.{0,16}格式|\bverbatim\b|\bone per line\b)|(?:写|生成|提供|列出|输出|分别交付|给我)\s*(?:\d+|[一二两三四五六七八九十百]+)\s*(?:(?:条|点|段|句|篇|项|份|个)\s*)?(?:(?:独立|不同)(?:的)?\s*)?(?:建议|要点|段落|文章|句子|文件|文档|报告|回答|提纲)|\b(?:write|deliver|generate|provide|give(?: me)?|list)\s+(?:exactly\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(?:separate|independent|distinct)\s+)?(?:reports?|documents?|files?|essays?|paragraphs?|suggestions?|lines?|sentences?|items?)\b/iu;
 export function requiresReviewedTextDelivery(text:string):boolean{return strictTextDelivery.test(text);}
 
+// Strictly parsed control labels are observations, not requests to act.
+// Keep the original source, attachment and tool checks on the entire task.
+function userIntent(content:string){
+  const feedback=feedbackMessage(content);
+  return feedback?.interaction ? feedback.intent : content;
+}
 /** Only the original conversation metadata establishes the strictly local
  * source-free scope. A projected copy that removed résumé data is not a new
  * authorization, and a prior attachment/action might still influence history. */
@@ -121,7 +161,7 @@ export function hasSourceFreeReplyMetadata(task:FreeChatTask):boolean{
     && !task.outputArtifacts?.length && !task.handoffHistoryCount && !(task.usage?.toolCalls > 0)
     && latest?.role === "user"
     && !task.conversation.messages.some(message=>message.references?.length||message.attachments?.length||message.actions?.some(action=>action.type!=="next_steps")||message.a2ui||message.requestedAction||message.interviewBriefing||message.meta?.localInvestigation
-      || (message!==latest && message.role==="user" && asksForExternalEvidence(message.content)))
+      || (message!==latest && message.role==="user" && asksForExternalEvidence(userIntent(message.content))))
     && !(task.conversation.context && Object.values(task.conversation.context).some(value=>
       value!==undefined && value!==null && (Array.isArray(value)?value.length>0:typeof value==="object"?Object.keys(value).length>0:true))));
 }
@@ -130,7 +170,7 @@ export function hasSourceFreeReplyMetadata(task:FreeChatTask):boolean{
  * cannot perform actions; if information is missing it can clarify in prose.
  * Call against original task metadata, never a redacted projection. */
 export function isSourceFreeReplyCandidate(task:FreeChatTask):boolean{
-  const request=task.conversation.messages.at(-1)?.content??"";
+  const request=userIntent(task.conversation.messages.at(-1)?.content??"");
   return Boolean(request.trim()) && hasSourceFreeReplyMetadata(task) && !asksForExternalEvidence(request) && !requiresReviewedTextDelivery(request);
 }
 

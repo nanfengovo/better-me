@@ -1,4 +1,6 @@
 import {normalizeControlWire} from "./response-controls.js";
+import {probeHtmlInteraction} from "./html-interaction-proof.js";
+import {linkedVisualRequest} from "./linked-visual-request.js";
 import {probeCatalogInteraction,independentlyValidCatalogSiblings,type CatalogInteractionProof} from "./catalog-interaction-proof.js";
 import {parseSourceFreeMarkdownReply,failedMarkdownFenceDelivery,stripLeadingMarkdownReasoning} from "./markdown-reply-wire.js";
 import { authorProtocolVersion, lowerProgramBodyReply } from "./cloud-ui-author-profile.js";
@@ -6,6 +8,8 @@ import { ProgramRegionCandidateAttempt } from "./program-region-attempt.js";
 import { candidateUiRoute, type ShadowCandidateRoute, type ShadowAuthorReceipt } from "./ui-capability-shadow.js";
 import { ConversationValidationTiming, decisionSequence } from "./conversation-validation-timing.js";
 import { sealTextReviewReplyBlocks, parseTextReviewWire } from "./text-review.js";
+import { hasRevision } from "./adaptive-continuation.js";
+import { parseAdaptiveReply } from "./adaptive-wire.js";
 import { parseTextOnlyReply } from "./text-only-reply.js";
 import { canAuthorProgramUi, ProgramReplyCandidateAttempt, sealProgramReplyBlocks } from "./program-reply.js";
 import { checkOrderedWire, preparePartialReplyDocument, partialPresentationStatus, stripTrailingPresentationFragment } from "./ordered-reply.js";
@@ -119,8 +123,10 @@ export async function executeConversationTask(id: string, host: ConversationExec
     const { state, task, planned, localPlan, prompt, boundSource, contract, phase, step, delivery, analysisContract } =
       await prepareConversationAttempt(host, postSendChecks, windowTokens, policy, count, measuredRunnerWindow, resources?.runner.state === "idle");
     turnModelCalls++;
-    const maxTurnCalls = planned.intent || planned.delivery || step ? 5 : 3;
-    const assertTurnCallBudget = () => {
+    const assertTurnCallBudget = (next?: "delivery") => {
+      // A conversational response can commit a delivery plan or review.
+      // Count all calls already made against that same five-call ceiling.
+      const maxTurnCalls = planned.intent || planned.delivery || next === "delivery" ? 5 : 3;
       if (task.kind === "free_chat" && !planned.reading && !task.responseContract && turnModelCalls >= maxTurnCalls) {
         fail("decision_repair_exhausted", 422);
       }
@@ -139,7 +145,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
       phase === "free_chat" &&
       !planned.intent &&
       !planned.delivery &&
-      !planned.reading && !planned.textReview
+      !planned.reading && !planned.textReview && !planned.adaptive
         ? buildNativeFreeChatMessages({
             task,
             recent: state.recent,
@@ -150,8 +156,8 @@ export async function executeConversationTask(id: string, host: ConversationExec
             presentation: localPlan?.plainReply ? explicitPresentationKind(task.conversation.messages.at(-1)?.content ?? "") : undefined,
           })
         : undefined);
-    const proseOnly=planned.cloudPresentation && planned.cloudUiMode==="text" && !planned.cloudUiAuthorProfile;
-    const authorScope=!proseOnly&&allowProvisionalReply&&!task.responseContract&&!planned.intent&&!planned.delivery&&!planned.reading&&!step;
+    const singlePass=Boolean(planned.adaptive) || planned.cloudPresentation && planned.cloudUiMode==="text" && !planned.cloudUiAuthorProfile;
+    const authorScope=!singlePass&&allowProvisionalReply&&!task.responseContract&&!planned.intent&&!planned.delivery&&!planned.reading&&!step;
     let firstAuthor=authorScope?++authorAttempts===1:false;
     let authorCall=task.usage.modelCalls;
     let shadowRoute:ShadowCandidateRoute="unknown";
@@ -163,7 +169,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
       try{host.observeUiShadow?.(store,{call:authorCall,first:firstAuthor,route:shadowRoute,observation,code,terminal,attemptCount:authorAttempts,...(planned.cloudUiAuthorProfile?{authorProtocolVersion:authorProtocolVersion(planned.cloudUiAuthorProfile)}:{})});}catch{/* fail open */}
     };
     const programAuthority = planned.cloudPresentation && state.task.kind === "free_chat" ? state.task : task;
-    const programPreviewEligible=!proseOnly && allowProvisionalReply && !task.responseContract && !planned.intent && !planned.delivery
+    const programPreviewEligible=!singlePass && allowProvisionalReply && !task.responseContract && !planned.intent && !planned.delivery
       && !planned.reading && !step && !freeChatImages(task).length && canAuthorProgramUi(programAuthority);
     const regionMode=planned.cloudUiAuthorProfile==="program-region-experiment";
     const regions=regionMode&&programPreviewEligible?new ProgramRegionCandidateAttempt(programAuthority,host.signal):undefined;
@@ -219,6 +225,8 @@ export async function executeConversationTask(id: string, host: ConversationExec
     let normalizedForm:string|undefined;
     let catalogProofCandidate:CatalogInteractionProof|undefined;
     let patchFailureCode:string|undefined;
+    let missingInteraction=false;
+    let adaptive: import("@better-me/agent-contracts").AdaptiveBlock[] | undefined;
     let partialDocument: number[] | undefined;
     let regionPartialNotice:string|undefined;
     let refinementReply: WritingReply | undefined;
@@ -252,10 +260,17 @@ export async function executeConversationTask(id: string, host: ConversationExec
       } else {
         let wire: unknown;
         try {
+          const surface = planned.adaptive ? await parseAdaptiveReply(output,
+            planned.adaptive.request, !allowProvisionalReply, host.signal, planned.adaptive.attributed, planned.adaptive.flags.adaptivePlot) : undefined;
+          if(surface){
+            adaptive=surface.adaptive;
+            missingInteraction=surface.missingInteraction || !!planned.adaptive && !hasRevision(planned.adaptive, surface.adaptive);
+            if(surface.rejected.length)partialDocument=surface.rejected;
+          }
           wire = timing.sync("wire_parse", () => {
             if(planned.textReview)return parseTextReviewWire(output,task);
-            if(proseOnly){
-              const accepted=parseTextOnlyReply(output);
+            if(singlePass){
+              const accepted=surface?.wire ?? parseTextOnlyReply(output);
               rawMarkdownAccepted=true;
               return accepted;
             }
@@ -453,7 +468,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
             }
           }
         }
-        if (allowProvisionalReply && task.kind === "free_chat" && !task.responseContract && !planned.intent && !planned.delivery && !planned.reading && !step && !requestsVisualArtifact(task) && !task.conversation.messages.at(-1)?.requestedAction) {
+        if (!adaptive && allowProvisionalReply && task.kind === "free_chat" && !task.responseContract && !planned.intent && !planned.delivery && !planned.reading && !step && !requestsVisualArtifact(task) && !task.conversation.messages.at(-1)?.requestedAction) {
           const retries=state.recent.filter(row=>row && typeof row==="object" && "kind" in row && row.kind==="free_chat_rejected" && "turn" in row && row.turn===task.turn && (!("runGeneration" in row)||row.runGeneration===state.runGeneration)).length;
           // Optional presentation must not force another model call just to
           // recover display blocks. Keep meaningful prose with an explicit
@@ -462,7 +477,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
           const partial = timing.sync("partial_document", () => preparePartialReplyDocument(wire,{allowTextOnly: !presentationRequired||retries>=2&&!isIndependentPresentation(task)}));
           if (partial) {wire=partial.wire;partialDocument=partial.rejected;}
         }
-        if (planned.textReview || planned.cloudPresentation || localPlan?.plainReply) {
+        if (planned.adaptive || planned.textReview || planned.cloudPresentation || localPlan?.plainReply) {
           wire = timing.sync("draft_normalize", () => normalizeReplyDocumentDraft(wire));
           timing.sync("document_candidate", () => validateReplyDocumentCandidate(wire));
           timing.sync("document_order", () => checkOrderedWire(wire));
@@ -569,7 +584,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
               event(s.task, "decision", "Recorded delivery criteria for this turn: " + plan.criteria.length);
               timing.record(s, before, "accepted");
             });
-            assertTurnCallBudget();
+            assertTurnCallBudget("delivery");
             continue;
           }
           const reply = timing.sync("free_chat_wire", () => parseFreeChatWire(continueA2ui(wire, task.conversation.messages)));
@@ -596,7 +611,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
             if (checkpoint?.kind === "chat_conversation" && checkpoint.constraints?.count && !reply.actions?.length) {
               const plan = readDeliveryPlan({ kind: "plan_delivery", ...checkpoint.constraints })!;
               await host.checkedAny(s => { const before = decisionSequence(s); s.recent.push(deliveryCheckpoint(task.turn, { plan })); timing.record(s, before, "accepted"); });
-              assertTurnCallBudget();
+              assertTurnCallBudget("delivery");
               continue;
             }
             const inspected = host.supportsChatPlanning
@@ -604,7 +619,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
               : undefined;
             if (inspected?.review) {
               await host.checkedAny(s => { const before = decisionSequence(s); s.recent.push(deliveryCheckpoint(task.turn, inspected.review)); timing.record(s, before, "accepted"); });
-              assertTurnCallBudget();
+              assertTurnCallBudget("delivery");
               continue;
             }
             decision = inspected?.question ?? { ...reply, actions: freeChatActions(task, reply) };
@@ -614,23 +629,27 @@ export async function executeConversationTask(id: string, host: ConversationExec
       if (task.kind === "free_chat") {
         timing.sync("authority_scope", () => verifyReplyDocumentScope(task, decision));
         if(partialDocument?.length&&decision.blocks?.length&&!decision.actions?.length)scopedPartial=decision;
-        if (!planned.textReview && !contract && !requestsVisualArtifact(task) && !planned.reading) {
+        if (!planned.adaptive && !planned.textReview && !contract && !requestsVisualArtifact(task) && !planned.reading) {
           const request = task.conversation.messages.at(-1)?.content ?? "";
           const latestUiMode = planned.cloudUiMode ?? task.conversation.messages.at(-1)?.uiMode;
           // Partial is a Host-issued disposition, never a model claim of completion.
           const explicitForm=task.conversation.messages.at(-1)?.requestedAction==="a2ui" && decision.actions?.some(card=>card.type==="a2ui");
           if (latestUiMode !== "text" && !explicitForm && !repairDisposition && (!partialDocument || isIndependentPresentation(task))) {
-            const catalogAuthored=scanInteractiveUiMarkdown(decision.content).some(s=>s.kind==="interactive-ui");
-            if(planned.cloudPresentation&&!planned.cloudUiAuthorProfile&&catalogAuthored)catalogFenceCandidate=decision.content;
-            if(planned.responseControl&&!catalogAuthored&&!decision.actions?.length&&decision.content.trim()
-                &&scanInteractiveUiMarkdown(decision.content).every(part=>part.kind==="prose")){
+            const segments=scanInteractiveUiMarkdown(decision.content);
+            const catalogAuthored=segments.some(s=>s.kind==="interactive-ui");
+            const htmlAuthored=segments.some(s=>s.kind==="interactive-html");
+            if(planned.cloudPresentation&&!planned.cloudUiAuthorProfile&&(catalogAuthored||htmlAuthored))catalogFenceCandidate=decision.content;
+            if((planned.responseControl||linkedVisualRequest(request))&&!catalogAuthored&&!htmlAuthored&&!decision.actions?.length&&decision.content.trim()){
               // The user requested a control, but the model may have provided
               // only a useful question or passage. No automatic second charge.
               missingControlProse=parseSourceFreeMarkdownReply(decision.content).content;
             }
             const catalogProof=catalogAuthored?await timing.probe("presentation_semantics",()=>probeCatalogInteraction(decision.content,request,host.signal)):undefined;
             catalogProofCandidate=catalogProof;
-            timing.sync("presentation_semantics", () => validateExplicitPresentation(request, decision,catalogProof));
+            const htmlProof=htmlAuthored&&!catalogAuthored&&!decision.blocks?.length&&!decision.actions?.length&&
+                !planned.responseControl&&hasExplicitPresentationRequest(request)
+              ?await timing.probe("presentation_semantics",()=>probeHtmlInteraction(decision.content,host.signal)):undefined;
+            timing.sync("presentation_semantics", () => validateExplicitPresentation(request, decision,catalogProof,htmlProof));
           }
           // For ordinary prose with optional display failures, the partial
           // receipt/banner already identifies unavailable components. Keep
@@ -690,7 +709,9 @@ export async function executeConversationTask(id: string, host: ConversationExec
     } catch (error) {
       if(candidate){await candidate.dispose();timing.noteProgramCandidate(candidate.timing());}
       if(regions){await regions.dispose();timing.noteProgramCandidate(regions.timing());}
-      if (patchDispatching||error instanceof CareerTaskError && error.status !== 422) throw error;
+      // A budget stop after committing a checkpoint is not a rejected model output.
+      if (patchDispatching || error instanceof CareerTaskError &&
+          (error.status !== 422 || error.code === "decision_repair_exhausted")) throw error;
       const rejected = state.recent.filter(
         item =>
           typeof item === "object" &&
@@ -707,7 +728,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
       let rawFenceFailure=error instanceof ReplyDocumentValidationError&&
         (rawMarkdownAttempted&&code==="invalid_plain_chat_reply"||(rawMarkdownAccepted||catalogFenceCandidate!==undefined)&&/^(?:requested_|invalid_reply_document_|invalid_presentation_layout)/u.test(code))
         ?failedMarkdownFenceDelivery(catalogFenceCandidate??normalizedForm??output):undefined;
-      if(!rawFenceFailure&&missingControlProse&&(code==="requested_surface_control_missing"||code==="requested_text_control_missing")){
+      if(!rawFenceFailure&&missingControlProse&&(code==="requested_surface_control_missing"||code==="requested_text_control_missing"||code==="requested_presentation_missing")){
         rawFenceFailure={rejected:[0],prose:missingControlProse};
       }
       const replan = host.supportsChatPlanning && delivery?.items && error instanceof DeliveryGap;
@@ -759,12 +780,20 @@ export async function executeConversationTask(id: string, host: ConversationExec
           ...(task.kind === "experience_refine" && error instanceof Error ? { validation: error.message } : {}),
         });
         event(s.task, "decision", `Rejected conversational output: ${code}; complete output retained.`+(planned.textReview?" Automatic text review retry stopped.":retryStop?" Automatic interactive repair stopped: "+retryStop+".":""),
-          task.kind === "free_chat" && !contract && !planned.textReview && !proseOnly && rejected < 2 && !deliveryLimit && !retryStop ? { stage: "retry", reason: "invalid_reply",
+          task.kind === "free_chat" && !contract && !planned.textReview && !singlePass && rejected < 2 && !deliveryLimit && !retryStop ? { stage: "retry", reason: "invalid_reply",
             assessment: replan ? "replan" : delivery?.items ? "invalid_evidence" : undefined } : undefined);
         timing.record(s, before, "rejected");
       });
       observe(rejectedStore,providerFields.providerObservation,code);
-      if(proseOnly)fail("invalid_plain_chat_reply",422);
+      if(planned.adaptive?.flags.adaptivePlot && task.kind==="free_chat" && code==="invalid_plain_chat_reply"){
+        const content=/\p{Script=Han}/u.test(task.conversation.messages.at(-1)?.content??"")
+          ? "模型未生成可验证的曲线和联动指标。已停止生成，未展示未经验证的数值。可以按原问题重新生成。"
+          : "The model did not produce a verifiable curve with linked measurements. No unverified values are shown. You can retry the original request.";
+        await publishConversationReply(id,host,{kind:"reply",content},{fromHost:true,partialDocument:[0],
+          observation:providerFields.providerObservation,finishReason});
+        return;
+      }
+      if(singlePass)fail("invalid_plain_chat_reply",422);
       if (contract === "employer_discovery_v1") fail("invalid_employer_discovery", 422);
       if (contract === "job_search_comparison_v1") fail("invalid_job_search_comparison", 422);
       if (contract === "resume_replacement_v1") fail("invalid_resume_replacement", 422);
@@ -844,10 +873,10 @@ export async function executeConversationTask(id: string, host: ConversationExec
       finishReason,
       contextBudget: delivery?.draftBudget ?? localPlan?.budget,
       verifiedCriteria: delivery?.items ? delivery.plan.criteria.length : undefined,
-      partialDocument,
+      partialDocument, adaptive, missingInteraction,
       refinementReply,
       validationTiming: timing,
-      afterCommit:s=>observe(s,providerFields.providerObservation,patchFailureCode,partialDocument?.length?"partial":"complete"),
+      afterCommit:s=>observe(s,providerFields.providerObservation,patchFailureCode,partialDocument?.length||missingInteraction?"partial":"complete"),
     });
     return;
     } finally { await candidate?.dispose();await regions?.dispose(); }

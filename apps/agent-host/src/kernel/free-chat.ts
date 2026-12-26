@@ -1,5 +1,5 @@
 import { reviewSourceForTask } from "./text-review.js";
-import { excludesResumeSource, asksForExternalEvidence } from "./presentation-coverage.js";
+import { turnSourceExclusions, asksForExternalEvidence } from "./presentation-coverage.js";
 import { simulationSourceGuidance } from "./simulation-source.js";
 import { checkOrderedWire } from "./ordered-reply.js";
 import { explicitPresentationKind, normalizeReplyDocumentDraft, validateReplyDocumentCandidate, ReplyDocumentValidationError, replyWireSchemaFeedback } from "./reply-document-acceptance.js";
@@ -41,14 +41,22 @@ export function freeChatVisualSourceHash(task: FreeChatTask): string | undefined
 /** A per-attempt, non-destructive projection. Explicitly excluding a source
  * narrows the currently shared workspace fields; it is not a persistent revoke. */
 export function excludesCurrentResume(task: FreeChatTask): boolean {
-  const last=task.conversation.messages.at(-1);
-  return !task.responseContract && last?.role==="user" && excludesResumeSource(last.content);
+  return turnSourceExclusions(task).resume;
 }
 export function withTurnSourceScope(task: FreeChatTask): FreeChatTask {
-  const current=task.conversation.context;
-  if (!current || (!current.resumeEditContext && !current.resumeSummary) || !excludesCurrentResume(task)) return task;
-  const { resumeEditContext: _edit, resumeSummary: _summary, ...context }=current;
-  return {...task,conversation:{...task.conversation,context}};
+  const current = task.conversation.context;
+  if (!current) return task;
+  const { resume, memory } = turnSourceExclusions(task);
+  const hideResume = resume && (current.resumeSummary || current.resumeEditContext || current.harvestedProjects);
+  if (!hideResume && !(memory && current.sharedMemory !== undefined)) return task;
+  const context = { ...current };
+  if (resume) {
+    delete context.resumeEditContext;
+    delete context.resumeSummary;
+    delete context.harvestedProjects;
+  }
+  if (memory) delete context.sharedMemory;
+  return { ...task, conversation: { ...task.conversation, context } };
 }
 
 export function requestsVisualArtifact(task: FreeChatTask) {
@@ -61,8 +69,8 @@ export function requestsVisualArtifact(task: FreeChatTask) {
 
 /** Incoming conversation history is client material, never a renderer receipt. */
 export function withoutVisualArtifactCards(message: ChatMessage): ChatMessage {
-  if (!message.actions?.some(card => card.type === "visual_artifact") && !message.blocks?.length && !message.documentOrder && !message.documentFailure) return message;
-  const { actions: _incoming, blocks: _blocks, documentOrder: _order, documentFailure:_failure, ...rest } = message;
+  if (!message.actions?.some(card => card.type === "visual_artifact") && !message.blocks?.length && !message.adaptive && !message.documentOrder && !message.documentFailure) return message;
+  const { actions: _incoming, adaptive:_surface, blocks: _blocks, documentOrder: _order, documentFailure:_failure, ...rest } = message;
   const actions = (message.actions ?? []).filter(card => card.type !== "visual_artifact");
   return actions.length ? { ...rest, actions } : rest;
 }

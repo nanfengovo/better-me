@@ -25,8 +25,10 @@ export async function publishConversationReply(
   id: string,
   host: ConversationExecutionHost,
   decision: z.infer<typeof FreeChatReplyDecisionSchema>,
-  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources, verificationOutcome, partialDocument, validationTiming, afterCommit }: {
+  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources, verificationOutcome, partialDocument, adaptive, missingInteraction, validationTiming, afterCommit }: {
     afterCommit?: (store:import("./kernel-helpers.js").AnyStore)=>void;
+    missingInteraction?: boolean;
+    adaptive?: import("@better-me/agent-contracts").AdaptiveBlock[];
     partialDocument?: number[];
     validationTiming?: ConversationValidationTiming;
     verifyLocalSources?: (store: import("./kernel-helpers.js").AnyStore) => Promise<void>;
@@ -39,6 +41,7 @@ export async function publishConversationReply(
     verificationOutcome?: "insufficient_evidence";
   },
 ): Promise<void> {
+  const partial=Boolean(partialDocument?.length || missingInteraction);
   const committed=await host.checkedAny(async s => {
     await verifyLocalSources?.(s);
     if (!isConversationTask(s.task)) fail("task_kind_not_supported_by_operation", 422);
@@ -68,6 +71,7 @@ export async function publishConversationReply(
       id: `msg_${digest([id, current.turn]).slice(0, 28)}`,
       role: "assistant",
       content: decision.content,
+      ...(current.kind === "free_chat" && !current.responseContract && adaptive?.length ? {adaptive} : {}),
       ...(decision.actions?.length ? { actions: decision.actions } : {}),
       ...(current.kind === "free_chat" && !current.responseContract && decision.blocks?.length
         ? { blocks: decision.blocks.map(block => { if(block.kind==="textReview")return block; const {blockId:_modelId,...data}=block;return data; }) } : {}),
@@ -87,7 +91,7 @@ export async function publishConversationReply(
         taskId: current.id,
         ...(runTrace ? { runTrace: { ...runTrace, localTiming: observation?.localTiming, modelDurationMs: effectiveDurationMs, inputTokens: observation?.inputTokens, outputTokens: observation?.outputTokens, ...(contextBudget ? { contextBudget } : {}) } } : {}),
         ...(finishReason ? { finishReason, ...(!verificationOutcome && ["stop", "end_turn"].includes(finishReason) ? { completeness: "complete" as const } : {}) } : {}),
-        ...(partialDocument?.length ? {completeness:"partial" as const} : {}),
+        ...(partial ? {completeness:"partial" as const} : {}),
         ...(observation?.effort ? { effort: observation.effort } : {}),
         ...(isAntigravity && effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {}),
         ...(isAntigravity && observation?.executionSummary ? { executionSummary: observation.executionSummary } : {}),
@@ -103,12 +107,12 @@ export async function publishConversationReply(
     if (current.kind === "experience_refine") current.refinementReply = refinementReply;
     delete current.partialOutput;
     hold(s, "awaiting_answer");
-    event(current, "decision", partialDocument?.length ? "部分组件未通过校验，已保留其余内容，未重新执行操作。" : verificationOutcome === "insufficient_evidence"
+    event(current, "decision", partial ? "部分交互未交付，已保留可用内容，未重新执行操作。" : verificationOutcome === "insufficient_evidence"
       ? "本轮缺少可核对的证据，未验证结论。"
       : verifyLocalSources
         ? "已完成本轮只读核对，未写入档案或简历。"
         : "Conversation reply ready; no tool, resume write or fact adoption executed. Next turn requires explicit user input.");
-    validationTiming?.record(s, before, partialDocument?.length ? "partial" : "accepted");
+    validationTiming?.record(s, before, partial ? "partial" : "accepted");
   });
   try{afterCommit?.(committed);}catch{/* shadow observation cannot fail a published reply */}
 }

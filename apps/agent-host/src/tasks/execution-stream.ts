@@ -1,9 +1,11 @@
 import {MarkdownReplyPreview} from "./markdown-reply-preview.js";
+import {AdaptiveReplyPreview} from "./adaptive-reply-preview.js";
 import {compileProgramUiJsxDraft} from "../kernel/program-jsx-author.js";
 import {compileProgramUiRegionPrefix} from "../kernel/program-region-author.js";
 import { publicExecutionSummary } from "./public-execution-summary.js";
 import type http from "node:http";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   AgentExecutionEventSchema,
   ProgressiveReplyScanner,
@@ -119,6 +121,9 @@ export class TaskExecutionRunRecorder {
   private readonly previewAttemptId: string;
   private previewScanner?:ProgressiveReplyScanner;
   private markdownPreview?:MarkdownReplyPreview;
+  private adaptivePreview?: AdaptiveReplyPreview;
+  private readonly adaptiveChecks: Promise<void>[] = [];
+  private adaptiveClosed = false;
   private readonly previewStatuses = new Map<number,string>();
 
   /** Called only for a privacy-approved free-chat projection. Do not publish
@@ -127,6 +132,37 @@ export class TaskExecutionRunRecorder {
    * body argument here, so private bytes never enter the replay buffer. */
   observeReplyTiming(): void {
     if (!this.finalized) this.observeFragment("replyWire");
+  }
+
+  /** Separate from both raw Markdown and JSON prose observers. Private
+   * sources may declare their layout, but never send block content. */
+  observeAdaptiveReplyWire(delta:string, allowData:boolean):void {
+    if (this.finalized || this.adaptiveClosed || this.meta.previewSignal?.aborted || !delta || !this.meta.adaptiveUserId) return;
+    this.observeFragment("replyWire");
+    const lease = this.meta.previewLease;
+    const preview = this.adaptivePreview ??= new AdaptiveReplyPreview(allowData && !!lease?.session);
+    for (const update of preview.push(delta)) {
+      const payload = {type:"reply_block_progress" as const, attemptId:this.previewAttemptId,
+        adaptiveUserId:this.meta.adaptiveUserId, ...update};
+      if (!update.adaptive) this.hub.publish(this.taskId, payload);
+      else if (allowData && lease) this.adaptiveChecks.push((async()=>{
+        const valid=await lease.valid();
+        if (this.finalized || this.adaptiveClosed || this.meta.previewSignal?.aborted) return;
+        if (valid) this.hub.publish(this.taskId, payload);
+        else this.fail("adaptive_preview_withheld","临时预览已撤回，等待最终回复校验。");
+      })().catch(()=>{ /* An optional preview never overrides a failed authority check. */ }));
+    }
+  }
+  async reconcileAdaptiveReplyWire(finalWire:string):Promise<boolean> {
+    if (!this.adaptivePreview) return true;
+    const matches = this.adaptivePreview.reconcile(finalWire);
+    // Preview is opportunistic. A slow lease lookup cannot delay the final
+    // response indefinitely. The dispatcher still checks authority on return.
+    if (matches && this.adaptiveChecks.length && !this.meta.previewSignal?.aborted) {
+      await Promise.race([Promise.all(this.adaptiveChecks), delay(60)]);
+    }
+    this.adaptiveClosed=true;
+    return matches && !this.meta.previewSignal?.aborted;
   }
 
   observeReplyWire(delta: string): void {
@@ -185,6 +221,9 @@ export class TaskExecutionRunRecorder {
       now?: () => number;
       monotonicNow?: () => number;
       previewAttemptId?: string;
+      adaptiveUserId?: string;
+      previewLease?: PreviewLease;
+      previewSignal?: AbortSignal;
       author?: BmuiAuthorAttempt;
       offlineHtmlAuthor?: OfflineHtmlAuthorAttempt;
       onClosedProgram?: ClosedProgramCandidateObserver;
@@ -589,6 +628,8 @@ export class TaskExecutionStreamHub {
       onClosedProgram?: ClosedProgramCandidateObserver;
       programAuthorFormat?: import("@better-me/agent-contracts").ProgramUiAuthorFormat;
       previewLease?: PreviewLease;
+      adaptiveUserId?: string;
+      previewSignal?: AbortSignal;
       /** Set only by a privacy-approved dedicated author adapter. No provider
        * currently opts in; mode is never inferred from reply text. */
       authorPresentation?: BmuiAuthorMode;
@@ -657,6 +698,11 @@ export class TaskExecutionStreamHub {
     const sink: Pick<TaskExecutionStreamHub, "publish"> = {
       publish: (_, payload, terminal) => {
         if (!isCurrent()) return;
+        if (payload.type==="reply_block_progress" && payload.adaptiveType) {
+          if (!turn || !lease?.session || channel.previewSession!==lease.session ||
+              payload.adaptiveUserId!==meta.adaptiveUserId || payload.attemptId!==previewAttemptId) return;
+          return this.publishInternal(taskId,payload,false);
+        }
         if (turn) {
           if (payload.type === "phase" && ["completed", "failed", "cancelled"].includes(payload.phase)) return;
           if (payload.type === "completed" || payload.type === "error") {
@@ -755,9 +801,16 @@ export class TaskExecutionStreamHub {
   }
 
   private clearPreview(channel:TaskStreamChannel):void{
+    if (channel.previewSession) channel.events = channel.events.map(event=>this.adaptiveMetadata(event));
     channel.preview?.cancel();
     channel.preview=undefined;
     channel.previewSession=undefined;
+  }
+
+  private adaptiveMetadata(event: AgentExecutionEvent): AgentExecutionEvent {
+    if (event.type !== "reply_block_progress" || !event.adaptive) return event;
+    const {adaptive:_adaptive,...metadata}=event;
+    return {...metadata,status:"awaiting_commit"};
   }
 
   private scrubAuthorProjections(channel:TaskStreamChannel,unitId?:string):void{
@@ -792,6 +845,9 @@ export class TaskExecutionStreamHub {
   /** Only the same authenticated origin lease may receive an admitted live
    * projection. Other same-owner observers get the same metadata/cursor. */
   private projectForSession(channel:TaskStreamChannel|undefined,event:AgentExecutionEvent,session?:string):AgentExecutionEvent{
+    if (event.type==="reply_block_progress" && event.adaptive) {
+      return session && channel?.turn && !channel.settled && channel.previewSession===session ? event : this.adaptiveMetadata(event);
+    }
     if(event.type==="offline_html_preview"&&event.identity){
       return session&&channel&&!channel.settled&&channel.offlineHtmlAuthor?.ownsIdentity(event.identity,session)?event:this.offlineHtmlMetadata(event);
     }
@@ -842,6 +898,7 @@ export class TaskExecutionStreamHub {
   publish(taskId: string, payload: RawExecutionEventInput, terminal = false): AgentExecutionEvent | undefined {
     // The generic event recorder cannot fabricate an author readiness receipt.
     if(payload.type==="bmui_static_preview"||payload.type==="offline_html_preview")return undefined;
+    if(payload.type==="reply_block_progress"&&(payload.adaptive||payload.adaptiveType||payload.adaptiveUserId))return undefined;
     return this.publishInternal(taskId,payload,terminal);
   }
 
@@ -945,10 +1002,12 @@ export class TaskExecutionStreamHub {
     const channel=this.channels.get(params.taskId);
     const author=channel?.author;
     const offline=channel?.offlineHtmlAuthor;
-    if(author||offline){
+    const activeAttempt=channel?.activeAttempt;
+    if(author||offline||channel?.events.some(e=>e.type==="reply_block_progress"&&e.adaptive)){
       // Recheck an observer lease before reading the volatile projection on
       // reconnect. No response body is written until this check completes.
       const denied=()=>{
+        if(channel?.previewSession===params.session && channel.activeAttempt===activeAttempt)this.clearPreview(channel);
         if(channel&&author&&channel.author===author&&author.session===params.session)this.clearAuthor(channel,"lease_invalid");
         if(channel&&offline&&channel.offlineHtmlAuthor===offline&&offline.session===params.session)this.clearOfflineHtml(channel);
         if(!params.res.destroyed&&!params.res.writableEnded){
@@ -1012,6 +1071,7 @@ export class TaskExecutionStreamHub {
       void isValidLease()
         .then((valid) => {
           if (!valid) {
+            if(channel?.previewSession===session)this.clearPreview(channel);
             if(channel?.author?.session===session)this.clearAuthor(channel,"lease_invalid");
             if(channel?.offlineHtmlAuthor?.session===session)this.clearOfflineHtml(channel);
             cleanup(true);
@@ -1022,6 +1082,7 @@ export class TaskExecutionStreamHub {
           }
         })
         .catch(() => {
+          if(channel?.previewSession===session)this.clearPreview(channel);
           if(channel?.author?.session===session)this.clearAuthor(channel,"lease_invalid");
             if(channel?.offlineHtmlAuthor?.session===session)this.clearOfflineHtml(channel);
           cleanup(true);
