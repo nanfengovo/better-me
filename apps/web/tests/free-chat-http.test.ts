@@ -352,7 +352,9 @@ for (const local of [false, true]) {
     assert.equal(reply.content, "收到，继续。");
     assert.equal(visible, reply.content);
     assert.doesNotMatch(visible, /PRIVATE_THOUGHT|\{"kind"/);
-    assert.equal(dispatches, 2, "one intent call and one reply; observation does not redispatch");
+    assert.equal(dispatches, local ? 1 : 2, local
+      ? "source-free local greeting takes the one-call direct path; observation does not redispatch"
+      : "one intent call and one reply; observation does not redispatch");
     if (!local) {
       const privateReply = await client.send({
         workspaceKey: "advisor:stream-proof-private", messages: [{ id: "private-context", role: "user", content: "收到。" }],
@@ -366,3 +368,74 @@ for (const local of [false, true]) {
     }
   });
 }
+
+test("accepted Host chat survives lost observation, reattaches by exact saved ID and never resends", {timeout:15_000}, async t => {
+  const directory=await mkdtemp(path.join(os.tmpdir(),"bm-chat-observation-boundary-"));
+  const begun=Promise.withResolvers<void>(), finish=Promise.withResolvers<void>();
+  let calls=0,posts=0, taskId="", lostReads=0;
+  let offline=false;
+  const server=createAgentServer({host:"127.0.0.1",port:0,authToken:"observation-fixture",allowedOrigins:[],runtimeDefinitions:[],
+    identityDirectory:path.join(directory,"identity"),runsDirectory:path.join(directory,"runs"),understandingDirectory:path.join(directory,"understanding"),
+    checkpointer:new MemorySaver() as never,careerTaskReasoner:async()=>async(_prompt,signal)=>{
+      calls++;begun.resolve();await finish.promise;signal.throwIfAborted();return JSON.stringify({kind:"reply",content:"真实隔离Host最终回执"});
+    }});
+  t.after(async()=>{finish.resolve();activatePrincipal(undefined);await new Promise<void>(resolve=>server.close(()=>resolve()));await rm(directory,{recursive:true,force:true});});
+  await once(server,"listening"); const address=server.address();assert.ok(address&&typeof address!=="string");
+  const baseUrl="http://127.0.0.1:"+address.port,identity=await registerTestIdentity(baseUrl,"observation-fixture","observation-owner");activatePrincipal(identity.principal);
+  const client=createFreeChatTaskClient({baseUrl,pollMs:5,fetch:async(input,init)=>{
+    const url=new URL(String(input));
+    if(init?.method==="POST")posts++;
+    if(offline&&init?.method==="GET"&&url.pathname.endsWith("/"+taskId)){lostReads++;throw new TypeError("synthetic observation disconnect");}
+    const headers=new Headers(init?.headers);for(const [key,value] of Object.entries(identity.headers))headers.set(key,value);
+    headers.set("Authorization","Bearer observation-fixture");return fetch(input,{...init,headers});
+  }});
+  const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"fixture",baseUrl:"http://127.0.0.1:1/v1"}};
+  const workspaceKey="companion:observation-boundary",rootScopeKey="fixture-observation-root";
+  const user={id:"stable-request-id",role:"user" as const,content:"隔离测试任务"};
+  const pending=client.send({workspaceKey,rootScopeKey,messages:[user],runtime,onTask:task=>{taskId=task.id;if(task.status==="running")offline=true;}});
+  const observedFailure=pending.then(()=>assert.fail("lost observer must not claim completion"),error=>error);
+  await begun.promise;
+  const failure=await observedFailure;
+  assert.ok(failure instanceof FreeChatTaskError);
+  assert.equal(failure.code,"task_observation_lost");
+  assert.equal(failure.taskId,taskId);
+  assert.equal(lostReads,3);
+  assert.equal(calls,1);assert.equal(posts,2,"one create + one start");
+  offline=false;
+  assert.equal((await client.get(taskId)).status,"running");
+  const wrong=await client.reattach({workspaceKey,rootScopeKey,messageId:"different-message",taskId,runtime});
+  assert.equal(wrong,undefined,"receipt ID must also match exact saved user message");
+  const reconnect=client.reattach({workspaceKey,rootScopeKey,messageId:user.id,taskId,runtime});
+  finish.resolve();
+  const result=await reconnect;
+  assert.equal(result?.id,taskId);
+  assert.equal(result?.reply?.content,"真实隔离Host最终回执");
+  assert.equal(calls,1);assert.equal(posts,2,"reconnect must be GET only");
+});
+
+test("a lost start response is reconciled by GET without replaying the accepted POST", {timeout:15_000}, async t=>{
+  const directory=await mkdtemp(path.join(os.tmpdir(),"bm-chat-lost-start-"));
+  let calls=0,created=0,starts=0,gets=0;
+  const server=createAgentServer({host:"127.0.0.1",port:0,authToken:"lost-start-fixture",allowedOrigins:[],runtimeDefinitions:[],
+    identityDirectory:path.join(directory,"identity"),runsDirectory:path.join(directory,"runs"),understandingDirectory:path.join(directory,"understanding"),
+    checkpointer:new MemorySaver() as never,careerTaskReasoner:async()=>async()=>{calls++;return JSON.stringify({kind:"reply",content:"原启动回执成功"});}});
+  t.after(async()=>{activatePrincipal(undefined);await new Promise<void>(done=>server.close(()=>done()));await rm(directory,{recursive:true,force:true});});
+  await once(server,"listening");const address=server.address();assert.ok(address&&typeof address!=="string");
+  const baseUrl="http://127.0.0.1:"+address.port,identity=await registerTestIdentity(baseUrl,"lost-start-fixture","lost-start-owner");activatePrincipal(identity.principal);
+  const client=createFreeChatTaskClient({baseUrl,pollMs:5,fetch:async(input,init)=>{
+    const url=new URL(String(input));const headers=new Headers(init?.headers);
+    for(const [key,value] of Object.entries(identity.headers))headers.set(key,value);
+    headers.set("Authorization","Bearer lost-start-fixture");
+    if(init?.method==="POST"&&url.pathname==="/api/v1/agent/tasks")created++;
+    if(init?.method==="GET"&&starts)gets++;
+    const response=await fetch(input,{...init,headers});
+    if(init?.method==="POST"&&url.pathname.endsWith("/start")){
+      starts++;await response.arrayBuffer();throw new TypeError("accepted response lost");
+    }
+    return response;
+  }});
+  const runtime={kind:"model" as const,modelSettings:{provider:"ollama" as const,model:"fixture",baseUrl:"http://127.0.0.1:1/v1"}};
+  const reply=await client.send({workspaceKey:"companion:lost-start",rootScopeKey:"fixture-lost-start-root",runtime,messages:[{id:"saved-u1",role:"user",content:"隔离原启动"}]});
+  assert.equal(reply.content,"原启动回执成功");
+  assert.equal(created,1);assert.equal(starts,1);assert.ok(gets>=1);assert.equal(calls,1);
+});
