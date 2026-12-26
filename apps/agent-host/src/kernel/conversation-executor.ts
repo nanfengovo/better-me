@@ -265,7 +265,8 @@ export async function executeConversationTask(id: string, host: ConversationExec
               if(markdownWire){
                 if(responseControl){
                   const clean=stripLeadingMarkdownReasoning(output);
-                  const normalized=normalizeControlWire(clean,responseControl.kind);
+                  const verifiedLocal=task.runtimeBinding.id.startsWith("native-local:")&&providerFields.providerObservation?.nativeDispatch?.providerModelVerified;
+                  const normalized=normalizeControlWire(clean,responseControl.kind,verifiedLocal?finishReason:undefined);
                   if(normalized!==clean){
                     normalizedForm=normalized;
                     rawMarkdownAttempted=true;

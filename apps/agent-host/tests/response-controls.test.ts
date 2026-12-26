@@ -349,6 +349,28 @@ test("recovered evidence cannot use a fragment of a date, quantity or number",()
   assert.match(parse("时间为十一点。","十一点").content,/bm-ui/);
 });
 
+test("a stopped provider can end a writing exercise with a complete data-only field label",()=>{
+  const intro="Review the following method.\n\n\x60\x60\x60csharp\nint Next(int n) => n + 1;\n\x60\x60\x60\n";
+  const marker="\n\x60\x60\x60bm-form\n";
+  const field='{\n  "label": "Your review"\n}';
+  const body=intro+marker+field;
+  const context={kind:"draft" as const,request:draft};
+  const stopped=normalizeControlWire(body,"draft","stop");
+  assert.deepEqual(parseSourceFreeMarkdownReply(stopped,context),
+    parseSourceFreeMarkdownReply(body+"\n\x60\x60\x60",context));
+  for(const finish of [undefined,"length","abort","error","timeout"])
+    assert.equal(normalizeControlWire(body,"draft",finish),body);
+  for(const raw of [
+    marker+field, body.slice(0,-1),body+" trailing",body+"\n\x60",body+marker+field,
+    body.replace("bm-form","bm-ui"),body.replace("bm-form","bm-html"),
+    intro+marker+'{"label":"Your review","initial":"Hello"}',intro+marker+'{"label":"Your review","action":"send"}',
+    intro+marker+'{"label":"a","label":"b"}',intro+marker+'{"label":{"nested":"value"}}',
+    intro.replace(";\n\x60\x60\x60",";")+marker+field,
+  ])assert.equal(normalizeControlWire(raw,"draft","stop"),raw);
+  assert.equal(normalizeControlWire(body,"choice","stop"),body);
+  assert.throws(()=>parseSourceFreeMarkdownReply(normalizeControlWire(intro+marker+'{"label":"javascript:example"}',"draft","stop"),context));
+});
+
 test("a CLI-escaped draft wrapper is data only, with no actions, initial content or executable markup",()=>{
   const tick="\\\x60", marker=tick.repeat(3);
   const envelope=(body:string,tail=tick)=>marker+"bm-form\n"+body+"\n"+tail;

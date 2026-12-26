@@ -141,8 +141,8 @@ function draftSource(data:z.infer<typeof draft>):string{
 
 /** Some providers always wrap pure JSON in a json fence. Accept only a
  * single data object for the control already chosen by the Host. A legacy
- * reply, action, example nested in code or unclosed transport stays inert. */
-export function normalizeControlWire(raw:string,kind:ResponseControl):string {
+ * reply, action, example nested in code or truncated data stays inert. */
+export function normalizeControlWire(raw:string,kind:ResponseControl,finishReason?:string):string {
   if(raw.length>126000)return raw;
   const text=raw.trim();
   // Some CLIs escape the opening backticks and finish the escaped suffix
@@ -150,6 +150,20 @@ export function normalizeControlWire(raw:string,kind:ResponseControl):string {
   // editor is eligible. Never repair an executable fence, code or draft text.
   if(raw.includes("bm-form")){
     if(kind!=="draft"||text.length>24000)return raw;
+    // Some direct local models stop immediately after the complete JSON
+    // object. Only a single literal label after real material is eligible.
+    // Require an explicit normal stop and the same top-level fence scan as
+    // final admission. No executable source or answer data can be repaired.
+    if(finishReason==="stop"&&text.endsWith("}")){
+      const closed=text+"\n\x60\x60\x60";
+      const lines=closed.split(/\r?\n/u);
+      const field=findResponseField(lines);
+      if(field&&field.start>0&&field.end===lines.length-1){
+        const body=lines.slice(field.start+1,field.end).join("\n");
+        const label=/^[ \t\n]*\{[ \t\n]*"label"[ \t\n]*:[ \t\n]*"([\p{L}\p{M}\p{N} .,'()–—-]{1,240})"[ \t\n]*\}[ \t\n]*$/u.exec(body);
+        if(label&&draft.safeParse({label:label[1]}).success)return closed;
+      }
+    }
     const escaped=/^(?:\\\x60){3}bm-form[ \t]*\r?\n(\{[\s\S]*\})\r?\n(?:\\\x60){1,3}$/u.exec(text);
     if(!escaped)return raw;
     try{
@@ -175,11 +189,8 @@ export function normalizeControlWire(raw:string,kind:ResponseControl):string {
   }catch{return raw;}
 }
 
-/** Parse exactly one closed top-level data fence, leaving ordinary examples
- * inert. Its result still passes the normal Markdown, scope and guest gates. */
-export function expandResponseControl(raw:string,context:ResponseControlContext,unsafe:(s:string)=>boolean):string|undefined {
-  if(!raw.includes("bm-form"))return raw;
-  const lines=raw.split(/\r?\n/u);
+/** null means only ordinary examples, undefined means invalid framing. */
+function findResponseField(lines:string[]){
   let open:{marker:string;index:number;form:boolean}|undefined;
   let field:{start:number;end:number}|undefined;
   for(const [index,line] of lines.entries()){
@@ -197,6 +208,16 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
     }
   }
   if(open)return;
+  return field??null;
+}
+
+/** Parse exactly one closed top-level data fence, leaving ordinary examples
+ * inert. Its result still passes the normal Markdown, scope and guest gates. */
+export function expandResponseControl(raw:string,context:ResponseControlContext,unsafe:(s:string)=>boolean):string|undefined {
+  if(!raw.includes("bm-form"))return raw;
+  const lines=raw.split(/\r?\n/u);
+  const field=findResponseField(lines);
+  if(field===undefined)return;
   if(!field)return raw;
   const prose=[...lines.slice(0,field.start),...lines.slice(field.end+1)].join("\n").trim();
   const body=lines.slice(field.start+1,field.end).join("\n");
