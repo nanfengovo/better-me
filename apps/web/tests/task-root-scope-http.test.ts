@@ -15,7 +15,9 @@ import {createExperienceRefineTaskClient} from "../src/services/experience-refin
 import {createUnderstandingClient} from "../src/services/understanding-client";
 import {activatePrincipal} from "../src/lib/identity";
 import {createTaskLedgerClient,assertTaskScope} from "../src/services/agent-task-scope";
-import {mapFreeChatTaskMessages} from "../src/components/agent-workspace/companion-helpers";
+import { importWithStyles } from "./fixtures/import-with-styles";
+
+const { mapFreeChatTaskMessages } = await importWithStyles(() => import("../src/components/agent-workspace/companion-helpers"));
 
 test("free chat consults selected guidance and resolves the exact AG-UI question once", async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-chat-interrupt-"));

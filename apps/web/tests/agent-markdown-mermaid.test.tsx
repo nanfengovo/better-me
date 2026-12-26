@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Window } from "happy-dom";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AgentMarkdownRenderer } from "../src/components/AgentMarkdownRenderer";
+import { importWithStyles } from "./fixtures/import-with-styles";
 import { buildAgentMermaidFrame, canRenderAgentMermaid } from "../src/lib/agent-mermaid-frame";
 
+const { AgentMarkdownRenderer } = await importWithStyles(() => import("../src/components/AgentMarkdownRenderer"));
 const flowchart = "flowchart LR\n  A[目标] --> B[拆分任务]\n  B --> C[验证结果]";
 
 test("the shared Agent chat renders closed Mermaid blocks as a diagram with source controls", () => {

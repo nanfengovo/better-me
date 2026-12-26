@@ -17,7 +17,9 @@ import { createCompanionResumeSummary, createResumeAgentContext } from "../src/l
 import { CompanionRecoverySchema } from "../src/lib/advisor-recovery";
 import { useWorkspaceRecovery } from "../src/lib/use-workspace-recovery";
 import { useAgentCompanionWindow, type AgentCompanionSnapshot } from "../src/lib/agent-companion-bridge";
-import { AgentMarkdownRenderer } from "../src/components/AgentMarkdownRenderer";
+import { importWithStyles } from "./fixtures/import-with-styles";
+
+const { AgentMarkdownRenderer } = await importWithStyles(() => import("../src/components/AgentMarkdownRenderer"));
 
 function installDom() {
   const dom = new Window({ url: "http://127.0.0.1:5173/?workspace=resume" });
