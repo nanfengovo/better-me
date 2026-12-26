@@ -5,10 +5,26 @@ const tens = "twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
 const cardinal = "(?:(?:" + tens.join("|") + ")(?:[ -](?:" + small.slice(1,10).join("|") + "))?|" + small.join("|") + "|[0-9]+)";
 const optionModifier = new RegExp("\\b" + cardinal + "(?:[-‐‑–—]|\\s+)(?:answer[ -])?(?:options?|alternatives?|choices?)\\b", "giu");
 
+// A fence only closes on the same marker with at least the opening length.
+// An unfinished example stays inert through the end of the user's message.
+function withoutFencedExamples(request: string): string {
+  let fence = "";
+  return request.replace(/\r\n?/gu,"\n").split("\n").map(line => {
+    const run = /^[ \t]*(\x60{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence) {
+      if (run && run[1]!.startsWith(fence) && !run[2]!.trim()) fence = "";
+      return "";
+    }
+    if (!run || (run[1]![0] === "\x60" && run[2]!.includes("\x60"))) return line;
+    fence = run[1]!;
+    return "";
+  }).join("\n");
+}
+
 // Apply the same scope to control negotiation and quantity verification. An
 // example, code sample or quoted passage cannot request its own answer sheet.
 function instructionText(request: string): string {
-  return request.normalize("NFKC")
+  return withoutFencedExamples(request.normalize("NFKC"))
     .replace(/`{3}[\s\S]*?`{3}|`[^`]*`|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)|^[ \t]*>[^\n]*/gmu, " ")
     // Option arity belongs to the control, not the number of controls.
     .replace(optionModifier, " ")
@@ -88,6 +104,20 @@ export function requestsTextOnly(request: string): boolean {
   return textDirective(skipNegatedStyle(instructionText(request)).trim());
 }
 
+function wantsEditableExercise(text: string): boolean {
+  const request = /(?:^|[.!?;\n])\s*(?:please\s+)?(?:give me|make|create|provide|prepare|I want|I need)\b([^.!?;\n]{0,80}?)\beditable\s+(?:writing exercise|practice (?:response|answer|draft)|(?:response|answer) field)\b/giu;
+  for (const match of text.matchAll(request)) {
+    const prefix = match[1]!;
+    if (/\b(?:no|not|never|without|avoid|don['’]t)\b/iu.test(prefix)) continue;
+    // The object after "and" or "with" can be an additional deliverable.
+    // Else "an explanation of an editable field" asks for the explanation.
+    const object = prefix.split(/\b(?:and|plus|with|alongside|including|include|then)\b/iu).at(-1)!;
+    if (/\b(?:of|about|concerning|on|for|how|why|whether|when|what|to|explaining|describing|discussing|showing|using|means?)\b/iu.test(object)) continue;
+    return true;
+  }
+  return false;
+}
+
 function responseIntent(request: string) {
   if (!request || request.length > 24_000) return;
   const text = skipNegatedStyle(instructionText(request)).trim();
@@ -99,8 +129,7 @@ function responseIntent(request: string) {
   const editable = /(?:可(?:以)?(?:直接)?编辑|写作区|文本框|草稿区|(?:让我|允许我|我可以|支持)[^。!?]{0,12}(?:输入|填写|写下|写出|先写|撰写|编辑))[^。!?]{0,36}(?:练习|写作|回答|答案|草稿|回复|点评|反馈|批改|内容|文字)|\b(?:let me|I can|allow me to) (?:type|enter|edit|write) (?:my |an? |the )?(?:answer|draft|text|response)\b/iu.test(text);
   // A request for a writing exercise can name the editor directly without
   // also saying "edit my draft". Keep examples, refusals and discussions out.
-  const exercise = /(?:^|[.!?;\n])\s*(?:please\s+)?(?:give me|make|create|provide|prepare|I want|I need)\b[^.!?;\n]{0,80}\beditable\s+(?:writing exercise|practice (?:response|answer|draft)|(?:response|answer) field)\b/iu.test(text)
-    && !/\b(?:no|not|never|without|avoid|don['’]t)\b[^.!?;\n]{0,60}\beditable\b/iu.test(text);
+  const exercise = wantsEditableExercise(text);
   return {text, editable:editable||exercise, exercise, answerable: asksForChoices(text, editable||exercise)};
 }
 

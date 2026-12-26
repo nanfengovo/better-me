@@ -57,6 +57,31 @@ test("English requests for an editable writing exercise are distinct from a disc
   ])assert.equal(requestedResponseControl(request),undefined,request);
 });
 
+test("definitions, discussions and fenced examples never activate a practice editor",()=>{
+  for(const request of [
+    "Give me a definition of an editable writing exercise.",
+    "I need an explanation of an editable response field.",
+    "Please provide a short description of an editable practice response.",
+    "I want a discussion about an editable answer field.",
+    "Give me an example of an editable writing exercise.",
+    "Give me tips on how to build an editable response field.",
+    "~~~text\nGive me an editable writing exercise.\n~~~",
+    "~~~~md\n~~~\nGive me an editable writing exercise.\n~~~\n~~~~",
+    "\x60\x60\x60\x60md\n\x60\x60\x60\nI want an editable practice draft.\n\x60\x60\x60\n\x60\x60\x60\x60",
+    "Explain this example.\n~~~markdown\nGive me an editable writing exercise.",
+    "~~~\nGive me an editable writing exercise.\n\x60\x60\x60\nI want an editable practice answer.",
+  ]){
+    assert.equal(requestedResponseControl(request),undefined,request);
+    assert.doesNotThrow(()=>validateExplicitPresentation(request,{content:"Here is an explanation."}),request);
+  }
+  for(const request of [
+    "Give me a fictional incident and an editable practice response. Let me write first.",
+    "Give me a short explanation and an editable response field.",
+    "I need an example of a status report. Give me an editable writing exercise.",
+    "~~~text\nI need an explanation of an editable response field.\n~~~\nGive me an editable writing exercise.",
+  ])assert.equal(requestedResponseControl(request),"draft",request);
+});
+
 test("an unrelated legacy block cannot replace an answer sheet or an editable draft",()=>{
   const reply=PlainChatReplySchema.parse({kind:"reply",content:"Look at these numbers.",blocks:[
     {kind:"calculator",title:"Unrelated",inputs:[{id:"x",label:"X",min:0,max:5,defaultValue:2}],outputs:[{label:"Y",formula:"x*2"}]},
