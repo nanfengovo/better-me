@@ -25,6 +25,9 @@ const profile = await realpath(await mkdtemp(path.join(tmpdir(), "betterme-deskt
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "NODE_PATH"].includes(key.toUpperCase())) delete env[key];
 const smokeArgs = ["--betterme-smoke-test", `--betterme-smoke-profile=${profile}`];
+// A crashed previous build can trigger AppKit's restore dialog before Electron
+// becomes ready. This isolated launch must never reopen personal windows.
+if (process.platform === "darwin") smokeArgs.unshift("-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO");
 if (process.argv.includes("--mirror-preflight")) smokeArgs.push("--mirror-preflight");
 if (process.argv.includes("--background")) smokeArgs.push("--betterme-smoke-background");
 const child = spawn(executable, smokeArgs, { cwd: profile, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });

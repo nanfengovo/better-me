@@ -133,9 +133,11 @@ export async function launchApplication({ bundle, provider, cleanup, report }) {
       await fs.access(path.join(path.dirname(executablePath), "resources", "app.asar"));
     }
     await fs.access(executablePath);
+    // Ignore saved AppKit windows for this process, just like the smoke launcher.
+    const isolatedWindows = process.platform === "darwin" ? ["-ApplePersistenceIgnoreState", "YES", "-NSQuitAlwaysKeepsWindows", "NO"] : [];
     const desktop = await _electron.launch({
       executablePath, env, timeout: 60_000,
-      args: [...args, "--betterme-smoke-test", "--betterme-smoke-interactive", "--betterme-smoke-profile=" + profile],
+      args: [...isolatedWindows, ...args, "--betterme-smoke-test", "--betterme-smoke-interactive", "--betterme-smoke-profile=" + profile],
     });
     const phases = async () => (await fs.readFile(path.join(profile, "smoke-phases.txt"), "utf8").catch(() => "")).trim().split("\n");
     cleanup.push(async () => {
