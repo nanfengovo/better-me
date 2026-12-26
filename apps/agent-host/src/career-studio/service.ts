@@ -18,7 +18,7 @@ import { convertStudioJobObservations } from "./job-observations.js";
 import { StudioContextInputSchema, StudioLocalRuntimeSchema,
   StudioAnalysisRequestSchema, StudioPublicationReviewSchema, StudioIdSchema,
   type StudioAccess, type StudioContext, type StudioOperation, type StudioLocalRuntime } from "./contracts.js";
-import { collectPublicDisclosure } from "./public-sources.js";
+import { collectPublicDisclosure, PublicDisclosureRequestSchema } from "./public-sources.js";
 import { compileEvidenceBadge, renderEvidenceBadge, createSkillJobLinks } from "./evidence-badge.js";
 import { readBadgeMetricEvidence, collectBadgeMetrics, type BadgeMetricSelection } from "./badge-metrics.js";
 import { resolveVerifiedAtlasJobs, VerifiedAtlasJobSchema, type VerifiedJobResolver, type VerifiedAtlasJob } from "./verified-jobs.js";
@@ -204,10 +204,10 @@ export class CareerStudio {
     }, 30_000);
   }
   async publicSource(raw: unknown, access: StudioAccess) {
-    const input = z.object({ contextId: StudioIdSchema, url: z.string().url(), purpose: z.enum(["job_forensics", "public_technical_evidence"]), consent: z.literal(true) }).strict().parse(raw);
-    await this.getContext(input.contextId, access);
-    const disclosure = await collectPublicDisclosure({ url: input.url, purpose: input.purpose, consent: true }, { ownerId: this.options.ownerId, valid: () => this.current(input.contextId, access) }, AbortSignal.timeout(10_000));
-    if (!this.store.get("public-source", disclosure.id)) this.store.put("public-source", disclosure.id, 0, { contextId: input.contextId, disclosure });
+    const {contextId,...request} = PublicDisclosureRequestSchema.extend({contextId:StudioIdSchema}).parse(raw);
+    await this.getContext(contextId, access);
+    const disclosure = await collectPublicDisclosure(request, { ownerId: this.options.ownerId, valid: () => this.current(contextId, access) }, AbortSignal.timeout(10_000));
+    if (!this.store.get("public-source", disclosure.id)) this.store.put("public-source", disclosure.id, 0, { contextId, disclosure });
     return disclosure;
   }
   async forensics(raw: unknown, access: StudioAccess) {

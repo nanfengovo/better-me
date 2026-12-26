@@ -178,3 +178,11 @@ pnpm --filter @better-me/source-adapters typecheck
 新增公司招聘发现的定向测试为 14/14，通过名称 / 别名与共享域名边界、有限静态链接、四类入口提案、恶意 HTML / URL、预算、取消、错误状态和受信 provider 契约。2026-10-18 还对实际本机 HTTP 新接口做了两项有限读取：用已配置发现来源及腾讯配置中的公司名，返回 `matched-existing`；未登记的合成公司名未提供官网，返回 `requires-company-website`。两次 `visitedUrls` 均为空，没有请求企业官网或新增岗位，前后公共数据集与来源配置不变。这证明实际接口与已有配置匹配 / 缺输入分支可用，不能当成任意公司官网发现或真实四平台采集通过。
 
 本包尚不包含地图渲染、地址解析 / 通勤服务、企业控股研究工具、自动跨源归并、定时调度、完整平台搜索、服务器身份认证或 LangChain / LangGraph Agent。扩展时应复用这些输入 / 输出 Schema、证据、覆盖与受控 transport，让 UI、HTTP 和未来 Agent 使用同一底座。
+
+## 可选公开技术文章正文候选（Webxtract v0.0.6）
+
+`public-article-extraction.ts` 仅处理上层已经取得授权的原始 HTML，不负责联网读取或执行页面脚本，也不使用富 HTML/Markdown 输出。Career Studio 的现有公开来源入口仅在显式 `purpose: "public_technical_evidence", extractor: "webxtract-v0.0.6", consent: true` 时使用该候选；默认来源提取、岗位定向提取及 JD 链路不变，拒绝用于 `job_forensics`。沿用一次 GET、原 URL、无跳转、256,000 字节和授权复核；失败不悄悄回退旧提取结果。
+
+候选不作为事实核验：`articleConfidence >= 0.8`、`bodyConfidence >= 0.65` 及至少 160 字符是未校准的保守门槛，低分/非文章/空白/超限拒绝。返回纯文本摘录、原始响应及摘录 SHA-256、原 URL、采集时刻、模型版本及候选分数，始终标记部分摘录、可用性未知。日期必须有原页中确切的原始文本证据；只有明确格式且归一值一致才报告年/月/日精度（例如 January 2025 → 2025-01，而非任造 1 月 1 日）。日期分数低或格式含混保留原文、标 unknown，不补值。
+
+本机离线合成对照（非真实公开页面）：四种来源，传统提取/候选字符数分别 535/463、496/435、549/488、247/208，所需正文锚点全保留；英文导航等标记减少但一个侧栏标记仍被选中，不能宣称完全正确。输入未真实发往网页或模型。新增依赖固定 npm `webxtract@0.0.6`（MIT，含上游第三方许可文件；[源代码固定标签](https://github.com/taehnkim/webxtract/tree/v0.0.6)），官方 tarball 完整性与 lock 一致。实际质量、非文章文档覆盖、长输入 CPU 硬隔离以及真实跨平台新装待后续验收。
