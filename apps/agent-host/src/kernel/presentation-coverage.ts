@@ -79,8 +79,15 @@ const suppliedOperationMeasurement=/(?:某|该|此|上述|这条|本次|已有)(
 // noun token in a bounded temporal noun phrase. Keep other verbs (including
 // a second check in a contrast or an instruction after the phrase) visible.
 const suppliedCheckEvent=/\b((?:after|before|during|following)\s+(?:the|a|an|this|that)\s+(?:[a-z][a-z-]*\s+){0,3})check(?=\s+(?:at|on|by|from)\b|[.!?;,]|$)/giu;
+// Language feedback can be answered from the chat. Only strip the verb
+// for a complete local object, preserving any other operation in the clause.
+const languageCheck=/\bcheck(?=\s+(?:(?:my|the|its)\s+)?(?:grammar|spelling|tone|wording|punctuation|style|clarity)(?:\s+and\s+(?:grammar|spelling|tone|wording|punctuation|style|clarity))?(?:\s+(?:of|in)\s+(?:this|my|the above|the following)\s+(?:question|answer|draft|response|sentence|paragraph|text|message))?\s*$)/iu;
 export function asksForExternalEvidence(text:string){
- return sourceClauses(text).some(clause=>!isNegativeSourceOnly(clause)&&!explicitManualContinuation.test(clause)&&!userSendsDraft.test(clause)&&(needsOperation.test(clause.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1"))||explicitResumeSource.test(clause)));
+ return sourceClauses(text).some(clause=>{
+  if(isNegativeSourceOnly(clause)||explicitManualContinuation.test(clause)||userSendsDraft.test(clause))return false;
+  const operations=clause.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1").replace(languageCheck,"");
+  return needsOperation.test(operations)||explicitResumeSource.test(clause);
+ });
 }
 /** Strict reviewed text delivery is a product workflow, not a numeric range,
  * in-surface task count or lesson topic. Admit no generic fast path for a

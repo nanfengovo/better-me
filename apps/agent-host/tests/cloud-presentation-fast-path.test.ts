@@ -188,6 +188,9 @@ test("general verb-object scoping and passive next_steps preserve the 1-call clo
   "讲解英文连接词用法",
   "如何礼貌请求对方延期",
   "练习自由写作、改写润色、英文简历/面试沟通表达",
+  "Please also check the tone of my question.",
+  "Check my grammar and spelling.",
+  "Check the wording of this paragraph.",
  ]){
   assert.equal(asksForExternalEvidence(text),false,text);
   assert.equal(admitsCloudPresentation(base([{id:"u",role:"user",content:text}]),undefined,undefined),true,text);
@@ -198,6 +201,10 @@ test("general verb-object scoping and passive next_steps preserve the 1-call clo
   "改写本地配置文件",
   "连接线上数据库",
   "请求外部API",
+  "Check the tone of my question and check the live status.",
+  "Check the grammar of my resume.",
+  "Check the tone of the remote document.",
+  "Check this file for spelling.",
  ]){
   assert.equal(asksForExternalEvidence(text),true,text);
   assert.equal(admitsCloudPresentation(base([{id:"u",role:"user",content:text}]),undefined,undefined),false,text);
