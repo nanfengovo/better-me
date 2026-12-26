@@ -133,7 +133,7 @@ test("kernel never discards delivered prose or a closed content-only JSX fence b
     return done;
   }
   const full="## Handoff\nThe task is queued, not assigned.\n\n1. Which stage is it in?\n2. Is a worker assigned?";
-  const jsx=["Explore the example.","```bm-ui","const [n, setN] = useState(1);","return <Stack><Text text={String(n)}/><Button label=\"Next\" onClick={() => setN(n + 1)}/></Stack>;","```"].join("\n");
+  const jsx=["Explore the example.","```bm-ui","const [n, setN] = useState(1);","return <Stack><Scene viewBox=\"0 0 100 40\" label=\"Position\"><circle cx={n * 12} cy={20} r={5} fill=\"#1278af\" /></Scene><Text text={String(n)}/><Button label=\"Next\" onClick={() => setN(n === 6 ? 1 : n + 1)}/></Stack>;","```"].join("\n");
   try{
     const ordinary=await execute("prose-summary",request,{kind:"reply",content:full,documentOrder:[{kind:"text",text:"The exercise above."}]});
     assert.equal(ordinary.status,"awaiting_answer",ordinary.error);
