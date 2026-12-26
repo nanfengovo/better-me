@@ -167,6 +167,13 @@ test("negative requests veto exercises but withholding the key does not", () => 
     "Do not design an interactive quiz.",
     "Never write an interactive quiz.",
     "Please don’t show me a multiple-choice question.",
+    "Don't ask questions I can answer.",
+    "Don't make an interactive quiz, answer directly.",
+    "Don't ask me questions I can answer.",
+    "I don't want you to make an interactive quiz.",
+    "I’d prefer not to receive an interactive quiz.",
+    "I do not want a multiple choice quiz.",
+    "Do not give me a quiz with answers.",
   ]) {
     assert.equal(requestedResponseControl(request), undefined, request);
     assert.equal(requiresChoiceDelivery(request), false, request);
@@ -174,6 +181,10 @@ test("negative requests veto exercises but withholding the key does not", () => 
   for (const request of [
     "Make an interactive quiz. Don’t show answers before submission.",
     "Create an interactive quiz but don't give away the answer to each question.",
+    "Make an interactive quiz, but don't show me the answer key to any question.",
+    "Create an interactive quiz. Don’t provide any hints for each question.",
+    "Make an interactive quiz. Don't show the correct options until I submit.",
+    "Don't reveal the answers. Create an interactive quiz.",
   ]) assert.equal(requestedResponseControl(request), "choice", request);
 });
 
