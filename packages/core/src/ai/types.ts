@@ -8,7 +8,7 @@ export const LlmConfigSchema = z.object({
   apiKey: z.string().optional().default(""),
   model: z.string().min(1).default("deepseek-flash"),
   temperature: z.number().min(0).max(2).default(0.3),
-  /** DeepSeek-specific controls; ignored for other providers. Old saved configs remain valid. */
+  /** Thinking controls supported by an explicit provider adapter; old saved configs remain valid. */
   thinkingMode: z.enum(["enabled", "disabled"]).optional(),
   reasoningEffort: z.enum(["low", "high", "max"]).optional(),
   maxTokens: z.number().int().min(1).max(393216).optional(),

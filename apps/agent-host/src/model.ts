@@ -11,8 +11,10 @@ import { ChatOpenAI, ChatOpenAICompletions, convertMessagesToCompletionsMessageP
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage, isAIMessage, SystemMessage, type MessageContent } from "@langchain/core/messages";
 import type { ChatCompletionCreateParamsStreaming } from "openai/resources/chat/completions";
+import {directProviderModelReport,modelReportField,recordDirectProviderDispatch} from "./tasks/provider-observation.js";
 import { readOpenAiTaskStream } from "./tasks/task-reply-stream.js";
 import { AgentMessageReasoningEffortSchema } from "@better-me/agent-contracts";
+import { geminiRequestReasoningEffort } from "@better-me/core";
 import { z } from "zod";
 
 export const ModelSettingsSchema = z.object({
@@ -82,6 +84,8 @@ class DeepSeekChatModel extends ChatOpenAICompletions {
         message.additional_kwargs.reasoning_content = choice.message.reasoning_content;
       }
       message.response_metadata = { ...message.response_metadata, finish_reason: choice.finish_reason, model_name: data.model };
+      recordDirectProviderDispatch(message,{adapter:"deepseek-chat-completions-v1",transport:"json",requestedModel:params.model,
+        requestedEffort:params.reasoning_effort,report:modelReportField(data.model)});
       if (isAIMessage(message) && data.usage) message.usage_metadata = {
         input_tokens: data.usage.prompt_tokens, output_tokens: data.usage.completion_tokens, total_tokens: data.usage.total_tokens,
       };
@@ -91,10 +95,15 @@ class DeepSeekChatModel extends ChatOpenAICompletions {
   }
 }
 
-/** Only the dedicated adapter sends this field in the Host's model requests. */
+const configuredGeminiEffortModels = new WeakSet<ChatOpenAI>();
+
+/** Read an explicitly configured outbound parameter, never infer the
+ * provider's private reasoning level from its model name or defaults. */
 export function configuredModelRequestEffort(model: BaseChatModel) {
-  if (!(model instanceof DeepSeekChatModel)) return undefined;
-  const effort = AgentMessageReasoningEffortSchema.safeParse(model.modelKwargs?.["reasoning_effort"]);
+  if (!(model instanceof DeepSeekChatModel) &&
+    (!(model instanceof ChatOpenAI) || !configuredGeminiEffortModels.has(model))) return undefined;
+  const effort = AgentMessageReasoningEffortSchema.safeParse(
+    (model.invocationParams() as Partial<ChatCompletionCreateParamsStreaming>).reasoning_effort);
   return effort.success ? effort.data : undefined;
 }
 
@@ -118,19 +127,31 @@ export function buildModel(settings: ModelSettings, options: { maxRetries?: numb
     });
   }
 
-  return new ChatOpenAI({
+  const geminiEffort = geminiRequestReasoningEffort(settings);
+  // Official reasoning models do not uniformly accept a custom sampling
+  // temperature. Use the provider default rather than force a value from the
+  // generic UI. Do not apply this rule to third-party compatible gateways.
+  const officialOpenAI = /^https:\/\/api\.openai\.com(?:\/v1)?$/.test(baseURL ?? process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1");
+  const officialReasoning = officialOpenAI && (/^o\d(?:-|$)/.test(settings.model) ||
+    /^gpt-[56](?:[.-]|$)/.test(settings.model) && !/^gpt-[56]-chat(?:-|$)/.test(settings.model));
+  const model = new ChatOpenAI({
     model: settings.model,
     apiKey: settings.apiKey || "mock-key",
     configuration: baseURL
       ? { baseURL }
       : undefined,
-    temperature: settings.temperature ?? 0,
+    ...(officialReasoning ? {} : { temperature: settings.temperature ?? 0 }),
+    // LangChain's generic reasoningEffort option is gated to OpenAI's own
+    // model-name matcher. Gemini uses the documented Chat Completions field.
+    ...(geminiEffort ? { modelKwargs: { reasoning_effort: geminiEffort } } : {}),
     // Do not stream inside graph nodes — the HTTP layer handles SSE framing.
     streaming: false,
     // Durable tasks account for every dispatch themselves. Do not let an SDK
     // retry consume unreported requests outside their shared task budget.
     ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
   });
+  if (geminiEffort) configuredGeminiEffortModels.add(model);
+  return model;
 }
 
 
@@ -175,11 +196,18 @@ export function streamConfiguredTaskReply(
   const options = model._getClientOptions({ signal, maxRetries: 0 });
   const origin = new URL(model.client.baseURL).origin;
   const includeUsage = origin === "https://api.openai.com" || origin === "https://api.deepseek.com";
-  return model.client.chat.completions.create({
+  const request={
     temperature, max_tokens, max_completion_tokens, reasoning_effort,
     ...(model instanceof DeepSeekChatModel ? model.modelKwargs : {}),
     ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
-    ...overrides, model: model.model, messages, stream: true,
-  }, { ...options, maxRetries: 0, fetchOptions: { redirect: "error" } })
-    .asResponse().then(response => readOpenAiTaskStream(response, signal, onDelta));
+    ...overrides, model: model.model, messages, stream: true as const,
+  };
+  return model.client.chat.completions.create(request, { ...options, maxRetries: 0, fetchOptions: { redirect: "error" } })
+    .asResponse().then(async response=>{
+      const result=await readOpenAiTaskStream(response,signal,onDelta);
+      recordDirectProviderDispatch(result,{adapter:model instanceof DeepSeekChatModel?"deepseek-chat-completions-v1":"openai-compatible-chat-completions-v1",
+        transport:response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")?"sse":"json",
+        requestedModel:request.model,requestedEffort:request.reasoning_effort,report:directProviderModelReport(result)});
+      return result;
+    });
 }

@@ -3,6 +3,7 @@ import { getJdMatchReadiness } from "../project/jd-match-readiness.js";
 import { resumeWritingMethod } from "./resume-writing-method.js";
 import { verifyGroundedRewrite } from "./grounding.js";
 import { isOfficialDeepSeek, deepSeekRequestParameters, deepSeekErrorMessage, jsonObjectOptions } from "./deepseek.js";
+import { geminiRequestReasoningEffort } from "./gemini-thinking.js";
 import {
   type LlmConfig,
   type JdMatchReport,
@@ -192,10 +193,12 @@ export async function fetchChatCompletionResult(
     headers["Authorization"] = `Bearer ${config.apiKey.trim()}`;
   }
 
+  const geminiEffort = geminiRequestReasoningEffort(config);
   const body = {
     model: config.model,
     messages,
     ...(deepSeek ? deepSeekRequestParameters(config) : { temperature: config.temperature ?? 0.3 }),
+    ...(geminiEffort ? { reasoning_effort: geminiEffort } : {}),
     ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
   };
 

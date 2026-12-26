@@ -20,5 +20,6 @@ export * from "./ai/resume-writing-method.js";
 export * from "./ai/resume-replacement.js";
 export * from "./ai/client.js";
 export * from "./ai/deepseek.js";
+export * from "./ai/gemini-thinking.js";
 export * from "./ai/resume-parser.js";
 export * from "./ai/pricing.js";

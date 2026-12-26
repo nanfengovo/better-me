@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {CareerTaskError} from "../src/tasks/evidence.js";
+
 import { readOpenAiTaskStream, replyDraftObserver } from "../src/tasks/task-reply-stream.js";
 
 test("prose preview requires a top-level reply, never displays tool/intent JSON or inline thought", () => {
@@ -51,4 +53,17 @@ test("abort cancels a provider stream waiting for another chunk", async () => {
   controller.abort();
   await assert.rejects(read, { name: "AbortError" });
   await cancelled.promise;
+});
+
+test("non-SSE fallback reports typed malformed, empty and byte-budget responses without echoing body",async()=>{
+ const privateBody="PRIVATE_JSON_FIXTURE";
+ for(const fixture of [
+   {response:new Response("<html>"+privateBody+"</html>",{headers:{"Content-Type":"text/html"}}),code:"invalid_model_stream"},
+   {response:new Response(null,{status:204}),code:"empty_model_stream"},
+   {response:new Response("{}",{headers:{"Content-Type":"application/json","Content-Length":"1000001"}}),code:"model_stream_output_budget"},
+   {response:new Response(privateBody,{status:503}),code:"model_provider_503"},
+ ]){
+   await assert.rejects(readOpenAiTaskStream(fixture.response,new AbortController().signal,()=>assert.fail("no prose")),
+     (e:unknown)=>e instanceof CareerTaskError&&e.code===fixture.code&&!String(e).includes(privateBody));
+ }
 });
