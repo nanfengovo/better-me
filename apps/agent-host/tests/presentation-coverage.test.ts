@@ -84,3 +84,17 @@ test("requested simulation step count is checked only for an unambiguous step ho
  }
  for(const nonHorizon of ["生成可播放的模拟：初始8个计数，每轮增加1。","生成可播放的模拟：在第8轮切换阈值。","生成可播放的模拟：每隔8轮显示标记。","生成可播放的模拟：每轮步长8，不指定总时间。"])assert.doesNotThrow(()=>validateExplicitPresentation(nonHorizon,{content:"模拟就绪",blocks:[scene]}));
 });
+
+test("all delivered simulation shells honor the explicit transition horizon, including a canvas and an initial frame",()=>{
+ const simulation={kind:"simulation" as const,steps:7,assumptions:"Synthetic",inputs:[],state:[{id:"v",initial:"2",next:"v+1"}],metrics:[{id:"m",label:"Value",formula:"v"}],scene:[{id:"dot",kind:"circle" as const,x:"v",y:30,radius:2}]};
+ const request="在当前对话中生成可操作的交互界面，初始2，每次增加1，每代一个步进，最大6代。";
+ const run=(text:string,steps:number)=>validateExplicitPresentation(text,{content:"Result",blocks:[{...simulation,steps}]});
+ assert.throws(()=>run(request,7),/simulation_step_count/);assert.doesNotThrow(()=>run(request,6));
+ // At most is an upper bound, not a mandatory total length.
+ assert.doesNotThrow(()=>run(request,5));
+ for(const text of ["设计交互式模拟，初始2，运行6回合。","Build an interactive simulation for 6 generations.","生成可播放的模拟，共6次迭代。"]){
+  assert.throws(()=>run(text,7),/simulation_step_count/,text);assert.throws(()=>run(text,5),/simulation_step_count/,text);assert.doesNotThrow(()=>run(text,6),text);
+ }
+ // Ambiguous or control thresholds are not a global terminal step request.
+ for(const text of ["生成可播放的模拟，第6代切换参数，上限64个。","设计可播放的模拟，每代增加6个。","生成可播放的模拟，第一场运行6代，第二场运行8代。","生成可播放的模拟，不要运行6代。","生成可播放的模拟，在第6回合改变颜色。"]){assert.doesNotThrow(()=>run(text,7),text);}
+});

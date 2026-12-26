@@ -117,6 +117,12 @@ export function buildNativeFreeChatMessages(input: {
   images?: TaskImage[];
   allowSystemOverride?: boolean;
   presentation?: PresentationKind;
+  /** Host source-free reply capability, independent of a presentation type. */
+  sourceFreeReply?: boolean;
+  /** Host-selected wire format, not inferred from user-controlled UI text. */
+  sourceFreeMarkdown?: boolean;
+  /** Estimate of the admitted, fully assembled native prompt. Never returns text. */
+  onLocalInputEstimate?: (tokens:number)=>void;
 }): NativeChatMessage[] | undefined {
   const { task, recent = [], skills = { loaded: [], canLoad: true }, windowTokens, count } = input;
   if (task.kind !== "free_chat" || task.responseContract) return undefined;
@@ -146,7 +152,6 @@ export function buildNativeFreeChatMessages(input: {
   };
 
   const contextLines: string[] = [COMPACT_UI_BOUNDARY_NOTE];
-  if(input.presentation==="simulation"){const facts=simulationSourceGuidance(conversation.messages.at(-1)?.content??"");if(facts)contextLines.push(facts);}
   if (hasAuthorizedContextData(authorizedContext)) {
     contextLines.push(`authorizedWorkspaceContext:\n${JSON.stringify(authorizedContext)}`);
   }
@@ -207,7 +212,10 @@ export function buildNativeFreeChatMessages(input: {
           messages: message.a2ui.messages,
         })}`
       : "";
-    const textBody = `${message.content}${referenceNote}${actionNote}${a2uiNote}`;
+    // Keep source-complete constraints next to the latest request rather than
+    // an earlier preamble. Do not alter the stored message or drop its context.
+    const sourceNote = isLatestTurn && input.presentation === "simulation" ? simulationSourceGuidance(message.content) : "";
+    const textBody = `${message.content}${referenceNote}${actionNote}${a2uiNote}${sourceNote ? "\n\n" + sourceNote : ""}`;
     if (attached?.length) {
       turnMessages.push({
         role: "user",
@@ -227,18 +235,39 @@ export function buildNativeFreeChatMessages(input: {
     }
   }
 
+  const latestUserUiMode = history.at(-1)?.role === "user" ? history.at(-1)?.uiMode : undefined;
   const assemble = (profile: "full" | "compact" | "minimal"): NativeChatMessage[] => {
-    const guidance = input.presentation ? ["ReplyDocument: follow the Host-selected presentation schema and its example above. Use actual user data; do not invent facts, execute tools or business writes."] : buildFreeChatGuidanceBlocks({
-      conversation,
-      recent,
-      skills,
-      turn: task.turn,
-      visualArtifactEvidenceCount: visualArtifactEvidence.length,
-      includeFullInstructions: profile === "full",
-      includePartialRetryNote: Boolean(task.partialOutput),
-      includeQuoteGuidance: false,
-      includeImageNote: allImages.length > 0,
-    });
+    const uiModeNote =
+      latestUserUiMode === "text"
+        ? "User UI preference: text-only. Reply in clean Markdown prose only; do not output ```bm-ui fences or interactive blocks."
+        : latestUserUiMode === "interactive"
+          ? "User UI preference: prefer interactive UI. Include a concise, genuinely useful bm-ui JSX block whenever practice, comparison, calculation, or exploration helps."
+          : latestUserUiMode === "auto" || (input.sourceFreeMarkdown && !latestUserUiMode)
+            ? "User UI preference: auto. Keep greetings, brief Q&A, and live roleplay turns (e.g. standup/interview dialogue) in plain Markdown; include a working bm-ui JSX workbench for concrete reading/vocab drills, sentence/email rewriting, code/writing review tasks (with controlled Textarea + Reset + Button stageDraft), comparisons, or calculators."
+            : undefined;
+    const guidance = input.sourceFreeReply
+      ? [
+          input.sourceFreeMarkdown
+            ? "Follow the current Host reply protocol above: write ordinary Markdown directly with optional closed advertised interactive fences. Never wrap it in JSON. Use supplied facts and explicit illustrative assumptions; never invent facts, execute tools, or claim writes."
+            : latestUserUiMode
+            ? "Follow the exact current Host reply protocol above: return one raw JSON object { kind: 'reply', content }. Use actual supplied facts and explicit illustrative assumptions; never invent facts, execute tools, or claim writes."
+            : "ReplyDocument: follow the exact current Host reply protocol. In the ordinary source-free protocol, give complete prose, or choose one advertised local catalog or typed block format when useful; do not combine competing formats or replace the answer with a documentOrder summary. A negotiated author profile retains its specified wire format. Use actual supplied facts and explicit illustrative assumptions; never invent facts, execute tools or business writes. If the Host rejected a candidate, correct its safe validation feedback while retaining the other constraints. No forced block for ordinary text.",
+          ...(uiModeNote ? [uiModeNote] : []),
+        ]
+      : input.presentation ? ["ReplyDocument: follow the Host-selected presentation schema and guidance above. Use actual user data; do not invent facts, execute tools or business writes. If the Host rejected a prior candidate, correct its validation feedback while retaining all other user constraints and return a complete block."] : [
+          ...buildFreeChatGuidanceBlocks({
+            conversation,
+            recent,
+            skills,
+            turn: task.turn,
+            visualArtifactEvidenceCount: visualArtifactEvidence.length,
+            includeFullInstructions: profile === "full",
+            includePartialRetryNote: Boolean(task.partialOutput),
+            includeQuoteGuidance: false,
+            includeImageNote: allImages.length > 0,
+          }),
+          ...(uiModeNote ? [uiModeNote] : []),
+        ];
     const selectedGuidance = profile === "minimal"
       ? guidance.map(block => block === INTELLIGENT_UI_COMPACT_GUIDANCE ? INTELLIGENT_UI_MINIMAL_GUIDANCE : block)
       : guidance;
@@ -261,9 +290,12 @@ export function buildNativeFreeChatMessages(input: {
     effectiveWindow - replyTokens - Math.min(LOCAL_CHAT_ESTIMATE_MARGIN, Math.floor(effectiveWindow / 16));
   const fits = (compiled: NativeChatMessage[]) => {
     const [systemMsg, ...rest] = compiled;
-    const base = input.presentation ? LOCAL_PLAIN_CHAT_SYSTEM + "\n" + presentationReplyGuidance(input.presentation) + FREE_CHAT_STREAM_LAYOUT_NOTE : LOCAL_CHAT_SYSTEM;
+    const base = input.presentation ? LOCAL_PLAIN_CHAT_SYSTEM + "\n" + presentationReplyGuidance(input.presentation,windowTokens) + FREE_CHAT_STREAM_LAYOUT_NOTE : LOCAL_CHAT_SYSTEM;
     const systemText = `${base}\n\n${typeof systemMsg?.content === "string" ? systemMsg.content : ""}`;
-    return estimateChatInput(systemText, serializeMessagesForEstimate(rest), count) <= inputLimit;
+    const estimated=estimateChatInput(systemText, serializeMessagesForEstimate(rest), count);
+    if (estimated>inputLimit) return false;
+    input.onLocalInputEstimate?.(estimated);
+    return true;
   };
 
   const full = assemble("full");

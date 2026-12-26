@@ -1,8 +1,17 @@
+import { COMPOSABLE_SURFACE_GUIDANCE, COMPOSABLE_VISUAL_GUIDANCE, COMPOSABLE_TEXT_GUIDANCE, COMPOSABLE_TEXT_COMPACT_GUIDANCE, COMPOSABLE_STEPPER_GUIDANCE } from "./intelligent-surface-guidance.js";
 import { resumeWritingMethod } from "@better-me/core/resume-writing-method";
+import { buildCompactUiCatalogPrompt } from "@better-me/agent-contracts";
+
+/** Single source of truth for the new Registry-Ready 24-component JSX `bm-ui` catalog. */
+export const INTERACTIVE_UI_CATALOG_GUIDANCE = buildCompactUiCatalogPrompt("auto");
 
 /** Single source of truth for declarative `bm-ui v1.0` capabilities and safety constraints. */
 export const INTELLIGENT_UI_GUIDANCE = `【智能交互 UI（bm-ui v1.0 / ReplyDocument）】
-返回 {"kind":"reply","content":"核心结论","blocks":[...]}。默认文字优先：只有用户需要比较、探索参数、理解关系或时间顺序且界面确实有帮助才直接交付 blocks。用户不要界面则省略 blocks；不要只承诺、输出原始 JSON 围栏或把普通问答包装成组件。仅声明式数据，禁止 HTML/JS/CSS。
+返回 {"kind":"reply","content":"核心结论","blocks":[...]}。默认文字优先：只有用户需要比较、探索参数、理解关系或时间顺序且界面确实有帮助才直接交付界面。若需交互练习、参数试算、分步清单或卡片式选择，优先直接在 \`content\` 中使用下方轻量 \`\`\`bm-ui JSX 围栏（24 原生组件目录 + 本地 QuickJS 沙箱）；固定结构化图表/对比/审阅可继续使用 blocks。用户不要界面则省略；不要只口头承诺或输出原始 JSON 围栏。普通组件仅声明式数据，禁止 HTML/DOM/外网。只有 Host 当前模型协议明确提供 program 草稿类型时，才可把受限纯函数放入 program.source。
+${INTERACTIVE_UI_CATALOG_GUIDANCE}
+${COMPOSABLE_SURFACE_GUIDANCE}
+${COMPOSABLE_VISUAL_GUIDANCE}
+${COMPOSABLE_TEXT_GUIDANCE}
 - comparison: {"kind":"comparison","columns":[{"key":"cost","label":"成本"}],"rows":[{"label":"甲","values":{"cost":50}}]}；每列 key 唯一，每行一个对象，values 只引用列 key。
 - chart: {"kind":"chart","chartType":"bar|line|radar|donut","series":[{"name":"数据","data":[{"label":"一月","value":10}]}]}；chartType 选其一。数值含0/负数不加 status；缺失用 value:null + status:missing/na；donut 单一非负系列、各分类为 data 点；同系列 label 不重复。
 - timeline: {"kind":"timeline","items":[{"period":"第一周","title":"目标"}]}；可选 status:done/active/next/risk，仅真实进度才标状态。
@@ -19,7 +28,9 @@ comparison: columns[{key,label}], rows[{label,values:{列key:值}}]，列唯一�
 chart: chartType=bar/line/radar/donut, series[{name,data:[{label,value}]}]，负/零均数值且无status；缺失value:null+status:missing/na，donut单非负系列。
 timeline: items[{period,title}]，未知进度省略status。
 calculator: inputs[{id,label,min,max,defaultValue}], outputs[{label,formula}]，英文id、范围合法、安全算术。
-composition: root、inputs（同calculator）、nodes[{id,kind,...}]；stack/grid/section/tabs 有children节点id；slider/select(input)、metric(label,formula)、boundChart(chartType,series[{name,data:[{label,formula}]}])共享参数；text(text)、block(block)、button(label,prompt/includeInputs?)仅点击继续对话。节点唯一可达无循环。
+composition: root、inputs（同calculator）、nodes[{id,kind,...}]；stack/grid/section/tabs 有children节点id；slider/select(input)、metric(label,formula)、boundChart(chartType,series[{name,data:[{label,formula}]}])共享参数；text(text)、block(block)、button(label,prompt/includeInputs?)仅点击继续对话。节点唯一可达无循环。画布按意图选布局，可用 heading/badge/scene 与 localButton 的本地状态更新；不要每次套同一组滑杆/图表。
+${COMPOSABLE_TEXT_COMPACT_GUIDANCE}
+${COMPOSABLE_STEPPER_GUIDANCE}
 simulation: steps, assumptions, inputs, state[{id,initial,next}], metrics[{id,label,formula}], scene[{id,kind,x,y,width/height/radius/x2/y2/value}], charts[{title,metrics:[id]}]；0–100坐标；同步递推t，客户端播放步进，假设须说明。
 可选 documentOrder: text(text)、block(index，从0起各一次)、value(ref)；用 schema 的 ref 读同一数据，不重复抄写计算值。数值和文字同源；未知不编造。拖动/计算本地执行，点击继续对话≠外部操作授权。个人简历证据统计图仍用 visual_artifact。`;
 

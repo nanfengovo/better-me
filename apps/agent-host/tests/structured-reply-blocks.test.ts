@@ -102,12 +102,19 @@ test("loopback model returns a native structured reply, Host persists it, and ne
     assert.deepEqual(done.conversation.messages.at(-1)?.blocks, [block]);
     const receipt = freeChatAgUiProjection(done).presentation;
     assert.deepEqual(receipt, { version: 1, phase: "committed", replyId: done.reply!.id, documentRevision: done.turn,
-      sequence: done.events.at(-1)!.sequence, blockCount: 1 });
+      sequence: done.events.at(-1)!.sequence, blockCount: 1, manifest: receipt?.manifest });
+    assert.equal(receipt?.manifest?.blocks.length, 1);
+    assert.match(receipt!.manifest!.documentDigest, /^[a-f0-9]{64}$/);
+    assert.equal(freeChatAgUiProjection({...done, reply:{...done.reply!,content:"different document"}}).presentation, undefined);
+    assert.equal(freeChatAgUiProjection({...done, conversation:{...done.conversation,messages:[...done.conversation.messages,done.reply!]}}).presentation, undefined);
     assert.doesNotMatch(JSON.stringify(receipt), /Synthetic|costs|model-owned/);
     assert.equal(freeChatAgUiProjection({ ...done, status: "running" }).presentation, undefined);
     const partial = { ...done.reply!, blocks: undefined, documentFailure: { kind: "partial" as const, rejected: [0] } };
     const partialTask = { ...done, reply: partial, conversation: { ...done.conversation, messages: [...done.conversation.messages.slice(0, -1), partial] } };
-    assert.deepEqual(freeChatAgUiProjection(partialTask).presentation, { ...receipt, blockCount: 0, partial: true });
+    const partialReceipt=freeChatAgUiProjection(partialTask).presentation;
+    assert.deepEqual(partialReceipt, { ...receipt, blockCount: 0, partial: true, manifest:partialReceipt?.manifest });
+    assert.deepEqual(partialReceipt?.manifest?.blocks, []);
+    assert.notEqual(partialReceipt?.manifest?.documentDigest,receipt?.manifest?.documentDigest);
     const nextTask = { ...done, turn: 2, conversation: { ...done.conversation, messages: [...done.conversation.messages, { id: "u2", role: "user" as const, content: "hello" }] } };
     assert.doesNotMatch(JSON.stringify(freeChatMaterial(nextTask).conversation), /Synthetic comparison/);
     assert.match(JSON.stringify(freeChatMaterial(nextTask).conversation), /A costs less/);

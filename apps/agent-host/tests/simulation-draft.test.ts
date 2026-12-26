@@ -73,3 +73,81 @@ test("Host binds literal source series to its registered ID without asking the m
   const safe=normalizeReplyDocumentDraft(bindSimulationSourceSeries(maliciousCopy,request)) as {blocks:import("@better-me/agent-contracts").SimulationBlock[]};
   assert.deepEqual(safe.blocks[0]!.series,[{id:"source_series_1",values:[2,0,3,0]}]);
 });
+
+test("repair tells a source-complete simulation every mismatched numeric field together, not just the first error", async()=>{
+  const request="仅使用以下虚构且完整的数据，设计一个可播放的库存模拟。起始12，每轮默认新增4，可调1~9，最多4轮。";
+  const {simulationSourceGuidance}=await import("../src/kernel/simulation-source.js");
+  const {presentationReplyGuidance}=await import("../src/kernel/reply-document-acceptance.js");
+  const incorrect=compileSimulationDraft(SimulationDraftSchema.parse({...sorting,steps:4,series:undefined,
+    inputs:[{id:"cap",label:"每轮新增",min:1,max:9,defaultValue:9,step:1}],
+    state:[{id:"queue",initial:"4",next:"queue+cap"}],
+    metrics:[{id:"backlog",label:"库存",formula:"queue"}],visuals:[{metric:"backlog",style:"bar"}],
+  }))!;
+  assert.ok(incorrect);
+  assert.throws(()=>validateExplicitPresentation(request,{content:"库存模拟",blocks:[incorrect]}),error=>{
+    assert.ok(error instanceof Error && "feedback" in error);
+    const feedback=String(error.feedback);
+    assert.match(feedback,/state\[0\]\.initial.*12.*4/s);
+    assert.match(feedback,/defaultValue[=: ]+4.*min[=: ]+1.*max[=: ]+9/s);
+    assert.match(feedback,/actual.*defaultValue[=: ]+9/s);
+    assert.doesNotMatch(feedback,/queue\+cap/,"never echo model formula text");
+    return true;
+  });
+  const guidance=simulationSourceGuidance(request);
+  assert.match(guidance,/state\[0\]\.initial=.*12.*inputs.*defaultValue=4/s);
+  assert.doesNotMatch(presentationReplyGuidance("simulation"),/"steps":4|"defaultValue":2/,"no competing example literals in the small-model prompt");
+});
+
+test("explicit same-unit single-state benchmarks verify default and changed-input trajectories without inferring ambiguous metrics",()=>{
+  const request="仅使用以下虚构且完整的数据，设计一个可播放的库存模拟。起始12件，每轮默认新增4件，可调1~9，最多4轮。默认4轮后28件；改为9件每轮，4轮后48件。";
+  const make=(next:string,unit="件",additionalState=false)=>compileSimulationDraft(SimulationDraftSchema.parse({
+    ...sorting,steps:4,series:undefined,
+    inputs:[{id:"cap",label:"新增",min:1,max:9,defaultValue:4,step:1,unit}],
+    state:[{id:"queue",initial:"12",next},...(additionalState?[{id:"other",initial:"0",next:"other+1"}]:[])],
+    metrics:[{id:"backlog",label:"库存",formula:"queue",unit}],visuals:[{metric:"backlog",style:"bar"}],
+  }))!;
+  assert.doesNotThrow(()=>validateExplicitPresentation(request,{content:"模拟",blocks:[make("queue+cap")]}));
+  assert.throws(()=>validateExplicitPresentation(request,{content:"模拟",blocks:[make("min(40,queue+cap)")]}),error=>{
+    assert.ok(error instanceof Error && "feedback" in error);
+    assert.match(error.message,/simulation_source_benchmark/);
+    assert.match(String(error.feedback),/9.*4.*48.*40/s);
+    return true;
+  });
+  assert.throws(()=>validateExplicitPresentation(request,{content:"模拟",blocks:[make("queue+cap*2")]}),/simulation_source_benchmark/);
+  // Auxiliary states cannot skip explicit unit-bound benchmarks. An incompatible
+  // unit cannot establish that the user's explicit benchmark has been fulfilled.
+  assert.throws(()=>validateExplicitPresentation(request,{content:"模拟",blocks:[make("queue+cap*2","件",true)]}),/simulation_source_benchmark/);
+  assert.doesNotThrow(()=>validateExplicitPresentation(request,{content:"模拟",blocks:[make("queue+cap","件",true)]}));
+  assert.throws(()=>validateExplicitPresentation(request,{content:"模拟",blocks:[make("queue+cap*2","箱")]}),/simulation_source_benchmark/);
+  const water="仅使用以下虚构数据，设计一个可播放的实验。起始0L，每轮默认进水3L，可调0~15L，最多10轮；默认10轮后30L；改为10L每轮，10轮后100L。";
+  const waterBlock=(next:string)=>compileSimulationDraft(SimulationDraftSchema.parse({...sorting,steps:10,series:undefined,
+    inputs:[{id:"cap",label:"每轮输入",min:0,max:15,defaultValue:3,step:1,unit:"L"}],state:[{id:"queue",initial:"0",next}],
+    metrics:[{id:"backlog",label:"累计",formula:"queue",unit:"L"}],visuals:[{metric:"backlog",style:"bar"}]}))!;
+  assert.doesNotThrow(()=>validateExplicitPresentation(water,{content:"模拟",blocks:[waterBlock("min(100,queue+cap)")]}));
+  assert.throws(()=>validateExplicitPresentation(water,{content:"模拟",blocks:[waterBlock("min(80,queue+cap)")]}),/simulation_source_benchmark/);
+});
+
+test("recorded fictional Gemma multi-state draft cannot bypass explicit source benchmarks or capacity",()=>{
+  const request="仅使用以下虚构且完整的数据，设计一个简洁有质感、可直接在当前对话中操作的交互式水箱模拟器。水箱容量100L，起始0L，每轮默认进水3L，可调0~15L，最多10轮；达到容量停止。必须有可调进水量、播放/暂停、单步、重置、当前水量和剩余容量、随轮次变化的折线图，以及清晰的水位视觉。初始3L，默认10轮后30L；改为10L每轮，10轮后100L。不要只给代码或文字说明。无需读取简历或调用外部工具。";
+  // Public final semantics of the fictional Gemma run, no raw inference.
+  const make=(initial:string,next:string,unit?:string)=>compileSimulationDraft(SimulationDraftSchema.parse({
+    kind:"simulation",steps:10,assumptions:"虚构的容量实验。",
+    inputs:[{id:"inflow_rate",label:"每轮进水量 (L)",min:0,max:15,defaultValue:3,...(unit?{unit}:{})}],
+    state:[{id:"water_level",initial,next},{id:"round",initial:"0",next:"round+1"}],
+    metrics:[{id:"current_volume",label:"当前水量 (L)",formula:"water_level",unit:"L"},{id:"remaining_capacity",label:"剩余容量 (L)",formula:"100-water_level",unit:"L"}],
+    visuals:[{metric:"current_volume",style:"dot"},{metric:"remaining_capacity",style:"bar"}],
+  }))!;
+  const verify=(block:ReturnType<typeof make>)=>validateExplicitPresentation(request,{content:"模拟",blocks:[block]});
+  assert.throws(()=>verify(make("3","water_level+inflow_rate")),/simulation_source_/);
+  assert.throws(()=>verify(make("3","water_level+inflow_rate","L")),/simulation_source_/);
+  assert.throws(()=>verify(make("0","water_level+inflow_rate","L")),/simulation_source_capacity/);
+  assert.doesNotThrow(()=>verify(make("0","min(100,water_level+inflow_rate)","L")));
+  // A false model may reach the capacity, then drain and refill it. Endpoint
+  // matching is not enough; the user explicitly requested stopping.
+  assert.throws(()=>verify(make("0","choose(gte(water_level,100),90,min(100,water_level+inflow_rate))","L")),/simulation_source_capacity/);
+  // Do not combine one state's initial/default with another's counterfactual.
+  const mixed=make("0","choose(eq(inflow_rate,3),min(100,water_level+inflow_rate),0)","L");
+  mixed.state[1]={id:"round",initial:"0",next:"choose(eq(inflow_rate,10),min(100,round+inflow_rate),0)"};
+  mixed.metrics.push({id:"other_volume",label:"其他状态",formula:"round",unit:"L"});
+  assert.throws(()=>verify(mixed),/simulation_source_benchmark/);
+});

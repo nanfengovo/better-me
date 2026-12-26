@@ -8,14 +8,17 @@ import { digest } from "../tasks/evidence.js";
 import type { ProviderObservation } from "../tasks/provider-observation.js";
 import type { ConversationExecutionHost } from "./conversation-executor.js";
 import { freeChatVisualSourceHash } from "./free-chat.js";
+import { decisionSequence, type ConversationValidationTiming } from "./conversation-validation-timing.js";
 import { date, event, fail, hold } from "./kernel-helpers.js";
 
 export async function publishConversationReply(
   id: string,
   host: ConversationExecutionHost,
   decision: z.infer<typeof FreeChatReplyDecisionSchema>,
-  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources, verificationOutcome, partialDocument }: {
+  { observation, finishReason, contextBudget, verifiedCriteria, refinementReply, fromHost, verifyLocalSources, verificationOutcome, partialDocument, validationTiming, afterCommit }: {
+    afterCommit?: (store:import("./kernel-helpers.js").AnyStore)=>void;
     partialDocument?: number[];
+    validationTiming?: ConversationValidationTiming;
     verifyLocalSources?: (store: import("./kernel-helpers.js").AnyStore) => Promise<void>;
     observation?: ProviderObservation;
     finishReason?: string;
@@ -26,10 +29,11 @@ export async function publishConversationReply(
     verificationOutcome?: "insufficient_evidence";
   },
 ): Promise<void> {
-  await host.checkedAny(async s => {
+  const committed=await host.checkedAny(async s => {
     await verifyLocalSources?.(s);
     if (!isConversationTask(s.task)) fail("task_kind_not_supported_by_operation", 422);
     const current = s.task as ConversationTask;
+    const before = decisionSequence(s);
     if (current.kind === "free_chat" && verifiedCriteria !== undefined) {
       event(current, "decision", "Delivery evidence checked against the submitted content.",
         { stage: "validating", assessment: "verified", criteriaCount: verifiedCriteria });
@@ -60,7 +64,7 @@ export async function publishConversationReply(
       content: decision.content,
       ...(decision.actions?.length ? { actions: decision.actions } : {}),
       ...(current.kind === "free_chat" && !current.responseContract && decision.blocks?.length
-        ? { blocks: decision.blocks.map(({ blockId: _modelId, ...block }) => block) } : {}),
+        ? { blocks: decision.blocks.map(block => { if(block.kind==="textReview")return block; const {blockId:_modelId,...data}=block;return data; }) } : {}),
       ...(current.kind === "free_chat" && !current.responseContract && decision.documentOrder?.length ? { documentOrder: decision.documentOrder } : {}),
       ...(partialDocument?.length ? { documentFailure: {kind:"partial" as const, rejected:partialDocument} } : {}),
       createdAt,
@@ -97,5 +101,7 @@ export async function publishConversationReply(
       : verifyLocalSources
         ? "已完成本轮只读核对，未写入档案或简历。"
         : "Conversation reply ready; no tool, resume write or fact adoption executed. Next turn requires explicit user input.");
+    validationTiming?.record(s, before, partialDocument?.length ? "partial" : "accepted");
   });
+  try{afterCommit?.(committed);}catch{/* shadow observation cannot fail a published reply */}
 }

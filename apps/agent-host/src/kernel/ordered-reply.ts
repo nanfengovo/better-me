@@ -2,11 +2,24 @@ import {
   rawReplyDocumentBlocksSafe, ReplyDocumentOrderSchema, ReplyDocumentBlocksSchema, validateReplyDocumentOrder,
   type ReplyDocumentOrder, type ReplyUiBlock,
 } from "@better-me/agent-contracts";
-import { normalizeReplyDocumentDraft, validateReplyDocumentCandidate, ReplyDocumentValidationError } from "./reply-document-acceptance.js";
+import { normalizeReplyDocumentDraft, validateReplyDocumentCandidate, ReplyDocumentValidationError, hasExplicitPresentationRequest } from "./reply-document-acceptance.js";
 
 function isRecord(x:unknown):x is Record<string,unknown> { return x!==null && typeof x==="object" && !Array.isArray(x); }
 
 export {stripTrailingPresentationFragment} from "@better-me/agent-contracts";
+
+/** Construct a Host status for a required surface or a scoped UI repair.
+ * The caller chooses this notice instead of author prose when delivery of
+ * the UI itself is required. Optional display failures can retain ordinary
+ * prose with the independent documentFailure receipt and UI banner. */
+export function partialPresentationStatus(request:string,retained:number):string|undefined{
+  const chinese=/\p{Script=Han}/u.test(request);
+  if(retained===0)return chinese?"本轮组件均未通过校验，未交付可操作界面。此次仅保留文字状态说明。"
+    :"No component passed validation; no interactive interface was delivered. This is a text-only status notice.";
+  if(hasExplicitPresentationRequest(request))return chinese?"本轮只完成了部分界面，以下是已保留的组件；其余部分未通过校验。"
+    :"Only part of the requested surface was delivered. The retained components passed their individual checks; the rest did not.";
+  return undefined;
+}
 
 export function checkOrderedWire(wire:unknown):void {
   if (!isRecord(wire)||wire.documentOrder===undefined) return;

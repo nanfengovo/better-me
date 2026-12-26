@@ -7,7 +7,9 @@ import {
   ChatIntentSchema, ResumeIntentSchema, DeliveryGap, readDeliveryPlan, type ChatCheckpoint, type DeliveryPlan,
 } from "./chat-delivery.js";
 import { bindResumeScope } from "./resume-map.js";
-import { freeChatActions, requestsVisualArtifact, resumeVisualEvidence } from "./free-chat.js";
+import { excludesCurrentResume, freeChatActions, requestsVisualArtifact, resumeVisualEvidence } from "./free-chat.js";
+import { explicitPresentationKind, ReplyDocumentValidationError } from "./reply-document-acceptance.js";
+import { acceptsSelfContainedPresentation, asksForExternalEvidence } from "./presentation-coverage.js";
 
 type Action = AgentActionCard["type"];
 type Replan = Extract<ChatCheckpoint, { kind: "chat_replan" }>;
@@ -19,9 +21,14 @@ const inputRequirements: Partial<Record<Action, "resumeEditContext">> = {
   resume_proposal: "resumeEditContext",
 };
 
-function requestMaterial(task: FreeChatTask, askForAccess: boolean, question: string, explanation?: string) {
+function requestMaterial(task: FreeChatTask, askForAccess: boolean, question: string, explanation?: string): ReturnType<typeof FreeChatReplyDecisionSchema.parse> {
   const original = task.conversation.messages.at(-1)!.content.trim();
   const zh = /\p{Script=Han}/u.test(original);
+  if (askForAccess && excludesCurrentResume(task)) {
+    // Incompatible explicit source/evidence directives: never grant/request the
+    // excluded source or publish a purported evidence-based result.
+    return requestMaterial(task,false,zh?"本轮不读取当前简历。请提供可使用的其他原始材料，或改为不依赖个人经历的示例。":"The current résumé is excluded for this turn. Provide another permitted source or request a general example.");
+  }
   if (askForAccess && ResumeShareRequestCardSchema.shape.continuePrompt.safeParse(original).success) {
     const reason = zh ? "这项任务需要当前简历的原文。请确认是否共享，再继续处理。" :
       "This task needs your current résumé. Would you like to share it for this request?";
@@ -45,7 +52,26 @@ function hasSharedFields(task: FreeChatTask) {
   return Boolean(context?.profile.headline || context?.experiences.some(exp => exp.claims.length));
 }
 
+/** A source-complete declaration is not a résumé-evidence artifact even if a
+ * model incorrectly chooses the similarly named visual_artifact action. */
+export function isIndependentPresentation(task: FreeChatTask): boolean {
+  const latest=task.conversation.messages.at(-1);
+  return !task.responseContract && latest?.role==="user" && !latest.requestedAction && !latest.a2ui && !latest.interviewBriefing && !latest.attachments?.length && !latest.references?.length
+    && !requestsVisualArtifact(task) && acceptsSelfContainedPresentation(latest.content,explicitPresentationKind(latest.content));
+}
+function unrelatedPresentationAction(task:FreeChatTask,action:Action|undefined):boolean {
+  return isIndependentPresentation(task) && (action==="visual_artifact"||action==="resume_share_request"||action==="a2ui");
+}
+export function assertIndependentPresentationAction(task:FreeChatTask,action:Action|undefined):void{
+  if(!isIndependentPresentation(task) && action && ["visual_artifact","resume_share_request","resume_refactor_plan","resume_proposal"].includes(action) && excludesCurrentResume(task))
+    throw new ReplyDocumentValidationError("resume_source_excluded","The current résumé is excluded. Do not request it, read it or produce résumé-backed actions. Use permitted information only.");
+  if(unrelatedPresentationAction(task,action))throw new ReplyDocumentValidationError(
+    "presentation_requires_reply_document","The supplied presentation data are sufficient. Return a typed ReplyDocument in blocks; visual_artifact is for personal résumé evidence; A2UI is for actual submitted forms, not local simulation controls. Do not request unrelated material.");
+}
+
 export function missingVisualSource(task: FreeChatTask) {
+  if (isIndependentPresentation(task)) return;
+  if (excludesCurrentResume(task)) return requestMaterial(task,true,"");
   if (resumeVisualEvidence(task).length > 0) return;
   if (!task.conversation.context?.resumeEditContext) return requestMaterial(task, true, "");
   const zh = /\p{Script=Han}/u.test(task.conversation.messages.at(-1)!.content);
@@ -57,7 +83,7 @@ export function missingVisualSource(task: FreeChatTask) {
 
 /** An inferred interaction format can yield to a missing, verified prerequisite. */
 export function acceptResumeShareInterruption(task: FreeChatTask, reply: ReturnType<typeof FreeChatReplyDecisionSchema.parse>, requiredAction?: Action) {
-  if (requiredAction !== "clarification_bundle" || task.conversation.messages.at(-1)?.requestedAction
+  if (excludesCurrentResume(task) || isIndependentPresentation(task) || requiredAction !== "clarification_bundle" || task.conversation.messages.at(-1)?.requestedAction
     || hasSharedFields(task) || reply.actions?.length !== 1 || reply.actions[0]?.type !== "resume_share_request") return;
   return requestMaterial(task, true, "");
 }
@@ -70,6 +96,20 @@ export function decideChatStep(task: FreeChatTask, value: unknown, skills: ChatS
   const latest = task.conversation.messages.at(-1);
   const requested = latest?.requestedAction ?? (visual ? "visual_artifact" : undefined) ?? retry?.plan.action
     ?? (action === "text" ? undefined : action);
+  if (isIndependentPresentation(task)) {
+    // Source-complete local display requires no additional inferred form,
+    // résumé evidence or skill interview, and does not need a counted prose
+    // delivery. Explicit user action requests are excluded by the predicate.
+    const explicitlyNamed=selected.filter(id=>latest?.content.toLowerCase().includes(id)&&!skills.loaded.includes(id));
+    return { load: skills.canLoad?explicitlyNamed:[], next: { kind:"chat_conversation",turn:task.turn,constraints:{...spec,count:0} } as const };
+  }
+  if(excludesCurrentResume(task) && !latest?.requestedAction && !visual &&
+    (operation==="请求授权当前简历" || operation==="简历诊断" || requested==="resume_share_request" || requested==="visual_artifact" || (requested && inputRequirements[requested]))) {
+    if(asksForExternalEvidence(latest?.content??"")) return {reply:requestMaterial(task,true,"")};
+    // The model's inferred résumé prerequisite contradicts the user's source
+    // scope. Continue without private material, not with a fake permission card.
+    return {load:[],next:{kind:"chat_conversation",turn:task.turn,constraints:spec} as const};
+  }
   const visualBlocker = requested === "visual_artifact" ? missingVisualSource(task) : undefined;
   if (visualBlocker) return { reply: visualBlocker };
   const required = requested && inputRequirements[requested];
@@ -117,6 +157,7 @@ function cardEvidence(card: AgentActionCard) {
 /** A conversational response can also propose deliverables. Give those the
  * same review as a planned artifact before publishing any part of the reply. */
 export function inspectChatCards(task: FreeChatTask, reply: ReturnType<typeof FreeChatReplyDecisionSchema.parse>, criteria?: string[]) {
+  for(const card of reply.actions??[])assertIndependentPresentationAction(task,card.type);
   const outputs = reply.actions?.filter(card => card.type !== "clarification_bundle" && card.type !== "resume_share_request" && card.type !== "a2ui");
   if (!outputs?.length) return;
   if (outputs.some(card => card.type === "visual_artifact")) {
@@ -133,6 +174,7 @@ export function inspectChatCards(task: FreeChatTask, reply: ReturnType<typeof Fr
 }
 
 export function readCardDraft(task: FreeChatTask, plan: DeliveryPlan, wire: unknown) {
+  assertIndependentPresentationAction(task,plan.action);
   const parsed = AgentActionCardSchema.safeParse(wire);
   if (!parsed.success || parsed.data.type !== plan.action) {
     throw new DeliveryGap("invalid_delivery_draft", "Return the required " + plan.action + " card with all required fields.");

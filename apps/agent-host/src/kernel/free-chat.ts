@@ -1,10 +1,12 @@
+import { reviewSourceForTask } from "./text-review.js";
+import { excludesResumeSource, asksForExternalEvidence } from "./presentation-coverage.js";
 import { simulationSourceGuidance } from "./simulation-source.js";
 import { checkOrderedWire } from "./ordered-reply.js";
-import { explicitPresentationKind, normalizeReplyDocumentDraft, validateReplyDocumentCandidate } from "./reply-document-acceptance.js";
+import { explicitPresentationKind, normalizeReplyDocumentDraft, validateReplyDocumentCandidate, ReplyDocumentValidationError, replyWireSchemaFeedback } from "./reply-document-acceptance.js";
 import { resumeDirectory } from "./resume-map.js";
 import { packSelectedResume } from "./resume-reading.js";
 import { scopedLocalChatMessages } from "./chat-history.js";
-import { ChatSkillRequestSchema, chatSkillGuidance, type ChatSkillContext, AgentActionCardSchema, assistantQuoteGuidance, chatTextMaterial, compileLocalChatContext, usesLocalChatBudget, FreeChatReplyDecisionSchema, ResumeShareRequestCardSchema, resumeCandidateSource, resumeCandidateWorkInventory, VisualArtifactCardSchema, type AgentActionCard, type ChatMessage, normalizeClarificationQuestions, type FreeChatTask, type ConversationTask, type ResumeProposalTarget, type VisualArtifactCard } from "@better-me/agent-contracts";
+import { hasCompositionTextEditor, ChatSkillRequestSchema, chatSkillGuidance, type ChatSkillContext, AgentActionCardSchema, assistantQuoteGuidance, chatTextMaterial, compileLocalChatContext, usesLocalChatBudget, FreeChatReplyDecisionSchema, ResumeShareRequestCardSchema, resumeCandidateSource, resumeCandidateWorkInventory, VisualArtifactCardSchema, type AgentActionCard, type ChatMessage, normalizeClarificationQuestions, type FreeChatTask, type ConversationTask, type ResumeProposalTarget, type VisualArtifactCard } from "@better-me/agent-contracts";
 import type { z } from "zod";
 import {
   compactResumeContext, estimateChatInput, LOCAL_CHAT_SYSTEM, LOCAL_PLAIN_CHAT_SYSTEM, type TokenCounter, CHAT_DELIVERY_GUIDANCE, LOCAL_CHAT_WINDOW, LOCAL_CHAT_ESTIMATE_MARGIN, LOCAL_CHAT_REPLY_RESERVE, selectedStrategy, isPersonalSkillChartRequest, isPlaceholderScript, chatContextStartId as localContextStartId,
@@ -36,7 +38,21 @@ export function freeChatVisualSourceHash(task: FreeChatTask): string | undefined
   return context ? digest(context.experiences.map(({ id, organization, title, claims }) => ({ id, organization, title, claims }))) : undefined;
 }
 
+/** A per-attempt, non-destructive projection. Explicitly excluding a source
+ * narrows the currently shared workspace fields; it is not a persistent revoke. */
+export function excludesCurrentResume(task: FreeChatTask): boolean {
+  const last=task.conversation.messages.at(-1);
+  return !task.responseContract && last?.role==="user" && excludesResumeSource(last.content);
+}
+export function withTurnSourceScope(task: FreeChatTask): FreeChatTask {
+  const current=task.conversation.context;
+  if (!current || (!current.resumeEditContext && !current.resumeSummary) || !excludesCurrentResume(task)) return task;
+  const { resumeEditContext: _edit, resumeSummary: _summary, ...context }=current;
+  return {...task,conversation:{...task.conversation,context}};
+}
+
 export function requestsVisualArtifact(task: FreeChatTask) {
+  if(reviewSourceForTask(task))return false;
   const latest = task.conversation.messages.at(-1);
   if (latest?.role !== "user") return false;
   if (latest.requestedAction) return latest.requestedAction === "visual_artifact";
@@ -200,7 +216,7 @@ export function planLocalFreeChat(task: FreeChatTask, recent: unknown[], windowT
   const result = compile(deduplicateResume(source), true);
   // Add editorial policy only when the existing wire has room. Never
   // sacrifice user text, evidence or a selected skill to fit guidance.
-  if (result.budget.fits && /简历|履历|经历|résumé|\bresume\b|\bcv\b/iu.test(conversation.messages.at(-1)?.content ?? "")) {
+  if (result.budget.fits && !excludesCurrentResume(task) && /简历|履历|经历|résumé|\bresume\b|\bcv\b/iu.test(conversation.messages.at(-1)?.content ?? "")) {
     const policy = resumeWritingMethod("review") + "\n";
     const prompt = policy + result.prompt;
     const estimatedInputTokens = estimateChatInput(plainReply ? LOCAL_PLAIN_CHAT_SYSTEM : LOCAL_CHAT_SYSTEM, prompt, count);
@@ -409,13 +425,32 @@ export function freeChatPrompt(task: FreeChatTask, recent: unknown[], skills: Ch
 }
 
 /**
+ * Strip leading internal channel/thinking drafts (e.g., Gemma 4 `<channel|>` or
+ * `</think>`) when the trailing segment is itself a complete JSON object `{...}`.
+ * Valid JSON payloads that merely mention a delimiter inside string prose are
+ * returned unchanged because their trailing slice is not a `{...}` object.
+ */
+function stripLeadingChannelDraft(raw: string): string {
+  const input = raw.trim();
+  let lastEnd = -1;
+  for (const match of input.matchAll(/<channel\|>|<\/think>/giu)) {
+    lastEnd = (match.index ?? 0) + match[0].length;
+  }
+  if (lastEnd < 0) return raw;
+  const tail = input.slice(lastEnd).trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  if (tail.startsWith("{") && tail.endsWith("}")) return tail;
+  return raw;
+}
+
+/**
  * Repair illegal Markdown backslash escapes (such as `\|` in GFM table cells) and raw
  * control characters inside JSON string literals ONLY when the payload is an explicit
  * JSON object envelope `{...}`. Non-JSON text continues to fail `JSON.parse` so the
  * kernel's bounded repair accounting remains intact.
  */
 export function repairFreeChatJsonEnvelope(raw: string): string {
-  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  const candidate = stripLeadingChannelDraft(raw);
+  const trimmed = candidate.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
   if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return trimmed;
   let out = "";
   let inString = false;
@@ -446,6 +481,29 @@ export function repairFreeChatJsonEnvelope(raw: string): string {
       continue;
     }
     if (ch === "\"") {
+      // Only treat `"` as closing a JSON string when the next non-whitespace token can
+      // legally follow a JSON key or value. Local small models often emit unescaped
+      // English quotes inside prose (e.g. `**Original Sentence:** "I think..."`).
+      let j = i + 1;
+      while (j < trimmed.length && (trimmed[j] === " " || trimmed[j] === "\t" || trimmed[j] === "\r" || trimmed[j] === "\n")) j++;
+      const next = trimmed[j];
+      let isValidStringEnd = next === undefined || next === ":" || next === "}" || next === "]";
+      if (!isValidStringEnd && next === ",") {
+        const parent = stack[stack.length - 1];
+        if (parent === "[") {
+          isValidStringEnd = true;
+        } else if (parent === "{") {
+          const afterComma = trimmed.slice(j + 1, j + 80);
+          isValidStringEnd =
+            /^\s*"[a-zA-Z0-9_$-]+"\s*:/.test(afterComma)
+            || /^(?:[ \t]*\r?\n[ \t]*)*"/.test(afterComma)
+            || /^\s*"(?:bm-ui|bm-html|<[A-Z])/i.test(afterComma);
+        }
+      }
+      if (!isValidStringEnd) {
+        out += "\\\"";
+        continue;
+      }
       inString = false;
       out += ch;
       continue;
@@ -765,7 +823,7 @@ export function parseFreeChatWire(wire: unknown): FreeChatReply | z.infer<typeof
   if (reply.error.issues.some(issue => issue.path[0] === "actions" && issue.path.includes("chart"))) {
     throw visualArtifactError(reply.error.issues);
   }
-  throw new CareerTaskError("invalid_free_chat_reply", 422);
+  throw new ReplyDocumentValidationError("invalid_free_chat_reply",replyWireSchemaFeedback(reply.error.issues));
 }
 
 export const freeChatImages = (task: ConversationTask) =>
@@ -775,6 +833,18 @@ const sameTarget=(a:ResumeProposalTarget,b:ResumeProposalTarget)=>a.kind===b.kin
 /** Proposal anchor validation is not semantic fact verification. Workspace still owns adoption. */
 /** Evidence-bound visual requests must use Host-issued visual_artifact cards, never free-form blocks. */
 export function verifyReplyDocumentScope(task: FreeChatTask, decision: z.infer<typeof FreeChatReplyDecisionSchema>) {
+  for(const block of decision.blocks??[])if(block.kind==="textReview"){const source=reviewSourceForTask(task);if(!source||JSON.stringify(source)!==JSON.stringify(block.source))throw new ReplyDocumentValidationError("invalid_text_review","Review must be sealed against this exact current user submission.");}
+  // Editable drafts persist in the current browser only. Until a separate
+  // protected-source retention/revocation protocol exists, never copy the
+  // workspace's granted evidence, attachments or investigation outputs there.
+  if(decision.blocks?.some(block=>block.kind==="composition"&&hasCompositionTextEditor(block))){
+    const context=task.conversation.context,latest=task.conversation.messages.at(-1);
+    const sourced=Boolean(task.responseContract||!latest||latest.role!=="user"||latest.requestedAction||latest.a2ui||latest.interviewBriefing||
+      task.conversation.messages.some(message=>message.attachments?.length||message.references?.length||message.meta?.localInvestigation||message.interviewBriefing)||
+      context&&(context.investigation||context.currentJob||context.resumeSummary||context.resumeEditContext||context.selectedText||context.sharedMemory||context.harvestedProjects?.length||context.workspaceSignals?.localMarketNote)||
+      latest&&asksForExternalEvidence(latest.content)||requestsVisualArtifact(task));
+    if(sourced)throw new ReplyDocumentValidationError("requested_text_editor_source_scope","Editable local text surfaces are currently limited to standalone user-entered text; do not copy attachments, granted personal sources, workspace evidence or investigation material into them. Offer a source-free example or continue using the ordinary authorized conversation.");
+  }
   if ((decision.blocks?.length || decision.documentOrder?.length) && requestsVisualArtifact(task)) {
     throw new CareerTaskError("reply_document_evidence_chart_requires_artifact", 422);
   }
@@ -782,6 +852,8 @@ export function verifyReplyDocumentScope(task: FreeChatTask, decision: z.infer<t
 
 export function freeChatActions(task:FreeChatTask,decision:z.infer<typeof FreeChatReplyDecisionSchema>){
   verifyReplyDocumentScope(task, decision);
+  if(excludesCurrentResume(task) && decision.actions?.some(card=>["resume_share_request","resume_refactor_plan","resume_proposal","visual_artifact"].includes(card.type)))
+    throw new ReplyDocumentValidationError("resume_source_excluded","The user explicitly excluded the current résumé. Do not request it or create evidence/actions based on it. Use allowed data only; ask only for genuinely missing allowed inputs.");
   // Stored cards remain readable. Validate new results before publishing a ready reply.
   for (const card of decision.actions ?? []) {
     if (card.type === "interview_defense" && isPlaceholderScript(card.sampleAnswer)) {

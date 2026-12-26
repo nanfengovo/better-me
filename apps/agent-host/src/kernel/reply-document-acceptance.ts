@@ -1,11 +1,17 @@
+import type {CatalogInteractionProof} from "./catalog-interaction-proof.js";
 import { z } from "zod";
-import { rawReplyDocumentBlocksSafe, ReplyDocumentBlocksSchema, replyDocumentSemanticIssues, CompositionBlockSchema, ComparisonBlockSchema, ChartBlockSchema, CalculatorBlockSchema, TimelineBlockSchema, ReplyDocumentOrderSchema, replyFormulaVariables } from "@better-me/agent-contracts";
-import { ComparisonDraftSchema, compileComparisonDraft, requestsMultipleViews, requestedViewCount, comparisonCoverageIssue, repeatedSingleView } from "./presentation-coverage.js";
-import { simulationSourceFacts } from "./simulation-source.js";
+import { DeclarativeReplyDocumentBlocksSchema, scanInteractiveUiMarkdown, validateInteractiveHtmlApp } from "@better-me/agent-contracts";
+import { programRejectionFeedback } from "./program-rejection.js";
+import { inspectCompositionInteraction, inspectCalculatorInteraction, inspectSimulationInteraction } from "./interactive-fulfillment.js";
+import { COMPOSABLE_SURFACE_GUIDANCE, COMPOSABLE_VISUAL_GUIDANCE, COMPOSABLE_SCENE_RELATION_GUIDANCE, COMPOSABLE_TEXT_GUIDANCE, COMPOSABLE_TEXT_COMPACT_GUIDANCE } from "../chat/intelligent-surface-guidance.js";
+import { hasCompositionTextEditor, compositionTextResetTargets, rawReplyDocumentBlocksSafe, ReplyDocumentBlocksSchema, replyDocumentSemanticIssues, checkCompositionSceneRelations, projectCompositionScene, type ReplyUiBlock, CompositionBlockSchema, ComparisonBlockSchema, ChartBlockSchema, CalculatorBlockSchema, TimelineBlockSchema, ReplyDocumentOrderSchema, replyFormulaVariables, runReplySimulation, SimulationBlockSchema, type SimulationBlock } from "@better-me/agent-contracts";
+import { ComparisonDraftSchema, compileComparisonDraft, acceptsSelfContainedPresentation, localSurfaceLocation, localSurfaceAffordance, localTextEditorAffordance, requestsMultipleViews, requestedViewCount, comparisonCoverageIssue, repeatedSingleView } from "./presentation-coverage.js";
+import { explicitSimulationHorizon } from "./simulation-horizon.js";
+import { simulationSourceFacts, simulationSourceFieldBindings } from "./simulation-source.js";
 import { SimulationDraftSchema, compileSimulationDraft } from "./simulation-draft.js";
 import { CareerTaskError } from "../tasks/evidence.js";
 
-export const PresentationKindSchema = z.enum(["comparison", "bar", "line", "donut", "timeline", "calculator", "composition", "simulation"]);
+export const PresentationKindSchema = z.enum(["comparison", "bar", "line", "donut", "timeline", "calculator", "composition", "simulation", "canvas"]);
 export type PresentationKind = z.infer<typeof PresentationKindSchema>;
 
 /** Compact model-facing constructor. Runtime identity and references are
@@ -38,15 +44,27 @@ const NumericCompositionDraftSchema = z.object({
   introduction: z.string().max(400).optional(),
 }).strict();
 
-export function presentationReplySchema(kind: PresentationKind) {
-  const block = kind === "simulation" ? SimulationDraftSchema : kind === "composition" ? NumericCompositionDraftSchema : kind === "comparison" ? ComparisonDraftSchema
+/** Capacity selects the encoding, not the business scene, layout or data. Frontier
+ * adapters also accept canonical blocks through the ordinary free-chat protocol. */
+const supportsCanonicalAuthoring = (windowTokens?:number) => (windowTokens??0)>=8192;
+
+export function presentationReplySchema(kind: PresentationKind, windowTokens?:number) {
+  const canonical=supportsCanonicalAuthoring(windowTokens);
+  const open=z.object({kind:z.literal("reply"),content:z.string().min(1),blocks:DeclarativeReplyDocumentBlocksSchema.min(1),documentOrder:ReplyDocumentOrderSchema.optional(),after:z.string().max(1200).optional()}).strict();
+  if(kind==="canvas")return open;
+  const block = kind === "simulation" ? (canonical?SimulationBlockSchema:SimulationDraftSchema) : kind === "composition" ? (canonical?CompositionBlockSchema:NumericCompositionDraftSchema) : kind === "comparison" ? ComparisonDraftSchema
     : kind === "timeline" ? TimelineBlockSchema : kind === "calculator" ? CalculatorBlockSchema
     : ChartBlockSchema.safeExtend({ chartType: z.literal(kind) });
   return z.object({kind:z.literal("reply"),content:z.string().min(1),blocks:z.array(block).length(1),documentOrder:ReplyDocumentOrderSchema.optional(),after:z.string().max(1200).optional()}).strict();
 }
-export function presentationReplyGuidance(kind: PresentationKind): string {
+export function presentationReplyGuidance(kind: PresentationKind, windowTokens?:number): string {
+  const canonical=supportsCanonicalAuthoring(windowTokens);
+  if(kind==="canvas" || (kind==="composition" && canonical)) return COMPOSABLE_SURFACE_GUIDANCE+(canonical?" "+COMPOSABLE_VISUAL_GUIDANCE+" "+COMPOSABLE_TEXT_GUIDANCE:" "+COMPOSABLE_TEXT_COMPACT_GUIDANCE)+
+    (kind==="canvas"?" Choose any suitable interactive reply blocks; do not force a simulation or calculator.":" Deliver a composition with a working shared local control and visible result.")+
+    " Return prose in content, optional ordered text/blocks/value refs in documentOrder; never echo the protocol in prose.";
+  if(kind==="simulation" && canonical)return "Return one executable declarative simulation block with the requested initial state, transition count steps (N transitions have N+1 frames; t=0 is initial, final t=N; series length=N), local controls, state transitions, metrics, and a scene you design with rect/line/circle/text primitives. Bind actual inputs and preserve source series and benchmark values; never invent data, actions or external access. Rendered geometry uses 0–100 coordinates. Safe formulas support sin(x), cos(x) in radians and sqrt(x) for x>=0. t is the step index; when physical time is requested, declare integer samplePeriodMs (20–5000) matching the logical step duration in ms, and use t*dt seconds with explicit dt=samplePeriodMs/1000. Playback speed changes display timing only. The Host handles playback. Put prose only in content.";
   const guidance = kind === "simulation"
-    ? '直接交付可播放模拟。BetterMe 会执行声明、生成场景和图表；不要说你不能绘图，不要追问已给出的参数。content 只用一句话，不输出 JSON 代码样例。blocks 只放一个 simulation 草稿：{"kind":"simulation","steps":4,"assumptions":"教学假设","inputs":[{"id":"rate","label":"速率","min":1,"max":5,"defaultValue":2,"step":1}],"state":[{"id":"amount","initial":"0","next":"amount+rate"}],"metrics":[{"id":"total","label":"累计量","formula":"amount","unit":"件"}],"visuals":[{"metric":"total","style":"bar"}]}. steps、初始值、默认值、范围按用户原文填写。next 同步引用上一步的状态；直接使用 ID，无大括号、prev_前缀或 JS。不可编辑的每步数据用 series:[{id,values:[...]}]，下一步中使用该 ID，values 恰为 steps 项。若已注册 source_series_N，则直接在 next 中写该 ID 作为当前轮的数值，不写数组索引；不要重复声明。条件规则示例 next:"choose(gte(level+delta,limit),reset,level+delta)"。不要新增用户未要求的可调参数。visuals 可选 bar/dot，Host 编译并自动生成图表与播放控制。不要手写 scene 坐标。'
+    ? '直接交付可播放模拟。BetterMe 执行声明、生成场景和图表；不要追问已给参数。content 只用一句话，不输出 JSON 代码样例。blocks 只放一个 simulation 草稿，声明 steps、assumptions、inputs[{id,label,min,max,defaultValue,step}]、state[{id,initial,next}]、metrics[{id,label,formula,unit}]、visuals[{metric,style:bar/dot}]。steps 是转移次数N，不是总帧数：自动生成第0帧，末帧t=N，共N+1帧；先检查用户的字段约束：state.initial 是第0帧的起始状态字符串公式，不是每步输入参数；inputs.defaultValue 是明确默认值，不是用户改参后的对照值。所有数值按用户原文填写。next 同步引用上一步状态；直接使用已声明 ID，无大括号、prev_前缀或 JS。不可编辑的每步数据用 series:[{id,values:[...]}]，下一步使用该 ID，values 恰为 steps 项。若已注册 source_series_N，则直接在 next 中写该 ID，不写数组索引或重复声明。按用户规则使用 min/max/choose/gte、sin(x)/cos(x)（弧度）和 sqrt(x)（x>=0）；t 为离散步索引；指定物理时间时设置 samplePeriodMs（整数20–5000毫秒）等于逻辑步长，显式 dt=samplePeriodMs/1000 秒，实际时间为 t*dt；播放速度只改变显示节拍。声明所有要求的指标；不要新增未要求的可调参数。visuals 可选 bar/dot，Host 编译并自动生成图表与播放控制。不要手写 scene 坐标。'
     : kind === "comparison"
     ? 'Return one comparison block. columns is a list of human-readable names, rows a list of {label,cells:[actual cell values in column order]}. Include EVERY provided option in the SAME table; retain units and source values. No made-up example or placeholder.'
     : kind === "composition"
@@ -108,37 +126,170 @@ export function normalizeReplyDocumentDraft(wire: unknown): unknown {
   return changed?{...wire,blocks}:wire;
 }
 
-/** Repair feedback is Host-generated: no provider values, keys or raw output. */
+/** Repair feedback is Host-generated: no provider keys or raw output. Only bounded numeric
+ * mismatches may be shown for explicitly synthetic simulation requests. */
 export class ReplyDocumentValidationError extends CareerTaskError {
   constructor(code: string, readonly feedback: string) { super(code, 422); }
 }
-const fields = new Set("blocks kind title subtitle columns key label rows id values defaultSort dir chartType unit series name color data value status note footnote items period detail tags inputs min max step defaultValue outputs formula precision highlight actionPromptTemplate root nodes children columns input block prompt text version steps stepLabel assumptions state initial next metrics scene x y width height radius x2 y2 tone visible charts options".split(" "));
-function safePath(path: readonly PropertyKey[]): string {
-  return ["blocks", ...path.map(key => typeof key === "number" ? String(key) : typeof key === "string" && fields.has(key) ? key : "<field>")].join(".");
+const fields = new Set("blocks kind title subtitle columns key label rows id values defaultSort dir chartType unit series name color data value status note footnote items period detail tags inputs min max step defaultValue outputs formula precision highlight actionPromptTemplate root nodes children columns input block prompt text version steps stepLabel assumptions state initial next metrics scene x y width height radius x2 y2 tone visible charts options target targets checks count maxLength placeholder separator resetInputs mode rows context columns columnWidths variant level updates includeInputs direction align justify gap wrap grow span padding height background fillTone strokeTone fill stroke strokeWidth dash cornerRadius textSize weight anchor relations point polygon segment shape tolerance viewBox shapes d segments".split(" "));
+function safePath(path: readonly PropertyKey[],includeReplyFields=false): string {
+  let dynamic=false;
+  const parts=path.map(key=>{
+    if(dynamic)return "<field>";
+    if(typeof key==="number")return String(key);
+    if(typeof key!=="string")return "<field>";
+    // Chart/comparison values use model-defined column IDs as object keys,
+    // even if an ID happens to equal an allowlisted structural field name.
+    if(key==="values"){dynamic=true;return key;}
+    return fields.has(key)||includeReplyFields&&["content","actions","documentOrder","after","ref","index","blockIndex","field","type","skills"].includes(key)?key:"<field>";
+  });
+  return parts.join(".");
+}
+function issueClass(code:z.core.$ZodIssue["code"]):string {
+  // Only fixed schema issue codes and guidance; never serialize raw issues,
+  // their nested branches, provider keys, actual values or diagnostic text.
+  switch(code){
+    case "unrecognized_keys":return "unrecognized_keys — remove properties not declared for this specific node/block kind";
+    case "invalid_type":return "invalid_type — supply the required field using its declared JSON type";
+    case "invalid_value":return "invalid_value — use an exact declared literal or enum option";
+    case "invalid_union":return "invalid_union — choose a supported kind and its matching required fields";
+    case "too_small":return "too_small — meet the declared minimum size or value";
+    case "too_big":return "too_big — stay within the declared maximum";
+    case "invalid_format":return "invalid_format — match the declared format without creating new IDs or references";
+    case "not_multiple_of":return "not_multiple_of — respect the declared numeric increment";
+    case "custom":return "custom — satisfy the declared structural or relation constraint";
+    default:return "invalid — match the declared schema";
+  }
+}
+
+/** Repair summaries use only known contract fields and fixed rule descriptions.
+ * Never echo provider values, unknown property names, nested issue messages or raw content. */
+export function replyWireSchemaFeedback(issues: readonly z.core.$ZodIssue[]): string {
+  return issues.slice(0,4).map(issue=>{
+    const path=safePath(issue.path,true)||"reply";
+    const rule=issue.code==="unrecognized_keys"?"remove fields not declared in the reply schema"
+      : path==="content"?"provide a nonempty prose string"
+      : path==="kind"?"use kind=reply or the declared skill selection"
+      : path.startsWith("actions")?"use only a valid typed action card when actually required; ordinary presentation goes in blocks"
+      : "match the declared reply field type and required properties";
+    return path+": "+issueClass(issue.code)+"; "+rule;
+  }).join("; ").slice(0,800);
+}
+
+/** Explain the existing, already-rejected initial scene relation using
+ * exactly the shared numeric projection/oracle. Only structural numeric
+ * indices, schema enums and fixed remedies enter the model-facing feedback;
+ * shape IDs, coordinate values and arbitrary model strings never do. */
+function initialRelationFeedback(blocks:readonly ReplyUiBlock[]):Map<string,string>{
+  const result=new Map<string,string>();
+  blocks.forEach((block,bi)=>{
+    if(block.kind!=="composition")return;
+    const values=Object.fromEntries((block.inputs??[]).map(input=>[input.id,input.defaultValue]));
+    block.nodes.forEach((node,ni)=>{
+      if(node.kind!=="scene"||!node.relations?.length)return;
+      const projected=projectCompositionScene(node,values);
+      if(!projected)return;
+      const kinds=new Map(projected.shapes.map(shape=>[shape.id,shape.kind]));
+      const path=`blocks[${bi}].nodes[${ni}].relations`;
+      const diagnostics:string[]=[];
+      checkCompositionSceneRelations(node,projected).forEach((status,ri)=>{
+        if(status!=="invalid"&&status!=="failed")return;
+        const relation=node.relations![ri]!;
+        const prefix=`${path}[${ri}]: ${relation.kind} `;
+        const observed=(id:string)=>kinds.get(id)??"missing";
+        let hint:string;
+        if(relation.kind==="insideViewBox"){
+          hint=status==="invalid"
+            ?"invalid operand: shape must be rect, circle, line or polygon (observed "+observed(relation.shape)+"); path, boundPath and text are unsupported"
+            :"geometry_failed: the entire projected shape must fit inside viewBox, including radius or full extent, not just its center";
+        }else if(relation.kind==="pointOnSegment"){
+          hint=status==="invalid"
+            ?"invalid operands: point must be circle (observed "+observed(relation.point)+"); segment must be line (observed "+observed(relation.segment)+"), not path"
+            :"geometry_failed: circle center must lie on the finite line segment, not just its infinite extension; use one coordinate mapping";
+        }else{
+          hint=status==="invalid"
+            ?"invalid operands: point must be circle (observed "+observed(relation.point)+"); polygon must be polygon (observed "+observed(relation.polygon)+"), not path"
+            :"geometry_failed: circle center must lie on a finite polygon edge, including the closing edge; use one coordinate mapping";
+        }
+        diagnostics.push(prefix+hint);
+      });
+      if(diagnostics.length)result.set(path,diagnostics.join("; "));
+    });
+  });
+  return result;
 }
 
 export function validateReplyDocumentCandidate(wire: unknown): void {
-  if (!wire || typeof wire !== "object" || !("blocks" in wire) || wire.blocks === undefined) return;
+  if(!wire||typeof wire!=="object")return;
+  // New editable surfaces may only be admitted as structured committed blocks,
+  // never a Markdown fence (which carries no authoritative editable identity).
+  const prose=[...("content" in wire&&typeof wire.content==="string"?[wire.content]:[]),...("documentOrder" in wire&&Array.isArray(wire.documentOrder)?wire.documentOrder.flatMap(part=>part&&typeof part==="object"&&part.kind==="text"&&typeof part.text==="string"?[part.text]:[]):[])];
+  for(const text of prose)for(const fence of text.matchAll(/(?:^|\n)\s*```(?:bm-ui|betterme-ui|reply-ui)\s*\n([\s\S]*?)\n\s*```(?=\s|$)/gi)){
+    try{
+      const result=ReplyDocumentBlocksSchema.safeParse([JSON.parse(fence[1]!)]);
+      if(result.success&&result.data.some(block=>(block.kind==="textReview"||block.kind==="composition"&&hasCompositionTextEditor(block))))throw new ReplyDocumentValidationError("requested_text_editor_structured_required","Editable text surfaces must be declared in the structured blocks array; never use a Markdown fence or uncommitted preview for a draft editor.");
+    }catch(error){if(error instanceof ReplyDocumentValidationError)throw error;}
+  }
+  if (!("blocks" in wire) || wire.blocks === undefined) return;
   if (!rawReplyDocumentBlocksSafe(wire.blocks)) throw new ReplyDocumentValidationError("invalid_reply_document_blocks", "blocks: at most six bounded, safe declarative blocks; no executable or reserved keys.");
+  if(Array.isArray(wire.blocks))for(const [index,block] of wire.blocks.entries()){
+    const feedback=programRejectionFeedback(block);
+    if(feedback)throw new ReplyDocumentValidationError("invalid_reply_document_blocks",`blocks.${index}: ${feedback}`);
+  }
   const result = ReplyDocumentBlocksSchema.safeParse(wire.blocks);
   if (!result.success) {
     const feedback = result.error.issues.slice(0, 4).map(issue => {
-      const path = safePath(issue.path);
-      const rule = path.includes(".series.") && path.includes(".data.") ? "numeric points have value:number and NO status; missing points have value:null and optional missing/na status"
+      const path = ["blocks",safePath(issue.path)].filter(Boolean).join(".");
+      const rule = issue.code==="custom" && /^blocks\.\d+\.nodes\.\d+\.shapes\.\d+$/.test(path) && issue.message==="scene formulas must reference declared inputs and safe arithmetic" ? "scene formulas must reference declared root input IDs only; use finite safe arithmetic, not undeclared aliases or metric IDs; check every coordinate and boundPath segment"
+        : path.includes(".series.") && path.includes(".data.") ? "numeric points have value:number and NO status; missing points have value:null and optional missing/na status"
+        : path.endsWith(".visible") ? "omit visible or provide a safe numeric formula string (for example 1 or gt(x,0)); not a boolean, number or object"
+        : path.includes(".shapes.")&&(path.includes(".segments")||path.endsWith(".d")) ? "static path.d is literal SVG; boundPath.segments is typed absolute M/L/H/V/Q/C/Z with finite numeric coordinates or safe declared input formulas, no interpolation"
+        : path.includes(".nodes")&&path.endsWith(".input") ? "declare each slider/select input in the composition block's root-level inputs array with id, label, min, max, defaultValue; reference that exact id from the node"
+        : path.includes(".nodes")&&path.endsWith(".updates") ? "localButton requires 1–8 nonempty updates, each {input,formula}, targeting a unique declared root input ID; omit a button with no actual update"
+        : path.includes(".nodes")&&path.includes(".formula") ? "use safe arithmetic with exact IDs declared in root-level inputs, decimal literals, + - * /, parentheses and min,max,round,floor,ceil,abs,sin,cos,sqrt,clamp,gt,gte,eq,choose only; no Math.*, ^, arbitrary code, or derived metric IDs"
         : path.includes(".formula") ? "safe arithmetic with declared input IDs only"
         : path.includes(".nodes") ? "valid bounded composition tree with declared child IDs"
         : "must match declared block schema";
-      return path + ": " + rule;
+      return path + ": " + issueClass(issue.code) + "; " + rule;
     }).join("; ");
     throw new ReplyDocumentValidationError("invalid_reply_document_blocks", feedback);
   }
   const issues = replyDocumentSemanticIssues(result.data);
-  if (issues.length) throw new ReplyDocumentValidationError("invalid_reply_document_semantics", issues.join("; ").slice(0, 800));
+  if (issues.length) {
+    // Keep the shared semantic rejection authoritative; only specialize its
+    // already-confirmed relation messages (no new acceptance path).
+    const relations=issues.some(issue=>/^blocks\[\d+\]\.nodes\[\d+\]\.relations:/.test(issue))?initialRelationFeedback(result.data):undefined;
+    const feedback=issues.map(issue=>relations?.get(issue.split(": ",1)[0]!)??issue).join("; ").slice(0,800);
+    throw new ReplyDocumentValidationError("invalid_reply_document_semantics",feedback);
+  }
+  for(const block of result.data){
+    if(block.kind!=="composition"||!block.nodes.some(node=>node.kind==="scene"&&node.relations?.length||node.kind==="stepper"&&node.completion?.some(item=>item.condition.kind==="formula")))continue;
+    const check=inspectCompositionInteraction(block);
+    if(check.invalid&&block.nodes.some(node=>node.kind==="stepper"))throw new ReplyDocumentValidationError("requested_surface_invalid_state","A sampled reachable state produces an invalid step completion condition. Use bounded binary 0/1 formulas and declared local inputs.");
+    if(check.relationFailed||check.invalid)throw new ReplyDocumentValidationError("requested_surface_relation_failed","The declared geometric relation or state is invalid for actual sampled projected shapes. Correct geometry, references and state transitions. "+COMPOSABLE_SCENE_RELATION_GUIDANCE.slice(0,500));
+    if(check.relationUnobserved)throw new ReplyDocumentValidationError("requested_surface_relation_unobserved","At least one declared geometric relation never had visible operands in sampled reachable states; keep required operands visibly present and omit only incidental assertions not required by the user.");
+  }
 }
 
 /** Narrow fulfillment gate for clear requests about this very reply. This does
  * not route business intents or infer presentation from domain keywords.
  * Ambiguous, quoted or code-generation requests remain model decisions. */
+/** Text editing affordances are specific to the requested local surface,
+ * not the subject, profession, language or any prewritten training exercise. */
+export function explicitTextInteractionRequirements(request:string){
+  const affirmative=request.split(/[。！？；;，,\n]/).filter(clause=>!/^\s*(?:不要|无需|不必|不用|不支持|do not|don't|no need to)\s*(?:添加|提供|使用|做|生成|输入|编辑|清空|重置|提交|use|add|provide|edit|reset|submit)/iu.test(clause)).join("。");
+  const editor=localTextEditorAffordance.test(affirmative)||/(?:让(?:我|用户)|我可以|用户可以|支持|可以|可直接)[^。！？]{0,12}(?:输入|填写|修改|编辑|撰写)[^。！？]{0,20}(?:答案|回答|原稿|草稿|文字|文本|句子|段落|内容)|\b(?:let me|allow me to|I can) (?:type|enter|edit|write) (?:my |an? |the )?(?:answer|draft|text|response)\b/iu.test(affirmative);
+  const insert=/(?:点击|选择|一键)[^。！？]{0,16}(?:词块|短语|句子|片段)[^。！？]{0,16}(?:插入|填入|添加|拼接)|(?:词块|短语|片段)[^。！？]{0,16}(?:插入|填入|追加|拼接)|\b(?:insert|append) (?:text |phrase |word )?(?:phrases?|snippets?|fragments?)\b/iu.test(affirmative);
+  const editing=editor||insert;
+  return {editor:editing,insert,reset:editing&&/(?:清空|重置|重新练习)|\b(?:clear|reset) (?:the )?(?:draft|editor|text)\b/iu.test(affirmative),checks:editing&&/(?:自检|关键词检查|要点检查|核对要点)|\b(?:self-check|literal checklist|word count check)\b/iu.test(affirmative),stage:editing&&/(?:提交|交给|发给|让)[^。！？]{0,20}(?:Agent|AI|模型|教练|老师)[^。！？]{0,16}(?:批改|点评|反馈|评阅|润色)|(?:提交|发送)[^。！？]{0,16}(?:原稿|草稿)[^。！？]{0,16}(?:批改|点评|反馈|评阅|润色)|\b(?:submit|send|review) (?:the |my )?draft (?:for|to) (?:feedback|review|the agent)\b/iu.test(affirmative)};
+}
+function requestedIndependentEditorCount(request:string):number|undefined{
+  if(!/(?:分别|各自|独立)(?:保存|保留|草稿)|(?:草稿|文本|输入内容)[^。！？]{0,20}(?:不混|保持独立|分别保留)|\b(?:independent|separate) drafts?\b/iu.test(request))return undefined;
+  const words:Record<string,number>={两:2,二:2,三:3,四:4,two:2,three:3,four:4};
+  const matches=[...request.matchAll(/([2-4]|两|二|三|四)\s*(?:个|项|份)?\s*(?:场景|任务|练习|草稿|编辑器)|\b(two|three|four|[2-4])\s+(?:scenarios?|tasks?|drafts?|editors?|exercises?)\b/giu)].map(match=>{const value=(match[1]??match[2]??"").toLowerCase();return words[value]??Number(value);});
+  const unique=[...new Set(matches)];
+  return unique.length===1?unique[0]:undefined;
+}
 function explicitPresentationRequirements(request: string) {
   if (request.length > 1500 || /(?:源码怎么写|代码怎么写|示例代码|生成[^。！？]{0,15}代码|实现[^。！？]{0,15}代码|write[^.!?]{0,20}code|implement[^.!?]{0,20}code)/i.test(request)) return [];
   const types = [
@@ -148,13 +299,17 @@ function explicitPresentationRequirements(request: string) {
     { kind: "chart", chartType: "line", pattern: /(?:做成|生成|绘制|画出?|展示|create|draw|show)[^。！？\n]{0,20}(?:折线图|line chart)/i },
     { kind: "comparison", pattern: /(?:提供|生成|做成|制作|做一个|展示|create|build|show)[^。！？\n]{0,24}(?:交互|可排序)[^。！？\n]{0,12}(?:对比表|比较表|对比矩阵)|(?:create|build|show) an? interactive comparison table/i },
     { kind: "timeline", pattern: /(?:做成|生成|绘制|做一个|展示)[^。！？\n]{0,20}交互(?:式)?时间轴|(?:create|build|show) an? interactive timeline|^交互(?:式)?时间轴$/i },
-    { kind: "simulation", pattern: /(?:生成|做成|做一个|制作|展示|演示|create|build|show)[^。！？\n]{0,42}(?:可(?:以)?播放|可步进|可单步|交互式模拟|交互模拟|simulation|playable)[^。！？\n]{0,32}|^(?:可播放|交互式?)模拟$/i },
+    { kind: "simulation", pattern: /(?:生成|做成|做一个|制作|设计|搭建|构建|展示|演示|create|design|build|show)[^。！？\n]{0,72}(?:可(?:以)?播放|可步进|可单步|交互(?:式)?[^。！？；，,\n]{0,20}模拟(?:器)?|simulation|playable)[^。！？\n]{0,32}|^(?:可播放|交互式?)模拟$/i },
     { kind: "composition", pattern: /(?:设计|做|生成|组合|build|create)[^。！？\n]{0,35}(?:工作台|面板|dashboard|panel)[^。！？\n]{0,100}(?:联动|共享参数|shared input|linked metric)/i },
     { kind: "calculator", pattern: /(?:做成|生成|制作|做一个|展示)[^。！？\n]{0,30}交互(?:式)?计算器|(?:create|build|show) an? interactive calculator|^交互(?:式)?计算器$/i },
   ];
   // Remove direct negative clauses, not constraints such as “不要分成多系列”.
-  const affirmative = request.split(/[。！？；;\n]/).filter(clause => !/^\s*(?:不要|无需|不必|do not|no need to)\s*(?:画|生成|绘制|做|展示|create|draw|show|build)/i.test(clause)).join("。");
-  const matched=types.filter(type => type.pattern.test(affirmative.trim()));
+  const affirmative = request.split(/[。！？；;\n]/).filter(clause => !/^\s*(?:不要|无需|不必|不需要|do not|no need to)\s*(?:在(?:当前|本次|本轮|这次|这个|该|此)?回答(?:中|里|内|上)\s*)?(?:用|使用|画|生成|绘制|做|设计|搭建|构建|展示|use|create|design|draw|show|build)/i.test(clause)).join("。");
+  const asksHow=/(?:如何|怎么|how (?:do|would|can) (?:you|one))[^。！？.]{0,18}(?:设计|制作|构建|生成|design|build|create)/iu.test(affirmative);
+  if(asksHow || /(?:只用|仅用)(?:纯)?(?:文字|文本)|(?:不要|无需)(?:做|生成)?(?:交互)?(?:页面|界面|图表)|\b(?:text only|no (?:user interface|ui|charts?))\b/iu.test(affirmative))return [];
+  // Playback is a UI affordance, not proof of a state-transition simulation.
+  const progression=/(?:模拟|仿真|每轮|每步|迭代|随时间|\bsimulat(?:e|ion|or)|\b(?:iterations?|time steps?)\b)/iu.test(affirmative);
+  const matched=types.filter(type => type.pattern.test(affirmative.trim()) && (type.kind!=="simulation" || progression));
   // "use a chart to show …", as well as "show … as a chart"; compound instructions
   // may put the interactive controls and their linked metrics in separate sentences.
   const adds=(kind:string,chartType:string|undefined)=>{const t=types.find(t=>t.kind===kind&&t.chartType===chartType);if(t&&!matched.includes(t))matched.push(t);};
@@ -163,6 +318,17 @@ function explicitPresentationRequirements(request: string) {
     if(/(?:用|以|using|use)\s*(?:交互(?:式)?|可交互的?|an? interactive)?(?:柱状图|环形图|折线图|bar chart|donut chart|line chart)\s*(?:展示|呈现|显示|表示|来|以|to |for )/i.test(affirmative) && pattern.test(affirmative))adds("chart",chartType);
   }
   if(matched.some(type=>type.kind==="simulation"))return matched.filter(type=>type.kind==="simulation");
+  const openSurface=/(?:做|设计|生成|创建|制作|构建|搭建|展示|给我|我要|需要)[^。！？\n]{0,30}(?:交互(?:式|的)?|互动|可操作|可调整)[^。！？\n]{0,14}(?:界面|页面|画布|工作台|面板|工作区|工具)|\b(?:build|create|make|design|show)\s+(?:me\s+)?(?:an?\s+)?interactive\s+(?:surface|canvas|workspace|interface|workbench|tool|page)\b/iu.test(affirmative);
+  // A medium can be requested as an instrument ("use an interactive diagram to
+  // explain …") rather than as an object to build. Match the medium, not the topic.
+  const useGraphic=/(?:用|使用|通过|借助|展示|生成|制作|绘制|创建|设计)\s*(?:一个|一幅|一张)?\s*(?:可?交互(?:式|的)?|互动(?:式|的)?)(?:图形|示意图|图解|图像|画布|可视化界面)|\b(?:use|using|make|create|draw|show)\s+(?:an?\s+)?interactive\s+(?:diagram|graphic|visuali[sz]ation|illustration)\b/iu.test(affirmative);
+  // Delivery intent is the requested medium and local affordance, not the
+  // subject. Covers a playable local surface and compound modifiers such as
+  // “可操作的交互图形” without classifying the underlying lesson/business.
+  const directLocalSurface=localSurfaceLocation.test(affirmative)
+    && localSurfaceAffordance.test(affirmative)
+    && /(?:设计|制作|生成|提供|创建|构建|给我|解释|做|实现|\b(?:build|create|design|explain|show|provide)\b)/iu.test(affirmative);
+  if(!matched.length && (openSurface||useGraphic||directLocalSurface||explicitTextInteractionRequirements(affirmative).editor&&/(?:设计|制作|生成|提供|做|构建|创建|展示|给我|create|build|design|show|provide)/iu.test(affirmative)))return [{kind:"canvas",chartType:undefined}];
   return matched.filter(type=>type.kind!=="chart"||type.chartType||!matched.some(other=>other.kind==="chart"&&other.chartType));
 }
 export function hasExplicitPresentationRequest(request: string): boolean {
@@ -174,9 +340,18 @@ export function explicitPresentationKind(request: string): PresentationKind | un
   const parsed=PresentationKindSchema.safeParse(required[0]!.chartType??required[0]!.kind);
   return parsed.success?parsed.data:undefined;
 }
-export function validateExplicitPresentation(request: string, reply: { content: string; blocks?: readonly import("@better-me/agent-contracts").ReplyUiBlock[]; actions?: readonly unknown[] }): void {
-  if (reply.actions?.some(action => action && typeof action === "object" && "type" in action && (action.type === "clarification_bundle" || action.type === "resume_share_request"))) return;
+export function validateExplicitPresentation(request: string, reply: { content: string; blocks?: readonly import("@better-me/agent-contracts").ReplyUiBlock[]; actions?: readonly unknown[] },catalogProof?:CatalogInteractionProof): void {
+  const independent=acceptsSelfContainedPresentation(request,explicitPresentationKind(request));
+  if (independent && reply.actions?.some(action => action && typeof action==="object" && "type" in action && action.type==="resume_share_request")) {
+    throw new ReplyDocumentValidationError("presentation_unrelated_resume_request","The supplied presentation data are sufficient. Return the requested typed block. Do not request unrelated résumé evidence.");
+  }
+  if (!independent && reply.actions?.some(action => action && typeof action === "object" && "type" in action && (action.type === "clarification_bundle" || action.type === "resume_share_request"))) return;
   const requirements = explicitPresentationRequirements(request);
+  const catalogAuthored=scanInteractiveUiMarkdown(reply.content).some(s=>s.kind==="interactive-ui");
+  if(catalogAuthored&&(!catalogProof||!catalogProof.valid)){
+    const hint=(catalogProof?.issues??[]).slice(0,4).map(issue=>"Fence "+(issue.index+1)+": "+(issue.kind==="undeclared_reference"?"undeclared reference; declare every local variable and state hook before returning JSX in this fence":issue.kind==="missing_return"?"no returned view; use a top-level return":issue.kind==="invalid_tree"?"invalid catalog ViewIR; use advertised components and props":issue.kind==="callback_failed"?"sampled callback failed; use a bounded local state transition":"bounded guest evaluation failed"));
+    throw new ReplyDocumentValidationError("requested_surface_invalid_state",["The catalog surface did not produce valid bounded ViewIR in the local guest. A syntax-only declaration does not prove rendering or interaction.",...hint].join(" ").slice(0,800));
+  }
   if (!requirements.length) return;
   const blocks = [...(reply.blocks ?? [])];
   // Historical fenced protocol is still rendered by the actual product; only
@@ -184,8 +359,60 @@ export function validateExplicitPresentation(request: string, reply: { content: 
   for (const fence of reply.content.matchAll(/(?:^|\n)\s*```(?:bm-ui|betterme-ui|reply-ui)\s*\n([\s\S]*?)\n\s*```(?=\s|$)/gi)) {
     try {
       const result = ReplyDocumentBlocksSchema.safeParse([JSON.parse(fence[1]!)]);
-      if (result.success && !replyDocumentSemanticIssues(result.data).length) blocks.push(...result.data);
+      if (result.success && result.data.every(block=>block.kind!=="program"&&block.kind!=="textReview"&&!(block.kind==="composition"&&hasCompositionTextEditor(block))) && !replyDocumentSemanticIssues(result.data).length) blocks.push(...result.data);
     } catch { /* Invalid fence does not satisfy delivery. */ }
+  }
+  const textNeeds=explicitTextInteractionRequirements(request);
+  // Catalog proof is generated from real guest IR/events, not author labels,
+  // JSX source matching, or a guessed usefulness score. Keep typed legacy
+  // requirements and source-bound simulation checks on their existing route.
+  if(catalogAuthored&&catalogProof&&!blocks.length){
+    const p=catalogProof,missing=(code:string,detail:string):never=>{throw new ReplyDocumentValidationError(code,detail);};
+    const affirmative=request.split(/[。！？；;，,\n]/u).filter(clause=>!/^\s*(?:不要|无需|不必|不用|do not|don't|no need to)\s*/iu.test(clause)).join("。");
+    const explicitObjective=/(?:客观|精确匹配|关键词|字符数|字数|词数|固定答案)|\b(?:objective|exact match|keyword|character count|word count|fixed answer)\b/iu.test(affirmative);
+    const semanticTextReview=textNeeds.editor&&(/(?:评阅|批改|点评|表达质量|语义(?:反馈|评价)|评价(?:内容|原稿|草稿|质量)|\b(?:critique|semantic feedback|review (?:the |my )?(?:draft|answer|text)|evaluate (?:the )?quality)\b)/iu.test(affirmative)||!explicitObjective&&/(?:反馈|评价|评分)|\b(?:feedback|grade|evaluate)\b/iu.test(affirmative));
+    if(textNeeds.editor){
+      if(!p.edited)missing("requested_text_editor_missing","Provide a real enabled catalog Input or Textarea whose sampled onChange updates its controlled value.");
+      const independent=requestedIndependentEditorCount(request);if(independent!==undefined&&p.edited<independent)missing("requested_text_editor_independent_count","Provide separately retained, independently editable drafts. A state change in one editor must not overwrite another.");
+      if(textNeeds.insert&&!p.insert||textNeeds.reset&&!p.reset||textNeeds.checks&&!p.editorFeedback|| (textNeeds.stage||semanticTextReview)&&!p.stageDraft||independent!==undefined&&(textNeeds.insert&&p.insertEditors<independent||textNeeds.reset&&p.resetEditors<independent||(textNeeds.stage||semanticTextReview)&&p.stageEditors<independent))missing("requested_text_control_missing","Provide the requested working local controls. For open-answer semantic review, stage the exact current draft and review context for explicit user Send; a keyword match or local count is not model feedback.");
+      if(/(?:全部|整体|所有)[^。！？]{0,10}(?:重置|清空)|\breset (?:all|every) (?:drafts?|editors?|exercises?)\b/iu.test(affirmative)&&p.edited>1&&!p.groupReset)missing("requested_text_group_reset_missing","One sampled group-reset action must restore every independently edited draft.");
+    }
+    const selectionRequested=/(?:单选题|多选题|选择题)|(?:选择|点选|勾选|单选|多选|切换)[^。！？]{0,20}(?:选项|答案|模式|场景)|(?:选项|答案)[^。！？]{0,16}(?:选择|勾选)|\b(?:choose|select|pick) (?:an? |the )?(?:option|answer|choice|scenario|mode)s?\b/iu.test(affirmative);
+    const linkedRequested=/(?:实时|动态|自动|同步)?联动|(?:调整|拖动|修改|改变)[^。！？]{0,20}(?:参数|滑块|数值)[^。！？]{0,30}(?:更新|变化|计算|结果)|\b(?:linked|update(?:s)? (?:the )?(?:result|chart|metric)|change(?:s)? (?:the )?(?:inputs?|slider|parameter)s?)\b/iu.test(affirmative);
+    const feedbackRequested=/(?:提交|选择|点击)[^。！？]{0,25}(?:反馈|正确|错误|结果)|\b(?:submit|check)(?: an? | the | your )?(?:answer|selection)?[^.!?]{0,24}(?:feedback|result)\b/iu.test(affirmative);
+    const working=p.edited>0||p.selection||p.numericLinked||p.localAction||p.stageDraft;
+    const interactiveRequested=/(?:交互|可操作|互动)|\binteractive\b/iu.test(affirmative);
+    const geometryRequested=/(?:可?交互(?:式|的)?|互动(?:式|的)?)(?:图形|示意图|图解|图像)|(?:图形|画面|场景|曲线|几何)(?:随[^。！？]{0,16}(?:变|动)|联动)|\binteractive (?:diagram|graphic|illustration)\b/iu.test(affirmative);
+    if(geometryRequested&&!p.geometry)missing("requested_surface_geometry_missing","The sampled control must change actual visible scene geometry, not only a caption.");
+    if(selectionRequested&&!p.selection)missing("requested_surface_control_missing","The requested selection must update the actual controlled selection through a sampled local callback.");
+    if(linkedRequested&&!p.linkedInput)missing("requested_presentation_missing","Link a sampled input change to a distinguishable visible result, not just a control thumb or hidden state.");
+    if(feedbackRequested&&!textNeeds.editor&&!p.feedback&&!p.selectionLinked)missing("requested_surface_control_missing","The requested feedback must visibly change after a sampled local action; no static answer or no-op button.");
+    for(const required of requirements){
+      if(required.kind==="canvas"&&!working||required.kind==="calculator"&&!p.numericLinked||required.kind==="composition"&&(!working||!p.linkedInput)||required.kind==="comparison"&&(!p.table||!working)||required.kind==="chart"&&(!p.chartTypes.length||required.chartType&&!p.chartTypes.includes(required.chartType)||interactiveRequested&&!working)||required.kind==="timeline"&&(!p.timeline||!p.numeric))missing("requested_presentation_missing","Return the requested rendered surface with the relevant working local controls. Static text, hidden state and syntax-only components are not evidence.");
+      if(required.kind==="simulation")missing("requested_presentation_missing","Use the existing structured simulation route when a source-bound state-transition simulation is explicitly requested; catalog interaction checks are not proof of its equations.");
+    }
+    return;
+  }
+  const editable=blocks.filter((block):block is import("@better-me/agent-contracts").CompositionBlock=>block.kind==="composition"&&hasCompositionTextEditor(block));
+  if(textNeeds.editor&&!editable.length)throw new ReplyDocumentValidationError("requested_text_editor_missing","Return a real editor node in a structured composition block, not prose, a numeric control, static phrases, or a submission form.");
+  if(textNeeds.editor){
+    const independentCount=requestedIndependentEditorCount(request);
+    if(independentCount!==undefined){
+      const separateEditors=editable.flatMap(block=>block.nodes.filter(node=>node.kind==="editor").map(editor=>({block,id:editor.id})));
+      const complete=separateEditors.filter(({block,id})=>[
+        ...(textNeeds.insert?["textInsert"]:[]),...(textNeeds.reset?["textReset"]:[]),...(textNeeds.checks?["textCheck"]:[]),...(textNeeds.stage?["draftButton"]:[]),
+      ].every(kind=>block.nodes.some(node=>node.kind===kind&&(node.kind==="textReset"?compositionTextResetTargets(node).length===1&&compositionTextResetTargets(node)[0]===id:"target" in node&&node.target===id))));
+      if(complete.length<independentCount)throw new ReplyDocumentValidationError("requested_text_editor_independent_count",`Provide ${independentCount} independently retained editor drafts, each with its own requested bound controls and distinct editor ID. Do not reuse one editor across separate tasks.`);
+    }
+    if(/(?:整体|全部|全量)重置|重置所有(?:草稿|练习|任务)|\breset (?:all|every) (?:drafts?|editors?|exercises?)\b/iu.test(request)){
+      // A single control can reset only same-block editors, never across
+      // reply/owner. A whole reset is verifiable when that set is admitted.
+      const allEditors=editable.flatMap(block=>block.nodes.filter(node=>node.kind==="editor"));
+      const whole=editable.some(block=>block.nodes.some(node=>node.kind==="textReset"&&compositionTextResetTargets(node).length===allEditors.length&&allEditors.every(editor=>block.nodes.some(candidate=>candidate.kind==="editor"&&candidate===editor)&&compositionTextResetTargets(node).includes(editor.id))));
+      if(!whole)throw new ReplyDocumentValidationError("requested_text_group_reset_missing","Return an explicit whole-surface textReset with targets listing all admitted editors in the same composition. Individual resets alone cannot represent a group reset. Optional resetInputs may list declared numeric input IDs to restore their defaults.");
+    }
+    const missing=[...(textNeeds.insert&&!editable.some(block=>block.nodes.some(node=>node.kind==="textInsert"))?["textInsert"]:[]),...(textNeeds.reset&&!editable.some(block=>block.nodes.some(node=>node.kind==="textReset"))?["textReset"]:[]),...(textNeeds.checks&&!editable.some(block=>block.nodes.some(node=>node.kind==="textCheck"))?["textCheck"]:[]),...(textNeeds.stage&&!editable.some(block=>block.nodes.some(node=>node.kind==="draftButton"))?["draftButton (stage for explicit ordinary Send, never automatic)"]:[])];
+    if(missing.length)throw new ReplyDocumentValidationError("requested_text_control_missing","The requested editable surface is missing these bound local controls: "+missing.join(", ")+". Each must target the editor in its own composition block.");
   }
   if(blocks.length && /(?:图后|表后|(?:图表|工作台|面板)(?:的)?(?:下面|之后)|最后[^。！？]{0,9}(?:建议|概括|总结|假设))/.test(request)){
     const order="documentOrder" in reply ? ReplyDocumentOrderSchema.safeParse(reply.documentOrder) : undefined;
@@ -196,42 +423,161 @@ export function validateExplicitPresentation(request: string, reply: { content: 
     const legacy=/```(?:bm-ui|betterme-ui|reply-ui)\s*\n[\s\S]+?\n\s*```\s*[^\s`]/i.test(reply.content);
     if(!trailing&&!legacy)throw new ReplyDocumentValidationError("requested_presentation_order_missing","Deliver a real conclusion AFTER the visual. Put introductory prose in content and the conclusion in after, or explicitly order text, block, text/value in documentOrder.");
   }
+  // A simulation is still a simulation when embedded in an open canvas or
+  // mixed reply. Verify its actual last transition, not the route label.
+  const horizon=blocks.some(block=>block.kind==="simulation")?explicitSimulationHorizon(request):undefined;
+  const sourceFacts=blocks.some(block=>block.kind==="simulation")?simulationSourceFacts(request):undefined;
+  const requiredBenchmarkEnd=sourceFacts?.benchmarks?Math.max(sourceFacts.benchmarks.defaultStep,sourceFacts.benchmarks.alternativeStep):undefined;
+  if(horizon&&blocks.some(block=>block.kind==="simulation"&&(
+    horizon.exact!==undefined&&block.steps!==horizon.exact||horizon.maximum!==undefined&&block.steps>horizon.maximum||requiredBenchmarkEnd!==undefined&&block.steps<requiredBenchmarkEnd))) {
+    const expected=horizon.exact!==undefined?`exactly ${horizon.exact}`:`at most ${horizon.maximum}`;
+    const benchmark=requiredBenchmarkEnd===undefined?"":` Include the explicitly requested benchmark at transition ${requiredBenchmarkEnd}.`;
+    throw new ReplyDocumentValidationError("simulation_step_count",`steps counts transitions, not frames. Use ${expected} transitions; initial t=0 is an additional frame, final t=steps, and series length is steps.${benchmark} Do not change source values or initial conditions.`);
+  }
   if(requirements.some(r=>r.kind==="simulation")){
-    const counts=[...request.matchAll(/(?:(?:总共|合计|共|模拟|运行|演示|进行|持续)\s*|(?:^|[，,；;：:。、!?！？\s])\s*)([1-9]\d{0,3})\s*(?:轮|步)(?=[\s，,；;：:。、!?！？.]|$)|\bfor\s+([1-9]\d{0,3})\s+(?:steps?|turns?|iterations?)\b/giu)].map(m=>Number(m[1]??m[2]));
-    const targets=[...new Set(counts)];
-    if(targets.length===1 && blocks.some(b=>b.kind==="simulation" && b.steps!==targets[0]))throw new ReplyDocumentValidationError("simulation_step_count","Match steps to the user's explicit simulation horizon ("+targets[0]+"). Do not change provided defaults or initial conditions.");
     // Only validate source literals when the user's language explicitly identifies
     // a complete ordered list or an initial/allowed pair. Never infer missing
     // numbers, derive an unrequested metric or silently repair factual inputs.
-    const facts=simulationSourceFacts(request);
+    const facts=sourceFacts??simulationSourceFacts(request);
+    const mismatches:{code:string;message:string}[]=[];
+    // Actual numeric values in repair hints are limited to explicitly
+    // synthetic/fictional requests. Private tasks still get exact user-supplied
+    // expected values and field paths, but never model-provided values/text.
+    const synthetic=/(?:仅使用|只使用|以下|测试)[^。！？]{0,12}(?:虚构|合成)|\b(?:synthetic|fictional) (?:data|fixture|example)\b/iu.test(request);
+    const safeNumber=(value:number|undefined)=>typeof value==="number"&&Number.isFinite(value)&&Math.abs(value)<=1e9?String(value):"invalid";
+    const actualInput=(inputs:SimulationBlock["inputs"])=>synthetic
+      ? " actual: "+inputs.slice(0,3).map((input,i)=>`inputs[${i}] defaultValue=${safeNumber(input.defaultValue)}, min=${safeNumber(input.min)}, max=${safeNumber(input.max)}`).join("; ")
+      : " Actual input fields differ or are missing.";
     if(facts.series.length&&blocks.some(b=>b.kind==="simulation"&&facts.series.some(entry=>!b.series?.some(series=>series.values.length===entry.values.length&&series.values.every((value,i)=>value===entry.values[i])))))
-      throw new ReplyDocumentValidationError("simulation_source_series","Use the explicitly registered immutable source_series_N variable for the user's ordered values; no editable arrivals or array indexing.");
+      mismatches.push({code:"simulation_source_series",message:"Use the explicitly registered immutable source_series_N variable for the user's ordered values; no editable series or array indexing."});
     if(facts.allowedPair){
       const [initial,alternative]=facts.allowedPair as [number,number],low=Math.min(initial,alternative),high=Math.max(initial,alternative);
-      const invalid=blocks.some(b=>b.kind==="simulation"&&(b.inputs.length!==1||!b.inputs.some(input=>input.defaultValue===initial&&input.min===low&&input.max===high&&
+      const invalid=blocks.find(b=>b.kind==="simulation"&&(b.inputs.length!==1||!b.inputs.some(input=>input.defaultValue===initial&&input.min===low&&input.max===high&&
         (input.options?.length===2&&input.options.every(o=>o.value===initial||o.value===alternative)||input.step===high-low))));
-      if(invalid)throw new ReplyDocumentValidationError("simulation_source_input","Preserve the explicitly allowed two input values and initial default as one input only; set its step to the difference or supply exactly those options.");
+      if(invalid?.kind==="simulation")mismatches.push({code:"simulation_source_input",message:`inputs: expected defaultValue=${initial}, min=${low}, max=${high}, step=${high-low} or exactly both options. One input only.`+actualInput(invalid.inputs)});
     }
-    if(facts.defaultRange&&blocks.some(b=>b.kind==="simulation"&&!b.inputs.some(input=>input.defaultValue===facts.defaultRange!.defaultValue&&input.min===facts.defaultRange!.min&&input.max===facts.defaultRange!.max)))
-      throw new ReplyDocumentValidationError("simulation_source_input","Preserve the explicit input default, lower and upper bounds.");
+    if(facts.startState!==undefined){
+      for(const b of blocks){
+        if(b.kind!=="simulation"||b.state.length!==1)continue;
+        const run=runReplySimulation(b);
+        const actual=run.ok?run.frames[0]?.values[b.state[0]!.id]:undefined;
+        if(run.ok&&actual!==facts.startState){
+          mismatches.push({code:"simulation_source_initial",message:`state[0].initial expected "${facts.startState}" (frame 0, not input default).`+(synthetic?" actual="+safeNumber(actual):" Actual initial state differs.")});
+          break;
+        }
+      }
+    }
+    if(facts.defaultRange){
+      const {defaultValue,min,max}=facts.defaultRange;
+      const invalid=blocks.find(b=>b.kind==="simulation"&&!b.inputs.some(input=>input.defaultValue===defaultValue&&input.min===min&&input.max===max));
+      if(invalid?.kind==="simulation")mismatches.push({code:"simulation_source_input",message:`inputs expected defaultValue=${defaultValue}, min=${min}, max=${max} in one input; do not substitute the what-if value.`+actualInput(invalid.inputs)});
+    }
+    // Explicit same-unit benchmarks bind one adjustable input and a displayed
+    // direct state metric. Auxiliary states (round counters, etc.) must not
+    // disable this check. Every benchmark and initial fact must be satisfied
+    // by the SAME candidate; never mix and match different states or guess
+    // from arbitrary labels. Unverifiable declarations require repair.
+    if(facts.benchmarks){
+      const b=facts.benchmarks;
+      const equal=(actual:number|undefined,expected:number)=>actual!==undefined&&Math.abs(actual-expected)<=1e-9*Math.max(1,Math.abs(expected));
+      for(const block of blocks){
+        if(block.kind!=="simulation")continue;
+        const candidates=block.state.filter(state=>block.metrics.some(metric=>metric.formula.trim()===state.id&&metric.unit?.trim().normalize("NFKC")===b.unit));
+        const matchingInputs=block.inputs.filter(input=>input.unit?.trim().normalize("NFKC")===b.unit&&
+          (!facts.defaultRange||(input.defaultValue===facts.defaultRange.defaultValue&&input.min===facts.defaultRange.min&&input.max===facts.defaultRange.max)));
+        if(matchingInputs.length!==1||!candidates.length){
+          mismatches.push({code:"simulation_source_benchmark",message:`Declare one explicitly bound editable input with unit=${b.unit}, and a direct state metric with the same unit so that the user's benchmark trajectories can be verified.`});
+          break;
+        }
+        const input=matchingInputs[0]!;
+        const baseline=runReplySimulation(block);
+        const changed=runReplySimulation(block,{[input.id]:b.inputValue});
+        const appliedInput=changed.ok?changed.frames[0]?.values[input.id]:undefined;
+        const matchingStates=candidates.filter(state=>baseline.ok&&changed.ok&&
+          (facts.startState===undefined||equal(baseline.frames[0]?.values[state.id],facts.startState)&&equal(changed.frames[0]?.values[state.id],facts.startState))&&
+          equal(baseline.frames[b.defaultStep]?.values[state.id],b.defaultResult)&&
+          equal(changed.frames[b.alternativeStep]?.values[state.id],b.alternativeResult));
+        if(!matchingStates.length||!equal(appliedInput,b.inputValue)){
+          const actualDefault=candidates.length===1&&baseline.ok?baseline.frames[b.defaultStep]?.values[candidates[0]!.id]:undefined;
+          const actualChanged=candidates.length===1&&changed.ok?changed.frames[b.alternativeStep]?.values[candidates[0]!.id]:undefined;
+          mismatches.push({code:"simulation_source_benchmark",message:`The same displayed state must satisfy ${facts.startState===undefined?"":`initial=${facts.startState}, `}default after ${b.defaultStep} steps=${b.defaultResult} ${b.unit}, and input=${b.inputValue} after ${b.alternativeStep} steps=${b.alternativeResult} ${b.unit}.`+
+            (synthetic&&candidates.length===1?" actual default="+safeNumber(actualDefault)+", actual result="+safeNumber(actualChanged)+", applied input="+safeNumber(appliedInput):" No matching trajectory.")});
+          break;
+        }
+        if(facts.capacity){
+          const cap=facts.capacity.value;
+          const maximumInput=input.options?.length?Math.max(...input.options.map(option=>option.value)):input.max;
+          const maximum=runReplySimulation(block,{[input.id]:maximumInput});
+          const validCapacity=(run:ReturnType<typeof runReplySimulation>,id:string)=>{
+            if(!run.ok)return false;
+            let reached=false;
+            for(const frame of run.frames){
+              const value=frame.values[id];
+              if(value===undefined||value>cap&&!equal(value,cap)||reached&&!equal(value,cap))return false;
+              if(equal(value,cap))reached=true;
+            }
+            return true;
+          };
+          if(!matchingStates.some(state=>[baseline,changed,maximum].every(run=>validCapacity(run,state.id)))){
+            mismatches.push({code:"simulation_source_capacity",message:`The benchmark-bound state must not exceed ${cap} ${b.unit} and must remain there once reached, including the trajectory at maximum allowed input. Correct the transition formula; do not silently clamp only the visual.`});
+            break;
+          }
+        }
+      }
+    }
+    if(mismatches.length)throw new ReplyDocumentValidationError(mismatches[0]!.code,[
+      ...mismatches.map(item=>item.message), simulationSourceFieldBindings(facts),
+      horizon?.exact!==undefined?`steps=${horizon.exact}`:horizon?.maximum!==undefined?`steps<=${horizon.maximum}`:"",
+    ].filter(Boolean).join(" ").slice(0,800));
   }
   if (requirements.some(r=>r.kind==="comparison") && comparisonCoverageIssue(request,blocks)) throw new ReplyDocumentValidationError("comparison_source_coverage","One comparison table must contain every provided alternative and its source values, including the last option. Preserve alignment. Use one labeled row per option.");
   if (requirements.some(r=>r.kind==="chart") && repeatedSingleView(request,blocks)) throw new ReplyDocumentValidationError("duplicate_presentation_view","Deliver ONE chart for a single dataset; put missing/zero annotations on its points, not in a duplicate chart.");
   const leaves = blocks.flatMap(block => block.kind === "composition" ? block.nodes.flatMap(node => node.kind === "block" ? [node.block] : []) : [block]);
-  function hasLiveBinding(block: import("@better-me/agent-contracts").ReplyUiBlock) {
-    if(block.kind!=="composition")return false;
-    const controls=block.nodes.flatMap(node=>node.kind==="slider"||node.kind==="select"?[node.input]:[]);
-    const formulas=block.nodes.flatMap(node=>node.kind==="metric"?[node.formula]:node.kind==="boundChart"?node.series.flatMap(series=>series.data.map(point=>point.formula)):[]);
-    return controls.some(input=>formulas.some(formula=>replyFormulaVariables(formula).includes(input)));
-  }
+  const compositionChecks=blocks.flatMap(block=>block.kind==="composition"?[{block,check:inspectCompositionInteraction(block)}]:[]);
+  // Program receipts here are Host-sealed only (model draft cannot provide a
+  // receipt). A successful init check alone does not substantiate interaction.
+  const programs=blocks.filter(block=>block.kind==="program");
+  const simulationChecks=blocks.filter(block=>block.kind==="simulation").map(inspectSimulationInteraction);
+  const usablePrograms=programs.filter(block=>block.receipt.interactionChecked&&block.receipt.failedEvents===0);
+  const hasInteractiveSurface = scanInteractiveUiMarkdown(reply.content).some(
+    seg =>
+      (seg.kind === "interactive-html" && seg.closed && validateInteractiveHtmlApp(seg.code).ok),
+  );
+  const hasLiveBinding=(block:import("@better-me/agent-contracts").ReplyUiBlock)=>editable.some(item=>item===block)||usablePrograms.some(item=>item===block)||compositionChecks.some(item=>item.block===block&&item.check.changed&&!item.check.invalid);
   for (const required of requirements) {
+    // A closed, syntactically valid `bm-ui` interactive JSX block or isolated
+    // `bm-html` mini-app satisfies open interactive surface / visualization requests.
+    if (
+      hasInteractiveSurface &&
+      !textNeeds.editor &&
+      !blocks.length &&
+      ["canvas", "composition", "calculator", "chart", "timeline", "comparison"].includes(required.kind)
+    ) {
+      continue;
+    }
+    if(required.kind==="canvas"||required.kind==="composition"){
+      // These are explicitly requested affordances, not topic or business
+      // routing. An open surface may use any suitable working local primitive.
+      const localButtonRequested=/(?:本地|界面上|面板上|两个|一个|一组)(?:操作)?按钮|(?:点击|按下)[^。！？]{0,12}按钮|\blocal buttons?\b/iu.test(request);
+      const geometryRequested=/(?:可?交互(?:式|的)?|互动(?:式|的)?)(?:图形|示意图|图解|图像)|(?:图形|画面|场景|曲线|几何)(?:随[^。！？]{0,16}(?:变|动)|联动)|\binteractive (?:diagram|graphic|illustration)\b/iu.test(request);
+      if(compositionChecks.some(item=>item.check.relationFailed))throw new ReplyDocumentValidationError("requested_surface_relation_failed","The declared geometric relation does not hold for actual projected shapes in a sampled state. Correct geometry and state formulas; do not simply change metric labels.");
+      if(compositionChecks.some(item=>item.check.relationUnobserved))throw new ReplyDocumentValidationError("requested_surface_relation_unobserved","At least one declared geometric relation never had visible operands in the sampled reachable states. Make it observable; hidden shapes cannot certify the relation.");
+      if(programs.some(block=>(block.receipt.failedEvents??0)>0)||compositionChecks.some(item=>item.check.invalid))throw new ReplyDocumentValidationError("requested_surface_invalid_state","A sampled reachable control state produces invalid geometry, formulas, or button updates. Correct the state transition and bound the view over the declared range.");
+      if(localButtonRequested&&!usablePrograms.some(block=>block.receipt.buttonChanged)&&!compositionChecks.some(item=>item.check.buttonChanged)&&!editable.some(block=>block.nodes.some(node=>node.kind==="textInsert"||node.kind==="textReset"||textNeeds.stage&&node.kind==="draftButton")))throw new ReplyDocumentValidationError("requested_surface_control_missing","The requested button must execute a valid local state change that changes a visible result. A no-op update, static drawing or follow-up chat is not that interaction.");
+      if(geometryRequested&&!usablePrograms.some(block=>block.receipt.geometryChanged)&&!compositionChecks.some(item=>item.check.geometryChanged)&&!simulationChecks.some(check=>check.geometryChanged))throw new ReplyDocumentValidationError("requested_surface_geometry_missing","The interactive drawing must actually change visible non-text geometry when a local control changes. A changing numeric caption alone does not satisfy this request.");
+      if(required.kind==="canvas"){
+        const useful=blocks.some(block=>block.kind==="calculator"&&inspectCalculatorInteraction(block)||hasLiveBinding(block)||(block.kind==="composition"&&block.nodes.some(node=>(node.kind==="tabs"||node.kind==="stepper")&&node.children.length>1)));
+        if(!useful&&!simulationChecks.some(check=>check.changed))throw new ReplyDocumentValidationError("requested_presentation_missing","Return a working interactive surface, choosing its form yourself. Supply a visible result connected to a local control, not a static table/chart or prose promise.");
+        continue;
+      }
+    }
     const expectedCount=requestedViewCount(request,required.kind,required.chartType);
     if(expectedCount!==undefined&&expectedCount>1){
       const direct=leaves.filter(b=>b.kind===required.kind&&(!required.chartType||(b.kind==="chart"&&b.chartType===required.chartType))).length;
       const nested=required.kind==="composition"?blocks.filter(hasLiveBinding).length:required.kind==="chart"?blocks.reduce((n,b)=>n+(b.kind==="composition"?b.nodes.filter(node=>node.kind==="boundChart"&&(!required.chartType||node.chartType===required.chartType)).length:0),0):0;
       if(direct+nested!==expectedCount)throw new ReplyDocumentValidationError("requested_presentation_count","Return exactly "+expectedCount+" requested "+(required.chartType??required.kind)+" views, each with its own matching evidence.");
     }
-    const composedCalculator = required.kind === "calculator" && blocks.some(hasLiveBinding);
+    const composedCalculator = required.kind === "calculator" && compositionChecks.some(item=>item.check.changed&&!item.check.invalid);
     const composedChart = required.kind === "chart" && blocks.some(block => block.kind === "composition" &&
       block.nodes.some(node => node.kind === "boundChart" && (!required.chartType || node.chartType === required.chartType)));
     if (!(required.kind === "composition" && blocks.some(hasLiveBinding)) && !composedCalculator && !composedChart && !leaves.some(block => block.kind === required.kind && (!required.chartType || block.kind === "chart" && block.chartType === required.chartType))) {

@@ -1,3 +1,5 @@
+import { recordCommittedUiShadow } from "./ui-capability-shadow.js";
+import { redactTaskPrivateThought } from "../tasks/public-execution-summary.js";
 import { invalidatePendingFacts, redactCareerSources } from "./career-source-access.js";
 import { recordReviewOutcome } from "../memory/usage.js";
 import { updatePractice, type ReadRetests } from "../memory/practice-cues.js";
@@ -92,6 +94,7 @@ export interface AgentTaskKernelOptions {
   ownerId: string;
   directory: string;
   storageMode?: TaskStorageMode;
+  uiCapabilityExperiment?: import("../tasks/ui-capability-observation.js").UiCohortInput["experiment"];
   resolveWritingMemory?: TaskFactoryHost["resolveWritingMemory"];
   correctionMemoryStore?: () => StudioArtifactStore;
   memoryReasoner?: MemoryReasoner;
@@ -188,6 +191,7 @@ export class AgentTaskKernel {
       lifecycle: this.lifecycle, hasWriter: () => Boolean(this.writer), atomic: (fn) => this.atomic(fn),
     });
     const descriptorHost: TaskKindDescriptorHost = {
+      observeUiShadow:(s,receipt)=>recordCommittedUiShadow(path.join(opts.directory,"ui-capability-v1"),opts.ownerId,s,receipt,opts.uiCapabilityExperiment??"real_authorized"),
       ownerId: opts.ownerId, broker: this.broker, images: this.images, taskJournal: this.taskJournal,
       cloudConsents: this.cloudConsents, toolLibrary: this.toolLibrary, lineageBudget: this.lineageBudget,
       lifecycle: this.lifecycle, validateStudioAnalysisOption: opts.validateStudioAnalysis,
@@ -542,6 +546,7 @@ export class AgentTaskKernel {
     }
     const s = await this.taskJournal.read(id);
     if (!s) fail("task_not_found", 404);
+    redactTaskPrivateThought(s.task);
     if (mode === "recover") {
       // Older journals have no dispatch cursors. Keep their checkpoints,
       // without assigning a current generation or restart target to past calls.
@@ -1199,6 +1204,7 @@ export class AgentTaskKernel {
 
   cancelActive(id: string, expectedStartRevision?: number) { return this.lifecycle.cancel(id, expectedStartRevision); }
   invalidateSession(session: string) { return this.lifecycle.invalidateSession(session); }
+  waitForIdle(timeoutMs = 25_000): Promise<boolean> { return this.lifecycle.waitForIdle(timeoutMs); }
   close() { return this.lifecycle.close(); }
   readOutput(id: string, outputId: string) {
     return this.atomic(async () => readTaskOverflowOutput(this.opts.directory, (await this.loadAny(id)).task, outputId));

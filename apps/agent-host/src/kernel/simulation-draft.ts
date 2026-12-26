@@ -9,6 +9,7 @@ export const SimulationDraftSchema=z.object({
   kind:z.literal("simulation"),
   title:z.string().trim().min(1).max(120).optional(),
   steps:SimulationBlockSchema.shape.steps,
+  samplePeriodMs:SimulationBlockSchema.shape.samplePeriodMs,
   assumptions:SimulationBlockSchema.shape.assumptions,
   inputs:SimulationBlockSchema.shape.inputs,
   series:SimulationBlockSchema.shape.series,

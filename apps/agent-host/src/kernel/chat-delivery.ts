@@ -47,7 +47,7 @@ export const ResumeIntentSchema = ChatIntentSchema.extend({
 });
 
 const replyDocumentGuidance = "对比表、普通图表、时间轴、交互计算器属于直接可读的 ReplyDocument（无需用户提交，非 A2UI）。材料足够且无需逐项交付复核时选 对话交互、action=text、count=0、question=''，后续回复用 blocks；图表内数据点数或比较对象数不是独立成品项数。只有用户确实要填写/确认的表单用 a2ui；个人简历证据统计图仍用 visual_artifact。";
-const missingSourceGuidance = "如用户要求调查尚未授权的本地文件，选「索取缺失原始资料」，在 question 提醒用户可用本机模型并从“本轮资料”选择目录，或仅粘贴需要核对的原文。附件或项目摘要不能替代对本地文件的检查。";
+const missingSourceGuidance = "本轮明确排除的来源不是缺失前提，不要据此请求授权或读取；必须用其他来源才可成立时，只询问实际需要的材料。如用户要求调查尚未授权的本地文件，选「索取缺失原始资料」，在 question 提醒用户可用本机模型并从“本轮资料”选择目录，或仅粘贴需要核对的原文。附件或项目摘要不能替代对本地文件的检查。";
 export const intentInstructions = [
   missingSourceGuidance,
   replyDocumentGuidance,

@@ -63,6 +63,8 @@ export type Store<T extends AgentTask = CareerTask> = {
 
 export type AnyStore = Store<AgentTask>;
 export type CareerTaskAccess = { session: string; valid: () => Promise<boolean> };
+import type { SourceFreeNativeReplyCapability } from "./source-free-native-capability.js";
+export type { SourceFreeNativeReplyCapability } from "./source-free-native-capability.js";
 export type CareerTaskRuntime = {
   reasoner: CareerTaskReasoner;
   runtimeFingerprint: string;
@@ -75,6 +77,7 @@ export type CareerTaskRuntime = {
   readLocalChatWindow?: (signal: AbortSignal) => Promise<number | undefined>;
   supportsChatPlanning?: boolean;
   directFreeChatFastPath?: boolean;
+  sourceFreeNativeReply?: SourceFreeNativeReplyCapability;
   investigationTrial?: import("./investigation-method.js").InvestigationTrial;
   accountClosingId?: string;
   /** Pre-dispatch private source egress policy check; throws 403 private_source_egress_denied before any cloud request. */
