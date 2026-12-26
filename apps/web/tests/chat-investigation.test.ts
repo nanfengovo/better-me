@@ -110,7 +110,7 @@ test("authenticated folder grants bind to the current scope without invoking a m
   assert.equal(models, 0);
 });
 
-test("reopened Web client restores the saved turn over authenticated HTTP and projects recovered AG-UI", { timeout: 30_000 }, async t => {
+test("reopened Web client observes without retry and explicitly resumes the saved turn over authenticated HTTP", { timeout: 30_000 }, async t => {
   const directory = await realpath(await mkdtemp(path.join(tmpdir(), "betterme-web-turn-restart-")));
   const source = path.join(directory, "source");
   await mkdir(source);
@@ -206,14 +206,20 @@ test("reopened Web client restores the saved turn over authenticated HTTP and pr
   await launch(true);
   const next = createFreeChatTaskClient({ baseUrl, fetch: fetchOwned, pollMs: 25 });
   const states: { status: string; cursor: number }[] = [];
-  const reading = next.reattach({ ...scope, messageId: id, runtime, onAgUiState: state => states.push(state) });
+  const saved = await next.reattach({ ...scope, messageId: id, runtime, onAgUiState: state => states.push(state) });
+  assert.ok(saved && saved.id === original.id);
+  assert.equal(saved.status, "interrupted");
+  assert.equal(calls, 2);
+  assert.equal(requests.filter(value => /\/(?:resume|recover)$/.test(value)).length, 0);
+  const reading = next.resume({ task: saved, rootScopeKey: scope.rootScopeKey, runtime, onAgUiState: state => states.push(state) });
   await Promise.race([resumeEntered.promise, reading.then(value => { throw Error("recovery did not run: " + value?.error); })]);
   release.resolve();
   const final = await reading;
   assert.equal(final?.id, original.id);
   assert.match(final?.reply?.content ?? "", /借阅上限 7 本/);
   assert.equal(calls, 3);
-  assert.equal(requests.filter(value => value.startsWith("POST ") && value.endsWith("/recover")).length, 1);
+  assert.equal(requests.filter(value => value === "POST /api/v1/agent/tasks/" + original.id + "/resume").length, 1);
+  assert.equal(requests.filter(value => value.endsWith("/recover")).length, 0);
   assert.equal(requests.filter(value => value === "POST /api/v1/agent/tasks").length, 1);
   assert.ok(requests.some(value => value.endsWith("/ag-ui")));
   assert.equal(states.at(-1)?.status, "awaiting_answer");
