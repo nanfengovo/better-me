@@ -127,6 +127,9 @@ test("AG-UI does not concatenate provisional text from separate model attempts",
     assert.notEqual(text[0]?.messageId, text[3]?.messageId);
     assert.equal(text[1]?.delta, "合成第一稿");
     assert.equal(text[4]?.delta, "合成第二稿");
+    const resets = frames(wire).filter(event => event.name === "betterme.task.reply_reset");
+    assert.deepEqual(resets.map(event => event.value), [{ messageId: text[0]?.messageId, reason: "model_failed" }]);
+    assert.ok(wire.indexOf("betterme.task.reply_reset") < wire.indexOf("合成第二稿"));
     assert.doesNotMatch(wire, /private failure reason/);
   });
 });

@@ -116,7 +116,14 @@ export async function attachAgUiObservation(input: {
       return;
     }
     for (const fragment of pending) {
-      if ("finished" in fragment) { await endDraft(); continue; }
+      if ("finished" in fragment) {
+        const previousId = messageId;
+        await endDraft();
+        if (!fragment.ok && previousId) {
+          await send("CUSTOM", { name: "betterme.task.reply_reset", value: { messageId: previousId, reason: "model_failed" } });
+        }
+        continue;
+      }
       if ("authorPreview" in fragment) {
         await send("CUSTOM",{name:"betterme.reply.author_progress",value:{...fragment.authorPreview,sequence:fragment.seq,taskId:threadId}});
         continue;

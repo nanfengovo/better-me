@@ -900,9 +900,9 @@ export class TaskExecutionStreamHub {
       firstSeq,
       oldestSeq: events[0]?.seq ?? firstSeq,
       latestSeq: seq,
-      events: events.flatMap<{ seq: number; text: string } | { seq: number; finished: true } | {seq:number; presentation: {attemptId:string;blockIndex:number;status:string;programCandidateDigest?:string}} | {seq:number;authorPreview:Omit<BmuiStaticPreviewFields,"projection">}>(event => {
+      events: events.flatMap<{ seq: number; text: string } | { seq: number; finished: true; ok: boolean } | {seq:number; presentation: {attemptId:string;blockIndex:number;status:string;programCandidateDigest?:string}} | {seq:number;authorPreview:Omit<BmuiStaticPreviewFields,"projection">}>(event => {
         if (event.type === "text_delta" && event.provisionalProse === true) return [{ seq: event.seq, text: event.text }];
-        if (event.type === "model_finished") return [{ seq: event.seq, finished: true }];
+        if (event.type === "model_finished") return [{ seq: event.seq, finished: true, ok: event.ok }];
         if(event.type==="reply_block_progress")return [{seq:event.seq,presentation:{attemptId:event.attemptId,blockIndex:event.blockIndex,status:event.status,...(event.programCandidateDigest?{programCandidateDigest:event.programCandidateDigest}:{}),...(event.programRegionCount?{programRegionCount:event.programRegionCount}:{})}}];
         if(event.type==="bmui_static_preview"){
           const {type:_type,seq:_seq,timestamp:_timestamp,taskId:_taskId,projection:_projection,...authorPreview}=event;
