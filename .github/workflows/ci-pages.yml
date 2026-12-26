@@ -63,6 +63,8 @@ jobs:
         run: pnpm evals:career
       - run: pnpm test:runtime
       - run: pnpm test:desktop
+      - name: Verify Agent OS natural chat, timing receipts and program motion contracts
+        run: node --import tsx --test --test-concurrency=1 evals/intelligent-ui/natural-chat.test.ts scripts/qa-task-timing-receipt.test.mjs scripts/verify-program-ui-motion-contract.test.mjs scripts/verify-program-ui-motion.test.mjs
 
   quality-unit:
     name: Unit suite (Windows / Edge, ${{ matrix.shard }}/5)
@@ -244,6 +246,14 @@ jobs:
       - name: Start the Linux package with its renderer sandbox enabled
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm desktop:smoke
+      # Both P0 runs use a disposable account and a loopback fixture. Never pass
+      # credentials or connect them to a real model or a live user profile.
+      - name: Verify Agent OS P0 on Windows Edge with a synthetic model
+        if: runner.os == 'Windows'
+        run: node scripts/verify-agent-os-p0.mjs --web
+      - name: Verify Agent OS P0 in packaged BetterMe.exe with a synthetic model
+        if: runner.os == 'Windows'
+        run: node scripts/verify-agent-os-p0.mjs --packaged
       - name: Upload verified installers and checksums
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
