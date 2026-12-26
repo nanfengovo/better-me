@@ -12,6 +12,8 @@ export function nativeToolStatus(item: UnderstandingCapability, t: Translate = c
     not_installed: t("未安装", "Not installed"),
     adapter_missing: t("尚未接入", "Not integrated yet"),
     sandbox_unavailable: t("系统隔离不可用", "System isolation unavailable"),
+    protocol_check_pending: t("正在检查 CLI", "Checking CLI compatibility"),
+    protocol_check_timeout: t("CLI 检查超时", "CLI check timed out"),
     protocol_incompatible: t("CLI 版本不兼容", "CLI version incompatible"),
     managed_policy_unavailable: t("管理策略同步受阻", "Managed policy sync blocked"),
     runtime_terminated: t("隔离启动被系统终止", "Isolated launch terminated by the system"),

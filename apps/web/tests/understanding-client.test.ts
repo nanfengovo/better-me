@@ -3,6 +3,18 @@ import test from "node:test";
 import { createUnderstandingClient, UnderstandingClientError } from "../src/services/understanding-client";
 import { fixtureSession } from "./fixtures/project-understanding";
 
+test("a slow CLI probe survives the capability boundary without hiding other runtimes", async () => {
+  const runtimes = [
+    { id: "opencode", name: "OpenCode", available: true, supported: false, code: "protocol_check_pending" },
+    { id: "gemini-cli", name: "Gemini CLI", available: true, supported: false, code: "protocol_check_timeout" },
+    { id: "codex", name: "Codex", available: true, supported: true, code: "ready" },
+  ];
+  const client = createUnderstandingClient({ fetch: async () => Response.json({ runtimes }) });
+  assert.deepEqual(await client.getCapabilities(), runtimes);
+  const unknown = createUnderstandingClient({ fetch: async () => Response.json({ runtimes: [{ ...runtimes[0], code: "unchecked" }] }) });
+  await assert.rejects(unknown.getCapabilities(), (error: unknown) => error instanceof UnderstandingClientError && error.code === "invalid_response");
+});
+
 test("legacy records retain manual safety controls but cannot execute configured/native reasoning through the old client",async()=>{
   let calls=0;const client=createUnderstandingClient({fetch:async()=>{calls++;return Response.json(fixtureSession());}});
   await client.getSession("understanding_legacy");assert.equal(calls,1);

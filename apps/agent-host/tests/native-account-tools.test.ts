@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import fs from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -16,7 +16,7 @@ import { windowsPowerShellEnvironment } from "./fixtures/windows-powershell.js";
 import { createCareerTaskRuntimeResolver } from "../src/tasks/runtime.js";
 import { ModelUsageMeter } from "../src/tasks/usage-meter.js";
 import { providerJournalFields } from "../src/tasks/provider-observation.js";
-import { careerRuntimeBinding,FreeChatTaskSchema,CareerTaskEventTraceSchema } from "@better-me/agent-contracts";
+import { careerRuntimeBinding,FreeChatTaskSchema,CareerTaskEventTraceSchema,NATIVE_CLI_MODEL_CATALOGS } from "@better-me/agent-contracts";
 import type { AgentRouting } from "../src/routing/service.js";
 import {AgentTaskKernel} from "../src/kernel/service.js";
 import {nativeProtocolIssueReceipt} from "../src/native-tools/dispatch-observation.js";
@@ -279,6 +279,148 @@ test("unavailable states are specific; sandbox failure never enables an unisolat
     await assert.rejects(f.a.authorizeApi("codex", authorization(), lease()), /sandbox_unavailable/);
     assert.equal(f.runner.executions.length, 0);
   } finally { await f.close(); }
+});
+
+async function helpFixture(t: TestContext) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bm-help-refresh-"));
+  const command = path.join(directory, "fixture-cli");
+  await fs.writeFile(command, "");
+  const registry = new RuntimeRegistry({definitions: BUILTIN_RUNTIME_DEFINITIONS
+    .filter(d => d.id === "opencode" || d.id === "gemini-cli")
+    .map(d => ({...d,command,fallbackCommands:[]}))});
+  await registry.discoverExecutables();
+  const runner = new FixtureNativeProcess();
+  const seed = new NativeAccountTools({directory,registry,runner});
+  const service = new NativeAccountTools({directory,registry,runner});
+  t.after(async () => { await seed.close(); await service.close(); await fs.rm(directory,{recursive:true,force:true}); });
+  for (const id of ["opencode","gemini-cli"]) await seed.authorizeApi(id,authorization(),lease());
+  return {directory,runner,service};
+}
+
+test("native help failures block use but a fresh capability/profile read can recover existing authorizations", async t => {
+  const {directory,runner,service} = await helpFixture(t);
+  const original = runner.run.bind(runner);
+  let failure = "timeout", calls = 0;
+  runner.run = async input => {
+    if (!input.args.includes("--help")) return original(input);
+    calls++;
+    if (failure === "incompatible") return "unsupported help";
+    if (failure) throw new NativeToolError(failure);
+    return original(input);
+  };
+  const profiles = await service.listProviderProfiles();
+  for (const state of profiles.filter(p => p.installed)) {
+    assert.match(state.unavailableReason ?? "",/检查超时/);
+    assert.equal(state.supported,false);
+    assert.equal(state.profiles[0]?.status,"unavailable");
+    assert.equal(state.profiles[0]?.authorized,true);
+  }
+  assert.equal(calls,2);
+  assert.ok((await service.capabilities()).every(c => c.code === "protocol_check_timeout" && !c.supported && c.authorized));
+  await assert.rejects(service.reasoner("gemini-cli",lease()),/protocol_check_timeout/);
+  failure = "runtime_terminated";
+  const blocked = await service.capabilities();
+  assert.ok(blocked.every(c => c.code === "runtime_terminated" && !c.supported && c.authorized));
+  failure = "incompatible";
+  await assert.rejects(service.reasoner("opencode",lease()),/protocol_incompatible/);
+  assert.equal(runner.executions.length,0);
+  failure = "";
+  const refreshed = await service.listProviderProfiles();
+  for (const state of refreshed.filter(p => p.installed)) {
+    assert.equal(state.supported,true);
+    assert.equal(state.profiles[0]?.status,"needs_verification");
+  }
+  const afterRecovery = calls;
+  assert.ok((await service.capabilities()).every(c => c.code === "needs_verification" && c.supported));
+  assert.equal(calls,afterRecovery,"successful checks remain cached for this executable");
+  assert.equal((await fs.readdir(directory)).filter(file => file.startsWith("probe-")).length,0);
+});
+
+test("native help uses one read deadline across isolation and both providers; refresh joins outstanding checks", async t => {
+  const {runner,service} = await helpFixture(t);
+  const original = runner.run.bind(runner);
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const calls: Array<{hosts:string[];timeoutMs?:number}> = [];
+  t.mock.timers.enable({apis:["Date","setTimeout"],now:Date.now()});
+  runner.isolation = async () => { t.mock.timers.tick(6_000); return true; };
+  runner.run = async input => {
+    calls.push({hosts:input.hosts,timeoutMs:input.timeoutMs});
+    if (calls.length === 2) entered.resolve();
+    input.signal?.addEventListener("abort",() => release.resolve(),{once:true});
+    await release.promise;
+    return original(input);
+  };
+  const list = service.capabilities();
+  await entered.promise;
+  t.mock.timers.tick(4_000);
+  const pending = await list;
+  assert.deepEqual(calls,[{hosts:[],timeoutMs:60_000},{hosts:[],timeoutMs:60_000}]);
+  assert.ok(pending.every(c => c.code === "protocol_check_pending" && !c.supported && c.authorized));
+  runner.isolation = async () => true;
+  const refreshed = service.capabilities();
+  release.resolve();
+  assert.ok((await refreshed).every(c => c.code === "needs_verification" && c.supported));
+  assert.equal(calls.length,2);
+  assert.equal(runner.executions.length,0);
+});
+
+test("native help stays blocked while isolation is pending and shutdown reaps background checks", async t => {
+  const {directory,runner,service} = await helpFixture(t);
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const isolating = Promise.withResolvers<void>(), isolated = Promise.withResolvers<boolean>();
+  runner.isolation = async () => { isolating.resolve(); return isolated.promise; };
+  const blocked = assert.rejects(service.reasoner("opencode",lease()),/protocol_check_pending/);
+  await isolating.promise;
+  t.mock.timers.tick(10_000);
+  await blocked;
+  isolated.resolve(true);
+  const entered = Promise.withResolvers<void>();
+  let calls = 0, aborted = 0;
+  runner.run = async input => {
+    if (++calls === 2) entered.resolve();
+    await new Promise<void>(resolve => input.signal?.addEventListener("abort",() => { aborted++; resolve(); },{once:true}));
+    throw new NativeToolError("cancelled");
+  };
+  const list = service.listProviderProfiles();
+  await entered.promise;
+  t.mock.timers.tick(10_000);
+  for (const state of (await list).filter(p => p.installed)) {
+    assert.match(state.unavailableReason ?? "",/正在检查/);
+    assert.equal(state.profiles[0]?.status,"unavailable");
+    assert.equal(state.profiles[0]?.authorized,true);
+  }
+  await service.close();
+  assert.equal(aborted,2);
+  assert.equal((await fs.readdir(directory)).filter(file => file.startsWith("probe-")).length,0);
+});
+
+test("native help gates executable model discovery while keeping installed fallback catalogs", {skip:process.platform === "win32"}, async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "bm-help-discovery-"));
+  const command = path.join(directory,"synthetic-claude");
+  const marker = command + ".called";
+  // Only discovery can launch this synthetic binary. Protocol checks use the
+  // fixture runner. A positive control below proves the marker is observable.
+  await fs.writeFile(command, "#!/bin/sh\nprintf '%s' \"$1\" > \"$0.called\"\nprintf \"%s\\n\" \"--model 'opus'\"\n",{mode:0o700});
+  const registry = new RuntimeRegistry({definitions:BUILTIN_RUNTIME_DEFINITIONS
+    .filter(d => d.id === "claude-code").map(d => ({...d,command,fallbackCommands:[]}))});
+  await registry.discoverExecutables();
+  const runner = new FixtureNativeProcess();
+  const service = new NativeAccountTools({directory,registry,runner});
+  t.after(async () => { await service.close(); await fs.rm(directory,{recursive:true,force:true}); });
+  const original = runner.run.bind(runner);
+  runner.run = async () => { throw new NativeToolError("timeout"); };
+  for (const isolated of [false,true]) {
+    runner.isolated = isolated;
+    const list = await service.listProviderProfiles();
+    const blocked = list.find(state => state.providerId === "claude-code");
+    assert.equal(blocked?.supported,false);
+    assert.deepEqual(blocked?.models,NATIVE_CLI_MODEL_CATALOGS["claude-code"]);
+    assert.equal(list.find(state => state.providerId === "codex")?.models,undefined);
+    await assert.rejects(fs.access(marker),{code:"ENOENT"});
+  }
+  runner.run = original;
+  assert.equal((await service.providerProfilesState("claude-code")).supported,true);
+  assert.equal(await fs.readFile(marker,"utf8"),"--help");
 });
 
 test("managed policy and OS termination are typed blockers, not missing authorization or ordinary version mismatch", async () => {

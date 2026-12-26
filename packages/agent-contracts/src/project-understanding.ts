@@ -234,9 +234,15 @@ export type UnderstandingSession = {
   confirmation?: { revision: number; summaryHash: string; confirmedAt: string };
   error?: { code: string; message: string; recoverable: boolean };
 };
+export const UnderstandingCapabilityCodeSchema = z.enum([
+  "ready", "needs_authorization", "needs_verification", "authorization_pending",
+  "not_installed", "adapter_missing", "sandbox_unavailable",
+  "protocol_check_pending", "protocol_check_timeout", "protocol_incompatible",
+  "managed_policy_unavailable", "runtime_terminated",
+]);
 export type UnderstandingCapability = {
   id: string; name: string; available: boolean; supported: boolean; reason?: string;
-  code?: "ready" | "needs_authorization" | "needs_verification" | "authorization_pending" | "not_installed" | "adapter_missing" | "sandbox_unavailable" | "protocol_incompatible" | "managed_policy_unavailable" | "runtime_terminated";
+  code?: z.infer<typeof UnderstandingCapabilityCodeSchema>;
   authMethods?: ("device" | "browser" | "api-key")[]; authorized?: boolean; model?: string; verifiedAt?: string; authorizationMode?: "native" | "api-key";
 };
 

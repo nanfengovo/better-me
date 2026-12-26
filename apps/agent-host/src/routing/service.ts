@@ -34,7 +34,7 @@ export {
 export class RoutingError extends NativeToolError {
   constructor(code: string, readonly trace?: AgentRoutingTrace, status = 409) { super(code, status); }
 }
-const safeCodes = new Set(["not_installed", "adapter_missing", "sandbox_unavailable", "protocol_incompatible", "managed_policy_unavailable", "runtime_terminated", "authorization_required"]);
+const safeCodes = new Set(["not_installed", "adapter_missing", "sandbox_unavailable", "protocol_check_pending", "protocol_check_timeout", "protocol_incompatible", "managed_policy_unavailable", "runtime_terminated", "authorization_required"]);
 type Pin = { current?: { id: string; reasoner: UnderstandingReasoner } };
 type ResultFence = { controller: AbortController; releases: (() => void)[] };
 

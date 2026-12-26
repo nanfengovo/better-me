@@ -96,7 +96,28 @@ type Pending = {
 const MAX_PROFILES = 16;
 const DEFAULT_PROFILE_CREATED_AT = "2026-01-01T00:00:00.000Z";
 const supportedIds = new Set<string>(NativeId.options);
-type ProtocolProbeResult = "passed" | "protocol_incompatible" | "managed_policy_unavailable" | "runtime_terminated";
+type ProtocolProbeResult = "passed" | "protocol_incompatible" | "managed_policy_unavailable" | "runtime_terminated" | "protocol_check_timeout";
+type ProbeIsolation = boolean | "protocol_check_pending";
+// A single deadline covers isolation plus all CLI checks in a list request.
+// The Web client waits 15s. A slow, offline startup can finish after the
+// response, but cannot grant permission until a later read observes success.
+const PROTOCOL_READ_BUDGET_MS = 10_000;
+async function withinProbeBudget<T>(work: Promise<T>, deadline: number): Promise<T | "protocol_check_pending"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<"protocol_check_pending">(resolve => {
+      timer = setTimeout(() => resolve("protocol_check_pending"), Math.max(0,deadline - Date.now()));
+    })]);
+  } finally { clearTimeout(timer); }
+}
+const protocolReasons = {
+  sandbox_unavailable: "操作系统强制隔离未通过检查；不会降级为普通进程运行。当前仅支持已验证的 macOS 沙箱。",
+  protocol_check_pending: "正在检查本机 CLI 的隔离启动和必需参数。完成前暂不可用，请稍后刷新。",
+  protocol_check_timeout: "本机 CLI 的隔离启动检查超时。请稍后刷新以重新检查。",
+  managed_policy_unavailable: "已安装，但当前 Codex 在强制隔离中无法完成 macOS 管理策略同步。未跳过管理员策略，也未发送资料；需要兼容的 CLI 版本或受支持的系统配置。",
+  runtime_terminated: "已安装，但此 CLI 在隔离启动时被操作系统终止。请稍后刷新以重新检查。",
+  protocol_incompatible: "当前 CLI 版本缺少受控运行参数，或隔离环境中的协议检查失败。",
+};
 const MAX_SHARED_PROTOCOL_PROBES = 64;
 const sharedDefaultRunnerProbes = new Map<string, Promise<ProtocolProbeResult>>();
 
@@ -127,6 +148,7 @@ export class NativeAccountTools {
   private readonly runner: NativeProcessRunner;
   private readonly usesDefaultRunner: boolean;
   private probes = new Map<string, Promise<ProtocolProbeResult>>();
+  private readonly activeProbes = new Map<Promise<ProtocolProbeResult>, AbortController>();
   private generation = new Map<string, string>();
   private pending?: Pending;
   private active = new Map<string, Set<AbortController>>();
@@ -301,12 +323,21 @@ export class NativeAccountTools {
     }
   }
 
-  private async checkProtocol(id: NativeId, command: string) {
+  private async checkProtocol(id: NativeId, command: string, isolated: ProbeIsolation, deadline: number):
+    Promise<ProtocolProbeResult | "protocol_check_pending" | "sandbox_unavailable"> {
+    if (isolated === "protocol_check_pending") return isolated;
+    if (!isolated) return "sandbox_unavailable" as const;
+    return withinProbeBudget(this.probeProtocol(id,command),deadline);
+  }
+
+  private async probeProtocol(id: NativeId, command: string) {
     const stat = await fs.stat(command).catch(() => undefined);
+    if (this.closed) throw new NativeToolError("cancelled",409);
     const key = `${id}:${command}:${stat?.mtimeMs}:${stat?.size}`;
     const cache = this.usesDefaultRunner ? sharedDefaultRunnerProbes : this.probes;
     let probe = cache.get(key);
     if (!probe) {
+      const controller = new AbortController();
       probe = (async (): Promise<ProtocolProbeResult> => {
         await privateDirectory(this.options.directory);
         const directory = await fs.mkdtemp(path.join(this.options.directory, "probe-"));
@@ -316,8 +347,10 @@ export class NativeAccountTools {
             args: nativeDefaults[id].help,
             directory,
             hosts: [],
-            timeoutMs: 15_000,
+            signal: controller.signal,
+            timeoutMs: id === "opencode" || id === "gemini-cli" ? 60_000 : 15_000,
           });
+          controller.signal.throwIfAborted();
           if (!nativeDefaults[id].flags.every((flag) => help.includes(flag))) return "protocol_incompatible";
           if (id === "codex") {
             // --help and debug prompt-input do not exercise mandatory policy
@@ -335,7 +368,6 @@ export class NativeAccountTools {
               },
               directory,
             );
-            const controller = new AbortController();
             let initialized = false,
               buffer = "";
             try {
@@ -366,6 +398,7 @@ export class NativeAccountTools {
           }
           return "passed";
         } catch (error) {
+          if (error instanceof NativeToolError && error.code === "timeout") return "protocol_check_timeout";
           return error instanceof NativeToolError &&
             (error.code === "managed_policy_unavailable" || error.code === "runtime_terminated")
             ? error.code
@@ -379,12 +412,22 @@ export class NativeAccountTools {
         if (oldestKey !== undefined) cache.delete(oldestKey);
       }
       cache.set(key, probe);
+      // Coalesce in-flight calls and cache successful checks only. A failed
+      // process (including a rejected setup/cleanup) must be retried on refresh.
+      const current = probe;
+      this.activeProbes.set(current,controller);
+      const settled = (result?: ProtocolProbeResult) => {
+        this.activeProbes.delete(current);
+        if (result !== "passed" && cache.get(key) === current) cache.delete(key);
+      };
+      void current.then(settled, () => settled());
     }
     return probe;
   }
 
   async capabilities(): Promise<NativeCapability[]> {
-    const isolated = await this.runner.isolation();
+    const deadline = Date.now() + PROTOCOL_READ_BUDGET_MS;
+    const isolated = await withinProbeBudget(this.runner.isolation(),deadline);
     return Promise.all(
       this.options.registry.list().map(async (runtime) => {
         if (runtime.id === "antigravity" && this.options.antigravity) {
@@ -467,26 +510,10 @@ export class NativeAccountTools {
             reason: "已安装，但尚无经过验证的账号隔离适配。",
           };
         }
-        if (!isolated) {
-          return {
-            ...base,
-            code: "sandbox_unavailable" as const,
-            reason: "操作系统强制隔离未通过检查；不会降级为普通进程运行。当前仅支持已验证的 macOS 沙箱。",
-          };
-        }
         const id = NativeId.parse(runtime.id);
-        const protocol = await this.checkProtocol(id, runtime.resolvedCommand);
+        const protocol = await this.checkProtocol(id, runtime.resolvedCommand,isolated,deadline);
         if (protocol !== "passed") {
-          return {
-            ...base,
-            code: protocol,
-            reason:
-              protocol === "managed_policy_unavailable"
-                ? "已安装，但当前 Codex 在强制隔离中无法完成 macOS 管理策略同步。未跳过管理员策略，也未发送资料；需要兼容的 CLI 版本或受支持的系统配置。"
-                : protocol === "runtime_terminated"
-                  ? "已安装，但此 CLI 在隔离启动时被操作系统终止；不是未登录。未开放额外系统权限或降级运行，需要处理版本兼容。"
-                  : "当前 CLI 版本缺少受控运行参数，或隔离环境中的协议检查失败。",
-          };
+          return { ...base, code: protocol, reason: protocolReasons[protocol] };
         }
         if (
           id === (this.pending?.runtime ?? "codex") &&
@@ -525,7 +552,8 @@ export class NativeAccountTools {
 
   private async buildProviderProfilesState(
     id: NativeId,
-    isolated: boolean,
+    isolated: ProbeIsolation,
+    deadline: number,
   ): Promise<NativeProviderProfilesState> {
     const runtime = this.options.registry.get(id);
     const installed = runtime?.status === "available" && Boolean(runtime.resolvedCommand);
@@ -534,25 +562,20 @@ export class NativeAccountTools {
 
     if (!installed || !runtime?.resolvedCommand) {
       unavailableReason = "未找到本机可执行文件；不会自动安装。";
-    } else if (!isolated) {
-      unavailableReason = "操作系统强制隔离未通过检查；不会降级为普通进程运行。";
     } else {
-      const protocol = await this.checkProtocol(id, runtime.resolvedCommand);
+      const protocol = await this.checkProtocol(id, runtime.resolvedCommand,isolated,deadline);
       if (protocol === "passed") {
         supported = true;
       } else {
-        unavailableReason =
-          protocol === "managed_policy_unavailable"
-            ? "当前 Codex 在强制隔离中无法完成 macOS 管理策略同步。"
-            : protocol === "runtime_terminated"
-              ? "此 CLI 在隔离启动时被操作系统终止。"
-              : "当前 CLI 版本缺少受控运行参数，或隔离环境中的协议检查失败。";
+        unavailableReason = protocolReasons[protocol];
       }
     }
 
     const [models, { manifest }] = await Promise.all([
+      // Live model discovery may spawn an extra CLI. Until both checks pass,
+      // use only the built-in catalog for installed providers.
       installed && runtime?.resolvedCommand
-        ? discoverNativeCliModels(id, runtime.resolvedCommand)
+        ? discoverNativeCliModels(id, supported ? runtime.resolvedCommand : undefined)
         : Promise.resolve(undefined),
       this.readManifest(id),
     ]);
@@ -610,16 +633,18 @@ export class NativeAccountTools {
   }
 
   async listProviderProfiles(): Promise<NativeProviderProfilesState[]> {
-    const isolated = await this.runner.isolation();
+    const deadline = Date.now() + PROTOCOL_READ_BUDGET_MS;
+    const isolated = await withinProbeBudget(this.runner.isolation(),deadline);
     return Promise.all(
-      NATIVE_PROVIDER_IDS.map((id) => this.buildProviderProfilesState(id, isolated)),
+      NATIVE_PROVIDER_IDS.map((id) => this.buildProviderProfilesState(id, isolated,deadline)),
     );
   }
 
   async providerProfilesState(idValue: string): Promise<NativeProviderProfilesState> {
     const id = NativeId.parse(idValue);
-    const isolated = await this.runner.isolation();
-    return this.buildProviderProfilesState(id, isolated);
+    const deadline = Date.now() + PROTOCOL_READ_BUDGET_MS;
+    const isolated = await withinProbeBudget(this.runner.isolation(),deadline);
+    return this.buildProviderProfilesState(id, isolated,deadline);
   }
 
   async createProfile(
@@ -736,6 +761,8 @@ export class NativeAccountTools {
         "adapter_missing",
         "sandbox_unavailable",
         "protocol_incompatible",
+        "protocol_check_pending",
+        "protocol_check_timeout",
         "managed_policy_unavailable",
         "runtime_terminated",
       ].includes(capability.code)
@@ -1605,6 +1632,7 @@ export class NativeAccountTools {
 
   async close(): Promise<void> {
     this.closed = true;
+    for (const controller of this.activeProbes.values()) controller.abort();
     await this.options.localTools?.close().catch(()=>undefined);
     if (this.pending) {
       this.pending.controller.abort();
@@ -1620,6 +1648,6 @@ export class NativeAccountTools {
     this.turns.clear();
     await this.changes;
     await this.queue;
-    await Promise.allSettled(this.execution.values());
+    await Promise.allSettled([...this.execution.values(), ...this.activeProbes.keys()]);
   }
 }

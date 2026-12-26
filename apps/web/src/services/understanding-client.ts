@@ -1,6 +1,6 @@
 import type { LlmConfig } from "@better-me/core";
 import {
-  UnderstandingCreateSchema, UnderstandingSessionSchema, type RecordProjectFactInput,
+  UnderstandingCapabilityCodeSchema, UnderstandingCreateSchema, UnderstandingSessionSchema, type RecordProjectFactInput,
   type AntigravityEffortLevel, type AntigravityPermissionMode, type AntigravityProfileId, type NativeProviderId,
   type UnderstandingCapability, type UnderstandingSession, type UnderstandingTurnInput, type CareerRuntimeBinding, type RemoteGrantRequest,
 } from "@better-me/agent-contracts";
@@ -14,7 +14,7 @@ import { listModelProfiles, type ModelProfile } from "./model-profiles-client";
 
 const SessionResponse = UnderstandingSessionSchema;
 const CapabilitiesResponse = z.object({ runtimes: z.array(z.object({ id: z.string(), name: z.string(), available: z.boolean(), supported: z.boolean(), reason: z.string().optional(),
-  code: z.enum(["ready", "needs_authorization", "needs_verification", "authorization_pending", "not_installed", "adapter_missing", "sandbox_unavailable", "protocol_incompatible", "managed_policy_unavailable", "runtime_terminated"]).optional(),
+  code: UnderstandingCapabilityCodeSchema.optional(),
   authMethods: z.array(z.enum(["device", "browser", "api-key"])).optional(), authorized: z.boolean().optional(), model: z.string().optional(), verifiedAt: z.string().optional(), authorizationMode: z.enum(["native", "api-key"]).optional(),
 })) });
 const NativeLoginResponse = z.object({ state: z.enum(["pending", "complete", "failed"]),
@@ -130,6 +130,8 @@ export function createUnderstandingClient(options: { baseUrl?: string; fetch?: t
         authorization_required: "所选工具尚未获得本 BetterMe 账号授权，请在模型与工具中连接。",
         sandbox_unavailable: "操作系统强制隔离未通过检查，工具没有启动，也不会降级运行。",
         protocol_incompatible: "当前 CLI 版本未通过受控协议检查，未启动工具。",
+        protocol_check_pending: "正在检查 CLI，请稍后刷新工具能力。",
+        protocol_check_timeout: "CLI 检查超时，请刷新工具能力后重试。",
         managed_policy_unavailable: "Codex 在隔离中无法同步 macOS 管理策略。未忽略管理员限制，需要兼容版本或系统支持。",
         runtime_terminated: "CLI 在隔离启动时被系统终止；不是未登录，未取消隔离重试。",
         authorization_changed: "本账号的工具授权已变化，本轮没有继续执行。",

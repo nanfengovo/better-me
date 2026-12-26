@@ -16,7 +16,7 @@ import "./native-tool-connections.css";
 
 function resolveBadgeTone(item: UnderstandingCapability): "ready" | "pending" | "muted" {
   if (item.code === "ready" || (item.available && item.supported && item.authorized)) return "ready";
-  if (item.available && ["needs_authorization", "needs_verification", "authorization_pending"].includes(item.code ?? "")) return "pending";
+  if (item.available && ["needs_authorization", "needs_verification", "authorization_pending", "protocol_check_pending"].includes(item.code ?? "")) return "pending";
   return "muted";
 }
 
@@ -275,7 +275,7 @@ export function NativeToolConnections({ items, client, acpClient = defaultAntigr
   return <div className="native-tool-connections" aria-label={t("本账号工具授权", "Tool authorization for this account")}>
     <p>{t("授权只属于当前 BetterMe 账号。不会读取、复制或退出电脑上已有的 CLI 登录；工具登录与本轮资料授权分开。", "Authorization belongs only to the current BetterMe account. Existing CLI sign-ins on this computer are never read, copied or signed out; tool sign-in is separate from per-run material authorization.")}</p>
     <ul>{items.map(item => {
-      const connectable = item.available && item.authMethods?.length && !["sandbox_unavailable", "protocol_incompatible", "adapter_missing", "managed_policy_unavailable", "runtime_terminated"].includes(item.code ?? "");
+      const connectable = item.available && !!item.authMethods?.length && !["sandbox_unavailable", "protocol_incompatible", "protocol_check_pending", "protocol_check_timeout", "adapter_missing", "managed_policy_unavailable", "runtime_terminated"].includes(item.code ?? "");
       return <li key={item.id} data-state={item.code ?? "legacy"}>
         <div className="native-tool-heading">
           <div className="native-tool-identity">
@@ -513,7 +513,7 @@ export function NativeToolConnections({ items, client, acpClient = defaultAntigr
           }, item.id)}>{t("撤销本账号授权", "Revoke authorization for this account")}</button>}
         </div>}
         {pendingRuntimeId === item.id && login && renderPendingNativeLogin(login, item.id)}
-        {form === item.id && <form className="native-tool-form" onSubmit={event => {
+        {connectable && form === item.id && <form className="native-tool-form" onSubmit={event => {
           event.preventDefault(); if (!consent || !client.authorizeNative) return;
           if(savedProfileId&&(!selectedSaved?.revision||!selectedTarget))return;
           const input:NativeApiAuthorization = selectedSaved?.revision&&selectedTarget

@@ -61,6 +61,24 @@ test("all unavailable reasons have distinct labels; rendering does not initiate 
   assert.equal(new Set(codes.map(code => nativeToolStatus({ ...items[0]!, code }))).size, codes.length);
   assert.match(dom.document.body.textContent!, /待本账号授权/); assert.match(dom.document.body.textContent!, /未安装/);
 });
+test("slow CLI startup is distinct from incompatibility and cannot initiate authorization", async () => {
+  const f = fixture();
+  const pending = { ...items[1]!, code: "protocol_check_pending", supported: false, reason: undefined } as const;
+  const timeout = { ...items[0]!, code: "protocol_check_timeout", supported: false, reason: undefined } as const;
+  await render(f, "alice", [pending, timeout]);
+  assert.match(dom.document.body.textContent!, /正在检查 CLI/);
+  assert.match(dom.document.body.textContent!, /CLI 检查超时/);
+  assert.doesNotMatch(dom.document.body.textContent!, /不兼容|独立 API 授权|为本账号登录/);
+  assert.match(nativeToolStatus(pending, (_zh, en) => en), /Checking/);
+  assert.match(nativeToolStatus(timeout, (_zh, en) => en), /timed out/);
+  await render(f, "alice", [items[1]!]);
+  assert.ok(button("独立 API 授权"));
+  await flush(() => button("独立 API 授权").click());
+  assert.ok(dom.document.querySelector("form.native-tool-form"));
+  await render(f, "alice", [pending]);
+  assert.equal(dom.document.querySelector("form.native-tool-form"), null);
+  assert.equal(f.loginStarts + f.saved.length + f.disconnected.length, 0);
+});
 test("F21: English UI shows no Chinese in tool status, actions or the API form", async () => {
   const codes = ["ready", "needs_authorization", "needs_verification", "authorization_pending", "not_installed", "adapter_missing", "sandbox_unavailable", "protocol_incompatible", "managed_policy_unavailable", "runtime_terminated"] as const;
   const translate = (_zh: string, en: string) => en;
