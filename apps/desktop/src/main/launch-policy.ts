@@ -22,6 +22,22 @@ export function validateSmokeProfile(input: string): string {
   return profile;
 }
 
+/** The interactive probe uses the bundled workspace and runtime, never a
+ * caller-selected Web server, existing profile or production service. */
+export function packagedSmokeLaunch(command: {
+  hasSwitch(name: string): boolean;
+  getSwitchValue(name: string): string;
+}) {
+  const smoke = command.hasSwitch("betterme-smoke-test");
+  const interactive = command.hasSwitch("betterme-smoke-interactive");
+  if (interactive && (!smoke || ["betterme-smoke-background", "mirror-preflight", "mirror-permissions"]
+    .some(name => command.hasSwitch(name)))) {
+    throw new Error("Interactive smoke test requires a dedicated smoke launch.");
+  }
+  if (!smoke) return;
+  return { profile: validateSmokeProfile(command.getSwitchValue("betterme-smoke-profile")), interactive };
+}
+
 export function externalUrl(input: unknown): string | undefined {
   if (typeof input !== "string" || input.length > 4096) return;
   try {

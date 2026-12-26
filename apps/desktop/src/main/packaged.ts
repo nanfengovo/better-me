@@ -7,7 +7,7 @@ import path from "node:path";
 import { createMainWindow, setupNativeMenu } from "./window.js";
 import { registerAgentCompanion } from "./agent-companion-window.js";
 import { clearStarHud, closeStarHudWindow, getStarHudState, isStarHudSender, syncStarHud, toggleStarHud } from "./hud-window.js";
-import { desktopRuntimePorts, externalUrl, validateSmokeProfile } from "./launch-policy.js";
+import { desktopRuntimePorts, externalUrl, packagedSmokeLaunch } from "./launch-policy.js";
 import { exportWindowToPdf } from "./pdf-export.js";
 import { createElectronCredentialEncryption } from "./credential-encryption.js";
 import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
@@ -27,13 +27,14 @@ export function sanitizePackagedRuntimeEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS
 }
 
 export function startPackagedApp() {
-  const smoke = app.commandLine.hasSwitch("betterme-smoke-test");
+  let launch: ReturnType<typeof packagedSmokeLaunch>;
+  try { launch = packagedSmokeLaunch(app.commandLine); }
+  catch (error) { console.error("Smoke profile rejected:", String(error)); app.exit(1); return; }
+  const smoke = Boolean(launch), interactive = launch?.interactive === true;
   const product = app.getName();
   const [workspacePort] = desktopRuntimePorts(product);
-  if (smoke) {
-    try { app.setPath("userData", validateSmokeProfile(app.commandLine.getSwitchValue("betterme-smoke-profile"))); }
-    catch (error) { console.error("Smoke profile rejected:", String(error)); app.exit(1); return; }
-  }
+  if (launch) app.setPath("userData", launch.profile);
+  if (interactive && process.platform === "darwin") app.setActivationPolicy("prohibited");
   const userData = app.getPath("userData");
   const trace = (phase: string) => { if (smoke) appendFileSync(path.join(userData, "smoke-phases.txt"), phase + "\n", { mode: 0o600 }); };
   trace("profile-validated");
@@ -111,6 +112,8 @@ export function startPackagedApp() {
   async function runtime() {
     trace("runtime-spawn");
     const environment = sanitizePackagedRuntimeEnv(process.env);
+    environment.BETTERME_DESKTOP_INTERACTIVE_SMOKE = interactive ? "1" : "0";
+    if (interactive) delete environment.BETTERME_DESKTOP_WEB_ROOT;
     child = spawn(process.execPath, [path.join(app.getAppPath(), "dist/runtime/server.mjs")], {
       cwd: resources, env: { ...environment, ELECTRON_RUN_AS_NODE: "1", NODE_ENV: "production", BETTERME_DESKTOP_PRODUCT: product, BETTERME_DESKTOP_DATA: path.join(userData, "runtime"), BETTERME_DESKTOP_SMOKE: smoke ? "1" : "0", BETTERME_RECRUITMENT_WINDOW_TOKEN: recruitmentWindowToken }, stdio: ["ignore", "pipe", "pipe", "ipc"], windowsHide: true,
     });
@@ -236,7 +239,7 @@ export function startPackagedApp() {
   }
 
   async function open(verifySmoke = true) {
-    if (window) { window.show(); window.focus(); return; }
+    if (window) { if (!interactive) { window.show(); window.focus(); } return; }
     backgroundRequested = false;
     backgroundTray?.destroy();
     backgroundTray = undefined;
@@ -248,16 +251,17 @@ export function startPackagedApp() {
       initialRuntimeBoot = undefined;
     }
     trace("window-create");
-    setupNativeMenu(openOrToggleHud, () => { companion.reveal(); if (!window) void bootstrap(); }, continueInBackground);
+    if (!interactive) setupNativeMenu(openOrToggleHud, () => { companion.reveal(); if (!window) void bootstrap(); }, continueInBackground);
     const workspaceUrl = ready!.origin + "/?workspace=resume";
     window = createMainWindow({
       preloadPath,
       workspaceUrl,
       restrictOrigin: true,
+      backgroundQa: interactive,
       iconPath: path.join(resources, "icon.png"),
       onMirrorWindowDisarmOrClose: () => iphoneMirror.stopRemoteControl(),
     });
-    companion.attach(window, workspaceUrl);
+    if (!interactive) companion.attach(window, workspaceUrl);
     window.on("closed", () => { iphoneMirror.stopRemoteControl(); closeStarHudWindow(); window = null; });
     if (smoke && verifySmoke) {
       const current = window;
@@ -329,6 +333,12 @@ export function startPackagedApp() {
         } } : {}),
       };
       writeFileSync(path.join(userData, "smoke-result.json"), JSON.stringify(state, null, 2), { flag: "wx", mode: 0o600 });
+      if (interactive) {
+        // A crashed external test driver must not leave the isolated runtime behind.
+        setTimeout(() => app.quit(), 15 * 60_000).unref();
+        trace("interactive-ready");
+        return;
+      }
       app.quit();
     }
   }
@@ -361,13 +371,13 @@ export function startPackagedApp() {
       next({ requestHeaders: headers });
     });
     try {
-      globalShortcut?.register?.("CommandOrControl+Shift+H", openOrToggleHud);
+      if (!interactive) globalShortcut?.register?.("CommandOrControl+Shift+H", openOrToggleHud);
     } catch { /* Menu accelerator remains active if OS shortcut registration is unavailable. */ }
     trace("app-ready");
     return bootstrap();
   });
-  app.on("activate", () => { if (!quitting) void bootstrap(); });
-  app.on("second-instance", () => { if (!quitting) void bootstrap(); });
+  app.on("activate", () => { if (!interactive && !quitting) void bootstrap(); });
+  app.on("second-instance", () => { if (!interactive && !quitting) void bootstrap(); });
   app.on("window-all-closed", () => {
     iphoneMirror.stopRemoteControl();
     closeStarHudWindow();

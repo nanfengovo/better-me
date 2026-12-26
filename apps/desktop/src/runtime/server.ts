@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { startLocalJobService } from "../../../job-service/src/lifecycle.js";
 import { createAgentServer } from "../../../agent-host/src/server.js";
 import { BUILTIN_RUNTIME_DEFINITIONS } from "../../../agent-host/src/runtime/registry.js";
-import { createIpcCredentialEncryption } from "../../../agent-host/src/chatgpt/credential-encryption.js";
+import { createIpcCredentialEncryption, createTestCredentialEncryption } from "../../../agent-host/src/chatgpt/credential-encryption.js";
 import { createCheckpointer } from "../../../agent-host/src/checkpointer.js";
 import { loadIdentityDeployment } from "../../../agent-host/src/identity/deployment.js";
 import {
@@ -86,6 +86,7 @@ async function startPackagedDesktopRuntime() {
   if (!process.send || !process.env.BETTERME_DESKTOP_DATA) throw new Error("Desktop runtime requires its owning application and a private data directory.");
   const data = resolve(process.env.BETTERME_DESKTOP_DATA);
   const smoke = process.env.BETTERME_DESKTOP_SMOKE === "1";
+  const interactiveSmoke = smoke && process.env.BETTERME_DESKTOP_INTERACTIVE_SMOKE === "1";
   const recruitmentWindowToken = process.env.BETTERME_RECRUITMENT_WINDOW_TOKEN;
   delete process.env.BETTERME_RECRUITMENT_WINDOW_TOKEN;
   // The production origin must remain stable across restarts: browser storage is
@@ -180,7 +181,9 @@ async function startPackagedDesktopRuntime() {
     if (stopping) throw new Error("Desktop runtime shutdown during startup.");
     const agent = createAgentServer({ careerOperator, careerVerifiedJobResolver: createLoopbackVerifiedJobResolver({ endpoint: job.url, token: jobToken }), host: "127.0.0.1", port: agentPort!, allowedOrigins: [origin], authToken: agentToken,
       checkpointer: agentPrep.checkpointer, runsDirectory: resolve(data, "agent", "runs"), runtimeDefinitions: BUILTIN_RUNTIME_DEFINITIONS.filter((def) => def.id !== "echo"), sandboxMode: "auto", oidc: identity.oidc,
-      chatGptCredentialEncryption: createIpcCredentialEncryption(),
+      // Disposable synthetic accounts in a new validated smoke profile must
+      // never prompt for or modify the user's OS credential store.
+      chatGptCredentialEncryption: interactiveSmoke ? createTestCredentialEncryption() : createIpcCredentialEncryption(),
       ...(!smoke ? { localEmployerOpenAI: "desktop" as const } : {}),
       pricingDbPath: resolve(data, "agent", "model-pricing.sqlite"),
       pricingNetworkSettingsPath: resolve(data, "network-settings.json"),
@@ -200,7 +203,7 @@ async function startPackagedDesktopRuntime() {
         return !stopping && responses.every(response => response.ok);
       } catch { return false; }
     }
-    const webRoot = smoke && process.env.BETTERME_DESKTOP_WEB_ROOT
+    const webRoot = smoke && !interactiveSmoke && process.env.BETTERME_DESKTOP_WEB_ROOT
       ? resolve(process.env.BETTERME_DESKTOP_WEB_ROOT)
       : resolve("web");
     const gateway = createDesktopRuntimeServer({

@@ -23,6 +23,7 @@ const qaConfig = resolveDesktopQaConfig({ environment: process.env, isPackaged: 
 if (qaConfig) {
   const paths = prepareDesktopQaProfile(qaConfig, app.getPath("temp"));
   for (const key of ["userData", "sessionData", "logs", "crashDumps"] as const) app.setPath(key, paths[key]);
+  if(qaConfig.background&&process.platform==="darwin")app.setActivationPolicy("accessory");
 }
 
 // In CommonJS, __dirname is already a global variable.
@@ -125,10 +126,11 @@ async function openWorkspace() {
     preloadPath,
     workspaceUrl,
     restrictOrigin: !!qaConfig || !isDev,
+    backgroundQa: qaConfig?.background,
     onMirrorWindowDisarmOrClose: () => iphoneMirror.stopRemoteControl(),
   });
 
-  companion.attach(mainWindow, workspaceUrl);
+  if(!qaConfig?.background)companion.attach(mainWindow, workspaceUrl);
   mainWindow.on("closed", () => {
     iphoneMirror.stopRemoteControl();
     closeStarHudWindow();
@@ -139,7 +141,7 @@ async function openWorkspace() {
 // App lifecycle
 app.whenReady().then(() => {
   try {
-    globalShortcut?.register?.("CommandOrControl+Shift+H", openOrToggleHud);
+    if(!qaConfig?.background)globalShortcut?.register?.("CommandOrControl+Shift+H", openOrToggleHud);
   } catch {
     // Menu accelerator remains active if OS shortcut registration is unavailable.
   }

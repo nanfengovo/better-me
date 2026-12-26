@@ -3,6 +3,7 @@ import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync } 
 
 export type DesktopQaConfig = {
   readonly externalOnly: true;
+  readonly background?: true;
   readonly host: { readonly endpoint: string; readonly token: string; readonly port: number };
   readonly web: { readonly endpoint: string; readonly port: number };
   readonly profileRoot: string;
@@ -32,14 +33,15 @@ export function assertDesktopQaToken(value: unknown): asserts value is string {
 /** No overrides exist without an explicit test-only process environment. */
 export function resolveDesktopQaConfig(input: { environment: NodeJS.ProcessEnv; isPackaged: boolean }): DesktopQaConfig | undefined {
   if (!Object.keys(input.environment).some(key => key.startsWith("BETTERME_DESKTOP_QA_"))) return undefined;
-  const env = input.environment, allowed = new Set(["BETTERME_DESKTOP_QA_MODE", "BETTERME_DESKTOP_QA_HOST_URL", "BETTERME_DESKTOP_QA_WEB_URL", "BETTERME_DESKTOP_QA_TOKEN", "BETTERME_DESKTOP_QA_PROFILE_ROOT"]);
+  const env = input.environment, allowed = new Set(["BETTERME_DESKTOP_QA_MODE", "BETTERME_DESKTOP_QA_HOST_URL", "BETTERME_DESKTOP_QA_WEB_URL", "BETTERME_DESKTOP_QA_TOKEN", "BETTERME_DESKTOP_QA_PROFILE_ROOT","BETTERME_DESKTOP_QA_BACKGROUND"]);
   if (input.isPackaged || env.NODE_ENV !== "test" || env.BETTERME_DESKTOP_QA_MODE !== "external-reuse-only" || Object.keys(env).some(key => key.startsWith("BETTERME_DESKTOP_QA_") && !allowed.has(key))) return invalid();
+  if(env.BETTERME_DESKTOP_QA_BACKGROUND!==undefined&&env.BETTERME_DESKTOP_QA_BACKGROUND!=="1")return invalid();
   const host = endpoint(env.BETTERME_DESKTOP_QA_HOST_URL), web = endpoint(env.BETTERME_DESKTOP_QA_WEB_URL);
   const token = env.BETTERME_DESKTOP_QA_TOKEN, profileRoot = env.BETTERME_DESKTOP_QA_PROFILE_ROOT;
   assertDesktopQaToken(token);
   if (host.port === web.port ||
     !profileRoot || !path.isAbsolute(profileRoot) || path.resolve(profileRoot) !== profileRoot || !/^betterme-desktop-qa-[A-Za-z0-9_-]{6,80}$/.test(path.basename(profileRoot))) return invalid();
-  return Object.freeze({ externalOnly: true, host: Object.freeze({ ...host, token }), web: Object.freeze(web), profileRoot, workspaceUrl: new URL("/?workspace=resume", web.endpoint).href });
+  return Object.freeze({ externalOnly: true, ...(env.BETTERME_DESKTOP_QA_BACKGROUND==="1"?{background:true as const}:{}), host: Object.freeze({ ...host, token }), web: Object.freeze(web), profileRoot, workspaceUrl: new URL("/?workspace=resume", web.endpoint).href });
 }
 
 /** Called before app.whenReady()/any Session/BrowserWindow. A deliberate fresh

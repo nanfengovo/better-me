@@ -8,6 +8,8 @@ export interface MainWindowOptions {
   preloadPath: string;
   workspaceUrl: string;
   restrictOrigin: boolean;
+  /** Isolated QA windows render without activating the user's desktop. */
+  backgroundQa?: boolean;
   iconPath?: string;
   onMirrorWindowDisarmOrClose?: () => void;
 }
@@ -35,7 +37,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
       sandbox: true,
       webSecurity: true,
       spellcheck: false,
-      backgroundThrottling: true,
+      backgroundThrottling: !options.backgroundQa,
     },
   });
 
@@ -45,8 +47,7 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     shown = true;
     if (typeof win.isDestroyed === "function" && win.isDestroyed()) return;
     win.webContents?.setBackgroundThrottling?.(false);
-    win.show?.();
-    win.focus?.();
+    if(!options.backgroundQa){win.show?.();win.focus?.();}
   };
 
   const showFallback = setTimeout(revealMainWindow, 2500);

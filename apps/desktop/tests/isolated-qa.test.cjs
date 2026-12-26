@@ -64,6 +64,9 @@ test("desktop QA accepts only an explicit unpackaged test process with numeric l
   assert.equal(config.host.endpoint, "http://127.0.0.1:5279");
   assert.equal(config.host.port, 5279);
   assert.equal(config.externalOnly, true);
+  assert.equal(config.background,undefined);
+  assert.equal(resolveDesktopQaConfig({environment:{...qaEnvironment(),BETTERME_DESKTOP_QA_BACKGROUND:"1"},isPackaged:false}).background,true);
+  assert.throws(()=>resolveDesktopQaConfig({environment:{...qaEnvironment(),BETTERME_DESKTOP_QA_BACKGROUND:"0"},isPackaged:false}),/desktop_qa_configuration_invalid/);
   for (const patch of [{ NODE_ENV: "development" }, { BETTERME_DESKTOP_QA_MODE: "1" },
     { BETTERME_DESKTOP_QA_HOST_URL: "https://remote.invalid:5279" }, { BETTERME_DESKTOP_QA_HOST_URL: "http://localhost:5279" },
     { BETTERME_DESKTOP_QA_HOST_URL: "http://127.0.0.1:5179" }, { BETTERME_DESKTOP_QA_WEB_URL: "http://127.0.0.1:5173" },
