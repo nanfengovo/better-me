@@ -154,6 +154,23 @@ test("a missing evidence field may use one literal, complete quotation from the 
     "请出一道单选题，给出依据。The exhibit is not open Monday."),/invalid_plain_chat_reply/);
 });
 
+test("recovered evidence cannot use a fragment of a date, quantity or number",()=>{
+  const parse=(sentence:string,key:string,quote=sentence)=>{
+    const item={prompt:"What is the reported value?",answer:key,options:[key,"other"],explanation:"It says '"+quote+"'"};
+    return parseSourceFreeMarkdownReply(wire({items:[item]}).slice(passage.length),
+      {kind:"choice",request:"请出一道可作答的单选题，给出原文依据。"+sentence});
+  };
+  for(const [sentence,key] of [
+    ["The rate is 2.5%.","5%"],["The total is 10.50.","50"],["The total is 1,250.","250"],
+    ["The time is 10:30.","30"],["The date is 12/24.","24"],["The total is −5.","5"],
+    ["时间为十一点。","一点"],["时间为十一点。","十"],["The rate is ２．５%.","５%"],
+  ] as const)assert.throws(()=>parse(sentence,key),/invalid_plain_chat_reply/,sentence);
+  assert.throws(()=>parse("The rate is 2.5%.","5%","5%."),/invalid_plain_chat_reply/);
+  assert.throws(()=>parse("The rate is 2.5%.","2","The rate is 2."),/invalid_plain_chat_reply/);
+  assert.match(parse("The rate is 2.5%.","2.5%").content,/bm-ui/);
+  assert.match(parse("时间为十一点。","十一点").content,/bm-ui/);
+});
+
 test("a CLI-escaped draft wrapper is data only, with no actions, initial content or executable markup",()=>{
   const tick="\\\x60", marker=tick.repeat(3);
   const envelope=(body:string,tail=tick)=>marker+"bm-form\n"+body+"\n"+tail;
