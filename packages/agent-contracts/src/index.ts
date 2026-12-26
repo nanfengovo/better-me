@@ -350,3 +350,6 @@ export * from "./ui-catalog-registry.js";
 export * from "./interactive-ui-jsx.js";
 export * from "./interactive-ui-guest.js";
 export * from "./interactive-html-sandbox.js";
+
+export * from "./adaptive-surface.js";
+export * from "./adaptive-plot.js";

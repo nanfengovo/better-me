@@ -42,6 +42,8 @@ export const FreeChatTaskCreateSchema=z.object({
   if(!value.conversation.messages.some(message=>message.role==="user"))ctx.addIssue({code:"custom",message:"user message required"});
   if(new Set(value.conversation.messages.map(message=>message.id)).size!==value.conversation.messages.length)ctx.addIssue({code:"custom",message:"duplicate message identity"});
   if(!validChatMaterial(value.conversation))ctx.addIssue({code:"custom",message:"conversation task material budget or image contract exceeded; no bytes are discarded"});
+  if (value.conversation.messages.some(message => message.adaptive))
+    ctx.addIssue({code:"custom",message:"adaptive views are generated only by the Host"});
   const investigation = value.conversation.context?.investigation;
   const latest = value.conversation.messages.at(-1);
   if (investigation && ((value.runtimeBinding.location !== "local" && !investigation.allowExternalModel) || value.responseContract ||
@@ -266,7 +268,7 @@ export type AgentTaskListSummary = z.infer<typeof AgentTaskListSummarySchema>;
 
 export const AgentTaskCreateSchema=z.union([CareerTaskCreateSchema,FreeChatTaskCreateSchema,ExperienceRefineTaskCreateSchema,ProjectUnderstandingTaskCreateSchema,JdMatchTaskCreateSchema,MockInterviewTaskCreateSchema,CoachGuidanceTaskCreateSchema,JdIntakeTaskCreateSchema,JdOcrTaskCreateSchema,StudioAnalysisTaskCreateSchema,StudioCommitteeTaskCreateSchema,GrowthPracticeTaskCreateSchema,InventoryTaskCreateSchema]);
 export const AgentTaskRunSchema=CareerTaskRunSchema.extend({
-  message:ChatMessageSchema.optional(),
+  message:ChatMessageSchema.refine(message=>!message.adaptive, "Only Host replies carry adaptive views").optional(),
   contextUpdate:z.union([AgentChatContextSchema,z.null()]).optional(),
   supplementConfirmed:z.literal(true).optional(),
   projectTurn:UnderstandingTurnSchema.optional(),
@@ -279,6 +281,8 @@ export function agentTaskSourceFingerprint(task:AgentTask){return isCareerTask(t
 /** Accept a new user message on this thread without replaying the stopped turn. */
 export function canContinueStoppedFreeChat(task: FreeChatTask): boolean {
   if (task.responseContract) return false;
+  const latest = task.conversation.messages.at(-1);
+  const rejectedSurface = task.error === "invalid_plain_chat_reply" && latest?.role === "user" && latest.adaptiveUi === true;
   return task.status === "paused" || task.status === "interrupted" ||
-    (task.status === "failed" && (task.error === "chat_delivery_retry_exhausted" || task.error === "decision_repair_exhausted"));
+    (task.status === "failed" && (rejectedSurface || task.error === "chat_delivery_retry_exhausted" || task.error === "decision_repair_exhausted"));
 }

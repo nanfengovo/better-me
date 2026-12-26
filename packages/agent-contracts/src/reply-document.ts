@@ -90,7 +90,7 @@ type Token =
   | { type: "paren"; value: "(" | ")" }
   | { type: "comma" };
 
-function tokenizeFormula(formula: string): Token[] | null {
+export function tokenizeFormula(formula: string): Token[] | null {
   const tokens: Token[] = [];
   let i = 0;
   const len = formula.length;
@@ -307,7 +307,19 @@ export function evaluateSafeFormula(formula: string, vars: Readonly<Record<strin
   return evaluateFormulaTokens(tokens, vars);
 }
 
-function evaluateFormulaTokens(tokens:readonly Token[],vars:Readonly<Record<string,number>>):number|null {
+/** Plot expressions use degrees. Keep ordinary reply-document formulas in radians. */
+export function evaluatePlotFormula(formula:string,vars:Readonly<Record<string,number>>):number|null {
+  return preparePlotFormula(formula)?.(vars) ?? null;
+}
+
+// Tokenize once for all samples in one bounded plot evaluation.
+export function preparePlotFormula(formula:string) {
+  if (!formula || formula.length > MAX_REPLY_FORMULA_LENGTH) return;
+  const tokens=tokenizeFormula(formula);
+  if(tokens?.length)return (vars:Readonly<Record<string,number>>)=>evaluateFormulaTokens(tokens,vars,Math.PI/180);
+}
+
+function evaluateFormulaTokens(tokens:readonly Token[],vars:Readonly<Record<string,number>>,angleScale=1):number|null {
   let pos = 0;
 
   const peek = () => tokens[pos];
@@ -439,10 +451,10 @@ function evaluateFormulaTokens(tokens:readonly Token[],vars:Readonly<Record<stri
           case "cos":
           case "sqrt":
             if (args.length !== 1) return null;
-            // Angles use radians. Invalid real roots fail closed; the
+            // Ordinary formulas use radians. Invalid real roots fail closed; the
             // existing lazy choose branch may guard an inactive domain.
             if (tok.value === "sqrt" && args[0]! < 0) return null;
-            out = tok.value === "sin" ? Math.sin(args[0]!) : tok.value === "cos" ? Math.cos(args[0]!) : Math.sqrt(args[0]!);
+            out = tok.value === "sin" ? Math.sin(args[0]!*angleScale) : tok.value === "cos" ? Math.cos(args[0]!*angleScale) : Math.sqrt(args[0]!);
             break;
           case "gt":
           case "gte":

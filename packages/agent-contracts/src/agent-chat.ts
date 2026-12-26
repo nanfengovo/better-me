@@ -1,3 +1,4 @@
+import { AdaptiveBlocksSchema } from "./adaptive-surface.js";
 import { ReplyDocumentOrderSchema, ReplyDocumentFailureSchema } from "./reply-document-order.js";
 import { ReplyDocumentBlocksSchema } from "./reply-document.js";
 import { InteractiveUiModeSchema } from "./ui-catalog-registry.js";
@@ -302,6 +303,8 @@ export type ChatReference = z.infer<typeof ChatReferenceSchema>;
 export type AssistantTextReference = Extract<ChatReference, { type: "assistant_text" }>;
 
 export const ChatMessageSchema = z.object({
+  adaptiveUi: z.literal(true).optional(),
+  adaptive: AdaptiveBlocksSchema.optional(),
   id:z.string(), role:z.enum(["user","assistant","system"]), content:z.string(),
   attachments:z.array(z.object({ name:z.string().min(1).max(160), mimeType:z.string().regex(/^image\/(png|jpeg|webp)$/i).max(120), dataUrl:z.string().regex(/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i).max(8_000_000) })).max(3).optional(),
   references:z.array(ChatReferenceSchema).max(5).optional(),
@@ -342,7 +345,7 @@ export type AgentChatContext = z.infer<typeof AgentChatContextSchema>;
 
 /** Keep the exact image payloads out of the text JSON only when transported as image parts. */
 export function chatTextMaterial(value:{messages:ChatMessage[];context?:AgentChatContext}){
-  return {...value,messages:value.messages.map(({documentOrder: _order, documentFailure: _failure, ...message})=>({...message,attachments:message.attachments?.map(({name,mimeType})=>({name,mimeType}))}))};
+  return {...value,messages:value.messages.map(({adaptive:_surface, adaptiveUi:_capability, documentOrder: _order, documentFailure: _failure, ...message})=>({...message,attachments:message.attachments?.map(({name,mimeType})=>({name,mimeType}))}))};
 }
 export function validChatMaterial(value:{messages:ChatMessage[];context?:AgentChatContext}){
   // A selection comes from rendered Markdown. Bind its source by ID, but never
@@ -351,7 +354,8 @@ export function validChatMaterial(value:{messages:ChatMessage[];context?:AgentCh
   for (const [index, message] of value.messages.entries()) {
     if (message.a2ui && (message.role !== "user" || message.content !== "A2UI" || !validA2uiSubmission(value.messages[index - 1], message.a2ui))) return false;
     if (message.requestedAction && message.role !== "user") return false;
-    if (message.uiMode && message.role !== "user") return false;
+    if (message.adaptive && (message.role !== "assistant" || message.meta?.source !== "agent-host" || !message.meta.taskId || message.meta.status !== "ready" || message.actions?.length || message.blocks?.length)) return false;
+    if ((message.uiMode || message.adaptiveUi) && message.role !== "user") return false;
     if (message.references?.some(reference => reference.type === "assistant_text"
       && (message.role !== "user" || !priorReplies.has(reference.messageId)))) return false;
     if (message.interviewBriefing) {

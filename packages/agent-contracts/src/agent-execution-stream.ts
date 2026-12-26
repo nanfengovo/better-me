@@ -1,3 +1,4 @@
+import { AdaptiveTypeSchema, AdaptiveBlockSchema } from "./adaptive-surface.js";
 import { LocalInferenceTimingSchema, LocalChatBudgetReceiptSchema, ResumeReadingProgressSchema } from "./local-chat-context.js";
 import { ChatSkillIdsSchema } from "./chat-skills.js";
 import { z } from "zod";
@@ -282,6 +283,7 @@ export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
   z.object({
     ...eventEnvelope,
     type: z.literal("reply_block_progress"),
+    adaptiveUserId: z.string().min(1).max(256).optional(), adaptiveType: AdaptiveTypeSchema.optional(), adaptive: AdaptiveBlockSchema.optional(),
     attemptId: z.string().regex(/^[a-f0-9-]{36}$/),
     blockIndex: z.number().int().min(0).max(5),
     status: z.enum(["declared","ready","degraded","awaiting_commit"]),
@@ -289,7 +291,9 @@ export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
     code: z.string().max(32768).optional(),
     programCandidateDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     programRegionCount: z.number().int().min(1).max(4).optional(),
-  }).strict().refine(event=>(!event.programCandidateDigest || event.status==="awaiting_commit" && event.code===undefined)
+  }).strict().refine(event=>(!event.adaptiveType || (!event.programCandidateDigest && event.code===undefined))
+    && (!event.adaptive || event.status==="ready" && event.adaptive.type!=="app" && event.adaptiveType===event.adaptive.type)
+    && (!event.programCandidateDigest || event.status==="awaiting_commit" && event.code===undefined)
     &&(event.programRegionCount===undefined||event.blockIndex===0&&event.status==="awaiting_commit"&&!!event.programCandidateDigest)),
   z.object({
     ...eventEnvelope,
