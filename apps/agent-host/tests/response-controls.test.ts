@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {evaluateInteractiveUiInQuickJs,scanInteractiveUiMarkdown} from "@better-me/agent-contracts";
+import {getQuickJS} from "quickjs-emscripten";
 import {probeCatalogInteraction} from "../src/kernel/catalog-interaction-proof.js";
 import {distinctChoiceFeedback} from "../src/kernel/choice-feedback.js";
 import {parseSourceFreeMarkdownReply} from "../src/kernel/markdown-reply-wire.js";
@@ -141,7 +143,52 @@ const labelHint="what the user should write";
 test("draft instructions reserve the literal label key instead of illustrating it with a schema hint",()=>{
   const {instructions}=careerTaskProtocol("free_chat",undefined,{mode:"cloud_presentation",program:false,uiMode:"interactive",responseControl:"draft"});
   assert.match(instructions,/required (?:JSON )?key (?:is )?"label"/i);
+  assert.match(instructions,/short (?:field )?label/i);
+  assert.match(instructions,/exercise/i);
+  assert.match(instructions,/do not ask .*materials/i);
   assert.doesNotMatch(instructions,/what the user should write/i);
+});
+
+test("complete draft descriptions render as literal instructions beside an empty, localized editor",async()=>{
+  const engine=await getQuickJS();
+  const recorded="Please provide the code snippet you would like me to review for a fictional project. Once you have written it, send it to me, and I will provide feedback based on code quality, style, and architectural alignment with industry best practices.";
+  assert.equal(recorded.length,241);
+  const example='请为这段虚构示例撰写评论。\n\n\x60\x60\x60python\nkey = f"user:{user_id}"\nif a < b:\n    print(key)\n\x60\x60\x60\n';
+  for(const {label,placeholder,locale} of [
+    {label:recorded,placeholder:"Write your code here.",locale:"en"},
+    {label:example.padEnd(1199,"文")+"。",placeholder:undefined,locale:"zh"},
+  ] as const){
+    const raw=wire({label,placeholder});
+    const result=parseSourceFreeMarkdownReply(locale==="en"?raw.slice(passage.length):raw,{kind:"draft",request:draft});
+    if(locale==="zh")assert.ok(result.content.startsWith(passage));
+    const blocks=scanInteractiveUiMarkdown(result.content).filter(s=>s.kind==="interactive-ui").map((s,blockIndex)=>({blockIndex,source:s.code}));
+    assert.equal(blocks.length,1);
+    const view=evaluateInteractiveUiInQuickJs(engine,{blocks,env:{locale,theme:"light",reducedMotion:true}});
+    const [description,editor]=view.blocks[0]?.tree?.children??[];
+    assert.ok(description&&typeof description!=="string"&&description.tag==="Text");
+    assert.equal(description.props.text,label);
+    assert.ok(editor&&typeof editor!=="string"&&editor.tag==="Textarea");
+    assert.equal(editor.props.label,locale==="zh"?"你的回答":"Your response");
+    assert.equal(editor.props.placeholder,placeholder??"");
+    assert.equal(editor.props.value,"");
+    const proof=await probeCatalogInteraction(result.content,draft,signal);
+    assert.ok(proof?.valid&&proof.edited===1&&proof.reset&&proof.stageDraft,JSON.stringify(proof));
+    assert.doesNotThrow(()=>validateExplicitPresentation(draft,result,proof));
+  }
+});
+
+test("long draft descriptions cannot hide unsafe values, extra controls, actions or prefilled content",()=>{
+  const label="Explain your suggestion. ".repeat(12);
+  const context={kind:"draft" as const,request:draft};
+  for(const field of [
+    {label:"x".repeat(1201)},{label:label+"\x00"},{label:label+"I accessed your private files."},
+    {label:"javascript:"+label},{label,placeholder:"vbscript:run"},{label,placeholder:"I sent your email."},
+    {label,placeholder:"x".repeat(361)},{label,actions:[]},{label,stageDraft:"go"},{label,command:"run"},
+    {label,initial:""},{label,initial:draft},{label,[labelHint]:"competing"},{label,items:[first]},
+  ])assert.throws(()=>parseSourceFreeMarkdownReply(wire(field),context),/invalid_plain_chat_reply/);
+  const short=parseSourceFreeMarkdownReply(wire({label:"x".repeat(240)}),context);
+  assert.match(short.content,/<Textarea label=\{field\.label\}/);
+  assert.doesNotMatch(short.content,/<Text text=\{field\.label\}/);
 });
 
 test("a complete empty draft keyed by the old label hint preserves the original task and interactive proof",async()=>{

@@ -12,7 +12,11 @@ export type ResponseControlContext = {kind:ResponseControl; request:string};
 export function responseControlGuidance(kind:ResponseControl):string {
   const action=kind==="choice"
     ? 'The user wants to answer before seeing feedback. Provide the material first. Put ALL questions in one JSON object {"items":[{"prompt":"question","options":["choice 1","choice 2"],"answer":"exact option text","explanation":"why","evidence":"verbatim phrase from the supplied or displayed material"}]}. Match the requested number (1-6), use 2-6 distinct options each. Copy the full correct option into answer. Never reveal the key in prose. Omit evidence only where no text is being cited. The app handles selection, submit, explanations and reset.'
-    : 'Give a concrete task or helpful context in prose. Then provide one editable response. The required JSON key is "label". Keep the key names exactly as in {"label":"Your response","placeholder":"Start writing here."} and adapt only the text values. Use "placeholder" for an optional short hint. Include "initial" only for editing text supplied by the user and copy it verbatim. No other keys are allowed. The app provides character count, reset, and user-confirmed review. Never include an action, grading code, or pretend the user has answered.';
+    : [
+        'Give the task, instructions and examples in Markdown before the form. For practice, use the supplied scenario to give a self-contained exercise. Provide fictional material when requested. Do not ask the user for more materials when the exercise can already be answered.',
+        'Provide one editable response. The required JSON key is "label". Use a short field label (a few words). Keep the keys exactly as in {"label":"Your response","placeholder":"Start writing here."} and adapt only the text values. Use "placeholder" for an optional short hint.',
+        'Start blank. Include "initial" only for editing text supplied by the user and copy it verbatim. No other keys are allowed. The app provides character count, reset, and user-confirmed review. Never include an action, grading code, or pretend the user has answered.',
+      ].join(" ");
   return ["Reply directly with concise Markdown, then one separate fenced block opened by \x60\x60\x60bm-form and closed by \x60\x60\x60 on its own line. Inside use only JSON data, no code, comments or tools.",action,
     "Use the user's language. Keep the supplied facts, label fictional material and do not invent user facts. If information is genuinely missing ask a brief question without a form."].join("\n");
 }
@@ -28,7 +32,14 @@ const scalar=(max:number)=>z.string().trim().min(1).max(max).refine(s=>!hasInval
 const item=z.object({prompt:scalar(600),options:z.array(scalar(240)).min(2).max(6),answer:scalar(240),explanation:scalar(700),evidence:scalar(500).optional()}).strict()
   .refine(q=>new Set(q.options).size===q.options.length&&q.options.includes(q.answer));
 const choice=z.object({items:z.array(item).min(1).max(6)}).strict();
-const draft=z.object({label:scalar(240),placeholder:scalar(360).optional(),initial:z.string().max(3000).optional()}).strict();
+const MAX_DRAFT_LABEL=240;
+const draft=z.object({label:scalar(MAX_DRAFT_LABEL),placeholder:scalar(360).optional(),initial:z.string().max(3000).optional()}).strict();
+// Some authors put the instructions in the label. Preserve a short paragraph
+// as literal text only for a canonical, empty editor. Reject rather than
+// silently drop properties a catalog Text or Textarea cannot safely display.
+const literalField=(max:number)=>z.string().max(max).refine(value=>Boolean(value.trim())&&!hasInvalidProseControl(value)
+  &&!/(?:javascript|vbscript):|data:(?:text|application|image|audio|video)\//iu.test(value));
+const describedDraft=z.object({label:literalField(1200),placeholder:literalField(360).optional()}).strict();
 
 // A model copied the former example value as a key. Only a closed, negotiated
 // draft may use that exact spelling, with no prefill or competing fields.
@@ -78,6 +89,7 @@ export function choiceProbeValues(source:string):string[]|undefined{
   return decoded.data.items.map(q=>q.answer);
 }
 function draftSource(data:z.infer<typeof draft>):string{
+  const description=data.label.length>MAX_DRAFT_LABEL;
   return [
     "const field="+literal(data)+";",
     'const [value,setValue]=useState(field.initial||"");',
@@ -85,7 +97,8 @@ function draftSource(data:z.infer<typeof draft>):string{
     'const message=(zh?"请结合上面的任务，点评我的原稿并说明修改理由。\\n\\n":"Please review my draft for the task above and explain any changes.\\n\\n")+value;',
     'const long=message.length>4000;',
     'return <Stack gap="sm">',
-    ' <Textarea label={field.label} placeholder={field.placeholder||""} rows={5} value={value} onChange={setValue}/>',
+    ...(description?[' <Text text={field.label}/>']:[]),
+    ' <Textarea label={'+(description?'zh?"你的回答":"Your response"':'field.label')+'} placeholder={field.placeholder||""} rows={5} value={value} onChange={setValue}/>',
     ' <Text variant="caption" text={long?(zh?"草稿过长，请缩短后再送评。":"Shorten the draft before review."):String(value.length)+(zh?" 个字符，发送前可确认":" characters. Review before sending.")}/>',
     ' <Row wrap={true}><Button variant="primary" label={zh?"放入聊天草稿":"Prepare review"} disabled={long||!value.trim()} stageDraft={long?"":message}/>',
     ' <Button variant="secondary" label={zh?"重置":"Reset"} onClick={()=>setValue(field.initial||"")}/></Row>',
@@ -171,10 +184,12 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
     }
     source=choiceSource(decoded.data);
   }else{
-    const decoded=draft.safeParse(normalizeEmptyDraftLabel(data));
+    const description=data&&typeof data==="object"&&"label" in data&&typeof data.label==="string"&&data.label.length>MAX_DRAFT_LABEL;
+    const decoded=description?describedDraft.safeParse(data):draft.safeParse(normalizeEmptyDraftLabel(data));
     if(!decoded.success||Object.values(decoded.data).some(v=>v!==undefined&&unsafe(v)))return;
-    if(decoded.data.initial&&!context.request.includes(decoded.data.initial))return;
-    source=draftSource(decoded.data);
+    const fieldData:z.infer<typeof draft>=decoded.data;
+    if(fieldData.initial&&!context.request.includes(fieldData.initial))return;
+    source=draftSource(fieldData);
   }
   lines.splice(field.start,field.end-field.start+1,"\x60\x60\x60bm-ui",source,"\x60\x60\x60");
   return lines.join("\n");
