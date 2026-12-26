@@ -29,7 +29,25 @@ for (const [key, value] of Object.entries({
 const { createElement: h, act } = React;
 const { createRoot } = await import("react-dom/client");
 const { UiPreferencesProvider } = await import("../src/lib/ui-preferences.tsx");
-const { AgentReplyMeta } = await import("../src/components/AgentReplyMeta.tsx");
+const { AgentReplyMeta, normalizeReplyProvenance } = await import("../src/components/AgentReplyMeta.tsx");
+
+test("a loopback relay does not prove the model runs locally or uses Ollama", () => {
+  const meta: AgentMessageMeta = {
+    provider: "openai-compatible", providerLabel: "http://127.0.0.1:45678/v1 · relay-model",
+    model: "relay-model", source: "agent-host", status: "ready", observedAt: "2026-12-26T00:00:00.000Z",
+  };
+  const relay = normalizeReplyProvenance(meta);
+  assert.equal(relay.providerDisplay, "127.0.0.1:45678");
+  assert.equal(relay.modelDisplay, "relay-model");
+  assert.equal(relay.tone, "openai");
+  const custom = normalizeReplyProvenance({ ...meta, provider: "custom", providerLabel: "http://[::1]:1234" });
+  assert.equal(custom.providerDisplay, "[::1]:1234");
+  assert.equal(custom.tone, "custom");
+  const ollama = normalizeReplyProvenance({ ...meta, provider: "ollama", providerLabel: "http://localhost:11434" });
+  assert.equal(ollama.providerDisplay, "Ollama");
+  assert.equal(ollama.tone, "ollama");
+  assert.equal(normalizeReplyProvenance({ ...meta, providerLabel: "https://api.openai.com.example.invalid" }).providerDisplay, "api.openai.com.example.invalid");
+});
 
 test("AgentReplyMeta exposes provider, model, source, status and fallback reason in readable text", async () => {
   dom.document.body.innerHTML = '<main id="fixture"></main>';

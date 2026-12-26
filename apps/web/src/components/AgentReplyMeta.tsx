@@ -20,7 +20,7 @@ function inferProviderTone(provider: AgentMessageMeta["provider"], providerLabel
   const combined = `${providerLabel} ${model}`.toLowerCase();
   if (/\bantigravity\b|\bagy\b/.test(combined)) return "antigravity";
   if (/generativelanguage\.googleapis\.com|\bgemini\b/.test(combined)) return "gemini";
-  if (/localhost|127\.0\.0\.1|\[::1\]|\bollama\b/.test(combined)) return "ollama";
+  if (/\bollama\b/.test(combined)) return "ollama";
   if (/api\.openai\.com|chatgpt|\bopenai\b|deepseek|openrouter|anthropic|claude/.test(combined)) return "openai";
   return "custom";
 }
@@ -34,23 +34,25 @@ function formatEffortBadge(effort: AgentMessageReasoningEffort | undefined): str
   return "Max";
 }
 
-const HOST_BRAND_LABELS: Array<[RegExp, string]> = [
-  [/generativelanguage\.googleapis\.com/i, "Gemini"],
-  [/api\.openai\.com/i, "OpenAI"],
-  [/api\.anthropic\.com/i, "Anthropic"],
-  [/api\.deepseek\.com/i, "DeepSeek"],
-  [/openrouter\.ai/i, "OpenRouter"],
-  [/dashscope\.aliyuncs\.com/i, "Qwen"],
-  [/^(?:localhost|127\.0\.0\.1|\[::1\])$/i, "Ollama · 本地"],
-];
+const HOST_BRAND_LABELS = new Map([
+  ["generativelanguage.googleapis.com", "Gemini"],
+  ["api.openai.com", "OpenAI"],
+  ["api.anthropic.com", "Anthropic"],
+  ["api.deepseek.com", "DeepSeek"],
+  ["openrouter.ai", "OpenRouter"],
+  ["dashscope.aliyuncs.com", "Qwen"],
+]);
 
-function prettifyEndpointBrand(raw: string): string {
-  const cleaned = raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "").trim();
-  const hostname = cleaned.replace(/:\d+$/, "");
-  for (const [pattern, label] of HOST_BRAND_LABELS) {
-    if (pattern.test(hostname)) return label;
+function prettifyEndpointBrand(raw: string, provider: AgentMessageMeta["provider"]): string {
+  try {
+    const { hostname, host } = new URL(raw);
+    // A loopback address may proxy any remote service. Only name Ollama
+    // when the selected transport confirms it, without claiming locality.
+    if (provider === "ollama") return "Ollama";
+    return HOST_BRAND_LABELS.get(hostname) ?? host;
+  } catch {
+    return provider;
   }
-  return cleaned || raw;
 }
 
 export function normalizeReplyProvenance(meta: AgentMessageMeta): {
@@ -78,7 +80,7 @@ export function normalizeReplyProvenance(meta: AgentMessageMeta): {
   const modelPair = splitPair(rawModel);
 
   if (providerPair && /^https?:\/\//i.test(providerPair[0])) {
-    providerDisplay = prettifyEndpointBrand(providerPair[0]);
+    providerDisplay = prettifyEndpointBrand(providerPair[0], meta.provider);
     if (!modelDisplay || rawModel === rawProvider || (modelPair && /^https?:\/\//i.test(modelPair[0]))) {
       modelDisplay = modelPair && /^https?:\/\//i.test(modelPair[0]) ? modelPair[1] : providerPair[1];
     }
@@ -86,14 +88,14 @@ export function normalizeReplyProvenance(meta: AgentMessageMeta): {
     providerDisplay = providerPair[0];
     modelDisplay = rawModel;
   } else if (/^https?:\/\//i.test(rawProvider)) {
-    providerDisplay = prettifyEndpointBrand(rawProvider);
+    providerDisplay = prettifyEndpointBrand(rawProvider, meta.provider);
   }
 
   if (modelPair && /^https?:\/\//i.test(modelPair[0])) {
     modelDisplay = modelPair[1];
   } else if (rawModel && rawModel === rawProvider) {
     if (providerPair) {
-      providerDisplay = /^https?:\/\//i.test(providerPair[0]) ? prettifyEndpointBrand(providerPair[0]) : providerPair[0];
+      providerDisplay = /^https?:\/\//i.test(providerPair[0]) ? prettifyEndpointBrand(providerPair[0], meta.provider) : providerPair[0];
       modelDisplay = providerPair[1];
     } else {
       modelDisplay = null;
