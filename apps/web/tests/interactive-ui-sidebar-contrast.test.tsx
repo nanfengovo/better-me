@@ -107,11 +107,11 @@ test("native L1.5 action states stay readable inside the complete sidebar/Agent 
     // simulated CSS. It removes dependence on sidebar scroll/hover hit-testing.
     const cdp=await page.context().newCDPSession(page);
     await cdp.send("DOM.enable");await cdp.send("CSS.enable");
-    const document=await cdp.send("DOM.getDocument");
+    const {root:cdpRoot}=await cdp.send("DOM.getDocument");
     const targetIds=new Map<Locator,number>();
     for(const [i,target] of [submit,disabled,selected,locked,staged,ordinary,pressed].entries()){
       await target.evaluate((el,index)=>el.setAttribute("data-contrast-target",String(index)),i);
-      const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:document.root.nodeId,selector:'[data-contrast-target="'+i+'"]'});
+      const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:cdpRoot.nodeId,selector:'[data-contrast-target="'+i+'"]'});
       assert.ok(nodeId);targetIds.set(target,nodeId);
     }
     let previous:number|undefined;
