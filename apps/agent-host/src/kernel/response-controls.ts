@@ -1,30 +1,12 @@
 import {z} from "zod";
+import {satisfiesChoiceCount} from "./response-request.js";
+export {requestedChoiceCount,requestedResponseControl} from "./response-request.js";
 
 /** Optional data-only authoring for simple, explicit local affordances. The
  * caller must already have selected the source-free Markdown protocol. Never
  * infer a domain, task authority, ability level, or personal facts here. */
 export type ResponseControl = "choice" | "draft";
 export type ResponseControlContext = {kind:ResponseControl; request:string};
-
-export function requestedResponseControl(request:string):ResponseControl|undefined {
-  if (!request || request.length>3000) return;
-  const text=request.replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60]*\x60|“[^”]*”|‘[^’]*’|"[^"\n]*"/gu," ");
-  if (/(?:只用|仅用|只要|纯)(?:纯)?(?:文字|文本)|(?:不要|不用|无需|不必|不需要)[^。！？；，,\n]{0,18}(?:交互|界面|选项|选择题|答题|作答|编辑|输入|反馈)|(?:如何|怎么)(?:才能|去)?(?:设计|实现|写|制作|开发)|(?:编写|示例|生成|实现|一段)(?:[^。！？]{0,18})代码|(?:逐轮|逐句|角色扮演|等我回复)|\b(?:text only|plain text|no ui|do not (?:add|use)|role[ -]?play|how (?:do|can|to)|(?:write|implement|show)[^.!?\n]{0,24}code)\b/iu.test(text))return;
-  // Compound/independent editing and richer layouts retain the general catalog.
-  if (/(?:分别保留|各自保存|独立草稿|多选题|插入|追加|词块|自检|核对要点|滑块|滑杆|折线图|柱状图|联动|手风琴)|\b(?:independent drafts?|insert|append|self-check|slider|charts?|multiple select)\b/iu.test(text))return;
-  const answerable=/(?:能|可以|可|让我|供我)(?:直接|在线|自己|在这里)?(?:作答|答题|选(?:择)?答案|点选答案)|(?:给|出|做|来|设计|生成|创建)[^。！？\n]{0,32}(?:交互题|单选题|可选答案|交互式选择题)|(?:答完|选完|作答后|提交后)[^。！？]{0,16}(?:给|看|解释|显示|讲解|揭晓)(?:出)?(?:答案|结果|反馈|原因|依据|原文)|\b(?:let me|I can|allow me to) (?:pick|choose|select) (?:an? |the )?answers?\b|\b(?:interactive|multiple[ -]choice) quiz\b/iu.test(text);
-  const editable=/(?:可(?:以)?(?:直接)?编辑|写作区|文本框|草稿区|(?:让我|允许我|我可以|支持)[^。！？]{0,12}(?:输入|填写|写下|写出|先写|撰写|编辑))[^。！？]{0,36}(?:练习|写作|回答|答案|草稿|回复|点评|反馈|批改|内容|文字)|\b(?:let me|I can|allow me to) (?:type|enter|edit|write) (?:my |an? |the )?(?:answer|draft|text|response)\b/iu.test(text);
-  if(answerable===editable)return;
-  if(answerable)return "choice";
-  if (/(?:反馈|点评|写作区|评阅|批改|草稿|润色|编辑[^。！？]{0,10}练习)|\b(?:review|feedback|critique|draft)\b/iu.test(text))return "draft";
-}
-
-export function requestedChoiceCount(request:string):number|undefined {
-  const numbers:Record<string,number>={一:1,两:2,二:2,三:3,四:4,五:5,六:6,one:1,two:2,three:3,four:4,five:5,six:6};
-  const matches=[...request.matchAll(/(?:^|[^\d一二三四五六七八九十])([1-6一二两三四五六])\s*(?:道|个|组)?(?:可以|可以直接|可|能)?(?:答题的?|作答的?|选择|单选|交互|可选答案的交互)?(?:例子|题(?:目)?|问题)|\b(one|two|three|four|five|six|[1-6])\s+(?:(?:multiple.choice|interactive)\s+)?questions?\b/giu)]
-    .map(m=>(m[1]??m[2]??"").toLowerCase()).map(v=>numbers[v]??Number(v));
-  return new Set(matches).size===1?matches[0]:undefined;
-}
 
 export function responseControlGuidance(kind:ResponseControl):string {
   const action=kind==="choice"
@@ -143,8 +125,8 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
   if(context.kind==="choice"){
     const decoded=choice.safeParse(data);
     if(!decoded.success)return;
-    const count=requestedChoiceCount(context.request),items=decoded.data.items;
-    if(count!==undefined&&count!==items.length||new Set(items.map(q=>q.prompt)).size!==items.length)return;
+    const {items}=decoded.data;
+    if(!satisfiesChoiceCount(context.request,items.length)||new Set(items.map(q=>q.prompt)).size!==items.length)return;
     const cites=/(?:原文|引用|依据)|\b(?:verbatim|quote|cite|evidence)\b/iu.test(context.request);
     for(const q of items){
       if(cites&&!q.evidence||q.evidence&&!context.request.includes(q.evidence)&&!prose.includes(q.evidence))return;

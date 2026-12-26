@@ -1,4 +1,4 @@
-import {requestedResponseControl} from "./response-controls.js";
+import {requiresChoiceDelivery} from "./response-request.js";
 import {failedMarkdownFenceDelivery} from "./markdown-reply-wire.js";
 import {setImmediate as yieldToHost} from "node:timers/promises";
 import {Worker} from "node:worker_threads";
@@ -153,7 +153,7 @@ export async function probeCatalogInteraction(content:string,request:string,sign
  try{
  const blocks:InteractiveUiBlockSource[]=surfaces.map((s,index)=>({blockIndex:index,source:s.code}));
  const env={locale:/\p{Script=Han}/u.test(request)?"zh" as const:"en" as const,theme:"light" as const,reducedMotion:true};
- const choiceRequest=requestedResponseControl(request)==="choice";
+ const choiceRequest=requiresChoiceDelivery(request);
  const probeLimit=choiceRequest?MAX_CHOICE_PROBES:MAX_PROBES;
  const initial=await guest.evaluate({blocks,env});signal.throwIfAborted();
  const started=performance.now();

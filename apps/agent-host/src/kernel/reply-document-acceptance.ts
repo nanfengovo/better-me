@@ -1,4 +1,5 @@
-import {requestedChoiceCount,requestedResponseControl} from "./response-controls.js";
+import {requestedResponseControl} from "./response-controls.js";
+import {requiresChoiceDelivery,satisfiesChoiceCount} from "./response-request.js";
 import type {CatalogInteractionProof} from "./catalog-interaction-proof.js";
 import { z } from "zod";
 import { DeclarativeReplyDocumentBlocksSchema, scanInteractiveUiMarkdown, validateInteractiveHtmlApp } from "@better-me/agent-contracts";
@@ -353,10 +354,10 @@ export function validateExplicitPresentation(request: string, reply: { content: 
     const hint=(catalogProof?.issues??[]).slice(0,4).map(issue=>"Fence "+(issue.index+1)+": "+(issue.kind==="undeclared_reference"?"undeclared reference; declare every local variable and state hook before returning JSX in this fence":issue.kind==="missing_return"?"no returned view; use a top-level return":issue.kind==="invalid_tree"?"invalid catalog ViewIR; use advertised components and props":issue.kind==="callback_failed"?"sampled callback failed; use a bounded local state transition":"bounded guest evaluation failed"));
     throw new ReplyDocumentValidationError("requested_surface_invalid_state",["The catalog surface did not produce valid bounded ViewIR in the local guest. A syntax-only declaration does not prove rendering or interaction.",...hint].join(" ").slice(0,800));
   }
-  const responseControl=requestedResponseControl(request);
+  const responseControl=requiresChoiceDelivery(request)?"choice":requestedResponseControl(request);
   if(responseControl){
     if(responseControl==="choice"&&(!catalogProof?.selection||!catalogProof.submittedFeedback||
-        (catalogProof.answeredChoices??0)<(requestedChoiceCount(request)??1)))
+        !satisfiesChoiceCount(request,catalogProof.answeredChoices??0)))
       throw new ReplyDocumentValidationError("requested_surface_control_missing","Supply enabled answer controls and show distinct feedback only after actual selection and submission. Progress alone is not feedback.");
     const hasBoundDraft=reply.blocks?.some(block=>block.kind==="composition"&&block.nodes.some(node=>
       node.kind==="draftButton"&&block.nodes.some(editor=>editor.kind==="editor"&&editor.id===node.target)));

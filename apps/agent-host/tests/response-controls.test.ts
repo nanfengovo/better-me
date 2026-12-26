@@ -3,7 +3,7 @@ import test from "node:test";
 import {probeCatalogInteraction} from "../src/kernel/catalog-interaction-proof.js";
 import {parseSourceFreeMarkdownReply} from "../src/kernel/markdown-reply-wire.js";
 import {careerTaskProtocol,PlainChatReplySchema} from "../src/kernel/model-protocol.js";
-import {requestedResponseControl} from "../src/kernel/response-controls.js";
+import {requestedChoiceCount,requestedResponseControl} from "../src/kernel/response-controls.js";
 import {validateExplicitPresentation} from "../src/kernel/reply-document-acceptance.js";
 
 const choice = "帮我读一下这份虚构通知，出两道可以作答的题，答完再解释原文依据。";
@@ -13,6 +13,28 @@ const first = {prompt:"When does the exhibit open?", options:["Monday","Tuesday"
 const second = {prompt:"When are tickets free?", options:["Sunday","Tuesday"], answer:"Tuesday", explanation:"This concerns the ticket price.", evidence:"free on Tuesday"};
 const wire=(data:unknown)=>passage+"\n\n\x60\x60\x60bm-form\n"+JSON.stringify(data)+"\n\x60\x60\x60";
 const signal = new AbortController().signal;
+
+test("an explicit refusal or discussion of a quiz does not request a control",()=>{
+  for(const request of [
+    "不要出单选题，只讲解例句。","请不要给我单选题。","只解释答案，不要给交互题。","‘出两道单选题’是什么意思？",
+    "Do not make an interactive quiz.","No multiple-choice quiz, just explain.","Don't give me an interactive quiz.",
+    "Explain how an interactive quiz works.","I reviewed an interactive quiz yesterday.","出两题。",
+  ]){
+    assert.equal(requestedResponseControl(request),undefined,request);
+    assert.doesNotThrow(()=>validateExplicitPresentation(request,{content:"Explanation."}),request);
+  }
+});
+
+test("a direct request to click answers carries the requested count through acceptance",()=>{
+  for(const request of [
+    "出两道可以点击作答的选择题。","出两道可点击的选择题，选完再给出解释。",
+    "出两道可以直接点选答案的题，不要提前揭晓答案。","Create two multiple-choice questions I can answer.",
+  ]){
+    assert.equal(requestedResponseControl(request),"choice",request);
+    assert.equal(requestedChoiceCount(request),2,request);
+    assert.throws(()=>validateExplicitPresentation(request,{content:"Here is your quiz."}),/requested_surface_control_missing/);
+  }
+});
 
 test("an unrelated legacy block cannot replace an answer sheet or an editable draft",()=>{
   const reply=PlainChatReplySchema.parse({kind:"reply",content:"Look at these numbers.",blocks:[
