@@ -38,9 +38,9 @@ import "./interactive-ui-catalog.css";
 const InteractiveUiControllerContext = createContext<InteractiveUiReplyController | null>(null);
 
 export interface InteractiveUiReplyProviderProps {
-  replyKey: string;
+  /** In-memory lifetime only, never a persistence fallback. */
+  replyKey?: string;
   storageKey?: string;
-  handoffStorageKey?: string;
   blocks: readonly InteractiveUiBlockDraft[];
   isDark: boolean;
   children: ReactNode;
@@ -49,7 +49,6 @@ export interface InteractiveUiReplyProviderProps {
 export function InteractiveUiReplyProvider({
   replyKey,
   storageKey,
-  handoffStorageKey,
   blocks,
   isDark,
   children,
@@ -59,20 +58,31 @@ export function InteractiveUiReplyProvider({
   const hasBlocks = blocks.length > 0;
   const [controller, setController] = useState<InteractiveUiReplyController | null>(null);
 
+  // An attachment to a different message or declaration always gets a
+  // fresh controller. Without a confirmed owner/scope/reply there is no disk
+  // access. Persist only a digest of the declaration, never its source.
+  const declaration = useMemo(() => storageKey && blocks.length && blocks.every(block => block.closed)
+    ? JSON.stringify(blocks) : undefined, [storageKey, blocks]);
   useEffect(() => {
-    if (!hasBlocks) {
-      setController(null);
-      return;
-    }
-    const instance = new InteractiveUiReplyController({
-      storageKey: storageKey ?? replyKey,
-      handoffStorageKey,
-    });
-    setController(instance);
-    return () => {
-      instance.dispose();
+    if (!hasBlocks) return;
+    let live = true;
+    let instance: InteractiveUiReplyController | undefined;
+    const start = (key?: string) => {
+      if (!live) return;
+      instance = new InteractiveUiReplyController({ storageKey: key });
+      setController(instance);
     };
-  }, [replyKey, storageKey, handoffStorageKey, hasBlocks]);
+    if (declaration && storageKey && globalThis.crypto?.subtle) {
+      void globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(declaration)).then(bytes => {
+        const digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,"0")).join("");
+        start(storageKey + ":" + digest);
+      }, () => start());
+    } else start();
+    return () => {
+      live = false;
+      instance?.dispose();
+    };
+  }, [replyKey, storageKey, declaration, hasBlocks]);
 
   useEffect(() => {
     if (!controller || !hasBlocks) return;

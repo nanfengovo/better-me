@@ -1,3 +1,4 @@
+import { capturePrivateStorage } from "../lib/private-storage";
 import {
   closeStreamingJsxPrefix,
   interactiveUiSliderOrigin,
@@ -132,7 +133,7 @@ function createBrowserWorkerEvaluator(timeoutMs = 8000): InteractiveUiEvaluatorP
   };
 }
 
-const STATE_STORE_KEY = "betterme.iui.state.v1";
+const STATE_STORE_KEY = "betterme.iui.state.v2";
 const STATE_STORE_MAX_ENTRIES = 64;
 const STATE_MAX_BYTES = 32 * 1024;
 const UNSAFE_STATE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -164,10 +165,10 @@ function sanitizeSnapshot(raw: unknown): InteractiveUiStateSnapshot | undefined 
   return JSON.parse(json) as InteractiveUiStateSnapshot;
 }
 
-function readPersistedMap(): Record<string, InteractiveUiStateSnapshot> {
+function readPersistedMap(storage: Storage): Record<string, InteractiveUiStateSnapshot> {
   try {
     if (typeof window === "undefined" || !window.localStorage) return {};
-    const raw = window.localStorage.getItem(STATE_STORE_KEY);
+    const raw = storage.getItem(STATE_STORE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!isSafeStateRecord(parsed)) return {};
@@ -183,26 +184,26 @@ function readPersistedMap(): Record<string, InteractiveUiStateSnapshot> {
   }
 }
 
-function writePersistedMap(map: Record<string, InteractiveUiStateSnapshot>): void {
+function writePersistedMap(map: Record<string, InteractiveUiStateSnapshot>, storage: Storage): void {
   try {
     if (typeof window === "undefined" || !window.localStorage) return;
-    window.localStorage.setItem(STATE_STORE_KEY, JSON.stringify(map));
+    storage.setItem(STATE_STORE_KEY, JSON.stringify(map));
   } catch {
     /* quota/private mode — keep in-memory cache */
   }
 }
 
-export function loadPersistedInteractiveUiState(storageKey: string): InteractiveUiStateSnapshot | undefined {
+export function loadPersistedInteractiveUiState(storageKey: string, storage = capturePrivateStorage()): InteractiveUiStateSnapshot | undefined {
   if (!storageKey) return undefined;
   const cached = memoryStateCache.get(storageKey);
   if (cached) return sanitizeSnapshot(cached);
-  const all = readPersistedMap();
+  const all = readPersistedMap(storage);
   const found = all[storageKey];
   if (found) memoryStateCache.set(storageKey, found);
   return found ? sanitizeSnapshot(found) : undefined;
 }
 
-export function savePersistedInteractiveUiState(storageKey: string, state: InteractiveUiStateSnapshot): void {
+export function savePersistedInteractiveUiState(storageKey: string, state: InteractiveUiStateSnapshot, storage = capturePrivateStorage()): void {
   if (!storageKey) return;
   const clean = sanitizeSnapshot(state);
   if (!clean) return;
@@ -213,7 +214,7 @@ export function savePersistedInteractiveUiState(storageKey: string, state: Inter
     if (oldest === undefined) break;
     memoryStateCache.delete(oldest);
   }
-  const all = readPersistedMap();
+  const all = readPersistedMap(storage);
   delete all[storageKey];
   all[storageKey] = clean;
   const keys = Object.keys(all);
@@ -221,14 +222,14 @@ export function savePersistedInteractiveUiState(storageKey: string, state: Inter
     const oldest = keys.shift();
     if (oldest !== undefined) delete all[oldest];
   }
-  writePersistedMap(all);
+  writePersistedMap(all, storage);
 }
 
 export function clearPersistedInteractiveUiStateForTest(): void {
   memoryStateCache.clear();
   try {
     if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.removeItem(STATE_STORE_KEY);
+      capturePrivateStorage().removeItem(STATE_STORE_KEY);
     }
   } catch { /* noop */ }
 }
@@ -241,7 +242,6 @@ export function clearPersistedInteractiveUiStateForTest(): void {
  */
 export interface InteractiveUiReplyControllerOptions {
   storageKey?: string;
-  handoffStorageKey?: string;
 }
 
 /** Continuous controls may update a Metric in any block through useValue.
@@ -262,6 +262,7 @@ type SliderBatch = {
 
 export class InteractiveUiReplyController {
   private readonly evaluator: InteractiveUiEvaluatorPort;
+  private readonly storage = capturePrivateStorage();
   private readonly storageKey?: string;
   private readonly listeners = new Set<() => void>();
   private blocks: InteractiveUiBlockDraft[] = [];
@@ -283,15 +284,8 @@ export class InteractiveUiReplyController {
   constructor(options?: InteractiveUiReplyControllerOptions) {
     this.evaluator = customFactory ? customFactory() : createBrowserWorkerEvaluator();
     this.storageKey = options?.storageKey;
-    const restored =
-      (options?.storageKey ? loadPersistedInteractiveUiState(options.storageKey) : undefined) ??
-      (options?.handoffStorageKey ? loadPersistedInteractiveUiState(options.handoffStorageKey) : undefined);
-    if (restored) {
-      this.state = restored;
-      if (options?.storageKey && options.handoffStorageKey) {
-        savePersistedInteractiveUiState(options.storageKey, restored);
-      }
-    }
+    const restored = this.storageKey && loadPersistedInteractiveUiState(this.storageKey, this.storage);
+    if (restored) this.state = restored;
   }
 
   subscribe(listener: () => void): () => void {
@@ -482,7 +476,7 @@ export class InteractiveUiReplyController {
 
         this.state = response.state;
         if (this.storageKey) {
-          savePersistedInteractiveUiState(this.storageKey, this.state);
+          savePersistedInteractiveUiState(this.storageKey, this.state, this.storage);
         }
         const completeProjection = evaluatedSourceRevision === this.sourceRevision && this.blocks.length > 0 &&
           this.blocks.every((draft) => {

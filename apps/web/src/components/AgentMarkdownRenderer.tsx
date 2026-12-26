@@ -158,18 +158,18 @@ const MarkdownContent = memo(function MarkdownContent({
 
   return (
     <div data-chat-reply={replyId} className="agent-markdown-content space-y-2.5 text-[13.5px] leading-[1.68] font-sans select-text">
-      {acceptedFailure && <PartialDeliveryNotice failure={acceptedFailure} retained={replyBlocks?.length ?? 0}
+      {acceptedFailure && <PartialDeliveryNotice failure={acceptedFailure} retained={(replyBlocks?.length ?? 0) + interactiveMapping.drafts.filter(draft => draft.closed).length}
         disabled={interactiveDisabled} onRetry={onPartialRetry}/>}
       {acceptedOrder ? groups.map((part, i) => {
         if (part.kind === "block") return renderStructured(replyBlocks![part.index]!,part.index);
-        return <InlineData.Provider key={"text:"+i} value={part.values}><AgentMarkdownRenderer content={part.text} isDark={isDark} replyId={(replyId??"reply")+":part:"+i}
+        return <InlineData.Provider key={"text:"+i} value={part.values}><AgentMarkdownRenderer content={part.text} isDark={isDark} replyId={replyId ? replyId+":part:"+i : undefined}
           scopeKey={scopeKey} interactiveDisabled={interactiveDisabled} verificationState={verificationState} allowLocalMetricMotion={false}/></InlineData.Provider>;
       }) : (
         <InteractiveUiReplyProvider
-          replyKey={`${boundPrincipal ?? "anon"}:${replyId ?? "inline"}`}
-          storageKey={replyId ? `${boundPrincipal ?? "anon"}:${scopeKey ?? "default"}:${replyId}` : undefined}
-          handoffStorageKey={programTaskId ? `${boundPrincipal ?? "anon"}:${scopeKey ?? "default"}:stream:${programTaskId}` : undefined}
-          blocks={interactiveMapping.drafts}
+          key={JSON.stringify([boundPrincipal, scopeKey, replyId, verificationState==="failed", interactiveMapping.drafts])}
+          storageKey={boundPrincipal && replyId && scopeKey && !replyId.startsWith("stream:") && verificationState==="verified"
+            ? JSON.stringify([boundPrincipal, scopeKey, replyId]) : undefined}
+          blocks={verificationState==="failed" || verificationState==="provisional" && (!replyId || interactiveDisabled) ? [] : interactiveMapping.drafts}
           isDark={isDark}
         >
           {blocks.map((block, idx) => (
@@ -711,6 +711,7 @@ const BlockRenderer = memo(function BlockRenderer({
 
     case "code": {
       if (interactiveBlockIndex !== undefined) {
+        if (verificationState==="failed" || verificationState==="provisional" && (!replyId || interactiveDisabled)) return <span role="status">{verificationState === "failed" ? "交互组件未通过校验" : "正在校验交互组件…"}</span>;
         return (
           <InteractiveUiFenceBlock
             blockIndex={interactiveBlockIndex}

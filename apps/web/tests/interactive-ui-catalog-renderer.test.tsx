@@ -268,7 +268,7 @@ test("InteractiveUiCatalogRenderer renders Tabs, Checkbox, Switch, Slider, Input
   }
 });
 
-test("P0a+P0b+P1: persists QuickJS state across remounts, hands off streaming state, and stages drafts without auto-send", async () => {
+test("only the identical committed reply restores state, no inline, provisional or task-wide transfer", async () => {
   clearPersistedInteractiveUiStateForTest();
   const engine = await getQuickJS();
   setInteractiveUiEvaluatorFactoryForTest(() => ({
@@ -290,7 +290,10 @@ test("P0a+P0b+P1: persists QuickJS state across remounts, hands off streaming st
     "```",
   ].join("\n");
 
-  const mountOnce = async (replyId: string, programTaskId?: string) => {
+  const {activatePrincipal}=await import("../src/lib/identity");
+  const owner={id:"99999999-8888-4777-8666-000000000011",username:"test",displayName:"Test"};
+  activatePrincipal(owner);
+  const mountOnce = async (replyId?: string, programTaskId?: string,source=markdown,scopeKey="persist-scope") => {
     const host = win.document.createElement("div");
     win.document.body.appendChild(host);
     const root = createRoot(host);
@@ -298,9 +301,9 @@ test("P0a+P0b+P1: persists QuickJS state across remounts, hands off streaming st
       root.render(
         <UiPreferencesProvider>
           <AgentMarkdownRenderer
-            content={markdown}
+            content={source}
             replyId={replyId}
-            scopeKey="persist-scope"
+            scopeKey={scopeKey}
             programTaskId={programTaskId}
             onStageDraft={(text) => { stagedCalls.push(text); return true; }}
             isDark={false}
@@ -313,17 +316,23 @@ test("P0a+P0b+P1: persists QuickJS state across remounts, hands off streaming st
   };
 
   try {
+    const drop=async (view:Awaited<ReturnType<typeof mountOnce>>)=>{
+      await act(async()=>{view.root.unmount();});view.host.remove();
+    };
+    const increment=async (view:Awaited<ReturnType<typeof mountOnce>>)=>{
+      const button=Array.from(view.host.querySelectorAll<HTMLButtonElement>("button")).find(el=>el.textContent?.includes("Increment"))!;
+      await act(async()=>{button.click();});
+      await waitFor(()=>(view.host.textContent??"").includes("1"));
+    };
+    const assertNew=async (view:Awaited<ReturnType<typeof mountOnce>>)=>{
+      assert.ok((view.host.textContent??"").includes("0"),view.host.textContent??"");
+      await drop(view);
+    };
     const stream = await mountOnce("stream:task-42");
-    const incBtn = Array.from(stream.host.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
-      b.textContent?.includes("Increment"),
-    )!;
-    await act(async () => { incBtn.click(); });
-    await waitFor(() => (stream.host.textContent ?? "").includes("1"));
-    await act(async () => { stream.root.unmount(); });
-    stream.host.remove();
-
-    const committed = await mountOnce("msg-committed-42", "task-42");
-    await waitFor(() => (committed.host.textContent ?? "").includes("1"));
+    await increment(stream);await drop(stream);
+    const committed=await mountOnce("msg-committed-42","task-42");
+    assert.ok((committed.host.textContent??"").includes("0"),"legacy stream keys must not hydrate committed replies");
+    await increment(committed);
     const stageBtn = Array.from(committed.host.querySelectorAll<HTMLButtonElement>("button")).find((b) =>
       b.textContent?.includes("Continue"),
     )!;
@@ -336,10 +345,21 @@ test("P0a+P0b+P1: persists QuickJS state across remounts, hands off streaming st
 
     const remounted = await mountOnce("msg-committed-42");
     await waitFor(() => (remounted.host.textContent ?? "").includes("1"));
-    await act(async () => { remounted.root.unmount(); });
-    remounted.host.remove();
+    await drop(remounted);
+    await assertNew(await mountOnce("msg-other","task-42"));
+    await assertNew(await mountOnce("msg-committed-42","task-42",markdown.replace("Clicks","New tally")));
+    await assertNew(await mountOnce("msg-committed-42","task-42",markdown,"different-scope"));
+    const inline=await mountOnce();await increment(inline);await drop(inline);
+    await assertNew(await mountOnce());
+    activatePrincipal({...owner,id:"99999999-8888-4777-8666-000000000012"});
+    await assertNew(await mountOnce("msg-committed-42","task-42"));
+    activatePrincipal(owner);
+    const restored=await mountOnce("msg-committed-42");
+    assert.ok((restored.host.textContent??"").includes("1"));
+    await drop(restored);
   } finally {
     clearPersistedInteractiveUiStateForTest();
+    activatePrincipal(undefined);
     setInteractiveUiEvaluatorFactoryForTest(null);
   }
 });

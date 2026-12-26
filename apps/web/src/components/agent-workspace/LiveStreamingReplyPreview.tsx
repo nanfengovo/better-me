@@ -1,6 +1,6 @@
 /** @jsxRuntime automatic */
 import { memo, useRef, useSyncExternalStore } from "react";
-import { hasStreamingInteractiveJsxBlock, stripTrailingPresentationFragment, nativeBlockPreviews, parseReplyUiBlock, type TaskAgUiProjection } from "@better-me/agent-contracts";
+import { stripTrailingPresentationFragment, nativeBlockPreviews, parseReplyUiBlock, type TaskAgUiProjection } from "@better-me/agent-contracts";
 import { BmuiStaticPreview,useBmuiStaticPreview } from "./BmuiStaticPreview";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { currentPrincipal, identityGenerationSnapshot, subscribeIdentityChange } from "../../lib/identity";
@@ -69,12 +69,13 @@ export function LiveStreamingReplyPreview({
     scopeKey,taskId:state.taskId,progress,ownerId:state.previewPrincipalId,identityGeneration:state.previewIdentityGeneration});
   if (boundPrincipal && !ownerCurrent || !hasText && !hasNativeBlocks&&!bmuiUnits.length) return null;
 
-  // Legacy UI fences have their own inert parser; keep the provisional component, not its raw payload.
-  const previewText = /^\s*```(?:bm-ui|betterme-ui|reply-ui)(?:\s|$)/im.test(state.streamingPreviewText) ? state.streamingPreviewText : stripTrailingPresentationFragment(state.streamingPreviewText, "");
+  // Only explicit Host receipts below can authorize early controls.
+  // Never mount a raw catalog draft or persist a task-wide stream key.
+  const rawStart=state.streamingPreviewText.search(/^ {0,3}(?:```|~~~)(?:bm-(?:ui|form|html)|betterme-(?:ui|html)|reply-ui)(?:[-\s]|$)/imu);
+  const previewText=stripTrailingPresentationFragment(rawStart<0?state.streamingPreviewText:state.streamingPreviewText.slice(0,rawStart), "");
   const withheldFragment=previewText !== state.streamingPreviewText;
   const isJsonEnvelope = previewText.trimStart().startsWith("{");
   const hasUiFence = /^\s*```(?:bm-ui|betterme-ui|reply-ui)(?:\s|$)/im.test(previewText);
-  const hasStreamingJsx = !isJsonEnvelope && hasStreamingInteractiveJsxBlock(previewText);
   const hasEncodedUiFence = isJsonEnvelope && /```(?:bm-ui|betterme-ui|reply-ui)(?:\\n|\s|$)/i.test(previewText);
   const looksLikeEnvelope = isJsonEnvelope && (/^\s*\{\s*$/.test(previewText) || /^\s*\{\s*"(?:kind|blocks|documentOrder|content)"(?:\s*:|$)/i.test(previewText));
   const showStructuredPreview = Boolean(state.provisionalProse || hasUiFence || hasEncodedUiFence || looksLikeEnvelope || withheldFragment);
@@ -102,17 +103,6 @@ export function LiveStreamingReplyPreview({
               <span className="whitespace-pre-wrap break-words">{looksLikeEnvelope || hasUiFence || hasEncodedUiFence || withheldFragment ? t("交互内容生成中…", "Generating interactive content…") : previewText}</span>
               <span className="agent-companion-typewriter-caret" aria-hidden="true" />
             </p>
-          ) : hasStreamingJsx && ownerCurrent && state.taskId ? (
-            <>
-              <AgentMarkdownRenderer
-                content={previewText}
-                replyId={`stream:${state.taskId}`}
-                scopeKey={scopeKey}
-                isDark={isDark}
-                verificationState="provisional"
-              />
-              <span className="agent-companion-typewriter-caret" aria-hidden="true" />
-            </>
           ) : (
             <>
               <div inert>
