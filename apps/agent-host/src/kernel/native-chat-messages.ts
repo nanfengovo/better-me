@@ -1,4 +1,5 @@
 import { simulationSourceGuidance } from "./simulation-source.js";
+import { requestedChoiceCount } from "./response-request.js";
 import { INTELLIGENT_UI_COMPACT_GUIDANCE, INTELLIGENT_UI_MINIMAL_GUIDANCE } from "../chat/instructions.js";
 import { presentationReplyGuidance, type PresentationKind } from "./reply-document-acceptance.js";
 import {
@@ -160,7 +161,9 @@ export function buildNativeFreeChatMessages(input: {
   if (quoteGuide.length) contextLines.push(...quoteGuide);
   if (task.partialOutput) {
     contextLines.push(
-      "The previous attempt ended before a complete answer. Answer the latest user message again with one complete, concise JSON reply.",
+      input.sourceFreeMarkdown
+        ? "The previous attempt was incomplete. Follow the current Host reply format for the latest request."
+        : "The previous attempt ended before a complete answer. Answer the latest user message again with one complete, concise JSON reply.",
     );
   }
   const zones = memoryZones(task);
@@ -236,10 +239,19 @@ export function buildNativeFreeChatMessages(input: {
     }
   }
 
-  const latestUserUiMode = history.at(-1)?.role === "user" ? history.at(-1)?.uiMode : undefined;
+  const latest = history.at(-1);
+  const latestUserUiMode = latest?.role === "user" ? latest.uiMode : undefined;
+  const countHint = input.responseControl === "choice" && latest?.role === "user"
+    ? requestedChoiceCount(latest.content) : undefined;
   const assemble = (profile: "full" | "compact" | "minimal"): NativeChatMessage[] => {
     const uiModeNote = input.responseControl
-      ? "Follow the Host's data-only bm-form protocol for the requested local control. No JSX, HTML or action wire."
+      ? [
+          "Use one bm-form fence with JSON data only. No JSX, HTML or action wire.",
+          ...(input.responseControl === "choice" ? [
+            "Read the entire latest message. Source material may follow the question in the same message or in another language. Copy evidence verbatim from the material, never from the directions.",
+            ...(countHint && countHint <= 6 ? ["Include exactly " + countHint + " items in the array."] : []),
+          ] : []),
+        ].join(" ")
       : latestUserUiMode === "text"
         ? "User UI preference: text-only. Reply in clean Markdown prose only; do not output ```bm-ui fences or interactive blocks."
         : latestUserUiMode === "interactive"
@@ -249,7 +261,9 @@ export function buildNativeFreeChatMessages(input: {
             : undefined;
     const guidance = input.sourceFreeReply
       ? [
-          input.sourceFreeMarkdown
+          input.responseControl
+            ? "Follow the Host form schema. Use supplied facts and explicit illustrative assumptions. Never invent facts, execute tools, or claim writes."
+            : input.sourceFreeMarkdown
             ? "Follow the current Host reply protocol above: write ordinary Markdown directly with optional closed advertised interactive fences. Never wrap it in JSON. Use supplied facts and explicit illustrative assumptions; never invent facts, execute tools, or claim writes."
             : latestUserUiMode
             ? "Follow the exact current Host reply protocol above: return one raw JSON object { kind: 'reply', content }. Use actual supplied facts and explicit illustrative assumptions; never invent facts, execute tools, or claim writes."

@@ -57,6 +57,29 @@ function makeTask(overrides: Partial<FreeChatTask> = {}): FreeChatTask {
   };
 }
 
+test("a negotiated form has one format and takes its count only from the latest untrusted request", () => {
+  for (const [content, expected] of [
+    ["请根据通知出两道可作答的小题。A fictional museum opens at nine. It closes at five.", 2],
+    ["Create three multiple-choice questions about the attached example.", 3],
+    ["Make an interactive quiz with two to four questions.", undefined],
+    ["Make an interactive quiz with fifty questions.", undefined],
+  ] as const) {
+    const task = makeTask({ conversation: { messages: [
+      { id: "old", role: "user", content: "Create five interactive questions." },
+      { id: "reply", role: "assistant", content: "Previous exercise" },
+      { id: "new", role: "user", content },
+    ] } });
+    const messages = buildNativeFreeChatMessages({ task, sourceFreeReply: true, sourceFreeMarkdown: true, responseControl: "choice" });
+    const guidance = String(messages?.[0]?.content);
+    assert.match(guidance, /bm-form/);
+    assert.doesNotMatch(guidance, /Never wrap it in JSON|optional closed|fictional museum|Previous exercise/);
+    assert.equal(guidance.match(/exactly (\d+) items/iu)?.[1], expected?.toString());
+    assert.equal(messages?.at(-1)?.content, content);
+    const ordinary = buildNativeFreeChatMessages({ task, sourceFreeReply: true, sourceFreeMarkdown: true });
+    assert.doesNotMatch(String(ordinary?.[0]?.content), /bm-form|exactly \d+ items/iu);
+  }
+});
+
 test("evaluateSafeFormula computes arithmetic and whitelisted functions without eval", () => {
   assert.equal(evaluateSafeFormula("base * months + bonus", { base: 30, months: 14, bonus: 40 }), 460);
   assert.equal(evaluateSafeFormula("round((a + b) / 3, 2)", { a: 10, b: 12 }), 7.33);
