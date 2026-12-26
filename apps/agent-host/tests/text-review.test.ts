@@ -19,10 +19,11 @@ test('actual J03 stage envelope and protected-source guards',()=>{const fixture=
 test('real kernel synthetic reasoner executes one review-model call, no delivery planning or tool use',async()=>{
  const [{mkdtemp,rm},{default:os},{default:path},{AgentTaskKernel},{FreeChatTaskSchema}]=await Promise.all([import('node:fs/promises'),import('node:os'),import('node:path'),import('../src/kernel/service.js'),import('@better-me/agent-contracts')]);
  const directory=await mkdtemp(path.join(os.tmpdir(),'betterme-review-'));
- try{const kernel=new AgentTaskKernel({ownerId:'synthetic-owner',directory});const access={session:'session-review',valid:async()=>true};const input=await kernel.createTask({kind:'free_chat',workspaceKey:'review',objective:'Review',idempotencyKey:'review-1',consent:true,runtimeBinding:{id:'review-runtime',label:'Review',location:'cloud'},conversation:{messages:[message()]}},access);const created=FreeChatTaskSchema.parse(input);let calls=0;
+ const kernel=new AgentTaskKernel({ownerId:'synthetic-owner',directory});
+ try{const access={session:'session-review',valid:async()=>true};const input=await kernel.createTask({kind:'free_chat',workspaceKey:'review',objective:'Review',idempotencyKey:'review-1',consent:true,runtimeBinding:{id:'review-runtime',label:'Review',location:'cloud'},conversation:{messages:[message()]}},access);const created=FreeChatTaskSchema.parse(input);let calls=0;
  await kernel.run(created.id,'start',{expectedRevision:created.revision,sourceFingerprint:created.sourceFingerprint,runtimeBinding:created.runtimeBinding,consent:true},{runtimeFingerprint:'review-runtime',supportsChatPlanning:true,directFreeChatFastPath:true,reasoner:async()=>{calls++;return JSON.stringify(wire());}},access);
  for(let i=0;i<300;i++){const state=FreeChatTaskSchema.parse(await kernel.readTask(created.id));if(state.status!=='running'){assert.equal(state.status,'awaiting_answer',state.error);assert.equal(calls,1);assert.equal(state.usage.toolCalls,0);assert.equal(state.reply?.blocks?.[0]?.kind,'textReview');assert.deepEqual(state.events.filter(e=>e.chatActivity?.stage==='generating').map(e=>e.chatActivity?.skillCatalog),[undefined],'intentional review must not claim a budget limit');assert.equal(state.events.some(event=>JSON.stringify(event).includes('Recorded delivery criteria')),false);return;}await new Promise(r=>setTimeout(r,10));}assert.fail('review task not settled');
- }finally{await rm(directory,{recursive:true,force:true});}
+ }finally{await kernel.close();await rm(directory,{recursive:true,force:true,maxRetries:3});}
 });
 
 const fenced=(candidate:unknown,prefix='Here are specific editing suggestions.\n\n')=>prefix+'```json\n'+JSON.stringify(candidate)+'\n```';
