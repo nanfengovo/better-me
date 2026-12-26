@@ -239,7 +239,44 @@ test("the draft hint cannot authorize a prefill, extra keys, another control or 
   assert.deepEqual(escaped,parseSourceFreeMarkdownReply(wire({label:injected}),context));
   assert.throws(()=>parseSourceFreeMarkdownReply(raw),/invalid_plain_chat_reply/);
   assert.throws(()=>parseSourceFreeMarkdownReply(raw,{kind:"choice",request:choice}),/invalid_plain_chat_reply/);
-  assert.doesNotThrow(()=>parseSourceFreeMarkdownReply(wire({label:"Original",initial:draft}),context));
+});
+
+test("an instruction or practice passage cannot become the learner's initial answer",async()=>{
+  const engine=await getQuickJS();
+  for(const [request,initial] of [
+    [draft,draft],
+    [draft,"给反馈"],
+    ["给一段可编辑的写作练习。情境是“项目延期”，让我先写，再点评。","项目延期"],
+    ["给我可编辑的练习，别预填原文“项目延期”，让我先写再点评。","项目延期"],
+    ["给我可编辑的练习，把“周五”当作题目，写完后我再编辑草稿。","周五"],
+    ['Let me edit my response. Do not prefill the draft: "Friday".',"Friday"],
+    ['Let me edit my draft. Use "Friday" as the topic, then I can edit my response.',"Friday"],
+    ["Give me an exercise. Let me edit my draft and write first. Scenario: a delayed meeting.","a delayed meeting."],
+  ] as const){
+    const context={kind:"draft" as const,request};
+    const result=parseSourceFreeMarkdownReply(wire({label:"Original",initial}),context);
+    assert.deepEqual(result,parseSourceFreeMarkdownReply(wire({label:"Original"}),context));
+    const blocks=scanInteractiveUiMarkdown(result.content).filter(s=>s.kind==="interactive-ui").map((s,blockIndex)=>({blockIndex,source:s.code}));
+    const view=evaluateInteractiveUiInQuickJs(engine,{blocks,env:{locale:"zh",theme:"light",reducedMotion:true}});
+    const [editor,,buttons]=view.blocks[0]?.tree?.children??[];
+    assert.ok(editor&&typeof editor!=="string"&&editor.tag==="Textarea");
+    assert.equal(editor.props.value,"");
+    assert.ok(buttons&&typeof buttons!=="string"&&buttons.tag==="Row");
+    const stage=buttons.children?.[0];
+    assert.ok(stage&&typeof stage!=="string"&&stage.tag==="Button"&&stage.props.disabled===true);
+  }
+  const original="Please bring the report.";
+  for(const request of [
+    "让我编辑下面的草稿并给反馈：\n"+original,
+    'Let me edit my draft: "'+original+'" and give feedback.',
+    "给我可编辑的写作区，预填我的原稿“"+original+"”，让我先改再点评。",
+    "我的原稿是“"+original+"”，让我编辑这份原稿并给反馈。",
+  ]){
+    const context={kind:"draft" as const,request};
+    const result=parseSourceFreeMarkdownReply(wire({label:"Original",initial:original}),context);
+    assert.ok(result.content.includes(JSON.stringify(original)));
+    assert.throws(()=>parseSourceFreeMarkdownReply(wire({label:"Original",initial:"Made up"}),context),/invalid_plain_chat_reply/);
+  }
 });
 
 test("a missing evidence field may use one literal, complete quotation from the user's source",()=>{

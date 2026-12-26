@@ -235,6 +235,7 @@ async function writing() {
   report.timing.writingFinalMs = await finalDisplay(editor);
   const form = provider.calls.at(-1).format === "bm-form";
   const stage = page.getByRole("button", { name: form ? /^(?:放入聊天草稿|Prepare review)$/ : /^Prepare feedback$/ });
+  assert.equal(await editor.inputValue(), "", "a practice instruction must never prefill the answer");
   assert.ok(await stage.isDisabled());
   const before = activity();
   const draft = "Could we include the tenant identifier?\nThat would prevent sharing an entry across users.";

@@ -89,6 +89,32 @@ export function choiceProbeValues(source:string):string[]|undefined{
   if(!decoded.success||choiceSource(decoded.data)!==source)return;
   return decoded.data.items.map(q=>q.answer);
 }
+// Only a separate, verbatim draft can seed the editor. An instruction, a
+// fragment of the request or a quoted scenario is not the user's answer.
+function suppliedDraft(request:string,initial:string):boolean {
+  if(!initial.trim())return false;
+  const edit=/(?:编辑|修改|润色|预填|填入|载入)\s*(?:(?:下面|以下|这段|这份|我)的?)?\s*(?:原[文稿]|草稿|文字|文本|回复|答案|内容)|\b(?:edit|revise|polish|prefill|load)\s+(?:(?:my|the|this|following|original)\s+)*(?:draft|text|answer|response|reply)\b/iu;
+  const declined=/(?:不要|不必|不用|无需|禁止|别|留空|空白|让我先写)|\b(?:not|never|don['’]t|blank|empty|write first)\b/iu;
+  const pairs:Record<string,string>={"“":"”","「":"」","‘":"’",'"':'"',"'":"'","\x60":"\x60"};
+  let start=0;
+  while((start=request.indexOf(initial,start))>=0){
+    const end=start+initial.length;
+    const before=request.slice(Math.max(0,start-128),start);
+    const after=request.slice(end,end+128);
+    const opening=before.at(-1);
+    const quoted=opening&&pairs[opening]&&after.startsWith(pairs[opening]!);
+    const separate=/[:：\n][ \t]*$/u.test(before)&&(!after.trim()||/^[ \t]*\n/u.test(after));
+    if(quoted||separate){
+      const lead=before.replace(/[:：\s“「‘"'\x60]+$/u,"").split(/[.!?。！？;\n]/u).at(-1)!;
+      const tail=after.slice(quoted?1:0).split(/[.!?。！？;\n]/u)[0]!;
+      const ownDraft=/(?:我的(?:原稿|草稿)(?:是|为)?|\bmy (?:original )?draft(?: is)?)$/iu.test(lead);
+      if(!declined.test(lead+tail)&&(edit.test(lead)||ownDraft&&edit.test(tail)))return true;
+    }
+    start=end;
+  }
+  return false;
+}
+
 function draftSource(data:z.infer<typeof draft>):string{
   const description=data.label.length>MAX_DRAFT_LABEL;
   return [
@@ -189,7 +215,10 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
     const decoded=description?describedDraft.safeParse(data):draft.safeParse(normalizeEmptyDraftLabel(data));
     if(!decoded.success||Object.values(decoded.data).some(v=>v!==undefined&&unsafe(v)))return;
     const fieldData:z.infer<typeof draft>=decoded.data;
-    if(fieldData.initial&&!context.request.includes(fieldData.initial))return;
+    if(fieldData.initial){
+      if(!context.request.includes(fieldData.initial))return;
+      if(!suppliedDraft(context.request,fieldData.initial))delete fieldData.initial;
+    }
     source=draftSource(fieldData);
   }
   lines.splice(field.start,field.end-field.start+1,"\x60\x60\x60bm-ui",source,"\x60\x60\x60");

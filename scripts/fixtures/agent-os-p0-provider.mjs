@@ -53,7 +53,8 @@ export const scenarios = {
     prompt: "用虚构项目练习英文代码评审。给我可编辑的多行写作区，允许我写好后把内容放到聊天草稿，再由我手动发送给你。",
     prose: "The cache misses the tenant identifier. Write a polite suggestion.",
     body: writing,
-    form: { label: "Code review comment", placeholder: "Write a short comment" },
+    // Some models copy part of the instruction into the answer field.
+    form: { label: "Code review comment", placeholder: "Write a short comment", initial: "用虚构项目练习英文代码评审。" },
   },
   review: {
     prose: "Your question is polite and identifies the missing tenant identifier.",
