@@ -1,5 +1,5 @@
 import { simulationSourceGuidance } from "./simulation-source.js";
-import { requestedChoiceCount, requestsTextOnly } from "./response-request.js";
+import { parallelLanguageHint, requestedChoiceCount, requestsTextOnly } from "./response-request.js";
 import { INTELLIGENT_UI_COMPACT_GUIDANCE, INTELLIGENT_UI_MINIMAL_GUIDANCE } from "../chat/instructions.js";
 import { presentationReplyGuidance, type PresentationKind } from "./reply-document-acceptance.js";
 import {
@@ -120,6 +120,7 @@ export function buildNativeFreeChatMessages(input: {
   presentation?: PresentationKind;
   /** Host source-free reply capability, independent of a presentation type. */
   sourceFreeReply?: boolean;
+  parallelProse?: boolean;
   /** Host-selected wire format, not inferred from user-controlled UI text. */
   sourceFreeMarkdown?: boolean;
   responseControl?: "choice" | "draft";
@@ -155,7 +156,7 @@ export function buildNativeFreeChatMessages(input: {
 
   // A form author must not treat Host policy as a reading passage. Only move
   // the fixed instruction, never client notes, references or reviewed memory.
-  const compactControl=Boolean(input.sourceFreeReply&&input.responseControl);
+  const compactControl=Boolean(input.sourceFreeReply&&(input.responseControl||input.parallelProse));
   const contextLines: string[] = compactControl ? [] : [COMPACT_UI_BOUNDARY_NOTE];
   if (hasAuthorizedContextData(authorizedContext)) {
     contextLines.push(`authorizedWorkspaceContext:\n${JSON.stringify(authorizedContext)}`);
@@ -249,8 +250,10 @@ export function buildNativeFreeChatMessages(input: {
     : undefined;
   const countHint = input.responseControl === "choice" && latest?.role === "user"
     ? requestedChoiceCount(latest.content) : undefined;
+  const languages=input.sourceFreeReply&&!input.responseControl&&latest?.role==="user"
+    ? parallelLanguageHint(latest.content) : undefined;
   const assemble = (profile: "full" | "compact" | "minimal"): NativeChatMessage[] => {
-    const uiModeNote = input.responseControl
+    const uiModeNote = input.parallelProse ? undefined : input.responseControl
       ? [
           "Use one bm-form fence with JSON data only. No JSX, HTML or action wire.",
           ...(input.responseControl === "choice" ? [
@@ -269,7 +272,9 @@ export function buildNativeFreeChatMessages(input: {
             : undefined;
     const guidance = input.sourceFreeReply
       ? [
-          input.responseControl === "draft"
+          input.parallelProse
+            ? "Reply in plain Markdown using only the supplied text. Do not invent facts, execute tools or claim writes."
+            : input.responseControl === "draft"
             ? "Follow the Host form schema. Preserve supplied facts. Create a clearly fictional scenario when requested. Never invent personal facts, execute tools, or claim writes."
             : input.responseControl
             ? "Follow the Host form schema. Use supplied facts and explicit illustrative assumptions. Never invent facts, execute tools, or claim writes."
@@ -279,6 +284,7 @@ export function buildNativeFreeChatMessages(input: {
             ? "Follow the exact current Host reply protocol above: return one raw JSON object { kind: 'reply', content }. Use actual supplied facts and explicit illustrative assumptions; never invent facts, execute tools, or claim writes."
             : "ReplyDocument: follow the exact current Host reply protocol. In the ordinary source-free protocol, give complete prose, or choose one advertised local catalog or typed block format when useful; do not combine competing formats or replace the answer with a documentOrder summary. A negotiated author profile retains its specified wire format. Use actual supplied facts and explicit illustrative assumptions; never invent facts, execute tools or business writes. If the Host rejected a candidate, correct its safe validation feedback while retaining the other constraints. No forced block for ordinary text.",
           ...(uiModeNote ? [uiModeNote] : []),
+          ...(languages ? [languages.text] : []),
         ]
       : input.presentation ? ["ReplyDocument: follow the Host-selected presentation schema and guidance above. Use actual user data; do not invent facts, execute tools or business writes. If the Host rejected a prior candidate, correct its validation feedback while retaining all other user constraints and return a complete block."] : [
           ...buildFreeChatGuidanceBlocks({

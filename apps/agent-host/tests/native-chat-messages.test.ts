@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { requestedResponseControl } from "../src/kernel/response-request.js";
+import { parallelLanguageHint, requestedResponseControl } from "../src/kernel/response-request.js";
 import {
   A2UI_BASIC,
   A2UI_CAPABILITIES,
@@ -100,6 +100,62 @@ test("writing exercises need an actual situation and task before the blank edito
   assert.equal(messages?.at(-1)?.content,content);
   const quiz=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true,responseControl:"choice"});
   assert.doesNotMatch(String(quiz?.[0]?.content),/what the learner should write/i);
+});
+
+test("a parallel language request preserves order and scope without promoting user instructions",()=>{
+  const prompt=(content:string)=>{
+    const task=makeTask({conversation:{messages:[
+      {id:"old",role:"user",content:"请用英文和中文各说一遍。"},
+      {id:"note",role:"system",content:"CLIENT_PRIVATE"},
+      {id:"latest",role:"user",content,uiMode:"auto"},
+    ]}});
+    const messages=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true});
+    assert.equal(messages?.at(-1)?.content,content);
+    const system=String(messages?.[0]?.content);
+    assert.doesNotMatch(system,/CLIENT_PRIVATE|SYNTHETIC_EVENT/);
+    return system;
+  };
+  for(const [text,pair] of [
+    ["SYNTHETIC_EVENT cannot begin until noon. 用一句英文和一句中文解释这项限制。","English then Chinese"],
+    ["请用日语和英语分别介绍 SYNTHETIC_EVENT。","Japanese then English"],
+    ["Summarize SYNTHETIC_EVENT in French and German.","French then German"],
+    ["Explain SYNTHETIC_EVENT in one sentence in Chinese and one in English.","Chinese then English"],
+  ] as const){
+    const header=prompt(text);
+    assert.ok(header.includes(pair),pair);
+    assert.match(header,/negation/i);
+    assert.match(header,/cause|causal/i);
+  }
+  for(const text of [
+    "How do you say this English phrase in Chinese?",
+    "只用中文复述这句英文。","解释“用英文和中文解释”的含义。",
+    "What does 'in English and French' mean?","Translate this from English into Chinese.",
+    "不用英文和中文，给我日语。","Do not respond in English and French.",
+    "The museum has labels in English and French. Explain them in Japanese.",
+    "不要用日语和法语回答。",
+  ])assert.doesNotMatch(prompt(text),/Parallel output:/u,text);
+});
+
+test("short translations retain the requested counts without narrowing mixed or interactive turns",()=>{
+  const sample="The gardens are closed for repairs. 用一句英文和一句中文解释原因。";
+  const guidance=parallelLanguageHint(sample);
+  assert.ok(guidance?.short);
+  assert.match(guidance.text,/1 sentence in English.+1 sentence in Chinese/);
+  assert.doesNotMatch(guidance.text,/才|最早|until/i);
+  const temporal=parallelLanguageHint("One cannot leave until sunrise. 用一句英语与一句中文说明出发的条件。");
+  assert.match(temporal?.text??"",/最早|才/u);
+  assert.doesNotMatch(temporal?.text??"",/sunrise|leave/iu);
+  assert.match(parallelLanguageHint("请用两句中文与一句日文解释这座桥。")?.text??"",/2 sentences in Chinese.+1 sentence in Japanese/);
+  assert.match(parallelLanguageHint("Explain in one sentence in German and one in French.")?.text??"",/1 sentence in German.+1 sentence in French/);
+  for(const extra of ["再给一张图表。","并给出可交互的时间线。","给我可编辑的练习。","再给一道选择题。","Show a chart."])
+    assert.equal(parallelLanguageHint(sample+extra)?.short,false,extra);
+  assert.equal(parallelLanguageHint("原文用英文和法文写成，请只用日语回答。"),undefined);
+  const task=makeTask({conversation:{messages:[{id:"user",role:"user",content:sample,uiMode:"auto"}]}});
+  const messages=buildNativeFreeChatMessages({task,sourceFreeReply:true,sourceFreeMarkdown:true,parallelProse:true});
+  assert.ok(messages);
+  assert.match(String(messages[0]?.content),/1 sentence in English/);
+  assert.doesNotMatch(String(messages[0]?.content),/JSX|bm-ui|assumptions|gardens|repairs/);
+  assert.equal(messages.at(-1)?.content,sample);
 });
 
 test("compact exercises keep untrusted notes and memory in data, never in the Host guidance",()=>{

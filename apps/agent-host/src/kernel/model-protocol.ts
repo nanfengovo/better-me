@@ -285,8 +285,13 @@ export function careerTaskProtocol(phase: CareerTaskModelPhase, candidateSource?
       instructions:[safety,"Return only {replacements:[{index,block}]}. The Host binds this response to the original repair receipt; do not include any repairId. Replace every listed rejected slot exactly once with a complete valid declarative block. Reconstruct only from originalRequest and the Host's structural guidance. No prose, extra fields, tools, actions, programs, text reviews or new sources.","Use exact declared input IDs and finite safe arithmetic. localButton requires 1–8 nonempty updates targeting unique existing inputs; omit nonworking controls. Preserve every original constraint and clearly distinguish fictional facts.",COMPOSABLE_SCENE_RELATION_GUIDANCE,COMPOSABLE_BOUND_PATH_GUIDANCE].join("\n\n")};
   }
   if (phase === "free_chat" && candidateSource === undefined && analysisContract?.mode === "cloud_presentation") {
-    const {program,authorProfile,uiMode,responseControl}=z.object({ mode: z.literal("cloud_presentation"), program:z.boolean(), responseControl:z.enum(["choice","draft"]).optional(), uiMode:InteractiveUiModeSchema.optional(), authorProfile:z.enum(["program-experiment","program-body-experiment","program-tree-experiment","program-jsx-experiment","program-region-experiment"]).optional() }).strict().refine(value=>!value.authorProfile||value.program)
+    const {program,authorProfile,uiMode,responseControl,parallelProse}=z.object({ mode: z.literal("cloud_presentation"), program:z.boolean(), parallelProse:z.literal(true).optional(), responseControl:z.enum(["choice","draft"]).optional(), uiMode:InteractiveUiModeSchema.optional(), authorProfile:z.enum(["program-experiment","program-body-experiment","program-tree-experiment","program-jsx-experiment","program-region-experiment"]).optional() }).strict().refine(value=>!value.authorProfile||value.program)
+      .refine(value=>!value.parallelProse||!value.program&&!value.authorProfile&&!value.responseControl&&value.uiMode==="auto")
       .refine(value=>!value.responseControl||!value.program&&!value.authorProfile&&(value.uiMode==="auto"||value.uiMode==="interactive")).parse(analysisContract);
+    if(parallelProse)return {
+      ...protocols.free_chat,schema:cloudPresentationCatalogReply,wireFormat:"markdown",
+      instructions:[safety,"Use plain Markdown. Answer in each requested language in order, keeping the meaning and sentence counts. Do not add headings, code, markup or commentary."].join("\n\n"),
+    };
     if(responseControl)return {
       ...protocols.free_chat,schema:cloudPresentationCatalogReply,wireFormat:"markdown",
       instructions:[safety,responseControlGuidance(responseControl)].join("\n\n"),

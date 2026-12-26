@@ -126,6 +126,16 @@ test("specific response affordances are independent of subject, ordinary convers
   for(const prompt of ["早上好","我该怎么选岗位？","直接告诉我选择题的答案","逐句跟我练口语，等我回答后再追问","同事问‘让我选答案再提交’，这句话是什么意思？","不要设计选择题，只用文字解释","请用纯文本给我两个能答题的例子","怎么设计一个可选答案的交互题？","Write React code for an interactive quiz allowing me to choose an answer.","Review my draft. Could this be clearer?","Build a chart and show a slider.","给我三个例子方便讲解，不用作答。"])assert.equal(requestedResponseControl(prompt),undefined,prompt);
 });
 
+test("short parallel prose can omit the widget catalog only on plain automatic turns",()=>{
+  const protocol=(opts:Record<string,unknown>)=>careerTaskProtocol("free_chat",undefined,{mode:"cloud_presentation",program:false,uiMode:"auto",parallelProse:true,...opts});
+  const compact=protocol({});
+  assert.equal(compact.wireFormat,"markdown");
+  assert.match(compact.instructions,/each requested language/i);
+  assert.doesNotMatch(compact.instructions,/bm-ui|Textarea|triple backtick|jsx/i);
+  for(const opts of [{uiMode:"text"},{uiMode:"interactive"},{responseControl:"choice"},{responseControl:"draft"},{program:true}])
+    assert.throws(()=>protocol(opts));
+});
+
 test("only the Host-negotiated reply-only wire advertises bounded response data",()=>{
   const protocol=(opts:Record<string,unknown>)=>careerTaskProtocol("free_chat",undefined,{mode:"cloud_presentation",program:false,...opts});
   assert.match(protocol({uiMode:"auto",responseControl:"choice"}).instructions,/bm-form/);

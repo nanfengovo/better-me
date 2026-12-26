@@ -52,6 +52,35 @@ function textDirective(text: string): boolean {
   return /(?:只用|仅用|只要|仅需|只需)\s*(?:纯)?(?:文字|文本)|(?:^|[。!?,;，\n])\s*(?:请)?(?:用|以)?纯(?:文字|文本)(?:回答|回复|说明|讲解|输出|给|[。!?,;\n]|$)|\b(?:(?:plain[ -])?text[ -]only(?=[.!?,;:\n]|$)|(?:respond|answer|reply|write|explain)(?:\s+\w+){0,2}\s+(?:in|with)\s+plain text)\b/iu.test(text);
 }
 
+// This is a formatting hint only. Never promote quoted material, language
+// detected in the source, or other client text into Host instructions.
+const languageNames:Record<string,string>={
+  中文:"Chinese",汉语:"Chinese",英文:"English",英语:"English",日文:"Japanese",日语:"Japanese",
+  法文:"French",法语:"French",德文:"German",德语:"German",西班牙语:"Spanish",韩语:"Korean",韩文:"Korean",
+  chinese:"Chinese",english:"English",japanese:"Japanese",french:"French",german:"German",spanish:"Spanish",korean:"Korean",
+};
+export function parallelLanguageHint(request:string):{text:string;short:boolean}|undefined{
+  if(!request||request.length>24_000)return;
+  const text=instructionText(request);
+  const pair=/(?:用|以|输出|写出|提供)\s*(?:([一二两三123])句)?([中英日法德韩]文|[汉英日法德韩]语|西班牙语)\s*(?:和|与|及|、)\s*(?:([一二两三123])句)?([中英日法德韩]文|[汉英日法德韩]语|西班牙语)/u.exec(text)
+    ?? /\bin\s+(?:both\s+)?(?:(one|two|three)\s+sentences?\s+in\s+)?([a-z]+)\s+and\s+(?:(one|two|three)\s+(?:sentences?\s+)?)?(?:in\s+)?([a-z]+)\b/iu.exec(text);
+  if(!pair)return;
+  const lead=text.slice(Math.max(0,pair.index-100),pair.index).split(/[.!?。！？;\n]/u).at(-1)!.trim();
+  if(/(?:不|不要|别|无需|不必|不用|禁止|不想|原文|材料|文章|通知)\s*(?:使)?$/u.test(lead))return;
+  if(/^in\b/iu.test(pair[0])&&lead
+    && (!/\b(?:answer|respond|write|explain|reply|summarize|give|describe|translate|provide|present|say|output|version|sentence|sentences|lines?)\b/iu.test(lead)
+      || /\b(?:not|don't|don’t|never|avoid|without)\b/iu.test(lead)))return;
+  const names=[pair[2]!,pair[4]!].map(name=>Object.hasOwn(languageNames,name.toLowerCase())?languageNames[name.toLowerCase()]:undefined);
+  if(!names[0]||!names[1]||names[0]===names[1])return;
+  const counts=[pair[1],pair[3]].map(n=>n?quantity(n.toLowerCase()):undefined);
+  const counted=counts.every(n=>n!==undefined&&n>0&&n<=3);
+  const units=counted?counts.map((n,i)=>n+" sentence"+(n===1?"":"s")+" in "+names[i]).join(", "):"Match the requested sentence count";
+  const mixed=/(?:可编辑|写作区|练习|交互|图表|表格|作答|答题|选择题|滑[块杆]|时间[线轴]|可视化|附上|另外|再给)|\b(?:quiz|chart|graph|table|editor|interactive|exercise|slider|diagram|also|additionally)\b/iu.test(text);
+  const limit=names.includes("Chinese")&&/\b(?:cannot|can['’]t|not|never)\b[^.!?\n]{0,100}\buntil\b/iu.test(request)
+    ? " Time check: where 'cannot … until T' expresses the earliest allowed time, say ‘最早在 T 才能…’ in Chinese. Before T is excluded, T itself is allowed. Keep the actual time from the source." : "";
+  return {short:counted&&!mixed,text:"Parallel output: "+names.join(" then ")+". "+units+". Give the complete answer on the first line. Translate that meaning faithfully on the second line. Join independent facts with 'and', without adding a causal link. Preserve negation, time limits and uncertainty."+limit+" No preamble or repetition."};
+}
+
 /** The latest user's own instruction can narrow the composer preference.
  * An example in a quotation or a code block is not such an instruction. */
 export function requestsTextOnly(request: string): boolean {
