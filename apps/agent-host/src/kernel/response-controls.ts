@@ -86,8 +86,21 @@ function draftSource(data:z.infer<typeof draft>):string{
  * single data object for the control already chosen by the Host. A legacy
  * reply, action, example nested in code or unclosed transport stays inert. */
 export function normalizeControlWire(raw:string,kind:ResponseControl):string {
-  if(raw.length>126000||raw.includes("bm-form"))return raw;
+  if(raw.length>126000)return raw;
   const text=raw.trim();
+  // Some CLIs escape the opening backticks and finish the escaped suffix
+  // after one tick. Only an entire, closed JSON object describing an empty
+  // editor is eligible. Never repair an executable fence, code or draft text.
+  if(raw.includes("bm-form")){
+    if(kind!=="draft"||text.length>24000)return raw;
+    const escaped=/^(?:\\\x60){3}bm-form[ \t]*\r?\n(\{[\s\S]*\})\r?\n(?:\\\x60){1,3}$/u.exec(text);
+    if(!escaped)return raw;
+    try{
+      const decoded=draft.safeParse(JSON.parse(escaped[1]!));
+      if(!decoded.success||decoded.data.initial!==undefined)return raw;
+      return "\x60\x60\x60bm-form\n"+JSON.stringify(decoded.data)+"\n\x60\x60\x60";
+    }catch{return raw;}
+  }
   let prefix="",body=text;
   if(!text.startsWith("{")){
     const fence=/(?:^|\n) {0,3}\x60{3}json[ \t]*\r?\n([\s\S]+?)\r?\n {0,3}\x60{3}$/iu.exec(text);

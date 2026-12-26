@@ -64,3 +64,14 @@ test("data-only fields and answers stay out of provisional text and replay",()=>
  assert.doesNotMatch(JSON.stringify([f.prose,f.blocks]),/HIDDEN_KEY|bm-form/);
  assert.equal(f.blocks[0]?.status,"declared");
 });
+
+test("escaped protocol markers cannot expose data fields while the CLI is streaming",()=>{
+ const marker="\\\x60".repeat(3);
+ for (const lang of ["bm-form","bm-ui","bm-html"]){
+  const f=preview();
+  const raw="Public text.\n"+marker+lang+"\n"+'{"answer":"NOT_PUBLIC"}\n'+marker+"\n";
+  for(const c of raw)f.p.push(c);
+  assert.equal(f.prose.join(""),"Public text.\n");
+  assert.deepEqual(f.blocks,[]);
+ }
+});

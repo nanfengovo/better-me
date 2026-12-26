@@ -4,7 +4,7 @@ import {probeCatalogInteraction} from "../src/kernel/catalog-interaction-proof.j
 import {distinctChoiceFeedback} from "../src/kernel/choice-feedback.js";
 import {parseSourceFreeMarkdownReply} from "../src/kernel/markdown-reply-wire.js";
 import {careerTaskProtocol,PlainChatReplySchema} from "../src/kernel/model-protocol.js";
-import {requestedChoiceCount,requestedResponseControl} from "../src/kernel/response-controls.js";
+import {normalizeControlWire,requestedChoiceCount,requestedResponseControl} from "../src/kernel/response-controls.js";
 import {validateExplicitPresentation} from "../src/kernel/reply-document-acceptance.js";
 
 const choice = "帮我读一下这份虚构通知，出两道可以作答的题，答完再解释原文依据。";
@@ -135,6 +135,26 @@ test("a draft is editable, resettable and staged exactly, never auto-sent or gra
   assert.ok(proof?.valid&&proof.edited===1&&proof.reset&&proof.stageDraft,JSON.stringify(proof));
   assert.doesNotThrow(()=>validateExplicitPresentation(draft,{content},proof));
   assert.throws(()=>validateExplicitPresentation(draft,{content:passage}),/requested_/);
+});
+
+test("a CLI-escaped draft wrapper is data only, with no actions, initial content or executable markup",()=>{
+  const tick="\\\x60", marker=tick.repeat(3);
+  const envelope=(body:string,tail=tick)=>marker+"bm-form\n"+body+"\n"+tail;
+  const data=JSON.stringify({label:"Your suggestion",placeholder:"Write a response."});
+  for(const end of [tick,marker]){
+    const raw=envelope(data,end);
+    const normalized=normalizeControlWire(raw,"draft");
+    const result=parseSourceFreeMarkdownReply(normalized,{kind:"draft",request:draft});
+    assert.match(result.content,/<Textarea/);
+    assert.doesNotMatch(result.content,/bm-form/);
+    assert.equal(normalizeControlWire(raw,"choice"),raw);
+  }
+  for(const raw of [envelope(data,""),envelope(data.slice(0,-1)),envelope(data+" trailing"),
+    envelope('{"label":"x","actions":[]}'),envelope('{"label":"x","initial":"do not adopt"}'),
+    envelope('{"label":"x","command":"send"}'),envelope('return <Button/>'),envelope(data)+"\nAdditional text"]){
+    const normalized=normalizeControlWire(raw,"draft");
+    assert.throws(()=>parseSourceFreeMarkdownReply(normalized,{kind:"draft",request:draft}),/invalid_plain_chat_reply/);
+  }
 });
 
 test("malformed, mismatched, invented and privileged form fields cannot become executable source",async()=>{

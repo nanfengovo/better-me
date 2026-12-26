@@ -24,6 +24,12 @@ export function stripLeadingMarkdownReasoning(raw:string):string{
  return s;
 }
 
+/** Escaped CLI openers are ordinary Markdown as far as a renderer is
+ * concerned. Never display their transport data as provisional or final prose. */
+export function containsEscapedControl(text:string):boolean{
+ return /(?:\\\x60){3,}[ \t]*(?:(?:bm|betterme)-(?:form|ui|html)|reply-ui)\b/iu.test(text);
+}
+
 /** Source-free, Host-selected Markdown wire only. Canonical reply validation
  * still happens in the caller. No code is executed here; author fences must
  * pass the same shared grammar/HTML validation as the real renderer. */
@@ -55,7 +61,7 @@ export function parseSourceFreeMarkdownReply(raw:string,control?:ResponseControl
    }
    plain+=line+"\n";
   }
-  if(marker||/<\/?[a-z][\w:-]*(?:\s|[/>]|$)|(?:javascript|vbscript):|data:(?:text|application|image|audio|video)\//iu.test(plain)
+  if(marker||containsEscapedControl(plain)||/<\/?[a-z][\w:-]*(?:\s|[/>]|$)|(?:javascript|vbscript):|data:(?:text|application|image|audio|video)\//iu.test(plain)
     ||/(?:^|\n)\s*(?:kind|content|blocks|documentOrder|actions?|tool(?:_calls?)?|function_call|plan_delivery|load_skills)\s*[:=]|(?:["'](?:kind|blocks|documentOrder|actions?|tool_calls?|function_call)["'])\s*:/iu.test(plain)
     ||/(?:^|\n)\s*(?:(?:const|let|var)\s+(?:[A-Za-z_$][\w$]*\s*=|\[|\{)|function\s+[A-Za-z_$][\w$]*\s*\(|(?:import|export)\s+(?:\{|default\s|\*\s|[A-Za-z_$][\w$]*\s+from\b)|return\s*(?:<|\{|\())/u.test(plain)
     ||hasUnverifiedPlainReplyAuthorityClaim(plain))return invalid();
