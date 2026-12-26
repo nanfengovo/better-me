@@ -114,8 +114,8 @@
     --bm-blur-lg: blur(32px) saturate(1.85);
     --bm-glass-blur-heavy: var(--bm-blur-lg);
     --bm-glass-blur-std: var(--bm-blur-md);
-    --bm-dock-glass: linear-gradient(180deg, rgba(244, 249, 255, 0.78) 0%, rgba(212, 224, 240, 0.60) 100%);
-    --bm-dock-border: rgba(255, 255, 255, 0.80);
+    --bm-dock-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(246, 250, 255, 0.18) 100%);
+    --bm-dock-border: rgba(255, 255, 255, 0.36);
     --bm-control-center-bg:
       radial-gradient(120% 85% at 16% 0%, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0) 56%),
       linear-gradient(162deg, rgba(244, 249, 255, 0.88) 0%, rgba(226, 236, 249, 0.82) 54%, rgba(214, 227, 244, 0.86) 100%);
@@ -208,8 +208,8 @@
 
   /* ── Deep Obsidian-Slate Polarity (html[data-theme="dark"] — Exact Video Match) ── */
   html[data-theme="dark"] {
-    --bm-dock-glass: linear-gradient(180deg, rgba(72, 84, 104, 0.56) 0%, rgba(24, 31, 44, 0.76) 100%);
-    --bm-dock-border: rgba(255, 255, 255, 0.28);
+    --bm-dock-glass: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(20, 26, 38, 0.36) 100%);
+    --bm-dock-border: rgba(255, 255, 255, 0.17);
     --bm-control-center-bg:
       radial-gradient(circle at 18% 10%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 52%),
       linear-gradient(160deg, rgba(76, 94, 124, 0.68) 0%, rgba(36, 48, 70, 0.80) 48%, rgba(16, 23, 38, 0.90) 100%);

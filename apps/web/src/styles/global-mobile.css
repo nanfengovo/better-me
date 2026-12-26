@@ -232,19 +232,22 @@
   }
 
   html body .os-desktop .os-dock-system .os-dock-companion-pill {
-    padding: 2px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
     width: calc(var(--m-dock-slot) - 2px) !important;
     height: calc(var(--m-dock-slot) - 2px) !important;
     min-width: calc(var(--m-dock-slot) - 2px) !important;
     min-height: calc(var(--m-dock-slot) - 2px) !important;
     justify-content: center !important;
-    border-radius: 24% !important;
+    border-radius: 26% !important;
   }
 
   html body .os-desktop .os-dock-system .os-dock-companion-avatar {
     width: 100% !important;
     height: 100% !important;
-    border-radius: 20% !important;
+    border-radius: 26% !important;
     border: 0 !important;
   }
 

@@ -53,7 +53,8 @@
 @keyframes os-wallpaper-crossfade { from { opacity: 1; } to { opacity: 0; } }
 /* 2. True iOS 26 135° Diagonal Gradient Refractive Prism Border Mask */
 .bm-prism-rim::before, .os-control-center::before, .os-menubar-dropdown::before, .os-app-menu > nav::before, .os-glass-toast::before, .os-window:not(.is-maximized)::before, .os-desktop[data-stage-rail="true"]:not([data-focused="true"]) .os-business-window.is-maximized::before, .os-dock::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; background: linear-gradient( 135deg, rgba(255, 255, 255, 0.84) 0%, rgba(186, 230, 253, 0.38) 32%, rgba(255, 255, 255, 0.08) 66%, rgba(255, 255, 255, 0.40) 100% ); -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude; pointer-events: none; z-index: 2; }
-.os-dock::after { border-radius: 22px; transform: scaleX(var(--dock-bg-scale, 1)); }
+.os-dock::after { border-radius: 24px; transform: scaleX(var(--dock-bg-scale, 1)); background: linear-gradient( 135deg, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.22) 24%, rgba(255, 255, 255, 0.04) 52%, rgba(255, 255, 255, 0.16) 80%, rgba(255, 255, 255, 0.44) 100% ); }
+:root[data-theme="dark"] .os-dock::after { background: linear-gradient( 135deg, rgba(255, 255, 255, 0.36) 0%, rgba(186, 230, 253, 0.14) 26%, rgba(255, 255, 255, 0.02) 56%, rgba(255, 255, 255, 0.18) 100% ); }
 .os-dock.is-left::after, .os-dock.is-right::after { transform: scaleY(var(--dock-bg-scale, 1)); }
 .os-glass-toast { position: relative; }
 html[data-theme="light"] .os-desktop :is(.os-control-center, .os-glass-toast)::before { background: linear-gradient( 135deg, rgba(255, 255, 255, 0.96) 0%, rgba(186, 230, 253, 0.45) 36%, rgba(15, 23, 42, 0.08) 72%, rgba(255, 255, 255, 0.72) 100% ); }
