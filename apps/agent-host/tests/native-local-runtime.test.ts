@@ -74,7 +74,7 @@ test("real Host kernel natural source-free task goes through native-local only a
   assert.equal(receipts.length,1);
   assert.equal(receipts[0]?.executorId,"codex");
   assert.equal(receipts[0]?.reportedModel,model);
-  assert.equal(receipts[0]?.verifiedLocal,true);
+  assert.ok(receipts[0] && "verifiedLocal" in receipts[0] && receipts[0].verifiedLocal);
   assert.equal(done.reply?.meta?.modelReport,"matched");
   selected.release?.();
   const message={id:"u2",role:"user" as const,content:"Explain the fictional example in one more sentence."};
