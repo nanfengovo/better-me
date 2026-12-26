@@ -731,12 +731,15 @@ export async function executeConversationTask(id: string, host: ConversationExec
       if (contract === "resume_replacement_v1") fail("invalid_resume_replacement", 422);
       if (deliveryLimit) fail("chat_delivery_retry_exhausted", 422);
       if(rawFenceFailure && task.kind==="free_chat"){
-        // Safe prose survives independently. Only genuinely isolated and
-        // re-probed siblings may survive an initial guest render failure.
+        // A balanced but syntactically invalid surface can fail before
+        // catalogFenceCandidate is set. Preserve only freshly proven siblings.
         let retained=0;
-        if(rawFenceFailure.prose&&catalogFenceCandidate&&catalogProofCandidate&&!catalogProofCandidate.valid&&code==="requested_surface_invalid_state"&&scanInteractiveUiMarkdown(catalogFenceCandidate).filter(segment=>segment.kind!=="prose").length===rawFenceFailure.rejected.length){
-          const keep=await independentlyValidCatalogSiblings(catalogFenceCandidate,task.conversation.messages.at(-1)?.content??"",catalogProofCandidate,host.signal);
-          const recovered=keep.size?failedMarkdownFenceDelivery(catalogFenceCandidate,keep):undefined;
+        const syntaxFailure=rawMarkdownAttempted&&code==="invalid_plain_chat_reply";
+        const guestFailure=catalogProofCandidate&&!catalogProofCandidate.valid&&code==="requested_surface_invalid_state";
+        if(rawFenceFailure.catalogOrdinals?.length&&rawFenceFailure.rejected.length>1&&(syntaxFailure||guestFailure)){
+          const source=catalogFenceCandidate??output;
+          const keep=await independentlyValidCatalogSiblings(source,task.conversation.messages.at(-1)?.content??"",catalogProofCandidate,host.signal);
+          const recovered=keep.size?failedMarkdownFenceDelivery(source,keep):undefined;
           if(recovered?.prose&&recovered.rejected.length<rawFenceFailure.rejected.length){retained=rawFenceFailure.rejected.length-recovered.rejected.length;rawFenceFailure=recovered;}
         }
         if(!rawFenceFailure.prose)fail(code,422);

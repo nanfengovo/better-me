@@ -67,10 +67,10 @@ export function parseSourceFreeMarkdownReply(raw:string){
  * Markdown code examples remain inert and must pass the same full prose
  * validation. No failed UI source survives. Optional retained indices must
  * be supplied by the caller after independent fresh guest verification. */
-export function failedMarkdownFenceDelivery(raw:string,keep:ReadonlySet<number>=new Set()):{rejected:number[];prose?:string}|undefined{
+export function failedMarkdownFenceDelivery(raw:string,keep:ReadonlySet<number>=new Set()):{rejected:number[];prose?:string;catalogOrdinals?:number[]}|undefined{
  const text=stripLeadingMarkdownReasoning(raw).trim();if(!text||text.length>126000)return;
  let open:{marker:string;interactive:boolean;keep:boolean}|undefined,count=0;const prose:string[]=[],retained:string[]=[];
- const rejected:number[]=[];
+ const rejected:number[]=[],catalogOrdinals:number[]=[];
  for(const line of text.split(/\r?\n/u)){
   const marker=/^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/u.exec(line);
   if(open){
@@ -81,6 +81,7 @@ export function failedMarkdownFenceDelivery(raw:string,keep:ReadonlySet<number>=
   }
   if(marker){
    const interactive=marker[1]!.length===3&&(isInteractiveUiFenceLang(marker[2]!)||isInteractiveHtmlFenceLang(marker[2]!));
+   if(interactive&&isInteractiveUiFenceLang(marker[2]!))catalogOrdinals.push(count);
    const accepted=interactive&&keep.has(count);
    if(interactive){if(!accepted)rejected.push(count);count++;}else prose.push(line);
    if(!interactive||accepted)retained.push(line);
@@ -92,8 +93,11 @@ export function failedMarkdownFenceDelivery(raw:string,keep:ReadonlySet<number>=
  if(open||count>6)return {rejected:Array.from({length:Math.min(count,6)},(_,index)=>index)};
  try{
   // First independently check the prose alone; retained UI never hides unsafe text.
-  const plain=parseSourceFreeMarkdownReply(prose.join("\n"));
+  const textOnly=prose.join("\n").trim();
+  const plain=textOnly?parseSourceFreeMarkdownReply(textOnly):undefined;
   const candidate=keep.size?parseSourceFreeMarkdownReply(retained.join("\n")):plain;
-  return {rejected,prose:candidate.content};
+  // An all-surface reply can still have a safe sibling. Only expose ordinal
+  // candidates after checking all prose and the complete fence boundaries.
+  return {rejected,prose:candidate?.content,catalogOrdinals};
  }catch{return {rejected:Array.from({length:Math.min(count,6)},(_,index)=>index)};}
 }

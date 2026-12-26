@@ -1,3 +1,4 @@
+import {failedMarkdownFenceDelivery} from "./markdown-reply-wire.js";
 import {setImmediate as yieldToHost} from "node:timers/promises";
 import {Worker} from "node:worker_threads";
 import {createRequire} from "node:module";
@@ -213,21 +214,34 @@ export async function probeCatalogInteraction(content:string,request:string,sign
  }finally{await guest.close();}
 }
 
-/** Preserve only a proper subset of independently valid catalog siblings.
- * A fresh guest reproves each candidate in isolation; shared reply state is
- * disqualifying. Limit extra probes to two bounded surfaces, no model call.
- * Ordinals refer to the original top-level interactive fence sequence. */
+/** Reparse with only one original ordinal at a time. Empty/legacy fences
+ * count for receipts but have no JSX index. A syntax error can prevent the
+ * initial guest from ever starting. In either case no rejected source,
+ * shared state, or previously observed callback failure is carried forward.
+ * One extra time budget covers all six candidate fences, without model I/O. */
 export async function independentlyValidCatalogSiblings(content:string,request:string,proof:CatalogInteractionProof|undefined,signal:AbortSignal):Promise<Set<number>>{
  const kept=new Set<number>();
- if(!proof||proof.valid||!proof.initialValidIndices?.length||!proof.issues?.length||proof.sharedStateUsed||proof.issues.some(issue=>issue.kind==="callback_failed"))return kept;
- const surfaces=scanInteractiveUiMarkdown(content).filter(s=>s.kind!=="prose");
- let tried=0;
- for(const [ordinal,segment] of surfaces.entries()){
-  if(segment.kind!=="interactive-ui"||!segment.closed||!proof.initialValidIndices.includes(segment.blockIndex))continue;
-  if(tried++>=2)break;
-  const isolated="```bm-ui\n"+segment.code+"\n```";
-  const fresh=await probeCatalogInteraction(isolated,request,signal);
-  if(fresh?.valid&&!fresh.sharedStateUsed)kept.add(ordinal);
+ const failure=failedMarkdownFenceDelivery(content);
+ if(!failure?.catalogOrdinals?.length||failure.rejected.length<2)return kept;
+ if(proof&&(proof.valid||!proof.initialValidIndices?.length||!proof.issues?.length))return kept;
+ const deadline=AbortSignal.timeout(MAX_WALL_MS+1500);
+ const bounded=AbortSignal.any([signal,deadline]);
+ for(const [index,ordinal] of failure.catalogOrdinals.entries()){
+  signal.throwIfAborted();
+  if(deadline.aborted)break;
+  if(proof&&(!proof.initialValidIndices?.includes(index)||proof.issues?.some(issue=>issue.index===index)))continue;
+  const isolated=failedMarkdownFenceDelivery(content,new Set([ordinal]))?.prose;
+  if(!isolated||scanInteractiveUiMarkdown(isolated).filter(s=>s.kind==="interactive-ui").length!==1)continue;
+  try{
+   const fresh=await probeCatalogInteraction(isolated,request,bounded);
+   if(fresh?.valid&&!fresh.sharedStateUsed)kept.add(ordinal);
+  }catch(error){
+   signal.throwIfAborted();
+   if(!deadline.aborted)throw error;
+   break;
+  }
  }
- return kept;
+ // This path only handles a definite partial failure, never an implicit
+ // upgrade to a complete reply after a validation or protocol error.
+ return kept.size<failure.rejected.length?kept:new Set();
 }
