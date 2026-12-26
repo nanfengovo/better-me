@@ -1,0 +1,19 @@
+English dictation uses Alpha Cephei's vosk-model-small-en-us-0.15 (Apache-2.0).
+Upstream listing: https://alphacephei.com/vosk/models
+Model ZIP: https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+Upstream SHA-256: 30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498
+
+The archive format and top-level directory name were changed for vosk-browser.
+Model files and the upstream README are unchanged. The Apache license, engine
+notices and shared AudioWorklet are distributed in ../vosk-cn-v1/.
+
+The model archive ships with the source tree and needs no network access for
+builds or recognition. To reproduce the archive, run either command below
+from the repository root. Only --download uses a network connection.
+
+    python3 apps/web/scripts/pack-english-speech.py --download
+    python3 apps/web/scripts/pack-english-speech.py /path/to/vosk-model-small-en-us-0.15.zip
+
+The script verifies the source before packing. The reference output SHA-256 is
+a8af1004b2c54941f11cace4bf1b6d8f48e61cc3ffa6d23562990f432a2f6c70.
+The application does not fetch models from the upstream site at runtime.

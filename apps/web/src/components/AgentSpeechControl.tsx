@@ -1,12 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Loader2, Pause, Play, RotateCcw, Square, Volume2, VolumeX, X } from "lucide-react";
 import type { ChatMessage } from "../services/agent-client";
-import { canReadReply, LocalSpeech, type SpeechIssue } from "../lib/local-speech";
+import { identityGenerationSnapshot, subscribeIdentityChange } from "../lib/identity";
+import { canReadReply, LocalSpeech, type SpeechIssue, type SpeechPlaybackOptions } from "../lib/local-speech";
 import { useUiPreferences } from "../lib/ui-preferences";
 import "./agent-speech-control.css";
 
 const controllers = new WeakMap<Window, LocalSpeech>();
+const recordingHolds = new WeakMap<Window, Set<symbol>>();
+
+/** A manual take owns the microphone from the permission request through finalization. */
+export function suspendAutoSpeechForRecording() {
+  const holds = recordingHolds.get(window) ?? new Set<symbol>();
+  const token = Symbol();
+  holds.add(token);
+  recordingHolds.set(window, holds);
+  return () => { holds.delete(token); };
+}
+
 function controller() {
+  if (typeof window === "undefined") return new LocalSpeech({
+    engine: () => undefined, utterance: () => { throw new Error("No speech engine"); },
+  });
   let value = controllers.get(window);
   if (!value) {
     value = new LocalSpeech({ engine: () => window.speechSynthesis,
@@ -32,18 +47,40 @@ export function useAgentSpeech(scope: string, active: boolean) {
     if (active && document.visibilityState !== "hidden") speech.read(scope, message);
   }, [active, scope, speech]);
   const stop = useCallback(() => speech.stop(scope), [scope, speech]);
+  const interruptForAudio = useCallback(() => { if (active) speech.stop(); }, [active, speech]);
   const togglePause = useCallback(() => speech.togglePause(scope), [scope, speech]);
   const dismissIssue = useCallback(() => speech.dismissIssue(scope), [scope, speech]);
   const readText = useCallback(
-    (id: string, text: string, authorize?: () => Promise<boolean>) => {
-      if (active && document.visibilityState !== "hidden") speech.readText(scope, id, text, authorize);
+    (id: string, text: string, authorize?: () => Promise<boolean>, options?: SpeechPlaybackOptions) => {
+      if (active && document.visibilityState !== "hidden") speech.readText(scope, id, text, authorize, options);
     },
     [active, scope, speech],
   );
   return useMemo(
-    () => ({ state, read, readText, stop, togglePause, dismissIssue, scope }),
-    [state, read, readText, stop, togglePause, dismissIssue, scope],
+    () => ({ state, read, readText, stop, interruptForAudio, togglePause, dismissIssue, scope }),
+    [state, read, readText, stop, interruptForAudio, togglePause, dismissIssue, scope],
   );
+}
+
+/** Speak only the visible prompt when a reply consists entirely of tools.
+ * Do not read source code, draft examples, answer keys or calculator values. */
+function conversationPassages(blocks: NonNullable<ChatMessage["adaptive"]>) {
+  const spoken = blocks.filter(block => block.type === "speech");
+  if (spoken.length) return spoken;
+  const prose = blocks.filter(block => block.type === "text");
+  if (prose.length) return prose;
+  return blocks.flatMap(block => {
+    switch (block.type) {
+      case "choice": return [{ text: block.question.slice(0, 240) }];
+      case "draft": return [{ text: block.label }];
+      case "checklist": return [{ text: [block.title, ...block.items.slice(0, 3)].join(". ").slice(0, 320) }];
+      case "goal": return [{ text: [block.title, block.next].join(". ").slice(0, 320) }];
+      case "app":
+      case "plot":
+      case "calculator": return [{ text: block.title }];
+      default: return [];
+    }
+  });
 }
 
 /** Opt-in per-session auto-read toggle; never persisted and never replays restored history. */
@@ -53,15 +90,21 @@ export function useSessionAutoSpeech(
   active: boolean,
   sessionKey = "",
 ) {
+  const generation = useSyncExternalStore(subscribeIdentityChange, identityGenerationSnapshot, identityGenerationSnapshot);
+  const key = JSON.stringify([generation, sessionKey, speech.scope]);
   const [optedInSession, setOptedInSession] = useState<string | null>(null);
-  const enabled = active && optedInSession === sessionKey;
+  const [voice, setVoice] = useState<{ key: string; muted: boolean } | null>(null);
+  const conversation = active && voice?.key === key;
+  // Check both on render. An effect resetting consent runs too late for a restored thread.
+  const enabled = active && (conversation ? !voice.muted : optedInSession === key);
   const seenIdsRef = useRef<Set<string>>(new Set());
-  const { read, stop } = speech;
+  const { read, readText, stop } = speech;
 
   useEffect(() => {
     setOptedInSession(null);
+    setVoice(null);
     if (!active) return;
-    const revoke = () => { setOptedInSession(null); stop(); };
+    const revoke = () => { setOptedInSession(null); setVoice(null); stop(); };
     const visibility = () => { if (document.visibilityState === "hidden") revoke(); };
     window.addEventListener("pagehide", revoke);
     document.addEventListener("visibilitychange", visibility);
@@ -70,20 +113,41 @@ export function useSessionAutoSpeech(
       document.removeEventListener("visibilitychange", visibility);
       stop();
     };
-  }, [active, sessionKey, stop]);
+  }, [active, key, stop]);
+
+  // Session-only permission. Leaving voice mode restores the user's ordinary
+  // auto-read choice without replaying messages which arrived while muted.
+  const beginConversation = useCallback(() => {
+    if (!active || document.hidden || identityGenerationSnapshot() !== generation) return;
+    stop();
+    seenIdsRef.current = new Set(messages.map(message => message.id));
+    setVoice({ key, muted: false });
+  }, [active, generation, key, messages, stop]);
+  const endConversation = useCallback(() => {
+    if (!conversation) return;
+    stop();
+    seenIdsRef.current = new Set(messages.map(message => message.id));
+    setVoice(null);
+  }, [conversation, messages, stop]);
 
   const toggle = useCallback(() => {
+    if (conversation) {
+      if (enabled) stop();
+      seenIdsRef.current = new Set(messages.map(message => message.id));
+      setVoice({ key, muted: enabled });
+      return;
+    }
     if (enabled) {
       setOptedInSession(null);
       stop();
     } else if (active && document.visibilityState !== "hidden") {
       seenIdsRef.current = new Set(messages.map((message) => message.id));
-      setOptedInSession(sessionKey);
+      setOptedInSession(key);
     }
-  }, [active, enabled, messages, sessionKey, stop]);
+  }, [active, conversation, enabled, key, messages, stop]);
 
   useEffect(() => {
-    if (!enabled || document.visibilityState === "hidden") return;
+    if (!enabled || document.visibilityState === "hidden" || identityGenerationSnapshot() !== generation) return;
     let newestPlayable: ChatMessage | undefined;
     for (const message of messages) {
       if (seenIdsRef.current.has(message.id)) continue;
@@ -91,15 +155,24 @@ export function useSessionAutoSpeech(
         seenIdsRef.current.add(message.id);
         continue;
       }
-      if (canReadReply(message)) {
+      const hasConfirmedView = conversation && message.adaptive?.length && message.meta?.source === "agent-host" &&
+        message.meta.status === "ready" && message.meta.completeness !== "empty" && message.meta.completeness !== "truncated";
+      if (hasConfirmedView || canReadReply(message)) {
         seenIdsRef.current.add(message.id);
         newestPlayable = message;
       }
     }
-    if (newestPlayable) read(newestPlayable);
-  }, [enabled, messages, read]);
+    // Consume arrivals silently during a take, so releasing the mic cannot replay them.
+    if (!newestPlayable || recordingHolds.get(window)?.size) return;
+    if (conversation && newestPlayable.adaptive?.length) {
+      const passages = conversationPassages(newestPlayable.adaptive);
+      if (passages.length) readText(newestPlayable.id, "", undefined, { passages });
+      return;
+    }
+    read(newestPlayable);
+  }, [conversation, enabled, generation, messages, read, readText]);
 
-  return { enabled, toggle };
+  return { enabled, toggle, conversation, beginConversation, endConversation };
 }
 
 export function AgentAutoSpeechToggle({ enabled, onToggle, className = "", compact = false }: {

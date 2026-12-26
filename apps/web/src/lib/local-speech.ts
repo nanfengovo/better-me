@@ -2,11 +2,12 @@ import type { ChatMessage } from "../services/agent-client";
 
 export type SpeechPhase = "idle" | "starting" | "speaking" | "paused";
 type SpeechLanguage = "zh-CN" | "en-US";
+export type SpeechPlaybackOptions = { lang?: string; rate?: number; passages?: readonly { text: string; lang?: string }[] };
 export type SpeechIssue = "unavailable" | "voice_missing" | "voices_loading" | "failed" | "empty" | "access_revoked";
 export type SpeechSnapshot = {
   phase: SpeechPhase; key?: string; issue?: SpeechIssue;
   waitingForVoices?: boolean; segment?: number; total?: number;
-  missingLanguages?: readonly SpeechLanguage[];
+  missingLanguages?: readonly string[];
 };
 export type SpeechEnvironment = {
   engine(): SpeechSynthesis | undefined;
@@ -69,19 +70,19 @@ function normalizeLang(lang: string): string {
   return lang.trim().replace(/_/g, "-").toLowerCase();
 }
 
-function pickLocalVoice(voices: readonly SpeechSynthesisVoice[], targetLang: "zh-CN" | "en-US"): SpeechSynthesisVoice | undefined {
+function pickLocalVoice(voices: readonly SpeechSynthesisVoice[], targetLang: string): SpeechSynthesisVoice | undefined {
   const wanted = normalizeLang(targetLang);
-  const base = wanted.slice(0, 2);
+  const base = wanted.split("-")[0];
   const exact = voices.filter(voice => normalizeLang(voice.lang) === wanted);
   const family = exact.length ? exact : voices.filter(voice => normalizeLang(voice.lang).split("-")[0] === base);
   if (!family.length) return undefined;
-  const preferredPattern = base === "zh" ? PREFERRED_ZH_VOICES : PREFERRED_EN_VOICES;
+  const preferredPattern = base === "zh" ? PREFERRED_ZH_VOICES : base === "en" ? PREFERRED_EN_VOICES : undefined;
   const rank = (voice: SpeechSynthesisVoice): number => {
     const name = voice.name ?? "";
     let score = 0;
     if (normalizeLang(voice.lang) === wanted) score += 20;
     if (voice.default) score += 12;
-    if (preferredPattern.test(name)) score += 16;
+    if (preferredPattern?.test(name)) score += 16;
     if (NOVELTY_VOICE_NAMES.test(name)) score -= 30;
     return score;
   };
@@ -157,13 +158,15 @@ export class LocalSpeech {
   };
   /** Explicit prose reading is also used by selected learning passages/questions.
    * A material grant is checked afresh before each chunk, never persisted. */
-  readText = (scope: string, id: string, content: string, authorize?: () => Promise<boolean>): void => {
+  readText = (scope: string, id: string, content: string, authorize?: () => Promise<boolean>, options?: SpeechPlaybackOptions): void => {
     const key = `${scope}\0${id}`;
     if (this.state.key === key && this.state.phase !== "idle") { this.stop(); return; }
     this.stop();
     const engine = this.environment.engine();
     if (!engine) { this.publish({ phase: "idle", key, issue: "unavailable" }); return; }
-    const chunks = speechChunks(content);
+    const chunks = (options?.passages ?? [{ text: content, lang: options?.lang }]).flatMap(part =>
+      speechChunks(part.text).map(chunk => ({ ...chunk, lang: part.lang?.trim() || chunk.lang })));
+    const rate = options?.rate && Number.isFinite(options.rate) ? Math.max(0.5, Math.min(2, options.rate)) : 1;
     if (!chunks.length) { this.publish({ phase: "idle", key, issue: "empty" }); return; }
     const generation = this.generation;
     const readVoices = (): SpeechSynthesisVoice[] | null => {
@@ -209,7 +212,7 @@ export class LocalSpeech {
         }
         try {
           const utterance = this.environment.utterance(chunk.text);
-          utterance.voice = chunk.voice!; utterance.lang = chunk.voice!.lang; utterance.rate = 1;
+          utterance.voice = chunk.voice!; utterance.lang = chunk.voice!.lang; utterance.rate = rate;
           utterance.onstart = () => {
             if (generation !== this.generation || this.current !== utterance) return;
             clearTimeout(this.startupTimer);

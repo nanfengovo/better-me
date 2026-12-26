@@ -1,4 +1,4 @@
-/** A question-scoped, local Mandarin recognizer. Only its editable text leaves this module.
+/** A question-scoped, local recognizer. Only its editable text leaves this module.
  * No audio Blob, persistence, remote speech API or task transport. */
 import { finishDictation, type ReviewMark, type SpeechSegment } from "./dictation-review";
 import { publicAssetUrl } from "./public-assets";
@@ -11,6 +11,11 @@ type Engine = { Model:new(url:string,logLevel:number)=>Model };
 type VoiceWindow = Window & {Vosk?:Engine;__BETTER_ME_DESKTOP__?:boolean;desktopApi?:{
   armInventoryMicrophone?:()=>Promise<boolean>;disarmInventoryMicrophone?:()=>void }};
 const assets=publicAssetUrl("speech/vosk-cn-v1/"), rate=16000, maxFrames=rate*30;
+const models = {
+  "zh-CN": assets + "small-cn-0.22.tar.gz",
+  "en-US": publicAssetUrl("speech/vosk-en-us-v1/small-en-us-0.15.tar.gz"),
+};
+export type DictationLanguage = keyof typeof models;
 const integrity="sha384-nqyY8clHf93uBYFkgkACShMTuvE3U57yXSJaf0Ws+XgzcoUe6OB/1BiOfHqKOWeg";
 let library:Promise<Engine>|undefined;
 function loadEngine():Promise<Engine>{
@@ -34,6 +39,8 @@ export class InventoryDictation {
   private source?:MediaStreamAudioSourceNode;
   private timer?:ReturnType<typeof setTimeout>;
   private held=false;
+  private permit=false;
+  private language:DictationLanguage="zh-CN";
   constructor(private notify:(s:DictationState)=>void,private authorize:()=>void){}
   private publish(phase:DictationState["phase"],message?:string,transcript?:string,uncertain?:ReviewMark[]){
     this.state={phase,message,transcript,uncertain};this.notify(this.state);
@@ -43,7 +50,7 @@ export class InventoryDictation {
     try{this.authorize();return true;}catch{this.cancel();return false;}
   }
   private stopTracks(){
-    (window as VoiceWindow).desktopApi?.disarmInventoryMicrophone?.();
+    if(this.permit){this.permit=false;(window as VoiceWindow).desktopApi?.disarmInventoryMicrophone?.();}
     this.stream?.getTracks().forEach(t=>{t.onended=null;t.stop();});this.stream=undefined;
   }
   private stopMic(){
@@ -68,20 +75,22 @@ export class InventoryDictation {
     if(!this.valid(n))return;
     this.cancel(false);this.publish("error",message);
   }
-  async prepare(){
+  async prepare(language:DictationLanguage="zh-CN"){
     if(this.state.phase!=="idle"&&this.state.phase!=="error")return;
     const n=++this.generation;if(!this.valid(n))return;
     if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia||typeof AudioContext==="undefined"||typeof AudioWorkletNode==="undefined"){
       this.failure(n,"此环境不支持本机语音输入，请继续打字。");return;
     }
-    this.publish("loading");this.timer=setTimeout(()=>this.failure(n,"本机普通话资源加载超时，请继续打字或重试。"),75000);
+    this.language=language;
+    const label=language==="en-US" ? "英语" : "普通话";
+    this.publish("loading");this.timer=setTimeout(()=>this.failure(n,`本机${label}资源加载超时，请继续打字或重试。`),75000);
     try{
       const engine=await loadEngine();if(!this.valid(n))return;
-      const model=new engine.Model(new URL(assets+"small-cn-0.22.tar.gz",location.origin).href,-2);this.model=model;
-      const onError=()=>{if(this.model===model)this.failure(this.generation,"本机普通话资源不可用。没有改用在线听写。");};
+      const model=new engine.Model(new URL(models[language],location.origin).href,-2);this.model=model;
+      const onError=()=>{if(this.model===model)this.failure(this.generation,`本机${label}资源不可用。没有改用在线听写。`);};
       model.on("error",onError);model.worker.addEventListener("error",onError);
       model.on("load",e=>{if(!this.valid(n))return;
-        if(!e.result){this.failure(n,"未能准备普通话模型。没有打开麦克风。");return;}
+        if(!e.result){this.failure(n,`未能准备${label}模型。没有打开麦克风。`);return;}
         clearTimeout(this.timer);this.publish("ready");});
     }catch{this.failure(n,"本机语音组件不可用。没有改用在线听写。");}
   }
@@ -94,7 +103,8 @@ export class InventoryDictation {
       const audio=new AudioContext({sampleRate:rate});this.context=audio;
       const resume=audio.resume();void resume.catch(()=>{});
       const check=audio.audioWorklet.addModule(new URL(assets+"capture.js",location.origin).href);void check.catch(()=>{});
-      if(desktop.__BETTER_ME_DESKTOP__ && !await desktop.desktopApi?.armInventoryMicrophone?.()){
+      this.permit=Boolean(desktop.__BETTER_ME_DESKTOP__);
+      if(this.permit && !await desktop.desktopApi?.armInventoryMicrophone?.()){
         this.failure(n,"桌面窗口未允许本次麦克风访问。没有请求摄像头或切换到云端。");return;
       }
       if(!this.valid(n)||!this.held)return;
@@ -116,7 +126,7 @@ export class InventoryDictation {
           if(!this.valid(n))return;
           ++this.generation;this.stopTurn();
           const {transcript,uncertain}=finishDictation(chunks);
-          if(!transcript){this.publish("ready","没有识别到清楚的普通话，可以再说一次或打字。");return;}
+          if(!transcript){this.publish("ready",this.language==="en-US"?"没有识别到清楚的英语，可以再说一次或打字。":"没有识别到清楚的普通话，可以再说一次或打字。");return;}
           this.publish("review",undefined,transcript,uncertain);return;
         }
         pending=Math.max(0,pending-1);flush();

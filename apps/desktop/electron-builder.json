@@ -12,7 +12,7 @@
     "extendInfo": {
       "BetterMeMirrorPermissionProbe": "1",
       "NSCameraUsageDescription": "BetterMe 需要访问视频采集设备，以连接并显示通过 USB 有线接入的 iPhone 屏幕镜像画面。",
-      "NSMicrophoneUsageDescription": "仅在你按住履历盘点的说话按钮时，用于本机普通话转写；不会上传录音。",
+      "NSMicrophoneUsageDescription": "仅在你主动录音时，用于本机中英语音对话、跟读回听或履历盘点。音频不上传。",
       "NSLocationWhenInUseUsageDescription": "BetterMe 岗位地图需要您的位置，以在地图上标定您所在的精确街道及计算通勤距离。",
       "NSLocationUsageDescription": "BetterMe 岗位地图需要您的位置，以在地图上标定您所在的精确街道及计算通勤距离。"
     },

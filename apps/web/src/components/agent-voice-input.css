@@ -63,6 +63,10 @@
   display: flex;
   flex-direction: column;
   gap: 7px;
+  min-width: 0;
+  max-height: min(42dvh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 9px 10px;
   border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--ui-accent, #245345) 26%, var(--ui-border, #deded6));
@@ -87,6 +91,7 @@
 }
 
 .agent-voice-tray-title {
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -150,6 +155,27 @@ html[data-theme="dark"] .agent-voice-privacy-pill {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.agent-voice-tray > * { flex-shrink: 0; }
+.agent-voice-language,
+.agent-sidebar .agent-voice-language {
+  color: var(--ui-text, #1e293b);
+  background: var(--ui-surface, #fff);
+  border: 1px solid var(--ui-border, #cbd5e1);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  min-height: 30px;
+  padding: 3px 7px;
+}
+.agent-voice-language:focus-visible {
+  outline: 2px solid var(--ui-accent, #245345);
+  outline-offset: 2px;
+}
+.agent-voice-time {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .agent-voice-hold,
