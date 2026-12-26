@@ -2,7 +2,7 @@ import { z } from "zod";
 import { RefactorBindingSchema } from "./refactor-plan-source";
 import {
   ReplyDocumentBlocksSchema, ReplyDocumentOrderSchema, ReplyDocumentFailureSchema,
-  InteractiveUiModeSchema,
+  AdaptiveBlocksSchema, InteractiveUiModeSchema,
   A2uiCardSchema,
   AgentActionTypeSchema,
   AgentExecutionSummarySchema,
@@ -73,6 +73,8 @@ export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
   submittedA2ui: z.literal(true).optional(),
   interviewBriefing: InterviewBriefingRefSchema.optional(),
   requestedAction: AgentActionTypeSchema.optional(),
+  adaptiveUi: z.literal(true).optional(),
+  adaptive: AdaptiveBlocksSchema.optional(),
   uiMode: InteractiveUiModeSchema.optional(),
   blocks: ReplyDocumentBlocksSchema.optional(),
   documentOrder:ReplyDocumentOrderSchema.optional(),documentFailure:ReplyDocumentFailureSchema.optional(),
@@ -448,7 +450,10 @@ export function selectArchivedThread(params: {
     });
   }
   const anchoredDraft = params.pendingAction || target.pendingAction || params.pendingReferences?.some(ref => ref.type === "assistant_text");
-  const restoreTarget = isReplayThread(activeId) || isReplayThread(target.id) || anchoredDraft || target.pendingReferences.some(ref => ref.type === "assistant_text");
+  // Switching to an existing companion thread must never attach another
+  // conversation's failed send, draft, references or files to its composer.
+  const restoreTarget = params.scopeTag === "companion" || isReplayThread(activeId) || isReplayThread(target.id) ||
+    anchoredDraft || target.pendingReferences.some(ref => ref.type === "assistant_text");
   return {
     activeThreadId: target.id === "legacy" ? undefined : target.id,
     messages: target.messages,

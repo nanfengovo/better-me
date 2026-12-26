@@ -136,6 +136,7 @@ export const taskIssueText: Record<string, string> = {
   acp_client_closed: "Antigravity ACP 连接已关闭，请重试。",
   acp_service_closed: "Antigravity 服务已关闭，请刷新或重启本地 Agent 服务后重试。",
   invalid_free_chat_reply: "模型未能按结构化协议返回完整答复，输入草稿已保留，未自动重试；请再试一次或开启新对话。",
+  invalid_plain_chat_reply: "模型回复未通过校验，系统未自动重试。使用智能交互时，可修改问题后在原对话继续发送。",
   decision_repair_exhausted: "多次尝试后，回复仍未通过校验。可从原任务继续，或调整要求后重试。",
   chat_delivery_retry_exhausted: "修正后的内容仍未通过校验，本轮已停止。可以修改问题后接着聊。",
 };
@@ -218,6 +219,7 @@ const taskIssueTextEn: Record<string, string> = {
   acp_client_closed: "Antigravity ACP connection is closed. Please retry.",
   acp_service_closed: "Antigravity service is closed. Refresh or restart the local agent host and try again.",
   invalid_free_chat_reply: "The model did not return a valid structured reply. Your draft is preserved and was not retried; try again or start a new chat.",
+  invalid_plain_chat_reply: "The reply failed validation and was not retried automatically. In interactive chat, edit your question and send it in the same conversation.",
   decision_repair_exhausted: "The reply still failed validation after retries. Resume the saved task or revise the request and try again.",
   chat_delivery_retry_exhausted: "The revised output still failed validation. This turn has stopped. Edit your request to continue.",
 };
