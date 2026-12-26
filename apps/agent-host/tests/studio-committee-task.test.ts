@@ -3,7 +3,6 @@ import test, { type TestContext } from "node:test";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm, realpath, readFile } from "node:fs/promises";
-import { setTimeout as delay } from "node:timers/promises";
 import { careerRuntimeBinding, studioAnalysisRuntime, StudioCommitteeTaskSchema, type StudioCommitteeTaskCreate, type StudioCommitteeTask } from "@better-me/agent-contracts";
 import type { StudioContext } from "@better-me/agent-contracts/career-studio";
 import { AgentTaskKernel, CareerTaskError, type CareerTaskRuntime } from "../src/kernel/service.js";
@@ -11,6 +10,7 @@ import { EvidenceBroker } from "../src/understanding/evidence-broker.js";
 import { readPrivateJson } from "../src/identity/private-json.js";
 import { digest } from "../src/tasks/evidence.js";
 import { careerTaskProtocol, type CareerTaskReasoner } from "../src/kernel/model-protocol.js";
+import { releaseAndWaitForArchive } from "./fixtures/task-journal-publish.js";
 
 const access = { session: "synthetic-committee-session", valid: async () => true }, runtime = studioAnalysisRuntime("synthetic-committee-model");
 // These fixtures exercise durable role transitions and archival on real disks.
@@ -26,13 +26,10 @@ const input = (key = "synthetic-committee-request"): StudioCommitteeTaskCreate =
   budget: { maxModelCalls: 20, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs } });
 const command = (task: StudioCommitteeTask) => ({ expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint, runtimeBinding: task.runtimeBinding, consent: true as const });
 async function settled(kernel: AgentTaskKernel, id: string) {
-  const deadline = performance.now() + fixtureActiveBudgetMs + 60_000;
-  do {
-    const task = StudioCommitteeTaskSchema.parse(await kernel.readTask(id));
-    if (task.status !== "running") return task;
-    await delay(25);
-  } while (performance.now() < deadline);
-  throw Error("committee did not settle within its fixture deadline");
+  assert.ok(await kernel.waitForIdle(fixtureActiveBudgetMs + 60_000), "committee did not settle within its fixture deadline");
+  const task = StudioCommitteeTaskSchema.parse(await kernel.readTask(id));
+  assert.notEqual(task.status, "running");
+  return task;
 }
 async function fixture(t: TestContext, broker?: EvidenceBroker) {
   const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "betterme-committee-kernel-"))); let valid = true, checks = 0;
@@ -90,7 +87,8 @@ test("committee inherits the prior chat root ceiling and preflights the whole ru
   const parent = await f.kernel.createTask({ kind: "free_chat", workspaceKey: "prior-chat", rootScopeKey: context.workspaceKey, objective: "已有会话",
     conversation: { messages: [{ id: "user-first", role: "user", content: "不共享给委员会的私有旧聊天" }] }, runtimeBinding: data.runtimeBinding, budget: { maxModelCalls: 4, maxToolCalls: 50, maxActiveMs: fixtureActiveBudgetMs }, consent: true, idempotencyKey: "synthetic-prior-chat" }, access);
   await f.kernel.run(parent.id, "start", { expectedRevision: parent.revision, sourceFingerprint: parent.sourceFingerprint, runtimeBinding: parent.runtimeBinding, consent: true }, execution(async () => JSON.stringify({ kind: "reply", content: "已记录" })), access);
-  for (let i = 0; i < 300 && (await f.kernel.readTask(parent.id)).status === "running"; i++) await delay(5);
+  assert.ok(await f.kernel.waitForIdle(fixtureActiveBudgetMs), "prior chat did not settle");
+  assert.equal((await f.kernel.readTask(parent.id)).status, "awaiting_answer");
   delete data.budget; let task = await f.kernel.createTask(data, access), calls = 0;
   assert.equal(task.rootTaskId, parent.id); assert.equal(task.budget.maxModelCalls, 4);
   const run = execution(async (...args) => { calls++; assert.ok(!args[0].includes("不共享给委员会的私有旧聊天")); return scripted(...args); });
@@ -190,14 +188,10 @@ test("a late committee result is archived without invalidating the pause revisio
   await f.kernel.run(task.id, "start", command(task), execution(async () => { calls++; entered.resolve(); return late.promise; }), access);
   await entered.promise; task = StudioCommitteeTaskSchema.parse(await f.kernel.readTask(task.id));
   const output = JSON.stringify({ kind: "request_evidence", requests: [{ evidenceId: "statement-1", startLine: 1, endLine: 3 }] });
-  const paused = StudioCommitteeTaskSchema.parse(await f.kernel.stop(task.id, task.revision, false, access)); late.resolve(output);
-  let archived = false;
-  for (let i = 0; i < 300 && !archived; i++) {
-    const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { recent: Array<{ output?: string; late?: boolean }> };
-    archived = stored.recent.some(row => row.output === output && row.late === true);
-    if (!archived) await delay(5);
-  }
-  assert.ok(archived, "the full late result was durably archived");
+  const paused = StudioCommitteeTaskSchema.parse(await f.kernel.stop(task.id, task.revision, false, access));
+  await releaseAndWaitForArchive(t, f.kernel, task.id, () => late.resolve(output));
+  const stored = await readPrivateJson(path.join(f.directory, `${task.id}.json`)) as { recent: Array<{ output?: string; late?: boolean }> };
+  assert.ok(stored.recent.some(row => row.output === output && row.late === true), "the full late result was durably archived");
   task = StudioCommitteeTaskSchema.parse(await f.kernel.readTask(task.id)); assert.equal(task.status, "paused"); assert.equal(task.result, undefined); assert.equal(task.usage.modelCalls, 1); assert.equal(calls, 1);
   assert.equal(task.revision, paused.revision);
   await f.kernel.run(task.id, "resume", command(paused), execution(), access); task = await settled(f.kernel, task.id);

@@ -6,7 +6,6 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
   CareerTaskSchema,
@@ -27,6 +26,7 @@ import { LearningPaths } from "../src/growth/learning-service.js";
 import { RejectedTaskModelOutput } from "../src/kernel/model-protocol.js";
 import { AgentTaskKernel } from "../src/kernel/service.js";
 import { CareerTaskError, CareerTaskService } from "../src/tasks/service.js";
+import { releaseAndWaitForArchive } from "./fixtures/task-journal-publish.js";
 
 const exec = promisify(execFile);
 
@@ -385,7 +385,7 @@ test("A7: schema() permits no_proposal and capture() dismisses early when eviden
   assert.equal(f.calls(), 1, "must not call model when evidence catalog is empty");
 });
 
-test("A8: text workflow checks 126000 size cap before persisting into stored.recent (on-time and late turns)", async () => {
+test("A8: text workflow checks 126000 size cap before persisting into stored.recent (on-time and late turns)", async t => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "betterme-a8-overflow-"));
   const service = new CareerTaskService({ ownerId: "a8-owner", directory });
   const binding = careerRuntimeBinding({
@@ -424,11 +424,8 @@ test("A8: text workflow checks 126000 size cap before persisting into stored.rec
       { runtimeFingerprint: "a8-fixture", reasoner: async () => ({ text: hugeOutput, finishReason: "stop" }) },
       access,
     );
-    for (let i = 0; i < 200; i++) {
-      task = await service.get(task.id);
-      if (task.status !== "running") break;
-      await delay(10);
-    }
+    assert.ok(await service.waitForIdle(task.budget.maxActiveMs), "oversize rejection did not settle");
+    task = await service.get(task.id);
     assert.equal(task.status, "failed");
     assert.equal(task.error, "decision_too_large");
 
@@ -482,26 +479,23 @@ test("A8: text workflow checks 126000 size cap before persisting into stored.rec
       access,
     ));
     await entered.promise;
-    await service.stop(lateTask.id, lateTask.revision);
-    release.resolve();
-
-    let lateStored: { recent: Array<{ writingPhase?: string; late?: boolean; output?: string; outputOverflow?: boolean; outputHash?: string }> } | undefined;
-    for (let i = 0; i < 100; i++) {
-      const raw = await readFile(path.join(directory, `${lateTask.id}.json`), "utf8");
-      const parsed = JSON.parse(raw) as typeof lateStored;
-      if (parsed?.recent.some((item) => item.writingPhase === "resume_text_plan" && item.late === true)) {
-        lateStored = parsed;
-        assert.ok(Buffer.byteLength(raw) < 32_000);
-        assert.equal(raw.includes("X".repeat(1000)), false);
-        break;
-      }
-      await delay(10);
-    }
-    const lateRow = lateStored?.recent.find((item) => item.writingPhase === "resume_text_plan" && item.late === true);
+    const paused = await service.stop(lateTask.id, lateTask.revision);
+    await releaseAndWaitForArchive(t, service, lateTask.id, release.resolve);
+    const raw = await readFile(path.join(directory, `${lateTask.id}.json`), "utf8");
+    assert.ok(Buffer.byteLength(raw) < 32_000);
+    assert.equal(raw.includes("X".repeat(1000)), false);
+    const lateStored = JSON.parse(raw) as {
+      task: { status: string; revision: number };
+      recent: Array<{ writingPhase?: string; late?: boolean; output?: string; outputOverflow?: boolean; outputHash?: string; outputBytes?: number }>;
+    };
+    assert.equal(lateStored.task.status, "paused");
+    assert.equal(lateStored.task.revision, paused.revision);
+    const lateRow = lateStored.recent.find((item) => item.writingPhase === "resume_text_plan" && item.late === true);
     assert.ok(lateRow);
     assert.equal(lateRow.output, undefined);
     assert.equal(lateRow.outputOverflow, true);
     assert.equal(lateRow.outputHash, expectedHash);
+    assert.equal(lateRow.outputBytes, Buffer.byteLength(hugeOutput));
   } finally {
     await service.close();
     await rm(directory, { recursive: true, force: true });
