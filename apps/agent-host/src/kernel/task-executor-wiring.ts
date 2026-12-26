@@ -41,6 +41,7 @@ import { traceModelReceipt } from "./agent-execution-trace.js";
 import type { Active } from "./task-run-lifecycle.js";
 
 export interface TaskKindDescriptorHost extends TaskFactoryHost {
+  readonly observeUiShadow?: import("./conversation-executor.js").ConversationExecutionHost["observeUiShadow"];
   readonly semanticVerifier?: SemanticVerifier;
   checkedAny: (id: string, a: Active, fn: AnyChange) => Promise<AnyStore>;
   inspectAny: (id: string, a: Active, fn: AnyChange) => Promise<AnyStore>;
@@ -177,6 +178,7 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
 
     executeConversation: (id: string, a: Active) =>
       executeConversationTask(id, {
+        observeUiShadow:host.observeUiShadow,
         signal: a.controller.signal,
         broker: host.broker,
         loadAny: (pid) => host.loadAny(pid),
@@ -199,6 +201,7 @@ export function createTaskExecutors(host: TaskKindDescriptorHost) {
         resolveLocalTokenCounter: a.runtime.resolveLocalTokenCounter,
         supportsChatPlanning: a.runtime.supportsChatPlanning,
         directFreeChatFastPath: a.runtime.directFreeChatFastPath,
+        sourceFreeNativeReply:a.runtime.sourceFreeNativeReply,
         investigationTrial: a.runtime.investigationTrial,
         reasoner: (...args) => a.runtime.reasoner(...args),
       }),

@@ -1,3 +1,6 @@
+import { ProgramUiEventRequestSchema, ProgramUiPreviewIdentitySchema, OfflineHtmlPreviewReadKeySchema } from "@better-me/agent-contracts";
+import { isExplicitSourceFreeReply,isSourceFreeReplyCandidate } from "../kernel/presentation-coverage.js";
+import { runProgramUiEvent } from "../capabilities/program-ui.js";
 import type http from "node:http";
 import { z } from "zod";
 import { DocumentSchema } from "@better-me/core/document";
@@ -23,6 +26,7 @@ type Dependencies={ownerId:string;service:CareerTaskService;readBody:(req:http.I
   employerSurface?:EmployerSurface; employerOpenAI?:EmployerConnection;
   sendJson:(res:http.ServerResponse,status:number,value:unknown)=>void;
   executionStreams?:TaskExecutionStreamHub;
+  offlineHtmlAuthorDevEnabled?:boolean;
   serverOrigin?:()=>string;
   a2aPeerTool?: ReturnType<typeof createA2aDelegationHandler>;
   a2aDelegations?: () => Pick<import("../career-studio/storage.js").StudioArtifactStore, "get" | "put">;
@@ -61,7 +65,10 @@ async function openTaskStream<T>(
 const kindSchema = z.enum(readableTaskKinds);
 const roots=["/api/v1/agent/tasks","/api/v1/agent/career-tasks"];
 /** Authentication, host/origin checks and owner selection must already have happened in the host. Never bind a task's abort signal to this observer's connection. */
+let activeProgramUiEvents=0;
+const ProgramSurfaceRequestSchema=ProgramUiEventRequestSchema.safeExtend({replyId:z.string().min(1).max(128),blockIndex:z.number().int().min(0).max(5)}).strict();
 export function createCareerTaskHandler(deps:Dependencies){
+  const activeProgramTasks=new Set<string>();
   return async(req:http.IncomingMessage,res:http.ServerResponse,pathname:string,lease:NativeLease):Promise<boolean>=>{
     const root=roots.find(root=>pathname===root||pathname.startsWith(`${root}/`));if(!root)return false;
     res.setHeader("Cache-Control","no-store");const {service}=deps;
@@ -80,7 +87,22 @@ export function createCareerTaskHandler(deps:Dependencies){
       if(input.runtimeBinding.id===PROJECT_PREPARATION_RUNTIME.id||!bindPrepared&&JSON.stringify(current.runtimeBinding)!==JSON.stringify(input.runtimeBinding))throw new CareerTaskError("runtime_binding_changed");
       // Resolve the explicitly consented destination. The kernel atomically
       // rechecks revision and persists the first execution binding on acceptance.
-      const selected=await deps.resolveReasoner(runtime,lease,bindPrepared&&current.kind==="project_understanding"?{...current,runtimeBinding:input.runtimeBinding}:current,()=>service.cancelActive(id,input.expectedRevision+1));
+      let admissionTask:AgentTask=bindPrepared&&current.kind==="project_understanding"?{...current,runtimeBinding:input.runtimeBinding}:current;
+      if(runtime.kind==="native-local"){
+        // Never turn a redacted historical projection into a source-free grant.
+        // Only append the exact new user message; retain all prior metadata and
+        // reject any context update introducing material or recovery/tool work.
+        if(current.kind!=="free_chat"||automaticRecovery||op==="resume"||input.projectTurn||input.answer||
+          input.contextUpdate!==undefined&&input.contextUpdate!==null&&Object.values(input.contextUpdate).some(value=>value!==undefined&&value!==null&&(Array.isArray(value)?value.length>0:typeof value==="object"?Object.keys(value).length>0:true)))
+          throw new CareerTaskError("native_local_source_free_only",422);
+        const message=input.message;
+        const priorMatch=message?current.conversation.messages.find(item=>item.id===message.id):undefined;
+        if(message&&priorMatch&&JSON.stringify(priorMatch)!==JSON.stringify(message))throw new CareerTaskError("native_local_source_free_only",422);
+        const projected={...current,conversation:{...current.conversation,messages:message&&!priorMatch?[...current.conversation.messages,message]:current.conversation.messages}};
+        if(!isSourceFreeReplyCandidate(projected))throw new CareerTaskError("native_local_source_free_only",422);
+        admissionTask=projected;
+      }
+      const selected=await deps.resolveReasoner(runtime,lease,admissionTask,()=>service.cancelActive(id,input.expectedRevision+1));
       if (automaticRecovery) return service.run(id, "resume", input, selected, lease, true);
       return service.dispatch(id,{kind:op,input,runtime:selected},input.expectedRevision,lease);
     }
@@ -96,6 +118,107 @@ export function createCareerTaskHandler(deps:Dependencies){
       }
       if (root === roots[0] && req.method === "GET" && pathname === root + "/a2ui/capabilities") {
         deps.sendJson(res, 200, { "1.0": { ...A2UI_CAPABILITIES["1.0"], acceptsInlineCatalogs: false } });
+        return true;
+      }
+      // Separate developer-only static preview: only original local Vite
+      // requests stamped before origin normalization. The stamp itself is NOT
+      // authentication; require exact current owner/session/running task.
+      const htmlSurface=/^\/(ct_[a-f0-9]{32})\/offline-html-preview$/.exec(pathname.slice(root.length));
+      if(root===roots[0]&&htmlSurface&&req.method==="GET"){
+        const unavailable=()=>new CareerTaskError("offline_html_preview_unavailable",404);
+        if(deps.offlineHtmlAuthorDevEnabled!==true||req.headers["x-betterme-local-offline-html"]!=="dev"||
+          !["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket?.remoteAddress??"")||
+          !/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/u.test(req.headers.origin??"")||
+          Object.keys(req.headers).some(k=>/^(?:forwarded|x-forwarded-.+|x-real-ip)$/iu.test(k)))throw unavailable();
+        const query=new URL(req.url!,"http://localhost").searchParams,entries=[...query.entries()];
+        if(new Set(entries.map(([key])=>key)).size!==entries.length||query.has("taskId")||
+          !/^\d+$/u.test(query.get("turn")??"")||!/^\d+$/u.test(query.get("revision")??""))
+          throw new CareerTaskError("offline_html_preview_binding_mismatch",400);
+        const key=OfflineHtmlPreviewReadKeySchema.parse({...Object.fromEntries(entries),taskId:htmlSurface[1],
+          turn:Number(query.get("turn")),revision:Number(query.get("revision"))});
+        const matches=(task:AgentTask)=>task.kind==="free_chat"&&task.status==="running"&&task.ownerId===deps.ownerId&&
+          task.turn===key.turn&&task.revision===key.revision&&Boolean(task.rootScopeKey)&&isExplicitSourceFreeReply(task);
+        const task=await service.readTask(key.taskId);await valid();
+        if(!matches(task))throw unavailable();
+        const first=await deps.executionStreams?.readOfflineHtmlPreview(key,lease.session);await valid();
+        if(!first||first.authority.ownerId!==deps.ownerId||first.authority.scopeKey!==task.rootScopeKey)throw unavailable();
+        const current=await service.readTask(key.taskId);await valid();
+        if(!matches(current)||current.rootScopeKey!==task.rootScopeKey)throw unavailable();
+        const {attemptId,artifactId,codeHash,previewHash}=first.authority;
+        const exact=await deps.executionStreams?.readOfflineHtmlPreview({...key,attemptId,artifactId,codeHash,previewHash},lease.session);
+        await valid();
+        if(!exact||exact.authority.ownerId!==deps.ownerId||exact.authority.scopeKey!==task.rootScopeKey||
+          exact.authority.previewHash!==previewHash||exact.authority.codeHash!==codeHash)throw unavailable();
+        // The request lease await above can overlap retry, completion or TTL.
+        // Recheck the exact attempt synchronously and bypass async compression:
+        // no deferred encoder may publish a previously revoked projection.
+        const live=deps.executionStreams?.snapshotOfflineHtmlPreview({...key,attemptId,artifactId,codeHash,previewHash},lease.session);
+        if(!live||live.authority.ownerId!==deps.ownerId||live.authority.scopeKey!==task.rootScopeKey)throw unavailable();
+        if(!res.destroyed&&!res.writableEnded){
+          const body=JSON.stringify(key.attemptId===undefined?{identity:live.authority}:live);
+          res.writeHead(200,{"X-Content-Type-Options":"nosniff","Content-Type":"application/json; charset=utf-8","Content-Length":Buffer.byteLength(body)});
+          res.end(body);
+        }
+        return true;
+      }
+
+      // Discover only the identity of a live verified preview, then fetch the
+      // exact codeHash. Unlike committed actions this never executes code or
+      // writes task state. The volatile entry is not restored from the journal.
+      const previewSurface=/^\/(ct_[a-f0-9]{32})\/program-ui-preview$/.exec(pathname.slice(root.length));
+      if(root===roots[0]&&previewSurface&&req.method==="GET"){
+        const query=new URL(req.url!,"http://localhost").searchParams;
+        const entries=[...query.entries()];
+        if(new Set(entries.map(([key])=>key)).size!==entries.length||query.has("taskId"))
+          throw new CareerTaskError("program_ui_preview_binding_mismatch",400);
+        const key=ProgramUiPreviewIdentitySchema.partial({codeHash:true}).parse({
+          ...Object.fromEntries(entries),taskId:previewSurface[1],turn:Number(query.get("turn")),blockIndex:query.has("blockIndex")?Number(query.get("blockIndex")):undefined,
+        });
+        const task=await service.readTask(key.taskId);
+        await valid();
+        if(task.kind!=="free_chat"||task.status!=="running"||task.turn!==key.turn)
+          throw new CareerTaskError("program_ui_preview_unavailable",404);
+        const first=deps.executionStreams?.readProgramPreview(key,lease.session);
+        if(!first)throw new CareerTaskError("program_ui_preview_unavailable",404);
+        const current=await service.readTask(key.taskId);
+        await valid();
+        if(current.revision!==task.revision||current.kind!=="free_chat"||current.status!=="running"||current.turn!==key.turn)
+          throw new CareerTaskError("program_ui_preview_unavailable",404);
+        const live=deps.executionStreams?.readProgramPreview({...key,codeHash:first.identity.codeHash},lease.session);
+        if(!live)throw new CareerTaskError("program_ui_preview_unavailable",404);
+        if(!res.destroyed&&!res.writableEnded)deps.sendJson(res,200,key.codeHash===undefined?{identity:live.identity}:live);
+        return true;
+      }
+      // A program action is isolated, local-state computation. Neither request
+      // code nor an uncommitted model reply can become executable authority.
+      const programSurface=/^\/(ct_[a-f0-9]{32})\/program-ui$/.exec(pathname.slice(root.length));
+      if(root===roots[0]&&programSurface&&req.method==="POST"){
+        const id=programSurface[1]!;
+        const parsed=ProgramSurfaceRequestSchema.parse(await deps.readBody(req));
+        // High-frequency animation/drag frames are local-only; an explicit manual seek or drag is still one verified user action.
+        if((parsed.event.type==="seek"&&parsed.event.origin==="playback")||(parsed.event.type==="drag"&&parsed.event.origin==="pointer"))throw new CareerTaskError("program_ui_event_rejected",422);
+        const task=await service.readTask(id);await valid();
+        const block=task.kind==="free_chat"&&task.status==="awaiting_answer"&&task.reply?.id===parsed.replyId?task.reply.blocks?.[parsed.blockIndex]:undefined;
+        if(block?.kind!=="program"||!block.receipt.interactionChecked||block.artifact.artifactId!==parsed.artifactId||block.artifact.revision!==parsed.revision||block.artifact.codeHash!==parsed.codeHash)throw new CareerTaskError("program_ui_binding_mismatch",409);
+        if(parsed.event.type==="seek"&&(!block.receipt.timelineChecked||block.receipt.timelineId!==parsed.event.target))throw new CareerTaskError("program_ui_event_rejected",422);
+        if(parsed.event.type==="toggle"&&!block.receipt.toggleIds?.includes(parsed.event.target))throw new CareerTaskError("program_ui_event_rejected",422);
+        if(parsed.event.type==="drag"&&(!block.receipt.dragChecked||block.receipt.dragSceneId!==parsed.event.target||block.receipt.dragShapeId!==parsed.event.shapeId))throw new CareerTaskError("program_ui_event_rejected",422);
+        if(activeProgramTasks.has(id)||activeProgramUiEvents>=4)throw new CareerTaskError("program_ui_busy",429);
+        activeProgramTasks.add(id);activeProgramUiEvents++;
+        const controller=new AbortController();
+        const disconnect=()=>controller.abort();res.once("close",disconnect);
+        try{
+          const result=await runProgramUiEvent(block.artifact,parsed.snapshot,parsed.event,parsed.env,{expectedSequence:parsed.expectedSequence,signal:controller.signal});
+          await valid();
+          const current=await service.readTask(id);
+          await valid();
+          if(current.revision!==task.revision||current.kind!=="free_chat"||current.reply?.id!==parsed.replyId||current.status!=="awaiting_answer")throw new CareerTaskError("program_ui_binding_mismatch",409);
+          if(!res.destroyed&&!res.writableEnded)deps.sendJson(res,200,{snapshot:result});
+        }catch(error){
+          if(res.destroyed||controller.signal.aborted)return true;
+          if(error instanceof CareerTaskError)throw error;
+          throw new CareerTaskError("program_ui_event_rejected",422);
+        }finally{res.removeListener("close",disconnect);activeProgramTasks.delete(id);activeProgramUiEvents--;}
         return true;
       }
       // The progress stream is safe to observe without receiving any form

@@ -105,3 +105,49 @@ test("process restart restores structural events, excludes sensitive previews, a
   assert.ok(next && next.seq > lastSeen);
   assert.deepEqual(hub.replay(task, lastSeen).events.map(event => event.seq), [next.seq]);
 });
+
+test("first observed fragments are measured separately per dispatch and journaled without content", async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "execution-fragment-timing-"));
+  let clock = Date.UTC(2026, 11, 24);
+  const journal = new TaskExecutionJournal("owner-timing", directory);
+  const hub = new TaskExecutionStreamHub({ journal, now: () => new Date(clock) });
+  t.after(async () => { hub.close(); journal.close(); await rm(directory, { recursive: true, force: true }); });
+  hub.prepareTurn(task, 1);
+  const first = hub.beginTurn(task);
+  first.textDelta(""); // Empty callback is not a fragment.
+  clock += 30;
+  first.thoughtDelta("private-content-timing-thought");
+  clock += 10;
+  first.observeReplyWire("private-content-timing-wire");
+  clock += 15;
+  first.textDelta("private-content-timing-raw-text");
+  clock += 5;
+  first.textDelta("private-content-timing-prose", true);
+  clock += 20;
+  first.thoughtDelta("private-content-timing-next-thought");
+  clock += 20;
+  const one = first.complete();
+  assert.deepEqual(one.fragmentTiming, {
+    recorderStartedAt: new Date(Date.UTC(2026, 11, 24)).toISOString(), recorderElapsedMs: 100,
+    firstObservedFragmentMs: 30, firstObservedTextMs: 55, firstObservedProvisionalProseMs: 60,
+    firstObservedReplyWireMs: 40, firstObservedThoughtMs: 30,
+  });
+  const second = hub.beginTurn(task);
+  clock += 10;
+  second.usageUpdate({ usedTokens: 30, contextWindow: 4096, thoughtTokens: 20 });
+  clock += 20;
+  second.textDelta("private-content-timing-prose-2", true);
+  clock += 10;
+  const two = second.fail("fixture", "private-content-timing-failure");
+  assert.deepEqual(two.fragmentTiming, {
+    recorderStartedAt: new Date(Date.UTC(2026, 11, 24)+100).toISOString(), recorderElapsedMs: 40,
+    firstObservedFragmentMs: 30, firstObservedTextMs: 30, firstObservedProvisionalProseMs: 30,
+  });
+  assert.equal(two.thoughtDurationMs, undefined, "token use alone has no observed duration");
+  const result = journal.restore(task);
+  assert.deepEqual(result?.events.filter(event=>event.type==="model_finished").map(event=>({ok:event.ok, timing:event.fragmentTiming})), [
+    {ok:true,timing:one.fragmentTiming},{ok:false,timing:two.fragmentTiming},
+  ]);
+  assert.ok(!JSON.stringify(result).includes("private-content-timing-"));
+  assert.ok(!(await readFile(path.join(directory,"events.sqlite"))).includes("private-content-timing-"));
+});

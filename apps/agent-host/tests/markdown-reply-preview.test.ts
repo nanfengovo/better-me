@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {MarkdownReplyPreview,type MarkdownPreviewBlock} from "../src/tasks/markdown-reply-preview.js";
+import {TaskExecutionStreamHub} from "../src/tasks/execution-stream.js";
+import {createCareerTaskRuntimeResolver} from "../src/tasks/runtime.js";
+import {careerRuntimeBinding,type CareerTask} from "@better-me/agent-contracts";
+import type {NativeAccountTools} from "../src/native-tools/service.js";
+import type {AgentRouting} from "../src/routing/service.js";
+const raw="# A useful exercise\n\nChoose a value.\n\n```bm-ui\nconst [value,setValue]=useState(1); return <Stack><Text text={value}/></Stack>;\n```\n\nContinue practicing.\n";
+function preview(){const prose:string[]=[],blocks:MarkdownPreviewBlock[]=[],legacy:string[]=[];return {p:new MarkdownReplyPreview({prose:t=>prose.push(t),block:b=>blocks.push(b),legacy:d=>legacy.push(d),legacyProse:true}),prose,blocks,legacy};}
+test("one-code-unit chunks publish only complete safe prose and inert closed block metadata",()=>{
+ const f=preview();for(const char of raw)f.p.push(char);
+ assert.equal(f.prose.join(""),"# A useful exercise\n\nChoose a value.\n\n\nContinue practicing.\n");
+ assert.deepEqual(f.blocks,[{blockIndex:0,status:"declared"},{blockIndex:0,status:"awaiting_commit"}]);
+ assert.equal(f.legacy.length,0);assert.equal(f.p.reconcile(raw),true);
+ assert.equal(f.p.reconcile(raw+"changed"),false);assert.doesNotMatch(JSON.stringify([f.prose,f.blocks]),/useState|<Stack|```/);
+});
+test("invalid/truncated fence, raw script, private claim and ambiguous partial JSON never publish source",()=>{
+ for(const wire of ["Intro\n```bm-ui\nreturn <Stack>;\n```\n","Intro\n```bm-html\n<script>fetch('https://example.invalid')</script>\n```\n","Intro\n```bm-ui\nconst value=1;", "Intro\nconst [v,setV] = useState(0);\n","Intro\nI accessed your private files.\n"]){
+  const f=preview();for(const c of wire)f.p.push(c);assert.doesNotMatch(f.prose.join(""),/useState|<Stack|fetch|private files|```/);assert.equal(f.p.reconcile(wire),false);assert.ok(!f.blocks.some(b=>b.status==="awaiting_commit"));
+ }
+ const f=preview();const json=JSON.stringify({kind:"reply",content:"Safe words\n"});for(const c of json)f.p.push(c);assert.equal(f.legacy.join(""),json);assert.equal(f.prose.join(""),"Safe words\n");assert.equal(f.p.reconcile(json),true);
+ const partial=preview();partial.p.push('```json\n{"kind":');assert.equal(partial.prose.length,0);assert.equal(partial.blocks.length,0);
+});
+test("actual stream hub only emits metadata and safe prose; terminal mismatch retires preview",()=>{
+ const hub=new TaskExecutionStreamHub(),id="ct_"+"a".repeat(32);hub.prepareTurn(id,1);const recorder=hub.beginTurn(id);
+ try{for(const char of raw)recorder.observeMarkdownReplyWire(char,true);
+  assert.equal(recorder.reconcileMarkdownReplyWire(raw),true);assert.equal(recorder.reconcileMarkdownReplyWire(raw+"mismatch"),false);
+  recorder.fail("markdown_preview_withheld","Preview withdrawn.");const events=hub.replay(id).events;
+  assert.equal(events.findLast(e=>e.type==="model_finished")?.ok,false);
+  assert.ok(events.some(e=>e.type==="reply_block_progress"&&e.status==="awaiting_commit"&&e.code===undefined));
+  assert.doesNotMatch(JSON.stringify(events),/useState|<Stack|```/);
+ }finally{hub.close();}
+});
+test("production configured model streaming runtime routes raw chunks only through scope-approved preview",async t=>{
+ const hub=new TaskExecutionStreamHub();const config={kind:"model" as const,modelSettings:{provider:"openai-compatible" as const,model:"fixture",baseUrl:"https://example.invalid/v1",apiKey:"fixture"}};
+ const runtime= createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:async()=>{},executionStreams:hub});
+ const lease={session:"fixture",valid:async()=>true};const id="ct_"+"b".repeat(32);const task={id,runtimeBinding:careerRuntimeBinding(config)} as CareerTask;
+ let requests=0; t.mock.method(globalThis,"fetch",async(_url:unknown,init?:RequestInit)=>{
+  requests++;const body=JSON.parse(String(init?.body));assert.equal(body.response_format,undefined);assert.equal(body.stream,true);
+  const frame=(v:unknown)=>"data: "+JSON.stringify(v)+"\n\n";
+  return new Response([...raw].map(c=>frame({model:"fixture",choices:[{index:0,delta:{content:c},finish_reason:null}]})).join("")+frame({model:"fixture",choices:[{index:0,delta:{},finish_reason:"stop"}]})+"data: [DONE]\n\n",{headers:{"Content-Type":"text/event-stream"}});
+ });
+ try{hub.prepareTurn(id,1);const resolved=await runtime(config,lease,task,async()=>{});
+  const result=await resolved.reasoner("Fictional fixture",new AbortController().signal,"free_chat",undefined,undefined,{mode:"cloud_presentation",program:false,uiMode:"auto"},undefined,undefined,undefined,true);
+  assert.equal(typeof result==="string"?result:result.text,raw);assert.equal(requests,1);
+  const events=hub.replay(id).events;assert.ok(events.some(e=>e.type==="text_delta"&&e.provisionalProse===true));assert.ok(events.some(e=>e.type==="reply_block_progress"&&e.status==="awaiting_commit"));assert.doesNotMatch(JSON.stringify(events),/useState|<Stack|```/);
+ }finally{runtime.close();hub.close();}
+});
+
+test("a stripped private reasoning prefix never appears as Markdown, legacy JSON or replay text",()=>{
+ for(const first of ["<think>PRIVATE_ABC</think>Public words.","PRIVATE_ABC<channel|>Public words.","<think>PRIVATE_ABC</think>\nPublic words."]){
+  for(const wire of [first+"\n",JSON.stringify({kind:"reply",content:first+"\n"})]){
+   const f=preview();
+   for(const char of wire)f.p.push(char);
+   assert.doesNotMatch(f.prose.join(""),/PRIVATE_ABC|think|channel/);
+  }
+ }
+});
+test("data-only fields and answers stay out of provisional text and replay",()=>{
+ const rawForm='A fictional note.\n\n```bm-form\n{"items":[{"answer":"HIDDEN_KEY"}]}\n```\n';
+ const f=preview();for(const c of rawForm)f.p.push(c);
+ assert.ok(f.prose.join("").includes("fictional note"));
+ assert.doesNotMatch(JSON.stringify([f.prose,f.blocks]),/HIDDEN_KEY|bm-form/);
+ assert.equal(f.blocks[0]?.status,"declared");
+});

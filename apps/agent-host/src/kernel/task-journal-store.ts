@@ -94,7 +94,7 @@ export class TaskJournalStore {
     const t=store.task,summary=summarizeTask(t);
     this.prep(db,"INSERT INTO task_journal(id,root_id,parent_id,scope_key,payload,payload_hash,mirror_hash,pending,kind,title,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,payload_hash=excluded.payload_hash,mirror_hash=excluded.mirror_hash,pending=excluded.pending,kind=excluded.kind,title=excluded.title,status=excluded.status,updated_at=excluded.updated_at").run(t.id,rootId(t),t.parentTaskId??null,t.rootScopeKey??null,payload,payloadHash,mirrorHash,pending,summary.kind,summary.title,summary.status,summary.updatedAt);
   }
-  private transact(db:DatabaseSync,fn:()=>void){db.exec("BEGIN IMMEDIATE");try{fn();db.exec("COMMIT");}catch(error){try{db.exec("ROLLBACK");}catch{/* a SQLite failure is not a successful commit */}throw error;}}
+  private transact(db:DatabaseSync,fn:()=>void){db.exec("BEGIN IMMEDIATE");try{fn();db.exec("COMMIT");}catch(error){try{db.exec("ROLLBACK");}catch{fail("task_journal_transaction_rollback_failed");}throw error;}}
   private async stamp(){const st=await fs.lstat(this.directory,{bigint:true});if(!st.isDirectory()||st.isSymbolicLink())fail("unsafe_private_directory");return `${st.ino}:${st.mtimeNs}:${st.ctimeNs}`;}
   private async checkNamespace(db:DatabaseSync){
     const before=await this.stamp();if(before===this.directoryStamp)return;

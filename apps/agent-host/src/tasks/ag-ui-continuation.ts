@@ -1,14 +1,14 @@
 import { z } from "zod";
 import {
-  AgentTaskRunSchema, AntigravityRuntimeSchema, ChatGptRuntimeSchema, NativeRuntimeSchema,
-  freeChatAgUiProjection, taskAgUiInterruptId, type AgentTask,
+  AgentTaskRunSchema, AntigravityRuntimeSchema, ChatGptRuntimeSchema, NativeRuntimeSchema, NativeLocalRuntimeSchema,
+  freeChatAgUiProjection, taskAgUiInterruptId, InteractiveUiModeSchema, type AgentTask,
 } from "@better-me/agent-contracts";
 import { ModelSettingsSchema } from "../model.js";
 import { CareerTaskError } from "./evidence.js";
 
 const runtimeSchema=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("model"),modelSettings:ModelSettingsSchema}).strict(),
-  NativeRuntimeSchema,
+  NativeRuntimeSchema,NativeLocalRuntimeSchema,
   z.object({kind:z.literal("unified"),expectedRevision:z.number().int().nonnegative()}).strict(),ChatGptRuntimeSchema,
   AntigravityRuntimeSchema,
 ]);
@@ -29,6 +29,8 @@ const agUiContinueSchema = z.object({
         message: z.object({
           id: z.string().min(1), role: z.literal("user"), content: z.string().min(1),
           createdAt: z.string().optional(),
+          // Composer presentation preference is not permission, evidence, or an action.
+          uiMode: InteractiveUiModeSchema.optional(),
         }).strict(),
       }).strict(),
     ]),

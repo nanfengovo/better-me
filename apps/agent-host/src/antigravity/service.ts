@@ -73,6 +73,8 @@ export interface AntigravityAcpServiceOptions {
     signal: AbortSignal,
   ) => Promise<{ exitCode: number }>;
   rpcTimeoutMs?: number;
+  /** Host-only tuning, bounded independently by client safety caps. */
+  taskPromptLimits?: {hardMs?:number;idleMs?:number;firstProgressMs?:number};
   loginTimeoutMs?: number;
   now?: () => Date;
 }
@@ -95,6 +97,12 @@ export interface AntigravityTaskDispatchInput {
   images?: TaskImage[];
   signal?: AbortSignal;
   executionStreams?: TaskExecutionStreamHub;
+  /** Set only by the authorized free-chat runtime, never from ACP content. */
+  allowProvisionalReply?: boolean;
+  markdownReplyWire?: boolean;
+  onClosedProgram?: import("@better-me/agent-contracts").ClosedProgramCandidateObserver;
+  previewLease?: import("../native-tools/service.js").NativeLease;
+  onReplyDelta?: (delta: string) => void;
   onEffortApplied?: (effort: AntigravityEffortLevel) => void;
 }
 
@@ -1386,6 +1394,9 @@ export class AntigravityAcpService {
         ? input.executionStreams.beginTurn(input.taskId, {
             providerLabel: `${providerPrefix} · ${input.model}`,
             model: input.model,
+            previewLease:input.previewLease,
+            onClosedProgram: input.allowProvisionalReply===true&&!input.images?.length
+              ? (index,draft,onVerified)=>{if(!combined.aborted)input.onClosedProgram?.(index,draft,onVerified);} : undefined,
           })
         : undefined;
 
@@ -1393,6 +1404,12 @@ export class AntigravityAcpService {
       const client = this.ensureClient(binaryPath, targetId);
       // Controlled Host-owned task runs always enforce `mode: "plan"` on the wire so
       // `agy` acts strictly as a reasoning engine while BetterMe Host owns tools/records.
+      // Only the kernel's task-bound call carries all three authorities:
+      // current task execution hub, root-budget AbortSignal, and matching
+      // owner interaction lease. This is not a user/model-selected timeout.
+      const taskProgressLease=input.taskId&&input.executionStreams&&input.signal&&session&&input.previewLease?.session===session
+        ? async()=>!combined.aborted&&Boolean(await input.previewLease?.valid())&&!combined.aborted
+        : undefined;
       const wireResult = await client.runPrompt({
         prompt: input.prompt,
         systemAppend: input.instructions,
@@ -1401,7 +1418,16 @@ export class AntigravityAcpService {
         permissionMode: "plan",
         images: input.images,
         signal: combined,
+        ...(taskProgressLease?{
+          taskProgressLease,
+          timeoutMs:this.options.taskPromptLimits?.hardMs,
+          idleTimeoutMs:this.options.taskPromptLimits?.idleMs,
+          firstProgressTimeoutMs:this.options.taskPromptLimits?.firstProgressMs,
+        }:{}),
         recorder,
+        allowProvisionalReply: input.allowProvisionalReply === true && !input.images?.length,
+        markdownReplyWire:input.markdownReplyWire===true,
+        onReplyDelta: !recorder ? input.onReplyDelta : undefined,
         onEffortApplied: input.onEffortApplied,
       });
 
@@ -1429,6 +1455,9 @@ export class AntigravityAcpService {
 
       const durationMs = Math.max(0, Math.round(performance.now() - startedMs));
       const resolvedProviderLabel = `${providerPrefix} · ${wireResult.resolvedModelSlug}`;
+      if(input.markdownReplyWire&&recorder&&(!recorder.reconcileMarkdownReplyWire(wireResult.text)||wireResult.stopReason==="max_tokens")){
+        recorder.fail("markdown_preview_withheld","临时预览已撤回，等待最终回复校验。");
+      }
       const executionSummary = recorder
         ? recorder.complete(wireResult.stopReason, {
             durationMs,

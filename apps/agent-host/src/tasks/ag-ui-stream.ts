@@ -117,6 +117,14 @@ export async function attachAgUiObservation(input: {
     }
     for (const fragment of pending) {
       if ("finished" in fragment) { await endDraft(); continue; }
+      if ("authorPreview" in fragment) {
+        await send("CUSTOM",{name:"betterme.reply.author_progress",value:{...fragment.authorPreview,sequence:fragment.seq,taskId:threadId}});
+        continue;
+      }
+      if ("presentation" in fragment) {
+        await send("CUSTOM",{name:"betterme.reply.block_progress",value:{...fragment.presentation,sequence:fragment.seq,taskId:threadId}});
+        continue;
+      }
       if (!messageId) {
         messageId = runId + ":reply:" + fragment.seq;
         await send("TEXT_MESSAGE_START", { messageId, role: "assistant", metadata: provisional });
@@ -150,7 +158,7 @@ export async function attachAgUiObservation(input: {
   };
 
   const unsubscribe = input.first.state.status === "running" ? input.replySource?.subscribe(threadId, event => {
-    if (event.type !== "model_finished" && (event.type !== "text_delta" || event.provisionalProse !== true)) return;
+    if (event.type !== "model_finished" && event.type !== "reply_block_progress" && event.type !== "bmui_static_preview" && (event.type !== "text_delta" || event.provisionalProse !== true)) return;
     latestNotice++;
     signalReply?.();
   }) : undefined;

@@ -6,10 +6,13 @@ import { resolveLocalTokenCounter } from "./local-token-counter.js";
 import { localOllamaNativeOrigin, readOllamaChatWindow, sendOllamaBudgetedChat } from "./local-chat-runtime.js";
 import { createLocalOllamaClient } from "../privacy/local-ollama.js";
 import { createHash, randomUUID } from "node:crypto";
+import { ollamaGrammarSchema } from "../kernel/local-canvas-wire.js";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { ChatOpenAI } from "@langchain/openai";
-import { careerRuntimeBinding, resolveAntigravityModelSlug, supportsEmployerDiscoveryRuntime, type AgentMessageReasoningEffort, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
-import { localDecisionBudget, LocalPracticeBudgetSchema, LocalJdBudgetSchema, LocalChatAnalysisSchema, LocalDecisionBudgetSchema, careerTaskProtocol, modelOutputIncomplete, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
+import OpenAI from "openai";
+import { careerRuntimeBinding, parseNativeRuntimeSlot, resolveAntigravityModelSlug, supportsEmployerDiscoveryRuntime, type AgentMessageReasoningEffort, type FreeChatTask, type CareerTask, type ResumeCandidateSource } from "@better-me/agent-contracts";
+import { localDecisionBudget, LocalPracticeBudgetSchema, LocalJdBudgetSchema, LocalChatAnalysisSchema, LocalDecisionBudgetSchema, careerTaskProtocol, careerProtocolInstructions, modelOutputIncomplete, modelOutputText, RejectedTaskModelOutput, type CareerTaskModelOutput, type CareerTaskModelPhase, type CareerTaskReasoner } from "../kernel/model-protocol.js";
+import { resolvedSourceFreeNativeCapability } from "../kernel/source-free-native-capability.js";
 import { FREE_CHAT_STREAM_LAYOUT_NOTE, mergeNativeSystemMessages } from "../kernel/native-chat-messages.js";
 import { buildModel, configuredModelRequestEffort, DeepSeekApiError, streamConfiguredTaskReply } from "../model.js";
 import { replyDraftObserver } from "./task-reply-stream.js";
@@ -17,6 +20,8 @@ import {CareerTaskError} from "./evidence.js";
 import type { UnderstandingRuntime } from "../understanding/http.js";
 import type { NativeAccountTools, NativeLease } from "../native-tools/service.js";
 import { NativeToolError } from "../native-tools/process.js";
+import {isSourceFreeReplyCandidate} from "../kernel/presentation-coverage.js";
+import {recordNativeLocalDispatch,nativeFailureCode,preserveNativeFailureReceipt,preserveNativeProtocolIssueReceipt} from "../native-tools/dispatch-observation.js";
 import { NativeTaskAdapters } from "../native-tools/task-adapters.js";
 import type { ProjectContextBudget } from "../kernel/project-context-compiler.js";
 import type { AgentRouting } from "../routing/service.js";
@@ -33,38 +38,44 @@ import type { UnderstandingGrant } from "@better-me/agent-contracts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+/** Only fixed transport categories and numeric HTTP status may cross the
+ * boundary. SDK Error subclasses do not reliably set Error.name. Inspect a
+ * short, acyclic causal chain without serializing any provider messages. */
 function classifyModelProviderError(error: unknown): CareerTaskError | undefined {
-  if (!error || typeof error !== "object") return undefined;
-  const record = error as { status?: unknown; statusCode?: unknown; name?: unknown; code?: unknown; cause?: unknown };
-  const cause = record.cause && typeof record.cause === "object"
-    ? (record.cause as { status?: unknown; statusCode?: unknown; name?: unknown; code?: unknown })
-    : undefined;
-  const rawStatus = typeof record.status === "number" ? record.status
-    : typeof record.statusCode === "number" ? record.statusCode
-    : typeof cause?.status === "number" ? cause.status
-    : typeof cause?.statusCode === "number" ? cause.statusCode
-    : undefined;
-  if (rawStatus !== undefined && Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599) {
-    return new CareerTaskError(`model_provider_${rawStatus}`, rawStatus);
+  const chain: Array<{status?:unknown;statusCode?:unknown;name?:unknown;code?:unknown;cause?:unknown}>=[];
+  const seen=new Set<object>();
+  let current=error;
+  while(current&&typeof current==="object"&&chain.length<5&&!seen.has(current)){
+    seen.add(current);
+    const record=current as typeof chain[number];
+    chain.push(record);
+    current=record.cause;
   }
-  const name = typeof record.name === "string" ? record.name : "";
-  const code = typeof record.code === "string" ? record.code : typeof cause?.code === "string" ? cause.code : "";
-  if (
-    name === "APIConnectionTimeoutError" ||
-    name === "TimeoutError" ||
-    code === "ETIMEDOUT" ||
-    code === "UND_ERR_CONNECT_TIMEOUT" ||
-    code === "UND_ERR_HEADERS_TIMEOUT"
-  ) {
-    return new CareerTaskError("model_provider_timeout", 504);
+  for(const record of chain){
+    const rawStatus=typeof record.status==="number"?record.status:record.statusCode;
+    if(typeof rawStatus==="number"&&Number.isInteger(rawStatus)&&rawStatus>=400&&rawStatus<=599){
+      return new CareerTaskError(`model_provider_${rawStatus}`,rawStatus);
+    }
   }
-  if (
-    name === "APIConnectionError" ||
-    ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_SOCKET"].includes(code)
-  ) {
-    return new CareerTaskError("model_provider_network", 502);
+  const timeoutCodes=["ETIMEDOUT","UND_ERR_CONNECT_TIMEOUT","UND_ERR_HEADERS_TIMEOUT","UND_ERR_BODY_TIMEOUT"];
+  const networkCodes=["ECONNREFUSED","ENOTFOUND","EAI_AGAIN","ECONNRESET","EHOSTUNREACH","ENETUNREACH","UND_ERR_SOCKET","EPIPE"];
+  if(chain.some(record=>record instanceof OpenAI.APIConnectionTimeoutError||
+    record.name==="APIConnectionTimeoutError"||record.name==="TimeoutError"||
+    typeof record.code==="string"&&timeoutCodes.includes(record.code))){
+    return new CareerTaskError("model_provider_timeout",504);
+  }
+  if(chain.some(record=>record instanceof OpenAI.APIConnectionError||record.name==="APIConnectionError"||
+    typeof record.code==="string"&&networkCodes.includes(record.code))){
+    return new CareerTaskError("model_provider_network",502);
   }
   return undefined;
+}
+
+function normalizeProviderDispatchError(error:unknown):CareerTaskError {
+  if(error instanceof CareerTaskError)return error;
+  if(error instanceof NativeToolError)return new CareerTaskError(error.code,error.status);
+  if(error instanceof DeepSeekApiError)return new CareerTaskError(`model_provider_${error.status}`,error.status);
+  return classifyModelProviderError(error)??new CareerTaskError("model_provider_unclassified",502);
 }
 
 /** One task, one explicitly chosen runtime. SDK retries and routing fallbacks are
@@ -141,6 +152,7 @@ export function createCareerTaskRuntimeResolver(deps: {
     let release: (() => void) | undefined;
     let nativeReleased = false;
     let nativeBindingCurrent: (()=>boolean) | undefined;
+    let sourceFreeNativeReply:import("../kernel/kernel-helpers.js").SourceFreeNativeReplyCapability|undefined;
     let configuredBindingCurrent: (()=>boolean) | undefined;
     let verifyEmployerConnection: (() => Promise<string>) | undefined;
     let preferred: string | undefined;
@@ -182,7 +194,34 @@ export function createCareerTaskRuntimeResolver(deps: {
         throw new CareerTaskError("local_runtime_changed", 409);
       }
     }
-    if (runtime.kind === "chatgpt") {
+    if(runtime.kind==="native-local"){
+      const local=deps.nativeTools.localTools;
+      if(!local)throw new NativeToolError("native_local_unavailable",503);
+      if(!("kind" in task&&task.kind==="free_chat"&&"conversation" in task&&isSourceFreeReplyCandidate(task as FreeChatTask)))
+        throw new NativeToolError("native_local_source_free_only",422);
+      await deps.scan();
+      const active=await local.assertSelection(runtime,lease);
+      usageProvider="ollama";usageLabel=`${runtime.executorId} · ${runtime.model}`;usageKind=runtime.executorId==="os-agent"?"model":"native";
+      runtimeFingerprint=hash(["owner-native-local-v1",runtime.leaseId,runtime.executorId,runtime.model]);
+      // Source-free only; direct one-shot protocol cannot load skills/tools.
+      sourceFreeNativeReply=resolvedSourceFreeNativeCapability(runtime.executorId,binding);
+      if(!sourceFreeNativeReply)throw new NativeToolError("native_local_binding_changed",409);
+      const unwatch=await local.watch(runtime,lease,`career-task:${task.id}`,cancel);
+      release=()=>{if(nativeReleased)return;nativeReleased=true;unwatch();};
+      reasoner=async(prompt,signal,phase,images,candidateSource,analysisContract,_report,_before,observeReply)=>{
+        if(phase!=="free_chat"||analysisContract?.mode!=="cloud_presentation"||analysisContract.authorProfile!==undefined||images?.length||candidateSource)throw new NativeToolError("native_local_source_free_only",422);
+        if(await local.assertSelection(runtime,lease)!==active)throw new NativeToolError("native_local_binding_changed",409);
+        const protocol=careerTaskProtocol(phase,candidateSource,analysisContract);
+        const started=performance.now();
+        const result=await local.dispatch(runtime,lease,[careerProtocolInstructions(protocol),prompt].join("\n\n"),signal,observeReply);
+        const output={text:result.text,finishReason:result.finishReason};
+        const timing=result.relayReceipt.timing;
+        const receipt:NativeDispatchReceipt={dispatchId:result.dispatchId,mode:runtime.executorId==="os-agent"?"one-shot-local-direct":"one-shot-isolated",providerSessionObserved:result.providerSessionObserved,adapter:result.relayReceipt.adapter,providerModelVerified:true,...(result.timeline?{timeline:result.timeline}:{})};
+        recordNativeLocalDispatch(receipt,runtime.executorId,result.relayReceipt);
+        recordProviderObservation(output,{wallMs:Math.round(performance.now()-started),inputTokens:timing.inputTokens,outputTokens:timing.outputTokens,localTiming:{queuedMs:0,loadMs:timing.loadMs,prefillMs:timing.prefillMs,decodeMs:timing.decodeMs},nativeDispatch:receipt});
+        return output;
+      };
+    } else if (runtime.kind === "chatgpt") {
       const account = deps.chatGpt;
       if (!account) throw new NativeToolError("chatgpt_runtime_unavailable", 422);
       chatGptAuthorization = await accountCall(() => account.authorizationFingerprint(runtime.profileId));
@@ -196,7 +235,7 @@ export function createCareerTaskRuntimeResolver(deps: {
         const started = performance.now();
         const result = await accountCall(() => account.respondTask({ profileId: runtime.profileId, model: runtime.model,
           ...(runtime.effort ? { reasoningEffort: runtime.effort } : {}),
-          instructions: [protocol.instructions, `Host output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`].join("\n\n"),
+          instructions: careerProtocolInstructions(protocol),
           input: [{ role: "user", content: prompt }],
         }, signal, pin, protocol.name === "agent_free_chat_reply" ? onReplyDelta : undefined));
         if (result.profileId !== runtime.profileId || result.model !== runtime.model) throw new NativeToolError("runtime_binding_changed", 409);
@@ -230,12 +269,9 @@ export function createCareerTaskRuntimeResolver(deps: {
       ]);
       const acquired = await adapter(hash([runtimeFingerprint, task.id]), lease.session, async () => {
         if (deps.reasoner) return deps.reasoner(structuredClone(runtime));
-        return async (prompt, signal, phase, images, candidateSource, analysisContract) => {
+        return async (prompt, signal, phase, images, candidateSource, analysisContract, _report, _before, _observeReply, allowProvisionalReply, _nativeMessages, onClosedProgram) => {
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
-          const fullInstructions = [
-            protocol.instructions,
-            `Host output schema: ${JSON.stringify(protocol.jsonSchema ?? toJsonSchema(protocol.schema))}`,
-          ].join("\n\n");
+          const fullInstructions = careerProtocolInstructions(protocol);
           const result = await antigravityCall(() => account.runTaskPrompt({
             taskId: task.id,
             ...(profileId ? { profileId } : {}),
@@ -247,6 +283,10 @@ export function createCareerTaskRuntimeResolver(deps: {
             images,
             signal,
             executionStreams: deps.executionStreams,
+            allowProvisionalReply: allowProvisionalReply && protocol.name === "agent_free_chat_reply",
+            markdownReplyWire:protocol.wireFormat==="markdown",
+            onClosedProgram,
+            previewLease:lease,
           }, lease.session));
           const output = { text: result.text, finishReason: result.finishReason };
           recordProviderObservation(output, {
@@ -327,7 +367,7 @@ export function createCareerTaskRuntimeResolver(deps: {
         return async (prompt, signal, phase, images, candidateSource, analysisContract, reportAppliedEffort, _before, observeReply, _allowProvisionalReply, nativeMessages) => {
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
           const onReplyDelta = protocol.name === "agent_free_chat_reply" ? observeReply : undefined;
-          const draftInstructions = protocol.instructions + (onReplyDelta
+          const draftInstructions = protocol.instructions + (onReplyDelta&&protocol.wireFormat!=="markdown"
             ? FREE_CHAT_STREAM_LAYOUT_NOTE
             : "");
           const content=images?.length?[{type:"text" as const,text:prompt},...images.flatMap(image=>[
@@ -361,8 +401,8 @@ export function createCareerTaskRuntimeResolver(deps: {
           // providers keep their existing parameters and are validated by Host.
           const textJson=(phase==="resume_text_plan"||phase==="resume_text_draft")&&new URL(settings.baseUrl!).origin==="https://api.deepseek.com";
           const started = performance.now();
-          const localFormat = binding.location === "local" && settings.provider === "ollama" ? { type: "json_schema" as const, json_schema: {
-            name: protocol.name, strict: true, schema: protocol.jsonSchema??toJsonSchema(protocol.schema),
+          const localFormat = protocol.wireFormat!=="markdown" && binding.location === "local" && settings.provider === "ollama" ? { type: "json_schema" as const, json_schema: {
+            name: protocol.name, strict: true, schema: ollamaGrammarSchema(protocol.jsonSchema??toJsonSchema(protocol.schema)),
           } } : undefined;
           // The SDK's structured parse throws on "length" before returning
           // the response. These task phases need the actual partial text and
@@ -404,7 +444,7 @@ export function createCareerTaskRuntimeResolver(deps: {
           if (onReplyDelta) {
             if (effort) reportAppliedEffort?.(effort);
             const instructions = localFormat ? draftInstructions
-              : `${draftInstructions}\n\nHost output schema: ${JSON.stringify(protocol.jsonSchema ?? toJsonSchema(protocol.schema))}`;
+              : careerProtocolInstructions(protocol,draftInstructions);
             const request = streamConfiguredTaskReply(model, instructions, content, signal, onReplyDelta, {
               ...(localFormat ? { response_format: localFormat } : {}),
               ...(budget ? { max_tokens: budget.replyTokens } : {}),
@@ -412,9 +452,10 @@ export function createCareerTaskRuntimeResolver(deps: {
                 || budget && (budget.retry || settings.reasoningEffort === undefined)) ? { reasoning_effort: "none" as const } : {}),
             }, canUseNativeMessages ? nativeMessages : undefined);
             if (request) {
-              const { text, finishReason, ...usage } = await request;
+              const result = await request;
+              const { text, finishReason, ...usage } = result;
               const output = { text, finishReason };
-              recordProviderObservation(output, { ...usage, wallMs: Math.round(performance.now() - started), ...(effort ? { effort } : {}) });
+              recordProviderObservation(output, { ...usage, wallMs: Math.round(performance.now() - started), ...(effort ? { effort } : {}) },result);
               return output;
             }
           }
@@ -451,7 +492,7 @@ export function createCareerTaskRuntimeResolver(deps: {
             return output;
           }
           const instructions = localFormat ? protocol.instructions
-            : `${protocol.instructions}\n\nHost output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`;
+            : careerProtocolInstructions(protocol);
           if (effort) reportAppliedEffort?.(effort);
           const response = await model.invoke(
             (() => {
@@ -470,7 +511,7 @@ export function createCareerTaskRuntimeResolver(deps: {
           const text=typeof response.content === "string" ? response.content : response.content.filter(part => part.type === "text").map(part => "text" in part ? String(part.text) : "").join("\n");
           const finishReason=typeof response.response_metadata?.finish_reason==="string"?response.response_metadata.finish_reason:undefined;
           const output={text,finishReason};
-          recordProviderObservation(output, { wallMs, ...providerTokenCounts(response.usage_metadata), ...(effort ? { effort } : {}) });
+          recordProviderObservation(output, { wallMs, ...providerTokenCounts(response.usage_metadata), ...(effort ? { effort } : {}) },response);
           return output;
         };
       });
@@ -495,7 +536,7 @@ export function createCareerTaskRuntimeResolver(deps: {
         const native = nativeModel || nativeEffort
           ? await deps.nativeTools.reasoner(selected, lease, { model: nativeModel, effort: nativeEffort })
           : await deps.nativeTools.reasoner(selected, lease);
-        return async (prompt, signal, phase, images, candidateSource, analysisContract, reportAppliedEffort) => {
+        return async (prompt, signal, phase, images, candidateSource, analysisContract, reportAppliedEffort, _before, observeReply) => {
           if(images?.length)throw new NativeToolError("task_images_not_supported",422);
           const protocol = careerTaskProtocol(phase, candidateSource, analysisContract);
           const started = performance.now();
@@ -503,11 +544,12 @@ export function createCareerTaskRuntimeResolver(deps: {
           let receipt: NativeDispatchReceipt | undefined;
           let effort: AgentMessageReasoningEffort | undefined;
           const text = await native(
-            [protocol.instructions, `Host output schema: ${JSON.stringify(protocol.jsonSchema??toJsonSchema(protocol.schema))}`, prompt].join("\n\n"),
+            [careerProtocolInstructions(protocol),prompt].join("\n\n"),
             signal,
             reported => { usage = reported; },
             reported => { receipt = reported; },
             reported => { effort = reported; reportAppliedEffort?.(reported); },
+            protocol.name === "agent_free_chat_reply" ? observeReply : undefined,
           );
           if (!usage && !receipt && !effort) return text;
           const output = { text };
@@ -522,6 +564,13 @@ export function createCareerTaskRuntimeResolver(deps: {
           ? await deps.routing.watchTurn(`career-task:${task.id}`, lease, cancel)
           : deps.nativeTools.watchTurn(`career-task:${task.id}`, selected, lease, cancel);
         release=()=>{if(nativeReleased)return;nativeReleased=true;try{unwatch();}finally{acquired.release();}};
+        // Resolved and watched explicit native bindings may use the source-free
+        // JSON reply contract. Keep location unknown and require the kernel's
+        // explicit-scope gate; do not negotiate the cloud Region author profile.
+        const nativeProviderId=parseNativeRuntimeSlot(selected)?.providerId;
+        if(!deps.reasoner && runtime.kind==="native" && nativeBindingCurrent?.()){
+          sourceFreeNativeReply=resolvedSourceFreeNativeCapability(nativeProviderId,binding);
+        }
       } catch(error) { acquired.release(); throw error; }
     }
     const inner = reasoner;
@@ -532,6 +581,7 @@ export function createCareerTaskRuntimeResolver(deps: {
       if (configuredBindingCurrent && !configuredBindingCurrent()) throw new NativeToolError("runtime_binding_changed", 409);
       await checkLease();
       await verifyEmployerConnection?.();
+      if(runtime.kind==="native-local")await deps.nativeTools.localTools?.assertSelection(runtime,lease);
       if (runtime.kind === "unified" && (await deps.routing.policy()).preferred !== preferred) {
         throw new NativeToolError("runtime_binding_changed", 409);
       }
@@ -546,6 +596,7 @@ export function createCareerTaskRuntimeResolver(deps: {
     };
     let activeEgressGrants: readonly UnderstandingGrant[] | undefined;
     const checkEgress = async (grants: readonly UnderstandingGrant[], signal?: AbortSignal) => {
+      if(runtime.kind==="native-local"&&grants.length)throw new CareerTaskError("native_local_source_free_only",422);
       activeEgressGrants = [...grants];
       await assertRuntimeAllowedForGrants({
         grants: activeEgressGrants,
@@ -567,9 +618,9 @@ export function createCareerTaskRuntimeResolver(deps: {
     const directFreeChatFastPath = directFreeChatEnabled(binding.location, process.env.BETTERME_DIRECT_FREE_CHAT);
     // Built-in adapters consume the Host protocol. An injected reasoner owns
     // its wire format and can offer a delivery plan in its regular decision.
-    return { runtimeFingerprint, localRestartProof, release, accountClosingId, supportsChatPlanning: !deps.reasoner, directFreeChatFastPath, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>, _onDelta?: Parameters<CareerTaskReasoner>[8], allowProvisionalReply?: boolean, nativeMessages?: Parameters<CareerTaskReasoner>[10]) => {
+    return { runtimeFingerprint, localRestartProof, release, accountClosingId, supportsChatPlanning: runtime.kind==="native-local"||!deps.reasoner, directFreeChatFastPath, sourceFreeNativeReply, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>, _onDelta?: Parameters<CareerTaskReasoner>[8], allowProvisionalReply?: boolean, nativeMessages?: Parameters<CareerTaskReasoner>[10], onClosedProgram?: Parameters<CareerTaskReasoner>[11]) => {
       try{
-        careerTaskProtocol(phase, candidateSource, analysisContract);
+        const turnProtocol=careerTaskProtocol(phase, candidateSource, analysisContract);
         if (phase === "employer_discovery" && !supportsEmployerDiscoveryRuntime(binding)) {
           throw new CareerTaskError("employer_discovery_text_only", 422);
         }
@@ -606,26 +657,48 @@ export function createCareerTaskRuntimeResolver(deps: {
             await beforeDispatch?.();
             dispatchSignal.throwIfAborted();
             const fallbackRecorder = runtime.kind !== "antigravity" && deps.executionStreams
-              ? deps.executionStreams.beginTurn(task.id, { providerLabel: binding.label, model: usageLabel })
+              ? deps.executionStreams.beginTurn(task.id, { providerLabel: binding.label, model: usageLabel,
+                previewLease: lease,
+                ...(runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-region-experiment"?{programAuthorFormat:"region-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-jsx-experiment"?{programAuthorFormat:"jsx-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-tree-experiment"?{programAuthorFormat:"tree-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-body-experiment"?{programAuthorFormat:"body-v1" as const}:{}),
+                onClosedProgram: !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
+                  ? (index,draft,onVerified)=>{if(!dispatchSignal.aborted)onClosedProgram?.(index,draft,onVerified);} : undefined })
               : undefined;
             fallbackRecorder?.phase("thinking");
             // Never expose unverified evidence-bearing investigation or résumé
             // material as live prose. The committed reply remains authoritative.
-            const observeReply = fallbackRecorder && !pinnedModel && phase === "free_chat" && allowProvisionalReply
-              ? replyDraftObserver(delta => {
-                if (!dispatchSignal.aborted) fallbackRecorder.textDelta(delta, true);
-              }) : undefined;
+            const markdownWire=turnProtocol.wireFormat==="markdown";
+            const observeReply = fallbackRecorder && !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
+              ? (() => {
+                const prose = replyDraftObserver(delta => {
+                  if (!dispatchSignal.aborted) fallbackRecorder.textDelta(delta, true);
+                });
+                return (delta: string) => {
+                  if (dispatchSignal.aborted) return;
+                  const legacyProse=runtime.kind!=="native"&&runtime.kind!=="native-local"&&runtime.kind!=="unified";
+                  if(markdownWire)fallbackRecorder.observeMarkdownReplyWire(delta,legacyProse);
+                  else{
+                    if(legacyProse)prose(delta);
+                    fallbackRecorder.observeReplyWire(delta);
+                  }
+                };
+              })() : undefined;
             let result: CareerTaskModelOutput;
             try {
               result = await bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract,
-                effort => fallbackRecorder?.effortApplied(effort), undefined, observeReply, allowProvisionalReply, nativeMessages);
+                effort => fallbackRecorder?.effortApplied(effort), undefined, observeReply, allowProvisionalReply, nativeMessages,
+                runtime.kind==="antigravity" ? onClosedProgram : undefined);
             } catch (wireError) {
+              // Normalize only this model dispatch, not scope/admission or
+              // cancellation errors outside the provider call. Stream and
+              // durable task receive the same safe category.
+              const error=runtime.kind==="model"&&!dispatchSignal.aborted
+                ?normalizeProviderDispatchError(wireError):wireError;
               fallbackRecorder?.fail(
-                wireError instanceof NativeToolError ? wireError.code : wireError instanceof CareerTaskError ? wireError.code : "provider_error",
+                error instanceof NativeToolError ? nativeFailureCode(error,error.code) : error instanceof CareerTaskError ? error.code : "provider_error",
                 "模型调用未完成。",
                 { cancelled: dispatchSignal.aborted },
               );
-              throw wireError;
+              throw error;
             }
             if (pinnedModel && localProof) {
               const after = await pinnedModel.binding().catch(() => undefined);
@@ -636,7 +709,9 @@ export function createCareerTaskRuntimeResolver(deps: {
             }
             fallbackRecorder?.phase("drafting");
             const observed = providerObservation(result);
-            if (observeReply && modelOutputIncomplete(result)) {
+            if(markdownWire&&observeReply&&!fallbackRecorder?.reconcileMarkdownReplyWire(modelOutputText(result))){
+              fallbackRecorder?.fail("markdown_preview_withheld","临时预览已撤回，等待最终回复校验。");
+            } else if (observeReply && modelOutputIncomplete(result)) {
               fallbackRecorder?.fail("model_output_incomplete", "模型未返回完整回复。");
             } else {
               fallbackRecorder?.complete("end_turn", observed?.wallMs !== undefined ? { durationMs: observed.wallMs } : undefined);
@@ -663,7 +738,7 @@ export function createCareerTaskRuntimeResolver(deps: {
             const observed = providerObservation(result);
             return observed?.inputTokens !== undefined && observed.outputTokens !== undefined
               ? { inputTokens: observed.inputTokens, outputTokens: observed.outputTokens, ...(observed.cachedInputTokens !== undefined && {cachedInputTokens: observed.cachedInputTokens}) } : undefined;
-          }, accountClosingId, { provider: usageProvider, location: binding.location }) : await send();
+          }, accountClosingId, { provider: usageProvider, location: runtime.kind==="native-local"?"local":binding.location }) : await send();
         };
         // Acquire the task slot before account admission. A duplicate in-flight
         // request cannot reserve a second model call or launch a second CLI.
@@ -697,9 +772,12 @@ export function createCareerTaskRuntimeResolver(deps: {
         // Only trusted, sanitized adapter errors enter durable task/UI codes.
         // Arbitrary provider messages/keys still collapse to operation_failed.
         if(error instanceof CareerTaskError)throw error;
-        if(error instanceof NativeToolError)throw new CareerTaskError(error.code,error.status);
+        if(error instanceof NativeToolError){
+          const safeError=new CareerTaskError(nativeFailureCode(error,error.code),error.status);
+          preserveNativeFailureReceipt(error,safeError);preserveNativeProtocolIssueReceipt(error,safeError);throw safeError;
+        }
         if(error instanceof DeepSeekApiError)throw new CareerTaskError(`model_provider_${error.status}`,error.status);
-        const providerError=classifyModelProviderError(error);
+        const providerError=signal.aborted?undefined:classifyModelProviderError(error);
         if(providerError)throw providerError;
         throw error;
       }

@@ -27,13 +27,13 @@ function hideProviderCallIds(event: AgentExecutionEvent): AgentExecutionEvent {
 function observation(event: AgentExecutionEvent): AgentExecutionEvent | undefined {
   const base = { seq: event.seq, taskId: event.taskId, timestamp: event.timestamp };
   switch (event.type) {
-    case "text_delta": case "thought_delta": case "plan_update":
+    case "text_delta": case "thought_delta": case "plan_update": case "bmui_static_preview": case "offline_html_preview":
       return undefined;
     case "phase":
       return { ...base, type: "phase", phase: event.phase };
     case "error":
       return { ...base, type: "error", code: "execution_error",
-        message: "执行未完成，请查看任务记录。" };
+        message: "执行未完成，请查看任务记录。", ...(event.fragmentTiming ? { fragmentTiming: event.fragmentTiming } : {}) };
     case "tool_call":
       return { ...base, type: "tool_call", toolCall: {
         toolCallId: event.toolCall.toolCallId,
@@ -48,12 +48,15 @@ function observation(event: AgentExecutionEvent): AgentExecutionEvent | undefine
       return { ...base, type: "completed", summary: {
         durationMs: s.durationMs, effort: s.effort, thoughtDurationMs: s.thoughtDurationMs,
         thoughtTokens: s.thoughtTokens, thoughtNodeCount: s.thoughtNodeCount,
+        ...(s.fragmentTiming ? { fragmentTiming: s.fragmentTiming } : {}),
         contextUsedTokens: s.contextUsedTokens, contextWindowTokens: s.contextWindowTokens,
         toolCount: s.toolCount, toolCalls: [],
       } };
     }
     case "effort_applied": return { ...base, type: event.type, effort: event.effort };
-    case "model_finished": return { ...base, type: event.type, ok: event.ok };
+    case "model_finished": return { ...base, type: event.type, ok: event.ok,
+      ...(event.fragmentTiming ? { fragmentTiming: event.fragmentTiming } : {}) };
+    case "reply_block_progress": return {...base,type:event.type,attemptId:event.attemptId,blockIndex:event.blockIndex,status:event.status,...(event.programCandidateDigest?{programCandidateDigest:event.programCandidateDigest}:{}),...(event.programRegionCount?{programRegionCount:event.programRegionCount}:{})};
     case "usage_update": return { ...base, type: event.type, usedTokens: event.usedTokens, contextWindow: event.contextWindow,
       thoughtTokens: event.thoughtTokens, inputTokens: event.inputTokens, outputTokens: event.outputTokens,
       cachedReadTokens: event.cachedReadTokens };

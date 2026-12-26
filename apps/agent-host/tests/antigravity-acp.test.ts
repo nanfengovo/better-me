@@ -21,6 +21,7 @@ import {
 import {
   AntigravityAcpClientProcess,
   AntigravityAcpError,
+  antigravityPromptDeadline,
   extractCatalogFromSessionResult,
   validateAntigravityPermissionMode,
   validateRelativeAppDataDir,
@@ -115,10 +116,16 @@ function createMockAcpSpawner(options: {
   emitPermissionRequest?: boolean;
   emitOversizedCommandsFrame?: boolean;
   replyJsonText?: string;
+  injectNonReplyChunks?: boolean;
+  beforePromptResult?: () => Promise<void>;
+  onPromptWire?: (sendUpdate: (update: Record<string,unknown>, sessionOverride?:string)=>void)=>Promise<void>;
   promptStartDelayMs?: number;
   authenticateDelayMs?: number;
   requireAuthenticateFirst?: boolean;
   failAuthenticateWhenProcessPerSession?: boolean;
+  ignoreConfigId?: "model"|"thought_level"|"mode";
+  quietPromptUntilWire?: boolean;
+  initialEffort?: "low"|"medium"|"high";
 } = {}): { spawnProcess: AntigravitySpawnFn; record: SyntheticAcpRecord; isAuthenticated: () => boolean } {
   const record: SyntheticAcpRecord = {
     spawnArgs: [],
@@ -137,7 +144,7 @@ function createMockAcpSpawner(options: {
     let sessionSeq = 0;
     let promptSeq = 0;
     let currentModel = "gemini-4-neon";
-    let currentEffort = "high";
+    let currentEffort: string = options.initialEffort ?? "high";
     let currentMode = "default";
     let nextServerReqId = 9000;
     const pendingServerRequests = new Map<number, (result: unknown) => void>();
@@ -233,7 +240,7 @@ function createMockAcpSpawner(options: {
           }
           const sessionId = `sess_mock_${++sessionSeq}`;
           currentModel = "gemini-4-neon";
-          currentEffort = "high";
+          currentEffort = options.initialEffort ?? "high";
           currentMode = typeof params["permissionMode"] === "string" ? String(params["permissionMode"]) : "default";
 
           if (options.emitOversizedCommandsFrame !== false) {
@@ -296,9 +303,11 @@ function createMockAcpSpawner(options: {
         if (method === "session/set_config_option") {
           const configId = String(params["configId"] ?? "");
           const value = String(params["value"] ?? "");
-          if (configId === "model") currentModel = value;
-          else if (configId === "thought_level") currentEffort = value;
-          else if (configId === "mode") currentMode = value;
+          if(configId!==options.ignoreConfigId){
+            if (configId === "model") currentModel = value;
+            else if (configId === "thought_level") currentEffort = value;
+            else if (configId === "mode") currentMode = value;
+          }
           sendLine({
             jsonrpc: "2.0",
             id,
@@ -316,6 +325,10 @@ function createMockAcpSpawner(options: {
           void (async () => {
             if (options.promptStartDelayMs && options.promptStartDelayMs > 0) {
               await delay(options.promptStartDelayMs);
+            }
+            if(options.quietPromptUntilWire){
+              await options.onPromptWire?.((update,sessionOverride)=>sendLine({jsonrpc:"2.0",method:"session/update",params:{sessionId:sessionOverride??sessionId,update}}));
+              return; // explicit silent fixture: no hidden preexisting progress
             }
             const thoughtText =
               turnNumber === 1
@@ -423,6 +436,17 @@ function createMockAcpSpawner(options: {
                     ? "Antigravity ACP 已基于证据边界生成职业分析建议，未改动简历原文。"
                     : `第 ${turnNumber} 轮跟进建议：已结合补充压测数据完善回答。`,
               });
+            if(options.injectNonReplyChunks){
+              const emit=(id:string,kind:string,content:Record<string,unknown>)=>sendLine({jsonrpc:"2.0",method:"session/update",params:{sessionId:id,update:{sessionUpdate:kind,content}}});
+              for(const [sid,kind,content] of [
+                [sessionId,"agent_message_chunk",{type:"text",text:"PRIVATE_AUDIENCE",annotations:{audience:["assistant"]}}],
+                [sessionId,"agent_message_chunk",{type:"text",text:"PRIVATE_AUDIENCE",annotations:{audience:["user","unknown"]}}],
+                [sessionId,"agent_thought_chunk",{type:"text",text:"NOT_PROSE"}],
+                [sessionId,"tool_call_update",{type:"text",text:"TOOL_RESULT"}],
+                [sessionId,"agent_message_chunk",{type:"resource",text:"RESOURCE"}],
+                [sessionId+"-other","agent_message_chunk",{type:"text",text:"WRONG_SESSION"}],
+              ] as const)emit(sid,kind,content);
+            }
             const midpoint = Math.floor(finalJson.length / 2);
             sendLine({
               jsonrpc: "2.0",
@@ -447,6 +471,8 @@ function createMockAcpSpawner(options: {
               },
             });
 
+            await options.onPromptWire?.((update,sessionOverride)=>sendLine({jsonrpc:"2.0",method:"session/update",params:{sessionId:sessionOverride??sessionId,update}}));
+            await options.beforePromptResult?.();
             sendLine({
               jsonrpc: "2.0",
               id,
@@ -541,11 +567,15 @@ test("Antigravity ACP validates relative --app-data-dir, rejects yolo mode, narr
     const appDataIdx = record.spawnArgs[0]!.indexOf("--app-data-dir");
     assert.equal(record.spawnArgs[0]![appDataIdx + 1], "betterme-acp-unit");
 
-    // 1. Gemini 4 Carbon clamps requested `xhigh` -> `high` cleanly
+    // Unsupported explicit effort must never dispatch or silently downgrade.
+    const beforePrompts=record.rpcMethods.filter(m=>m.method==="session/prompt").length;
+    await assert.rejects(client.runPrompt({prompt:"Synthetic unsupported effort",model:"gemini-4-carbon",effort:"xhigh",permissionMode:"plan"}),/未提供该思考强度/);
+    assert.equal(record.rpcMethods.filter(m=>m.method==="session/prompt").length,beforePrompts);
+    // An explicitly supported selection gets its exact confirmed receipt.
     const carbonRes = await client.runPrompt({
       prompt: "Analyze architecture tradeoffs",
       model: "gemini-4-carbon",
-      effort: "xhigh",
+      effort: "high",
       permissionMode: "plan",
     });
     assert.equal(carbonRes.resolvedModelSlug, "gemini-4-carbon-high");
@@ -562,7 +592,6 @@ test("Antigravity ACP validates relative --app-data-dir, rejects yolo mode, narr
     const orchRes = await client.runPrompt({
       prompt: "Coordinate multi-file review",
       model: "gemini-pro-orchestrator-neon",
-      effort: "xhigh",
       permissionMode: "plan",
     });
     assert.equal(orchRes.resolvedModelSlug, "gemini-pro-orchestrator-neon");
@@ -751,7 +780,9 @@ test("End-to-end Antigravity ACP HTTP routes, controlled free_chat task executio
       .filter((item): item is AgentExecutionEvent => item !== undefined);
 
     assert.ok(sseEvents.some((e) => e.type === "phase" && e.phase === "thinking"));
-    assert.ok(sseEvents.some((e) => e.type === "thought_delta" && e.text.includes("分布式架构")));
+    assert.equal(sseEvents.some((e) => e.type === "thought_delta"),false,"private reasoning cannot be streamed");
+    assert.ok(sseEvents.some((e) => e.type === "model_finished" && e.fragmentTiming?.firstObservedThoughtMs !== undefined));
+    assert.equal(sseEvents.some(e => e.type === "completed" && e.summary.thoughtPreview!==undefined),false);
     assert.ok(sseEvents.some((e) => e.type === "plan_update" && e.entries.length === 2));
     const readStart = sseEvents.find((e) => e.type === "tool_call" && e.toolCall.name === "read_file" && e.toolCall.kind === "read");
     assert.ok(readStart?.type === "tool_call");
@@ -759,7 +790,9 @@ test("End-to-end Antigravity ACP HTTP routes, controlled free_chat task executio
     assert.ok(sseEvents.some((e) => e.type === "tool_call_update" && e.toolCallId === readStart.toolCall.toolCallId && e.status === "completed"));
     assert.ok(sseEvents.some((e) => e.type === "tool_call" && e.toolCall.status === "denied"));
     assert.ok(sseEvents.some((e) => e.type === "usage_update" && e.usedTokens === 2450));
-    assert.ok(sseEvents.some((e) => e.type === "text_delta"));
+    const liveText=sseEvents.filter(e=>e.type==="text_delta");
+    assert.ok(liveText.every(e=>e.provisionalProse===true));
+    assert.equal(liveText.map(e=>e.text).join(""),"Antigravity ACP 已基于证据边界生成职业分析建议，未改动简历原文。");
     assert.ok(sseEvents.some((e) => e.type === "completed" && e.summary.thoughtTokens === 230));
 
     // Verify cursor replay (?after=3 returns strictly seq > 3)
@@ -839,7 +872,8 @@ test("End-to-end Antigravity ACP HTTP routes, controlled free_chat task executio
       false,
       "Turn 2 SSE stream must not replay Turn 1 thought_delta",
     );
-    assert.ok(turn2Events.some((e) => e.type === "thought_delta" && e.text.includes("第 2 轮推理")));
+    assert.equal(turn2Events.some(e => e.type === "thought_delta"), false, "private reasoning is never exposed across turns");
+    assert.ok(turn2Events.some(e => e.type === "model_finished" && e.fragmentTiming?.firstObservedThoughtMs !== undefined));
     assert.ok(turn2Events.some((e) => e.type === "completed"));
 
     for (let i = 0; i < 100; i++) {
@@ -862,15 +896,16 @@ test("End-to-end Antigravity ACP HTTP routes, controlled free_chat task executio
     const agyModel = usageSnap.models.find((m) => m.label === "Antigravity · gemini-4-neon-high");
     assert.ok(agyModel, "Expected Antigravity · gemini-4-neon-high in usage snapshot");
     assert.equal(agyModel.kind, "native");
-    assert.equal(sseEvents.filter(event => event.type === "model_finished").length, 2);
+    // Natural source-free cloud replies no longer spend a planner call per turn.
+    assert.equal(sseEvents.filter(event => event.type === "model_finished").length, 1);
     assert.equal(sseEvents.filter(event => event.type === "completed").length, 1);
-    assert.equal(turn2Events.filter(event => event.type === "model_finished").length, 2);
+    assert.equal(turn2Events.filter(event => event.type === "model_finished").length, 1);
     assert.equal(turn2Events.filter(event => event.type === "completed").length, 1);
-    assert.equal(agyModel.calls, 4);
-    assert.equal(agyModel.inputTokens, 7200);
-    assert.equal(agyModel.outputTokens, 1680);
-    assert.equal(usageSnap.telemetry?.["Antigravity · gemini-4-neon-high"]?.cachedInputTokens, 2400);
-    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, 4);
+    assert.equal(agyModel.calls, 2);
+    assert.equal(agyModel.inputTokens, 3600);
+    assert.equal(agyModel.outputTokens, 840);
+    assert.equal(usageSnap.telemetry?.["Antigravity · gemini-4-neon-high"]?.cachedInputTokens, 1200);
+    assert.equal(usageSnap.history?.[0]?.providers?.["antigravity"]?.calls, 2);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await antigravityService.close();
@@ -906,7 +941,7 @@ test("Private-source egress policy blocks Antigravity ACP by default and allows 
   assert.equal(parsedMeta.effort, "max");
   assert.equal(parsedMeta.durationMs, 124.5);
 
-  // Verify SSE `completed.summary` matches clamped `executionSummary` when `gemini-4-carbon` clamps `xhigh` -> `high`
+  // Verify SSE `completed.summary` matches the exactly confirmed `executionSummary`.
   const clampedDir = await mkdtemp(path.join(os.tmpdir(), "betterme-acp-clamp-summary-"));
   const { spawnProcess: clampSpawner } = createMockAcpSpawner({ emitOversizedCommandsFrame: false });
   const clampService = new AntigravityAcpService({
@@ -919,9 +954,9 @@ test("Private-source egress policy blocks Antigravity ACP by default and allows 
   try {
     const dispatchRes = await clampService.runTaskPrompt({
       taskId: `ct_${"b".repeat(32)}`,
-      prompt: "Check clamped SSE summary",
+      prompt: "Check exact SSE summary",
       model: "gemini-4-carbon",
-      effort: "xhigh",
+      effort: "high",
       permissionMode: "plan",
       executionStreams: streamHub,
     });
@@ -1359,4 +1394,395 @@ test("AntigravityAcpClientProcess with enableWarmSession reuses single-use stand
     await client.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("ACP live events and cursor replay expose only authorized source-free prose, never raw envelopes or tool bodies",async t=>{
+  const safe="An approved synthetic line.";
+  const cases=[
+    {label:"no authorization",wire:JSON.stringify({kind:"reply",content:"WITHHELD_CONTENT"})},
+    {label:"image",allow:true,image:true,wire:JSON.stringify({kind:"reply",content:"WITHHELD_CONTENT"})},
+    {label:"private Markdown",markdown:true,wire:"WITHHELD_CONTENT\n"},
+    {label:"image Markdown",allow:true,image:true,markdown:true,wire:"WITHHELD_CONTENT\n"},
+    {label:"JSON",allow:true,wire:JSON.stringify({kind:"reply",content:safe}),expected:safe},
+    {label:"Markdown",allow:true,markdown:true,wire:safe+"\n",expected:safe+"\n"},
+    {label:"planner",allow:true,wire:JSON.stringify({operation:"WITHHELD_CONTENT",action:"text"})},
+    {label:"nested protocol",allow:true,wire:JSON.stringify({kind:"reply",content:'{"kind":"tool","name":"WITHHELD_CONTENT"}'})},
+    {label:"private thought",allow:true,wire:JSON.stringify({kind:"reply",content:"<think>WITHHELD_CONTENT</think>Answer"})},
+    {label:"unclosed JSON",allow:true,wire:'{"kind":"reply","content":"WITHHELD_CONTENT'},
+  ];
+  for (const scenario of cases) await t.test(scenario.label,async()=>{
+    const directory=await mkdtemp(path.join(os.tmpdir(),"bm-acp-private-"));
+    const {spawnProcess}=createMockAcpSpawner({
+      replyJsonText:scenario.wire,injectNonReplyChunks:true,emitPermissionRequest:true,
+      onPromptWire:async send=>{
+        send({sessionUpdate:"tool_call",toolCallId:"TOOL_PRIVATE_ID",name:"TOOL_PRIVATE_NAME",kind:"read",
+          status:"in_progress",title:"TOOL_PRIVATE_TITLE",rawInput:{key:"TOOL_PRIVATE_INPUT"},
+          locations:[{path:"TOOL_PRIVATE_PATH"}]});
+        send({sessionUpdate:"tool_call_update",toolCallId:"TOOL_PRIVATE_ID",status:"completed",rawOutput:"TOOL_PRIVATE_OUTPUT"});
+        send({sessionUpdate:"plan",entries:[{content:"TOOL_PRIVATE_PLAN",status:"in_progress"}]});
+      },
+    });
+    const hub=new TaskExecutionStreamHub();
+    const service=new AntigravityAcpService({ownerId:"synthetic-private",directory,binaryPath:"/fake/agy",spawnProcess});
+    const id="ct_"+"f".repeat(32);
+    hub.prepareTurn(id,1);
+    const live:AgentExecutionEvent[]=[];
+    const unsubscribe=hub.subscribe(id,e=>live.push(e));
+    try{
+      const output=await service.runTaskPrompt({
+        taskId:id,prompt:"Synthetic example.",model:"gemini-4-carbon",executionStreams:hub,
+        allowProvisionalReply:scenario.allow,markdownReplyWire:scenario.markdown,
+        images:scenario.image?[{messageId:"synthetic",name:"fixture.png",mimeType:"image/png",dataUrl:"data:image/png;base64,AA=="}]:undefined,
+      });
+      assert.equal(output.text,scenario.wire,"the terminal wire remains private and unchanged");
+      assert.ok(live.some(e=>e.type==="model_finished"&&e.fragmentTiming?.firstObservedReplyWireMs!==undefined));
+      if(!scenario.expected)assert.ok(!live.some(e=>e.type==="model_finished"&&e.fragmentTiming?.firstObservedTextMs!==undefined));
+      const inspected={live,replay:hub.replay(id).events,cursor:hub.replay(id,1).events,public:hub.publicReply(id),summary:output.executionSummary};
+      assert.doesNotMatch(JSON.stringify(inspected),/WITHHELD_CONTENT|PRIVATE_AUDIENCE|NOT_PROSE|RESOURCE|TOOL_RESULT|WRONG_SESSION|TOOL_PRIVATE|resume\/context|读取岗位对照上下文|提取岗位关键信号/);
+      for(const events of [live,inspected.replay,inspected.cursor]){
+        const deltas=events.filter(e=>e.type==="text_delta");
+        assert.deepEqual(deltas.map(e=>e.text),scenario.expected?[scenario.expected]:[]);
+        assert.ok(deltas.every(e=>e.provisionalProse===true));
+        if(!scenario.expected)assert.ok(!events.some(e=>e.type==="reply_block_progress"));
+      }
+      assert.ok(live.some(e=>e.type==="tool_call"&&e.toolCall.name==="request_permission"&&e.toolCall.status==="denied"));
+      assert.ok(live.some(e=>e.type==="tool_call_update"&&e.kind==="read"&&e.status==="completed"));
+    }finally{
+      unsubscribe();await service.close();hub.close();await rm(directory,{recursive:true,force:true});
+    }
+  });
+});
+
+test("approved ACP text chunks project a local ReplyDocument before final RPC; private audience, resources, thoughts and tools never become reply wire",async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-progress-"));
+  const wire=JSON.stringify({kind:"reply",content:"Synthetic result.",blocks:[{kind:"calculator",inputs:[{id:"x",label:"Tiny sample",min:0,max:5,defaultValue:2}],outputs:[{label:"Double",formula:"x*2"}]}]});
+  let complete!:()=>void, received!:()=>void;
+  const barrier=new Promise<void>(resolve=>{complete=resolve;});const chunksSent=new Promise<void>(resolve=>{received=resolve;});
+  const {spawnProcess}=createMockAcpSpawner({replyJsonText:wire,injectNonReplyChunks:true,beforePromptResult:async()=>{received();await barrier;}});
+  const hub=new TaskExecutionStreamHub();
+  const service=new AntigravityAcpService({ownerId:"synthetic-progress",directory:dir,binaryPath:"/fake/agy",spawnProcess});
+  const base={prompt:"Display a synthetic calculator.",model:"gemini-4-carbon",executionStreams:hub};
+  const id="ct_"+"c".repeat(32);
+  const pending=service.runTaskPrompt({...base,taskId:id,allowProvisionalReply:true});
+  try{
+    await Promise.race([chunksSent,new Promise<never>((_,reject)=>{const t=setTimeout(()=>reject(Error("ACP fixture timed out")),4000);t.unref();})]);
+    const live=hub.replay(id).events;const blocks=live.filter(e=>e.type==="reply_block_progress");
+    assert.deepEqual(blocks.map(e=>e.status),["declared","ready"]);
+    assert.equal(new Set(blocks.map(e=>e.attemptId)).size,1);assert.ok(blocks[1]!.seq>blocks[0]!.seq);
+    assert.equal(live.some(e=>e.type==="completed"),false);
+    assert.doesNotMatch(JSON.stringify(live),/PRIVATE_AUDIENCE|NOT_PROSE|RESOURCE|TOOL_RESULT|WRONG_SESSION/);
+    complete();assert.equal((await pending).text,wire,"terminal canonical output must remain byte-for-byte");
+    assert.equal(hub.replay(id).events.filter(e=>e.type==="reply_block_progress").length,2);
+    const restricted="ct_"+"d".repeat(32);
+    const denied=await service.runTaskPrompt({...base,taskId:restricted,model:"claude-opus-5-5",effort:"high"});
+    assert.equal(denied.resolvedModelSlug,"claude-opus-5-5-high");
+    assert.equal(denied.text,wire);assert.equal(hub.replay(restricted).events.some(e=>e.type==="reply_block_progress"),false);
+  }finally{complete();await pending.catch(()=>{});await service.close();hub.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test("unified native Antigravity slot forwards only real permitted ACP reply chunks before terminal receipt",async()=>{
+  const {NativeAccountTools}=await import("../src/native-tools/service.js");
+  const {RuntimeRegistry}=await import("../src/runtime/registry.js");
+  const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-unified-acp-progress-"));
+  const home=path.join(dir,"home");const auth=path.join(home,".gemini","fixture-agy");
+  await mkdir(auth,{recursive:true});await writeFile(path.join(auth,"oauth_creds.json"),"{}");
+  const wire=JSON.stringify({kind:"reply",content:"synthetic",blocks:[{kind:"calculator",inputs:[{id:"x",label:"X",min:0,max:5,defaultValue:2}],outputs:[{label:"Y",formula:"x*2"}]}]});
+  let release!:()=>void, sent!:()=>void;
+  const barrier=new Promise<void>(resolve=>{release=resolve;});const sentChunks=new Promise<void>(resolve=>{sent=resolve;});
+  const {spawnProcess}=createMockAcpSpawner({replyJsonText:wire,injectNonReplyChunks:true,beforePromptResult:async()=>{sent();await barrier;}});
+  const acp=new AntigravityAcpService({ownerId:"fixture-owner",directory:dir,binaryPath:"/fake/agy",spawnProcess,homeDirectory:home,appDataDir:"fixture-agy"});
+  const native=new NativeAccountTools({directory:path.join(dir,"native"),registry:new RuntimeRegistry(),antigravity:acp});
+  let pending:Promise<string>|undefined;
+  try{
+    const reasoner=await native.reasoner("antigravity",{session:"fixture-session",valid:async()=>true},{model:"gemini-4-hydrogen",effort:"low"});
+    const observed:string[]=[];
+    pending=reasoner("synthetic calculator",new AbortController().signal,undefined,undefined,undefined,delta=>observed.push(delta));
+    await Promise.race([sentChunks,delay(2500).then(()=>{throw Error("fixture timeout")})]);
+    for(let i=0;i<30&&observed.join("")!==wire;i++)await delay(20);
+    assert.equal(observed.join(""),wire,"must observe authentic text before terminal");
+    release();assert.equal(await pending,wire);assert.equal(observed.join(""),wire,"no terminal duplication");
+    let valid=true;const revoked=await native.reasoner("antigravity",{session:"revoke-fixture",valid:async()=>valid},{model:"gemini-4-hydrogen",effort:"low"});
+    const revokedOutput:string[]=[];
+    const rejected=revoked("synthetic calculator",new AbortController().signal,undefined,undefined,undefined,delta=>{revokedOutput.push(delta);valid=false;});
+    await assert.rejects(rejected,/authorization|identity|session|lease/i);
+    assert.ok(revokedOutput.length>0,"fixture actually received a permitted chunk before revocation");
+  }finally{release();await pending?.catch(()=>undefined);await native.close();await acp.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test("ACP delivers only a closed author program to the trusted candidate observer, not public source",async()=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-program-"));
+  const program={kind:"program",runtime:"quickjs-ui-v1",source:"()=>({state:{},view:{root:'a',nodes:[{id:'a',kind:'text',text:'fixture',variant:'body'}]},draw:[]})",initialStateJson:"{}"};
+  const wire=JSON.stringify({kind:"reply",content:"Synthetic program.",blocks:[program]});
+  const barrier=Promise.withResolvers<void>(),sent=Promise.withResolvers<void>();
+  const {spawnProcess}=createMockAcpSpawner({replyJsonText:wire,injectNonReplyChunks:true,beforePromptResult:async()=>{sent.resolve();await barrier.promise;}});
+  const hub=new TaskExecutionStreamHub();
+  const service=new AntigravityAcpService({ownerId:"synthetic-program-acp",directory:dir,binaryPath:"/fake/agy",spawnProcess});
+  const candidates:unknown[]=[];
+  const base={prompt:"Synthetic program.",model:"gemini-4-carbon",executionStreams:hub,onClosedProgram:(index:number,draft:unknown)=>candidates.push({index,draft})};
+  const id="ct_"+"a".repeat(32);
+  const pending=service.runTaskPrompt({...base,taskId:id,allowProvisionalReply:true});
+  try{
+    await sent.promise;
+    assert.deepEqual(candidates,[{index:0,draft:program}]);
+    const blocks=hub.replay(id).events.filter(e=>e.type==="reply_block_progress");
+    assert.equal(blocks.at(-1)?.status,"awaiting_commit");
+    assert.doesNotMatch(JSON.stringify(hub.replay(id).events),/initialStateJson|quickjs-ui-v1|PRIVATE_AUDIENCE|TOOL_RESULT/);
+    barrier.resolve();assert.equal((await pending).text,wire);
+    await service.runTaskPrompt({...base,taskId:"ct_"+"b".repeat(32)});
+    assert.equal(candidates.length,1);
+  }finally{barrier.resolve();await pending.catch(()=>{});await service.close();hub.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test("ACP prompt timeout sends one best-effort cancellation before cleanup and never asserts remote termination", async()=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-timeout-"));
+  const barrier=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
+  const {spawnProcess,record}=createMockAcpSpawner({beforePromptResult:async()=>{started.resolve();await barrier.promise;}});
+  const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-timeout",homeDirectory:root,spawnProcess});
+  const controller=new AbortController();
+  const pending=client.runPrompt({prompt:"Synthetic timeout",model:"gemini-4-neon",effort:"high",permissionMode:"plan",timeoutMs:45,signal:controller.signal});
+  try{
+    await started.promise;
+    await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="antigravity_acp_timeout"&&error.status===504&&!error.retryable&&/远端.*未确认/.test(error.message));
+    // A subsequent user abort cannot issue a second cancel.
+    controller.abort();
+    const calls=record.rpcMethods;
+    const prompts=calls.filter(call=>call.method==="session/prompt");
+    const cancels=calls.filter(call=>call.method==="session/cancel");
+    const closes=calls.filter(call=>call.method==="session/close");
+    assert.equal(prompts.length,1);assert.equal(cancels.length,1);assert.equal(closes.length,1);
+    assert.deepEqual(cancels[0]!.params,{sessionId:prompts[0]!.params.sessionId});
+    assert.ok(calls.indexOf(cancels[0]!)<calls.indexOf(closes[0]!));
+  }finally{barrier.resolve();await pending.catch(()=>{});await delay(0);await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+test("ACP user abort racing a prompt timeout issues at most one cancel and does not retry",async()=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-abort-"));
+  const barrier=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
+  const {spawnProcess,record}=createMockAcpSpawner({beforePromptResult:async()=>{started.resolve();await barrier.promise;}});
+  const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-abort",homeDirectory:root,spawnProcess});
+  const controller=new AbortController();
+  const pending=client.runPrompt({prompt:"Synthetic abort",model:"gemini-4-neon",effort:"high",permissionMode:"plan",timeoutMs:100,signal:controller.signal});
+  try{
+    await started.promise;controller.abort();
+    await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="cancelled"&&!error.retryable&&/远端.*未确认/.test(error.message));
+    await delay(120);
+    assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,1);
+    assert.equal(record.rpcMethods.filter(call=>call.method==="session/prompt").length,1);
+  }finally{barrier.resolve();await pending.catch(()=>{});await delay(0);await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+test("ACP timeout with a failed local cancellation write still describes remote state as unknown",async()=>{
+  const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-cancel-write-"));
+  const barrier=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
+  const {spawnProcess,record}=createMockAcpSpawner({beforePromptResult:async()=>{started.resolve();await barrier.promise;}});
+  let attempts=0;
+  const wrapped:AntigravitySpawnFn=(cmd,args,opts)=>{
+    const child=spawnProcess(cmd,args,opts),write=child.stdin.write.bind(child.stdin);
+    child.stdin.write=((chunk:unknown,...rest:unknown[])=>{
+      if(JSON.parse(String(chunk)).method==="session/cancel"){attempts++;throw Error("synthetic broken write");}
+      return (write as (...a:unknown[])=>boolean)(chunk,...rest);
+    }) as typeof child.stdin.write;
+    return child;
+  };
+  const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-cancel-write",homeDirectory:root,spawnProcess:wrapped});
+  const pending=client.runPrompt({prompt:"Synthetic cancellation write failure",model:"gemini-4-neon",effort:"high",permissionMode:"plan",timeoutMs:45});
+  try{
+    await started.promise;
+    await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="antigravity_acp_timeout"&&!error.retryable&&/取消通知未能发出，远端终止未确认/.test(error.message));
+    assert.equal(attempts,1);assert.equal(record.rpcMethods.filter(call=>call.method==="session/close").length,1);
+  }finally{barrier.resolve();await pending.catch(()=>{});await delay(0);await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+
+test("ACP dual deadline allows genuine progress beyond idle, never beyond hard",async(t)=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-dual-"));
+ const ready=Promise.withResolvers<(update:Record<string,unknown>,sessionOverride?:string)=>void>();
+ const barrier=Promise.withResolvers<void>();
+ const {spawnProcess,record}=createMockAcpSpawner({onPromptWire:async send=>{ready.resolve(send);await barrier.promise;}});
+ const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-dual",homeDirectory:root,spawnProcess});
+ // Mock timers only after setup is complete; request deadline timers belong
+ // to the active prompt, so enable before starting the prompt itself.
+ await client.ensureInitialized();
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const pending=client.runPrompt({prompt:"Synthetic dual",model:"gemini-4-neon",effort:"high",timeoutMs:100,idleTimeoutMs:40});
+ pending.catch(()=>{});
+ try{
+  const send=await ready.promise;
+  const thought=(text:string)=>({sessionUpdate:"agent_thought_chunk",content:{type:"text",text}});
+  t.mock.timers.tick(30);send(thought("new synthetic fragment A"));
+  t.mock.timers.tick(30);send(thought("new synthetic fragment B"));
+  t.mock.timers.tick(30);send(thought("new synthetic fragment C"));
+  assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,0);
+  t.mock.timers.tick(10);
+  await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="antigravity_acp_timeout"&&error.timeoutReason==="hard"&&!error.retryable);
+  assert.equal(record.rpcMethods.filter(call=>call.method==="session/prompt").length,1);
+  assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,1);
+ }finally{barrier.resolve();await pending.catch(()=>{});t.mock.timers.reset();await client.close();await rm(root,{recursive:true,force:true});}
+});
+test("ACP idle ignores malformed, repeated, whitespace, heartbeat and wrong-session updates; abort cannot double cancel",async(t)=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-idle-"));
+ const ready=Promise.withResolvers<(update:Record<string,unknown>,sessionOverride?:string)=>void>(),barrier=Promise.withResolvers<void>();
+ const {spawnProcess,record}=createMockAcpSpawner({onPromptWire:async send=>{ready.resolve(send);await barrier.promise;}});
+ const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-idle",homeDirectory:root,spawnProcess});
+ const controller=new AbortController();
+ await client.ensureInitialized();t.mock.timers.enable({apis:["setTimeout"]});
+ const pending=client.runPrompt({prompt:"Synthetic idle",model:"gemini-4-neon",effort:"high",timeoutMs:100,idleTimeoutMs:40,signal:controller.signal});pending.catch(()=>{});
+ try{
+  const send=await ready.promise;const chunk={sessionUpdate:"agent_thought_chunk",content:{type:"text",text:"valid fragment"}};
+  send(chunk);t.mock.timers.tick(25);send(chunk);
+  send({sessionUpdate:"usage_update",used:9000,size:10000});
+  send({sessionUpdate:"agent_thought_chunk",content:{type:"text",text:"   "}});
+  send({sessionUpdate:"agent_thought_chunk",content:{type:"resource",text:"malformed"}});
+  send({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PRIVATE",annotations:{audience:["assistant"]}}});
+  send({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"wrong"}},"wrong-session");
+  t.mock.timers.tick(15);
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,1,"idle must settle before hard deadline");
+  await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="antigravity_acp_timeout"&&error.timeoutReason==="idle"&&!error.retryable);
+  controller.abort();assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,1);
+ }finally{barrier.resolve();await pending.catch(()=>{});t.mock.timers.reset();await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+
+test("ACP timeout policy expands only confirmed High/Xhigh with valid task lease and clamps internal limits",()=>{
+ assert.deepEqual(antigravityPromptDeadline({},"high",false),{hardMs:180000,idleMs:60000,firstProgressMs:60000});
+ assert.deepEqual(antigravityPromptDeadline({},undefined,true),{hardMs:180000,idleMs:60000,firstProgressMs:60000});
+ assert.deepEqual(antigravityPromptDeadline({},"medium",true),{hardMs:180000,idleMs:60000,firstProgressMs:60000});
+ assert.deepEqual(antigravityPromptDeadline({},"high",true),{hardMs:300000,idleMs:90000,firstProgressMs:90000});
+ assert.deepEqual(antigravityPromptDeadline({},"xhigh",true),{hardMs:300000,idleMs:90000,firstProgressMs:90000});
+ assert.deepEqual(antigravityPromptDeadline({timeoutMs:999999,idleTimeoutMs:999999,firstProgressTimeoutMs:999999},"high",true),{hardMs:300000,idleMs:90000,firstProgressMs:90000});
+ assert.deepEqual(antigravityPromptDeadline({timeoutMs:60,idleTimeoutMs:20,firstProgressTimeoutMs:10},"high",true),{hardMs:60,idleMs:20,firstProgressMs:10});
+ assert.deepEqual(antigravityPromptDeadline({timeoutMs:NaN,idleTimeoutMs:-1},"high",false),{hardMs:180000,idleMs:60000,firstProgressMs:60000});
+});
+
+test("ACP task root abort still wins during continued progress and both deadline timers clear",async(t)=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-root-budget-"));
+ const ready=Promise.withResolvers<(update:Record<string,unknown>,sessionOverride?:string)=>void>(),barrier=Promise.withResolvers<void>();
+ const {spawnProcess,record}=createMockAcpSpawner({onPromptWire:async send=>{ready.resolve(send);await barrier.promise;}});
+ const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-root-budget",homeDirectory:root,spawnProcess});
+ const controller=new AbortController();let leaseReads=0;
+ await client.ensureInitialized();t.mock.timers.enable({apis:["setTimeout"]});
+ const pending=client.runPrompt({prompt:"Synthetic task budget",model:"gemini-4-neon",effort:"high",signal:controller.signal,
+  taskProgressLease:async()=>{leaseReads++;return true;},timeoutMs:100,idleTimeoutMs:40});pending.catch(()=>{});
+ try{
+   const send=await ready.promise;assert.equal(leaseReads,1);
+   t.mock.timers.tick(30);send({sessionUpdate:"agent_message_chunk",content:{type:"text",text:" extra legitimate progress"}});
+   controller.abort("active_time_budget");
+   await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="cancelled"&&!error.retryable&&error.timeoutReason===undefined);
+   t.mock.timers.tick(500);
+   assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,1);
+   assert.equal(record.rpcMethods.filter(call=>call.method==="session/prompt").length,1);
+ }finally{barrier.resolve();await pending.catch(()=>{});t.mock.timers.reset();await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+
+test("ACP service task-bound valid lease permits actual confirmed High to complete past old absolute boundary",async(t)=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-task-deadline-"));
+ const ready=Promise.withResolvers<(update:Record<string,unknown>,sessionOverride?:string)=>void>(),barrier=Promise.withResolvers<void>();
+ const wire=JSON.stringify({kind:"reply",content:"synthetic successful completion"});
+ const {spawnProcess,record}=createMockAcpSpawner({replyJsonText:wire,onPromptWire:async send=>{ready.resolve(send);await barrier.promise;}});
+ const hub=new TaskExecutionStreamHub();
+ const service=new AntigravityAcpService({ownerId:"fixture-owner",directory:dir,binaryPath:"/fake/agy",spawnProcess});
+ const controller=new AbortController();let leaseReads=0;
+ t.mock.timers.enable({apis:["setTimeout"]});
+ const pending=service.runTaskPrompt({taskId:"ct_"+"7".repeat(32),prompt:"synthetic",model:"gemini-4-neon",effort:"high",
+  signal:controller.signal,executionStreams:hub,previewLease:{session:"fixture-session",valid:async()=>{leaseReads++;return true;}}},"fixture-session");
+ pending.catch(()=>{});
+ try{
+   const send=await ready.promise;assert.equal(leaseReads,1);
+   t.mock.timers.tick(80000);send({sessionUpdate:"agent_thought_chunk",content:{type:"text",text:"unique synthetic progress A"}});
+   t.mock.timers.tick(70000);send({sessionUpdate:"agent_thought_chunk",content:{type:"text",text:"unique synthetic progress B"}});
+   t.mock.timers.tick(50000); // 200s total, still inside actual 300s hard cap.
+   assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,0);
+   barrier.resolve();
+   const result=await pending;assert.equal(result.effort,"high");assert.equal(result.text,wire);
+   t.mock.timers.tick(200000);
+   assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,0,"success clears both timers");
+ }finally{barrier.resolve();await pending.catch(()=>{});t.mock.timers.reset();await service.close();hub.close();await rm(dir,{recursive:true,force:true});}
+});
+
+test("ACP close while dual deadline is active does not leave a later cancellation timer",async(t)=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-close-deadline-"));
+ const ready=Promise.withResolvers<void>(),barrier=Promise.withResolvers<void>();
+ const {spawnProcess,record}=createMockAcpSpawner({onPromptWire:async()=>{ready.resolve();await barrier.promise;}});
+ const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-close-deadline",homeDirectory:root,spawnProcess});
+ await client.ensureInitialized();t.mock.timers.enable({apis:["setTimeout"]});
+ const pending=client.runPrompt({prompt:"synthetic",model:"gemini-4-neon",effort:"high",timeoutMs:100,idleTimeoutMs:40});pending.catch(()=>{});
+ try{
+   await ready.promise;
+   const close=client.close();
+   await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="acp_client_closed");
+   t.mock.timers.tick(500);await close;
+   assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,0);
+   assert.equal(record.rpcMethods.filter(call=>call.method==="session/prompt").length,1);
+ }finally{barrier.resolve();await pending.catch(()=>{});t.mock.timers.reset();await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+
+test("ACP stale model, effort or mode confirmation stops before model prompt",async()=>{
+ for(const [ignoreConfigId,model,effort] of [
+   ["model","gemini-4-carbon","high"],
+   ["thought_level","gemini-4-neon","low"],
+   ["mode","gemini-4-neon","high"],
+ ] as const){
+  const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-config-"));
+  const {spawnProcess,record}=createMockAcpSpawner({ignoreConfigId});
+  const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-config",homeDirectory:root,spawnProcess});
+  try{
+   await assert.rejects(client.runPrompt({timeoutMs:100,model,effort,permissionMode:"plan",prompt:"Synthetic config"}) as Promise<unknown>,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="antigravity_config_unconfirmed");
+   assert.equal(record.rpcMethods.filter(call=>call.method==="session/prompt").length,0);
+  }finally{await client.close();await rm(root,{recursive:true,force:true});}
+ }
+});
+
+test("ACP verified first progress watchdog ignores unrelated updates and cancels once without retry",{timeout:5000},async(t)=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-first-progress-"));
+ const ready=Promise.withResolvers<(update:Record<string,unknown>,sessionOverride?:string)=>void>(),barrier=Promise.withResolvers<void>();
+ const {spawnProcess,record}=createMockAcpSpawner({quietPromptUntilWire:true,onPromptWire:async send=>{ready.resolve(send);await barrier.promise;}});
+ const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-test-first-progress",homeDirectory:root,spawnProcess});
+ const controller=new AbortController();
+ await client.ensureInitialized();t.mock.timers.enable({apis:["setTimeout"]});
+ const pending=client.runPrompt({prompt:"Synthetic no progress",model:"gemini-4-neon",effort:"high",signal:controller.signal,
+   taskProgressLease:async()=>true,timeoutMs:100,firstProgressTimeoutMs:30,idleTimeoutMs:50});pending.catch(()=>{});
+ try{
+  const send=await ready.promise;
+  t.mock.timers.tick(20);
+  send({sessionUpdate:"usage_update",used:9,size:100});
+  send({sessionUpdate:"agent_thought_chunk",content:{type:"text",text:" "}});
+  send({sessionUpdate:"agent_message_chunk",content:{type:"text",text:"wrong session"}},"wrong-session");
+  t.mock.timers.tick(10);
+  await new Promise<void>(resolve=>setImmediate(resolve));
+  assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,1,"first-progress watchdog must settle before hard deadline");
+  await assert.rejects(pending,(error:unknown)=>error instanceof AntigravityAcpError&&error.code==="antigravity_acp_timeout"&&error.timeoutReason==="first_progress"&&!error.retryable);
+  controller.abort();assert.equal(record.rpcMethods.filter(call=>call.method==="session/cancel").length,1);
+  assert.equal(record.rpcMethods.filter(call=>call.method==="session/prompt").length,1);
+ }finally{controller.abort();barrier.resolve();await pending.catch(()=>{});t.mock.timers.reset();await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+test("ACP unspecified effort uses selected model's confirmed current effort rather than a fabricated default",async()=>{
+ const root=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-current-effort-"));
+ const {spawnProcess,record}=createMockAcpSpawner({initialEffort:"low"});
+ const client=new AntigravityAcpClientProcess({command:"agy",appDataDir:"betterme-current-effort",homeDirectory:root,spawnProcess});
+ try{
+  const result=await client.runPrompt({prompt:"Synthetic current effort",model:"gemini-4-neon",permissionMode:"plan"});
+  assert.equal(result.effort,"low");
+  assert.equal(result.resolvedModelSlug,"gemini-4-neon-low");
+  assert(!record.rpcMethods.some(call=>call.method==="session/set_config_option"&&call.params?.configId==="thought_level"));
+ }finally{await client.close();await rm(root,{recursive:true,force:true});}
+});
+
+test("ACP raw Markdown negotiated preview never publishes generated UI source or non-reply chunks",async()=>{
+ const dir=await mkdtemp(path.join(os.tmpdir(),"betterme-acp-markdown-preview-"));
+ const wire="Synthetic exercise.\n\n```bm-ui\nconst [v,setV]=useState(1); return <Text text={v}/>;\n```\n";
+ const barrier=Promise.withResolvers<void>(),sent=Promise.withResolvers<void>();
+ const {spawnProcess}=createMockAcpSpawner({replyJsonText:wire,injectNonReplyChunks:true,beforePromptResult:async()=>{sent.resolve();await barrier.promise;}});
+ const hub=new TaskExecutionStreamHub();const service=new AntigravityAcpService({ownerId:"synthetic-markdown-acp",directory:dir,binaryPath:"/fake/agy",spawnProcess});
+ const id="ct_"+"d".repeat(32);hub.prepareTurn(id,1);
+ const pending=service.runTaskPrompt({taskId:id,prompt:"Synthetic exercise.",model:"gemini-4-carbon",executionStreams:hub,allowProvisionalReply:true,markdownReplyWire:true});
+ try{
+  await sent.promise;const events=hub.replay(id).events;assert.ok(events.some(e=>e.type==="text_delta"&&e.provisionalProse===true));assert.ok(events.some(e=>e.type==="reply_block_progress"&&e.status==="awaiting_commit"&&e.code===undefined));
+  assert.doesNotMatch(JSON.stringify(events.filter(e=>e.type==="text_delta"||e.type==="reply_block_progress")),/useState|<Text|```|PRIVATE_AUDIENCE|NOT_PROSE|RESOURCE|TOOL_RESULT|WRONG_SESSION/);
+  barrier.resolve();assert.equal((await pending).text,wire);
+  assert.equal(hub.replay(id).events.findLast(e=>e.type==="model_finished")?.ok,true);
+ }finally{barrier.resolve();await pending.catch(()=>{});await service.close();hub.close();await rm(dir,{recursive:true,force:true});}
 });

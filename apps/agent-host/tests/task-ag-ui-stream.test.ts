@@ -184,3 +184,21 @@ test("AG-UI reconnect replays committed presentation identity only, with no comp
     }
   });
 });
+
+test("AG-UI projects block progress while reply is still running, with no raw block payload", async()=>{
+ const f=fixture();f.hub.prepareTurn(f.threadId,1);
+ await serve(f.server,async base=>{
+   const res=await fetch(base,{signal:AbortSignal.timeout(7000)});const reader=res.body!.getReader(),dec=new TextDecoder();
+   const r=f.recorder();r.observeReplyWire('{"kind":"reply","blocks":[');
+   r.observeReplyWire(JSON.stringify({kind:"calculator",title:"uncommitted-private-fixture",inputs:[{id:"x",label:"X",min:0,max:5,defaultValue:2}],outputs:[{label:"Y",formula:"x*2"}]})+']}');
+   let wire="";
+   while(!wire.includes('"status":"ready"')){
+     const read=await reader.read();assert.equal(read.done,false);wire+=dec.decode(read.value);
+   }
+   assert.equal(f.state.status,"running");
+   const events=frames(wire).filter(e=>e.name==="betterme.reply.block_progress");
+   assert.deepEqual(events.map(e=>(e.value as {status:string}).status),["declared","ready"]);
+   assert.doesNotMatch(wire,/uncommitted-private-fixture|"code":/);
+   await reader.cancel();
+ });
+});

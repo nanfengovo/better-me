@@ -456,3 +456,38 @@ test("warm chat detail validates the root without replaying siblings, invalidati
   await fs.writeFile(path.join(directory, child.id + ".json"), "{}");
   await assert.rejects(kernel.readTask(root.id), /task_archive_mirror_diverged/);
 });
+
+test("a brief external SQLite read transaction cannot falsely stop a live in-flight model heartbeat",{timeout:12000},async t=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-heartbeat-reader-race-"));const kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
+ const dispatched=Promise.withResolvers<void>(),finish=Promise.withResolvers<string>();let modelCalls=0,heartbeatTries=0,reader:DatabaseSync|undefined;
+ const base=TaskJournalStore.prototype.heartbeat;
+ const mock=t.mock.method(TaskJournalStore.prototype,"heartbeat",async function(this:TaskJournalStore,store:Parameters<TaskJournalStore["heartbeat"]>[0]){
+  heartbeatTries++;
+  if(heartbeatTries===1){
+   reader=new DatabaseSync(path.join(directory,"task-journal-v1","journal.sqlite"),{readOnly:true});
+   reader.exec("BEGIN");reader.prepare("SELECT id FROM task_journal WHERE id=?").get(store.task.id);
+   setTimeout(()=>{reader?.exec("ROLLBACK");reader?.close();reader=undefined;},155);
+  }
+  return base.call(this,store);
+ });
+ try{
+  const task=await kernel.createTask(input("heartbeat-reader-race"),access);
+  await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"heartbeat-reader-race",reasoner:async()=>{modelCalls++;dispatched.resolve();return finish.promise;}},access);await dispatched.promise;
+  let latest=await kernel.readTask(task.id);for(let i=0;i<100&&latest.usage.activeMs<1900;i++){await delay(55);latest=await kernel.readTask(task.id);}
+  assert.equal(latest.status,"running");assert.ok(heartbeatTries>1);assert.equal(latest.usage.modelCalls,1);assert.equal(modelCalls,1);assert.ok(latest.usage.activeMs>=1900);
+  finish.resolve(reply());let done=latest;for(let i=0;i<100&&done.status==="running";i++){await delay(20);done=await kernel.readTask(task.id);}
+  assert.equal(done.status,"awaiting_answer");assert.equal(done.usage.modelCalls,1);assert.equal(modelCalls,1);
+ }finally{mock.mock.restore();finish.resolve(reply());if(reader){reader.exec("ROLLBACK");reader.close();reader=undefined;}await kernel.close();await rm(directory,{recursive:true,force:true});}
+});
+
+test("nonbusy heartbeat persistence failure stops once with finite stage code, never retries inference",{timeout:12000},async t=>{
+ const directory=await mkdtemp(path.join(os.tmpdir(),"betterme-heartbeat-stage-failure-"));const kernel=new AgentTaskKernel({ownerId:"synthetic-owner",directory});
+ const dispatched=Promise.withResolvers<void>(),finish=Promise.withResolvers<string>();let modelCalls=0,heartbeatTries=0;
+ const mock=t.mock.method(TaskJournalStore.prototype,"heartbeat",async()=>{heartbeatTries++;throw new Error("fixture-private-failure");});
+ try{
+  const task=await kernel.createTask(input("heartbeat-stage-failure"),access);
+  await kernel.run(task.id,"start",command(task),{runtimeFingerprint:"heartbeat-stage-failure",reasoner:async()=>{modelCalls++;dispatched.resolve();return finish.promise;}},access);await dispatched.promise;
+  let done=await kernel.readTask(task.id);for(let i=0;i<100&&done.status==="running";i++){await delay(40);done=await kernel.readTask(task.id);}
+  assert.equal(done.status,"failed");assert.equal(done.error,"task_heartbeat_persist_failed");assert.equal(heartbeatTries,1);assert.equal(done.usage.modelCalls,1);assert.equal(modelCalls,1);
+ }finally{mock.mock.restore();finish.resolve(reply());await kernel.close();await rm(directory,{recursive:true,force:true});}
+});

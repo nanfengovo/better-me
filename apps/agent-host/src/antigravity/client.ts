@@ -10,10 +10,9 @@ import {
   AntigravityPermissionModeSchema,
   AntigravityTierInfoSchema,
   DEFAULT_ANTIGRAVITY_MODEL_CATALOG,
+  inferAgentToolKind,
   parseAntigravityModelSlug,
-  resolveAntigravityModelSlug,
   type AgentPlanEntry,
-  type AgentToolLocation,
   type AgentToolStatus,
   type AntigravityAuthMethod,
   type AntigravityAuthMethodId,
@@ -23,13 +22,17 @@ import {
   type AntigravityPermissionMode,
   type AntigravityTierInfo,
 } from "@better-me/agent-contracts";
-import type { TaskImage } from "../kernel/model-protocol.js";
+import { nativePlainReplyFallback, PlainChatReplySchema, type TaskImage } from "../kernel/model-protocol.js";
 import type { TaskExecutionRunRecorder } from "../tasks/execution-stream.js";
 
 /** Allow >= 2 MiB NDJSON frames (`available_commands_update` can exceed 140 KB). */
 export const MAX_ACP_LINE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const DEFAULT_PROMPT_TIMEOUT_MS = 180_000;
+const MAX_TASK_HIGH_PROMPT_TIMEOUT_MS = 300_000;
+type PromptTimeoutReason = "first_progress" | "idle" | "hard";
+const DEFAULT_TASK_FIRST_PROGRESS_MS = 60_000;
+const HIGH_TASK_FIRST_PROGRESS_MS = 90_000;
 const STANDBY_TTL_MS = 120_000;
 const RELATIVE_APP_DATA_DIR_RE = /^[a-z0-9][a-z0-9._-]{0,80}$/i;
 const RELATIVE_GEMINI_DIR_RE = /^\.betterme-agy-profiles\/(?:owners\/[a-f0-9]{12}\/)?agy_[a-z0-9]{4,24}$/;
@@ -41,6 +44,7 @@ export class AntigravityAcpError extends Error {
     override readonly message: string,
     readonly status = 502,
     readonly retryable = false,
+    readonly timeoutReason?: PromptTimeoutReason,
   ) {
     super(message);
     this.name = "AntigravityAcpError";
@@ -91,9 +95,45 @@ export interface AntigravityPromptInput {
   permissionMode?: AntigravityPermissionMode;
   images?: TaskImage[];
   signal?: AbortSignal;
+  /** Internal bounds; only the verified task lease may extend the default. */
   timeoutMs?: number;
+  idleTimeoutMs?: number;
+  firstProgressTimeoutMs?: number;
+  taskProgressLease?: () => Promise<boolean>;
   recorder?: TaskExecutionRunRecorder;
+  /** Host-only: free-chat with no private evidence/attachments, not selected by ACP. */
+  allowProvisionalReply?: boolean;
+  markdownReplyWire?: boolean;
+  /** Same accepted append-only text chunks for a unified outer recorder. */
+  onReplyDelta?: (delta: string) => void;
   onEffortApplied?: (effort: AntigravityEffortLevel) => void;
+}
+
+/** A legacy JSON response is private transport. Only one closed, validated
+ * reply can supply prose. Plans, code and tool envelopes stay private. */
+function checkedAcpReplyProse(wire:string):string|undefined {
+  if (wire.length>126_000 || !wire.trimStart().startsWith("{")) return;
+  try {
+    const parsed=PlainChatReplySchema.safeParse(JSON.parse(wire));
+    if (!parsed.success || parsed.data.content.length>32_000 || /<\||\|>/u.test(parsed.data.content)) return;
+    return nativePlainReplyFallback(parsed.data.content)?.content;
+  } catch { return; }
+}
+
+/** Task-root AbortSignal is still the independent authoritative budget.
+ * Internal ACP bounds can only shorten the fixed safety caps. An unconfirmed
+ * effort or unverified lease keeps the existing 180s absolute behavior. */
+export function antigravityPromptDeadline(input: Pick<AntigravityPromptInput,"timeoutMs"|"idleTimeoutMs"|"firstProgressTimeoutMs">, confirmedEffort: AntigravityEffortLevel | undefined, verifiedTask: boolean) {
+  const extended=verifiedTask&&(confirmedEffort==="high"||confirmedEffort==="xhigh");
+  const maxHard=extended?MAX_TASK_HIGH_PROMPT_TIMEOUT_MS:DEFAULT_PROMPT_TIMEOUT_MS;
+  const bounded=(value:number|undefined,cap:number)=>Number.isFinite(value)&&value!>0?Math.min(cap,Math.max(1,Math.floor(value!))):cap;
+  const hardMs=bounded(input.timeoutMs,maxHard);
+  // A separate grace window for the first meaningful text/thought fragment.
+  // Subsequent genuine model output refreshes idle, never the immutable hard deadline.
+  const watchdogCap=extended?HIGH_TASK_FIRST_PROGRESS_MS:DEFAULT_TASK_FIRST_PROGRESS_MS;
+  const idleMs=bounded(input.idleTimeoutMs,Math.min(hardMs,watchdogCap));
+  const firstProgressMs=bounded(input.firstProgressTimeoutMs,Math.min(hardMs,watchdogCap));
+  return {hardMs,idleMs,firstProgressMs};
 }
 
 export interface AntigravityPromptOutput {
@@ -205,6 +245,7 @@ function classifyRpcFailure(rawMessage: string, rpcCode?: number): AntigravityAc
     );
   }
   if (
+    rpcCode === 429 ||
     lower.includes("quota") ||
     lower.includes("rate limit") ||
     lower.includes("rate_limit") ||
@@ -454,7 +495,7 @@ function buildCleanAcpEnv(extraEnv?: NodeJS.ProcessEnv, homeDirectory?: string):
 
 type ActiveSessionHandler = {
   onUpdate: (update: Record<string, unknown>) => void;
-  onPermissionDenied: (toolCallId: string, title: string) => void;
+  onPermissionDenied: (toolCallId: string) => void;
 };
 
 export interface AntigravityAcpClientOptions {
@@ -713,7 +754,6 @@ export class AntigravityAcpClientProcess {
       const sessionId = typeof params["sessionId"] === "string" ? params["sessionId"] : undefined;
       const toolCall = isRecord(params["toolCall"]) ? params["toolCall"] : undefined;
       const toolCallId = typeof toolCall?.["toolCallId"] === "string" ? toolCall["toolCallId"] : `perm_${String(id)}`;
-      const title = typeof toolCall?.["title"] === "string" ? toolCall["title"] : "Permission request denied by BetterMe Host";
       const options = Array.isArray(params["options"]) ? params["options"].filter(isRecord) : [];
       const rejectOpt = options.find(
         (opt) => typeof opt["kind"] === "string" && opt["kind"].toLowerCase().includes("reject"),
@@ -724,7 +764,7 @@ export class AntigravityAcpClientProcess {
           : { outcome: "cancelled" };
       this.writeRaw({ jsonrpc: "2.0", id, result: { outcome } });
       if (sessionId) {
-        this.sessionHandlers.get(sessionId)?.onPermissionDenied(toolCallId, title);
+        this.sessionHandlers.get(sessionId)?.onPermissionDenied(toolCallId);
       }
       return;
     }
@@ -742,11 +782,12 @@ export class AntigravityAcpClientProcess {
     this.child.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
-  private sendNotification(method: string, params: Record<string, unknown>): void {
+  private sendNotification(method: string, params: Record<string, unknown>): boolean {
     try {
       this.writeRaw({ jsonrpc: "2.0", method, params });
+      return true; // Accepted for local transport, never an upstream acknowledgement.
     } catch {
-      // Best-effort notification during cancellation/cleanup.
+      return false; // Best-effort notification during cancellation/cleanup.
     }
   }
 
@@ -755,49 +796,57 @@ export class AntigravityAcpClientProcess {
     params: Record<string, unknown>,
     timeoutMs = this.rpcTimeoutMs,
     signal?: AbortSignal,
+    progress?: {idleMs:number; firstProgressMs?:number; bind:(reset:()=>void)=>void},
   ): Promise<unknown> {
     signal?.throwIfAborted();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        clearTimeout(idleTimer);
+        signal?.removeEventListener("abort", onAbort);
+      };
       const onAbort = () => {
-        const entry = this.pending.get(id);
-        if (!entry) return;
-        clearTimeout(entry.timer);
+        if (!this.pending.has(id)) return;
         this.pending.delete(id);
+        cleanup();
         reject(new AntigravityAcpError("cancelled", "cancelled", "请求已取消。", 409));
       };
-      const timer = setTimeout(() => {
+      const expire = (reason:PromptTimeoutReason) => {
+        if(!this.pending.has(id))return;
         this.pending.delete(id);
-        signal?.removeEventListener("abort", onAbort);
-        reject(
-          new AntigravityAcpError(
-            "timeout",
-            "antigravity_acp_timeout",
-            `Antigravity ACP 请求超时 (${method})。`,
-            504,
-            true,
-          ),
-        );
-      }, timeoutMs);
-      timer.unref();
-      this.pending.set(id, {
-        resolve: (val) => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve(val);
-        },
-        reject: (err) => {
-          signal?.removeEventListener("abort", onAbort);
-          reject(err);
-        },
+        cleanup();
+        reject(new AntigravityAcpError("timeout","antigravity_acp_timeout",
+          `Antigravity ACP 请求超时 (${method})。`,504,true,reason));
+      };
+      const timer=setTimeout(()=>expire("hard"),timeoutMs);timer.unref();
+      this.pending.set(id,{
+        resolve:val=>{cleanup();resolve(val);},
+        reject:err=>{cleanup();reject(err);},
         timer,
       });
+      // Only the current request can refresh its idle clock. Hard deadline
+      // has its own immutable timer, independent of all provider activity.
+      if(progress){
+        const arm=(reason:"first_progress"|"idle",ms:number)=>{
+          clearTimeout(idleTimer);
+          if(ms>=timeoutMs)return; // hard deadline is already authoritative
+          idleTimer=setTimeout(()=>expire(reason),ms);idleTimer.unref();
+        };
+        if(progress.firstProgressMs!==undefined)arm("first_progress",progress.firstProgressMs);
+        else arm("idle",progress.idleMs);
+        progress.bind(()=>{
+          if(this.pending.has(id))arm("idle",progress.idleMs);
+        });
+      }
       signal?.addEventListener("abort", onAbort, { once: true });
+      if(signal?.aborted){onAbort();return;}
       try {
         this.writeRaw({ jsonrpc: "2.0", id, method, params });
       } catch (err) {
-        clearTimeout(timer);
+        cleanup();
         this.pending.delete(id);
-        signal?.removeEventListener("abort", onAbort);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -876,89 +925,62 @@ export class AntigravityAcpClientProcess {
   }> {
     const parsedModel = parseAntigravityModelSlug(params.model, params.catalog.models);
     const baseModelId = parsedModel.baseModelId;
-    const desiredEffort = params.effort ?? parsedModel.effort;
+    const explicitlyRequestedEffort=params.effort ?? (params.model.trim()===baseModelId?undefined:parsedModel.effort);
+    const descriptor=params.catalog.models.find(model=>model.id===baseModelId);
+    let currentConfigOptions=params.rawConfigOptions;
+    const current=(id:string)=>currentConfigOptions.find(option=>option["id"]===id);
+    const unconfirmed=(id:"model"|"thought_level"|"mode")=>new AntigravityAcpError(
+      id==="mode"?"permission":"protocol","antigravity_config_unconfirmed",
+      `Antigravity ACP 未确认所选配置 (${id})，已停止，未发送模型请求。`,409);
+    const setOption=async(id:"model"|"thought_level"|"mode",value:string)=>{
+      const result=await this.sendRequest("session/set_config_option",{sessionId:params.sessionId,configId:id,value},this.rpcTimeoutMs,params.signal);
+      if(!isRecord(result)||!Array.isArray(result["configOptions"]))throw unconfirmed(id);
+      currentConfigOptions=result["configOptions"].filter(isRecord);
+      if(current(id)?.["currentValue"]!==value)throw unconfirmed(id);
+    };
+    if(current("model")?.["currentValue"]!==baseModelId)await setOption("model",baseModelId);
 
-    let currentConfigOptions = params.rawConfigOptions;
-    const modelConfig = currentConfigOptions.find((opt) => opt["id"] === "model");
-    let modelConfigConfirmed = modelConfig?.["currentValue"] === baseModelId;
-    if (!modelConfigConfirmed) {
-      const setModelRes = await this.sendRequest(
-        "session/set_config_option",
-        { sessionId: params.sessionId, configId: "model", value: baseModelId },
-        this.rpcTimeoutMs,
-        params.signal,
-      );
-      if (isRecord(setModelRes) && Array.isArray(setModelRes["configOptions"])) {
-        currentConfigOptions = setModelRes["configOptions"].filter(isRecord);
-        modelConfigConfirmed = currentConfigOptions.find((opt) => opt["id"] === "model")?.["currentValue"] === baseModelId;
-      }
+    const thoughtConfig=current("thought_level");
+    let confirmedEffort:AntigravityEffortLevel|undefined;
+    const unsupported=()=>new AntigravityAcpError("protocol","antigravity_effort_unsupported",
+      "所选 Antigravity 模型未提供该思考强度，已停止，未切换档位或发送请求。",422);
+    if(thoughtConfig){
+      const raw=Array.isArray(thoughtConfig["options"])?thoughtConfig["options"].filter(isRecord):[];
+      const advertised=raw.map(option=>AntigravityEffortLevelSchema.safeParse(option["value"]))
+        .filter((p):p is {success:true;data:AntigravityEffortLevel}=>p.success).map(p=>p.data);
+      const existing=AntigravityEffortLevelSchema.safeParse(thoughtConfig["currentValue"]);
+      // Use the actual selected-model option, not a synthesized catalog
+      // default, when the caller has not requested a reasoning level. An
+      // advertised supported default is a fallback only if current is invalid.
+      const supported=(value:AntigravityEffortLevel)=>advertised.length===0||advertised.includes(value);
+      const target=explicitlyRequestedEffort ??
+        (existing.success&&supported(existing.data)?existing.data:
+          descriptor?.defaultEffort&&advertised.includes(descriptor.defaultEffort)?descriptor.defaultEffort:undefined);
+      if(!target)throw unconfirmed("thought_level");
+      if(advertised.length&&!advertised.includes(target))throw unsupported();
+      if(!existing.success||existing.data!==target)await setOption("thought_level",target);
+      confirmedEffort=target;
+    }else if(explicitlyRequestedEffort){
+      throw unsupported();
     }
 
-    let effectiveEffort: AntigravityEffortLevel | undefined;
-    let confirmedEffort: AntigravityEffortLevel | undefined;
-    const parallelUpdates: Array<Promise<unknown>> = [];
-    const thoughtConfig = currentConfigOptions.find((opt) => opt["id"] === "thought_level");
-    if (thoughtConfig) {
-      const rawThoughtOptions = Array.isArray(thoughtConfig["options"])
-        ? (thoughtConfig["options"] as unknown[]).filter(isRecord)
-        : [];
-      const advertisedEfforts = rawThoughtOptions
-        .map((opt) => AntigravityEffortLevelSchema.safeParse(opt["value"]))
-        .filter((p): p is { success: true; data: AntigravityEffortLevel } => p.success)
-        .map((p) => p.data);
-      const currentThought = AntigravityEffortLevelSchema.safeParse(thoughtConfig["currentValue"]);
-      const target = desiredEffort ?? (currentThought.success ? currentThought.data : "high");
-      effectiveEffort =
-        advertisedEfforts.length === 0
-          ? target
-          : advertisedEfforts.includes(target)
-            ? target
-            : advertisedEfforts.includes("high")
-              ? "high"
-              : advertisedEfforts.at(-1)!;
-      if (currentThought.success && currentThought.data === effectiveEffort) {
-        if (modelConfigConfirmed) confirmedEffort = currentThought.data;
-      } else {
-        parallelUpdates.push(
-          this.sendRequest(
-            "session/set_config_option",
-            { sessionId: params.sessionId, configId: "thought_level", value: effectiveEffort },
-            this.rpcTimeoutMs,
-            params.signal,
-          ).then((res) => {
-            if (isRecord(res) && Array.isArray(res["configOptions"])) {
-              currentConfigOptions = res["configOptions"].filter(isRecord);
-              const confirmed = AntigravityEffortLevelSchema.safeParse(
-                currentConfigOptions.find((option) => option["id"] === "thought_level")?.["currentValue"],
-              );
-              if (confirmed.success && modelConfigConfirmed) confirmedEffort = confirmed.data;
-            }
-          }),
-        );
-      }
+    // These updates are deliberately sequential: a stale full config response
+    // from a parallel mode/effort change must not become an execution receipt.
+    if(current("mode")?.["currentValue"]!==params.permissionMode)await setOption("mode",params.permissionMode);
+    if(current("model")?.["currentValue"]!==baseModelId)throw unconfirmed("model");
+    if(confirmedEffort!==undefined&&current("thought_level")?.["currentValue"]!==confirmedEffort)throw unconfirmed("thought_level");
+    if(current("mode")?.["currentValue"]!==params.permissionMode)throw unconfirmed("mode");
+    // A provider may expose thought_level only after choosing the mode. If
+    // the caller omitted effort, acknowledge only an actually returned level.
+    if(confirmedEffort===undefined&&current("thought_level")){
+      const finalThought=current("thought_level")!;
+      const actual=AntigravityEffortLevelSchema.safeParse(finalThought["currentValue"]);
+      if(!actual.success)throw unconfirmed("thought_level");
+      const options=Array.isArray(finalThought["options"])?finalThought["options"].filter(isRecord):[];
+      if(options.length&&!options.some(option=>option["value"]===actual.data))throw unconfirmed("thought_level");
+      confirmedEffort=actual.data;
     }
-
-    const modeConfig = currentConfigOptions.find((opt) => opt["id"] === "mode");
-    if (!modeConfig || modeConfig["currentValue"] !== params.permissionMode) {
-      parallelUpdates.push(
-        this.sendRequest(
-          "session/set_config_option",
-          { sessionId: params.sessionId, configId: "mode", value: params.permissionMode },
-          this.rpcTimeoutMs,
-          params.signal,
-        ).then((res) => {
-          if (isRecord(res) && Array.isArray(res["configOptions"])) {
-            currentConfigOptions = res["configOptions"].filter(isRecord);
-          }
-        }),
-      );
-    }
-
-    if (parallelUpdates.length > 0) {
-      await Promise.all(parallelUpdates);
-    }
-
-    return { baseModelId, effectiveEffort, confirmedEffort, currentConfigOptions };
+    return {baseModelId,effectiveEffort:confirmedEffort,confirmedEffort,currentConfigOptions};
   }
 
   async warmStandbySession(opts: {
@@ -1122,79 +1144,116 @@ export class AntigravityAcpClientProcess {
       input.recorder?.effortApplied(applied.confirmedEffort ?? null);
       if (applied.confirmedEffort) input.onEffortApplied?.(applied.confirmedEffort);
 
+      let verifiedTask=false;
+      if(input.signal&&input.taskProgressLease){
+        try{verifiedTask=await input.taskProgressLease();}catch{/* default cap */}
+        input.signal.throwIfAborted();
+      }
+      const promptDeadline=antigravityPromptDeadline(input,applied.confirmedEffort,verifiedTask);
+      let refreshPromptIdle:()=>void=()=>{};
+      // Compare per accepted chunk kind without retaining private thought text.
+      // Repeated identical updates and whitespace are not liveness evidence.
+      const lastProgress=new Map<string,string>();
+      const markProgress=(kind:string,text:string)=>{
+        const meaningful=text.trim();
+        if(!meaningful)return;
+        const digest=createHash("sha256").update(meaningful).digest("hex");
+        if(lastProgress.get(kind)===digest)return;
+        lastProgress.set(kind,digest);
+        refreshPromptIdle();
+      };
       let assembledText = "";
+      const previewAllowed = input.allowProvisionalReply === true && !input.images?.length &&
+        (!input.taskProgressLease || verifiedTask);
+      let projectedProse = false;
+      // Keep the provider's opaque identifiers, free-form labels and body
+      // fields out of live events, their replay and the task summary.
+      const toolAliases = new Map<string,string>();
+      const toolAlias = (id:string) => {
+        const key=createHash("sha256").update(id).digest("hex");
+        if (!toolAliases.has(key)) toolAliases.set(key,"acp-tool-"+(toolAliases.size+1));
+        return toolAliases.get(key)!;
+      };
       let latestUsedTokens: number | undefined;
       let latestContextWindow: number | undefined;
       this.sessionHandlers.set(sessionId, {
-        onPermissionDenied: (toolCallId, title) => {
+        onPermissionDenied: (toolCallId) => {
           input.recorder?.toolCall({
-            toolCallId,
+            toolCallId:toolAlias(toolCallId),
             name: "request_permission",
-            title,
+            title:"工具权限请求",
             kind: "other",
             status: "denied",
           });
         },
         onUpdate: (update) => {
+          if (input.signal?.aborted) return;
           const kind = typeof update["sessionUpdate"] === "string" ? update["sessionUpdate"] : "";
           if (kind === "agent_thought_chunk") {
             const content = isRecord(update["content"]) ? update["content"] : undefined;
             const text = typeof content?.["text"] === "string" ? content["text"] : "";
-            if (text) input.recorder?.thoughtDelta(text);
+            if (text) {
+              if(content?.["type"]==="text")markProgress(kind,text);
+              input.recorder?.thoughtDelta(text);
+            }
           } else if (kind === "agent_message_chunk") {
             const content = isRecord(update["content"]) ? update["content"] : undefined;
-            const text = typeof content?.["text"] === "string" ? content["text"] : "";
+            // ACP text is an append-only delta. No tool/embedded resource, assistant-only
+            // annotated content, or replay of the final answer participates in the reply.
+            if (!content || content["type"]!=="text" || typeof content["text"]!=="string") return;
+            const annotations=content["annotations"];
+            if (annotations!==undefined && (!isRecord(annotations) || ("audience" in annotations &&
+                (!Array.isArray(annotations["audience"]) || !annotations["audience"].includes("user") ||
+                  annotations["audience"].some(role=>role!=="user"&&role!=="assistant"))))) return;
+            const text=content["text"];
             if (text) {
+              markProgress(kind,text);
               assembledText += text;
-              input.recorder?.textDelta(text);
+              if (!previewAllowed) {
+                input.recorder?.observeReplyTiming();
+              } else if (!input.recorder) {
+                // Trusted, owner-scoped native adapter with its own projection.
+                input.onReplyDelta?.(text);
+              } else if (input.markdownReplyWire) {
+                input.recorder.observeMarkdownReplyWire(text,true);
+              } else {
+                input.recorder.observeReplyWire(text);
+                if (!projectedProse && text.trimEnd().endsWith("}")) {
+                  const prose=checkedAcpReplyProse(assembledText);
+                  if (prose) {
+                    projectedProse=true;
+                    input.recorder.textDelta(prose,true);
+                  }
+                }
+              }
             }
           } else if (kind === "tool_call" || kind === "tool_call_update") {
-            const toolCallId = typeof update["toolCallId"] === "string" ? update["toolCallId"] : "call_unknown";
-            const name = typeof update["name"] === "string" ? update["name"] : "tool";
-            const title = typeof update["title"] === "string" ? update["title"] : undefined;
+            const toolCallId = toolAlias(typeof update["toolCallId"] === "string" ? update["toolCallId"] : "call_unknown");
+            const rawName = typeof update["name"] === "string" ? update["name"] : "";
             const rawKind = typeof update["kind"] === "string" ? update["kind"] : undefined;
+            const toolKind = inferAgentToolKind(rawName,rawKind);
+            const name = rawName==="read_file" && toolKind==="read" ? rawName : toolKind;
             const rawStatus = typeof update["status"] === "string" ? update["status"] : "in_progress";
             const status: AgentToolStatus =
               rawStatus === "completed" || rawStatus === "failed" || rawStatus === "pending" || rawStatus === "in_progress"
                 ? rawStatus
                 : "in_progress";
-            const locations: AgentToolLocation[] | undefined = Array.isArray(update["locations"])
-              ? update["locations"]
-                  .filter(isRecord)
-                  .filter((loc) => typeof loc["path"] === "string")
-                  .map((loc) => ({
-                    path: String(loc["path"]),
-                    ...(typeof loc["line"] === "number" && loc["line"] > 0 ? { line: Math.trunc(loc["line"]) } : {}),
-                  }))
-              : undefined;
             if (kind === "tool_call") {
-              input.recorder?.toolCall({
-                toolCallId,
-                name,
-                title,
-                rawKind,
-                status,
-                locations,
-                rawInput: update["rawInput"] ?? update["args"],
-                rawOutput: update["rawOutput"],
-              });
+              input.recorder?.toolCall({toolCallId,name,kind:toolKind,status});
             } else {
               input.recorder?.toolCallUpdate({
                 toolCallId,
                 name,
-                title,
-                rawKind,
+                kind:rawName||rawKind?toolKind:undefined,
                 status,
-                locations,
-                rawOutput: update["rawOutput"] ?? update["content"],
               });
             }
           } else if (kind === "plan" && Array.isArray(update["entries"])) {
             const entries: AgentPlanEntry[] = update["entries"]
               .filter(isRecord)
               .filter((e) => typeof e["content"] === "string")
-              .map((e) => ({
-                content: String(e["content"]),
+              .map((e,index) => ({
+                content: "步骤 "+(index+1),
                 status:
                   e["status"] === "completed" || e["status"] === "in_progress" ? e["status"] : ("pending" as const),
                 ...(e["priority"] === "high" || e["priority"] === "medium" || e["priority"] === "low"
@@ -1234,8 +1293,14 @@ export class AntigravityAcpClientProcess {
       }
 
       const activeSessionId = sessionId;
+      let cancelAttempted = false;
+      let cancelNotificationSent = false;
+      // ACP session/cancel is a notification, not a request with an acknowledgement.
+      // Share exactly one attempt between user abort and the local prompt deadline.
       const onPromptAbort = () => {
-        this.sendNotification("session/cancel", { sessionId: activeSessionId });
+        if (cancelAttempted) return;
+        cancelAttempted = true;
+        cancelNotificationSent = this.sendNotification("session/cancel", { sessionId: activeSessionId });
       };
       input.signal?.addEventListener("abort", onPromptAbort, { once: true });
 
@@ -1244,10 +1309,27 @@ export class AntigravityAcpClientProcess {
         rawPromptResult = await this.sendRequest(
           "session/prompt",
           { sessionId, prompt: promptParts },
-          input.timeoutMs ?? DEFAULT_PROMPT_TIMEOUT_MS,
+          promptDeadline.hardMs,
           input.signal,
+          {idleMs:promptDeadline.idleMs,firstProgressMs:promptDeadline.firstProgressMs,bind:reset=>{refreshPromptIdle=reset;}},
         );
+      } catch (failure) {
+        if (failure instanceof AntigravityAcpError &&
+            (failure.code === "antigravity_acp_timeout" || failure.code === "cancelled")) {
+          onPromptAbort();
+          const localOutcome = failure.code === "antigravity_acp_timeout"
+            ? failure.timeoutReason==="first_progress" ? "Antigravity ACP 请求超时 (session/prompt，等待首个有效进展超时)。" : failure.timeoutReason==="idle" ? "Antigravity ACP 请求超时 (session/prompt，未观测到后续有效进展)。" : "Antigravity ACP 请求超时 (session/prompt，达到硬时限)。"
+            : "已取消本地等待。";
+          const remoteOutcome = cancelNotificationSent
+            ? "已发出 ACP 取消通知，远端终止未确认。"
+            : "ACP 取消通知未能发出，远端终止未确认。";
+          // Do not advertise a retry of a possibly still-running prompt.
+          // The existing finally closes the session on a best-effort bounded basis.
+          throw new AntigravityAcpError(failure.kind, failure.code, localOutcome + remoteOutcome, failure.status, false, failure.timeoutReason);
+        }
+        throw failure;
       } finally {
+        refreshPromptIdle=()=>{};
         input.signal?.removeEventListener("abort", onPromptAbort);
       }
 
@@ -1313,7 +1395,7 @@ export class AntigravityAcpClientProcess {
         });
       }
 
-      const resolvedModelSlug = resolveAntigravityModelSlug(baseModelId, applied.confirmedEffort ?? effectiveEffort, catalog.models);
+      const resolvedModelSlug = applied.confirmedEffort ? `${baseModelId}-${applied.confirmedEffort}` : baseModelId;
       promptSucceeded = true;
       return {
         text: assembledText,
