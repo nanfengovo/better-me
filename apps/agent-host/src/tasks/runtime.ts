@@ -621,6 +621,7 @@ export function createCareerTaskRuntimeResolver(deps: {
     return { runtimeFingerprint, localRestartProof, release, accountClosingId, supportsChatPlanning: runtime.kind==="native-local"||!deps.reasoner, directFreeChatFastPath, sourceFreeNativeReply, supportsImages:runtime.kind==="model"||runtime.kind==="antigravity", projectContextBudget:deps.projectContextBudget, readLocalChatWindow, readChatResources: inspectResources, resolveLocalTokenCounter: localCounter, checkEgress, reasoner: async (prompt: string, signal: AbortSignal, phase: CareerTaskModelPhase, images?:import("../kernel/model-protocol.js").TaskImage[], candidateSource?:ResumeCandidateSource, analysisContract?:Record<string,unknown>, _report?: Parameters<CareerTaskReasoner>[6], beforeDispatch?: () => Promise<void>, _onDelta?: Parameters<CareerTaskReasoner>[8], allowProvisionalReply?: boolean, nativeMessages?: Parameters<CareerTaskReasoner>[10], onClosedProgram?: Parameters<CareerTaskReasoner>[11]) => {
       try{
         const turnProtocol=careerTaskProtocol(phase, candidateSource, analysisContract);
+        const proseOnly=phase==="free_chat"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.uiMode==="text";
         if (phase === "employer_discovery" && !supportsEmployerDiscoveryRuntime(binding)) {
           throw new CareerTaskError("employer_discovery_text_only", 422);
         }
@@ -660,7 +661,7 @@ export function createCareerTaskRuntimeResolver(deps: {
               ? deps.executionStreams.beginTurn(task.id, { providerLabel: binding.label, model: usageLabel,
                 previewLease: lease,
                 ...(runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-region-experiment"?{programAuthorFormat:"region-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-jsx-experiment"?{programAuthorFormat:"jsx-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-tree-experiment"?{programAuthorFormat:"tree-v1" as const}:runtime.kind==="model"&&analysisContract?.mode==="cloud_presentation"&&analysisContract.authorProfile==="program-body-experiment"?{programAuthorFormat:"body-v1" as const}:{}),
-                onClosedProgram: !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
+                onClosedProgram: !proseOnly && !pinnedModel && phase === "free_chat" && allowProvisionalReply && !images?.length
                   ? (index,draft,onVerified)=>{if(!dispatchSignal.aborted)onClosedProgram?.(index,draft,onVerified);} : undefined })
               : undefined;
             fallbackRecorder?.phase("thinking");
@@ -675,7 +676,7 @@ export function createCareerTaskRuntimeResolver(deps: {
                 return (delta: string) => {
                   if (dispatchSignal.aborted) return;
                   const legacyProse=runtime.kind!=="native"&&runtime.kind!=="native-local"&&runtime.kind!=="unified";
-                  if(markdownWire)fallbackRecorder.observeMarkdownReplyWire(delta,legacyProse);
+                  if(markdownWire||proseOnly)fallbackRecorder.observeMarkdownReplyWire(delta,legacyProse,proseOnly);
                   else{
                     if(legacyProse)prose(delta);
                     fallbackRecorder.observeReplyWire(delta);
@@ -685,8 +686,11 @@ export function createCareerTaskRuntimeResolver(deps: {
             let result: CareerTaskModelOutput;
             try {
               result = await bound(prompt, dispatchSignal, phase, images, candidateSource, analysisContract,
-                effort => fallbackRecorder?.effortApplied(effort), undefined, observeReply, allowProvisionalReply, nativeMessages,
-                runtime.kind==="antigravity" ? onClosedProgram : undefined);
+                // ACP projects structured replies directly in its own recorder.
+                // For text-only it keeps timing and withholds that projection.
+                effort => fallbackRecorder?.effortApplied(effort), undefined, observeReply,
+                runtime.kind==="antigravity"&&proseOnly ? false : allowProvisionalReply, nativeMessages,
+                runtime.kind==="antigravity"&&!proseOnly ? onClosedProgram : undefined);
             } catch (wireError) {
               // Normalize only this model dispatch, not scope/admission or
               // cancellation errors outside the provider call. Stream and
@@ -709,7 +713,7 @@ export function createCareerTaskRuntimeResolver(deps: {
             }
             fallbackRecorder?.phase("drafting");
             const observed = providerObservation(result);
-            if(markdownWire&&observeReply&&!fallbackRecorder?.reconcileMarkdownReplyWire(modelOutputText(result))){
+            if((markdownWire||proseOnly)&&observeReply&&!fallbackRecorder?.reconcileMarkdownReplyWire(modelOutputText(result))){
               fallbackRecorder?.fail("markdown_preview_withheld","临时预览已撤回，等待最终回复校验。");
             } else if (observeReply && modelOutputIncomplete(result)) {
               fallbackRecorder?.fail("model_output_incomplete", "模型未返回完整回复。");

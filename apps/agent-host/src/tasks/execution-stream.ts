@@ -143,10 +143,15 @@ export class TaskExecutionRunRecorder {
 
   /** Source-free Markdown route only, called by the Host after its existing
    * provisional scope gate. UI code remains in the private transport buffer. */
-  observeMarkdownReplyWire(delta:string,legacyProse:boolean):void{
+  observeMarkdownReplyWire(delta:string,legacyProse:boolean,proseOnly=false):void{
     if(this.finalized||!delta)return;
     this.observeFragment("replyWire");
-    const preview=this.markdownPreview??=new MarkdownReplyPreview({legacyProse,prose:text=>this.textDelta(text,true),legacy:part=>this.observeReplyWire(part),block:value=>{
+    // In a text-only turn a JSON envelope still needs the same complete-line
+    // filter. Neither its blocks nor a Markdown fence may enter the replay.
+    const preview=this.markdownPreview??=new MarkdownReplyPreview({legacyProse,prose:text=>this.textDelta(text,true),legacy:part=>{
+      if(!proseOnly)this.observeReplyWire(part);
+    },block:value=>{
+      if(proseOnly)return;
       this.hub.publish(this.taskId,{type:"reply_block_progress",attemptId:this.previewAttemptId,...value});
     }});
     preview.push(delta);

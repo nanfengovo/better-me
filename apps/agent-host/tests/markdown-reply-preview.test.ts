@@ -49,6 +49,48 @@ test("production configured model streaming runtime routes raw chunks only throu
  }finally{runtime.close();hub.close();}
 });
 
+test("a paused text-only stream may expose checked prose, never blocks or form fields",async t=>{
+ const config={kind:"model" as const,modelSettings:{provider:"openai-compatible" as const,model:"fixture",baseUrl:"https://example.invalid/v1",apiKey:"fixture"}};
+ const hub=new TaskExecutionStreamHub();
+ const runtime=createCareerTaskRuntimeResolver({nativeTools:{} as NativeAccountTools,routing:{} as AgentRouting,scan:async()=>{},executionStreams:hub});
+ const id="ct_"+"c".repeat(32);
+ const task={id,runtimeBinding:careerRuntimeBinding(config)} as CareerTask;
+ const content="Checked prose.\n\n\x60\x60\x60bm-form\n{\"label\":\"HIDDEN_FIELD\"}\n\x60\x60\x60\n";
+ const wire=JSON.stringify({kind:"reply",content,blocks:[{kind:"calculator",inputs:[{id:"x",label:"HIDDEN_BLOCK",min:0,max:5,defaultValue:2}],outputs:[{label:"Double",formula:"x*2"}]}]});
+ const frame=(text:string,stop=false)=>"data: "+JSON.stringify({model:"fixture",choices:[{index:0,delta:{content:text},finish_reason:stop?"stop":null}]})+"\n\n";
+ const sent=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>();
+ t.mock.method(globalThis,"fetch",async(_url:unknown,init?:RequestInit)=>{
+   assert.equal(JSON.parse(String(init?.body)).stream,true);
+   const encoder=new TextEncoder();
+   return new Response(new ReadableStream({
+     async start(controller){
+       controller.enqueue(encoder.encode(frame(wire.slice(0,35))+frame(wire.slice(35))));
+       sent.resolve();
+       await resume.promise;
+       controller.enqueue(encoder.encode(frame("",true)+"data: [DONE]\n\n"));
+       controller.close();
+     }
+   }),{headers:{"Content-Type":"text/event-stream"}});
+ });
+ try{
+   hub.prepareTurn(id,1);
+   const resolved=await runtime(config,{session:"fixture",valid:async()=>true},task,async()=>{});
+   const result=resolved.reasoner("Reply in plain text. Explain a calculator.",new AbortController().signal,"free_chat",undefined,undefined,{mode:"cloud_presentation",program:false,uiMode:"text"},undefined,undefined,undefined,true);
+   await Promise.race([sent.promise,result]);
+   await new Promise<void>(resolve=>setImmediate(resolve));
+   const paused=hub.replay(id).events.slice();
+   resume.resolve();
+   const output=await result;
+   assert.equal(typeof output==="string"?output:output.text,wire);
+   assert.ok(!paused.some(e=>e.type==="model_finished"));
+   assert.ok(paused.map(e=>e.type==="text_delta"&&e.provisionalProse?e.text:"").join("").includes("Checked prose."));
+   for(const events of [paused,hub.replay(id).events]){
+     assert.ok(!events.some(e=>e.type==="reply_block_progress"));
+     assert.doesNotMatch(JSON.stringify(events),/HIDDEN_|bm-form|calculator|\x60\x60\x60/);
+   }
+ }finally{resume.resolve();runtime.close();hub.close();}
+});
+
 test("a stripped private reasoning prefix never appears as Markdown, legacy JSON or replay text",()=>{
  for(const first of ["<think>PRIVATE_ABC</think>Public words.","PRIVATE_ABC<channel|>Public words.","<think>PRIVATE_ABC</think>\nPublic words."]){
   for(const wire of [first+"\n",JSON.stringify({kind:"reply",content:first+"\n"})]){

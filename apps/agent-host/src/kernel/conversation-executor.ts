@@ -149,8 +149,8 @@ export async function executeConversationTask(id: string, host: ConversationExec
             presentation: localPlan?.plainReply ? explicitPresentationKind(task.conversation.messages.at(-1)?.content ?? "") : undefined,
           })
         : undefined);
-    const authorScope=allowProvisionalReply&&!task.responseContract&&!planned.intent&&!planned.delivery&&!planned.reading&&!step;
     const proseOnly=planned.cloudPresentation && planned.cloudUiMode==="text" && !planned.cloudUiAuthorProfile;
+    const authorScope=!proseOnly&&allowProvisionalReply&&!task.responseContract&&!planned.intent&&!planned.delivery&&!planned.reading&&!step;
     let firstAuthor=authorScope?++authorAttempts===1:false;
     let authorCall=task.usage.modelCalls;
     let shadowRoute:ShadowCandidateRoute="unknown";
@@ -162,7 +162,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
       try{host.observeUiShadow?.(store,{call:authorCall,first:firstAuthor,route:shadowRoute,observation,code,terminal,attemptCount:authorAttempts,...(planned.cloudUiAuthorProfile?{authorProtocolVersion:authorProtocolVersion(planned.cloudUiAuthorProfile)}:{})});}catch{/* fail open */}
     };
     const programAuthority = planned.cloudPresentation && state.task.kind === "free_chat" ? state.task : task;
-    const programPreviewEligible=allowProvisionalReply && !task.responseContract && !planned.intent && !planned.delivery
+    const programPreviewEligible=!proseOnly && allowProvisionalReply && !task.responseContract && !planned.intent && !planned.delivery
       && !planned.reading && !step && !freeChatImages(task).length && canAuthorProgramUi(programAuthority);
     const regionMode=planned.cloudUiAuthorProfile==="program-region-experiment";
     const regions=regionMode&&programPreviewEligible?new ProgramRegionCandidateAttempt(programAuthority,host.signal):undefined;
