@@ -126,11 +126,10 @@ export async function executeConversationTask(id: string, host: ConversationExec
     // Decide from the current turn after context updates, not the snapshot used
     // earlier to bind the runtime. Evidence-bearing replies are never previewed.
     // A source restriction narrows model input but must never widen preview permissions.
-    const context = state.task.kind==="free_chat" ? state.task.conversation.context : task.conversation.context;
     const allowProvisionalReply = !planned.textReview && task.kind === "free_chat" && phase === "free_chat"
-      && !context?.investigation && !context?.resumeSummary && !context?.resumeEditContext
-      && !context?.selectedText && !context?.harvestedProjects?.length
-      && !task.conversation.messages.at(-1)?.references?.length;
+      && state.task.kind === "free_chat" && isSourceFreeReplyCandidate(state.task)
+      && !planned.intent && !planned.delivery && !planned.reading && !step
+      && !freeChatImages(task).length;
     const nativeMessages = planned.cloudPresentationMessages ?? (
       task.kind === "free_chat" &&
       !task.responseContract &&
