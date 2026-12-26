@@ -13,6 +13,28 @@ const NonBlankText = (max: number) =>
 const IsoDateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const Sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 
+export const GROWTH_GOAL_DOMAIN = "growth-goal-v1";
+export const GROWTH_GOAL_METRIC = "self_reported_completions";
+const GrowthMinutes = z.number().int().min(5).max(240);
+const GrowthStep = z.string().trim().min(1).max(240);
+const GrowthPreferences = z.strictObject({
+  feedback: z.enum(["unspecified", "hard", "steady", "easy"]),
+  preferredMinutes: GrowthMinutes,
+  source: z.enum(["local", "agent", "custom"]),
+  proposalHash: Sha256Hex.optional(),
+});
+export type GrowthFeedback = z.infer<typeof GrowthPreferences>["feedback"];
+
+type GrowthProposal = { title: string; objective: string; next: string; target: number };
+/** An Agent may propose extending a completed goal, never lower the total or relabel it. */
+export function isGrowthGoalRevision(original: GrowthProposal & { progress: string }, proposal: GrowthProposal): boolean {
+  if (proposal.title !== original.title || proposal.objective !== original.objective ||
+    !Number.isInteger(proposal.target) || proposal.target < original.target || proposal.target > 365 || !proposal.next.trim()) return false;
+  if (proposal.target === original.target) return proposal.next.trim() !== original.next.trim();
+  const counts = /^(\d+)\/(\d+)$/u.exec(original.progress);
+  return !!counts && Number(counts[2]) === original.target && Number(counts[1]) >= original.target;
+}
+
 /** Open domain identifier (e.g. "general", "learning", "project", "career", or any custom tag). */
 export const PlanDomainSchema = z.string().min(1).max(64).refine((v) => v.trim().length > 0);
 export type PlanDomain = z.infer<typeof PlanDomainSchema>;
@@ -103,6 +125,7 @@ export const PlanReplanEntrySchema = z
     trigger: PlanReplanTriggerSchema,
     summary: NonBlankText(500),
     changes: z.array(NonBlankText(300)).max(12).default([]),
+    growth: GrowthPreferences.extend({ baseStep: GrowthStep, requestId: PlanIdSchema.optional() }).optional(),
   })
   .strict();
 export type PlanReplanEntry = z.infer<typeof PlanReplanEntrySchema>;
@@ -138,6 +161,7 @@ export const LongTermPlanSummarySchema = LongTermPlanSchema.pick({
   activeMilestoneTitle: z.string().max(300).optional(),
   achievedMilestones: z.number().int().nonnegative(),
   totalMilestones: z.number().int().positive(),
+  reviewDate: IsoDateString.optional(),
 });
 export type LongTermPlanSummary = z.infer<typeof LongTermPlanSummarySchema>;
 
@@ -306,6 +330,16 @@ const PlanCommandHeader = {
 };
 
 export const AgentPlanCommandSchema = z.discriminatedUnion("kind", [
+  GrowthPreferences.extend({
+    ...PlanCommandHeader,
+    kind: z.literal("adjust_growth"),
+    milestoneId: PlanIdSchema,
+    exitGateId: PlanIdSchema,
+    next: GrowthStep,
+    target: z.number().int().min(1).max(365),
+    reviewDate: z.iso.date(),
+    reviewMinutes: GrowthMinutes,
+  }),
   z
     .object({
       ...PlanCommandHeader,

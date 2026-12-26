@@ -5,6 +5,8 @@ import {
   AgentPlanCommandSchema,
   AgentPlanCreateSchema,
   AgentPlanBundleSchema,
+  GROWTH_GOAL_DOMAIN,
+  GROWTH_GOAL_METRIC,
   type AgentPlanBundle,
   type AgentPlanCommand,
   type AgentPlanCreate,
@@ -12,6 +14,7 @@ import {
   type LongTermPlanSummary,
   type PlanMilestone,
   type PlanPreset,
+  type PlanReplanEntry,
   type ShortTermAction,
   type ShortTermSprint,
 } from "@better-me/agent-contracts";
@@ -92,6 +95,78 @@ function buildInitialMilestones(drafts: NonNullable<AgentPlanCreate["milestones"
       evidenceRefs: [],
     })),
   }));
+}
+
+function openReview(bundle: AgentPlanBundle) {
+  return bundle.sprint.actions.find(a => a.target?.params?.goal === bundle.plan.id && a.status !== "done" && a.status !== "dropped");
+}
+
+// Adjust the existing milestone, pending work and review together. Recompiling the
+// sprint here would discard history or leave an already queued action unchanged.
+function adjustGrowth(bundle: AgentPlanBundle, cmd: Extract<AgentPlanCommand, { kind: "adjust_growth" }>, ts: string) {
+  const { plan, sprint } = bundle;
+  const milestone = plan.milestones.find(m => m.id === cmd.milestoneId);
+  const gate = milestone?.exitGates.find(g => g.id === cmd.exitGateId);
+  if (plan.domain !== GROWTH_GOAL_DOMAIN || !milestone || !gate || gate.metricKind !== "count" ||
+      gate.metricKey !== GROWTH_GOAL_METRIC || milestone.status === "locked" || milestone.status === "superseded") {
+    fail("plan_growth_mismatch");
+  }
+  if (cmd.reviewDate < isoDay(new Date(ts)) || cmd.target < gate.targetValue || cmd.target < gate.currentValue ||
+      (cmd.source === "agent" && !cmd.proposalHash)) fail("plan_invalid_adjustment", 400);
+  if (cmd.proposalHash && plan.replanLog.some(entry => entry.growth?.proposalHash === cmd.proposalHash)) {
+    fail("plan_growth_already_applied");
+  }
+
+  const revision = plan.revision + 1;
+  const previousStep = (milestone.description || gate.label).trim().slice(0, 240);
+  const previous = [...plan.replanLog].reverse().find(entry => entry.growth)?.growth;
+  const review = openReview(bundle);
+  const label = { hard: "偏难", steady: "合适", easy: "轻松", unspecified: "未反馈" }[cmd.feedback];
+  const entry: PlanReplanEntry = {
+    at: ts, revision, trigger: "manual", summary: `调整下一步 · ${label} · 每次可用 ${cmd.preferredMinutes} 分钟`,
+    changes: [
+      `原步骤 · ${previousStep}`, `下一步 · ${cmd.next}`, `累计目标 · ${gate.targetValue} → ${cmd.target}`,
+      ...(review ? [`原复习 · ${review.dueDate ?? "未定"} · ${review.estimatedMinutes} 分钟`] : []),
+      `复习 · ${cmd.reviewDate} · ${cmd.reviewMinutes} 分钟`,
+    ],
+    growth: {
+      requestId: cmd.requestId, feedback: cmd.feedback, preferredMinutes: cmd.preferredMinutes, source: cmd.source,
+      ...(cmd.proposalHash ? { proposalHash: cmd.proposalHash } : {}),
+      baseStep: cmd.source === "local" ? previous?.baseStep ?? previousStep : cmd.next,
+    },
+  };
+  const updated: PlanMilestone = {
+    ...milestone, description: cmd.next,
+    status: cmd.target > gate.currentValue && milestone.status === "achieved" ? "active" : milestone.status,
+    exitGates: milestone.exitGates.map(g => g.id === gate.id ? { ...g, label: cmd.next, targetValue: cmd.target } : g),
+  };
+  const nextPlan: LongTermPlan = {
+    ...plan, revision, updatedAt: ts,
+    milestones: plan.milestones.map(ms => ms.id === updated.id ? updated : ms),
+    replanLog: [...plan.replanLog, entry].slice(-40),
+  };
+  const nextWork = {
+    title: `推进「${cmd.next}」`, doneCriteria: cmd.next, estimatedMinutes: cmd.preferredMinutes,
+    notes: `${milestone.title} · 当前进度 ${gate.currentValue}/${cmd.target}次`,
+  };
+  const nextReview = { dueDate: cmd.reviewDate, estimatedMinutes: cmd.reviewMinutes, doneCriteria: cmd.next };
+  const active = sprint.actions.find(a => a.exitGateId === gate.id && a.target?.params?.goal !== plan.id &&
+    a.status !== "done" && a.status !== "dropped");
+  const actions: ShortTermAction[] = sprint.actions.map(a => a === review ? { ...a, ...nextReview }
+    : a === active ? { ...a, ...nextWork } : a);
+  if (!active && gate.currentValue < cmd.target) actions.push({
+    ...nextWork, id: makeId("act"), milestoneId: milestone.id, exitGateId: gate.id, status: "queued", priority: "P1_CRITICAL_PATH",
+  });
+  if (!review) actions.push({
+    ...nextReview, id: makeId("act"), milestoneId: milestone.id, status: "queued", priority: "P2_GAP_FIX",
+    title: "复习 · " + plan.title,
+    target: { kind: "workspace", route: "/growth", label: "查看成长计划", params: { tab: "planner", goal: plan.id } },
+  });
+  if (actions.length > 24) fail("plan_sprint_action_limit_reached");
+  return {
+    plan: nextPlan,
+    sprint: recomputeSprintMetrics({ ...sprint, actions, planRevision: revision }, plan.constraints.maxTodayActions, ts),
+  };
 }
 
 /** Per-owner isolated persistence and deterministic state machine for Dual-Horizon Agent Plans. */
@@ -175,7 +250,10 @@ export class AgentPlansService {
         const id = name.slice(0, -5);
         try {
           const rec = await this.load(id);
-          summaries.push(summarizePlan(rec.bundle.plan));
+          const summary = summarizePlan(rec.bundle.plan);
+          const review = summary.domain === GROWTH_GOAL_DOMAIN ? openReview(rec.bundle) : undefined;
+          if (review?.dueDate) summary.reviewDate = review.dueDate;
+          summaries.push(summary);
         } catch {
           // Skip malformed entries without poisoning other owner plans
         }
@@ -293,6 +371,10 @@ export class AgentPlansService {
       let sprint: ShortTermSprint = record.bundle.sprint;
 
       switch (cmd.kind) {
+        case "adjust_growth": {
+          ({ plan, sprint } = adjustGrowth(record.bundle, cmd, ts));
+          break;
+        }
         case "update_north_star": {
           plan = {
             ...plan,

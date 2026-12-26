@@ -23,6 +23,15 @@ export class AgentPlanClientError extends Error {
 
 export type AgentPlanClientOptions = { fetch?: typeof fetch; baseUrl?: string };
 
+type RevisionListener = (ownerId: string, id: string, revision: number) => void;
+const listeners = new Set<RevisionListener>();
+
+/** Keep open goal cards aligned with confirmed changes made elsewhere in this window. */
+export function subscribePlanRevisions(listener: RevisionListener) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 /** Authenticated client for generic Dual-Horizon Agent Plans (`/api/v1/agent/plans`). */
 export function createAgentPlanClient(options: AgentPlanClientOptions = {}) {
   async function request(path: string, body?: unknown, signal?: AbortSignal) {
@@ -64,6 +73,12 @@ export function createAgentPlanClient(options: AgentPlanClientOptions = {}) {
     return bundle;
   }
 
+  function confirmWrite(bundle: AgentPlanBundle, ownerId: string) {
+    assertOwner(bundle, ownerId);
+    for (const listener of listeners) listener(ownerId, bundle.plan.id, bundle.plan.revision);
+    return bundle;
+  }
+
   async function presets(signal?: AbortSignal): Promise<PlanPreset[]> {
     const { payload } = await request("/presets", undefined, signal);
     return z.object({ presets: z.array(PlanPresetSchema) }).strict().parse(payload).presets;
@@ -88,7 +103,7 @@ export function createAgentPlanClient(options: AgentPlanClientOptions = {}) {
   async function create(input: AgentPlanCreate, signal?: AbortSignal): Promise<AgentPlanBundle> {
     const { payload, ownerId } = await request("", AgentPlanCreateSchema.parse(input), signal);
     const bundle = z.object({ bundle: AgentPlanBundleSchema }).strict().parse(payload).bundle;
-    return assertOwner(bundle, ownerId);
+    return confirmWrite(bundle, ownerId);
   }
 
   async function command(id: string, input: AgentPlanCommand, signal?: AbortSignal): Promise<AgentPlanBundle> {
@@ -99,7 +114,7 @@ export function createAgentPlanClient(options: AgentPlanClientOptions = {}) {
     );
     const bundle = z.object({ bundle: AgentPlanBundleSchema }).strict().parse(payload).bundle;
     if (bundle.plan.id !== id) throw new AgentPlanClientError("规划 ID 不匹配。", "invalid_response");
-    return assertOwner(bundle, ownerId);
+    return confirmWrite(bundle, ownerId);
   }
 
   return { presets, list, get, create, command };
