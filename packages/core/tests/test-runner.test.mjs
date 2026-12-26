@@ -5,6 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isolatedBrowserTests, discoverUnitTests, pdfParserTest, planUnitTests, runUnitTests, unitTestPatterns, windowsUnitFileBudgetMs } from "../../../scripts/run-unit-tests.mjs";
 
+const studioService = "apps/agent-host/tests/career-studio-service.test.ts";
+const studioBadges = "apps/agent-host/tests/career-studio-service-badge.test.ts";
+const studioJournals = [
+  studioService, studioBadges,
+  "apps/agent-host/tests/studio-committee-task.test.ts",
+];
+
 test("unit plan isolates bounded PDF and Chromium workers without omitting or duplicating test files", () => {
   assert.deepEqual(unitTestPatterns, [
     "packages/core/tests/**/*.test.mjs",
@@ -34,6 +41,7 @@ test("unit plan isolates bounded PDF and Chromium workers without omitting or du
   assert.equal(plan[2].concurrency, 1);
   assert.ok(plan[2].files.includes("apps/web/tests/studio-committee-http.test.ts"));
   assert.ok(plan[2].files.includes("apps/agent-host/tests/studio-committee-http.test.ts"));
+  for (const journal of studioJournals) assert.ok(plan[2].files.includes(journal));
   assert.equal(plan[3].concurrency, 4);
   const planned = plan.flatMap(group => group.files);
   assert.equal(new Set(planned).size, planned.length, "each file must execute exactly once");
@@ -48,6 +56,9 @@ test("unit plan fails closed when a required isolated regression file is absent"
   const files = discoverUnitTests(root);
   for (const suffix of ["", "-lifecycle", "-recovery"]) {
     assert.throws(() => planUnitTests(files.filter(file => file !== `apps/agent-host/tests/career-studio-privacy-local${suffix}.test.ts`)), /Missing isolated Studio privacy regression/);
+  }
+  for (const journal of studioJournals) {
+    assert.throws(() => planUnitTests(files.filter(file => file !== journal)), /Missing isolated Studio journal regression/);
   }
 });
 
@@ -67,15 +78,17 @@ test("CI shards run every original test file exactly once, including the isolate
     "apps/agent-host/tests/career-studio-privacy-local-lifecycle.test.ts",
     "apps/agent-host/tests/career-studio-privacy-local-recovery.test.ts",
   ];
-  for (const committee of ["apps/web/tests/studio-committee-http.test.ts", "apps/agent-host/tests/studio-committee-http.test.ts", ...privacy]) {
+  for (const committee of ["apps/web/tests/studio-committee-http.test.ts", "apps/agent-host/tests/studio-committee-http.test.ts", ...privacy, ...studioJournals]) {
     const group = groups.flat().find(group => group.files.includes(committee));
     assert.ok(group);
     assert.equal(group.concurrency, 1);
     assert.equal(windowsUnitFileBudgetMs(committee), 600_000);
   }
   assert.equal(new Set(privacy.map(file => groups.findIndex(plan => plan.some(group => group.files.includes(file))))).size, 3);
-  // The added privacy partitions must not reshuffle the existing regression matrix.
-  const original = files.filter(file => !privacy.slice(1).includes(file) && ![pdfParserTest, ...isolatedBrowserTests].includes(file));
+  const shardOf = file => groups.findIndex(plan => plan.some(group => group.files.includes(file)));
+  assert.equal(shardOf(studioBadges), (shardOf(studioService) + 1) % groups.length);
+  // Extracted privacy and badge partitions must not reshuffle the existing regression matrix.
+  const original = files.filter(file => !privacy.slice(1).includes(file) && ![pdfParserTest, ...isolatedBrowserTests, studioBadges].includes(file));
   for (const [offset, file] of original.entries()) {
     assert.ok(groups[offset % 5].some(group => group.files.includes(file)), file);
   }
@@ -130,7 +143,7 @@ test("per-file watchdog reports a lingering worker as a failure and still execut
 test("Windows gives a bounded extended allowance only to the observed slow suite files", () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const files = discoverUnitTests(root);
-  assert.equal(files.filter(file => windowsUnitFileBudgetMs(file) === 600_000).length, 13);
+  assert.equal(files.filter(file => windowsUnitFileBudgetMs(file) === 600_000).length, 14);
   assert.equal(windowsUnitFileBudgetMs("apps/web/tests/atlas-workspace.test.tsx"), 600_000);
   assert.equal(windowsUnitFileBudgetMs(pdfParserTest), 180_000);
   assert.equal(windowsUnitFileBudgetMs("apps/web/tests/agent-sidebar.test.tsx"), 180_000);

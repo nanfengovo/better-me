@@ -72,7 +72,8 @@ async function setup(t: test.TestContext) {
   open("owner-a"); open("owner-b");
   // The private SQLite and filesystem fixture shares the Windows test runner.
   // Give the full sequence one deadline without imposing a short HTTP deadline on each request.
-  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(180_000)]);
+  const fixtureTimeoutMs = 180_000, deadline = performance.now() + fixtureTimeoutMs;
+  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(fixtureTimeoutMs)]);
   const request = async <T = Record<string, unknown>>(route: string, body: unknown, owner = "owner-a", session = "session-a") => {
     try {
       const response = await fetch(`${origin}/api/v1/agent/career-studio${route}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Fixture-Owner": owner, "X-Fixture-Session": session }, body: JSON.stringify(body), signal: fixtureSignal });
@@ -90,13 +91,13 @@ async function setup(t: test.TestContext) {
   const reviewed = async (selected: StudioContext, withCode = false) => {
     assert.equal((await request("/runtime/select", { contextId: selected.id, runtime, consent: true })).status, 200);
     const pending = { data: await harnesses.get("owner-a")!.start({ contextId: selected.id, runtime, consent: true, idempotencyKey: "base-committee", claimIds: ["private-claim-id"], statements: [{ label: "Selected design self-statement", kind: "design", text: claim }], code: withCode ? [{ root: sourceRoot, files: [{ path: "private-module.ts", startLine: 1, endLine: 2 }] }] : [] }, { session: "session-a", valid: async () => sessions.get("owner-a:session-a") === true }) };
-    let operation = pending.data;
-    while (operation.status === "running") {
-      await new Promise(resolve => setTimeout(resolve, 25));
-      const result = await request<StudioOperation>("/operation/read", { contextId: selected.id, operationId: operation.id });
-      assert.equal(result.status, 200);
-      operation = result.data;
-    }
+    // Wait off the writer queue, keeping the same deadline and real HTTP read.
+    const kernel = harnesses.get("owner-a")!.kernel;
+    assert.ok(await kernel.waitForIdle(deadline - performance.now()), "publication committee did not settle within the fixture deadline");
+    const result = await request<StudioOperation>("/operation/read", { contextId: selected.id, operationId: pending.data.id });
+    assert.equal(result.status, 200);
+    const operation = result.data;
+    assert.equal(operation.id, pending.data.id);
     assert.equal(operation.status, "completed", JSON.stringify(operation));
     const sidecar = (operation.output as { claims: { claimHash: string }[] }).claims[0]!;
     const publication = await request<{ id: string }>("/publication/review", { contextId: selected.id, operationId: operation.id, claimId: "private-claim-id", expectedClaimHash: sidecar.claimHash, disclosure: "publishable", review: { kind: "design", action: "Drafted the selected design", role: "Personal self-statement", deployment: "Unknown" }, consent: true, idempotencyKey: "base-review" }); assert.equal(publication.status, 200); return { ...publication.data, operationId: operation.id };

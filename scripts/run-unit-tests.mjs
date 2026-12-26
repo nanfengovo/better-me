@@ -27,6 +27,12 @@ const studioCommitteeHttpTests = [
   "apps/agent-host/tests/studio-committee-http.test.ts",
   "apps/web/tests/studio-committee-http.test.ts",
 ];
+const studioService = "apps/agent-host/tests/career-studio-service.test.ts";
+const studioBadges = "apps/agent-host/tests/career-studio-service-badge.test.ts";
+const studioCommitteeJournalTests = [
+  studioService, studioBadges,
+  "apps/agent-host/tests/studio-committee-task.test.ts",
+];
 export const isolatedBrowserTests = Object.freeze([
   "apps/web/tests/resume-responsive.test.ts",
   "apps/web/tests/resume-workspace-height.test.ts",
@@ -59,16 +65,17 @@ export function planUnitTests(files, shard) {
   if (isolatedBrowserTests.some(file => !files.includes(file))) throw new Error("Missing isolated Chromium regression");
   if (studioCommitteeHttpTests.some(file => !files.includes(file))) throw new Error("Missing isolated Studio Committee HTTP regression");
   if (studioPrivacyTests.some(file => !files.includes(file))) throw new Error("Missing isolated Studio privacy regression");
+  if (studioCommitteeJournalTests.some(file => !files.includes(file))) throw new Error("Missing isolated Studio journal regression");
   const { index, count } = parseShard(shard);
   const isolated = new Set([pdfParserTest, ...isolatedBrowserTests]);
-  // Keep the existing file-to-shard assignment stable. The original privacy
-  // suite's position owns its first partition; place the two extracted files
-  // on successive shards rather than shifting every subsequent test file.
-  const remaining = files.filter(file => !isolated.has(file) && !studioPrivacyTests.slice(1).includes(file));
+  // Keep every original shard assignment. Each extracted suite occupies
+  // the next shard after the parent, without shifting later files.
+  const remaining = files.filter(file => !isolated.has(file) && !studioPrivacyTests.slice(1).includes(file) && file !== studioBadges);
   const privacyOffset = remaining.indexOf(studioPrivacyTests[0]);
   const selected = remaining.filter((_, offset) => offset % count === index - 1);
   selected.push(...studioPrivacyTests.slice(1).filter((_, offset) => (privacyOffset + offset + 1) % count === index - 1));
-  const studioTest = file => studioCommitteeHttpTests.includes(file) || studioPrivacyTests.includes(file);
+  if ((remaining.indexOf(studioService) + 1) % count === index - 1) selected.push(studioBadges);
+  const studioTest = file => studioCommitteeHttpTests.includes(file) || studioPrivacyTests.includes(file) || studioCommitteeJournalTests.includes(file);
   const selectedStudio = selected.filter(studioTest);
   if (!selected.some(file => !studioTest(file))) throw new Error("Selected unit-test shard has no files");
   // Exercise the real parser with its unchanged 20-second production limit,
@@ -82,7 +89,7 @@ export function planUnitTests(files, shard) {
     // Real loopback HTTP, task polling, and durable evidence IO keep the production
     // deadlines. Run without a competing worker; keep original files in their original shards.
     ...(selectedStudio.length ? [
-      { name: "Studio Committee HTTP and privacy (isolated)", concurrency: 1, files: selectedStudio },
+      { name: "Studio Committee HTTP, journals and privacy (isolated)", concurrency: 1, files: selectedStudio },
     ] : []),
     { name: shard ? `unit suite shard ${shard}` : "remaining complete unit suite", concurrency: count > 1 ? 2 : 4,
       files: selected.filter(file => !studioTest(file)) },
@@ -111,11 +118,10 @@ const slowWindowsFiles = new Set([
   "apps/agent-host/tests/agent-task-kernel.test.ts",
   "apps/agent-host/tests/career-studio-architecture-publication.test.ts",
   ...studioPrivacyTests,
-  "apps/agent-host/tests/career-studio-service.test.ts",
+  ...studioCommitteeJournalTests,
   "apps/agent-host/tests/chat-investigation-kernel.test.ts",
   "apps/agent-host/tests/free-chat-task.test.ts",
   "apps/agent-host/tests/project-understanding-task.test.ts",
-  "apps/agent-host/tests/studio-committee-task.test.ts",
   "apps/agent-host/tests/studio-committee-http.test.ts",
   "apps/web/tests/atlas-workspace.test.tsx",
   "apps/web/tests/studio-committee-http.test.ts",

@@ -78,7 +78,8 @@ async function setup(t: test.TestContext, complete: (request: LocalCompletionReq
   t.after(async () => { for (const harness of harnesses.values()) await harness.close(); for (const handler of handlers.values()) await handler.close(); server.closeIdleConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await fs.rm(directory, { recursive: true, force: true }); });
   // The committee has its own active-time budget. Allow the full HTTP scenario
   // time for setup, journal writes and reading back the public result.
-  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(180_000)]);
+  const fixtureTimeoutMs = 180_000, deadline = performance.now() + fixtureTimeoutMs;
+  const fixtureSignal = AbortSignal.any([t.signal, AbortSignal.timeout(fixtureTimeoutMs)]);
   const fetchFixture = async <T>(label: string, url: string | URL, read: (response: Response) => Promise<T>, init?: RequestInit) => {
     try {
       const response = await fetch(url, { ...init, signal: fixtureSignal });
@@ -96,7 +97,7 @@ async function setup(t: test.TestContext, complete: (request: LocalCompletionReq
   const pin = async (contextId: string) => { const result = await request("/runtime/select", { contextId, runtime, consent: true }); assert.equal(result.status, 200); };
   const ownerAccess = { session: "session-a", valid: async () => states.get("owner-a:session-a") === true };
   const committee = async (body: unknown) => ({ status: 200, data: await harnesses.get("owner-a")!.start(body, ownerAccess) });
-  return { request, fetchFixture, createContext, pin, sourceRoot, sourceFile, calls, states, handlers, open, harnesses, committee, ownerAccess };
+  return { request, fetchFixture, createContext, pin, sourceRoot, sourceFile, calls, states, handlers, open, harnesses, committee, ownerAccess, deadline };
 }
 
 test("J12 local answer review selects text from the answer, rejects foreign quotes, runtime drift and absent consent", async t => {
@@ -148,12 +149,14 @@ test("J12 local answer review selects text from the answer, rejects foreign quot
 });
 const committeeBody = (contextId: string, root: string, key: string) => ({ contextId, idempotencyKey: key, consent: true, runtime, claimIds: ["claim-1"], statements: [{ kind: "user_statement", label: "本人已确认原句", text: claimText }], code: [{ root, files: [{ path: "lease.ts", startLine: 1, endLine: 2 }] }] });
 async function finished(fixture: Awaited<ReturnType<typeof setup>>, contextId: string, operationId: string) {
-  for (;;) {
-    const result = await fixture.request<StudioOperation>("/operation/read", { contextId, operationId });
-    assert.equal(result.status, 200);
-    if (result.data.status !== "running") return result.data;
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
+  // Polling the HTTP detail endpoint competes with receipts on the writer queue.
+  const kernel = fixture.harnesses.get("owner-a")!.kernel;
+  assert.ok(await kernel.waitForIdle(fixture.deadline - performance.now()), "HTTP committee did not settle within the fixture deadline");
+  const result = await fixture.request<StudioOperation>("/operation/read", { contextId, operationId });
+  assert.equal(result.status, 200);
+  assert.equal(result.data.id, operationId);
+  assert.notEqual(result.data.status, "running");
+  return result.data;
 }
 
 test("real HTTP composition binds context/runtime to owner/session and rejects unknown routes, sensitive data and forged scope fields", async t => {
