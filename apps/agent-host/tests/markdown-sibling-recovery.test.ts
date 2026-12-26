@@ -51,7 +51,11 @@ test("text-only applies to user directives, not to a denied style, subject, titl
     assert.equal(requestsTextOnly(message),true,message);
   for(const message of [
     "不要只用文字，请给我两道选择题。",
+    "请不要再只用文字，请给我两道选择题。",
+    "别只是用纯文本回答，请给我两道选择题。",
     "Make a multiple-choice quiz. Don't use text only.",
+    "Don't just reply in plain text, give me an interactive quiz.",
+    "Do not simply answer in plain text. Give me an interactive quiz.",
     "Make a multiple-choice quiz about text-only browsers.",
     "Make a multiple-choice quiz called “text only”.",
     "用 \x60只用文字\x60 作标题，出两道选择题。",

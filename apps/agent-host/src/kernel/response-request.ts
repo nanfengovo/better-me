@@ -44,8 +44,8 @@ function refusesEnglishControl(text: string): boolean {
 
 function skipNegatedStyle(text: string): string {
   return text
-    .replace(/(?:不要|不必|无需|不用|别|不能|不想|拒绝)\s*(?:只用|仅用|只要|仅需|只需|用)?\s*(?:纯)?(?:文字|文本)/gu, " ")
-    .replace(/\b(?:(?:do not|don['’]t|never|not)\s+(?:(?:use|give|want|send|respond|reply|answer)(?:\s+(?:with|in))?\s+)?|avoid\s+)(?:(?:plain[ -])?text[ -]only|plain[ -]text)\b/giu, " ");
+    .replace(/(?:不要|不必|无需|不用|别|不能|不想|拒绝)\s*(?:再\s*)?(?:只是|仅仅|仅仅是)?\s*(?:只用|仅用|只要|仅需|只需|用)?\s*(?:纯)?(?:文字|文本)/gu, " ")
+    .replace(/\b(?:(?:do not|don['’]t|never|not)\s+(?:(?:just|simply|only)\s+)?(?:(?:use|give|want|send|respond|reply|answer)(?:\s+(?:with|in))?\s+)?|avoid\s+)(?:(?:plain[ -])?text[ -]only|plain[ -]text)\b/giu, " ");
 }
 
 function textDirective(text: string): boolean {
