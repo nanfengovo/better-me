@@ -545,6 +545,18 @@ export function createAgentServer(options: ServerOptions): http.Server {
         () => callback?.(error ?? Error("agent_shutdown_failed")),
       );
     });
+  (server as typeof server & { gracefulShutdown?: (drainTimeoutMs?: number) => Promise<void> }).gracefulShutdown = async (drainTimeoutMs = 25_000) => {
+    if (drainTimeoutMs > 0) {
+      await Promise.allSettled([...owners.values()].map((owner) => owner.careerTasks.waitForIdle(drainTimeoutMs)));
+    }
+    for (const streams of ownerStreams.values()) {
+      for (const stream of streams) {
+        if (!stream.writableEnded) stream.end();
+      }
+    }
+    ownerStreams.clear();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  };
   server.once("close", () => {
     void drain().catch(() => {});
   });

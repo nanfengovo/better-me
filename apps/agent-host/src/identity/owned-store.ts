@@ -5,7 +5,7 @@ import { z } from "zod";
 import { readPrivateJson, writePrivateJson } from "./private-json.js";
 import { IdentityError } from "./service.js";
 
-const Envelope = z.object({ ownerId: z.string().uuid(), namespace: z.enum(["continuity", "growth", "inventory"]), key: z.string().max(512),
+const Envelope = z.object({ ownerId: z.string().uuid(), namespace: z.enum(["continuity", "growth", "inventory", "conversation-index"]), key: z.string().max(512),
   revision: z.number().int().positive(), value: z.unknown() }).strict();
 export type OwnedNamespace = z.infer<typeof Envelope>["namespace"];
 type OwnedRecord = z.infer<typeof Envelope>;
@@ -66,7 +66,7 @@ export class OwnedStore {
       if ((prior?.revision ?? 0) !== expectedRevision) throw new IdentityError(409, "record_revision_conflict");
       const shape = z.object({ workspaceKey: z.literal(key), revision: z.literal(expectedRevision + 1), ownerId: z.literal(this.ownerId).optional() }).passthrough().parse(value);
       if (Buffer.byteLength(JSON.stringify(shape)) > 8 * 1024 * 1024) throw new IdentityError(413, "record_too_large");
-      if (authorized && !await authorized()) throw new IdentityError(403, "inventory_access_revoked");
+      if (authorized && !await authorized()) throw new IdentityError(403, namespace === "conversation-index" ? "conversation_access_revoked" : "inventory_access_revoked");
       const envelope = Envelope.parse({ ownerId: this.ownerId, namespace, key, revision: expectedRevision + 1, value: shape });
       this.cache.delete(filePath);
       await writePrivateJson(filePath, envelope);

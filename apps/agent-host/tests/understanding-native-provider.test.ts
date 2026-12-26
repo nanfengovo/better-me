@@ -17,7 +17,7 @@ import {
 const fixtureSource = String.raw`
 const mode = process.argv[2];
 const args = process.argv.slice(3);
-const help = '--bare --print --tools --disallowedTools --strict-mcp-config --mcp-config --setting-sources --settings --disable-slash-commands --no-session-persistence --no-chrome --permission-mode --system-prompt --input-format --output-format --verbose stream-json';
+const help = '--bare --print --tools --disallowedTools --strict-mcp-config --mcp-config --setting-sources --settings --disable-slash-commands --no-session-persistence --no-chrome --permission-mode --system-prompt --input-format --output-format --verbose --include-partial-messages stream-json';
 if (args.includes('--help')) {
   process.stdout.write(mode === 'old-help' ? help.replace('--bare', '') : help);
   process.exit(0);

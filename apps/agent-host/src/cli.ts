@@ -139,8 +139,17 @@ let shuttingDown = false;
 const shutdown = () => {
   if (shuttingDown) return;
   shuttingDown = true;
-  const guard = setTimeout(() => process.exit(0), 5_000);
+  const drainMs = Math.max(0, Math.min(60_000, Number(process.env.BETTERME_SHUTDOWN_DRAIN_MS ?? 25_000) || 25_000));
+  const guard = setTimeout(() => process.exit(0), drainMs + 5_000);
   guard.unref();
+  const graceful = (server as typeof server & { gracefulShutdown?: (ms?: number) => Promise<void> }).gracefulShutdown;
+  if (graceful) {
+    void graceful(drainMs).finally(() => {
+      clearTimeout(guard);
+      process.exit(0);
+    });
+    return;
+  }
   server.close(() => {
     clearTimeout(guard);
     process.exit(0);

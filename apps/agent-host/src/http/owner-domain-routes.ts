@@ -9,6 +9,7 @@ import {
   LocalRepoHarvesterError,
   scanLocalProjectDirectory,
 } from "../local-repo-harvester/service.js";
+import { ConversationIndex } from "../identity/conversation-index.js";
 import { handleCapabilities } from "../capabilities/http.js";
 import { discoverLocalFreeModels } from "../capabilities/local-free-models.js";
 import { CareerCapabilities } from "../capabilities/service.js";
@@ -228,10 +229,25 @@ export async function handleOwnerDomainRoutes(
   }
   if (await owner.handleChatGpt(req, res, pathname)) return true;
   if (await owner.handleAntigravity(req, res, pathname, lease)) return true;
+  if (await owner.handleModelProfiles(req, res, pathname, lease)) return true;
   if (await owner.handleSources(req, res, pathname, lease)) return true;
   if (await owner.handleRouting(req, res, pathname, lease)) return true;
   if (await owner.handleUnderstanding(req, res, pathname, lease)) return true;
   if (await owner.handleCareerTasks(req, res, pathname, lease)) return true;
+
+  if (pathname === "/api/v1/agent/conversations") {
+    const scope = { workspaceKey: url.searchParams.get("workspaceKey"), baseScopeKey: url.searchParams.get("baseScopeKey") };
+    const index = new ConversationIndex(owner.store, principal.id,
+      baseScopeKey => owner.careerTasks.listTasks({kind:"free_chat",baseScopeKey}), isCurrentOwner);
+    if(req.method === "GET") {
+      const result = await index.list(scope, Number(url.searchParams.get("offset") ?? 0), Number(url.searchParams.get("limit") ?? 30), url.searchParams.get("summary") === "1");
+      jsonResponse(res,200,result);return true;
+    }
+    if(req.method === "POST") {
+      const result = await index.change(scope, await readBody(req, 2 * 1024 * 1024));
+      jsonResponse(res,200,result);return true;
+    }
+  }
 
   const recordMatch = pathname.match(/^\/api\/v1\/agent\/records\/(continuity|growth)$/);
   if (recordMatch) {

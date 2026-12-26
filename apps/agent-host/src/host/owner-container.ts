@@ -20,7 +20,10 @@ import { OwnedStore } from "../identity/owned-store.js";
 import { RecoveryCatalog } from "../identity/recovery.js";
 import type { Principal } from "../identity/service.js";
 import { AgentTaskKernel } from "../kernel/service.js";
+import { ModelProfileVault } from "../model-profiles/vault.js";
+import { createModelProfilesHandler } from "../model-profiles/http.js";
 import { NativeAccountTools } from "../native-tools/service.js";
+import {NativeLocalTools} from "../native-tools/native-local-tools.js";
 import { AgentPlansService } from "../plans/service.js";
 import type { PricingSyncService } from "../pricing/sync-service.js";
 import { localConsolidator } from "../memory/consolidation.js";
@@ -154,10 +157,20 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
   });
   const antigravityProvider: AntigravityAcpService =
     opts.antigravityService && firstOwner ? opts.antigravityService : antigravity;
+  // Both trusted local server surface and an explicit process opt-in are
+  // required; hosted/desktop defaults and model settings cannot enable it.
+  const offlineHtmlAuthorDevEnabled=hostFilesystemAccess==="local"&&opts.localEmployerOpenAI==="dev"&&
+    process.env.BETTERME_OFFLINE_HTML_AUTHOR_DEV==="1";
   const executionStreams = new TaskExecutionStreamHub({
+    ...(offlineHtmlAuthorDevEnabled?{offlineHtmlAuthorDevOwner:principal.id}:{}),
     journal: new TaskExecutionJournal(principal.id, path.join(root, "task-execution-observations-v1")),
   });
+  const modelProfileVault=new ModelProfileVault({ownerId:principal.id,directory:root,...(opts.sourceCredentialEncryption ?? opts.chatGptCredentialEncryption ? {encryption:opts.sourceCredentialEncryption ?? opts.chatGptCredentialEncryption}: {})});
+  const nativeLocalTools=hostFilesystemAccess==="local"&&process.platform==="darwin"&&!opts.trustedSingleUserRuntimeExecution
+    ?new NativeLocalTools({ownerId:principal.id,registry:understandingRegistry,enabled:true,runner:opts.nativeProcessRunner}):undefined;
   const nativeTools = new NativeAccountTools({
+    localTools:nativeLocalTools,
+    ...(hostFilesystemAccess!=="hosted"?{modelProfileVault}:{}),
     directory: path.join(root, "native-tools-v1"),
     registry: understandingRegistry,
     runner: opts.nativeProcessRunner,
@@ -195,7 +208,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
         )
       : opts.careerSemanticVerifier;
   const careerTasks: AgentTaskKernel = new AgentTaskKernel({
-    onTurnStarted: task => executionStreams.prepareTurn(task.id, task.revision),
+    onTurnStarted: task => executionStreams.prepareTurn(task.id, task.revision, task),
     onTurnSettled: task => executionStreams.finishTurn(task),
     ownerId: principal.id,
     directory: path.join(root, "career-tasks-v1"),
@@ -463,6 +476,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
     closeEvalStore,
     compositeBroker,
     handleSources,
+    handleModelProfiles: createModelProfilesHandler({ownerId:principal.id,local:hostFilesystemAccess!=="hosted",vault:modelProfileVault,readBody,sendJson:jsonResponse}),
     forbiddenRoots,
     handleChatGpt: createChatGptHandler({
       service: provider,
@@ -509,6 +523,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
       readBody,
       sendJson: jsonResponse,
       executionStreams,
+      offlineHtmlAuthorDevEnabled,
       getOwnerStreams: () => {
         let streams = ownerStreams.get(principal.id);
         if (!streams) {
@@ -536,6 +551,7 @@ export function createOwnerContext(principal: Principal, deps: OwnerContainerDep
         service: understanding,
         registry: understandingRegistry,
         nativeTools: opts.trustedSingleUserRuntimeExecution ? undefined : nativeTools,
+        nativeLocalTools,
         allowNativeExecution: opts.trustedSingleUserRuntimeExecution === true,
         ensureRuntimeScan: async () => {
           if (understandingRegistry.list().length > 0) return;

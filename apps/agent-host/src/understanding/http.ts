@@ -6,7 +6,7 @@ import {
   AntigravityRuntimeSchema,
   ChatGptRuntimeSchema,
   NativeProfileIdSchema,
-  NativeRuntimeSchema,
+  NativeRuntimeSchema, NativeLocalRuntimeSchema, NativeLocalStartSchema,
 } from "@better-me/agent-contracts";
 import { toJsonSchema } from "@langchain/core/utils/json_schema";
 import { buildModel, ModelSettingsSchema } from "../model.js";
@@ -15,6 +15,7 @@ import { createNativeUnderstandingReasoner, nativeUnderstandingCapabilities } fr
 import { ProjectUnderstandingService } from "./service.js";
 import type { ChatGptPlanService } from "../chatgpt/service.js";
 import { failure } from "../chatgpt/errors.js";
+import type {NativeLocalTools} from "../native-tools/native-local-tools.js";
 import { NativeAccountTools, type NativeLease } from "../native-tools/service.js";
 import { NativeToolError } from "../native-tools/process.js";
 import { DeviceAuthorization } from "../native-tools/adapters.js";
@@ -22,7 +23,7 @@ import { RoutingError } from "../routing/service.js";
 
 const _RuntimeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("model"), modelSettings: ModelSettingsSchema }),
-  NativeRuntimeSchema,
+  NativeRuntimeSchema, NativeLocalRuntimeSchema,
   ChatGptRuntimeSchema,
   AntigravityRuntimeSchema,
   z.object({ kind: z.literal("unified"), expectedRevision: z.number().int().nonnegative() }).strict(),
@@ -37,9 +38,11 @@ type Dependencies = {
   /** Account-scoped hosts must not inherit a shared OS user's native-model credentials. */
   allowNativeExecution?: boolean;
   nativeTools?: NativeAccountTools;
+  nativeLocalTools?:NativeLocalTools;
 };
 
 export async function createUnderstandingReasoner(runtime: UnderstandingRuntime, registry: RuntimeRegistry, chatGpt?: ChatGptPlanService): Promise<UnderstandingReasoner> {
+  if(runtime.kind==="native-local")throw new NativeToolError("native_local_source_free_only",422);
   if (runtime.kind === "unified") throw new RoutingError("routing_unavailable");
   if (runtime.kind === "antigravity") {
     throw failure("unavailable", "antigravity_use_tasks", "请通过受控任务接口使用 Antigravity ACP。");
@@ -79,6 +82,16 @@ export function createUnderstandingHandler(deps: Dependencies) {
     if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return false;
     res.setHeader("Cache-Control", "no-store");
     try {
+      if(pathname===prefix+"/native-local"||pathname===prefix+"/native-local/start"){
+        if(!lease||!deps.nativeLocalTools){
+          if(req.method==="GET"&&pathname===prefix+"/native-local"){deps.sendJson(res,200,{available:false,models:[]});return true;}
+          throw new NativeToolError("native_local_unavailable",503);
+        }
+        if(req.method==="GET"&&pathname===prefix+"/native-local"){deps.sendJson(res,200,await deps.nativeLocalTools.status(lease));return true;}
+        if(req.method==="POST"&&pathname===prefix+"/native-local/start"){deps.sendJson(res,200,{lease:await deps.nativeLocalTools.start(NativeLocalStartSchema.parse(await deps.readBody(req)),lease)});return true;}
+        if(req.method==="DELETE"&&pathname===prefix+"/native-local"){await deps.nativeLocalTools.stop(lease);deps.sendJson(res,200,{closed:true});return true;}
+        deps.sendJson(res,405,{error:"method_not_allowed"});return true;
+      }
       if (req.method === "GET" && pathname === `${prefix}/capabilities`) {
         await deps.ensureRuntimeScan();
         if (deps.nativeTools) {
@@ -180,7 +193,10 @@ export function createUnderstandingHandler(deps: Dependencies) {
         deps.sendJson(res, 200, await deps.service.cancel(id, expectedTurnCount));
       } else deps.sendJson(res, 405, { error: "method_not_allowed" });
     } catch (error) {
-      if (error instanceof NativeToolError) deps.sendJson(res, error.status, { error: error.code, message: "本账号工具授权或隔离检查未通过；未继承共享凭据，也未切换模型或付费通道。" });
+      if (error instanceof NativeToolError) deps.sendJson(res, error.status, { error: error.code, message: error.code === "model_profile_changed"
+        ? "已保存连接发生变化。请重新打开授权表单，核对并授权当前版本。"
+        : error.code === "model_profile_protocol_incompatible" ? "此连接与所选 Agent 的 API 协议不兼容；未发送密钥。"
+        : "本账号工具授权或隔离检查未通过；未继承共享凭据，也未切换模型或付费通道。" });
       else if (error instanceof z.ZodError) deps.sendJson(res, 400, { error: "invalid_request", message: "请求格式不正确，请刷新会话状态后重试。" });
       else if (error instanceof Error && /^native_understanding_[a-z_]+$/.test(error.message)) {
         deps.sendJson(res, 422, { error: "native_runtime_unavailable", message: "所选原生 Agent 尚未满足受控执行要求；未改用普通 CLI，请重新检查兼容性。" });
