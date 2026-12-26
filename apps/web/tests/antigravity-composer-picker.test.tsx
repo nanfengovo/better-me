@@ -244,11 +244,14 @@ test("ModelPickerPopover stays lazy & zero-localStorage on mount, switches chann
   assert.equal(dom.document.querySelector(".bm-thinking-tier-value")?.getAttribute("data-effort"), "high");
   assert.ok(dom.document.querySelector('[data-character-preview="codex"][data-current-form="high"]'));
 
-  for (const character of ["claude", "gemini"] as const) {
-    const tab = dom.document.querySelector<HTMLButtonElement>(`[data-provider-tab="${character}"]`)!;
-    await flush(() => tab.click());
-    assert.equal(dom.document.querySelector(`[data-character-preview="${character}"]`)?.querySelectorAll("[data-preview-form]").length, 5);
-  }
+  const claude = dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="claude"]')!;
+  await flush(() => claude.click());
+  assert.equal(dom.document.querySelectorAll('[data-character-preview="claude"] [data-preview-form]').length, 5);
+  const gemini = dom.document.querySelector<HTMLButtonElement>('[data-provider-tab="gemini"]')!;
+  await flush(() => gemini.click());
+  assert.equal(gemini.getAttribute("aria-selected"), "true");
+  assert.match(dom.document.body.textContent ?? "", /Gemini CLI 适配器不发送显式推理强度|Gemini CLI adapter does not send an explicit reasoning effort/);
+  assert.equal(dom.document.querySelector('[data-character-preview="gemini"], [role="slider"]'), null);
 });
 
 test("Cosmic Starfield slider adapts to 4-tier Extra High, 3-tier Carbon ceiling, Orchestrator lock, and opens cascading Quota Popover", async () => {
