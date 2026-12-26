@@ -70,7 +70,7 @@ function activityTitle(activity: ConversationActivityData, t: UiTranslator) {
   switch (activity.stage) {
     case "accepted": return t("接收请求", "Request accepted");
     case "resumed": return t("继续原任务", "Task resumed");
-    case "validating": return t("校验回复", "Validate response");
+    case "validating": return t("检查回复格式与权限", "Check reply format and permissions");
     case "skills": return t("加载技能", "Load skills");
     case "retry": return t("重新生成回复", "Retry response");
     case "stopped": return t("停止执行", "Execution stopped");

@@ -51,6 +51,7 @@ test("free chat consults selected guidance and resolves the exact AG-UI question
   const baseUrl = "http://127.0.0.1:" + address.port;
   const identity = await registerTestIdentity(baseUrl, authToken, "synthetic-skills-owner");
   activatePrincipal(identity.principal);
+  let lostRead=false, dispatches=0;
   let submission: Request | undefined;
   const fetcher: typeof fetch = async (url, init) => {
     const headers = new Headers(init?.headers);
@@ -58,17 +59,24 @@ test("free chat consults selected guidance and resolves the exact AG-UI question
     headers.set("Authorization", "Bearer " + authToken);
     const request = new Request(url, { ...init, headers });
     if (request.method === "POST" && request.url.endsWith("/ag-ui")) {
+      dispatches++;
       submission = request.clone();
       const body = await request.clone().json() as { resume:[{payload:{message:Record<string,unknown>}}] };
       assert.equal(body.resume[0].payload.message.uiMode,"interactive");
+      assert.equal(Object.hasOwn(body.resume[0].payload.message, "adaptiveUi"), false);
+      assert.deepEqual(Object.keys(body.resume[0].payload.message).sort(), ["content", "id", "role", "uiMode"]);
       // Real server strict allowlist and canonical runtime both apply.
-      for(const invalid of [{uiMode:"unknown"},{attachments:[]},{meta:{}},{requestedAction:"clarification_bundle"}]){
+      for(const invalid of [{uiMode:"unknown"},{adaptiveUi:false},{adaptive:[]},{attachments:[]},{meta:{}},{requestedAction:"clarification_bundle"}]){
         const rejected=structuredClone(body);Object.assign(rejected.resume[0].payload.message,invalid);
         const result=await fetch(request.url,{method:"POST",headers:request.headers,body:JSON.stringify(rejected)});
         assert.equal(result.status,400);
         assert.deepEqual(await result.json(),{error:"invalid_task_request"});
       }
       assert.equal(prompts.length,2);
+    }
+    if (submission && request.method==="GET" && !lostRead && request.url===submission.url.slice(0,-6)) {
+      lostRead=true;
+      return new Response("", {status:503});
     }
     return fetch(request);
   };
@@ -86,12 +94,16 @@ test("free chat consults selected guidance and resolves the exact AG-UI question
   assert.match(frames, /"outcome":\{"type":"interrupt"/);
   assert.match(frames, /"skills":\["ag-ui","grill-me"\]/);
   assert.doesNotMatch(frames, /PRIVATE_QUESTION|方案乙/);
-  const second = { id: "answer", role: "user" as const, content: "选择方案乙", uiMode: "interactive" as const };
+  const second = { id: "answer", role: "user" as const, content: "选择方案乙", uiMode: "interactive" as const, adaptiveUi: true as const };
   const messages = [...mapFreeChatTaskMessages(await client.get(id)), second];
   await assert.rejects(client.send({ ...scope, messages, clarificationReplyTo: "wrong" }), { code: "task_revision_conflict" });
   await assert.rejects(client.send({ ...scope, messages:[...messages.slice(0,-1),{...second,attachments:[]}], clarificationReplyTo: response.id }),{code:"invalid_task_request",message:/交互选项保留/});
+  await assert.rejects(client.send({ ...scope, messages:[...messages.slice(0,-1),{...second,adaptive:[{type:"text",text:"client block"}]}], clarificationReplyTo: response.id }),{code:"invalid_task_request"});
+  assert.equal(submission,undefined);
   const result = await client.send({ ...scope, messages, clarificationReplyTo: response.id });
   assert.ok(submission);
+  assert.equal(lostRead,true);
+  assert.equal(dispatches,1);
   assert.equal(result.meta?.taskId, id);
   assert.match(prompts[2]!, /选择方案乙/);
   assert.doesNotMatch(prompts[2]!, /Guidance selected for this turn/);
@@ -101,6 +113,7 @@ test("free chat consults selected guidance and resolves the exact AG-UI question
   assert.match(await completed.text(), /"outcome":\{"type":"success"/);
   assert.equal(saved.turn, 2);
   assert.equal(saved.conversation.messages.find(message=>message.id===second.id)?.uiMode,"interactive");
+  assert.equal(saved.conversation.messages.find(message=>message.id===second.id)?.adaptiveUi,undefined);
   assert.equal(saved.usage.modelCalls, 3);
   assert.equal(prompts.length, 3);
 });

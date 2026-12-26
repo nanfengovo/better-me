@@ -65,6 +65,7 @@ function inferProviderCodeFromMessage(rawMessage: string): string | undefined {
   if (/antigravity_process_exited/i.test(rawMessage)) return "antigravity_process_exited";
   if (/antigravity_spawn_failed/i.test(rawMessage)) return "antigravity_spawn_failed";
   if (/invalid_free_chat_reply/i.test(rawMessage)) return "invalid_free_chat_reply";
+  if (/invalid_plain_chat_reply/i.test(rawMessage)) return "invalid_plain_chat_reply";
   if (/decision_repair_exhausted/i.test(rawMessage)) return "decision_repair_exhausted";
   if (/antigravity_quota_exceeded/i.test(rawMessage)) return "antigravity_quota_exceeded";
   if (/subscription_sharing_usage_limit_exceeded/i.test(rawMessage)) return "subscription_sharing_usage_limit_exceeded";
@@ -494,6 +495,14 @@ export function buildCompanionTaskGuidance(
         detail: t("可选择另一可用模型，在当前对话中衔接已完成的文字和草稿。", "Choose another available model to continue with the completed text and your draft."),
         actions: taskId ? ["open_sidebar_models", "handoff_task"] : ["open_sidebar_models"],
         primaryAction: "open_sidebar_models",
+      };
+
+    case "invalid_plain_chat_reply":
+      return {
+        code, taskId, tone: "warning",
+        title: t("本轮已停止，输入已保留", "This turn stopped. Your input is saved."),
+        detail: describeTaskIssue(code, t)!,
+        actions: taskId ? ["sync_task", "open_sidebar_models"] : ["open_sidebar_models"],
       };
 
     case "chat_delivery_retry_exhausted":

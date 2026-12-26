@@ -23,6 +23,7 @@ import {
 } from "./companion-helpers";
 
 type ChatTaskGuidance = CompanionTaskGuidance & {
+  cardOnly?: true;
   retryFollowUp?: Pick<ChatMessage, "content" | "interviewBriefing" | "requestedAction">;
 };
 
@@ -415,7 +416,8 @@ export function useCompanionStorageAndTasks({
         const guidance = code ? buildCompanionTaskGuidance(
           new FreeChatTaskError(code, code, task.id), t, Boolean(task.conversation.context?.resumeEditContext),
         ) : null;
-        setTaskGuidance(current => guidance && current?.code === guidance.code && current.retryFollowUp
+        setTaskGuidance(current => guidance && current?.code === guidance.code && current.cardOnly && current.taskId === task.id
+          ? current : guidance && current?.code === guidance.code && current.retryFollowUp
           ? { ...guidance, retryFollowUp: current.retryFollowUp }
           : guidance ?? null);
         setChatNotice(t("已同步原对话的后台记录。", "Synced the saved conversation history."));

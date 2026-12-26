@@ -74,3 +74,119 @@ test("same browser companion selection/detail cannot display delayed A contents 
   assert.equal(sends,0);assert.deepEqual(writes.filter(path=>/\/conversations$|\/tasks(?:\/|$)/.test(path)),[]);
  }finally{await flush(()=>root.unmount());node.remove();globalThis.fetch=originalFetch;activatePrincipal(undefined);dom.localStorage.clear();}
 });
+
+test("after a failed local send, selecting a protected or failed account row opens its matched local original without carrying the draft", async t => {
+  const { CompanionRecoverySchema } = await import("../src/lib/advisor-recovery");
+  const { defaultFreeChatTaskClient, FreeChatTaskError } = await import("../src/services/free-chat-task-client");
+  t.mock.method(defaultFreeChatTaskClient, "reattach", async () => undefined);
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  const scope = "failed-send-history";
+  const key = `betterme.owner.v1:${alice.id}:betterme.recovery.v1:companion:${scope}`;
+  const local = ["protected", "failed"].map((id, index) => ({
+    id, scopeTag: "companion", title: "Same question", updatedAt: at,
+    messages: [
+      { id: "u-" + id, role: "user", content: "Same question", hostTaskId: "ct_" + String(index + 1).repeat(32) },
+      { id: "r-" + id, role: "assistant", content: "Local original " + id },
+    ],
+    inputMessage: index === 0 ? "" : "Earlier draft", pendingReferences: [], pendingAttachments: [],
+  }));
+  const remote = local.map(({ id: sessionId, messages }, index) => {
+    const taskId = messages[0]!.hostTaskId!;
+    return {
+      id: `replay:${taskId}:${sessionId}`, scopeTag: "companion", title: "Directory entry", updatedAt: at,
+      source: "host", sessionId, taskId, taskIds: [taskId], restricted: index === 0, conflict: false, identityVerified: true,
+      status: index === 0 ? "awaiting_answer" : "failed", messageCount: index === 0 ? 0 : 2,
+      messages: [], inputMessage: "", pendingReferences: [], pendingAttachments: [],
+    };
+  });
+  // The same session ID with an unrelated Host task must stay a separate,
+  // protected, read-only directory entry even with a matching local title.
+  const otherId = "ct_" + "9".repeat(32);
+  const other = { ...remote[0]!, taskId: otherId, taskIds: [otherId], id: `replay:${otherId}:protected`, conflict: true };
+  remote.push(other);
+  const draft = "Retry only in the original conversation";
+  const state = CompanionRecoverySchema.parse({
+    messages: [], draft, references: [], attachments: [], prompt: "", pending: false, activeThreadId: "attempt", threads: local,
+  });
+  const journal = () => CompanionRecoverySchema.parse(JSON.parse(dom.localStorage.getItem(key)!).value);
+  const composer = () => node.querySelector<HTMLTextAreaElement>("textarea[aria-label='发送给 Agent']")!;
+  const select = async (id: string) => {
+    await flush(() => node.querySelector<HTMLButtonElement>('[data-testid="agent-companion-thread-history"]')!.click());
+    const row = node.querySelector<HTMLButtonElement>(`[data-testid="thread-history-item-${id}"]`);
+    assert.ok(row);
+    await flush(() => row.click());
+  };
+  let sends = 0;
+  let releaseDetail: ((response: Response) => void) | undefined;
+  let pendingSignal: AbortSignal | undefined;
+  const requests: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const { url, summary } = ownerAndSummary(input, init);
+    if (url.pathname.endsWith("/conversations")) {
+      if (init?.method !== "GET") requests.push(url.pathname);
+      const result = page(alice.id, summary);
+      if (!summary && url.searchParams.get("offset") === "0") {
+        pendingSignal = init?.signal ?? undefined;
+        return new Promise<Response>(resolve => { releaseDetail = resolve; });
+      }
+      if (!summary) requests.push(url.pathname);
+      return Response.json({ ...result, total: remote.length + 1, threads: [...result.threads, ...remote] });
+    }
+    if (url.pathname.includes("/tasks")) requests.push(url.pathname);
+    return Response.json({ runtimes: [] });
+  };
+  function OpenCompanion() {
+    const show = useAgentSidebar()?.show;
+    React.useEffect(() => show?.("conversation", "companion"), [show]);
+    return null;
+  }
+  try {
+    activatePrincipal(alice);
+    dom.localStorage.setItem(key, JSON.stringify({ version: 1, value: state }));
+    await flush(() => root.render(<UiPreferencesProvider initialPreferences={{ locale: "zh", theme: "light" }}>
+      <AgentSidebarProvider>
+        <OpenCompanion />
+        <AgentCompanion workspaceKey={scope} llmConfig={{ provider: "ollama", baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "fixture", temperature: 0 }}
+          resume={null} onOpenWorkspace={() => {}} onOpenAiConfig={() => {}}
+          sendChat={async () => { sends++; throw new FreeChatTaskError("Fixture Ollama error", "invalid_free_chat_reply"); }} />
+      </AgentSidebarProvider>
+    </UiPreferencesProvider>));
+    await flush();
+    await flush(() => node.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    assert.equal(sends, 1);
+    assert.equal(composer().value, draft);
+    assert.equal(journal().pending, false);
+    assert.match(node.textContent ?? "", /账号会话 \(4\)/);
+    await select(other.id);
+    assert.match(node.querySelector(".bm-account-conversation-preview")?.textContent ?? "", /受保护/);
+    assert.equal(journal().activeThreadId, "attempt");
+    assert.equal(composer().value, draft);
+    await select("protected");
+    assert.equal(journal().activeThreadId, "protected");
+    assert.match(node.querySelector(".agent-companion-chat-thread")?.textContent ?? "", /Local original protected/);
+    assert.equal(composer().value, "");
+    assert.equal(journal().threads.find(thread => thread.id === "attempt")?.inputMessage, draft);
+    await select("failed");
+    assert.equal(journal().activeThreadId, "failed");
+    assert.match(node.querySelector(".agent-companion-chat-thread")?.textContent ?? "", /Local original failed/);
+    assert.equal(composer().value, "Earlier draft");
+    assert.equal(node.querySelector(".bm-account-conversation-preview"), null);
+    await select("legacy-a");
+    assert.ok(releaseDetail);
+    await select("attempt");
+    assert.equal(pendingSignal?.aborted, true);
+    await flush(() => releaseDetail!(Response.json(page(alice.id, false))));
+    assert.equal(node.querySelector(".bm-account-conversation-preview"), null);
+    assert.equal(composer().value, draft);
+    assert.equal(sends, 1);
+    assert.deepEqual(requests, []);
+  } finally {
+    await flush(() => root.unmount());
+    node.remove();
+    globalThis.fetch = originalFetch;
+    activatePrincipal(undefined);
+    dom.localStorage.clear();
+  }
+});

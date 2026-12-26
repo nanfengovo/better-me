@@ -1,0 +1,26 @@
+.bm-adaptive-sandbox {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.bm-adaptive-sandbox > .bm-iui-surface {
+  margin-block: 8px;
+  padding: 12px;
+  box-shadow: none;
+}
+
+.bm-adaptive-sandbox .bm-iui-stack > :first-child {
+  padding-inline-end: 22px;
+}
+
+.bm-adaptive-sandbox :is(.bm-iui-field, .bm-iui-radio-copy, .bm-iui-metric dd) {
+  min-width: 0;
+  white-space: normal;
+}
+
+.bm-adaptive-status {
+  margin-block: 4px 8px;
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}

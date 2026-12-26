@@ -261,6 +261,9 @@ export function mapFreeChatTaskMessages(task: FreeChatTask, includeCompleteness 
     content: msg.content,
     ...(msg.role === "assistant" && msg.documentOrder ? {documentOrder:msg.documentOrder} : {}),
     ...(msg.role === "assistant" && msg.documentFailure ? {documentFailure:msg.documentFailure} : {}),
+    ...(msg.role === "user" && msg.uiMode ? {uiMode:msg.uiMode} : {}),
+    ...(msg.role === "user" && msg.adaptiveUi ? {adaptiveUi:true as const} : {}),
+    ...(msg.role === "assistant" && msg.meta?.source === "agent-host" && msg.meta.status === "ready" && msg.meta.taskId && msg.adaptive?.length ? {adaptive:msg.adaptive} : {}),
     ...(msg.role === "assistant" && msg.blocks?.length ? { blocks: msg.blocks } : {}),
     ...(msg.role === "user" && msg.a2ui ? { submittedA2ui: true as const } : {}),
     ...(msg.actions?.length ? { actions: msg.actions.map(action =>
@@ -303,7 +306,7 @@ export function mergeFreeChatTaskMessages(task: FreeChatTask, visible: ChatMessa
     const previous = byId.get(message.id);
     // Equal text does not imply equal cards. The local journal may hold only
     // redacted slots or, in older versions, omit those actions entirely.
-    if (message.documentOrder || previous?.documentOrder || message.documentFailure || previous?.documentFailure || message.blocks?.length || previous?.blocks?.length || message.meta?.localInvestigation || previous?.a2ui || previous?.submittedA2ui !== message.submittedA2ui ||
+    if (message.adaptive || previous?.adaptive || message.adaptiveUi !== previous?.adaptiveUi || message.documentOrder || previous?.documentOrder || message.documentFailure || previous?.documentFailure || message.blocks?.length || previous?.blocks?.length || message.meta?.localInvestigation || previous?.a2ui || previous?.submittedA2ui !== message.submittedA2ui ||
         message.actions?.some(action => action.type === "a2ui") || previous?.actions?.some(action => action.type === "a2ui")) return message;
     if (previous?.interviewBriefing || message.interviewBriefing || previous?.requestedAction !== message.requestedAction) return message;
     if (message.role === "assistant" && previous?.meta?.modelReport !== message.meta?.modelReport) return message;

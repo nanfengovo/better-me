@@ -1,9 +1,9 @@
 /** @jsxRuntime automatic */
-import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
-import type { AgentExecutionSummary, AgentMessageReasoningEffort, AgentToolCallRecord, ConversationRunTrace, HarvestedProjectEvidence, TaskAgUiProjection } from "@better-me/agent-contracts";
-import { BookOpenCheck, Bot, ChevronRight, Compass, FileText, Mic, PenLine, Search, X } from "lucide-react";
+import { lazy, Suspense, memo, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import type { AdaptiveBlock, AgentExecutionSummary, AgentMessageReasoningEffort, AgentToolCallRecord, ConversationRunTrace, HarvestedProjectEvidence, TaskAgUiProjection } from "@better-me/agent-contracts";
+import { BookOpenCheck, Bot, Check, ChevronRight, Compass, Copy, FileText, Mic, PenLine, Search, X } from "lucide-react";
 import { replyRenderForMessage, type LiveReplyAttachment, type LiveReplyRender } from "../../lib/reply-render-binding";
-import { currentPrincipal } from "../../lib/identity";
+import { currentPrincipal, identityGenerationSnapshot, subscribeIdentityChange } from "../../lib/identity";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import {
   modelImageCapabilityDescription,
@@ -27,7 +27,8 @@ import { AgentMarkdownRenderer } from "../AgentMarkdownRenderer";
 import { PhoneJobSearchLink } from "./PhoneJobSearchLink";
 import { legacyAgentCardKind, presentChatReply } from "../../lib/legacy-agent-card";
 import { LegacyAgentCardOutput } from "./LegacyAgentCardOutput";
-import { ChatReplyStatus, canRequestPartialReplyRepair } from "./ChatReplyStatus";
+import { ChatReplyStatus } from "./ChatReplyStatus";
+import { partialRepairPrompt, repairDisplayCounts } from "../../lib/partial-reply-repair";
 import { AgentSpeechControl, type useAgentSpeech } from "../AgentSpeechControl";
 import { QuotaAccountSwitchBar } from "../ChatGptComposerMenu";
 import { AntigravityQuickLoginBar } from "../composer/AntigravityQuickLoginBar";
@@ -44,8 +45,71 @@ import { AgentCompanionReply, CHAT_GUIDES } from "./companion-helpers";
 import { ProgramUiPreviewBridge } from "./ProgramUiPreviewBridge";
 import { LiveStreamingReplyPreview } from "./LiveStreamingReplyPreview";
 import { OfflineHtmlAppLivePreview } from "./OfflineHtmlAppLivePreview";
+import { AdaptiveRevisions, AdaptiveUserText } from "../AdaptiveRevisions";
 
+const AdaptivePart = lazy(() => import("../AdaptiveSurface").then(module => ({ default: module.AdaptivePart })));
+const GrowthGoalPicker = lazy(() => import("../GrowthGoalControl").then(module => ({ default: module.GrowthGoalPicker })));
 const HISTORY_PAGE_SIZE = 40;
+
+type AdaptiveSlot = { index: number; type: AdaptiveBlock["type"]; block?: AdaptiveBlock };
+type AdaptiveTurn = { userId: string; taskId: string; attemptId?: string; slots: AdaptiveSlot[] };
+type ScopedAdaptiveTurn = AdaptiveTurn & { identity: readonly string[] };
+
+/** The Host compacts the final array, but each live input belongs to its
+ * original wire index, even if both of its neighbours are identical. */
+function committedSlots(blocks: AdaptiveBlock[], rejected: number[] = []): AdaptiveSlot[] {
+  let index = 0;
+  return blocks.map(block => {
+    while (rejected.includes(index)) index++;
+    return { index: index++, type: block.type, block };
+  });
+}
+
+function previewTurn(user: ChatMessage, stream: AgentExecutionState, progress: TaskAgUiProjection | undefined,
+  generation: string, protectedSources: boolean): AdaptiveTurn | undefined {
+  const taskId = user.hostTaskId;
+  if (!taskId || user.role !== "user" || user.uiMode === "text" || !user.adaptiveUi || stream.taskId !== taskId ||
+      stream.previewIdentityGeneration !== generation || stream.previewPrincipalId !== currentPrincipal()?.id ||
+      stream.phase === "failed" || stream.phase === "cancelled" || !progress || progress.taskId !== taskId ||
+      !["running", "awaiting_answer", "completed"].includes(progress.status)) return;
+  const receipts = stream.progressiveBlocks;
+  const attemptId = receipts?.[0]?.attemptId;
+  if (!receipts?.length || !attemptId) return;
+  const slots: AdaptiveSlot[] = [];
+  for (let index = 0; index < receipts.length; index++) {
+    const entry = receipts.find(item => item.blockIndex === index);
+    if (!entry?.adaptiveType || entry.taskId !== taskId || entry.attemptId !== attemptId ||
+        entry.adaptiveUserId !== user.id) break;
+    if (entry.status === "degraded") continue;
+    const type = entry.adaptiveType;
+    const block = !protectedSources && !user.attachments?.length && !user.references?.length &&
+      type !== "app" && entry.status === "ready" && entry.adaptive?.type === type ? entry.adaptive : undefined;
+    slots.push({ index, type, block });
+  }
+  return slots.length ? { userId: user.id, taskId, attemptId, slots } : undefined;
+}
+
+/** Only the Host can supply a block. A matching final block keeps its input,
+ * caret and worker. New attempts and changed declarations reset independently. */
+function AdaptiveReplyBody({ turn, isDark, onStageDraft, onCleanDraft, sourceRequest, onSendFeedback }: {
+  onSendFeedback?: (text:string)=>Promise<boolean>;
+  turn: ScopedAdaptiveTurn; isDark: boolean; sourceRequest?: string;
+  onStageDraft?: (text: string) => boolean; onCleanDraft?: (text: string) => boolean;
+}) {
+  const previousAttempt = useRef(turn.attemptId);
+  useLayoutEffect(() => { if (turn.attemptId) previousAttempt.current = turn.attemptId; }, [turn.attemptId]);
+  const attempt = turn.attemptId ?? previousAttempt.current;
+  return <div className="space-y-2.5" data-adaptive-turn={turn.attemptId ? "preview" : "committed"}>
+    {turn.slots.map(({ index, type, block }) => (
+      <Suspense key={JSON.stringify([attempt, index, type, block])} fallback={null}>
+        <AdaptivePart type={type} block={block} committed={!turn.attemptId} isDark={isDark}
+          sourceRequest={type === "goal" ? sourceRequest : undefined}
+          attemptKey={JSON.stringify(type === "goal" ? [turn.taskId, turn.userId, index] : [...turn.identity, index])}
+          onStageDraft={onStageDraft} onCleanDraft={onCleanDraft} onSendFeedback={onSendFeedback} />
+      </Suspense>
+    ))}
+  </div>;
+}
 
 export interface AgentCompanionThreadProps {
   chatThreadRef: RefObject<HTMLDivElement | null>;
@@ -64,6 +128,9 @@ export interface AgentCompanionThreadProps {
   onShareResumeContextChange: (next: boolean) => void;
   hasResumeBundle: boolean;
   freeDialogue?: boolean;
+  practiceVisible?: boolean;
+  onStagePracticeInCleanChat?: (text: string) => boolean;
+  onStageRepairDraft?: () => void;
   proactiveIntake: ProactiveResumeIntake | null;
   proactiveSubmittedSummary?: string;
   auditDecisions: Record<string, FactAuditQuickDecision>;
@@ -97,13 +164,14 @@ export interface AgentCompanionThreadProps {
   onDismissResumeShareRequest?: (key: string) => void;
   onSendChat: (
     prompt?: string,
-    options?: { a2ui?: ChatMessage["a2ui"]; authorizeResumeShare?: boolean; harvestedProjectsOverride?: HarvestedProjectEvidence[]; clarificationReply?: boolean; clarificationReplyTo?: string; replyRetry?: boolean; interviewBriefing?: ChatMessage["interviewBriefing"]; requestedAction?: ChatMessage["requestedAction"] },
+    options?: { a2ui?: ChatMessage["a2ui"]; authorizeResumeShare?: boolean; harvestedProjectsOverride?: HarvestedProjectEvidence[]; clarificationReply?: boolean; clarificationReplyTo?: string; replyRetry?: boolean; partialReplyId?: string; interviewBriefing?: ChatMessage["interviewBriefing"]; requestedAction?: ChatMessage["requestedAction"] },
   ) => Promise<boolean>;
   onOpenStrategyBriefing: (briefing: StrategyBriefingData) => void;
   onOpenRefactorPlan?: (plan: ResumeRefactorPlanViewData) => void;
   onNavigateToResume?: () => void;
   onSelectGuidePrompt: (prompt: string) => void;
   onStageDraft?: (text:string)=>boolean;
+  onSendFeedback?: (text:string)=>Promise<boolean>;
   onOpenJobSearch?: () => void;
   onRemoveReference: (index: number) => void;
   onRemoveAttachment: (index: number) => void;
@@ -121,9 +189,15 @@ export interface AgentCompanionThreadProps {
 
 interface CompanionMessageItemProps {
   message: ChatMessage;
+  adaptiveTurn?: ScopedAdaptiveTurn;
+  onCleanDraft?: (text: string) => boolean;
   renderProbe?:LiveReplyRender;
   previousMessage?: ChatMessage;
+  priorSurface?: ChatMessage;
   isCurrent: boolean;
+  isLatest: boolean;
+  onStageRepairDraft?: () => void;
+  repairCount?: number;
   isDark: boolean;
   t: UiTranslator;
   speech: ReturnType<typeof useAgentSpeech>;
@@ -149,6 +223,7 @@ interface CompanionMessageItemProps {
   onDismissResumeShareRequest?: (key: string) => void;
   onSendChat: AgentCompanionThreadProps["onSendChat"];
   onStageDraft?: (text:string)=>boolean;
+  onSendFeedback?: (text:string)=>Promise<boolean>;
   onOpenStrategyBriefing: (briefing: StrategyBriefingData) => void;
   onOpenRefactorPlan?: (plan: ResumeRefactorPlanViewData) => void;
   onNavigateToResume?: () => void;
@@ -165,9 +240,15 @@ interface CompanionMessageItemProps {
 
 const CompanionMessageItem = memo(function CompanionMessageItem({
   message,
+  adaptiveTurn,
+  onCleanDraft,
   renderProbe,
   previousMessage,
+  priorSurface,
   isCurrent,
+  isLatest,
+  onStageRepairDraft,
+  repairCount,
   isDark,
   t,
   speech,
@@ -193,6 +274,7 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
   onDismissResumeShareRequest,
   onSendChat,
   onStageDraft,
+  onSendFeedback,
   onOpenStrategyBriefing,
   onOpenRefactorPlan,
   onNavigateToResume,
@@ -207,23 +289,26 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
   rootScopeKey,
 }: CompanionMessageItemProps) {
   const trustedDocument = message.meta?.source === "agent-host" && message.meta.status === "ready" && Boolean(message.blocks?.length || message.documentFailure || message.documentOrder?.length);
-  const legacyCard = trustedDocument ? undefined : legacyAgentCardKind(message);
-  const partialRetry = isCurrent && !chatLoading && !recoveringReply && canRequestPartialReplyRepair(message, previousMessage)
-    ? (prompt: string) => void onSendChat(prompt) : undefined;
+  const legacyCard = trustedDocument || adaptiveTurn ? undefined : legacyAgentCardKind(message);
+  const adaptiveCopyId = "adaptive:" + message.id;
+  const repair = isLatest && isCurrent && !chatLoading && !recoveringReply && partialRepairPrompt(message, previousMessage);
+  const partialRetry = repair ? () => void onSendChat(repair, { replyRetry: true, partialReplyId: message.id }) : undefined;
   const { actions: baseActions, displayContent, clarificationReplyTo } = presentChatReply(message, isCurrent);
   const executionSummary = getMessageExecutionSummary(message.meta) ?? postRunSummary;
 
   return (
-    <article className={`agent-companion-chat-message ${message.role === "user" ? "is-user" : "is-assistant"}`}>
+    <article className={`agent-companion-chat-message ${message.role === "user" ? "is-user" : "is-assistant"}`}
+      data-adaptive-task={adaptiveTurn && !adaptiveTurn.attemptId ? adaptiveTurn.taskId : undefined}>
       {message.role === "user" ? (
         <>
           {message.content && (
             message.submittedA2ui || message.content === "A2UI" ? (
               <p className="bm-a2ui-user-pill">✓ {t("已提交交互选择", "Submitted interactive choice")}</p>
             ) : (
-              <p className="agent-companion-chat-user-text">{message.content}</p>
+              <AdaptiveUserText content={message.content}/>
             )
           )}
+          {repairCount && <small>{t(`${repairCount} 次补齐记录`, `${repairCount} repair attempts`)}</small>}
           {message.attachments?.length ? (
             <div className="agent-companion-chat-sent-images">
               {message.attachments.map((attachment, index) => (
@@ -253,16 +338,22 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
               <Bot size={12} aria-hidden="true" />
               <span>{t("Agent 伴侣", "Agent Companion")}</span>
             </div>
-            <AgentSpeechControl message={message} speech={speech} />
+            {adaptiveTurn && !adaptiveTurn.attemptId && message.content && (
+              <button type="button" className="agent-speech-button" aria-label={t("复制回复", "Copy reply")}
+                onClick={() => onCopyAction(message.content, adaptiveCopyId)}>
+                {copiedActionId === adaptiveCopyId ? <Check size={13}/> : <Copy size={13}/>}
+              </button>
+            )}
+            {!adaptiveTurn?.attemptId && <AgentSpeechControl message={message} speech={speech} />}
           </div>
-          <ChatReplyStatus
+          {!adaptiveTurn?.attemptId && <ChatReplyStatus
             message={message}
             previous={previousMessage}
             hideMissingMeta
             isDark={isDark}
             pending={chatLoading || recoveringReply}
             onRetry={isCurrent ? request => void onSendChat(request.content, { replyRetry: true, interviewBriefing: request.interviewBriefing, requestedAction: request.requestedAction }) : undefined}
-          />
+          />}
           {executionSummary && (
             <AgentExecutionVisualizer
               variant="compact"
@@ -274,7 +365,22 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
               isDark={isDark}
             />
           )}
-          {legacyCard ? (
+          {adaptiveTurn ? (
+            <>
+              {!adaptiveTurn.attemptId && <AdaptiveRevisions message={message} prior={priorSurface}
+                sourceRequest={previousMessage?.role === "user" ? previousMessage.content : undefined}/>}
+              <AdaptiveReplyBody turn={adaptiveTurn} isDark={isDark}
+                sourceRequest={previousMessage?.role === "user" ? previousMessage.content : undefined}
+                onSendFeedback={isCurrent && !chatLoading && !recoveringReply && !shareResumeContext ? onSendFeedback : undefined}
+                onStageDraft={isCurrent && !chatLoading && !recoveringReply ? onStageDraft : undefined}
+                onCleanDraft={isCurrent && !chatLoading && !recoveringReply ? onCleanDraft : undefined} />
+              {message.meta?.completeness === "partial" && (
+                <p role="status" className="mt-2 text-xs text-[var(--ui-text-secondary)]">
+                  {t("部分交互未能交付，已保留可用内容。", "Some interactions were unavailable. The rest of the reply is still here.")}
+                </p>
+              )}
+            </>
+          ) : legacyCard ? (
             <LegacyAgentCardOutput
               kind={legacyCard}
               source={message.content}
@@ -373,6 +479,11 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
             if (isTypingThisReply || effectiveActions.length === 0) return null;
             return (
               <div className="mt-2">
+                {onStageRepairDraft && isCurrent && isLatest && !chatLoading && !recoveringReply && (
+                  <button type="button" className="agent-continue-reply agent-repair-new-draft" onClick={onStageRepairDraft}>
+                    {t("用原问题新建草稿", "Draft the original question in a new chat")}
+                  </button>
+                )}
                 <AgentReplyActionsCard
                   taskId={message.meta?.taskId}
                   msgId={message.id}
@@ -435,6 +546,9 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
   onShareResumeContextChange,
   hasResumeBundle,
   freeDialogue = false,
+  practiceVisible = true,
+  onStagePracticeInCleanChat,
+  onStageRepairDraft,
   proactiveIntake,
   proactiveSubmittedSummary,
   auditDecisions,
@@ -468,6 +582,7 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
   onDismissResumeShareRequest,
   onSendChat,
   onStageDraft,
+  onSendFeedback,
   onOpenStrategyBriefing,
   onOpenRefactorPlan,
   onNavigateToResume,
@@ -521,9 +636,24 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
     return undefined;
   })();
 
-  let latestUserId:string|undefined;
-  for(let index=chatMessages.length-1;index>=0;index--){if(chatMessages[index]?.role==="user"){latestUserId=chatMessages[index]!.id;break;}}
+  const latestUser = useMemo(() => {
+    for (let i = chatMessages.length - 1; i >= 0; i--) {
+      if (chatMessages[i]?.role === "user") return chatMessages[i];
+    }
+  }, [chatMessages]);
+  const latestUserId = latestUser?.id;
   const finalMessage=chatMessages.at(-1);
+  const repairCounts = useMemo(() => repairDisplayCounts(chatMessages), [chatMessages]);
+  const generation = useSyncExternalStore(subscribeIdentityChange, identityGenerationSnapshot, identityGenerationSnapshot);
+  const boundGeneration = useRef(generation).current;
+  const active = practiceVisible && generation === boundGeneration && Boolean(currentPrincipal()?.id && rootScopeKey);
+  const pending = active && chatLoading && !recoveringReply && finalMessage && liveExecutionState
+    ? previewTurn(finalMessage, liveExecutionState, liveTaskProgress, generation, shareResumeContext) : undefined;
+  // This row exists only in the render list. It never enters history, copy,
+  // speech, replay, or a subsequent prompt as an assistant response.
+  const pendingRow: ChatMessage | undefined = pending
+    ? { role: "assistant", id: "preview:" + pending.userId, content: "" } : undefined;
+  const rows = pendingRow ? [...visible, pendingRow] : visible;
   const finalProgramReply=finalMessage?.role==="assistant"&&finalMessage.meta?.source==="agent-host"&&finalMessage.meta.status==="ready"&&
     finalMessage.meta.taskId&&!finalMessage.meta.localInvestigation?{taskId:finalMessage.meta.taskId,replyId:finalMessage.id}:undefined;
   return (
@@ -573,13 +703,32 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
             {t(`查看更早的消息（剩余 ${start} 条）`, `Show earlier messages (${start} remaining)`)}
           </button>
         )}
-        {visible.map((message, index) => (
-          <CompanionMessageItem
-            key={message.id}
+        {rows.map((message, index) => {
+          const repairCount = repairCounts.get(start + index);
+          if (repairCount === 0) return null;
+          const previous = chatMessages[start + index - 1];
+          const turn = message === pendingRow ? pending
+            : active && message.role === "assistant" && message.adaptive?.length && message.meta?.source === "agent-host"
+              && message.meta.status === "ready" && !message.meta.localInvestigation && message.meta.taskId
+              && message.meta.completeness !== "truncated" && message.meta.completeness !== "empty"
+              ? { userId: previous?.role === "user" ? previous.id : message.id,
+                taskId: message.meta.taskId, slots: committedSlots(message.adaptive, message.documentFailure?.rejected) }
+              : undefined;
+          // This identity also scopes the first-party editor across history
+          // navigation. Keep reply text and provider settings out of it.
+          const scoped = turn && { ...turn, identity: [generation, rootScopeKey ?? "", speech.scope, turn.taskId, turn.userId] };
+          return <CompanionMessageItem
+            key={scoped ? JSON.stringify(scoped.identity) : message.id}
             message={message}
+            adaptiveTurn={scoped}
+            onCleanDraft={finalMessage === message ? onStagePracticeInCleanChat : undefined}
             renderProbe={replyRenderForMessage(message,liveReplyAttachment,rootScopeKey??"",message.id===lastAssistantId&&!recoveringReply)}
-            previousMessage={chatMessages[start + index - 1]}
+            previousMessage={previous}
+            priorSurface={scoped && index>=2 ? rows[index-2] : undefined}
             isCurrent={message.id === lastAssistantId}
+            isLatest={message === finalMessage}
+            onStageRepairDraft={message === finalMessage && active ? onStageRepairDraft : undefined}
+            repairCount={repairCount}
             isDark={isDark}
             t={t}
             speech={speech}
@@ -605,6 +754,7 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
             onDismissResumeShareRequest={onDismissResumeShareRequest}
             onSendChat={onSendChat}
             onStageDraft={chatMessages.at(-1)?.id===message.id?onStageDraft:undefined}
+            onSendFeedback={chatMessages.at(-1)?.id===message.id?onSendFeedback:undefined}
             onOpenStrategyBriefing={onOpenStrategyBriefing}
             onOpenRefactorPlan={onOpenRefactorPlan}
             onNavigateToResume={onNavigateToResume}
@@ -617,8 +767,8 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
             onStartNewThread={onStartNewThread}
             onOpenBudget={onOpenBudget}
             rootScopeKey={rootScopeKey}
-          />
-        ))}
+          />;
+        })}
         {!chatMessages.length && !chatLoading && !proactiveIntake && (
           <div className="agent-companion-chat-empty">
             <div className="agent-companion-greeting-head" data-testid="agent-companion-greeting">
@@ -638,6 +788,9 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
                     ? t("可直接提问、引用简历原文，或先做免费初诊。", "Ask directly, quote resume lines, or run a free checkup.")
                     : t("可直接提问，或从简历中引用内容开始对话。", "Ask a question or quote resume text to get started.")}
             </small>
+            {active && freeDialogue && <Suspense fallback={null}>
+              <GrowthGoalPicker onStageDraft={onStageDraft}/>
+            </Suspense>}
             <div className="agent-companion-chat-guides" aria-label={t("引导对话", "Guided conversation")}>
               {CHAT_GUIDES.map((guide) => {
                 const GuideIcon =

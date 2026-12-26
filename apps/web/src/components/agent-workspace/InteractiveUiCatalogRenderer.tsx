@@ -672,7 +672,7 @@ function NativeNumericMetric({ props, size, tone, allowMotion }: { props: Record
 function renderInteractiveNode(
   node: InteractiveUiNode,
   key: number,
-  onDispatch: (cbId: string, payload?: unknown, expectedSourceRevision?: number, sliderOrigin?: string) => Promise<InteractiveUiActionReceipt> | undefined,
+  onDispatch: (cbId: string, payload?: unknown, expectedSourceRevision?: number, sliderOrigin?: string, interaction?: CatalogInteraction) => Promise<InteractiveUiActionReceipt> | undefined,
   disabled: boolean,
   reducedMotion: boolean,
   highlightNeedle?: string,
@@ -920,7 +920,7 @@ function renderInteractiveNode(
           data-variant={variant}
           data-size={size}
           disabled={btnDisabled}
-          onClick={() => { if (cbId && !btnDisabled) onDispatch(cbId); }}
+          onClick={() => { if (cbId && !btnDisabled) onDispatch(cbId, undefined, undefined, undefined, { button: label }); }}
         >
           {label || renderKids()}
         </button>
@@ -1055,7 +1055,7 @@ function renderInteractiveNode(
       if (inputType === "text") {
         return <InteractiveTextEditor key={key} label={label} value={value} placeholder={placeholder}
           disabled={isDisabled} stageBlocked={stageBlocked}
-          onChange={text => { if (cbId) onDispatch(cbId, text); }} />;
+          onChange={text => { if (cbId) onDispatch(cbId, text, undefined, undefined, "entry"); }} />;
       }
       return (
         <label key={key} className="bm-iui-field">
@@ -1068,7 +1068,7 @@ function renderInteractiveNode(
             disabled={isDisabled}
             onChange={(e) => {
               if (!cbId || isDisabled) return;
-              onDispatch(cbId, Number(e.currentTarget.value));
+              onDispatch(cbId, Number(e.currentTarget.value), undefined, undefined, "entry");
             }}
           />
         </label>
@@ -1084,7 +1084,7 @@ function renderInteractiveNode(
       const isDisabled = disabled || asBool(p.disabled) || !cbId;
       return <InteractiveTextEditor key={key} label={label} value={value} placeholder={placeholder} rows={rows}
         disabled={isDisabled} stageBlocked={stageBlocked}
-        onChange={text => { if (cbId) onDispatch(cbId, text); }} />;
+        onChange={text => { if (cbId) onDispatch(cbId, text, undefined, undefined, "entry"); }} />;
     }
 
     case "Select": {
@@ -1150,7 +1150,12 @@ function renderInteractiveNode(
 
 // ── Public Inline Surface Component (Rendered inside AgentMarkdownRenderer) ──
 
+// Optional host observation of accepted actions. Neither callback IDs, input
+// payloads, guest state nor program source are supplied to the observer.
+export type CatalogInteraction = "entry" | { button: string };
 export interface InteractiveUiFenceBlockProps {
+  onReadyChange?: (ready: boolean) => void;
+  onInteraction?: (receipt: Promise<InteractiveUiActionReceipt>, interaction?: CatalogInteraction) => void;
   blockIndex: number;
   isDark: boolean;
   interactiveDisabled?: boolean;
@@ -1169,6 +1174,8 @@ export const InteractiveUiFenceBlock = memo(function InteractiveUiFenceBlock({
   metricMotionApproved = false,
   closed,
   onStageDraft,
+  onInteraction,
+  onReadyChange,
 }: InteractiveUiFenceBlockProps) {
   const { t } = useUiPreferences();
   const reducedMotion = useReducedMotion();
@@ -1181,6 +1188,8 @@ export const InteractiveUiFenceBlock = memo(function InteractiveUiFenceBlock({
     () => FALLBACK_LOADING_VIEW,
   );
 
+  const ready = closed && !interactiveDisabled && view.status === "ready" && Boolean(view.tree);
+  useEffect(() => { onReadyChange?.(ready); }, [onReadyChange, ready]);
   const stageBlocked = useSyncExternalStore(
     useCallback((cb) => (controller ? controller.subscribe(cb) : () => {}), [controller]),
     () => controller?.isStageBlocked() ?? true,
@@ -1199,11 +1208,13 @@ export const InteractiveUiFenceBlock = memo(function InteractiveUiFenceBlock({
   }, [controller, onStageDraft]);
 
   const handleDispatch = useCallback(
-    (callbackId: string, payload?: unknown, expectedSourceRevision?: number, sliderOrigin?: string) => {
+    (callbackId: string, payload?: unknown, expectedSourceRevision?: number, sliderOrigin?: string, interaction?: CatalogInteraction) => {
       if (!controller || interactiveDisabled) return;
-      return controller.dispatch({ blockIndex, callbackId, payload, sliderOrigin }, expectedSourceRevision);
+      const receipt = controller.dispatch({ blockIndex, callbackId, payload, sliderOrigin }, expectedSourceRevision);
+      onInteraction?.(receipt, interaction);
+      return receipt;
     },
-    [controller, blockIndex, interactiveDisabled],
+    [controller, blockIndex, interactiveDisabled, onInteraction],
   );
 
   if (!controller) return null;

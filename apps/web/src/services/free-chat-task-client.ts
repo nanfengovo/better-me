@@ -24,9 +24,17 @@ const investigationIssues: Record<string, string> = {
 };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-/** The interruption answer is text plus the validated composer preference.
- * Never attach unrelated source references, images, actions or model metadata. */
-const isInterruptAnswerMessage=(message:object)=>Object.keys(message).every(key=>["id","role","content","createdAt","uiMode"].includes(key));
+/** Never attach unrelated references, images, actions or model metadata.
+ * An optional property whose value is undefined is absent from the JSON wire. */
+const isInterruptAnswerMessage = (message: object) => Object.entries(message).every(([key, value]) =>
+  value === undefined || ["id", "role", "content", "createdAt", "uiMode", "adaptiveUi"].includes(key));
+
+/** The strict AG-UI continuation endpoint can be older than a hot-reloaded
+ * composer. Its text answer needs no adaptive-view capability. Ordinary
+ * /answer messages keep it. Do not probe support by resubmitting a POST. */
+function interruptAnswer({ id, role, content, createdAt, uiMode }: z.infer<typeof ChatMessageSchema>) {
+  return { id, role, content, ...(createdAt !== undefined ? { createdAt } : {}), ...(uiMode ? { uiMode } : {}) };
+}
 function latestUserMessageId(task: FreeChatTask) {
   const messages = task.conversation.messages;
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -600,44 +608,46 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       const projection = freeChatAgUiProjection(task);
       const share = !context?.investigation && contextChanged && projection.resumeShare && (context?.resumeEditContext || context?.resumeSummary || !context)
         && isInterruptAnswerMessage(latest);
-      if ((params.clarificationReplyTo || share) && !duplicate) {
-        const pending = params.clarificationReplyTo ? projection.clarification : projection.resumeShare;
-        if (!pending || pending.messageId !== (params.clarificationReplyTo ?? messages.at(-2)?.id)) {
-          throw new FreeChatTaskError(issueText.task_revision_conflict!, "task_revision_conflict", task.id);
-        }
-        task = await resolveInterrupt(task.id, {
-          threadId: task.id, runId: crypto.randomUUID(), protocolVersion: "1.0", messages: [], forwardedProps,
-          resume: [{
-            interruptId: taskAgUiInterruptId(task), status: "resolved",
-            payload: { type: params.clarificationReplyTo ? "clarification_answer" : "resume_share_answer", replyId: pending.messageId, message: latest },
-          }],
-        }, params.signal);
-      } else {
-        const submittedTaskId = task.id;
-        try {
+      const submittedTaskId = task.id;
+      const interrupt = Boolean((params.clarificationReplyTo || share) && !duplicate);
+      try {
+        if (interrupt) {
+          const pending = params.clarificationReplyTo ? projection.clarification : projection.resumeShare;
+          if (!pending || pending.messageId !== (params.clarificationReplyTo ?? messages.at(-2)?.id)) {
+            throw new FreeChatTaskError(issueText.task_revision_conflict!, "task_revision_conflict", task.id);
+          }
+          task = await resolveInterrupt(task.id, {
+            threadId: task.id, runId: crypto.randomUUID(), protocolVersion: "1.0", messages: [], forwardedProps,
+            resume: [{
+              interruptId: taskAgUiInterruptId(task), status: "resolved",
+              payload: { type: params.clarificationReplyTo ? "clarification_answer" : "resume_share_answer", replyId: pending.messageId, message: interruptAnswer(latest) },
+            }],
+          }, params.signal);
+        } else {
           task = await read(submittedTaskId, params.signal, {
             ...forwardedProps, ...(!duplicate ? { message: latest } : {}),
           }, duplicate ? "/start" : "/answer");
           measureNewSend = !source && !context?.investigation && !params.responseContract &&
             !task.replay && !wasStoppedTurn && (!duplicate || createdHere);
-        } catch (error) {
-          if (params.signal?.aborted || !(error instanceof FreeChatTaskError) ||
-              !["outcome_unknown","host_stopped"].includes(error.code)) throw error;
-          // A lost start/answer receipt can still have been accepted. GET
-          // only; never issue another POST. A ready/previous turn cannot
-          // establish the requested operation was accepted.
-          let recovered: FreeChatTask | undefined;
-          try { recovered = await read(submittedTaskId, params.signal); }
-          catch (readError) {
-            if (params.signal?.aborted || readError instanceof IdentityBoundaryError) throw readError;
-          }
-          lease.assert();
-          if (!recovered || recovered.status === "ready" || latestUserMessageId(recovered) !== latest.id ||
-              recovered.workspaceKey !== params.workspaceKey || recovered.rootScopeKey !== params.rootScopeKey) {
-            throw new FreeChatTaskError("原任务派送回执尚未核对，未重复派送。请同步或暂停原任务。", "task_observation_lost", submittedTaskId);
-          }
-          task = recovered;
         }
+      } catch (error) {
+        if (params.signal?.aborted || !(error instanceof FreeChatTaskError) ||
+            !["outcome_unknown","host_stopped"].includes(error.code) &&
+            !(interrupt && ["invalid_response","task_request_failed"].includes(error.code))) throw error;
+        // A lost start, answer or AG-UI receipt can still have been accepted. GET
+        // only; never issue another POST. A ready/previous turn cannot
+        // establish the requested operation was accepted.
+        let recovered: FreeChatTask | undefined;
+        try { recovered = await read(submittedTaskId, params.signal); }
+        catch (readError) {
+          if (params.signal?.aborted || readError instanceof IdentityBoundaryError) throw readError;
+        }
+        lease.assert();
+        if (!recovered || recovered.status === "ready" || latestUserMessageId(recovered) !== latest.id ||
+            recovered.workspaceKey !== params.workspaceKey || recovered.rootScopeKey !== params.rootScopeKey) {
+          throw new FreeChatTaskError("原任务派送回执尚未核对，未重复派送。请同步或暂停原任务。", "task_observation_lost", submittedTaskId);
+        }
+        task = recovered;
       }
       reportFinalReceipt(task);
       params.onTask?.(task);

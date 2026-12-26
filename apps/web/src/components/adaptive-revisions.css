@@ -1,0 +1,34 @@
+.bm-adaptive-note details {
+  margin-top: .5rem;
+  font-size: .82em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.bm-adaptive-note summary { cursor: pointer; }
+.bm-adaptive-note code {
+  display: block;
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin-top: .5rem;
+}
+.bm-adaptive-revise, .bm-adaptive-revise button {
+  display: flex;
+  align-items: center;
+  gap: .38rem;
+  flex-wrap: wrap;
+  color: var(--ui-text-secondary);
+  font-size: .82rem;
+}
+.bm-adaptive-revise {
+  margin-bottom: .6rem;
+  border-bottom: 1px solid var(--ui-border);
+  padding-bottom: .35rem;
+}
+.bm-adaptive-revise button {
+  margin-inline-start: auto;
+  color: var(--ui-accent);
+  padding: .36rem;
+  cursor: pointer;
+}
+.bm-adaptive-revise button:hover { text-decoration: underline; }

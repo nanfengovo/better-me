@@ -13,7 +13,7 @@ function activityLabel(stage: TaskAgUiProjection["chatStage"], t: UiTranslator):
     case "accepted": return t("Agent Host 已接收请求", "Agent Host accepted the request");
     case "resumed": return t("原任务已恢复", "Saved task resumed");
     case "generating": return t("模型正在生成回复", "Model is generating a reply");
-    case "validating": return t("正在校验回复", "Validating the reply");
+    case "validating": return t("正在检查回复格式与权限", "Checking reply format and permissions");
     case "skills": return t("正在加载所选技能", "Loading selected skills");
     case "retry": return t("回复校验未通过，准备重试", "Reply validation failed. Preparing to retry.");
     case "stopped": return t("本次执行已停止", "Execution stopped");
@@ -96,7 +96,7 @@ function RunTimeline({ taskId, activity, replyAt, live, t }: {
         : step.stage === "stopped" ? stopLabel(step.reason, t)
         : step.stage === "generating" ? modelCallLabel(step, t)
         : step.assessment ? assessmentLabel(step, t)
-        : step.stage === "validating" ? t("校验回复", "Validate reply")
+        : step.stage === "validating" ? t("检查回复格式与权限", "Check reply format and permissions")
         : step.stage === "retry" ? t("校验失败，准备自动重试", "Validation failed. Preparing to retry automatically.")
         : activityLabel(step.stage, t));
       const current = live && step === rows.at(-1);
@@ -111,14 +111,20 @@ function RunTimeline({ taskId, activity, replyAt, live, t }: {
   </ol>;
 }
 
-function RunOutcome({ trace, actions = [], t }: {
+function RunOutcome({ trace, actions = [], adaptive = [], t }: {
+  adaptive?: ChatMessage["adaptive"];
   trace: ConversationRunTrace;
   actions: ChatMessage["actions"];
   t: UiTranslator;
 }) {
   // Earlier offers may have led to a rejected or interrupted attempt.
   const catalog = trace.activity?.filter(step => step.stage === "generating" && step.skillCatalog).at(-1)?.skillCatalog;
-  if (!catalog) return null;
+  const controls = adaptive.filter(block=>block.type!=="text").length;
+  if (controls) return <div className="agent-companion-run-usage">
+    <span>{t(`交互组件 ${controls} 个`, `Interactive components: ${controls}`)}</span>
+    {adaptive.some(block=>block.type==="app") && <span>{t("沙箱微应用","Sandbox app")}</span>}
+  </div>;
+  if (!catalog && !adaptive.length) return null;
   const direct = catalog === "offered" && !trace.activity?.some(step => step.skills?.length || step.delivery || step.assessment);
   const choices = actions.flatMap(card => card.type === "clarification_bundle" ? card.questions ?? [] : [])
     .filter(question => question.options?.length).length;
@@ -282,7 +288,7 @@ export function CompanionRunTrace({ message, readTrace, tools, t, historical }: 
         {trace.modelAt && <li><span>{t("调用模型", "Model called")}</span><time dateTime={trace.modelAt}>{time(trace.modelAt)}</time></li>}
         <li><span>{t("回复就绪", "Reply ready")}</span><time dateTime={trace.replyAt}>{time(trace.replyAt)}</time></li>
       </ol>}
-      <RunOutcome trace={trace} actions={message.actions} t={t} />
+      <RunOutcome trace={trace} actions={message.actions} adaptive={message.adaptive} t={t} />
       {taskId && <div className="bm-chat-inspect-links">
         <RunLauncher taskId={taskId} sequence={latest} placement="context" tab="context" label={t("上下文", "Context")}/>
         <RunLauncher taskId={taskId} sequence={latest} placement="context" tab="workflow" label={t("工作流", "Workflow")}/>

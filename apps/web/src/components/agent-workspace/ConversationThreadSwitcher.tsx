@@ -26,6 +26,27 @@ export interface ConversationThreadSwitcherProps {
   t: UiTranslator;
 }
 
+// Only the index can pair a local snapshot with a Host task by lineage.
+// Protected and failed Host projections cannot restore the local transcript.
+function localOriginal(row: AccountThreadRow) {
+  const { local, remote } = row;
+  if (!remote || remote.source === "legacy") return local;
+  if (!remote.identityVerified || row.conflict || remote.conflict || remote.status === "revoked") return;
+  if (remote.restricted || ["failed", "interrupted", "paused", "budget_exhausted"].includes(remote.status ?? "")) return local;
+}
+
+function historyLabel(row: AccountThreadRow, local: ChatThreadSnapshot | undefined, t: UiTranslator) {
+  if (local && !local.messages.length && local.inputMessage) return t("草稿 · 本机", "Draft · local");
+  if (local || !row.remote) {
+    const count = local?.messages.length ?? row.messageCount;
+    return t(`${count} 条 · 本机`, `${count} msgs · local`);
+  }
+  if (row.remote.restricted) return t("受保护 · 仅目录", "Protected · directory only");
+  const status = row.conflict ? t("待核对", "check needed")
+    : row.remote.status === "awaiting_answer" ? t("账号记录", "account") : t("只读", "read-only");
+  return t(`${row.messageCount} 条 · ${status}`, `${row.messageCount} msgs · ${status}`);
+}
+
 export const ConversationThreadSwitcher = memo(function ConversationThreadSwitcher({
   threads,
   activeThreadId,
@@ -178,8 +199,9 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
             {disabled&&<p className="w-full text-[10px]">{t("原任务仍在执行或待核对，可查看目录；暂不切换本地会话。","Current turn is running or pending verification. Browse the directory without switching local chats.")}</p>}
           </div>}
           <div className="max-h-56 overflow-y-auto space-y-1">
-            {rows.map((item:AccountThreadRow) => (
-              <div
+            {rows.map((item: AccountThreadRow) => {
+              const local = disabled ? undefined : localOriginal(item);
+              return <div
                 key={item.key}
                 className={`flex items-center justify-between gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] transition-colors ${
                   isDark
@@ -192,15 +214,14 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
                   data-testid={`thread-history-item-${item.id}`}
                   disabled={disabled&&!item.remote}
                   onClick={() => {
-                    if(item.remote&&onSelectAccountThread&&!(item.local&&item.remote.source==="legacy")){setOpen(false);onSelectAccountThread(item);}
-                    else if(!disabled){setOpen(false);onSelectThread(item.id);}
+                    setOpen(false);
+                    if (local) onSelectThread(local.id);
+                    else if (item.remote) onSelectAccountThread?.(item);
                   }}
                   className="min-w-0 flex-1 text-left cursor-pointer"
                 >
                   <div className="truncate font-medium">{item.title}</div>
-                  <div className="text-[10px] opacity-65">
-                    {item.remote?.restricted?t("受保护 · 仅目录","Protected · directory only"):item.remote?t(`${item.messageCount} 条 · ${item.conflict?"待核对":"账号记录"}`,`${item.messageCount} msgs · ${item.conflict?"check needed":"account"}`):t(`${item.messageCount} 条 · 本机`, `${item.messageCount} msgs · local`)}
-                  </div>
+                  <div className="text-[10px] opacity-65">{historyLabel(item, local, t)}</div>
                 </button>
                 {item.local&&onDeleteThread&&!disabled && (
                   <button
@@ -212,8 +233,8 @@ export const ConversationThreadSwitcher = memo(function ConversationThreadSwitch
                     <Trash2 size={11} aria-hidden="true" />
                   </button>
                 )}
-              </div>
-            ))}
+              </div>;
+            })}
           </div>
         </div>
       )}

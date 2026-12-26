@@ -343,6 +343,9 @@ export function applyExecutionEvent(
   state: AgentExecutionState,
   event: AgentExecutionEvent,
 ): AgentExecutionState {
+  if (event.type === "reply_block_progress" && event.adaptiveType &&
+    (!event.taskId || !event.adaptiveUserId || (state.taskId && state.taskId !== event.taskId) ||
+      ["completed", "failed", "cancelled"].includes(state.phase))) return state;
   if(event.type==="offline_html_preview"){
     const transport=boundOfflineHtmlPreviewEvent(event);
     if(!transport||state.previewPrincipalId!==transport.ownerId||state.previewIdentityGeneration!==transport.generation||

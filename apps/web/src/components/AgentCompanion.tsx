@@ -40,6 +40,7 @@ import { importAccountConversationBatch,readAccountConversationProjection } from
 import { mapFreeChatTaskMessages } from "./agent-workspace/companion-helpers";
 import { AgentRunDraftNotice, observedExecutionSignals } from "./agent-workspace/AgentRunDraftNotice";
 import { AgentFollowupQueueCard, SaveFollowupButton } from "./agent-workspace/AgentFollowupQueueCard";
+import { originalRepairDraft } from "../lib/partial-reply-repair";
 import { AgentCompanionThread } from "./agent-workspace/AgentCompanionThread";
 import { ChatQuoteSelection } from "./agent-workspace/ChatQuoteSelection";
 import { ChatAnnotations } from "./agent-workspace/ChatAnnotations";
@@ -148,7 +149,8 @@ function AgentCompanionSession({
   const hideSidebar = sidebar?.hide;
   const [localOpen, setLocalOpen] = useState(false);
   const open = sidebar ? sidebar.open && sidebar.tab === "conversation" && sidebar.conversation === "companion" : localOpen;
-  const speech = useAgentSpeech(`companion:${privateKey(workspaceKey)}`, open);
+  const speechScope = `companion:${privateKey(workspaceKey)}:${recovery.value.activeThreadId ?? "legacy"}`;
+  const speech = useAgentSpeech(speechScope, open);
   const setOpen = useCallback(
     (next: boolean) => {
       if (showSidebar && hideSidebar) {
@@ -189,7 +191,7 @@ function AgentCompanionSession({
   const [prompt, setPrompt] = useRecoveryField(recovery, "prompt");
   const imageCapability = getModelImageCapability(llmConfig);
   const [chatMessages, setChatMessages] = useRecoveryField(recovery, "messages");
-  const autoSpeech = useSessionAutoSpeech(chatMessages, speech, open, workspaceKey);
+  const autoSpeech = useSessionAutoSpeech(chatMessages, speech, open, speechScope);
   const { draft: chatDraft, pendingAction } = recovery.value;
   const setRecovery = recovery.set;
   const setChatDraft = useCallback((change: SetStateAction<string>, action?: ChatMessage["requestedAction"]) => {
@@ -263,8 +265,8 @@ function AgentCompanionSession({
       let draft = "";
       const result = recovery.reconcile((local, saved) => {
         const next = reconcileCompanionNewThread(local, saved, options);
-        draft = next.draft;
-        return next;
+        draft = options.initialDraft ?? next.draft;
+        return { ...next, draft };
       });
       return result.ok ? { ok: true, draft } : result;
     },
@@ -325,7 +327,7 @@ function AgentCompanionSession({
   const retryResumeReading = taskGuidance?.code === "local_chat_context_limit" && taskGuidance.actions.includes("resume_task");
   const sendComposer = () => {
     if (chatLoading || taskRecoveryBusy || readingChatAttachments || agentStorageAlert) return;
-    if (!session.investigation.selected.length && (taskGuidance?.code === "model_output_incomplete" || taskGuidance?.code === "decision_repair_exhausted"
+    if (!taskGuidance?.cardOnly && !session.investigation.selected.length && (taskGuidance?.code === "model_output_incomplete" || taskGuidance?.code === "decision_repair_exhausted"
         || retryResumeReading) && taskGuidance.taskId
         && chatDraft.trim() && !chatAttachments.length && !chatReferences.length) {
       void retrySavedTurn(taskGuidance.taskId, chatDraft);
@@ -336,6 +338,10 @@ function AgentCompanionSession({
 
   const companionVoice = useCompanionVoiceInput({
     active: open,
+    speech, autoSpeech, busy: chatLoading, scope: speechScope,
+    canSend: !chatDraft.trim() && !pendingAction && !chatReferences.length && !chatAttachments.length
+      && !session.investigation.selected.length && !taskRecoveryBusy && !recoveringReply && !taskGuidance,
+    onSend: (text: string) => handleSendChat(text),
     disabled: chatLoading || readingChatAttachments || Boolean(agentStorageAlert),
     onInsert: (text) => {
       setChatDraft((current) => (current.trim() ? `${current.trimEnd()}\n${text}` : text));
@@ -480,13 +486,29 @@ function AgentCompanionSession({
     return chatAutoScrollRef.current;
   }, []);
 
+  const canStagePractice = !chatDraft.trim() && !pendingAction && !chatAttachments.length && !chatReferences.length
+    && !session.shareAgentMemory && !session.mountedProjects.length && !session.investigation.selected.length
+    && !taskRecoveryBusy && !agentStorageAlert && !taskGuidance;
+  const canStageEditorDraft = canStagePractice && !session.shareResumeContext;
+  const canSendFeedback = open && canStageEditorDraft && !chatLoading && !readingChatAttachments
+    && !recoveringReply && !session.followupQueue.entry && interactiveUiMode !== "text";
+  const feedbackReply = canSendFeedback ? chatMessages.at(-1)?.id : undefined;
+  const repairGeneration = identityGenerationSnapshot();
+  const repairSource = useMemo(() => originalRepairDraft(chatMessages), [chatMessages]);
+  const repairDraft = open && !chatLoading && !readingChatAttachments && !recoveringReply && !taskRecoveryBusy &&
+    !agentStorageAlert && !session.shareAgentMemory && !session.mountedProjects.length && !session.investigation.selected.length &&
+    !session.followupQueue.entry && !recovery.value.pending && repairSource &&
+    (!taskProgress || taskProgress.taskId === repairSource.taskId) &&
+    (!taskGuidance?.taskId || taskGuidance.taskId === repairSource.taskId) &&
+    (!recovery.value.activeThreadId?.startsWith("replay:") || recovery.value.activeThreadId.startsWith("replay:" + repairSource.taskId + ":"))
+      ? repairSource : undefined;
   const threadHandlersRef = useRef({
     session,
     handleSendChat,
     handleStartNewChat,
     setOpen,
     setChatDraft,
-    canStageEditorDraft:!chatDraft.trim()&&!pendingAction&&!chatAttachments.length&&!chatReferences.length&&!session.shareResumeContext&&!session.shareAgentMemory&&!session.mountedProjects.length&&!session.investigation.selected.length&&!taskRecoveryBusy&&!agentStorageAlert&&!taskGuidance,
+    canStageEditorDraft, canStagePractice, feedbackReply, repairDraft,
     setChatReferences,
     setChatAttachments,
     onNavigateToResume,
@@ -498,7 +520,7 @@ function AgentCompanionSession({
     handleStartNewChat,
     setOpen,
     setChatDraft,
-    canStageEditorDraft:!chatDraft.trim()&&!pendingAction&&!chatAttachments.length&&!chatReferences.length&&!session.shareResumeContext&&!session.shareAgentMemory&&!session.mountedProjects.length&&!session.investigation.selected.length&&!taskRecoveryBusy&&!agentStorageAlert&&!taskGuidance,
+    canStageEditorDraft, canStagePractice, feedbackReply, repairDraft,
     setChatReferences,
     setChatAttachments,
     onNavigateToResume,
@@ -544,6 +566,14 @@ function AgentCompanionSession({
     threadHandlersRef.current.setChatDraft((cur) => (cur.trim() ? `${cur.trim()}\n\n${suggestion}` : suggestion));
     chatComposerRef.current?.focus();
   }, []);
+  const handleSendFeedback = useCallback(async (text: string) => {
+    const current = threadHandlersRef.current;
+    if (!feedbackReply || feedbackReply !== current.feedbackReply || chatComposerRef.current?.value.trim()
+        || !text.includes("\n\n[UI feedback]\n")) return false;
+    current.feedbackReply = undefined;
+    try { return await current.handleSendChat(text); }
+    finally { if (threadHandlersRef.current === current) current.feedbackReply = feedbackReply; }
+  }, [feedbackReply]);
   const handleStageEditorDraft=useCallback((text:string)=>{
     const handlers=threadHandlersRef.current;
     // Existing draft, attachment, reference or active Resume sharing must
@@ -558,6 +588,29 @@ function AgentCompanionSession({
     composer.focus();
     return true;
   },[]);
+  // No caller supplies text here. Use the current verified question only,
+  // and archive the entire prior composer instead of carrying its contents.
+  const stageRepairDraft = useCallback(() => {
+    const current = threadHandlersRef.current;
+    if (!repairDraft || current.repairDraft !== repairDraft || repairGeneration !== identityGenerationSnapshot() ||
+        session.sessionRootScopeKey !== current.session.sessionRootScopeKey) return;
+    const synced = storageAndTasks.syncedTaskHistoryRef.current;
+    if (synced) {
+      const original = originalRepairDraft(synced.messages);
+      if (synced.taskId !== repairDraft.taskId || original?.replyId !== repairDraft.replyId ||
+          original.userId !== repairDraft.userId || original.text !== repairDraft.text) return;
+    }
+    current.repairDraft = undefined;
+    if (!current.handleStartNewChat(false, false, repairDraft.text)) current.repairDraft = repairDraft;
+  }, [repairDraft, repairGeneration, session.sessionRootScopeKey, storageAndTasks.syncedTaskHistoryRef]);
+  // Only the trusted practice panel can request this explicit, atomic handoff.
+  // Keep the generic model-authored editor guard unchanged.
+  const stagePracticeInCleanChat = useCallback((text: string) => {
+    const handlers = threadHandlersRef.current;
+    if (!text.trim() || !handlers.canStagePractice || !handlers.session.shareResumeContext
+        || chatComposerRef.current?.value.trim()) return false;
+    return handlers.handleStartNewChat(false, false, text) === true;
+  }, []);
   const handleOpenJobSearchCallback = useCallback(() => {
     threadHandlersRef.current.setOpen(false);
     threadHandlersRef.current.onOpenJobSearch?.();
@@ -571,11 +624,6 @@ function AgentCompanionSession({
     [],
   );
   const handleRetrySendStable = useCallback(() => void threadHandlersRef.current.handleSendChat(), []);
-  const handleStartNewThreadStable = useCallback(() => threadHandlersRef.current.handleStartNewChat(true), []);
-  const handleSelectThreadStable = useCallback(
-    (threadId: string) => threadHandlersRef.current.session.handleSelectThread(threadId),
-    [],
-  );
   const accountBaseScope=agent?.workspaceKey??workspaceKey;
   const accountDirectory=useAccountConversationDirectory(workspaceKey,accountBaseScope,open);
   const refreshAccountDirectory=accountDirectory.refresh;
@@ -606,6 +654,24 @@ function AgentCompanionSession({
   const accountScope=JSON.stringify([workspaceKey,accountBaseScope,identityGenerationSnapshot()]);
   const [accountPreview,setAccountPreview]=useState<{scope:string;preview:AccountConversationPreview;localId?:string}>();
   const accountRequest=useRef<AbortController|null>(null);
+  // A later selection supersedes both a read-only preview and any exact-task
+  // GET still in flight. Never let its late result reopen a previous thread.
+  const closeAccountPreview = useCallback(() => {
+    accountRequest.current?.abort();
+    accountRequest.current = null;
+    setAccountPreview(undefined);
+  }, []);
+  const handleStartNewThreadStable = useCallback(() => {
+    closeAccountPreview();
+    threadHandlersRef.current.handleStartNewChat(true);
+  }, [closeAccountPreview]);
+  const handleSelectThreadStable = useCallback((threadId: string) => {
+    closeAccountPreview();
+    const { session } = threadHandlersRef.current;
+    if (!session.handleSelectThread(threadId)) {
+      session.setChatNotice(t("本机会话暂时无法切换，请重新打开会话列表核对。", "Could not switch local conversations. Reopen the list to check the saved thread."));
+    }
+  }, [closeAccountPreview, t]);
   const legacyImportRequest=useRef<AbortController|null>(null);
   useEffect(()=>{setLegacyImportBusy(false);return()=>{legacyImportRequest.current?.abort();legacyImportRequest.current=null;};},[accountScope,open]);
   const unsyncedLegacy=eligibleImports.filter(candidate=>!(accountDirectory.directory?.deletedIds.includes(candidate.record.id))&&!accountDirectory.directory?.threads.some(remote=>remote.id===candidate.record.id&&remote.contentHash===candidate.contentHash));
@@ -638,14 +704,15 @@ function AgentCompanionSession({
       if(legacyImportRequest.current===controller){legacyImportRequest.current=null;setLegacyImportBusy(false);if(!controller.signal.aborted)void accountDirectory.refresh();}
     }
   };
-  const accountSelection=useRef({scope:accountScope,canSwitch:!chatLoading&&!taskRecoveryBusy&&!recoveringReply&&!readingChatAttachments&&!agentStorageAlert});
-  accountSelection.current={scope:accountScope,canSwitch:!chatLoading&&!taskRecoveryBusy&&!recoveringReply&&!readingChatAttachments&&!agentStorageAlert};
+  const canSwitchAccountThread = !chatLoading && !taskRecoveryBusy && !recoveringReply && !readingChatAttachments && !agentStorageAlert;
+  const accountSelection = useRef({ scope: accountScope, canSwitch: canSwitchAccountThread });
+  accountSelection.current = { scope: accountScope, canSwitch: canSwitchAccountThread };
   useEffect(()=>{if(!open)setAccountPreview(undefined);return()=>{accountRequest.current?.abort();accountRequest.current=null;};},[accountScope,open]);
   const handleSelectAccountThread=async(row:AccountThreadRow)=>{
     const entry=row.remote;const directory=accountDirectory.directory;
     if(!entry)return;
+    closeAccountPreview();
     if(!directory||accountDirectory.error){setAccountPreview({scope:accountScope,preview:{thread:entry,error:t("账号目录未核对，请重新同步。也可单独打开本机原记录。","Account directory not verified. Refresh or open the local original separately.")},localId:row.local?.id});return;}
-    if(accountRequest.current)return;
     const controller=new AbortController();accountRequest.current=controller;
     const lease=captureIdentityLease();const scope=accountScope;
     const alive=()=>!controller.signal.aborted&&accountSelection.current.scope===scope;
@@ -799,7 +866,7 @@ function AgentCompanionSession({
                         threads={recovery.value.threads ?? EMPTY_COMPANION_THREADS}
                         activeThreadId={recovery.value.activeThreadId}
                         currentMessages={chatMessages}
-                        disabled={chatLoading || taskRecoveryBusy}
+                        disabled={chatLoading || taskRecoveryBusy || recoveringReply || readingChatAttachments}
                         isDark={theme === "dark"}
                         compact
                         popoverAlign={sidebar ? "stretch" : "right"}
@@ -850,6 +917,9 @@ function AgentCompanionSession({
                   onShareResumeContextChange={session.setShareResumeContext}
                   hasResumeBundle={Boolean(factBase && resumeView && resume)}
                   freeDialogue={freeDialogue}
+                  practiceVisible={open}
+                  onStagePracticeInCleanChat={session.shareResumeContext ? stagePracticeInCleanChat : undefined}
+                  onStageRepairDraft={repairDraft ? stageRepairDraft : undefined}
                   proactiveIntake={session.proactiveIntake}
                   proactiveSubmittedSummary={session.proactiveSubmittedSummary}
                   auditDecisions={session.auditDecisions}
@@ -887,6 +957,7 @@ function AgentCompanionSession({
                   onNavigateToResume={onNavigateToResume ? handleNavigateToResumeCallback : undefined}
                   onSelectGuidePrompt={handleSelectGuidePromptStable}
                   onStageDraft={handleStageEditorDraft}
+                  onSendFeedback={feedbackReply ? handleSendFeedback : undefined}
                   onOpenJobSearch={onOpenJobSearch ? handleOpenJobSearchCallback : undefined}
                   onRemoveReference={handleRemoveReferenceStable}
                   onRemoveAttachment={handleRemoveAttachmentStable}
@@ -903,8 +974,8 @@ function AgentCompanionSession({
                 />
 
                 {accountPreview?.scope===accountScope&&<AccountConversationReadOnly preview={accountPreview.preview}
-                  onClose={()=>{accountRequest.current?.abort();accountRequest.current=null;setAccountPreview(undefined);}}
-                  onOpenLocal={accountPreview.localId&&!chatLoading&&!taskRecoveryBusy?()=>{handleSelectThreadStable(accountPreview.localId!);setAccountPreview(undefined);}:undefined} t={t}/>}
+                  onClose={closeAccountPreview}
+                  onOpenLocal={accountPreview.localId&&canSwitchAccountThread?()=>handleSelectThreadStable(accountPreview.localId!):undefined} t={t}/>}
                 <AgentCompanionBanners
                   hasAgent={Boolean(agent)}
                   hasSidebar={Boolean(sidebar)}
@@ -923,7 +994,7 @@ function AgentCompanionSession({
                   taskRecoveryBusy={taskRecoveryBusy}
                   taskRecovery={storageAndTasks.taskRecovery}
                   chatLoading={chatLoading}
-                  canRetrySend={Boolean(retryFollowUp || chatDraft.trim() || chatReferences.length > 0 || chatAttachments.length > 0)}
+                  canRetrySend={!taskGuidance?.cardOnly && Boolean(retryFollowUp || chatDraft.trim() || chatReferences.length > 0 || chatAttachments.length > 0)}
                   canHandoff={Boolean(chatDraft.trim()) && !taskRuntime.error}
                   rootScopeKey={session.sessionRootScopeKey}
                   chatGptClient={chatGptClient}
@@ -932,7 +1003,7 @@ function AgentCompanionSession({
                   onDismissTaskGuidance={() => {if(taskGuidance?.code!=="task_observation_lost")setTaskGuidance(null);}}
                   onQuotaSwitched={session.handleQuotaSwitched}
                   onOpenModelPicker={openCompanionModelPicker}
-                  onRetrySend={() => retryFollowUp
+                  onRetrySend={() => taskGuidance?.cardOnly ? undefined : retryFollowUp
                     ? void handleSendChat(retryFollowUp.content, { replyRetry: true, interviewBriefing: retryFollowUp.interviewBriefing, requestedAction: retryFollowUp.requestedAction })
                     : void handleSendChat()}
                   onOpenModels={() => { if (sidebar) sidebar.show("settings"); else onOpenAiConfig(); }}
@@ -949,7 +1020,7 @@ function AgentCompanionSession({
                       if (confirmed) void handleSendChat(undefined, { handoffTaskId: id });
                     })();
                   }}
-                  onStartNewChat={() => handleStartNewChat(true)}
+                  onStartNewChat={handleStartNewThreadStable}
                   onOpenBudget={openSharedBudget}
                   onOpenAiConfig={onOpenAiConfig}
                   t={t}

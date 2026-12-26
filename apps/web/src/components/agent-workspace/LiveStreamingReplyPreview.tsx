@@ -67,6 +67,9 @@ export function LiveStreamingReplyPreview({
   const hasNativeBlocks = nativePreviews.length > 0 || ready.length>0;
   const bmuiUnits=useBmuiStaticPreview({state:variant==="companion"&&ownerCurrent?state.bmuiStaticPreview:undefined,
     scopeKey,taskId:state.taskId,progress,ownerId:state.previewPrincipalId,identityGeneration:state.previewIdentityGeneration});
+  // The same turn's stable slots are rendered in the message list. The raw
+  // envelope and the generic native-block skeleton must not echo them here.
+  if (ready.some(receipt => receipt.adaptiveType)) return null;
   if (boundPrincipal && !ownerCurrent || !hasText && !hasNativeBlocks&&!bmuiUnits.length) return null;
 
   // Only explicit Host receipts below can authorize early controls.
