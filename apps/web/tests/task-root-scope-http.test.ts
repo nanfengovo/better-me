@@ -55,7 +55,19 @@ test("free chat consults selected guidance and resolves the exact AG-UI question
     for (const [key, value] of Object.entries(identity.headers)) headers.set(key, value);
     headers.set("Authorization", "Bearer " + authToken);
     const request = new Request(url, { ...init, headers });
-    if (request.method === "POST" && request.url.endsWith("/ag-ui")) submission = request.clone();
+    if (request.method === "POST" && request.url.endsWith("/ag-ui")) {
+      submission = request.clone();
+      const body = await request.clone().json() as { resume:[{payload:{message:Record<string,unknown>}}] };
+      assert.equal(body.resume[0].payload.message.uiMode,"interactive");
+      // Real server strict allowlist and canonical runtime both apply.
+      for(const invalid of [{uiMode:"unknown"},{attachments:[]},{meta:{}},{requestedAction:"clarification_bundle"}]){
+        const rejected=structuredClone(body);Object.assign(rejected.resume[0].payload.message,invalid);
+        const result=await fetch(request.url,{method:"POST",headers:request.headers,body:JSON.stringify(rejected)});
+        assert.equal(result.status,400);
+        assert.deepEqual(await result.json(),{error:"invalid_task_request"});
+      }
+      assert.equal(prompts.length,2);
+    }
     return fetch(request);
   };
   const client = createFreeChatTaskClient({ baseUrl, fetch: fetcher, pollMs: 10 });
@@ -72,9 +84,10 @@ test("free chat consults selected guidance and resolves the exact AG-UI question
   assert.match(frames, /"outcome":\{"type":"interrupt"/);
   assert.match(frames, /"skills":\["ag-ui","grill-me"\]/);
   assert.doesNotMatch(frames, /PRIVATE_QUESTION|方案乙/);
-  const second = { id: "answer", role: "user" as const, content: "选择方案乙" };
+  const second = { id: "answer", role: "user" as const, content: "选择方案乙", uiMode: "interactive" as const };
   const messages = [...mapFreeChatTaskMessages(await client.get(id)), second];
   await assert.rejects(client.send({ ...scope, messages, clarificationReplyTo: "wrong" }), { code: "task_revision_conflict" });
+  await assert.rejects(client.send({ ...scope, messages:[...messages.slice(0,-1),{...second,attachments:[]}], clarificationReplyTo: response.id }),{code:"invalid_task_request",message:/交互选项保留/});
   const result = await client.send({ ...scope, messages, clarificationReplyTo: response.id });
   assert.ok(submission);
   assert.equal(result.meta?.taskId, id);
@@ -85,6 +98,7 @@ test("free chat consults selected guidance and resolves the exact AG-UI question
   const completed = await fetcher(baseUrl + "/api/v1/agent/tasks/" + id + "/ag-ui");
   assert.match(await completed.text(), /"outcome":\{"type":"success"/);
   assert.equal(saved.turn, 2);
+  assert.equal(saved.conversation.messages.find(message=>message.id===second.id)?.uiMode,"interactive");
   assert.equal(saved.usage.modelCalls, 3);
   assert.equal(prompts.length, 3);
 });

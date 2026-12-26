@@ -142,9 +142,12 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
     observedAt: "",
     warning: t("这条回复没有可验证的模型来源信息。", "This reply has no verifiable model provenance."),
   };
+  const partial = safeMeta.status === "ready" && safeMeta.completeness === "partial";
+
   const awaitingInput = safeMeta.status === "ready" && safeMeta.runTrace?.activity?.at(-1)?.assessment === "needs_input";
-  const statusText = safeMeta.completeness === "partial" ? t("部分交付", "Partially delivered") : awaitingInput ? t("等待你的回应", "Waiting for your input") : statusLabel(safeMeta.status, t);
-  const statusIcon = awaitingInput ? <Clock aria-hidden="true" /> : safeMeta.status === "ready"
+  const displayStatus=partial?"partial":awaitingInput?"awaiting":safeMeta.status;
+  const statusText = partial ? t("部分交付", "Partially delivered") : awaitingInput ? t("等待你的回应", "Waiting for your input") : statusLabel(safeMeta.status, t);
+  const statusIcon = partial ? <AlertTriangle aria-hidden="true" /> : awaitingInput ? <Clock aria-hidden="true" /> : safeMeta.status === "ready"
     ? <CheckCircle2 aria-hidden="true" />
     : safeMeta.status === "fallback"
       ? <CircleSlash2 aria-hidden="true" />
@@ -162,18 +165,19 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
   const resolvedDurationMs = safeMeta.durationMs ?? safeMeta.executionSummary?.durationMs;
   const durationLabel = formatCompactDuration(resolvedDurationMs);
 
-  return (
-    <div className={`agent-reply-meta ${compact ? "is-compact" : ""} ${isDark ? "is-dark" : ""}`} aria-label={t("回复来源与状态", "Reply provenance and status")}>
-      <span className={`agent-reply-badge agent-reply-provider tone-${provenance.tone}`} title={provenance.providerTitle}>
-        {provenance.tone === "antigravity" ? <Orbit aria-hidden="true" /> : <Cpu aria-hidden="true" />}
-        <span className="agent-reply-badge-label">{provenance.providerDisplay}</span>
+  const statusBadge=(
+      <span className={`agent-reply-badge agent-reply-status status-${displayStatus}`} title={safeMeta.warning || statusText}>
+        {statusIcon}
+        <span className="agent-reply-badge-label">{statusText}</span>
       </span>
-      {provenance.modelDisplay && (
-        <span className="agent-reply-badge agent-reply-model" title={provenance.modelTitle}>
-          {!compact && <span className="agent-reply-badge-kicker">{t("模型", "Model")}</span>}
-          <span className="agent-reply-badge-label">{provenance.modelDisplay}</span>
-        </span>
-      )}
+  );
+  const sourceBadge=(
+      <span className="agent-reply-badge agent-reply-source" title={sourceLabel(safeMeta.source, t)}>
+        {safeMeta.source === "agent-host" ? <HardDrive aria-hidden="true" /> : <Cloud aria-hidden="true" />}
+        <span className="agent-reply-badge-label">{sourceLabel(safeMeta.source, t)}</span>
+      </span>
+  );
+  const timingBadges=<>
       {effortLabel && resolvedEffort && (
         <span
           className={`agent-reply-badge agent-reply-effort effort-${resolvedEffort}`}
@@ -192,15 +196,28 @@ export function AgentReplyMeta({ meta, compact = false, isDark = false }: AgentR
           <span className="agent-reply-badge-label">{durationLabel}</span>
         </span>
       )}
-      <span className="agent-reply-badge agent-reply-source" title={sourceLabel(safeMeta.source, t)}>
-        {safeMeta.source === "agent-host" ? <HardDrive aria-hidden="true" /> : <Cloud aria-hidden="true" />}
-        <span className="agent-reply-badge-label">{sourceLabel(safeMeta.source, t)}</span>
-      </span>
-      <span className={`agent-reply-badge agent-reply-status status-${safeMeta.status}`} title={safeMeta.warning || statusText}>
-        {statusIcon}
-        <span className="agent-reply-badge-label">{statusText}</span>
-      </span>
       {observedLabel && <time className="agent-reply-observed" dateTime={safeMeta.observedAt}>{observedLabel}</time>}
+  </>;
+  const prominent=displayStatus!=="ready"||Boolean(safeMeta.warning);
+  return (
+    <div className={`agent-reply-meta ${compact ? "is-compact" : ""} ${isDark ? "is-dark" : ""}`} aria-label={t("回复来源与状态", "Reply provenance and status")}>
+      <span className={`agent-reply-badge agent-reply-provider tone-${provenance.tone}`} title={provenance.providerTitle}>
+        {provenance.tone === "antigravity" ? <Orbit aria-hidden="true" /> : <Cpu aria-hidden="true" />}
+        <span className="agent-reply-badge-label">{provenance.providerDisplay}</span>
+      </span>
+      {provenance.modelDisplay && (
+        <span className="agent-reply-badge agent-reply-model" title={provenance.modelTitle}>
+          {!compact && <span className="agent-reply-badge-kicker">{t("模型", "Model")}</span>}
+          <span className="agent-reply-badge-label">{provenance.modelDisplay}</span>
+        </span>
+      )}
+      {compact?<>
+        {prominent&&statusBadge}
+        {safeMeta.source==="browser-direct"&&sourceBadge}
+        <details className="agent-reply-details"><summary>{t("执行详情","Execution details")}</summary>
+          <div className="agent-reply-detail-content">{!prominent&&statusBadge}{safeMeta.source==="agent-host"&&sourceBadge}{timingBadges}</div>
+        </details>
+      </>:<>{timingBadges}{sourceBadge}{statusBadge}</>}
       {safeMeta.warning && (
         <span className="agent-reply-warning" role="status" title={safeMeta.warning}>
           <AlertTriangle aria-hidden="true" />

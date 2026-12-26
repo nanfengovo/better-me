@@ -16,7 +16,7 @@ import { AgentSpeechControl, type useAgentSpeech } from "../AgentSpeechControl";
 import { QuotaAccountSwitchBar } from "../ChatGptComposerMenu";
 import { AntigravityQuickLoginBar } from "../composer/AntigravityQuickLoginBar";
 import { WorkspaceBudgetQuickExpandBar } from "../composer/WorkspaceBudgetQuickExpandBar";
-import { ChatReplyStatus } from "./ChatReplyStatus";
+import { ChatReplyStatus, canRequestPartialReplyRepair } from "./ChatReplyStatus";
 import { AgentExecutionVisualizer } from "../agent-visualizer/AgentExecutionVisualizer";
 import { RunLauncher } from "../agent-runs/RunLauncher";
 import { getMessageExecutionSummary } from "../agent-visualizer/execution-state";
@@ -84,7 +84,10 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
   resumeShareRequestStates,
   callbacksRef,
 }: AdvisorChatMessageRowProps) {
-  const legacyCard = legacyAgentCardKind(msg);
+  const trustedDocument = msg.meta?.source === "agent-host" && msg.meta.status === "ready" && Boolean(msg.blocks?.length || msg.documentFailure || msg.documentOrder?.length);
+  const legacyCard = trustedDocument ? undefined : legacyAgentCardKind(msg);
+  const partialRetry = isLastAssistant && !chatLoading && canRequestPartialReplyRepair(msg, previous)
+    ? (prompt: string) => void callbacksRef.current?.handleSendMessage(prompt) : undefined;
   const { actions: baseActions, displayContent, clarificationReplyTo } = presentChatReply(msg, isLastAssistant);
   const isCopied = copiedId === msg.id;
   const isLocalErrorNotice = msg.role === "assistant" && !msg.meta && msg.id.startsWith("msg-err-");
@@ -287,7 +290,10 @@ export const AdvisorChatMessageRow = memo(function AdvisorChatMessageRow({
                       ? (prompt) => void callbacksRef.current?.handleSendMessage(prompt)
                       : undefined
                   }
-                  interactiveDisabled={chatLoading}
+                  onPartialRetry={partialRetry}
+                  programTaskId={trustedDocument && !msg.meta?.localInvestigation ? msg.meta?.taskId : undefined}
+                  programInteractive={isLastAssistant && !chatLoading}
+                  interactiveDisabled={chatLoading&&!trustedDocument}
                 />
               )}
               {msg.phoneCollectionSessionId && <PhoneJobSearchLink sessionId={msg.phoneCollectionSessionId} t={t} />}

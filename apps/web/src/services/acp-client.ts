@@ -9,6 +9,8 @@ import {
   type AntigravityLoginResult,
 } from "@better-me/agent-contracts";
 import { readRuntimeConnection } from "../lib/runtime-connection";
+import { beginBmuiStaticTransport,type BmuiTransportScope } from "../lib/bmui-static-preview";
+import {beginOfflineHtmlPreviewTransport,type OfflineHtmlTransportScope} from "../lib/offline-html-preview-transport";
 import { recordPetExecutionProgress, recordPetTaskEffort } from "../lib/pet-task-activity";
 import {
   agentOrigin,
@@ -282,7 +284,7 @@ export function createAntigravityAcpClient(
 
 export const defaultAntigravityAcpClient: AntigravityAcpClient = createAntigravityAcpClient();
 
-function emitExecutionSseFrame(frame: string, onEvent: (event: AgentExecutionEvent) => void): void {
+function emitExecutionSseFrame(frame: string, onEvent: (event: AgentExecutionEvent) => void, onMalformed?:()=>void): void {
   const dataLines: string[] = [];
   for (const line of frame.split(/\r?\n/)) {
     if (line.startsWith("data:")) {
@@ -295,9 +297,11 @@ function emitExecutionSseFrame(frame: string, onEvent: (event: AgentExecutionEve
     const parsed = AgentExecutionEventSchema.safeParse(raw);
     if (parsed.success) {
       onEvent(parsed.data);
-    }
+    }else onMalformed?.();
   } catch {
-    // Ignore keepalive comments or malformed SSE frames.
+    // Keep ordinary observation tolerant, but a static author consumer must
+    // not retain its last view across a malformed/unknown observation gap.
+    onMalformed?.();
   }
 }
 
@@ -311,7 +315,7 @@ function emitExecutionSseFrame(frame: string, onEvent: (event: AgentExecutionEve
 export async function streamTaskExecutionEvents(
   taskId: string,
   onEvent: (event: AgentExecutionEvent) => void,
-  options?: { after?: number; signal?: AbortSignal; baseUrl?: string; fetch?: typeof fetch; onHistoryReset?: () => void },
+  options?: { after?: number; signal?: AbortSignal; baseUrl?: string; fetch?: typeof fetch; onHistoryReset?: () => void; bmuiStaticPreview?:BmuiTransportScope; offlineHtmlPreview?:OfflineHtmlTransportScope },
 ): Promise<void> {
   if (!taskId || options?.signal?.aborted) return;
   let assertIdentity: (() => void) | undefined;
@@ -347,10 +351,26 @@ export async function streamTaskExecutionEvents(
   if (!response.ok || !response.body) return;
 
   const reader = response.body.getReader();
+  // Static transport permission is issued only for an explicitly opted-in,
+  // already authenticated task snapshot. Never infer it from a wire token.
+  const bmui=options?.bmuiStaticPreview?.taskId===taskId&&response.headers.get("content-type")?.startsWith("text/event-stream")
+    ?beginBmuiStaticTransport(options.bmuiStaticPreview,options.signal):undefined;
+  const offline=options?.offlineHtmlPreview?.taskId===taskId&&response.headers.get("content-type")?.startsWith("text/event-stream")
+    ?beginOfflineHtmlPreviewTransport(options.offlineHtmlPreview,options.signal):undefined;
+  const closeTemporary=()=>{bmui?.close();offline?.close();};
   let lastSeen = after;
   const observe = (event: AgentExecutionEvent) => {
     if (event.taskId && event.taskId !== taskId || event.seq <= lastSeen) return;
     lastSeen = event.seq;
+    if(event.type==="bmui_static_preview"){
+      if(bmui?.bind(event))onEvent(event);
+      return;
+    }
+    if(event.type==="offline_html_preview"){
+      if(offline?.bind(event))onEvent(event);
+      return;
+    }
+    if(event.type==="completed"||event.type==="error")closeTemporary();
     if (event.type === "effort_applied") recordPetTaskEffort(taskId, event);
     else recordPetExecutionProgress(taskId, event);
     onEvent(event);
@@ -371,20 +391,22 @@ export async function streamTaskExecutionEvents(
         assertIdentity();
         if (/^event:\s*history_reset\s*$/m.test(frame)) {
           lastSeen = 0;
+          closeTemporary(); // unknown observation gap cannot revive a temporary author unit
           options?.onHistoryReset?.();
         }
-        else emitExecutionSseFrame(frame, observe);
+        else emitExecutionSseFrame(frame, observe,closeTemporary);
         assertIdentity();
       }
     }
     buffer += decoder.decode();
     assertIdentity();
     if (buffer.trim()) {
-      emitExecutionSseFrame(buffer, observe);
+      emitExecutionSseFrame(buffer, observe,closeTemporary);
     }
   } catch {
     // Aborted, identity-switched, or closed SSE stream ends cleanly.
   } finally {
+    closeTemporary();
     void reader.cancel().catch(() => undefined);
     try {
       reader.releaseLock();

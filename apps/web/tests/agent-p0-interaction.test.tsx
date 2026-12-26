@@ -645,6 +645,7 @@ test("the Agent companion keeps a clarification submission in its original conve
     }),
     () => ({ id: "companion-strategy", role: "assistant", content: "已收到你的方向。" }),
   );
+  dom.localStorage.setItem("betterme.chat.interactiveUiMode","interactive");
   await mount(h(AgentCompanion, {
     workspaceKey: "companion-clarification-fixture",
     sendChat: widgetChat,
@@ -673,6 +674,10 @@ test("the Agent companion keeps a clarification submission in its original conve
   assert.equal(sentRequests.length, 2);
   assert.deepEqual(sentRequests[1]!.messages?.map(message => message.role), ["user", "assistant", "user"]);
   assert.match(sentRequests[1]!.messages!.at(-1)!.content, /主攻全栈，备选 AI 应用开发/);
+  const submitted=sentRequests[1]!.messages!.at(-1)!;
+  assert.equal((submitted as {uiMode?:string}).uiMode,"interactive");
+  assert.ok(Object.keys(submitted).every(key=>["id","role","content","uiMode","createdAt"].includes(key)));
+  dom.localStorage.removeItem("betterme.chat.interactiveUiMode");
   await send("帮我找上海的全栈工程师岗位");
   assert.deepEqual(openedSearches, ["帮我找上海的全栈工程师岗位"]);
   assert.equal(sentRequests.length, 2);

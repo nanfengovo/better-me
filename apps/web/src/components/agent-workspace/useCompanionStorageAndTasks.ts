@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { testLlmConnection, type LlmConfig } from "@better-me/core";
 import { conversationRunTrace, freeChatAgUiProjection, type AgentChatContext, type FreeChatTask, type TaskAgUiProjection } from "@better-me/agent-contracts";
-import { currentPrincipal } from "../../lib/identity";
+import { currentPrincipal, identityGenerationSnapshot } from "../../lib/identity";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import { useBetterMeAgent } from "../../lib/betterme-agent/react";
 import { agentStorageIssue } from "../../lib/betterme-agent/storage-issue";
@@ -30,6 +30,7 @@ export interface UseCompanionStorageAndTasksOptions {
   workspaceKey: string;
   activeThreadId?: string;
   latestMessageId?: string;
+  latestHostTaskId?: string;
   threads?: readonly ChatThreadSnapshot[];
   llmConfig: LlmConfig;
   open: boolean;
@@ -46,6 +47,7 @@ export function useCompanionStorageAndTasks({
   workspaceKey,
   activeThreadId,
   latestMessageId,
+  latestHostTaskId,
   threads,
   llmConfig,
   open,
@@ -62,8 +64,7 @@ export function useCompanionStorageAndTasks({
   const sessionWorkspace = resolveSessionWorkspaceKey("companion:" + workspaceKey, activeThreadId);
   const currentSession = useRef(sessionWorkspace);
   currentSession.current = sessionWorkspace;
-  const selection = agentSnapshot?.data.selection;
-  const account = !routing?.enabled && selection?.kind === "chatgpt";
+  const account = taskRuntime.runtime.kind === "chatgpt";
   const accountReady = agentSnapshot?.chatGptReady ?? false;
   const confirmAction = useConfirmOrFallback();
   const agentStorageAlert = useMemo(
@@ -78,6 +79,14 @@ export function useCompanionStorageAndTasks({
   const storageBannerRef = useRef<HTMLElement>(null);
   const restoreHistory = useCallback(() => {
     if (!agentSnapshot) return;
+    // The active acknowledged turn is owned by Host. A local CAS winner may
+    // contain unrelated companion entries; appending them here could move the
+    // latest message away from the original receipt and prevent reconciliation.
+    // Reload preserves those records in the repository; do not splice them
+    // into an in-flight Host-owned conversation.
+    // Explicit threads are authoritative in the recovery journal. Legacy
+    // unthreaded rows cannot be injected into a deliberately empty new chat.
+    if (latestHostTaskId || activeThreadId) return;
     const inactive = new Set(threads?.flatMap(thread => thread.messages.map(message => message.id)));
     const saved = hydrateSavedCompanionMessages(agentSnapshot.data).filter(message => !inactive.has(message.id));
     if (!saved.length) return;
@@ -85,10 +94,12 @@ export function useCompanionStorageAndTasks({
       const visible = new Set(current.map(message => message.id));
       return [...current, ...saved.filter(message => !visible.has(message.id))];
     });
-  }, [agentSnapshot, threads, setChatMessages]);
+  }, [agentSnapshot, threads, setChatMessages, latestHostTaskId, activeThreadId]);
   const prevStorageIssueRef = useRef(false);
   const [taskGuidance, setTaskGuidance] = useState<ChatTaskGuidance | null>(null);
-  const [taskRecovery, setTaskRecovery] = useState<"sync" | "resume" | null>(null);
+  const [taskRecovery, setTaskRecovery] = useState<"sync" | "resume" | "pause" | null>(null);
+  const [reattachNonce,setReattachNonce] = useState(0);
+  const requestReattach = useCallback(()=>setReattachNonce(v=>v+1),[]);
   const [reattachedTurn, setReattachedTurn] = useState<{ workspace: string; messageId: string; owner: string }>();
   const reattachedRunning = open && reattachedTurn?.workspace === sessionWorkspace
     && reattachedTurn?.messageId === latestMessageId && reattachedTurn?.owner === currentPrincipal()?.id;
@@ -202,22 +213,28 @@ export function useCompanionStorageAndTasks({
       confirmLabel: t("重新读取", "Reload"),
     });
     if (!confirmed) return;
+    const recoveryOwner = currentPrincipal()?.id;
+    const recoveryWorkspace = sessionWorkspace;
+    const acknowledged = Boolean(latestMessageId && latestHostTaskId);
     setStorageActionError("");
     setStorageRecovering(true);
     try {
       await agent.reload();
-      setChatNotice(
-        t(
-          "已重新读取最新 Agent 记录；输入框中的草稿已保留，可直接发送。",
-          "Reloaded the latest Agent records. Your draft is preserved and ready to send.",
-        ),
-      );
+      if (currentPrincipal()?.id !== recoveryOwner || currentSession.current !== recoveryWorkspace) return;
+      // Reload only refreshes the local ledger. The Host task can have
+      // committed after its observer was cancelled by the CAS conflict.
+      // Explicitly restart observation, never execution or model submission.
+      requestReattach();
+      setChatNotice(acknowledged
+        ? t("本地记录已重新读取，正在核对原任务；草稿已保留，不会重复发送。", "Reloaded local records; checking the original task. Draft preserved, no resubmission.")
+        : t("已重新读取最新 Agent 记录；输入框中的草稿已保留，可直接发送。",
+            "Reloaded the latest Agent records. Your draft is preserved and ready to send."));
     } catch (failure) {
       setStorageActionError(agentStorageIssue(failure).message);
     } finally {
       setStorageRecovering(false);
     }
-  }, [agent, confirmAction, setChatNotice, storageExported, t]);
+  }, [agent, confirmAction, setChatNotice, storageExported, t, sessionWorkspace, latestMessageId, latestHostTaskId, requestReattach]);
 
   const probeProvider = useCallback(async () => {
     if (routing?.enabled) {
@@ -271,14 +288,26 @@ export function useCompanionStorageAndTasks({
   // Reopen/reconnect is attached to the saved message, never to a draft.
   const reconnectRuntime = useRef(taskRuntime.runtime);
   reconnectRuntime.current = taskRuntime.runtime;
+  const reconnectTaskId = useRef(latestHostTaskId);
+  reconnectTaskId.current = latestHostTaskId;
   const reopenOwner = currentPrincipal()?.id;
-  const openedScope = useRef<string | undefined>(undefined);
+  const reopenGeneration = identityGenerationSnapshot();
+  const reconnectMessageId = useRef(latestMessageId);
+  reconnectMessageId.current = latestMessageId;
+  // Presentation callbacks can change every render (e.g. Companion proxies
+  // or translator). They must not invalidate a live read/recap of this turn.
+  const reconnectUi = useRef({ setChatNotice, setChatMessages, t });
+  reconnectUi.current = { setChatNotice, setChatMessages, t };
+  const activeSubmissionRef = useRef<AbortController | null>(null);
   useEffect(() => {
-    if (!open) { openedScope.current = undefined; return; }
-    if (!reopenOwner || !latestMessageId || !agentSnapshot?.ready || agentStorageAlert) return;
+    if (!open || agentStorageAlert) return;
+    if (!reopenOwner || !latestMessageId || !agentSnapshot?.ready) return;
     const controller = new AbortController();
+    // The foreground sender owns its reply and provisional state promotion. A
+    // concurrent recovery observer must never publish the same message first.
     const alive = () => !controller.signal.aborted && currentSession.current === sessionWorkspace
-      && currentPrincipal()?.id === reopenOwner;
+      && reconnectMessageId.current === latestMessageId && currentPrincipal()?.id === reopenOwner
+      && identityGenerationSnapshot() === reopenGeneration && !activeSubmissionRef.current;
     let observing = false;
     let executionTaskId: string | undefined;
     const thisObserver = { workspace: sessionWorkspace, messageId: latestMessageId, owner: reopenOwner };
@@ -292,13 +321,16 @@ export function useCompanionStorageAndTasks({
       if (!alive() || observing) return;
       observing = true;
       void defaultFreeChatTaskClient.reattach({
-        workspaceKey: sessionWorkspace, rootScopeKey: sessionScope, messageId: latestMessageId,
+        workspaceKey: sessionWorkspace, rootScopeKey: sessionScope, messageId: latestMessageId, taskId: reconnectTaskId.current,
         runtime: reconnectRuntime.current, signal: controller.signal,
         onTask: task => {
-          if (!alive() || task.status !== "running") return;
+          if (!alive()) return;
+          onTaskProgress(freeChatAgUiProjection(task));
+          if(!reconnectTaskId.current) reconnectUi.current.setChatMessages(current=>current.map(message=>message.id===latestMessageId&&message.role==="user"?{...message,hostTaskId:task.id}:message));
+          if (task.status !== "running") return;
           startExecutionView(task.id);
           setReattachedTurn(thisObserver);
-          onTaskProgress(freeChatAgUiProjection(task));
+          setTaskGuidance(previous => previous?.code === "task_observation_lost" ? null : previous);
         },
         onAgUiState: state => { if (alive()) onTaskProgress(state); },
         onExecutionEvent: event => {
@@ -307,19 +339,52 @@ export function useCompanionStorageAndTasks({
           appendReattachedEvent(event);
         },
       }).then(task => {
-        if (!alive() || !task?.reply) return;
-        setChatMessages(current => current.at(-1)?.id === latestMessageId ? mergeFreeChatTaskMessages(task, current) : current);
-      }).catch(() => { /* Leave the draft and authoritative status intact. */ })
+        if (!alive()) return;
+        if (!task) return; // No matching task is not proof that an unknown POST never reached Host.
+        onTaskProgress(freeChatAgUiProjection(task));
+        if (task.status !== "running" && task.status !== "ready") {
+          // The local ledger may have marked observation interrupted on
+          // reload. Resume from the Host's exact conversation, not a filtered
+          // local ledger that could omit the already committed turn.
+          syncedTaskHistoryRef.current={taskId:task.id,messages:mapFreeChatTaskMessages(task,true,task.reply?.id)};
+        }
+        if (task.status === "awaiting_answer" && task.reply) {
+          reconnectUi.current.setChatMessages(current => {
+            const latest = current.at(-1);
+            return latest?.id === latestMessageId && latest.role === "user"
+              && (!latest.hostTaskId || latest.hostTaskId === task.id) ? mergeFreeChatTaskMessages(task, current) : current;
+          });
+          setTaskGuidance(previous => previous?.code === "task_observation_lost" ? null : previous);
+          if (reattachNonce) reconnectUi.current.setChatNotice(reconnectUi.current.t("已核对并恢复原任务的后台回复。", "Verified and restored the original task reply."));
+          return;
+        }
+        if (task.status !== "running") {
+          const code = task.error ?? (task.status === "paused" ? "chat_turn_paused" : task.status === "ready" ? "task_observation_lost" : undefined);
+          if (code) setTaskGuidance(buildCompanionTaskGuidance(new FreeChatTaskError(code,code,task.id),reconnectUi.current.t) ?? null);
+        }
+      }).catch(error => {
+        if (!alive()) return;
+        const problem=buildCompanionTaskGuidance(error,reconnectUi.current.t);
+        if (problem?.code === "task_observation_lost" || problem?.code === "outcome_unknown") {
+          setTaskGuidance(buildCompanionTaskGuidance(new FreeChatTaskError("原任务状态未核对。","task_observation_lost",problem.taskId ?? reconnectTaskId.current),reconnectUi.current.t) ?? null);
+        }
+      })
         .finally(() => { observing = false; if (alive()) clearLive(); });
     };
     // Avoid competing with the first dispatch when the same render just sent
     // a message. The retry trigger only re-reads; Host owns the restart limit.
-    const scopeKey = JSON.stringify([reopenOwner, sessionScope, sessionWorkspace]);
-    const timer = window.setTimeout(() => {
-      if (openedScope.current === scopeKey) return;
-      openedScope.current = scopeKey;
+    let timer: number | undefined;
+    const scheduleReconnect = () => {
+      if (controller.signal.aborted) return;
+      // An explicit storage recovery can finish before the foreground
+      // observer unwinds. Do not lose the only GET-only reconciliation.
+      if (activeSubmissionRef.current) {
+        if (reattachNonce) timer = window.setTimeout(scheduleReconnect, 150);
+        return;
+      }
       reconnect();
-    }, 150);
+    };
+    timer = window.setTimeout(scheduleReconnect, 150);
     window.addEventListener("online", reconnect);
     return () => {
       window.clearTimeout(timer);
@@ -327,8 +392,8 @@ export function useCompanionStorageAndTasks({
       controller.abort();
       clearLive();
     };
-  }, [agentSnapshot?.ready, agentStorageAlert, appendReattachedEvent, initializeReattachedExecution, latestMessageId,
-    onTaskProgress, open, reopenOwner, sessionScope, sessionWorkspace, setChatMessages]);
+  }, [agentSnapshot?.ready, agentStorageAlert, appendReattachedEvent, initializeReattachedExecution, latestMessageId, reattachNonce,
+    onTaskProgress, open, reopenOwner, reopenGeneration, sessionScope, sessionWorkspace]);
 
   const handleSyncTaskHistory = useCallback(
     async (taskId: string, expectedReplyId?: string) => {
@@ -451,6 +516,30 @@ export function useCompanionStorageAndTasks({
     [appendRecoveryExecutionEvent, clearReading, clearTaskProgress, onReadingTask, onTaskProgress, sessionScope, sessionWorkspace, setChatDraft, setChatError, setChatMessages, setChatNotice, setRecoveryExecutionState, t, taskRecoveryBusy, taskRuntime],
   );
 
+  const handlePauseTask = useCallback(async (taskId:string) => {
+    if (taskRecovery !== null || !taskId) return;
+    setTaskRecovery("pause");
+    try {
+      const task = await defaultFreeChatTaskClient.get(taskId);
+      if (currentSession.current !== sessionWorkspace || task.workspaceKey !== sessionWorkspace || task.rootScopeKey !== sessionScope)
+        throw new FreeChatTaskError("原任务不属于当前会话。","conversation_scope_changed",taskId);
+      const latest = task.conversation.messages.filter(message=>message.role==="user").at(-1);
+      if (!latest || latest.id !== latestMessageId) throw new FreeChatTaskError("原任务消息已变化。","conversation_history_changed",taskId);
+      const settled=await defaultFreeChatTaskClient.pause(taskId);
+      if(currentSession.current!==sessionWorkspace)return;
+      onTaskProgress(freeChatAgUiProjection(settled));
+      if(!["running","ready"].includes(settled.status))syncedTaskHistoryRef.current={taskId:settled.id,messages:mapFreeChatTaskMessages(settled,true,settled.reply?.id)};
+      const code=settled.error??(settled.status==="paused"?"chat_turn_paused":undefined);
+      if (code) setTaskGuidance(buildCompanionTaskGuidance(new FreeChatTaskError(code,code,taskId),t)??null);
+      else requestReattach();
+      setChatNotice(settled.status==="paused"?t("Host已确认暂停。","Host confirmed pause."):t("已收到任务最新状态，请同步记录。","Latest task status received; sync the record."));
+    } catch(error) {
+      if (currentSession.current!==sessionWorkspace)return;
+      setTaskGuidance(buildCompanionTaskGuidance(new FreeChatTaskError("暂停回执尚未确认。","task_observation_lost",taskId),t)??null);
+      setChatNotice(error instanceof Error?error.message:t("暂停尚未确认。","Pause is not confirmed."));
+    } finally { setTaskRecovery(null); }
+  },[taskRecovery, sessionWorkspace, sessionScope, latestMessageId, onTaskProgress,requestReattach,setChatNotice,t]);
+
   return {
     agent,
     agentSnapshot,
@@ -475,6 +564,7 @@ export function useCompanionStorageAndTasks({
     readReplyTrace,
     taskBannerRef,
     syncedTaskHistoryRef,
+    activeSubmissionRef,
     providerCheck,
     providerMessage,
     probeProvider,
@@ -483,5 +573,7 @@ export function useCompanionStorageAndTasks({
     handleReloadAgentRecords,
     handleSyncTaskHistory,
     handleResumeTask,
+    handlePauseTask,
+    requestReattach,
   };
 }

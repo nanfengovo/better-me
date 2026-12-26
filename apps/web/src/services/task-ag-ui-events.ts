@@ -16,6 +16,7 @@ export async function observeTaskAgUi(
   let stateRevision = 0;
   let stateCursor = -1;
   let previousState = "";
+  let previousCommit: { revision: number; manifest: string } | undefined;
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -62,6 +63,16 @@ export async function observeTaskAgUi(
         const serialized = JSON.stringify(state);
         if (serialized === previousState) continue;
         if (state.presentation && state.presentation.sequence > state.cursor) throw Error("ag_ui_invalid_presentation_receipt");
+        // Same committed task revision cannot silently change document identity.
+        // Stream receipt is observational; a conflict closes this stream and
+        // normal authenticated task readback remains the authoritative recovery.
+        if (state.presentation?.manifest) {
+          const manifest = JSON.stringify(state.presentation.manifest);
+          if (previousCommit?.revision === state.revision && previousCommit.manifest !== manifest)
+            throw Error("ag_ui_conflicting_presentation_receipt");
+          previousCommit = { revision: state.revision, manifest };
+        }
+
         stateRevision = state.revision;
         stateCursor = state.cursor;
         previousState = serialized;

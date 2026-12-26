@@ -137,3 +137,56 @@ test("AgentReplyMeta normalizes raw URL runtime bindings into clean provider + m
   assert.equal(dom.document.querySelector(".agent-reply-status")?.textContent?.trim(), "回复完成");
   await act(async () => root.unmount());
 });
+
+test("a partial Host reply must use a warning badge rather than a green completion icon", async()=>{
+  dom.document.body.innerHTML='<main id="fixture"></main>';
+  const root=createRoot(dom.document.getElementById("fixture")!);
+  const meta: AgentMessageMeta={provider:"ollama",providerLabel:"Ollama",model:"fixture",source:"agent-host",status:"ready",completeness:"partial",observedAt:"2026-12-23T10:00:00.000Z"};
+  try{
+    await act(async()=>root.render(h(UiPreferencesProvider,{initialPreferences:{locale:"zh",theme:"dark"}},h(AgentReplyMeta,{meta}))));
+    const badge=dom.document.querySelector(".agent-reply-status")!;
+    assert.equal(badge.textContent?.trim(),"部分交付");
+    assert.ok(badge.classList.contains("status-partial"));
+    assert.ok(!badge.classList.contains("status-ready"));
+  }finally{await act(async()=>root.unmount());}
+});
+
+test("Host rejection receipt overrides missing completeness metadata; protected prior inputs cannot request a presentation retry",async()=>{
+  const {ChatReplyStatus,canRequestPartialReplyRepair}=await import("../src/components/agent-workspace/ChatReplyStatus");
+  dom.document.body.innerHTML='<main id="fixture"></main>';const root=createRoot(dom.document.getElementById("fixture")!);
+  const request={id:"user",role:"user" as const,content:"Build an interactive example"};
+  const response={id:"assistant",role:"assistant" as const,content:"Here is the promised interaction",documentFailure:{kind:"partial" as const,rejected:[0]},
+    meta:{provider:"ollama" as const,providerLabel:"Ollama",model:"fixture",source:"agent-host" as const,status:"ready" as const,observedAt:"2026-12-23T10:00:00.000Z"}};
+  try{
+    await act(async()=>root.render(h(UiPreferencesProvider,{initialPreferences:{locale:"zh",theme:"light"}},h(ChatReplyStatus,{message:response,previous:request,pending:false}))));
+    assert.equal(dom.document.querySelector(".agent-reply-status")?.textContent?.trim(),"部分交付");
+    assert.ok(canRequestPartialReplyRepair(response,request));
+    assert.ok(!canRequestPartialReplyRepair(response,{...request,attachments:[{name:"fixture",mimeType:"image/png",dataUrl:"fake"}]}));
+    assert.ok(!canRequestPartialReplyRepair({...response,meta:{...response.meta,localInvestigation:true}},request));
+  }finally{await act(async()=>root.unmount());}
+});
+
+test("compact provenance keeps routine metadata discoverable without hiding critical receipt states",async()=>{
+  dom.document.body.innerHTML='<main id="fixture"></main>';
+  const root=createRoot(dom.document.getElementById("fixture")!);
+  const at="2026-12-24T10:00:00.000Z";
+  const meta:AgentMessageMeta={provider:"ollama",providerLabel:"Ollama",model:"fixture",source:"agent-host",status:"ready",observedAt:at,effort:"high",durationMs:1234};
+  const render=(value:AgentMessageMeta)=>act(async()=>root.render(h(UiPreferencesProvider,{initialPreferences:{locale:"zh",theme:"dark"}},h(AgentReplyMeta,{meta:value,compact:true}))));
+  try{
+    await render(meta);
+    const detail=dom.document.querySelector<HTMLDetailsElement>(".agent-reply-details")!;
+    assert.equal(detail.open,false);
+    assert.ok(detail.querySelector(".agent-reply-source"));
+    assert.ok(detail.querySelector(".agent-reply-duration"));
+    assert.ok(detail.querySelector(".agent-reply-status.status-ready"));
+    assert.ok(dom.document.querySelector(".agent-reply-meta>.agent-reply-model"));
+    await act(()=>{detail.open=true;});
+    assert.equal(detail.open,true);
+    await render({...meta,completeness:"partial",warning:"Fixture incomplete"});
+    assert.ok(dom.document.querySelector(".agent-reply-meta>.agent-reply-status.status-partial"));
+    assert.equal(dom.document.querySelector(".agent-reply-warning")?.textContent?.trim(),"Fixture incomplete");
+    await render({...meta,source:"browser-direct",status:"fallback",warning:"Fixture fallback"});
+    assert.ok(dom.document.querySelector(".agent-reply-meta>.agent-reply-source"));
+    assert.ok(dom.document.querySelector(".agent-reply-meta>.agent-reply-status.status-fallback"));
+  }finally{await act(()=>root.unmount());}
+});

@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { flushSync } from "react-dom";
 import type { FactBase, LlmConfig, ProjectedResume, ResumeView } from "@better-me/core";
 import type { BetterMeDocument } from "@better-me/storage";
 import { careerRuntimeBinding, usesLocalChatBudget } from "@better-me/agent-contracts";
@@ -10,25 +11,35 @@ import {
   ImagePlus,
   Loader2,
   Lock,
+  ListChecks,
   MessageSquare,
   RefreshCw,
   Send,
   ShieldCheck,
+  Sparkles,
   Square,
 } from "lucide-react";
+import type { InteractiveUiMode } from "@better-me/agent-contracts";
 import { useUiPreferences } from "../lib/ui-preferences";
 import { useLocalAgentRuntime } from "../lib/local-agent-runtime";
 import { MAX_CHAT_IMAGES } from "../lib/chat-images";
 import { createCompanionResumeSummary, createResumeAgentContext, type ResumeProposalWrite } from "../lib/resume-agent-context";
 import { createComposerBudgetEstimator } from "../lib/fast-composer-budget";
 import { sendAgentChat, type ChatMessage, type ResumeTextReference } from "../services/agent-client";
-import { matchesSharedResume } from "../services/free-chat-task-client";
+import { defaultFreeChatTaskClient, matchesSharedResume } from "../services/free-chat-task-client";
 import { getModelImageCapability } from "../lib/model-image-capability";
 import { ChatInvestigationControl } from "./agent-workspace/ChatInvestigationPicker";
 import { AgentWorkflowStepper, type AgentWorkflowStageId } from "./agent-workspace/AgentWorkflowStepper";
 import { AgentCompanionHeader } from "./agent-workspace/AgentCompanionHeader";
 import { AgentCompanionToolsPanel } from "./agent-workspace/AgentCompanionToolsPanel";
 import { AgentCompanionBanners } from "./agent-workspace/AgentCompanionBanners";
+import { useAccountConversationDirectory } from "./agent-workspace/useAccountConversationDirectory";
+import { AccountConversationReadOnly, type AccountConversationPreview } from "./agent-workspace/AccountConversationReadOnly";
+import { mergeAccountThreadIndex,countUnmatchedLocalThreads,isAccountTaskSafeToRestore,reconcileOpenAccountThread,prepareLegacyImport,type LegacyImportCandidate,type AccountThreadRow } from "../lib/account-conversation-index";
+import { importAccountConversationBatch,readAccountConversationProjection } from "../services/account-conversations";
+import { mapFreeChatTaskMessages } from "./agent-workspace/companion-helpers";
+import { AgentRunDraftNotice, observedExecutionSignals } from "./agent-workspace/AgentRunDraftNotice";
+import { AgentFollowupQueueCard, SaveFollowupButton } from "./agent-workspace/AgentFollowupQueueCard";
 import { AgentCompanionThread } from "./agent-workspace/AgentCompanionThread";
 import { ChatQuoteSelection } from "./agent-workspace/ChatQuoteSelection";
 import { ChatAnnotations } from "./agent-workspace/ChatAnnotations";
@@ -47,8 +58,8 @@ import { defaultChatGptClient, type ChatGptClient } from "../services/chatgpt-cl
 import type { AntigravityAcpClient } from "../services/acp-client";
 import type { NativeAccountsClient } from "../services/native-accounts-client";
 import { useRecoveryField, useWorkspaceRecovery } from "../lib/use-workspace-recovery";
-import { CompanionRecoverySchema, type ChatThreadSnapshot } from "../lib/advisor-recovery";
-import { privateKey } from "../lib/identity";
+import { CompanionRecoverySchema, reconcileCompanionNewThread, type ChatThreadSnapshot } from "../lib/advisor-recovery";
+import { captureIdentityLease, identityGenerationSnapshot, privateKey } from "../lib/identity";
 import { AgentAutoSpeechToggle, useAgentSpeech, useSessionAutoSpeech } from "./AgentSpeechControl";
 import { AgentVoiceTray, AgentVoiceTriggerButton, useCompanionVoiceInput } from "./AgentVoiceInput";
 import { ChatGptComposerMenu } from "./ChatGptComposerMenu";
@@ -154,6 +165,26 @@ function AgentCompanionSession({
   const [runtimeExpanded, setRuntimeExpanded] = useState(false);
   const [toolsExpanded, setToolsExpanded] = useState(false);
   const [quickRunExpanded, setQuickRunExpanded] = useState(false);
+  const [resumeWorkflowOpen, setResumeWorkflowOpen] = useState(false);
+  const [interactiveUiMode, setInteractiveUiMode] = useState<InteractiveUiMode>(() => {
+    try {
+      const saved = window.localStorage.getItem("betterme.chat.interactiveUiMode");
+      return saved === "interactive" || saved === "text" ? saved : "auto";
+    } catch {
+      return "auto";
+    }
+  });
+  const cycleInteractiveUiMode = useCallback(() => {
+    setInteractiveUiMode((prev) => {
+      const next: InteractiveUiMode = prev === "auto" ? "interactive" : prev === "interactive" ? "text" : "auto";
+      try { window.localStorage.setItem("betterme.chat.interactiveUiMode", next); } catch { /* noop */ }
+      return next;
+    });
+  }, []);
+  // This component is routed exclusively into AgentSurface("companion"), the
+  // Free chat slot. Current experience and Job task have separate surfaces.
+  // Keep the standalone companion workflow as before.
+  const freeDialogue = Boolean(sidebar);
   const [providerExpanded, setProviderExpanded] = useState(false);
   const [prompt, setPrompt] = useRecoveryField(recovery, "prompt");
   const imageCapability = getModelImageCapability(llmConfig);
@@ -180,10 +211,13 @@ function AgentCompanionSession({
   const chatImageInputRef = useRef<HTMLInputElement>(null);
   const setChatNoticeProxyRef = useRef<Dispatch<SetStateAction<string>>>(() => {});
   const setChatErrorProxyRef = useRef<Dispatch<SetStateAction<string>>>(() => {});
+  const setChatNoticeProxy = useCallback<Dispatch<SetStateAction<string>>>(msg => setChatNoticeProxyRef.current(msg), []);
+  const setChatErrorProxy = useCallback<Dispatch<SetStateAction<string>>>(msg => setChatErrorProxyRef.current(msg), []);
 
   const storageAndTasks = useCompanionStorageAndTasks({
     workspaceKey,
     latestMessageId: chatMessages.at(-1)?.id,
+    latestHostTaskId: chatMessages.at(-1)?.hostTaskId ?? chatMessages.at(-1)?.meta?.taskId,
     activeThreadId: recovery.value.activeThreadId,
     threads: recovery.value.threads,
     llmConfig,
@@ -192,8 +226,8 @@ function AgentCompanionSession({
     taskRuntime,
     setChatMessages,
     setChatDraft,
-    setChatNotice: (msg) => setChatNoticeProxyRef.current(msg),
-    setChatError: (msg) => setChatErrorProxyRef.current(msg),
+    setChatNotice: setChatNoticeProxy,
+    setChatError: setChatErrorProxy,
     t,
   });
 
@@ -225,6 +259,16 @@ function AgentCompanionSession({
     saveRecoveryField: recovery.field,
     activeThreadId: recovery.value.activeThreadId,
     threads: recovery.value.threads,
+    onCreateThread: options => {
+      let draft = "";
+      const result = recovery.reconcile((local, saved) => {
+        const next = reconcileCompanionNewThread(local, saved, options);
+        draft = next.draft;
+        return next;
+      });
+      return result.ok ? { ok: true, draft } : result;
+    },
+    onOpenAccountThread: thread => recovery.reconcile((local,saved)=>reconcileOpenAccountThread(local,saved,thread)),
     onApplyThreadPatch: (patch) => {
       recovery.set((prev) => ({
         ...prev,
@@ -245,6 +289,7 @@ function AgentCompanionSession({
     storageAndTasks,
     imageCapability,
     activeEffort,
+    interactiveUiMode,
     t,
     chatThreadRef,
     chatAutoScrollRef,
@@ -441,6 +486,7 @@ function AgentCompanionSession({
     handleStartNewChat,
     setOpen,
     setChatDraft,
+    canStageEditorDraft:!chatDraft.trim()&&!pendingAction&&!chatAttachments.length&&!chatReferences.length&&!session.shareResumeContext&&!session.shareAgentMemory&&!session.mountedProjects.length&&!session.investigation.selected.length&&!taskRecoveryBusy&&!agentStorageAlert&&!taskGuidance,
     setChatReferences,
     setChatAttachments,
     onNavigateToResume,
@@ -452,6 +498,7 @@ function AgentCompanionSession({
     handleStartNewChat,
     setOpen,
     setChatDraft,
+    canStageEditorDraft:!chatDraft.trim()&&!pendingAction&&!chatAttachments.length&&!chatReferences.length&&!session.shareResumeContext&&!session.shareAgentMemory&&!session.mountedProjects.length&&!session.investigation.selected.length&&!taskRecoveryBusy&&!agentStorageAlert&&!taskGuidance,
     setChatReferences,
     setChatAttachments,
     onNavigateToResume,
@@ -497,6 +544,20 @@ function AgentCompanionSession({
     threadHandlersRef.current.setChatDraft((cur) => (cur.trim() ? `${cur.trim()}\n\n${suggestion}` : suggestion));
     chatComposerRef.current?.focus();
   }, []);
+  const handleStageEditorDraft=useCallback((text:string)=>{
+    const handlers=threadHandlersRef.current;
+    // Existing draft, attachment, reference or active Resume sharing must
+    // never be silently overwritten or attached to an evaluation request.
+    if(!text.trim()||!handlers.canStageEditorDraft||chatComposerRef.current?.value.trim())return false;
+    handlers.canStageEditorDraft=false;
+    // This explicit click is the only path. Flush the local React edit and
+    // acknowledge only the exact resulting visible composer value.
+    flushSync(()=>handlers.setChatDraft(current=>current.trim()?current:text));
+    const composer=chatComposerRef.current;
+    if(!composer||composer.value!==text.replace(/\r\n?/gu,"\n"))return false;
+    composer.focus();
+    return true;
+  },[]);
   const handleOpenJobSearchCallback = useCallback(() => {
     threadHandlersRef.current.setOpen(false);
     threadHandlersRef.current.onOpenJobSearch?.();
@@ -515,6 +576,99 @@ function AgentCompanionSession({
     (threadId: string) => threadHandlersRef.current.session.handleSelectThread(threadId),
     [],
   );
+  const accountBaseScope=agent?.workspaceKey??workspaceKey;
+  const accountDirectory=useAccountConversationDirectory(workspaceKey,accountBaseScope,open);
+  const refreshAccountDirectory=accountDirectory.refresh;
+  const previousAccountRun=useRef(false);
+  useEffect(()=>{
+    const running=chatLoading||recoveringReply;
+    if(previousAccountRun.current&&!running&&open)void refreshAccountDirectory();
+    previousAccountRun.current=running;
+  },[chatLoading,recoveringReply,open,refreshAccountDirectory]);
+  const [legacyImports,setLegacyImports]=useState<{scope:string;entries:LegacyImportCandidate[]}>({scope:"",entries:[]});
+  const [legacyImportBusy,setLegacyImportBusy]=useState(false);
+  const [legacyImportNotice,setLegacyImportNotice]=useState<{scope:string;text:string}>();
+  const legacyScope=JSON.stringify([workspaceKey,accountBaseScope,identityGenerationSnapshot()]);
+  useEffect(()=>{
+    if(!open)return;
+    let cancelled=false;
+    // Only evaluate archived snapshots. Current working drafts and pending turns
+    // are never migration candidates; archive explicitly to make them eligible.
+    void Promise.all((recovery.value.threads??EMPTY_COMPANION_THREADS).map(prepareLegacyImport)).then(entries=>{
+      if(!cancelled)setLegacyImports({scope:legacyScope,entries:entries.filter((entry):entry is LegacyImportCandidate=>Boolean(entry))});
+    }).catch(()=>{if(!cancelled)setLegacyImports({scope:legacyScope,entries:[]});});
+    return ()=>{cancelled=true;};
+  },[open,recovery.value.threads,legacyScope]);
+  const eligibleImports=legacyImports.scope===legacyScope?legacyImports.entries:[];
+  const accountRows=useMemo(()=>mergeAccountThreadIndex(recovery.value.threads??EMPTY_COMPANION_THREADS,accountDirectory.directory?.threads??[],recovery.value.activeThreadId,chatMessages,legacyImports.scope===legacyScope?legacyImports.entries:[]),
+    [recovery.value.threads,recovery.value.activeThreadId,accountDirectory.directory,chatMessages,legacyImports,legacyScope]);
+  const accountLocalUnmatched=countUnmatchedLocalThreads(accountRows,accountDirectory.directory?.threads??[],recovery.value.activeThreadId,chatMessages,eligibleImports);
+  const accountScope=JSON.stringify([workspaceKey,accountBaseScope,identityGenerationSnapshot()]);
+  const [accountPreview,setAccountPreview]=useState<{scope:string;preview:AccountConversationPreview;localId?:string}>();
+  const accountRequest=useRef<AbortController|null>(null);
+  const legacyImportRequest=useRef<AbortController|null>(null);
+  useEffect(()=>{setLegacyImportBusy(false);return()=>{legacyImportRequest.current?.abort();legacyImportRequest.current=null;};},[accountScope,open]);
+  const unsyncedLegacy=eligibleImports.filter(candidate=>!(accountDirectory.directory?.deletedIds.includes(candidate.record.id))&&!accountDirectory.directory?.threads.some(remote=>remote.id===candidate.record.id&&remote.contentHash===candidate.contentHash));
+  const legacyImportState=useRef({scope:accountScope,records:unsyncedLegacy,revision:accountDirectory.directory?.revision,canImport:false});
+  legacyImportState.current={scope:accountScope,records:unsyncedLegacy,revision:accountDirectory.directory?.revision,canImport:!chatLoading&&!taskRecoveryBusy&&!recoveringReply&&!readingChatAttachments&&!agentStorageAlert&&Boolean(accountDirectory.directory&&!accountDirectory.error&&!accountDirectory.busy)};
+  const migrateLegacy=async()=>{
+    const current=legacyImportState.current;
+    if(!current.canImport||current.revision===undefined||!current.records.length||legacyImportRequest.current)return;
+    const lease=captureIdentityLease();const controller=new AbortController();legacyImportRequest.current=controller;
+    let completed=0;
+    setLegacyImportBusy(true);setLegacyImportNotice(undefined);
+    try{
+      const confirmed=await confirmHandoff(t(`将 ${current.records.length} 个已完成的本机纯文字旧会话同步到当前 BetterMe Host 账号。仅上传已提交文字，不上传草稿、附件、引用、交互、授权；本机原记录保留。其他设备可只读查看。是否继续？`,`Import ${current.records.length} completed local text-only conversations to this BetterMe Host account? Drafts, attachments, references, interactions and permissions are excluded; local originals remain. Other devices can read the imported history.`),{title:t("同步本机旧记录","Import local conversations"),confirmLabel:t("确认同步","Confirm import")});
+      lease.assert();controller.signal.throwIfAborted();
+      if(!confirmed)return;
+      const latest=legacyImportState.current;
+      if(!latest.canImport||latest.scope!==current.scope||latest.revision!==current.revision||latest.records.map(r=>r.contentHash+":"+r.record.id).join("|")!==current.records.map(r=>r.contentHash+":"+r.record.id).join("|"))throw Error(t("本机或账号会话已变化，请重新核对后确认。","Local or account history changed. Review and confirm again."));
+      let revision=current.revision;
+      for(let i=0;i<current.records.length;i+=20){
+        lease.assert();controller.signal.throwIfAborted();
+        if(legacyImportState.current.scope!==current.scope||!legacyImportState.current.canImport)throw Error(t("当前会话状态变化，已停止后续批次。","Conversation state changed; remaining imports stopped."));
+        const batch=current.records.slice(i,i+20);
+        revision=await importAccountConversationBatch({workspaceKey,baseScopeKey:accountBaseScope,expectedRevision:revision,imports:batch.map(item=>item.record),signal:controller.signal});
+        completed+=batch.length;
+      }
+      if(!controller.signal.aborted)setLegacyImportNotice({scope:current.scope,text:t(`已确认同步 ${completed} 个旧会话；本机原记录保留。`,`Confirmed ${completed} imported conversations; local originals retained.`)});
+    }catch{
+      if(!controller.signal.aborted)setLegacyImportNotice({scope:current.scope,text:t(`已确认 ${completed} 个，其余未核对；本机原记录保留，不自动重发。`,`Confirmed ${completed}; remaining outcome unverified. Local originals kept; no automatic resend.`)});
+    }finally{
+      if(legacyImportRequest.current===controller){legacyImportRequest.current=null;setLegacyImportBusy(false);if(!controller.signal.aborted)void accountDirectory.refresh();}
+    }
+  };
+  const accountSelection=useRef({scope:accountScope,canSwitch:!chatLoading&&!taskRecoveryBusy&&!recoveringReply&&!readingChatAttachments&&!agentStorageAlert});
+  accountSelection.current={scope:accountScope,canSwitch:!chatLoading&&!taskRecoveryBusy&&!recoveringReply&&!readingChatAttachments&&!agentStorageAlert};
+  useEffect(()=>{if(!open)setAccountPreview(undefined);return()=>{accountRequest.current?.abort();accountRequest.current=null;};},[accountScope,open]);
+  const handleSelectAccountThread=async(row:AccountThreadRow)=>{
+    const entry=row.remote;const directory=accountDirectory.directory;
+    if(!entry)return;
+    if(!directory||accountDirectory.error){setAccountPreview({scope:accountScope,preview:{thread:entry,error:t("账号目录未核对，请重新同步。也可单独打开本机原记录。","Account directory not verified. Refresh or open the local original separately.")},localId:row.local?.id});return;}
+    if(accountRequest.current)return;
+    const controller=new AbortController();accountRequest.current=controller;
+    const lease=captureIdentityLease();const scope=accountScope;
+    const alive=()=>!controller.signal.aborted&&accountSelection.current.scope===scope;
+    const setPreview=(preview:AccountConversationPreview)=>{if(alive())setAccountPreview({scope,preview,localId:row.local?.id});};
+    setPreview({thread:entry,loading:!entry.restricted});
+    try{
+      lease.assert();
+      if(entry.restricted)return;
+      if(entry.source==="host"&&entry.taskId&&entry.status==="awaiting_answer"&&!entry.conflict&&entry.identityVerified===true&&!row.conflict&&accountSelection.current.canSwitch){
+        const task=await defaultFreeChatTaskClient.get(entry.taskId,controller.signal);
+        lease.assert();
+        if(!alive())return;
+        if(!accountSelection.current.canSwitch)throw Error(t("原任务正在执行，暂不切换会话。","Current task is running; switching is unavailable."));
+        if(!lease.ownerId||!isAccountTaskSafeToRestore(task,entry,workspaceKey,accountBaseScope,lease.ownerId))throw Error(t("账号会话已变化或受保护，请重新核对；未恢复或执行。","Account conversation changed or is protected. Refresh; nothing resumed or dispatched."));
+        const snapshot:ChatThreadSnapshot={id:entry.sessionId!,scopeTag:"companion",title:entry.title,updatedAt:task.updatedAt,messages:mapFreeChatTaskMessages(task,true,task.reply?.id),inputMessage:"",pendingReferences:[],pendingAttachments:[]};
+        if(!threadHandlersRef.current.session.handleSelectThread(snapshot.id,snapshot))throw Error(t("本机与账号会话未能安全合并；原记录保留。","Local and account threads could not be merged safely. Originals retained."));
+        setAccountPreview(undefined);return;
+      }
+      const projected=await readAccountConversationProjection(directory,entry.id,workspaceKey,accountBaseScope,controller.signal);
+      lease.assert();setPreview({thread:projected});
+    }catch(error){setPreview({thread:entry,error:error instanceof Error?error.message:t("账号会话无法核对，本机记录保留。","Account thread not verified; local records kept.")});}
+    finally{if(accountRequest.current===controller)accountRequest.current=null;}
+  };
   const handleDeleteThreadStable = useCallback(
     (threadId: string) => threadHandlersRef.current.session.handleDeleteThread(threadId),
     [],
@@ -609,7 +763,7 @@ function AgentCompanionSession({
                 />
               </AgentSurface>
 
-              <section className="agent-companion-chat" aria-label={t("Agent 对话", "Agent chat")}>
+              <section className="agent-companion-chat" data-free-dialogue={freeDialogue ? "true" : undefined} aria-label={t("Agent 对话", "Agent chat")}>
                 <div className="agent-companion-chat-heading">
                   <div className="agent-companion-chat-heading-main">
                     {!sidebar && <span className="agent-companion-chat-title"><MessageSquare size={13} />{t("Agent 对话", "Agent chat")}</span>}
@@ -629,6 +783,15 @@ function AgentCompanionSession({
                     ) : (
                       sidebar && <span className="agent-companion-chat-title"><MessageSquare size={13} />{t("自由对话", "Free chat")}</span>
                     )}
+                    {freeDialogue && factBase && resumeView && resume && (
+                      <button type="button" className="agent-companion-resume-share agent-companion-workflow-toggle"
+                        data-testid="agent-companion-workflow-toggle" aria-expanded={resumeWorkflowOpen}
+                        onClick={() => setResumeWorkflowOpen(value => !value)}
+                        title={t("显示或隐藏简历重构流程", "Show or hide resume workflow")}>
+                        <ListChecks size={12} aria-hidden="true" />
+                        <span>{t("简历流程", "Resume workflow")}</span>
+                      </button>
+                    )}
                   </div>
                   <div className="agent-companion-chat-heading-actions">
                     <div className="agent-companion-chat-heading-threads">
@@ -646,6 +809,9 @@ function AgentCompanionSession({
                         onStartNewThread={handleStartNewThreadStable}
                         onSelectThread={handleSelectThreadStable}
                         onDeleteThread={handleDeleteThreadStable}
+                        accountRows={accountRows}
+                        accountSync={{busy:accountDirectory.busy,error:accountDirectory.error,synced:Boolean(accountDirectory.directory&&!accountDirectory.error),accountTotal:accountDirectory.directory?.total,localUnmatched:accountLocalUnmatched,refresh:()=>void accountDirectory.refresh(),legacyCount:unsyncedLegacy.length,legacyImport:()=>void migrateLegacy(),importing:legacyImportBusy,importNotice:legacyImportNotice?.scope===accountScope?legacyImportNotice.text:undefined}}
+                        onSelectAccountThread={row=>void handleSelectAccountThread(row)}
                         t={t}
                       />
                     </div>
@@ -660,7 +826,7 @@ function AgentCompanionSession({
                     </div>
                   </div>
                 </div>
-                {factBase && resumeView && resume && (
+                {factBase && resumeView && resume && (!freeDialogue || resumeWorkflowOpen) && (
                   <AgentWorkflowStepper t={t} isDark={theme === "dark"} hasIntake={Boolean(session.proactiveIntake)} intakeSubmitted={Boolean(session.proactiveSubmittedSummary)} pendingFactAudits={session.pendingFactAudits} mountedProjectsCount={session.mountedProjects.length} hasRefactorPlan={Boolean(session.latestRefactorPlanCard)} interviewNotesCount={session.interviewNotesCount} estimatedPages={session.proactiveIntake?.diagnostics.estimatedPages} onSelectStage={handleSelectWorkflowStageStable} />
                 )}
 
@@ -673,6 +839,7 @@ function AgentCompanionSession({
                   isDark={theme === "dark"}
                   t={t}
                   chatMessages={chatMessages}
+                  liveReplyAttachment={session.liveReplyAttachment}
                   chatLoading={chatLoading}
                   chatReferences={chatReferences}
                   chatAttachments={chatAttachments}
@@ -682,6 +849,7 @@ function AgentCompanionSession({
                   shareResumeContext={session.shareResumeContext}
                   onShareResumeContextChange={session.setShareResumeContext}
                   hasResumeBundle={Boolean(factBase && resumeView && resume)}
+                  freeDialogue={freeDialogue}
                   proactiveIntake={session.proactiveIntake}
                   proactiveSubmittedSummary={session.proactiveSubmittedSummary}
                   auditDecisions={session.auditDecisions}
@@ -718,6 +886,7 @@ function AgentCompanionSession({
                   onOpenRefactorPlan={resumeDoc && onApplyRefactorDocument ? session.setActiveRefactorPlan : undefined}
                   onNavigateToResume={onNavigateToResume ? handleNavigateToResumeCallback : undefined}
                   onSelectGuidePrompt={handleSelectGuidePromptStable}
+                  onStageDraft={handleStageEditorDraft}
                   onOpenJobSearch={onOpenJobSearch ? handleOpenJobSearchCallback : undefined}
                   onRemoveReference={handleRemoveReferenceStable}
                   onRemoveAttachment={handleRemoveAttachmentStable}
@@ -733,6 +902,9 @@ function AgentCompanionSession({
                   rootScopeKey={session.sessionRootScopeKey}
                 />
 
+                {accountPreview?.scope===accountScope&&<AccountConversationReadOnly preview={accountPreview.preview}
+                  onClose={()=>{accountRequest.current?.abort();accountRequest.current=null;setAccountPreview(undefined);}}
+                  onOpenLocal={accountPreview.localId&&!chatLoading&&!taskRecoveryBusy?()=>{handleSelectThreadStable(accountPreview.localId!);setAccountPreview(undefined);}:undefined} t={t}/>}
                 <AgentCompanionBanners
                   hasAgent={Boolean(agent)}
                   hasSidebar={Boolean(sidebar)}
@@ -757,7 +929,7 @@ function AgentCompanionSession({
                   chatGptClient={chatGptClient}
                   acpClient={acpClient}
                   nativeAccountsClient={nativeAccountsClient}
-                  onDismissTaskGuidance={() => setTaskGuidance(null)}
+                  onDismissTaskGuidance={() => {if(taskGuidance?.code!=="task_observation_lost")setTaskGuidance(null);}}
                   onQuotaSwitched={session.handleQuotaSwitched}
                   onOpenModelPicker={openCompanionModelPicker}
                   onRetrySend={() => retryFollowUp
@@ -765,6 +937,8 @@ function AgentCompanionSession({
                     : void handleSendChat()}
                   onOpenModels={() => { if (sidebar) sidebar.show("settings"); else onOpenAiConfig(); }}
                   onSyncTaskHistory={(id) => void storageAndTasks.handleSyncTaskHistory(id)}
+                  onPauseTask={(id) => void storageAndTasks.handlePauseTask(id)}
+                  onReattachTask={storageAndTasks.requestReattach}
                   onResumeTask={(id) => void retrySavedTurn(id, retryResumeReading && !retryFollowUp ? chatDraft : undefined)}
                   onHandoffTask={(id) => {
                     void (async () => {
@@ -791,6 +965,10 @@ function AgentCompanionSession({
                 />
 
                 <div className="agent-companion-chat-compose">
+                  {(chatLoading||recoveringReply)&&<AgentRunDraftNotice stage={taskProgress?.chatStage}
+                    {...observedExecutionSignals(recoveringReply?storageAndTasks.recoveryExecutionState:session.liveExecutionState)}
+                    recovering={recoveringReply} canSave={session.followupQueue.canQueue} t={t}/>}
+                  <AgentFollowupQueueCard queue={session.followupQueue} t={t}/>
                   {chatReferences.some(reference => reference.type === "assistant_text") && (
                     <ChatAnnotations key={recovery.value.activeThreadId} references={chatReferences} setReferences={setChatReferences} t={t} />
                   )}
@@ -820,30 +998,52 @@ function AgentCompanionSession({
                       const clipboard = event.clipboardData;
                       const imageFiles = Array.from(clipboard.items).filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile()).filter((f): f is File => f !== null);
                       const files = imageFiles.length ? imageFiles : Array.from(clipboard.files).filter((f) => f.type.startsWith("image/"));
-                      if (!files.length) return;
+                      if (!files.length || chatLoading || taskRecoveryBusy || readingChatAttachments) return;
                       event.preventDefault();
                       void handleAddChatImages(files);
                     }}
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-                      if (event.key === "Enter" && !event.shiftKey) {
+                      if (event.key === "Enter" && !event.shiftKey && !chatLoading && !taskRecoveryBusy && !recoveringReply) {
                         event.preventDefault();
                         sendComposer();
                       }
                     }}
                     placeholder={
-                      sidebar
+                      (chatLoading||recoveringReply||taskRecoveryBusy)
+                        ? t("可继续输入下一轮草稿…（Enter 换行）","Draft the next message… (Enter for a new line)")
+                        : freeDialogue
+                        ? t("自然输入任何问题，或粘贴文章 / 代码 / 场景…（Enter 发送）", "Ask anything naturally, or paste text, code, or a scenario… (Enter to send)")
+                        : sidebar
                         ? t("向 Agent 提问…（Enter 发送）", "Ask Agent… (Enter to send)")
                         : t("向 Agent 提问…（Enter 发送，Shift+Enter 换行）", "Ask the Agent… (Enter to send, Shift+Enter for new line)")
                     }
-                    disabled={chatLoading || readingChatAttachments}
                   />
+                  {chatLoading&&!session.followupQueue.entry&&<SaveFollowupButton queue={session.followupQueue} t={t}/>}
                   <div className="agent-companion-chat-compose-bar" ref={composeBarRef}>
                     <button type="button" className="agent-companion-chat-attach" aria-label={t("添加图片", "Add image")} title={t("添加原始 PNG、JPEG 或 WebP（最多 3 张，单张不超过 2 MB，不压缩）", "Add original PNG, JPEG or WebP (up to 3, at most 2 MB each, no compression)")} onClick={openChatImagePicker} disabled={chatLoading || readingChatAttachments || chatAttachments.length >= MAX_CHAT_IMAGES}>
                       {readingChatAttachments ? <Loader2 size={14} className="is-spinning" /> : <ImagePlus size={14} />}
                     </button>
                     <AgentVoiceTriggerButton voice={companionVoice} disabled={chatLoading || readingChatAttachments || Boolean(agentStorageAlert)} t={t} />
                     <ChatGptComposerMenu llmConfig={llmConfig} disabled={chatLoading} compact client={chatGptClient} acpClient={acpClient} nativeAccountsClient={nativeAccountsClient} onOpenAiConfig={onOpenAiConfig} />
+                    <button
+                      type="button"
+                      className={`agent-companion-ui-mode${interactiveUiMode !== "text" ? " is-active" : ""}`}
+                      data-testid="agent-companion-ui-mode"
+                      data-ui-mode={interactiveUiMode}
+                      disabled={chatLoading}
+                      onClick={cycleInteractiveUiMode}
+                      title={t("切换交互界面模式：自动（推荐）/ 优先交互 / 仅纯文本", "Toggle interactive UI mode: Auto (recommended) / Prefer interactive / Text only")}
+                    >
+                      <Sparkles size={12} aria-hidden="true" />
+                      <span>
+                        {interactiveUiMode === "auto"
+                          ? t("交互：自动", "UI: Auto")
+                          : interactiveUiMode === "interactive"
+                            ? t("交互：优先", "UI: Prefer")
+                            : t("交互：纯文本", "UI: Text")}
+                      </span>
+                    </button>
                     <MemoryNebulaLauncher placement="context" label={t("记忆星云", "Memory")} />
                     {composerContext && <CompanionComposerContext
                       key={recovery.value.activeThreadId ?? "legacy-companion"}
@@ -852,10 +1052,10 @@ function AgentCompanionSession({
                       taskId={storageAndTasks.taskProgress?.taskId ?? chatMessages.at(-1)?.meta?.taskId}
                       t={t}
                     />}
-                    {chatLoading ? (
-                      <button type="button" className="agent-companion-chat-send agent-companion-stop-chat" aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} title={t("停止并修改", "Stop and edit")} onClick={handleStopChat}><Square size={13} /></button>
+                    {chatLoading || (recoveringReply && taskProgress?.status === "running") ? (
+                      <button type="button" className="agent-companion-chat-send agent-companion-stop-chat" aria-label={t("停止生成并编辑问题", "Stop generating and edit question")} title={t("停止当前任务", "Stop current task")} onClick={chatLoading ? handleStopChat : () => {if(taskProgress?.taskId) void storageAndTasks.handlePauseTask(taskProgress.taskId);}}><Square size={13} /></button>
                     ) : (
-                      <button type="button" className="agent-companion-chat-send" aria-label={t("发送消息", "Send message")} title={agentStorageAlert ? t("请先处理上方本地记录冲突后再发送", "Resolve the local record conflict above before sending") : undefined} onClick={sendComposer} disabled={Boolean(agentStorageAlert) || taskRecoveryBusy || readingChatAttachments || (chatAttachments.length > 0 && imageCapability === "unsupported") || (!chatDraft.trim() && chatReferences.length === 0 && chatAttachments.length === 0)}><Send size={13} /></button>
+                      <button type="button" className="agent-companion-chat-send" aria-label={t("发送消息", "Send message")} title={agentStorageAlert ? t("请先处理上方本地记录冲突后再发送", "Resolve the local record conflict above before sending") : undefined} onClick={sendComposer} disabled={Boolean(agentStorageAlert) || taskGuidance?.code === "task_observation_lost" || taskRecoveryBusy || readingChatAttachments || (chatAttachments.length > 0 && imageCapability === "unsupported") || (!chatDraft.trim() && chatReferences.length === 0 && chatAttachments.length === 0)}><Send size={13} /></button>
                     )}
                   </div>
                 </div>

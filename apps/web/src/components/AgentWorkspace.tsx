@@ -544,12 +544,12 @@ function AgentWorkspaceSession({
       onChange={(e) => setInputMessage(e.target.value)}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-        if (e.key === "Enter" && !e.shiftKey) {
+        if (e.key === "Enter" && !e.shiftKey && !chat.chatLoading) {
           e.preventDefault();
           void handleSendMessage();
         }
       }}
-      placeholder={t("向 AI 顾问提问（例如：这条经历里，读者能看出哪一步是我做的吗？）…", "Ask the copilot (e.g. can a reader tell what I personally delivered here?)…")}
+      placeholder={chat.chatLoading?t("可继续输入下一轮草稿…（Enter 换行）","Draft the next message… (Enter for a new line)"):t("向 AI 顾问提问（例如：这条经历里，读者能看出哪一步是我做的吗？）…", "Ask the copilot (e.g. can a reader tell what I personally delivered here?)…")}
       className={`agent-chat-textarea w-full px-2 py-1 text-xs sm:text-[13px] font-sans outline-none resize-none ${isDark ? "text-[var(--ui-text,#edeef4)] placeholder:text-[var(--ui-text-muted,#a7adbd)]" : "text-slate-900 placeholder:text-slate-400"}`}
     />
   );

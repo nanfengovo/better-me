@@ -437,3 +437,23 @@ test("failed writing cards offer safe next steps and only known Host receipts de
   assert.equal([...list.querySelectorAll("button")].filter(button => button.textContent === "查看这次执行轨迹").length, 1);
   assert.equal([...list.querySelectorAll("button")].some(button => /重试|重发/.test(button.textContent ?? "")), false);
 });
+
+test("studio footer separates compact storage status from secondary shortcuts without losing information", async()=>{
+  const {AppStatusFooter}=await import("../src/app-shell/AppStatusFooter");
+  const element=dom.document.createElement("div");dom.document.body.append(element);root=createRoot(element as unknown as HTMLElement);
+  const props={page:"resume" as const,undoFeedback:"已撤销",autoSaveSettings:{enabled:false,trigger:"blur" as const,delayMs:1000,historyIntervalMs:60_000},saveShortcutLabel:"⌘ S",cmdShortcutLabel:"⌘ K"};
+  for(const language of ["zh","en"]){
+    await act(async()=>root!.render(<AppStatusFooter {...props} t={(zh,en)=>language==="zh"?zh:en}/>));
+    const toolbar=element.querySelector(".studio-footer")!;
+    const status=toolbar.querySelector(".studio-footer-status")!,hint=toolbar.querySelector(".studio-footer-hint")!;
+    assert.equal(status.querySelector("svg")?.getAttribute("aria-hidden"),"true");
+    assert.match(status.querySelector(".studio-footer-copy")?.textContent??"",language==="zh"?/本地优先存储/:/Local-first storage/);
+    assert.match(hint.textContent??"",language==="zh"?/自动保存已关闭/:/Autosave is off/);
+    assert.match(status.getAttribute("title")??"",/⌘ S/);
+    assert.match(status.getAttribute("title")??"",/⌘ K/);
+    assert.match(status.textContent??"",/已撤销/);
+  }
+  const css=readFileSync(new URL("../src/studio.css",import.meta.url),"utf8");
+  assert.match(css,/container:\s*studio-status\s*\/\s*inline-size/);
+  assert.match(css,/@container studio-status \(max-width: 420px\)\s*\{\s*\.studio-footer > \.studio-footer-hint \{ display:none;/);
+});

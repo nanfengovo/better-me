@@ -20,6 +20,7 @@ import { AgentActiveJobHeader } from "./AgentActiveJobHeader";
 import { AgentJdDetailsView } from "./AgentJdDetailsView";
 import { AgentEmptyPromptCards } from "./AgentEmptyPromptCards";
 import { AdvisorChatMessageRow, type AdvisorChatRowCallbacks } from "./AdvisorChatMessageRow";
+import { AgentRunDraftNotice, observedExecutionSignals } from "./AgentRunDraftNotice";
 import { LiveStreamingReplyPreview } from "./LiveStreamingReplyPreview";
 import { ContextLengthHintBar, ConversationThreadSwitcher } from "./ConversationThreadSwitcher";
 import type { ChatThreadSnapshot } from "../../lib/advisor-recovery";
@@ -456,6 +457,7 @@ export function AdvisorChatPane({
                   {liveExecutionState && (
                     <LiveStreamingReplyPreview
                       variant="advisor"
+                      scopeKey={chatRowCallbacksRef.current?.rootScopeKey}
                       state={liveExecutionState}
                       isDark={isDark}
                       t={t}
@@ -514,6 +516,7 @@ export function AdvisorChatPane({
                 <input ref={chatImageInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple className="hidden" aria-label={t("上传图片给 Agent", "Upload images for Agent")} onChange={onChatImageSelection} />
                 {annotationSummary}
                 {investigation && <ChatInvestigationControl picker={investigation} t={t} disabled={chatLoading || readingChatImages} />}
+                {chatLoading&&<AgentRunDraftNotice {...observedExecutionSignals(liveExecutionState)} t={t}/>}
                 {composerTextarea}
 
                 {(pendingReferences.some(reference => reference.type === "resume_text") || pendingAttachments.length > 0) && (
@@ -548,10 +551,10 @@ export function AdvisorChatPane({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_6px_#10b981]" />
-                        <span className="shrink-0 font-medium text-[10.5px] text-emerald-600 dark:text-emerald-400">{t("就绪", "Ready")}</span>
+                        <span className="shrink-0 font-medium text-[10.5px] text-emerald-600 dark:text-emerald-400">{chatLoading?t("草稿可编辑","Draft editable"):t("就绪", "Ready")}</span>
                         <span className="text-slate-300 dark:text-slate-600 hidden sm:inline">·</span>
                         <span className="truncate text-[10px] text-slate-400 hidden sm:inline" title={shareResumeForEditing ? t("本次还会发送当前简历视图中可见的个人简介、技能与经历要点，以生成可核验的修改建议；不发送姓名、邮箱、电话、头像或全文。", "This request also shares the visible headline, skills and experience claims from the current resume view for grounded edits. Name, email, phone, photo and the full resume are excluded.") : t("发送时会将对话内容、当前岗位，以及对话中的引用/图片发送给所选模型服务商；简历字段默认不共享，除非你明确开启上方开关或附加选中文字。", "Sending shares this conversation, current job and quoted text/images with the selected model provider. Resume fields are excluded unless you enable the switch above or attach selected text.")}>
-                          {shareResumeForEditing ? t("已授权脱敏简历字段 · Enter 发送", "Scrubbed resume shared · Enter to send") : t("简历默认不共享 · Enter 发送", "Resume private by default · Enter to send")}
+                          {chatLoading?t("当前未发送 · Enter 换行","Not sent · Enter for newline"):shareResumeForEditing ? t("已授权脱敏简历字段 · Enter 发送", "Scrubbed resume shared · Enter to send") : t("简历默认不共享 · Enter 发送", "Resume private by default · Enter to send")}
                         </span>
                       </div>
                     </div>

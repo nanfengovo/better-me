@@ -43,6 +43,7 @@ export const taskIssueText: Record<string, string> = {
   pause_before_adjusting_budget: "请先停止整组运行，再核对根上限；没有自动中止或调额。",
   budget_below_usage: "根上限不能小于整组已经发生的用量；没有清零历史或修改额度。",
   task_revision_conflict: "任务状态已变化，请先读取现有结果；没有自动重发。",
+  invalid_task_request: "本轮提交格式未通过任务校验，尚未发送模型。输入及交互选项保留，请核对当前对话后手动重试；没有自动重发。",
   replay_node_unavailable: "所选节点的输入或授权已变化，请刷新记录并核对可恢复的节点。",
   committee_wording_changed: "复核资料、报告或已批准措辞发生变化。请重新核对后再采用。",
   studio_source_changed: "引用的项目资料已变化。请重新复核后再采用。",
@@ -54,6 +55,9 @@ export const taskIssueText: Record<string, string> = {
   root_runtime_authorization_changed: "此工作区原先使用的模型连接或账号授权已变化，本次没有发送。请在「共识与进度 → 任务 → 工作区共享额度」查看原模型，再到「系统设置 → 工具与授权」核对来源。重新保存 Key 不会改绑旧任务。",
   task_images_not_supported: "所选底座不支持图片；图片完整保留，未丢弃或换用其他通道。",
   local_chat_context_limit: "本轮必需材料超过本地模型的上下文计划，草稿已保留。",
+  local_chat_format_rejected: "本地模型或服务端拒绝当前结构化回复协议。该次没有有效生成，输入保留，未自动重发。",
+  local_chat_thinking_unsupported: "本地模型不支持本轮要求的推理模式。该次没有有效生成，输入保留，未自动重发。",
+  local_chat_option_rejected: "本地模型服务拒绝本轮请求选项。该次没有有效生成，输入保留，未自动重发。",
   invalid_local_decision_completion: "本地模型的决策回执不完整。请检查轨迹中的输入与输出用量，再从该节点重跑。",
   model_output_incomplete: "模型报告输出未完成；原始输出已保存，未自动续答或标记为完整。",
   decision_output_budget: "输出超过任务解析额度，完整原文已另存到本任务，没有裁短或自动重试。",
@@ -69,6 +73,28 @@ export const taskIssueText: Record<string, string> = {
   remote_auth_required: "目标私有来源需要有效的只读平台凭据，请在「设置 → 外部来源与凭据」中配置。",
   no_private_sources_to_strip: "当前会话没有需要剥离的私有来源。",
   operation_failed: "模型调用失败，服务商拒绝了此次请求或返回了异常。常见原因：所选模型不支持当前对话接口、无调用权限、API Key/配额受限，或网络代理异常。建议在上方切换为「推荐可用」的对话模型后重试。",
+  native_provider_error: "CLI 推理请求失败，服务商未提供可安全识别的错误码。草稿保留，未自动重发。",
+  model_provider_400_unsupported_parameter: "服务商确认错误类别 unsupported_parameter（HTTP 400），具体不兼容字段未确认。草稿保留，未自动重发。",
+  model_provider_400_unknown_parameter: "服务商确认错误类别 unknown_parameter（HTTP 400），具体不兼容字段未确认。草稿保留，未自动重发。",
+  model_provider_400_unsupported_value: "服务商确认错误类别 unsupported_value（HTTP 400），具体不兼容字段未确认。草稿保留，未自动重发。",
+  model_provider_400_missing_required_parameter: "服务商确认错误类别 missing_required_parameter（HTTP 400），具体不兼容字段未确认。草稿保留，未自动重发。",
+  model_provider_400_invalid_value: "服务商确认错误类别 invalid_value（HTTP 400），具体不兼容字段未确认。草稿保留，未自动重发。",
+  model_provider_400_invalid_request_error: "服务商确认错误类别 invalid_request_error（HTTP 400），具体不兼容字段未确认。草稿保留，未自动重发。",
+  model_provider_400_max_tokens: "服务商拒绝 max_tokens 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_temperature: "服务商拒绝 temperature 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_max_completion_tokens: "服务商拒绝 max_completion_tokens 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_max_output_tokens: "服务商拒绝 max_output_tokens 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_input: "服务商拒绝 input 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_tools: "服务商拒绝 tools 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_tool_choice: "服务商拒绝 tool_choice 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_parallel_tool_calls: "服务商拒绝 parallel_tool_calls 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_reasoning: "服务商拒绝 reasoning 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_text: "服务商拒绝 text 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_include: "服务商拒绝 include 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_store: "服务商拒绝 store 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_prompt_cache_key: "服务商拒绝 prompt_cache_key 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_client_metadata: "服务商拒绝 client_metadata 参数（HTTP 400）。草稿保留，未自动重发。",
+  model_provider_400_model: "服务商拒绝 model 参数（HTTP 400）。草稿保留，未自动重发。",
   model_provider_400: "服务商拒绝了请求参数（HTTP 400）。该模型可能不支持当前对话格式或结构化输出，建议换用常规对话模型（如 flash / pro）。",
   model_provider_401: "身份认证失败（HTTP 401）。请检查 API Key 是否正确、是否过期或包含多余空格。",
   model_provider_402: "服务商账户余额不足或尚未开通计费（HTTP 402）。请检查账户余额后再试。",
@@ -84,12 +110,21 @@ export const taskIssueText: Record<string, string> = {
   model_provider_502: "模型服务商网关异常（HTTP 502），请稍后重试或检查代理链路。",
   model_provider_503: "模型服务商当前过载或暂时不可用（HTTP 503），请稍后重试或切换其他模型。",
   model_provider_504: "模型服务商网关超时（HTTP 504），请稍后重试或检查网络代理。",
+  native_cli_codex_request_400: "Codex CLI 请求被服务商拒绝（HTTP 400），具体不兼容字段未确认。此通道与直连聊天协议可能不同；草稿已保留，没有自动重发。",
+  native_cli_codex_relay_unverified: "Codex 官方接口适配通道未收到与所选模型一致的完整终态。草稿已保留，未自动重发；请先同步原任务记录。",
+  native_cli_claude_relay_unverified: "Claude Code 接口适配通道未收到与所选模型一致的完整终态。草稿已保留，未自动重发；请先同步原任务记录。",
+  native_cli_no_progress_timeout: "本机 CLI 在等待窗口内没有有效进度，已停止本地等待。草稿保留，没有自动重发；远端结果未确认，请先同步原任务记录。",
+  native_cli_hard_timeout: "本机 CLI 达到本地执行时限，已停止本地等待。草稿保留，没有自动重发；远端结果未确认，请先同步原任务记录。",
+  native_cli_timeout_unconfirmed: "本机 CLI 等待超时，具体停止阶段未确认。草稿保留，没有自动重发；远端结果未确认，请先同步原任务记录。",
+  native_cli_proxy_blocked: "本机 CLI 代理明确拦截了非公开网络地址。草稿保留，没有自动重发；远端结果未确认，请先核对代理和原任务记录。",
   model_provider_timeout: "连接模型服务商超时。请检查本机网络与代理设置，或确认目标 API 地址可访问。",
   model_provider_network: "无法连接到模型服务商接口。请检查 API Base URL、代理设置（若使用本地 Ollama，请先确认本地服务已启动）。",
   antigravity_auth_required: "Antigravity CLI（agy acp）尚未完成一次性 Google 浏览器登录授权（它与 BetterMe 账号登录、Antigravity 桌面端或 Gemini CLI 凭据互不共用）。输入草稿已保留，未自动重试；请点击下方「使用 Google 账号登录」完成授权后即可继续发送。",
   antigravity_not_installed: "未检测到本机 Antigravity CLI（agy），请先安装 Antigravity 应用或 CLI，或切换其他可用模型。",
   antigravity_runtime_unavailable: "当前本机 Agent Host 未启用 Antigravity ACP 服务，请重启本地服务或切换其他可用模型。",
-  antigravity_acp_timeout: "Antigravity ACP 响应超时（timeout），输入草稿已保留，未自动重试；请稍后再试或切换其他模型。",
+  antigravity_acp_timeout: "Antigravity ACP 本地等待超时。输入已保留，未自动重发。新版会对已开始的会话尽力取消，旧记录可能未发取消请求；远端是否结束仍未确认。请先核对原任务状态；如切换模型并主动发送，将发起一次新调用。",
+  antigravity_config_unconfirmed: "Antigravity 未确认所选模型、推理强度或权限配置，已停止且未发送模型请求。输入已保留，请核对模型设置。",
+  antigravity_effort_unsupported: "当前模型不支持所选推理强度，已停止，未自动切换档位或发送请求。",
   antigravity_acp_error: "Antigravity ACP 服务未能完成当前请求，输入草稿已保留；请检查登录状态、网络代理或稍后重试。",
   antigravity_process_exited: "Antigravity ACP 子进程意外退出，输入草稿已保留，未自动重试；请重试或切换其他模型。",
   antigravity_spawn_failed: "无法启动本机 Antigravity ACP 进程，请检查 agy CLI 是否可正常执行，或切换其他模型。",
@@ -106,6 +141,9 @@ export const taskIssueText: Record<string, string> = {
 };
 
 const taskIssueTextEn: Record<string, string> = {
+  local_chat_format_rejected: "The local model or server rejected the structured reply format. No valid generation; input retained and not automatically resent.",
+  local_chat_thinking_unsupported: "The local model does not support the requested reasoning mode. No valid generation; input retained and not automatically resent.",
+  local_chat_option_rejected: "The local model server rejected the request options. No valid generation; input retained and not automatically resent.",
   replay_node_unavailable: "The input or authorization changed. Refresh the history and choose an available checkpoint.",
   committee_wording_changed: "The review input, report or approved wording has changed. Review the proposal again before applying it.",
   studio_source_changed: "The cited project source has changed. Run a new review before applying the wording.",
@@ -117,6 +155,28 @@ const taskIssueTextEn: Record<string, string> = {
   account_model_budget_exhausted: "Your BetterMe account model-call budget limit has been reached. Review or raise your account budget in System Settings; your draft is preserved and was not resent automatically.",
   account_tool_budget_exhausted: "Your BetterMe account tool-call budget limit has been reached. Review or raise your account budget in System Settings; your draft is preserved and was not resent automatically.",
   operation_failed: "The model request failed or was rejected by the provider. Common causes: the model does not support this chat endpoint, lacks access/quota, or network/proxy failed. Try switching to a recommended chat model above.",
+  native_provider_error: "The CLI inference failed without a safely identifiable provider error code. Draft preserved; not automatically resent.",
+  model_provider_400_unsupported_parameter: "Provider confirmed error category unsupported_parameter (HTTP 400); the incompatible field is unconfirmed. Draft preserved, not automatically resent.",
+  model_provider_400_unknown_parameter: "Provider confirmed error category unknown_parameter (HTTP 400); the incompatible field is unconfirmed. Draft preserved, not automatically resent.",
+  model_provider_400_unsupported_value: "Provider confirmed error category unsupported_value (HTTP 400); the incompatible field is unconfirmed. Draft preserved, not automatically resent.",
+  model_provider_400_missing_required_parameter: "Provider confirmed error category missing_required_parameter (HTTP 400); the incompatible field is unconfirmed. Draft preserved, not automatically resent.",
+  model_provider_400_invalid_value: "Provider confirmed error category invalid_value (HTTP 400); the incompatible field is unconfirmed. Draft preserved, not automatically resent.",
+  model_provider_400_invalid_request_error: "Provider confirmed error category invalid_request_error (HTTP 400); the incompatible field is unconfirmed. Draft preserved, not automatically resent.",
+  model_provider_400_max_tokens: "Provider rejected max_tokens (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_temperature: "Provider rejected temperature (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_max_completion_tokens: "Provider rejected max_completion_tokens (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_max_output_tokens: "Provider rejected max_output_tokens (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_input: "Provider rejected input (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_tools: "Provider rejected tools (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_tool_choice: "Provider rejected tool_choice (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_parallel_tool_calls: "Provider rejected parallel_tool_calls (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_reasoning: "Provider rejected reasoning (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_text: "Provider rejected text (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_include: "Provider rejected include (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_store: "Provider rejected store (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_prompt_cache_key: "Provider rejected prompt_cache_key (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_client_metadata: "Provider rejected client_metadata (HTTP 400). Draft preserved; not automatically resent.",
+  model_provider_400_model: "Provider rejected model (HTTP 400). Draft preserved; not automatically resent.",
   model_provider_400: "The provider rejected the request parameters (HTTP 400). This model may not support standard chat or structured output; try a standard chat model.",
   model_provider_401: "Authentication failed (HTTP 401). Check that your API key is valid and has no extra spaces.",
   model_provider_402: "Insufficient account balance or billing required (HTTP 402). Check your provider billing status.",
@@ -132,12 +192,21 @@ const taskIssueTextEn: Record<string, string> = {
   model_provider_502: "Provider bad gateway (HTTP 502). Retry shortly or check your proxy.",
   model_provider_503: "Provider temporarily overloaded or unavailable (HTTP 503). Retry shortly or try another model.",
   model_provider_504: "Provider gateway timed out (HTTP 504). Retry shortly or check your network.",
+  native_cli_codex_request_400: "Provider rejected the Codex CLI request (HTTP 400). The incompatible field is unconfirmed. This channel may use a different wire contract than direct chat; draft preserved, not automatically resent.",
+  native_cli_codex_relay_unverified: "The Codex public Responses relay did not verify a complete terminal result for the selected model. Draft preserved; not automatically resent. Sync the original task first.",
+  native_cli_claude_relay_unverified: "The Claude Code public API relay did not verify a complete terminal result for the selected model. Draft preserved; not automatically resent. Sync the original task first.",
+  native_cli_no_progress_timeout: "The local CLI made no observed progress within its wait window and local waiting stopped. Draft preserved, not automatically resent; remote outcome unconfirmed. Sync the original task first.",
+  native_cli_hard_timeout: "The local CLI reached its execution deadline and local waiting stopped. Draft preserved, not automatically resent; remote outcome unconfirmed. Sync the original task first.",
+  native_cli_timeout_unconfirmed: "The local CLI timed out with no confirmed stopping phase. Draft preserved, not automatically resent; remote outcome unconfirmed. Sync the original task first.",
+  native_cli_proxy_blocked: "The local CLI proxy explicitly blocked a non-public network address. Draft preserved, not automatically resent; remote outcome unconfirmed. Check proxy settings and the original task first.",
   model_provider_timeout: "Connection to the model provider timed out. Check your network, proxy settings, or API Base URL.",
   model_provider_network: "Could not reach the model provider endpoint. Check the API Base URL, proxy settings, or local Ollama server.",
   antigravity_auth_required: "Antigravity CLI (agy acp) needs its own one-time Google browser sign-in (separate from BetterMe login, Antigravity Desktop IDE, or Gemini CLI). Your draft is preserved; click Sign in with Google below and retry.",
   antigravity_not_installed: "Antigravity CLI (agy) was not found on this machine. Install Antigravity CLI or switch to another model.",
   antigravity_runtime_unavailable: "Antigravity ACP service is unavailable on Agent Host. Restart the local server or switch models.",
-  antigravity_acp_timeout: "Antigravity ACP request timed out. Your draft is preserved and was not retried automatically; retry or switch models.",
+  antigravity_acp_timeout: "Antigravity ACP local wait timed out. Your input is preserved and was not resent automatically. The new version requests best-effort cancellation of active sessions; older records may lack a cancellation request. Remote completion is unconfirmed. Check the original task first; manually sending with a different model starts a new call.",
+  antigravity_config_unconfirmed: "Antigravity did not confirm the chosen model, effort or permission setting. No prompt was sent. Review the model settings.",
+  antigravity_effort_unsupported: "The chosen model does not support this effort level. No prompt was sent and no effort was substituted.",
   antigravity_acp_error: "Antigravity ACP could not complete this request. Your draft is preserved; check sign-in status, proxy, or retry.",
   antigravity_process_exited: "Antigravity ACP process exited unexpectedly. Your draft is preserved and was not retried automatically; retry or switch models.",
   antigravity_spawn_failed: "Could not start the local Antigravity ACP process. Check your agy CLI installation or switch models.",
@@ -155,6 +224,15 @@ const taskIssueTextEn: Record<string, string> = {
 
 export function describeTaskIssue(code: string | undefined, t?: (zh: string, en: string) => string): string | undefined {
   if (!code) return undefined;
+  const claudeStage=/^native_cli_claude_protocol_violation_(invalid_json|postterminal|invalid_session|startup_metadata|duplicate_init|init_tools|init_mcp|init_plugins|preinit_event|rate_limit_metadata|stream_event|stream_envelope|stream_payload|stream_replay|stream_sequence|stream_message_id|assistant_content|user_result|system_subtype|final_result|unknown_event|missing_initialization|missing_terminal|empty_answer)$/.exec(code)?.[1];
+  if(claudeStage){
+    const zh="Claude Code 在本机协议校验阶段（"+claudeStage+"）停止，草稿已保留，没有自动重发；请核对原任务与执行透视。";
+    const en="Claude Code stopped at a local protocol validation stage ("+claudeStage+"). Draft preserved, not automatically resent; check the original task and execution trace.";
+    return t?t(zh,en):zh;
+  }
+  const relayStage=/^native_cli_claude_relay_(invalid_request|upstream_network|upstream_sse|upstream_model|upstream_openai_frame|google_envelope|google_choice|google_delta|google_delta_role|google_delta_fields|google_delta_tool|google_delta_optional|google_finish|google_terminal|google_native_envelope|google_native_candidate|google_native_part|google_native_tool|google_native_finish|google_native_identity|google_native_usage|google_native_feedback|missing_terminal|output_mismatch)$/.exec(code)?.[1];
+  if(relayStage){const zh="Claude Code 供应商协议转换阶段（"+relayStage+"）停止，没有自动重发；请核对原任务。";const en="Claude Code stopped at the provider relay stage ("+relayStage+"). Not automatically resent; check the original task.";return t?t(zh,en):zh;}
+  if(code==="native_cli_claude_effort_unsupported"){const zh="此 Claude Code × Gemini 连接只支持供应商默认推理强度，请重新选择模型。";return t?t(zh,"This Claude Code × Gemini connection supports only provider-default effort. Reselect the model."):zh;}
   const zh = Object.hasOwn(taskIssueText, code) ? taskIssueText[code] : undefined;
   const en = Object.hasOwn(taskIssueTextEn, code) ? taskIssueTextEn[code] : undefined;
   if (zh) return t ? t(zh, en ?? zh) : zh;
@@ -316,13 +394,14 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
     initialTask: T,
     signal?: AbortSignal,
     onTask?: (task: T) => void,
-    optionsOverride?: { pollDelayMs?: () => number; emitInitial?: boolean; throwOnFinalAbort?: boolean; onRegisterWake?: (wake: () => void) => void },
+    optionsOverride?: { pollDelayMs?: () => number; emitInitial?: boolean; throwOnFinalAbort?: boolean; onRegisterWake?: (wake: () => void) => void; reconcileReads?: boolean },
   ): Promise<T> {
     const lease = captureIdentityLease();
     lease.assert();
     let task = initialTask;
     recordPetTaskActivity(task, false);
     if (optionsOverride?.emitInitial) onTask?.(task);
+    let lostReads = 0;
     while (task.status === "running") {
       await new Promise<void>((resolve, reject) => {
         let settled = false;
@@ -339,7 +418,7 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
           clearTimeout(timer);
           reject(signal?.reason ?? new DOMException("Observer stopped", "AbortError"));
         };
-        const pollDelay = () => options.pollMs ?? optionsOverride?.pollDelayMs?.() ?? 400;
+        const pollDelay = () => lostReads ? Math.max(options.pollMs ?? 0, Math.min(3000, 400 * 2 ** (lostReads - 1))) : options.pollMs ?? optionsOverride?.pollDelayMs?.() ?? 400;
         const firstDelay = pollDelay();
         // The initial snapshot can arrive while the fallback timer is armed.
         // Defer at most once so continued stream traffic cannot starve verification.
@@ -354,8 +433,21 @@ export function createTaskTransport<T extends AgentTask>(schema: z.ZodType<T, un
       });
       optionsOverride?.onRegisterWake?.(() => {});
       lease.assert();
-      task = await read(task.id, signal);
-      onTask?.(task);
+      try {
+        const next = await read(task.id, signal);
+        // Ignore stale observer snapshots, never treat them as new dispatches.
+        if (next.revision < task.revision) continue;
+        task = next;
+        lostReads = 0;
+        onTask?.(task);
+      } catch (error) {
+        if (!optionsOverride?.reconcileReads || signal?.aborted || !(error instanceof AgentTaskClientError) ||
+          !["outcome_unknown","host_stopped"].includes(error.code)) throw error;
+        lease.assert();
+        if (++lostReads >= 3) throw new AgentTaskClientError(
+          "暂时无法读取已提交任务的状态。原任务可能仍在后台运行；请同步或暂停原任务，未自动重发。", "task_observation_lost", task.id);
+        // Only read again. Do not replay start/answer, and keep the same ID.
+      }
     }
     lease.assert();
     if (optionsOverride?.throwOnFinalAbort !== false) signal?.throwIfAborted();

@@ -175,15 +175,8 @@ export function AppStatusFooter({
             `Save after ${autoSaveSettings.delayMs / 1000} seconds of inactivity`,
           );
 
-  return (
-    <footer className="studio-footer no-print">
-      <span>
-        <ShieldCheck size={12} />
-        {t("本地优先存储", "Local-first storage")}
-        {undoFeedback && <span className="bm-undo-feedback"> · {undoFeedback}</span>}
-      </span>
-      <span>
-        {page === "resume"
+  const storageLabel = t("本地优先存储", "Local-first storage");
+  const hint = page === "resume"
           ? t(
               `${autoSaveDescription} · ${saveShortcutLabel} 保存 · ${cmdShortcutLabel} 命令面板`,
               `${autoSaveDescription} · ${saveShortcutLabel} save · ${cmdShortcutLabel} commands`,
@@ -221,7 +214,16 @@ export function AppStatusFooter({
                       : t(
                           `知识与取证中心 · ${cmdShortcutLabel} 命令面板`,
                           `Knowledge & Evidence Hub · ${cmdShortcutLabel} commands`,
-                        )}
+                        );
+  const storageTitle = undoFeedback ? `${storageLabel} · ${undoFeedback}` : storageLabel;
+  return (
+    <footer className="studio-footer no-print">
+      <span className="studio-footer-status" title={`${storageTitle} · ${hint}`}>
+        <ShieldCheck size={12} aria-hidden="true" />
+        <span className="studio-footer-copy">{storageLabel}{undoFeedback && <span className="bm-undo-feedback"> · {undoFeedback}</span>}</span>
+      </span>
+      <span className="studio-footer-hint" title={hint}>
+        <span className="studio-footer-copy">{hint}</span>
       </span>
     </footer>
   );

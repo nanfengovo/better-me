@@ -150,6 +150,23 @@ function parseRecoveryIncrementally<T>(
   return schema.parse(candidate);
 }
 
+const DRAFT_KEYS = ["draft", "text", "material", "result", "task"] as const;
+const DRAFT_LIST_KEYS = ["attachments", "references"] as const;
+
+function hasUnsavedLocalWork(localVal: unknown, incomingVal: unknown): boolean {
+  if (!localVal || typeof localVal !== "object" || Array.isArray(localVal)) return false;
+  const loc = localVal as Record<string, unknown>;
+  const inc = (incomingVal && typeof incomingVal === "object" && !Array.isArray(incomingVal) ? incomingVal : {}) as Record<string, unknown>;
+  if (loc.pending === true) return true;
+  for (const k of DRAFT_KEYS) {
+    if (typeof loc[k] === "string" && (loc[k] as string).trim().length > 0 && loc[k] !== inc[k]) return true;
+  }
+  for (const k of DRAFT_LIST_KEYS) {
+    if (Array.isArray(loc[k]) && loc[k].length > 0 && JSON.stringify(loc[k]) !== JSON.stringify(inc[k])) return true;
+  }
+  return false;
+}
+
 /** Synchronous, owner-scoped UI journal. Never stores credentials or grants and
  * never starts work on restore. Callers must key their session by workspace. */
 export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initial: () => NoInfer<T>) {
@@ -221,6 +238,40 @@ export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initi
       setError(previous.error);
     }
   }, [schema, scope]);
+  /** Only an explicit semantic operation may reconcile stale tabs. A plain
+   * setter never rebases, so unrelated edits cannot silently win a conflict.
+   * The caller must merge compatible records, not replace saved state blindly. */
+  const reconcile = useCallback((change: (local: T, saved: T) => T): { ok: true } | { ok: false; message: string } => {
+    const previous = current.current;
+    if (privateKey("") !== scope.owner) return { ok: false, message: "当前账号已变化，原页面记录未改动。" };
+    try {
+      const savedRaw = scope.storage.getItem(scope.storageKey);
+      // Use the live state only when it is still the confirmed revision.
+      // A missing/corrupt record in a conflicting tab is never treated as fresh.
+      const saved = !previous.blocked && savedRaw === previous.raw ? previous.value
+        : savedRaw === null ? (() => { throw new Error("本机已保存记录无法核对，未覆盖其他窗口。"); })()
+        : schema.parse(z.object({ version: z.literal(1), value: z.unknown() }).strict().parse(JSON.parse(savedRaw)).value);
+      const next = schema.parse(change(previous.value, saved));
+      const raw = serializeRecoveryEnvelope(next, scope.journal);
+      if (privateKey("") !== scope.owner || scope.storage.getItem(scope.storageKey) !== savedRaw) {
+        throw new Error("另一窗口再次更新记录，原页面未改动，请重新核对。");
+      }
+      scope.storage.setItem(scope.storageKey, raw);
+      current.current = { value: next, raw, error: "", blocked: false };
+      retainedDrafts.delete(scope.eventKey);
+      setValue(next); setError("");
+      return { ok: true };
+    } catch (failure) {
+      // The user's local draft remains intact; never advance the UI before
+      // the reconciled envelope is safely written.
+      const message = failure instanceof Error && /^(?:另一窗口|本机已保存|同一会话|当前会话|历史会话|原任务)/u.test(failure.message)
+        ? failure.message : "本机记录未能安全合并，原页面内容已保留，请下载备份后核对。";
+      previous.error = message; previous.blocked = true;
+      retainedDrafts.set(scope.eventKey, { ...previous, owner: scope.owner });
+      setError(message);
+      return { ok: false, message };
+    }
+  }, [schema, scope]);
   const field = useCallback(<K extends keyof T>(name: K, change: SetStateAction<T[K]>) => {
     set(value => ({ ...value, [name]: typeof change === "function" ? (change as (old: T[K]) => T[K])(value[name]) : change }));
   }, [set]);
@@ -236,6 +287,28 @@ export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initi
     };
     const changed = (event: StorageEvent) => {
       if (event.key !== scope.eventKey || event.newValue === current.current.raw) return;
+      if (
+        privateKey("") === scope.owner &&
+        !current.current.blocked &&
+        !current.current.error &&
+        !retainedDrafts.has(scope.eventKey) &&
+        typeof event.newValue === "string"
+      ) {
+        try {
+          const parsed = schema.parse(
+            z.object({ version: z.literal(1), value: z.unknown() }).strict().parse(JSON.parse(event.newValue)).value,
+          );
+          if (!hasUnsavedLocalWork(current.current.value, parsed)) {
+            current.current = { value: parsed, raw: event.newValue, error: "", blocked: false };
+            retainedDrafts.delete(scope.eventKey);
+            setValue(parsed);
+            setError("");
+            return;
+          }
+        } catch {
+          // Fall through to conflict protection notice below.
+        }
+      }
       current.current.blocked = true;
       current.current.error = "另一窗口已更新记录，本页保留当前内容且不覆盖。请下载本页备份，再刷新页面核对。";
       retainedDrafts.set(scope.eventKey, { ...current.current, owner: scope.owner });
@@ -249,14 +322,14 @@ export function useWorkspaceRecovery<T>(key: string, schema: z.ZodType<T>, initi
       window.removeEventListener("betterme:before-sign-out", signOut);
       window.removeEventListener("storage", changed);
     };
-  }, [scope]);
+  }, [scope, schema]);
   const download = () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, value: current.current.value,
       ...(scope.blocked && scope.raw ? { unreadableOriginal: scope.raw } : {}) }, scope.journal, 2)], { type: "application/json" }));
     const link = document.createElement("a"); link.href = url; link.download = "betterme-workspace-recovery.json"; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  return { value, set, field, error, restored: scope.restored, download };
+  return { value, set, field, reconcile, error, restored: scope.restored, download };
 }
 
 export function useRecoveryField<T, K extends keyof T>(recovery: { value: T; field: (name: K, change: SetStateAction<T[K]>) => void }, name: K): [T[K], Dispatch<SetStateAction<T[K]>>] {

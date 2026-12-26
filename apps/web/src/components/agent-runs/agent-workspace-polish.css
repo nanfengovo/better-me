@@ -13,6 +13,7 @@ html[data-theme=dark] .agent-layout {
 .agent-layout.is-agent-open .os-menubar .bm-run-trigger.is-menu span { display: none; }
 .agent-layout .agent-sidebar .agent-sidebar-tabs {
   flex: none;
+  width: auto;
   gap: 20px;
   margin: 0 18px 7px;
   padding: 2px 0 0;
@@ -58,7 +59,7 @@ html[data-theme] .agent-layout .agent-sidebar .agent-sidebar-tabs > button[role=
   transition: transform 280ms var(--run-spring), opacity 150ms;
 }
 .agent-sidebar .agent-sidebar-tabs > button[aria-selected=true]::after { transform: none; opacity: 1; }
-.agent-layout .agent-sidebar .agent-sidebar-context { padding-inline: 15px; padding-block: 0 7px; }
+.agent-layout .agent-sidebar .agent-sidebar-context { justify-content: flex-start; padding-inline: 15px; padding-block: 5px 9px; }
 .agent-layout .agent-sidebar .agent-sidebar-context button[aria-pressed] { height: 26px; min-height: 26px; box-shadow: none; padding: 3px 9px; font-size: 12px; }
 html[data-theme] .agent-layout .agent-sidebar .agent-sidebar-context button[aria-pressed=true] {
   color: var(--ui-text); border-color: var(--run-edge); background: var(--run-faint);
@@ -140,6 +141,11 @@ html[data-theme] .agent-layout .agent-sidebar .agent-sidebar-context button[aria
 }
 .agent-layout .agent-companion-chat .agent-companion-chat-message.is-assistant:has(.bm-chat-trace) {
   background: none; box-shadow: none; border: 0; padding: 8px 3px 12px; border-radius: 0;
+}
+/* Keep the generated artifact as the only opaque reading surface. Its own
+ * undercoat remains solid across themes; the message itself is not another card. */
+.agent-layout .agent-companion-chat .agent-companion-chat-message.is-assistant:has(.bm-rui-card:is([data-block-kind="composition"],[data-block-kind="program"],[data-block-kind="simulation"],[data-block-kind="textReview"])) {
+  background:none; border:0; border-radius:0; padding:8px 3px 12px; box-shadow:none;
 }
 .agent-layout .agent-companion-chat-message.is-assistant .agent-markdown-content {
   font-size: 13.5px; line-height: 1.78;

@@ -16,10 +16,6 @@ export interface ReasoningTracePanelProps {
 }
 
 export function ReasoningTracePanel({
-  thoughtText,
-  thoughtNodes,
-  thoughtNodeCount,
-  thoughtSummary,
   thoughtDurationMs,
   thoughtTokens,
   isThinkingActive,
@@ -44,40 +40,12 @@ export function ReasoningTracePanel({
     }
   }, [activelyStreaming]);
 
-  const effectiveNodeCount = Math.max(thoughtNodeCount, thoughtNodes.length);
-  const hasAnyThought =
-    thoughtText.trim().length > 0 ||
-    effectiveNodeCount > 0 ||
-    (thoughtTokens ?? 0) > 0 ||
-    Boolean(thoughtSummary);
-
-  if (!hasAnyThought) return null;
-
-  const summaryText = activelyStreaming
-    ? t(
-        `正在深度思考 · 第 ${Math.max(1, effectiveNodeCount)} 个推理节点…`,
-        `Thinking deeply · node ${Math.max(1, effectiveNodeCount)}…`,
-      )
-    : thoughtSummary && !thoughtDurationMs && effectiveNodeCount <= 1 && !thoughtTokens
-      ? thoughtSummary
-      : formatReasoningSummaryLine(
-          {
-            thoughtDurationMs,
-            thoughtNodeCount: effectiveNodeCount,
-            thoughtTokens,
-          },
-          locale === "en" ? "en" : "zh",
-        );
-
-  const displayNodes =
-    thoughtNodes.length > 0
-      ? thoughtNodes
-      : thoughtText.trim()
-        ? [thoughtText.trim()]
-        : thoughtSummary
-          ? [thoughtSummary]
-          : [];
-
+  const hasAnyThought = activelyStreaming || thoughtDurationMs!==undefined || thoughtTokens!==undefined;
+  if(!hasAnyThought)return null;
+  const summaryText=activelyStreaming
+    ? t("正在深度思考…","Thinking…")
+    : formatReasoningSummaryLine({thoughtDurationMs,thoughtNodeCount:0,thoughtTokens},locale==="en"?"en":"zh");
+  const detail=t("显示已观测推理时长和用量，不展示模型的私有推理内容。","Observed reasoning timing and usage only; private reasoning content is not displayed.");
   return (
     <div
       className={`bm-reasoning-panel ${activelyStreaming ? "is-streaming" : "is-settled"} ${
@@ -114,21 +82,12 @@ export function ReasoningTracePanel({
         </span>
       </button>
 
-      {expanded && displayNodes.length > 0 && (
+      {expanded && (
         <div
           className={`bm-reasoning-body ${activelyStreaming ? "has-bottom-fade" : ""}`}
           data-testid="reasoning-trace-body"
         >
-          <ol className="bm-reasoning-list">
-            {displayNodes.map((node, index) => (
-              <li key={`thought-node-${index}`} className="bm-reasoning-node">
-                <span className="bm-reasoning-node-idx" aria-hidden="true">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
-                <span className="bm-reasoning-node-copy">{node}</span>
-              </li>
-            ))}
-          </ol>
+          <p className="bm-reasoning-node-copy">{detail}</p>
         </div>
       )}
     </div>

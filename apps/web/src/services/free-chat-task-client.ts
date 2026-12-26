@@ -10,6 +10,8 @@ import type { ChatMessage } from "./agent-client";
 import { assertTaskScope, taskCreatePayload } from "./agent-task-scope";
 import { AgentTaskClientError as FreeChatTaskError, createTaskTransport, describeTaskStatus, sha256Json, taskIssueText as issueText } from "./agent-task-transport";
 import { streamTaskExecutionEvents } from "./acp-client";
+import { bmuiStaticPreviewExperimentEnabled,type BmuiTransportScope } from "../lib/bmui-static-preview";
+import {offlineHtmlPreviewExperimentEnabled,type OfflineHtmlTransportScope} from "../lib/offline-html-preview-transport";
 
 export { AgentTaskClientError as FreeChatTaskError } from "./agent-task-transport";
 
@@ -22,6 +24,9 @@ const investigationIssues: Record<string, string> = {
 };
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** The interruption answer is text plus the validated composer preference.
+ * Never attach unrelated source references, images, actions or model metadata. */
+const isInterruptAnswerMessage=(message:object)=>Object.keys(message).every(key=>["id","role","content","createdAt","uiMode"].includes(key));
 function latestUserMessageId(task: FreeChatTask) {
   const messages = task.conversation.messages;
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -91,7 +96,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     onRegisterWake?: (wake: () => void) => void,
     pollDelayMs?: () => number,
   ) {
-    return observeUntilSettled(task, signal, onTask, { emitInitial: true, onRegisterWake, pollDelayMs });
+    return observeUntilSettled(task, signal, onTask, { emitInitial: true, onRegisterWake, pollDelayMs, reconcileReads: true });
   }
 
   /** Reconcile an unknown create using the original stable message ID. GET only. */
@@ -131,6 +136,18 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     let wakePoll: (() => void) | null = null;
     if (onExecutionEvent) {
       const owner = captureIdentityLease();
+      const latest=task.conversation.messages.at(-1);
+      // This first static slice intentionally accepts only an exact running,
+      // source-free start snapshot. Later-revision recoveries safely remain
+      // ordinary observation until the Host supplies an explicit turn ID.
+      const bmuiScope:BmuiTransportScope|undefined=bmuiStaticPreviewExperimentEnabled()&&
+        owner.ownerId&&owner.ownerId===task.ownerId&&task.rootScopeKey&&!task.responseContract&&!task.replay&&!task.conversation.context&&
+        latest?.role==="user"&&!latest.attachments?.length&&!latest.references?.length&&!latest.actions?.length&&!latest.requestedAction&&!latest.a2ui
+        ?{taskId:task.id,turnRevision:task.revision,ownerId:owner.ownerId,rootScopeKey:task.rootScopeKey}:undefined;
+      const offlineScope:OfflineHtmlTransportScope|undefined=offlineHtmlPreviewExperimentEnabled()&&
+        owner.ownerId&&owner.ownerId===task.ownerId&&task.rootScopeKey&&!task.responseContract&&!task.replay&&!task.conversation.context&&
+        latest?.role==="user"&&!latest.attachments?.length&&!latest.references?.length&&!latest.actions?.length&&!latest.requestedAction&&!latest.a2ui
+        ?{taskId:task.id,turn:task.turn,ownerId:owner.ownerId,rootScopeKey:task.rootScopeKey,latestUserId:latest.id}:undefined;
       void (async () => {
         let cursor = 0;
         let settled = false;
@@ -147,6 +164,8 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
             }
           }, {
             after: cursor,
+            bmuiStaticPreview:bmuiScope,
+            offlineHtmlPreview:offlineScope,
             onHistoryReset: () => { cursor = 0; wakePoll?.(); },
             signal: streamSignal,
             baseUrl: options.baseUrl,
@@ -222,19 +241,22 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     let task = initial;
     let attempted = false;
     let readBackoffs = 0;
+    const disconnectCodes = new Set(["outcome_unknown", "host_stopped", "task_request_failed", "invalid_response"]);
+    const reconnectDelays = [400, 800, 1600, 2400, 3200] as const;
     const readAfterDisconnect = async (error: unknown) => {
-      if (!(error instanceof FreeChatTaskError) || !["outcome_unknown", "host_stopped"].includes(error.code ?? "")) throw error;
-      while (readBackoffs < 3) {
+      if (!(error instanceof FreeChatTaskError) || !disconnectCodes.has(error.code ?? "")) throw error;
+      while (readBackoffs < reconnectDelays.length) {
+        const delay = reconnectDelays[readBackoffs++]!;
         await new Promise<void>((resolve, reject) => {
           const stop = () => { clearTimeout(timer); reject(signal?.reason); };
-          const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, 400 * 2 ** readBackoffs++);
+          const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, delay);
           signal?.addEventListener("abort", stop, { once: true });
           if (signal?.aborted) stop();
         });
         owner.assert();
         try { return await read(initial.id, signal); }
         catch (failure) {
-          if (!(failure instanceof FreeChatTaskError) || !["outcome_unknown", "host_stopped"].includes(failure.code ?? "")) throw failure;
+          if (!(failure instanceof FreeChatTaskError) || !disconnectCodes.has(failure.code ?? "")) throw failure;
         }
       }
       throw error;
@@ -278,6 +300,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     workspaceKey: string;
     rootScopeKey: string;
     messageId: string;
+    taskId?: string;
     runtime: UnderstandingRuntime;
     signal?: AbortSignal;
     onTask?: (task: FreeChatTask) => void;
@@ -286,7 +309,9 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
   }) {
     const lease = captureIdentityLease();
     if (!lease.ownerId) return;
-    const candidates = (await list(params.workspaceKey, params.signal)).filter(task =>
+    // A saved Host receipt is authoritative for lookup, but still requires
+    // owner, scope and the exact user-message ID before observation.
+    const candidates = (params.taskId ? [await read(params.taskId, params.signal)] : await list(params.workspaceKey, params.signal)).filter(task =>
       !task.responseContract && !task.replay && task.rootScopeKey === params.rootScopeKey &&
       latestUserMessageId(task) === params.messageId);
     lease.assert();
@@ -294,7 +319,10 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     if (candidates.length !== 1) return;
     const [saved] = candidates;
     if (!saved || saved.ownerId !== lease.ownerId || saved.workspaceKey !== params.workspaceKey) return;
-    return observeRecoverably(saved, params.runtime, params.messageId, params.signal, params.onTask, params.onExecutionEvent, params.onAgUiState);
+    // Reopening or a CAS reconciliation is a read of the already accepted
+    // turn, not consent to resume an interrupted investigation. Explicit
+    // Resume and the original sender retain their own recovery policy.
+    return observeWithStream(saved, params.signal, params.onTask, params.onExecutionEvent, params.onAgUiState);
   }
 
   /** Explicit reauthorization of the exact saved task, never a new task/budget. */
@@ -349,11 +377,15 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     onTask?: (task: FreeChatTask) => void;
     onExecutionEvent?: (event: AgentExecutionEvent) => void;
     onAgUiState?: (state: TaskAgUiProjection) => void;
+    onFinalReplyReceipt?: (receipt: { taskId: string; replyId: string }) => void;
   }) {
     const lease = captureIdentityLease();
     lease.assert();
     params.signal?.throwIfAborted();
     if (!lease.ownerId) throw new FreeChatTaskError("请先登录 BetterMe 账号；未从浏览器直接调用其他模型。", "identity_required");
+    if(params.clarificationReplyTo && params.messages.at(-1) && !isInterruptAnswerMessage(params.messages.at(-1)!)){
+      throw new FreeChatTaskError(issueText.invalid_task_request!, "invalid_task_request");
+    }
     let messages = z.array(ChatMessageSchema).min(1).parse(params.messages);
     let latest = messages.at(-1)!;
     if (latest.role !== "user") throw new FreeChatTaskError("本次发送必须以用户消息结束。", "user_message_required");
@@ -413,6 +445,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       throw new FreeChatTaskError("无法唯一核对原对话任务，未通过新建任务重置用量。", "conversation_task_unresolved", priorId);
     }
     let task = matches[0];
+    const createdHere = !task;
     // UI results are one-shot answers to a specific live card. A stale card must
     // not create a task, resume a stopped turn, or switch to the latest reply.
     if (submission && (!task || task.id !== previous?.meta?.taskId || task.status !== "awaiting_answer"
@@ -538,6 +571,26 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
     } else if (duplicate.role !== "user") {
       throw new FreeChatTaskError("消息编号冲突，请开启新对话后重新发送。", "conversation_history_changed", task.id);
     }
+    // Diagnostics must observe only a newly accepted send, never history,
+    // reattachment, explicit recovery, handoff, or a lost dispatch receipt.
+    const wasStoppedTurn = canContinueStoppedFreeChat(task);
+    let measureNewSend = false;
+    let measured = false;
+    const expectedTaskId = task.id;
+    const reportFinalReceipt = (observed: FreeChatTask) => {
+      if (!measureNewSend || measured || !params.onFinalReplyReceipt) return;
+      lease.assert();
+      if (params.signal?.aborted || observed.ownerId !== lease.ownerId || observed.id !== expectedTaskId ||
+        observed.workspaceKey !== params.workspaceKey || observed.rootScopeKey !== params.rootScopeKey ||
+        observed.status !== "awaiting_answer" || !observed.reply || observed.reply.role !== "assistant" ||
+        observed.reply.id !== observed.conversation.messages.at(-1)?.id ||
+        observed.conversation.messages.at(-2)?.id !== latest.id ||
+        observed.reply.meta?.taskId !== observed.id || observed.reply.meta?.source !== "agent-host" ||
+        observed.reply.meta.status !== "ready" || observed.replay) return;
+      measured = true;
+      try { params.onFinalReplyReceipt({ taskId: observed.id, replyId: observed.reply.id }); }
+      catch { /* Diagnostics never own or change delivery. */ }
+    };
     if (!duplicate || task.status === "ready") {
       const forwardedProps = {
         expectedRevision: task.revision, sourceFingerprint: task.sourceFingerprint,
@@ -546,7 +599,7 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
       };
       const projection = freeChatAgUiProjection(task);
       const share = !context?.investigation && contextChanged && projection.resumeShare && (context?.resumeEditContext || context?.resumeSummary || !context)
-        && Object.keys(latest).every(key => ["id", "role", "content", "createdAt"].includes(key));
+        && isInterruptAnswerMessage(latest);
       if ((params.clarificationReplyTo || share) && !duplicate) {
         const pending = params.clarificationReplyTo ? projection.clarification : projection.resumeShare;
         if (!pending || pending.messageId !== (params.clarificationReplyTo ?? messages.at(-2)?.id)) {
@@ -560,14 +613,40 @@ export function createFreeChatTaskClient(options: { fetch?: typeof fetch; baseUr
           }],
         }, params.signal);
       } else {
-        task = await read(task.id, params.signal, {
-          ...forwardedProps, ...(!duplicate ? { message: latest } : {}),
-        }, duplicate ? "/start" : "/answer");
+        const submittedTaskId = task.id;
+        try {
+          task = await read(submittedTaskId, params.signal, {
+            ...forwardedProps, ...(!duplicate ? { message: latest } : {}),
+          }, duplicate ? "/start" : "/answer");
+          measureNewSend = !source && !context?.investigation && !params.responseContract &&
+            !task.replay && !wasStoppedTurn && (!duplicate || createdHere);
+        } catch (error) {
+          if (params.signal?.aborted || !(error instanceof FreeChatTaskError) ||
+              !["outcome_unknown","host_stopped"].includes(error.code)) throw error;
+          // A lost start/answer receipt can still have been accepted. GET
+          // only; never issue another POST. A ready/previous turn cannot
+          // establish the requested operation was accepted.
+          let recovered: FreeChatTask | undefined;
+          try { recovered = await read(submittedTaskId, params.signal); }
+          catch (readError) {
+            if (params.signal?.aborted || readError instanceof IdentityBoundaryError) throw readError;
+          }
+          lease.assert();
+          if (!recovered || recovered.status === "ready" || latestUserMessageId(recovered) !== latest.id ||
+              recovered.workspaceKey !== params.workspaceKey || recovered.rootScopeKey !== params.rootScopeKey) {
+            throw new FreeChatTaskError("原任务派送回执尚未核对，未重复派送。请同步或暂停原任务。", "task_observation_lost", submittedTaskId);
+          }
+          task = recovered;
+        }
       }
+      reportFinalReceipt(task);
       params.onTask?.(task);
       lease.assert();
     }
-    task = await observeRecoverably(task, params.runtime, latest.id, params.signal, params.onTask, params.onExecutionEvent, params.onAgUiState);
+    task = await observeRecoverably(task, params.runtime, latest.id, params.signal, params.onFinalReplyReceipt ? observed => {
+      reportFinalReceipt(observed);
+      params.onTask?.(observed);
+    } : params.onTask, params.onExecutionEvent, params.onAgUiState);
     lease.assert();
     params.signal?.throwIfAborted();
     if (task.status !== "awaiting_answer" || !task.reply || task.conversation.messages.at(-2)?.id !== latest.id) {

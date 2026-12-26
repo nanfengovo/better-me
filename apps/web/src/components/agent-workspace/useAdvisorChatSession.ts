@@ -1,3 +1,4 @@
+import { adoptProgressiveReplyState } from "../../lib/reply-block-state";
 import { useLiveExecutionState } from "./useLiveExecutionState";
 import { useChatInvestigation } from "./useChatInvestigation";
 import { investigationForMessage } from "../../services/chat-investigation";
@@ -451,6 +452,7 @@ export function useAdvisorChatSession({
       if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
       taskRuntime.assertSelected();
       const accumulatedExec = liveExecutionRef.current;
+        adoptProgressiveReplyState(resolvedRootScopeKey,[...(accumulatedExec?.progressiveBlocks??[]),...(accumulatedExec?.progressiveCompletedBlocks??[])],reply);
       if (accumulatedExec && hasMeaningfulExecutionTrace(accumulatedExec) && !getMessageExecutionSummary(reply.meta)) {
         setPostRunSummaries((prev) => ({ ...prev, [reply.id]: summarizeExecutionState(accumulatedExec) }));
       }

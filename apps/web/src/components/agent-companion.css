@@ -359,6 +359,51 @@
 .agent-companion-chat .agent-companion-resume-share.is-enabled,
 .agent-sidebar .agent-companion-chat .agent-companion-resume-share.is-enabled { color: var(--ui-accent, #245345); background: var(--ui-accent-soft, #e7eee7); border-color: color-mix(in srgb, var(--ui-accent, #245345) 30%, var(--ui-border, #deded6)); }
 .agent-companion-chat .agent-companion-resume-share:disabled { cursor: wait; opacity: .6; }
+/* Editorial Calm Free Chat: quiet top chrome & seamless assistant reading flow */
+.agent-companion-chat[data-free-dialogue="true"] .agent-companion-resume-share:not(.is-enabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ui-text-muted, #62748e);
+  font-weight: 520;
+  padding: 0 6px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .agent-companion-chat[data-free-dialogue="true"] .agent-companion-resume-share:not(.is-enabled):hover:not(:disabled) {
+    background: var(--ui-hover, #e1eaf6);
+    color: var(--ui-text-secondary, #334155);
+  }
+}
+.agent-companion-chat[data-free-dialogue="true"] .agent-companion-chat-message.is-assistant {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 4px 2px 8px;
+  border-radius: 0;
+}
+.agent-companion-chat-compose-bar .agent-companion-ui-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-border, #d5dfec);
+  background: var(--ui-surface-raised, #f6f9fd);
+  color: var(--ui-text-secondary, #334155);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, transform 120ms var(--agent-ease);
+}
+.agent-companion-chat-compose-bar .agent-companion-ui-mode.is-active {
+  border-color: color-mix(in srgb, var(--ui-accent, #0b5cab) 38%, var(--ui-border, #d5dfec));
+  background: var(--ui-accent-soft, #e0eeff);
+  color: var(--ui-accent, #0b5cab);
+}
+.agent-companion-chat-compose-bar .agent-companion-ui-mode:active:not(:disabled) { transform: scale(0.97); }
+.agent-companion-chat-compose-bar .agent-companion-ui-mode:disabled { opacity: 0.5; cursor: not-allowed; }
 .agent-companion-chat .agent-thread-switcher-btn,
 .agent-sidebar .agent-companion-chat .agent-thread-switcher-btn,
 .agent-companion-chat .agent-companion-new-chat-btn,
@@ -1025,7 +1070,10 @@ html[data-theme="dark"] .agent-companion-chat .agent-context-hint-cta {
   .agent-companion-trigger:hover { background: var(--ui-action-hover, #326451); box-shadow: 0 13px 28px #173a2a3d, inset 0 1px 0 #ffffff2a; transform: translateY(-2px); }
 }
 .agent-companion-trigger:active { transform: scale(.94); }
-.agent-companion-trigger:focus-visible, .agent-companion-icon-btn:focus-visible, .agent-runtime-tile:focus-visible, .agent-runtime-more:focus-visible, .agent-provider-action:focus-visible, .agent-provider-summary-toggle:focus-visible, .agent-companion-tools-toggle:focus-visible, .agent-companion-advanced-toggle:focus-visible, .agent-companion-chat-thread:focus-visible, .agent-companion-chat-compose button:focus-visible, .agent-companion-chat-guides button:focus-visible, .agent-companion-chat-skip-typing:focus-visible, .agent-companion-chat-pending-reference button:focus-visible, .agent-companion-chat-continue:focus-visible, .agent-companion-open-btn:focus-visible, .agent-companion-open-inline:focus-visible, .agent-companion-run-button:focus-visible, .agent-companion-cancel:focus-visible { outline: 2px solid var(--ui-accent, #245345); outline-offset: 2px; }
+.agent-companion-trigger:focus-visible, .agent-companion-icon-btn:focus-visible, .agent-runtime-tile:focus-visible, .agent-runtime-more:focus-visible, .agent-provider-action:focus-visible, .agent-provider-summary-toggle:focus-visible, .agent-companion-tools-toggle:focus-visible, .agent-companion-advanced-toggle:focus-visible, .agent-companion-chat-compose button:focus-visible, .agent-companion-chat-guides button:focus-visible, .agent-companion-chat-skip-typing:focus-visible, .agent-companion-chat-pending-reference button:focus-visible, .agent-companion-chat-continue:focus-visible, .agent-companion-open-btn:focus-visible, .agent-companion-open-inline:focus-visible, .agent-companion-run-button:focus-visible, .agent-companion-cancel:focus-visible { outline: 2px solid var(--ui-accent, #245345); outline-offset: 2px; }
+html[data-workspace-theme][data-theme] .agent-companion-panel .agent-companion-chat .agent-companion-chat-thread[tabindex="0"]:focus-visible,
+.agent-sidebar .agent-companion-chat-thread:focus-visible,
+.agent-companion-chat-thread:focus-visible { outline: 2px solid color-mix(in srgb, var(--ui-focus, var(--ui-accent, #245345)) 42%, transparent); outline-offset: -2px; border-radius: 10px; }
 .agent-companion-resume-share:focus-visible { outline: 2px solid var(--ui-accent, #245345); outline-offset: 2px; }
 .agent-companion-chat-image-card button:focus-visible, .agent-companion-chat-attach:focus-visible { outline: 2px solid var(--ui-accent, #245345); outline-offset: 2px; }
 .agent-companion-orbit { position: absolute; width: 35px; height: 35px; border: 1px solid #ffffff55; border-radius: 50%; transform: rotate(-28deg) scaleX(1.35); animation: agentTriggerOrbit 5s linear infinite; }
@@ -1064,7 +1112,6 @@ html[data-theme="dark"] .agent-companion-chat .agent-context-hint-cta {
   }
   .agent-companion-chat-compose textarea {
     min-height: 48px;
-    font-size: 16px;
   }
   .agent-companion-chat-compose-bar .agent-companion-chat-attach,
   .agent-companion-chat-compose-bar .agent-voice-btn,
@@ -1081,6 +1128,9 @@ html[data-theme="dark"] .agent-companion-chat .agent-context-hint-cta {
   }
 }
 @media (max-width: 700px) and (pointer: coarse) {
+  .agent-companion-chat-compose textarea {
+    font-size: 16px;
+  }
   .agent-companion-chat-compose-bar .agent-companion-chat-attach,
   .agent-companion-chat-compose-bar .agent-voice-btn,
   .agent-companion-chat-compose-bar .agent-companion-chat-send {

@@ -2,6 +2,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentExecutionSummary, AgentMessageReasoningEffort, AgentToolCallRecord, ConversationRunTrace, HarvestedProjectEvidence, TaskAgUiProjection } from "@better-me/agent-contracts";
 import { BookOpenCheck, Bot, ChevronRight, Compass, FileText, Mic, PenLine, Search, X } from "lucide-react";
+import { replyRenderForMessage, type LiveReplyAttachment, type LiveReplyRender } from "../../lib/reply-render-binding";
 import { currentPrincipal } from "../../lib/identity";
 import type { UiTranslator } from "../../lib/ui-preferences";
 import {
@@ -26,7 +27,7 @@ import { AgentMarkdownRenderer } from "../AgentMarkdownRenderer";
 import { PhoneJobSearchLink } from "./PhoneJobSearchLink";
 import { legacyAgentCardKind, presentChatReply } from "../../lib/legacy-agent-card";
 import { LegacyAgentCardOutput } from "./LegacyAgentCardOutput";
-import { ChatReplyStatus } from "./ChatReplyStatus";
+import { ChatReplyStatus, canRequestPartialReplyRepair } from "./ChatReplyStatus";
 import { AgentSpeechControl, type useAgentSpeech } from "../AgentSpeechControl";
 import { QuotaAccountSwitchBar } from "../ChatGptComposerMenu";
 import { AntigravityQuickLoginBar } from "../composer/AntigravityQuickLoginBar";
@@ -40,7 +41,9 @@ import { AgentReplyActionsCard, type ResumeProposalDecisionState } from "./Agent
 import { ProactiveImportIntakeCard } from "./ProactiveImportIntakeCard";
 import type { StrategyBriefingData } from "./StrategyBriefingCanvas";
 import { AgentCompanionReply, CHAT_GUIDES } from "./companion-helpers";
+import { ProgramUiPreviewBridge } from "./ProgramUiPreviewBridge";
 import { LiveStreamingReplyPreview } from "./LiveStreamingReplyPreview";
+import { OfflineHtmlAppLivePreview } from "./OfflineHtmlAppLivePreview";
 
 const HISTORY_PAGE_SIZE = 40;
 
@@ -50,6 +53,7 @@ export interface AgentCompanionThreadProps {
   isDark: boolean;
   t: UiTranslator;
   chatMessages: ChatMessage[];
+  liveReplyAttachment?:LiveReplyAttachment;
   chatLoading: boolean;
   chatReferences: ChatReference[];
   chatAttachments: ChatImageAttachment[];
@@ -59,6 +63,7 @@ export interface AgentCompanionThreadProps {
   shareResumeContext: boolean;
   onShareResumeContextChange: (next: boolean) => void;
   hasResumeBundle: boolean;
+  freeDialogue?: boolean;
   proactiveIntake: ProactiveResumeIntake | null;
   proactiveSubmittedSummary?: string;
   auditDecisions: Record<string, FactAuditQuickDecision>;
@@ -98,6 +103,7 @@ export interface AgentCompanionThreadProps {
   onOpenRefactorPlan?: (plan: ResumeRefactorPlanViewData) => void;
   onNavigateToResume?: () => void;
   onSelectGuidePrompt: (prompt: string) => void;
+  onStageDraft?: (text:string)=>boolean;
   onOpenJobSearch?: () => void;
   onRemoveReference: (index: number) => void;
   onRemoveAttachment: (index: number) => void;
@@ -115,6 +121,7 @@ export interface AgentCompanionThreadProps {
 
 interface CompanionMessageItemProps {
   message: ChatMessage;
+  renderProbe?:LiveReplyRender;
   previousMessage?: ChatMessage;
   isCurrent: boolean;
   isDark: boolean;
@@ -141,6 +148,7 @@ interface CompanionMessageItemProps {
   onApproveResumeShareRequest?: (key: string, continuePrompt: string) => Promise<void> | void;
   onDismissResumeShareRequest?: (key: string) => void;
   onSendChat: AgentCompanionThreadProps["onSendChat"];
+  onStageDraft?: (text:string)=>boolean;
   onOpenStrategyBriefing: (briefing: StrategyBriefingData) => void;
   onOpenRefactorPlan?: (plan: ResumeRefactorPlanViewData) => void;
   onNavigateToResume?: () => void;
@@ -157,6 +165,7 @@ interface CompanionMessageItemProps {
 
 const CompanionMessageItem = memo(function CompanionMessageItem({
   message,
+  renderProbe,
   previousMessage,
   isCurrent,
   isDark,
@@ -183,6 +192,7 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
   onApproveResumeShareRequest,
   onDismissResumeShareRequest,
   onSendChat,
+  onStageDraft,
   onOpenStrategyBriefing,
   onOpenRefactorPlan,
   onNavigateToResume,
@@ -196,7 +206,10 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
   onOpenBudget,
   rootScopeKey,
 }: CompanionMessageItemProps) {
-  const legacyCard = legacyAgentCardKind(message);
+  const trustedDocument = message.meta?.source === "agent-host" && message.meta.status === "ready" && Boolean(message.blocks?.length || message.documentFailure || message.documentOrder?.length);
+  const legacyCard = trustedDocument ? undefined : legacyAgentCardKind(message);
+  const partialRetry = isCurrent && !chatLoading && !recoveringReply && canRequestPartialReplyRepair(message, previousMessage)
+    ? (prompt: string) => void onSendChat(prompt) : undefined;
   const { actions: baseActions, displayContent, clarificationReplyTo } = presentChatReply(message, isCurrent);
   const executionSummary = getMessageExecutionSummary(message.meta) ?? postRunSummary;
 
@@ -277,17 +290,23 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
               documentOrder={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.documentOrder : undefined}
               documentFailure={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.documentFailure : undefined}
               animate
+              renderProbe={renderProbe}
               isDark={isDark}
               skipLabel={t("显示完整回复", "Show full reply")}
               messageId={message.id}
               scopeKey={rootScopeKey}
               onQuickPrompt={isCurrent && !chatLoading && !recoveringReply ? (prompt) => void onSendChat(prompt) : undefined}
-              interactiveDisabled={chatLoading || recoveringReply}
+              onStageDraft={message.meta?.source === "agent-host" && message.meta.status === "ready" && isCurrent && !message.meta?.localInvestigation && !chatLoading && !recoveringReply ? onStageDraft : undefined}
+              onPartialRetry={partialRetry}
+              programTaskId={message.meta?.source === "agent-host" && message.meta.status === "ready" && !message.meta?.localInvestigation ? message.meta?.taskId : undefined}
+              programInteractive={isCurrent && !chatLoading && !recoveringReply}
+              interactiveDisabled={(chatLoading || recoveringReply) && !trustedDocument}
               onComplete={onFinishTyping}
               onProgress={onTypingProgress}
             />
           ) : (
             <AgentMarkdownRenderer
+              renderProbe={renderProbe}
               content={displayContent}
               replyBlocks={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.blocks : undefined}
               documentOrder={message.meta?.source === "agent-host" && message.meta.status === "ready" ? message.documentOrder : undefined}
@@ -296,7 +315,11 @@ const CompanionMessageItem = memo(function CompanionMessageItem({
               replyId={message.meta?.localInvestigation || message.id.startsWith("companion-error-") ? undefined : message.id}
               scopeKey={rootScopeKey}
               onQuickPrompt={isCurrent && !chatLoading && !recoveringReply ? (prompt) => void onSendChat(prompt) : undefined}
-              interactiveDisabled={chatLoading || recoveringReply}
+              onStageDraft={message.meta?.source === "agent-host" && message.meta.status === "ready" && isCurrent && !message.meta?.localInvestigation && !chatLoading && !recoveringReply ? onStageDraft : undefined}
+              onPartialRetry={partialRetry}
+              programTaskId={message.meta?.source === "agent-host" && message.meta.status === "ready" && !message.meta?.localInvestigation ? message.meta?.taskId : undefined}
+              programInteractive={isCurrent && !chatLoading && !recoveringReply}
+              interactiveDisabled={(chatLoading || recoveringReply) && !trustedDocument}
             />
           )}
           {message.phoneCollectionSessionId && <PhoneJobSearchLink sessionId={message.phoneCollectionSessionId} t={t} />}
@@ -401,6 +424,7 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
   isDark,
   t,
   chatMessages,
+  liveReplyAttachment,
   chatLoading,
   chatReferences,
   chatAttachments,
@@ -410,6 +434,7 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
   shareResumeContext,
   onShareResumeContextChange,
   hasResumeBundle,
+  freeDialogue = false,
   proactiveIntake,
   proactiveSubmittedSummary,
   auditDecisions,
@@ -442,6 +467,7 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
   onApproveResumeShareRequest,
   onDismissResumeShareRequest,
   onSendChat,
+  onStageDraft,
   onOpenStrategyBriefing,
   onOpenRefactorPlan,
   onNavigateToResume,
@@ -495,8 +521,14 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
     return undefined;
   })();
 
+  let latestUserId:string|undefined;
+  for(let index=chatMessages.length-1;index>=0;index--){if(chatMessages[index]?.role==="user"){latestUserId=chatMessages[index]!.id;break;}}
+  const finalMessage=chatMessages.at(-1);
+  const finalProgramReply=finalMessage?.role==="assistant"&&finalMessage.meta?.source==="agent-host"&&finalMessage.meta.status==="ready"&&
+    finalMessage.meta.taskId&&!finalMessage.meta.localInvestigation?{taskId:finalMessage.meta.taskId,replyId:finalMessage.id}:undefined;
   return (
-    <>
+    <ProgramUiPreviewBridge scopeKey={rootScopeKey} latestUserId={latestUserId} stream={liveExecutionState}
+      progress={liveTaskProgress} generating={chatLoading||recoveringReply} final={finalProgramReply}>
       <div
         className="agent-companion-chat-thread"
         ref={chatThreadRef}
@@ -545,6 +577,7 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
           <CompanionMessageItem
             key={message.id}
             message={message}
+            renderProbe={replyRenderForMessage(message,liveReplyAttachment,rootScopeKey??"",message.id===lastAssistantId&&!recoveringReply)}
             previousMessage={chatMessages[start + index - 1]}
             isCurrent={message.id === lastAssistantId}
             isDark={isDark}
@@ -571,6 +604,7 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
             onApproveResumeShareRequest={onApproveResumeShareRequest}
             onDismissResumeShareRequest={onDismissResumeShareRequest}
             onSendChat={onSendChat}
+            onStageDraft={chatMessages.at(-1)?.id===message.id?onStageDraft:undefined}
             onOpenStrategyBriefing={onOpenStrategyBriefing}
             onOpenRefactorPlan={onOpenRefactorPlan}
             onNavigateToResume={onNavigateToResume}
@@ -598,9 +632,11 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
             <small>
               {chatReferences.length
                 ? t("已附上简历引用，写下你想了解的问题。", "Resume quote attached. Ask what you would like to know.")
-                : hasResumeBundle
-                  ? t("可直接提问、引用简历原文，或先做免费初诊。", "Ask directly, quote resume lines, or run a free checkup.")
-                  : t("可直接提问，或从简历中引用内容开始对话。", "Ask a question or quote resume text to get started.")}
+                : freeDialogue
+                  ? t("直接说你想学什么、解决什么，或者想和我聊什么。", "Tell me what you want to learn, solve, or talk about.")
+                  : hasResumeBundle
+                    ? t("可直接提问、引用简历原文，或先做免费初诊。", "Ask directly, quote resume lines, or run a free checkup.")
+                    : t("可直接提问，或从简历中引用内容开始对话。", "Ask a question or quote resume text to get started.")}
             </small>
             <div className="agent-companion-chat-guides" aria-label={t("引导对话", "Guided conversation")}>
               {CHAT_GUIDES.map((guide) => {
@@ -672,11 +708,15 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
           {liveExecutionState && (
             <LiveStreamingReplyPreview
               variant="companion"
+              scopeKey={rootScopeKey}
               state={liveExecutionState}
+              progress={liveTaskProgress}
               isDark={isDark}
               t={t}
             />
           )}
+          <OfflineHtmlAppLivePreview scopeKey={rootScopeKey} latestUserId={latestUserId}
+            stream={liveExecutionState} progress={liveTaskProgress} generating={chatLoading&&!recoveringReply}/>
         </div>
       )}
       {!chatLoading && !recoveringReply && liveTaskProgress?.chatActivity?.length
@@ -742,6 +782,6 @@ export const AgentCompanionThread = memo(function AgentCompanionThread({
           )}
         </small>
       )}
-    </>
+    </ProgramUiPreviewBridge>
   );
 });

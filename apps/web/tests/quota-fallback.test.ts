@@ -475,11 +475,15 @@ test("selectAgentTaskRuntime and formatting helpers handle Antigravity & Native 
   });
   assert.equal(codexDefault.label, "Codex · gpt-5.4 · High");
 
-  // Native Gemini CLI without effort
+  // Stale saved Gemini CLI effort is not an applied/requested transport parameter.
   assert.equal(
-    formatNativeSelectionLabel({ providerId: "gemini-cli", model: "gemini-2.5-pro" }),
+    formatNativeSelectionLabel({ providerId: "gemini-cli", model: "gemini-2.5-pro", effort: "high" }),
     "Gemini CLI · 2.5 Pro",
   );
+  const geminiCli = selectAgentTaskRuntime(sampleConfig, undefined, {
+    kind:"native", providerId:"gemini-cli", profileId:"", model:"gemini-2.5-pro", effort:"high", ready:true,
+  });
+  assert.deepEqual(geminiCli.runtime,{kind:"native",runtimeId:"gemini-cli",model:"gemini-2.5-pro"});
   assert.equal(formatAntigravitySelectionLabel("gemini-4-neon", "high"), "Antigravity · 4 Neon · High");
   assert.deepEqual(resolveNativeSelectionSlot({ profileId: "claude-code@acct_abcd1234" }), {
     providerId: "claude-code",
@@ -576,6 +580,9 @@ test("createAntigravityAcpClient and createNativeAccountsClient issue expected m
     model: "gemini-2.5-pro",
     profileId: "acct_work9999",
   });
+  const binding={modelProfileId:"mp_"+"a".repeat(32),expectedRevision:"b".repeat(64),profileId:"acct_work9999"};
+  await nativeClient.authorizeApiKey("codex",binding);
+  assert.deepEqual(calls.at(-1)?.body,{mode:"saved-model-profile",consent:true,...binding});
   await nativeClient.disconnect("gemini-cli", "acct_work9999");
 
   assert.equal(calls[0]?.url, "http://127.0.0.1:5179/api/v1/agent/antigravity/state?profileId=agy_backup01");
@@ -646,4 +653,17 @@ test("workspace and account budget error codes map cleanly without triggering qu
     buildCompanionTaskGuidance(new Error("任务未接受本次操作（HTTP 409）；输入保留，没有自动重发。"), (z) => z),
     undefined,
   );
+});
+
+test("local provider format/thinking/options rejection is compatibility guidance, never provider body or automatic retry",()=>{
+  const privateBody="PRIVATE_PROVIDER_BODY_AND_TOKEN_DO_NOT_DISPLAY";
+  for(const code of ["local_chat_format_rejected","local_chat_thinking_unsupported","local_chat_option_rejected"]){
+    assert.ok(taskIssueText[code]);assert.match(describeTaskIssue(code,(z)=>z)??"",/未自动重发/);
+    const guide=buildCompanionTaskGuidance(new AgentTaskClientError(privateBody,code,"ct_"+"b".repeat(32)),z=>z);
+    assert.ok(guide);assert.match(guide.detail,/不是模型智能测评结果/);assert.doesNotMatch(JSON.stringify(guide),new RegExp(privateBody));
+    assert.equal(guide.actions.includes("retry_send"),false);assert.equal(guide.primaryAction,"open_sidebar_models");
+    const en=buildCompanionTaskGuidance(new AgentTaskClientError(privateBody,code),(_z,e)=>e);assert.ok(en);assert.match(en.detail,/not a measure of model intelligence/);
+  }
+  const unknown=buildCompanionTaskGuidance(new AgentTaskClientError(privateBody,"model_provider_400"),z=>z);
+  assert.ok(unknown);assert.doesNotMatch(JSON.stringify(unknown),new RegExp(privateBody));
 });

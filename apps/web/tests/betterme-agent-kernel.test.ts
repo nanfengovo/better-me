@@ -217,3 +217,121 @@ test("failed writing stores the exact Host receipt and source across remount wit
   assert.deepEqual(failure?.failure, { code: "model_provider_429", hostTaskId: "ct_synthetic" });
   assert.equal(dispatched, 1);
 });
+
+test("Host-accepted companion observation survives the legacy 180-second local deadline",async t=>{
+  const {agent}=await setup();
+  const started=deferred<void>(),response=deferred<string>();
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let signal:AbortSignal|undefined;
+  const pending=agent.run(descriptor,async(current,_context,acceptHostTask)=>{
+    signal=current;
+    acceptHostTask();
+    started.resolve();
+    return response.promise;
+  },value=>value);
+  // Old implementation rejects before the acknowledgement callback exists.
+  await Promise.race([started.promise,pending.then(()=>undefined)]);
+  t.mock.timers.tick(181000);
+  assert.equal(signal?.aborted,false);
+  assert.equal(agent.getSnapshot().data.tasks.at(-1)?.status,"running");
+  response.resolve("Host最终回执");
+  assert.equal(await pending,"Host最终回执");
+});
+
+test("local lease stays ephemeral; explicit cloud selection alone clears a stopped lease",async()=>{
+ const {agent,repository}=await setup();
+ const baseline=agent.getSnapshot().data.selection;
+ const lease={executorId:"os-agent" as const,leaseId:"11111111-1111-4111-8111-111111111111",model:"fixture:local",expiresAt:Date.now()+60000};
+ agent.setNativeLocalSelection(lease);
+ assert.deepEqual(agent.getSnapshot().nativeLocalSelection,lease);
+ assert.deepEqual(agent.getSnapshot().data.selection,baseline);
+ await agent.flush();
+ const restored=new BetterMeAgent("isolated-document",repository,async()=>confirmed());await restored.ready;
+ assert.notEqual(restored.getSnapshot().nativeLocalSelection?.leaseId,lease.leaseId);
+ assert.deepEqual(restored.getSnapshot().data.selection,baseline);
+ agent.closeNativeLocalSelection("different-id");
+ assert.equal(agent.getSnapshot().nativeLocalSelection?.closed,undefined);
+ agent.closeNativeLocalSelection(lease.leaseId);
+ assert.equal(agent.getSnapshot().nativeLocalSelection?.closed,true);
+ agent.setSelection(baseline);
+ assert.equal(agent.getSnapshot().nativeLocalSelection,undefined);
+});
+
+test("tab reload restores only closed local intent, never the active lease or a cloud fallback",async()=>{
+ const before=Object.getOwnPropertyDescriptor(globalThis,"sessionStorage");
+ const entries=new Map<string,string>();
+ Object.defineProperty(globalThis,"sessionStorage",{configurable:true,value:{getItem:(key:string)=>entries.get(key)??null,setItem:(key:string,value:string)=>entries.set(key,value),removeItem:(key:string)=>entries.delete(key)}});
+ try{
+   const repo=createMemoryAgentRepository();
+   const first=new BetterMeAgent("reload-local",repo,async()=>confirmed());await first.ready;
+   const active={executorId:"os-agent" as const,leaseId:"11111111-1111-4111-8111-111111111111",model:"fixture:local",expiresAt:Date.now()+60_000};
+   first.setNativeLocalSelection(active);await first.flush();
+   assert.deepEqual([...entries.values()].map(value=>JSON.parse(value)),[{executorId:active.executorId,model:active.model}]);
+   const reloaded=new BetterMeAgent("reload-local",repo,async()=>confirmed());await reloaded.ready;
+   assert.equal(reloaded.getSnapshot().nativeLocalSelection?.closed,true);
+   assert.equal(reloaded.getSnapshot().nativeLocalSelection?.model,active.model);
+   assert.notEqual(reloaded.getSnapshot().nativeLocalSelection?.leaseId,active.leaseId);
+   const other=new BetterMeAgent("different-workspace",repo,async()=>confirmed());await other.ready;
+   assert.equal(other.getSnapshot().nativeLocalSelection,undefined);
+   reloaded.setSelection(reloaded.getSnapshot().data.selection);
+   assert.equal(reloaded.getSnapshot().nativeLocalSelection,undefined);
+   const restored=new BetterMeAgent("reload-local",repo,async()=>confirmed());await restored.ready;
+   assert.equal(restored.getSnapshot().nativeLocalSelection,undefined);
+ }finally{if(before)Object.defineProperty(globalThis,"sessionStorage",before);else Reflect.deleteProperty(globalThis,"sessionStorage");}
+});
+
+test("local intent marker is isolated by actual identity generation and owner",async()=>{
+ const {activatePrincipal}=await import("../src/lib/identity");
+ const ownerA={id:"11111111-1111-4111-8111-111111111111",username:"fixtureA",displayName:"Fixture A"};
+ const ownerB={id:"22222222-2222-4222-8222-222222222222",username:"fixtureB",displayName:"Fixture B"};
+ try{
+   activatePrincipal(ownerA);
+   const first=new BetterMeAgent("owner-scope-local",createMemoryAgentRepository(),async()=>confirmed(),ownerA.id);await first.ready;
+   const selection={executorId:"os-agent" as const,leaseId:"33333333-3333-4333-8333-333333333333",model:"fixture:local",expiresAt:Date.now()+60000};
+   first.setNativeLocalSelection(selection);
+   activatePrincipal(ownerB);
+   const second=new BetterMeAgent("owner-scope-local",createMemoryAgentRepository(),async()=>confirmed(),ownerB.id);await second.ready;
+   assert.equal(second.getSnapshot().nativeLocalSelection,undefined);
+   assert.throws(()=>first.setNativeLocalSelection(selection),/身份已失效/);
+   activatePrincipal(ownerA);
+   const again=new BetterMeAgent("owner-scope-local",createMemoryAgentRepository(),async()=>confirmed(),ownerA.id);await again.ready;
+   assert.equal(again.getSnapshot().nativeLocalSelection?.closed,true);
+   assert.notEqual(again.getSnapshot().nativeLocalSelection?.leaseId,selection.leaseId);
+   again.clearNativeLocalSelection();
+ }finally{activatePrincipal(undefined);}
+});
+
+test("same-document provider remount preserves explicit local selection; different document cannot reuse authority",async()=>{
+ const docBefore=Object.getOwnPropertyDescriptor(globalThis,"document");
+ const storageBefore=Object.getOwnPropertyDescriptor(globalThis,"sessionStorage");
+ const currentDocument={},entries=new Map<string,string>();
+ Object.defineProperty(globalThis,"document",{configurable:true,value:currentDocument});
+ Object.defineProperty(globalThis,"sessionStorage",{configurable:true,value:{getItem:(key:string)=>entries.get(key)??null,setItem:(key:string,value:string)=>entries.set(key,value),removeItem:(key:string)=>entries.delete(key)}});
+ try{
+   const first=new BetterMeAgent("document-remount-local",createMemoryAgentRepository(),async()=>confirmed());await first.ready;
+   const selected={executorId:"os-agent" as const,leaseId:"11111111-1111-4111-8111-111111111111",model:"fixture:local",expiresAt:Date.now()+60_000};
+   first.setNativeLocalSelection(selected);
+   // Owned repository constructor returns a fresh instance after provider remount.
+   const remounted=new BetterMeAgent("document-remount-local",createMemoryAgentRepository(),async()=>confirmed());await remounted.ready;
+   assert.deepEqual(remounted.getSnapshot().nativeLocalSelection,selected);
+   let notifications=0;const unsub=remounted.subscribe(()=>notifications++);
+   first.closeNativeLocalSelection(selected.leaseId);
+   assert.equal(remounted.getSnapshot().nativeLocalSelection?.closed,true);assert.equal(notifications,1);
+   first.setNativeLocalSelection(selected);
+   assert.deepEqual(remounted.getSnapshot().nativeLocalSelection,selected);
+   // Different document (hard reload / isolated tab) only reads non-authorizing marker.
+   Object.defineProperty(globalThis,"document",{configurable:true,value:{}});
+   const refreshed=new BetterMeAgent("document-remount-local",createMemoryAgentRepository(),async()=>confirmed());await refreshed.ready;
+   assert.equal(refreshed.getSnapshot().nativeLocalSelection?.closed,true);
+   assert.notEqual(refreshed.getSnapshot().nativeLocalSelection?.leaseId,selected.leaseId);
+   // Returning to the old document uses that document's live authority only.
+   Object.defineProperty(globalThis,"document",{configurable:true,value:currentDocument});
+   remounted.setSelection(remounted.getSnapshot().data.selection);
+   assert.equal(first.getSnapshot().nativeLocalSelection,undefined);
+   assert.equal(remounted.getSnapshot().nativeLocalSelection,undefined);
+   unsub();
+ }finally{
+  if(docBefore)Object.defineProperty(globalThis,"document",docBefore);else Reflect.deleteProperty(globalThis,"document");
+  if(storageBefore)Object.defineProperty(globalThis,"sessionStorage",storageBefore);else Reflect.deleteProperty(globalThis,"sessionStorage");
+ }
+});

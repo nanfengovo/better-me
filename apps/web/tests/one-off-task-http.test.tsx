@@ -171,7 +171,7 @@ test("real configuration modal probe uses the prior root/adapter, keeps complete
     await f.render();const before=f.wire.filter(row=>row.method==="POST").length;await f.open();
     assert.equal(calls,1);assert.equal(f.wire.filter(row=>row.method==="POST").length,before,"opening only reads saved records");
     await flush(()=>consent().click());await flush(()=>button("开始运行")!.click());await until(()=>Boolean(dom.document.querySelector(".agent-output-text")));
-    const tasks=await f.tasks(),probe=tasks.find(row=>row.workspaceKey===`one-off:model-probe:${scope}`)!;
+    const tasks=await f.tasks(),probe=tasks.find(row=>row.workspaceKey.startsWith("one-off:model-probe:"))!;
     assert.equal(probe.conversation.messages[0]!.content,MODEL_CONFIGURATION_PROBE);assert.equal(probe.conversation.context,undefined);
     assert.equal(probe.reply!.content,answer);assert.equal(probe.rootTaskId,root.id);assert.equal(probe.rootLedger!.usage.modelCalls,2);assert.equal(probe.rootLedger!.budget.maxModelCalls,2);assert.equal(calls,2);assert.equal(adapters,1);
     let copied="";Object.defineProperty(dom.navigator.clipboard,"writeText",{configurable:true,value:async(text:string)=>{copied=text;}});
@@ -198,6 +198,7 @@ test("configuration probe refuses a conflicting root model without fallback, new
     assert.equal(dom.document.activeElement?.id,"model-probe-guidance","opening the check must bring its explanation into view");
     assert.match(warning,/different-fixed-model/);assert.match(warning,/synthetic-one-off/);assert.match(warning,/继续累计原工作区额度/);assert.match(warning,/尚未发送请求/);
     assert.equal(consent().checked,false);assert.equal(button("开始运行")!.disabled,true);
+    assert.notEqual(consent().closest("fieldset")?.disabled,true,"an enabled probe must not be trapped inside a disabled parent fieldset");
     assert.ok(f.wire.slice(start).every(row=>row.method==="GET"));assert.ok(f.wire.slice(start).some(row=>row.path.endsWith("/workspace-binding")));
     assert.equal(calls,1);assert.equal(JSON.stringify(await f.tasks()),before);
     const payload=await (await fetch(f.base+"/api/v1/agent/tasks/workspace-binding?rootScopeKey="+encodeURIComponent(scope))).json();

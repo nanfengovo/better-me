@@ -181,10 +181,13 @@ export interface ChatMessage {
   content: string;
   /** Local navigation handle. It is never inferred from a model's response text. */
   phoneCollectionSessionId?: string;
+  /** Verified Host receipt associated with this user turn; UI recovery only. */
+  hostTaskId?: string;
   attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
   references?: ChatReference[];
   interviewBriefing?: InterviewBriefingRef;
   requestedAction?: AgentActionCard["type"];
+  uiMode?: import("@better-me/agent-contracts").InteractiveUiMode;
   a2ui?: import("@better-me/agent-contracts").A2uiSubmission;
   /** Local-only marker. A user can also write the literal text "A2UI". */
   submittedA2ui?: true;
@@ -238,7 +241,7 @@ export function continuedAction(messages: readonly ChatMessage[], cardKey: strin
 
 /** Preserve every authorized historical image; the task transports exact bytes as image parts. */
 export function chatMessagesForRequest(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map(({ phoneCollectionSessionId: _localPhoneSession, submittedA2ui: _localSubmission, blocks: _presentation, ...message }) => {
+  return messages.map(({ hostTaskId: _hostTaskReceipt, phoneCollectionSessionId: _localPhoneSession, submittedA2ui: _localSubmission, blocks: _presentation, ...message }) => {
     // Only the UI journal contains redacted form slots, never the Host protocol.
     if (message.actions?.some(action => action.type === "a2ui" && !action.messages)) {
       message.actions = message.actions.filter(action => action.type !== "a2ui" || action.messages);
@@ -661,6 +664,7 @@ export interface AgentChatRequest {
   runtime?: UnderstandingRuntime;
   preferredRuntimeId?: string;
   onTask?: (task: FreeChatTask) => void;
+  onFinalReplyReceipt?: (receipt: { taskId:string; replyId:string }) => void;
   onAgUiState?: (state: TaskAgUiProjection) => void;
   onExecutionEvent?: (event: AgentExecutionEvent) => void;
 }

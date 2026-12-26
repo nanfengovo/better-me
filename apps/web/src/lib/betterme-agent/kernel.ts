@@ -1,4 +1,4 @@
-import type { UnderstandingSession } from "@better-me/agent-contracts";
+import type { NativeProviderId, UnderstandingSession } from "@better-me/agent-contracts";
 import { confirmedWritingProjectContext } from "../resume-copilot";
 import { emptyAgentState, type AgentState, type AgentRepository, type AgentOrigin, type AgentTask, type AgentMessage, type AgentGrowthEvent } from "./storage";
 import { taskFailureReceipt } from "./failure-recovery";
@@ -7,6 +7,46 @@ import { mergeAgentBackup, parseAgentBackup } from "./backup";
 import { captureIdentityLease, IdentityBoundaryError } from "../identity";
 
 type SessionReader = (id: string, signal?: AbortSignal) => Promise<UnderstandingSession>;
+/** Ephemeral explicit local selection; never persisted with account slots or credentials. */
+export type NativeLocalExecutorId=NativeProviderId|"os-agent";
+export type NativeLocalSelection={executorId:NativeLocalExecutorId;leaseId:string;model:string;expiresAt:number;closed?:boolean};
+// Intent survives a reload in the same owner-scoped tab, but execution authority
+// never does. A recovered draft cannot be silently redirected to a paid model.
+const localIntentKey=(ownerId:string|undefined,workspaceKey:string)=>`bm-native-local-intent:${JSON.stringify([ownerId??null,workspaceKey])}`;
+const localExecutors=new Set<NativeLocalExecutorId>(["os-agent","codex","claude-code","opencode","gemini-cli"]);
+function readLocalIntent(key:string):NativeLocalSelection|undefined {
+  try {
+    if(typeof sessionStorage==="undefined")return undefined;
+    const raw=sessionStorage.getItem(key);
+    if(raw===null)return undefined;
+    const marker:unknown=JSON.parse(raw);
+    if(marker&&typeof marker==="object"&&"executorId" in marker&&"model" in marker&&localExecutors.has(marker.executorId as NativeLocalExecutorId)&&typeof marker.model==="string"&&marker.model.trim())
+      return {executorId:marker.executorId as NativeLocalExecutorId,model:marker.model,closed:true,leaseId:"00000000-0000-4000-8000-000000000000",expiresAt:0};
+  }catch { /* corrupt or inaccessible marker cannot grant a local session */ }
+  return undefined;
+}
+// A React provider can remount within the same browser document (its owned
+// repository instance changes). Keep already-adopted local selection across
+// that remount, but never across document reload or identity generation.
+// Only in-memory explicit Start results enter this registry; GET never does.
+type LocalSelectionCell={value?:NativeLocalSelection;identity:AbortSignal;listeners:Set<()=>void>};
+const documentLocalSelections=new WeakMap<Document,Map<string,LocalSelectionCell>>();
+function localSelectionCell(key:string,identity:AbortSignal):LocalSelectionCell{
+  const create=():LocalSelectionCell=>({value:readLocalIntent(key),identity,listeners:new Set()});
+  if(typeof document==="undefined")return create();
+  let cells=documentLocalSelections.get(document);
+  if(!cells){cells=new Map();documentLocalSelections.set(document,cells);}
+  const existing=cells.get(key);
+  if(existing?.identity===identity&&!identity.aborted)return existing;
+  const cell=create();
+  cells.set(key,cell);
+  identity.addEventListener("abort",()=>{
+    if(cells?.get(key)===cell)cells.delete(key);
+    if(cell.value)cell.value={...cell.value,closed:true,leaseId:"00000000-0000-4000-8000-000000000000",expiresAt:0};
+    for(const listener of cell.listeners)listener();
+  },{once:true});
+  return cell;
+}
 export type AgentSnapshot = {
   data: AgentState;
   ready: boolean;
@@ -17,6 +57,7 @@ export type AgentSnapshot = {
   chatGptReady: boolean;
   antigravityReady: boolean;
   nativeReady: boolean;
+  nativeLocalSelection?: NativeLocalSelection;
 };
 export type AgentContext = { text: string; memoryIds: string[] };
 type TaskInput = { origin: AgentOrigin; label: string; destination: string; input: string; shareMemories?: boolean; targetKey?: string; resumeShared?: boolean; id?: string; execution?: "model" | "local"; messageIds?:{input:string;reply?:string} };
@@ -26,6 +67,8 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : "
 /** One owner for authorization, history and in-flight work; views never own its lifetime. */
 export class BetterMeAgent {
   private readonly identity = captureIdentityLease();
+  private readonly localIntentKey: string;
+  private readonly localSelection:LocalSelectionCell;
   private snapshot: AgentSnapshot;
   private listeners = new Set<() => void>();
   private pending: Promise<void> = Promise.resolve();
@@ -40,11 +83,23 @@ export class BetterMeAgent {
   constructor(readonly workspaceKey: string, private repository: AgentRepository, private getSession: SessionReader, readonly ownerId?: string) {
     this.identity.assert();
     if (ownerId !== undefined && ownerId !== this.identity.ownerId) throw new IdentityBoundaryError();
-    this.snapshot = { data: emptyAgentState(workspaceKey, ownerId), ready: false, error: "", saving: false, centerOpen: false, chatGptReady: false, antigravityReady: false, nativeReady: false };
+    this.localIntentKey=localIntentKey(ownerId??this.identity.ownerId,workspaceKey);
+    this.localSelection=localSelectionCell(this.localIntentKey,this.identity.signal);
+    this.snapshot = { data: emptyAgentState(workspaceKey, ownerId), ready: false, error: "", saving: false, centerOpen: false, chatGptReady: false, antigravityReady: false, nativeReady: false, nativeLocalSelection:this.localSelection.value };
     this.ready = this.load();
   }
-  getSnapshot = () => this.snapshot;
-  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  getSnapshot = () => {
+    if(this.snapshot.nativeLocalSelection!==this.localSelection.value)this.snapshot={...this.snapshot,nativeLocalSelection:this.localSelection.value};
+    return this.snapshot;
+  };
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);this.localSelection.listeners.add(listener);
+    return () => { this.listeners.delete(listener);this.localSelection.listeners.delete(listener); };
+  };
+  private publishLocalSelection(value:NativeLocalSelection|undefined){
+    this.localSelection.value=value;
+    for(const listener of this.localSelection.listeners)listener();
+  }
   private publish(change: Partial<AgentSnapshot>) {
     this.snapshot = { ...this.snapshot, ...change }; this.listeners.forEach(listener => listener());
   }
@@ -118,6 +173,22 @@ export class BetterMeAgent {
   };
   setAntigravityReady = (antigravityReady: boolean) => this.publish({ antigravityReady });
   setNativeReady = (nativeReady: boolean) => this.publish({ nativeReady });
+  setNativeLocalSelection(selection:NativeLocalSelection) {
+    this.identity.assert();
+    if(!this.snapshot.ready||this.blocked)throw new Error(this.snapshot.error||"Agent 状态未就绪，未选择本地会话。");
+    if(typeof sessionStorage!=="undefined")sessionStorage.setItem(this.localIntentKey,JSON.stringify({executorId:selection.executorId,model:selection.model}));
+    this.publishLocalSelection({...selection});
+  }
+  closeNativeLocalSelection(leaseId:string) {
+    this.identity.assert();
+    const selected=this.localSelection.value;
+    if(selected?.leaseId===leaseId)this.publishLocalSelection({...selected,closed:true});
+  }
+  clearNativeLocalSelection() {
+    this.identity.assert();
+    if(typeof sessionStorage!=="undefined")sessionStorage.removeItem(this.localIntentKey);
+    if(this.localSelection.value)this.publishLocalSelection(undefined);
+  }
   setSelection(selection: AgentState["selection"]) {
     const normalized: AgentState["selection"] = {
       kind: selection.kind,
@@ -128,7 +199,10 @@ export class BetterMeAgent {
       ...(selection.permissionMode !== undefined ? { permissionMode: selection.permissionMode } : {}),
     };
     const previous = this.snapshot.data.selection;
-    if (JSON.stringify(normalized) === JSON.stringify(previous)) return;
+    if (JSON.stringify(normalized) === JSON.stringify(previous)) {
+      if(this.localSelection.value)this.clearNativeLocalSelection();
+      return;
+    }
     const sameChatGptModel = previous.kind === "chatgpt" && normalized.kind === "chatgpt"
       && previous.profileId === normalized.profileId && previous.model === normalized.model;
     this.publish({
@@ -137,6 +211,7 @@ export class BetterMeAgent {
       ...(normalized.kind !== "native" ? { nativeReady: false } : {}),
     });
     this.change(state => { state.selection = normalized; });
+    if(this.localSelection.value)this.clearNativeLocalSelection();
   }
   cancelModelOperations() {
     for (const operation of this.operations.values()) if (operation.model) operation.controller.abort("destination-changed");
@@ -260,7 +335,7 @@ export class BetterMeAgent {
     this.identity.assert();
     return { text, memoryIds: selectedIds };
   }
-  async run<T>(input: TaskInput, work: (signal: AbortSignal, context: AgentContext) => Promise<T>, summarize: (result: T) => string): Promise<T> {
+  async run<T>(input: TaskInput, work: (signal: AbortSignal, context: AgentContext, acceptHostTask: () => void) => Promise<T>, summarize: (result: T) => string): Promise<T> {
     await this.flush();
     const id = input.id ?? crypto.randomUUID();
     if (this.operations.has(id) || this.snapshot.data.tasks.some(task => task.id === id)) throw new Error("同一任务已经登记，请查看现有进度；重试须明确发起新任务。");
@@ -269,6 +344,15 @@ export class BetterMeAgent {
     const controller = new AbortController(); this.operations.set(id, { controller, memoryIds, model: input.execution !== "local" });
     const signal = AbortSignal.any([controller.signal, this.identity.signal]);
     const timeout = setTimeout(() => controller.abort("timeout"), 180000);
+    // Once the authoritative Host has accepted the task, its budgets and
+    // terminal receipts own execution lifetime. The local ledger observer
+    // must not turn a long running Host task into a failed/retryable draft.
+    let hostAccepted = false;
+    const acceptHostTask = () => {
+      if (input.origin !== "companion" || input.execution === "local" || signal.aborted) return;
+      hostAccepted = true;
+      clearTimeout(timeout);
+    };
     try {
       this.change(state => { state.tasks.push({ id, origin: input.origin, label: input.label, destination: input.destination, status: "running", at: now(), updatedAt: now(), memoryIds, ...(input.targetKey && input.targetKey.length <= 2048 ? { targetKey: input.targetKey } : {}) }); });
       this.record({ id: input.messageIds?.input??`${id}:input`, taskId: id, origin: input.origin, role: "user", text: input.input, memoryIds, contextRevision, resumeShared: input.resumeShared });
@@ -281,7 +365,7 @@ export class BetterMeAgent {
         const abort = () => reject(new DOMException("任务已停止。", "AbortError"));
         signal.addEventListener("abort", abort, { once: true });
         if (signal.aborted) { abort(); return; }
-        void work(signal, context).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+        void work(signal, context, acceptHostTask).then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
       });
       this.identity.assert();
       signal.throwIfAborted();
@@ -299,7 +383,8 @@ export class BetterMeAgent {
       this.identity.assert();
       const detail = this.blocked ? this.snapshot.error : controller.signal.reason === "memory-invalidated" ? "项目共识或资料授权已变化；未发送或采用本轮结果，请重新确认。" : controller.signal.aborted ? controller.signal.reason === "timeout" ? "等待超时，输入和历史保留；请手动重试，未自动补发或切换计费。" : "任务已停止或授权已变化，迟到结果未采用；输入保留。" : messageOf(error);
       const failure = input.origin === "writing" && !this.blocked && !controller.signal.aborted ? taskFailureReceipt(error) : undefined;
-      this.updateTask(id, { status: controller.signal.aborted && controller.signal.reason !== "timeout" ? "cancelled" : "failed", detail, ...(failure ? { failure } : {}) });
+      const observationLost = hostAccepted && error instanceof Error && "code" in error && error.code === "task_observation_lost";
+      this.updateTask(id, { status: observationLost ? "interrupted" : controller.signal.aborted && controller.signal.reason !== "timeout" ? "cancelled" : "failed", detail, ...(failure ? { failure } : {}) });
       if (failure) throw error;
       throw new Error(detail, { cause: error });
     } finally {

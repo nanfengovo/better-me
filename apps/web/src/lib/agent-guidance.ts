@@ -1,10 +1,12 @@
-import { AgentTaskClientError } from "../services/agent-task-transport";
+import { AgentTaskClientError, describeTaskIssue } from "../services/agent-task-transport";
 
 export type CompanionRecoveryAction =
   | "retry_send"
   | "open_sidebar_models"
   | "start_new_chat"
   | "sync_task"
+  | "reattach_task"
+  | "pause_task"
   | "resume_task"
   | "handoff_task"
   | "open_budget"
@@ -42,7 +44,23 @@ function inferProviderCodeFromMessage(rawMessage: string): string | undefined {
   }
   if (/antigravity_not_installed|未检测到本机 Antigravity CLI/i.test(rawMessage)) return "antigravity_not_installed";
   if (/antigravity_runtime_unavailable/i.test(rawMessage)) return "antigravity_runtime_unavailable";
-  if (/antigravity_acp_timeout/i.test(rawMessage)) return "antigravity_acp_timeout";
+  const category=/(?:\bmodel_provider_400_|\bProvider confirmed error category |服务商确认错误类别 )(unsupported_parameter|unknown_parameter|unsupported_value|missing_required_parameter|invalid_value|invalid_request_error)\b/i.exec(rawMessage);
+  if(category)return "model_provider_400_"+category[1]!.toLowerCase();
+  const claudeStage=/\bnative_cli_claude_protocol_violation_(invalid_json|postterminal|invalid_session|startup_metadata|duplicate_init|init_tools|init_mcp|init_plugins|preinit_event|rate_limit_metadata|stream_event|stream_envelope|stream_payload|stream_replay|stream_sequence|stream_message_id|assistant_content|user_result|system_subtype|final_result|unknown_event|missing_initialization|missing_terminal|empty_answer)\b/.exec(rawMessage)?.[1];
+  if(claudeStage)return "native_cli_claude_protocol_violation_"+claudeStage;
+  const relayStage=/\bnative_cli_claude_relay_(invalid_request|upstream_network|upstream_sse|upstream_model|upstream_openai_frame|google_envelope|google_choice|google_delta|google_delta_role|google_delta_fields|google_delta_tool|google_delta_optional|google_finish|google_terminal|google_native_envelope|google_native_candidate|google_native_part|google_native_tool|google_native_finish|google_native_identity|google_native_usage|google_native_feedback|missing_terminal|output_mismatch)\b/.exec(rawMessage)?.[1];
+  if(relayStage)return "native_cli_claude_relay_"+relayStage;
+  if(/native_cli_claude_effort_unsupported/.test(rawMessage))return "native_cli_claude_effort_unsupported";
+  if (/native_cli_codex_request_400|Codex CLI 请求被服务商拒绝|Provider rejected the Codex CLI request/i.test(rawMessage)) return "native_cli_codex_request_400";
+  if (/native_cli_codex_relay_unverified|Codex 官方接口适配通道未收到|Codex public Responses relay did not verify/i.test(rawMessage)) return "native_cli_codex_relay_unverified";
+  if (/native_cli_claude_relay_unverified|Claude Code 接口适配通道未收到|Claude Code public API relay did not verify/i.test(rawMessage)) return "native_cli_claude_relay_unverified";
+  if (/native_cli_no_progress_timeout|本机 CLI 在等待窗口内没有有效进度|local CLI made no observed progress/i.test(rawMessage)) return "native_cli_no_progress_timeout";
+  if (/native_cli_hard_timeout|本机 CLI 达到本地执行时限|local CLI reached its execution deadline/i.test(rawMessage)) return "native_cli_hard_timeout";
+  if (/native_cli_timeout_unconfirmed|本机 CLI 等待超时，具体停止阶段未确认|local CLI timed out with no confirmed stopping phase/i.test(rawMessage)) return "native_cli_timeout_unconfirmed";
+  if (/native_cli_proxy_blocked|本机 CLI 代理明确拦截|local CLI proxy explicitly blocked/i.test(rawMessage)) return "native_cli_proxy_blocked";
+  if (/antigravity_acp_timeout|Antigravity ACP (?:本地等待超时|响应超时|(?:local wait|request) timed out)/i.test(rawMessage)) return "antigravity_acp_timeout";
+  if (/antigravity_config_unconfirmed/i.test(rawMessage)) return "antigravity_config_unconfirmed";
+  if (/antigravity_effort_unsupported/i.test(rawMessage)) return "antigravity_effort_unsupported";
   if (/antigravity_acp_error/i.test(rawMessage)) return "antigravity_acp_error";
   if (/antigravity_process_exited/i.test(rawMessage)) return "antigravity_process_exited";
   if (/antigravity_spawn_failed/i.test(rawMessage)) return "antigravity_spawn_failed";
@@ -64,6 +82,13 @@ function buildModelProviderGuidance(
   taskId: string | undefined,
   t: (zh: string, en: string) => string,
 ): CompanionTaskGuidance {
+  if(/^native_cli_claude_protocol_violation_(invalid_json|postterminal|invalid_session|startup_metadata|duplicate_init|init_tools|init_mcp|init_plugins|preinit_event|rate_limit_metadata|stream_event|stream_envelope|stream_payload|stream_replay|stream_sequence|stream_message_id|assistant_content|user_result|system_subtype|final_result|unknown_event|missing_initialization|missing_terminal|empty_answer)$/.test(code)){
+    return {code,taskId,tone:"warning",codeTag:t("Claude CLI 协议","Claude CLI protocol"),title:t("Claude Code 在本机协议校验阶段停止","Claude Code stopped during local protocol validation"),detail:describeTaskIssue(code,t)!,actions:taskId?["sync_task","open_sidebar_models","open_settings"]:["open_sidebar_models","open_settings"],primaryAction:taskId?"sync_task":"open_sidebar_models"};
+  }
+  if(/^native_cli_claude_relay_(invalid_request|upstream_network|upstream_sse|upstream_model|upstream_openai_frame|google_envelope|google_choice|google_delta|google_delta_role|google_delta_fields|google_delta_tool|google_delta_optional|google_finish|google_terminal|google_native_envelope|google_native_candidate|google_native_part|google_native_tool|google_native_finish|google_native_identity|google_native_usage|google_native_feedback|missing_terminal|output_mismatch)$/.test(code)){
+    return {code,taskId,tone:"warning",codeTag:t("供应商协议","Provider relay"),title:t("Claude Code 供应商协议转换停止","Claude Code provider relay stopped"),detail:describeTaskIssue(code,t)!,actions:taskId?["sync_task","open_sidebar_models","open_settings"]:["open_sidebar_models","open_settings"],primaryAction:taskId?"sync_task":"open_sidebar_models"};
+  }
+  if(code==="native_cli_claude_effort_unsupported")return {code,taskId,tone:"warning",codeTag:t("默认推理强度","Provider-default effort"),title:t("该连接不支持设置推理强度","This connection uses default effort only"),detail:describeTaskIssue(code,t)!,actions:["open_sidebar_models"],primaryAction:"open_sidebar_models"};
   switch (code) {
     case "model_provider_503":
     case "model_provider_500":
@@ -203,6 +228,44 @@ function buildModelProviderGuidance(
         primaryAction: "retry_send",
       };
 
+    case "native_cli_codex_request_400":
+      return {code,taskId,tone:"warning",codeTag:t("Codex CLI 请求 · 400","Codex CLI request · 400"),title:t("Codex CLI 请求被拒绝，具体参数未确认","Codex CLI request rejected; incompatible field unconfirmed"),detail:describeTaskIssue(code,t)!,actions:["open_sidebar_models","open_settings"],primaryAction:"open_sidebar_models"};
+    case "native_cli_codex_relay_unverified":
+      return {code,taskId,tone:"warning",codeTag:t("Codex 接口校验","Codex relay validation"),title:t("Codex 模型终态未确认","Codex model completion unverified"),detail:describeTaskIssue(code,t)!,actions:taskId?["sync_task","open_sidebar_models","open_settings"]:["open_settings","open_sidebar_models"],primaryAction:taskId?"sync_task":"open_settings"};
+    case "native_cli_claude_relay_unverified":
+      return {code,taskId,tone:"warning",codeTag:t("Claude 接口校验","Claude relay validation"),title:t("Claude Code 模型终态未确认","Claude Code model completion unverified"),detail:describeTaskIssue(code,t)!,actions:taskId?["sync_task","open_sidebar_models","open_settings"]:["open_settings","open_sidebar_models"],primaryAction:taskId?"sync_task":"open_settings"};
+    case "native_cli_no_progress_timeout":
+    case "native_cli_hard_timeout":
+    case "native_cli_timeout_unconfirmed":
+    case "native_cli_proxy_blocked":
+      return {code,taskId,tone:"warning",codeTag:t("CLI 本地停止","CLI stopped locally"),title:t("CLI 本地调用未完成，远端结果未确认","Local CLI call stopped; remote outcome unconfirmed"),detail:describeTaskIssue(code,t)!,actions:taskId?["sync_task","open_sidebar_models","open_settings"]:["open_settings","open_sidebar_models"],primaryAction:taskId?"sync_task":"open_settings"};
+    case "native_provider_error":
+      return {code,taskId,tone:"warning",codeTag:t("CLI 推理失败","CLI inference failed"),title:t("CLI 未返回完整可用的模型答案","CLI returned no complete answer"),detail:t("供应商未提供可安全识别的错误码；草稿已保留，没有自动重发。","No safely identifiable provider error code. Draft preserved; not automatically resent."),actions:["open_sidebar_models","open_settings"],primaryAction:"open_sidebar_models"};
+    case "model_provider_400_unsupported_parameter":
+    case "model_provider_400_unknown_parameter":
+    case "model_provider_400_unsupported_value":
+    case "model_provider_400_missing_required_parameter":
+    case "model_provider_400_invalid_value":
+    case "model_provider_400_invalid_request_error":
+      return {code,taskId,tone:"warning",codeTag:t("服务商请求 · 400","Provider request · 400"),title:t("服务商确认请求错误类别，具体字段未确认","Provider confirmed request error category; field unconfirmed"),detail:describeTaskIssue(code,t)!,actions:["open_sidebar_models","open_settings"],primaryAction:"open_sidebar_models"};
+    case "model_provider_400_max_tokens":
+    case "model_provider_400_temperature":
+    case "model_provider_400_max_completion_tokens":
+    case "model_provider_400_max_output_tokens":
+    case "model_provider_400_input":
+    case "model_provider_400_tools":
+    case "model_provider_400_tool_choice":
+    case "model_provider_400_parallel_tool_calls":
+    case "model_provider_400_reasoning":
+    case "model_provider_400_text":
+    case "model_provider_400_include":
+    case "model_provider_400_store":
+    case "model_provider_400_prompt_cache_key":
+    case "model_provider_400_client_metadata":
+    case "model_provider_400_model": {
+      const parameter=code.slice("model_provider_400_".length);
+      return {code,taskId,tone:"warning",codeTag:t("参数不兼容 · 400","Request · 400"),title:t(`服务商拒绝 ${parameter} 参数`,`Provider rejected ${parameter}`),detail:t("该次模型请求未产生完整答案，草稿已保留，未自动重发。","The request returned no complete answer. Draft preserved; not automatically resent."),actions:["open_sidebar_models","open_settings"],primaryAction:"open_sidebar_models"};
+    }
     case "model_provider_400":
     case "model_provider_422": {
       const httpCode = code.slice("model_provider_".length);
@@ -267,7 +330,29 @@ function buildModelProviderGuidance(
         primaryAction: "open_sidebar_models",
       };
 
+    case "antigravity_config_unconfirmed":
+    case "antigravity_effort_unsupported":
+      return {
+        code, taskId, tone:"warning",
+        codeTag:t("所选配置未确认","Selected configuration not confirmed"),
+        title:t("Antigravity 未发送模型请求","Antigravity did not send a model prompt"),
+        detail:describeTaskIssue(code,t)!,
+        actions:["open_sidebar_models","open_settings"],
+        primaryAction:"open_sidebar_models",
+      };
+
     case "antigravity_acp_timeout":
+      return {
+        code,
+        taskId,
+        tone: "warning",
+        codeTag: t("ACP 本地等待超时", "ACP local wait timed out"),
+        title: t("Antigravity 等待超时，远端结果未确认", "Antigravity timed out locally; remote outcome unconfirmed"),
+        detail: describeTaskIssue(code, t)!,
+        actions: taskId ? ["sync_task", "open_sidebar_models", "open_settings"] : ["open_settings", "open_sidebar_models"],
+        primaryAction: taskId ? "sync_task" : "open_settings",
+      };
+
     case "antigravity_process_exited":
     case "antigravity_acp_error":
     case "acp_invalid_session":
@@ -529,6 +614,14 @@ export function buildCompanionTaskGuidance(
         primaryAction: "open_settings",
       };
 
+    case "task_observation_lost":
+      return {
+        code, taskId, tone:"warning",
+        title: t("与后台任务的连接暂时中断","Task observation disconnected"),
+        detail: t("已提交的问题和任务记录保留。后台可能仍在运行；请重新连接原任务或请求暂停，未自动重发。","Your submitted input and task record are retained. The Host may still be running. Reconnect or request a pause; nothing was re-dispatched."),
+        actions: taskId ? ["reattach_task","pause_task"] : ["reattach_task","open_settings"],
+        primaryAction:"reattach_task",
+      };
     case "outcome_unknown":
       return {
         code,
@@ -543,6 +636,19 @@ export function buildCompanionTaskGuidance(
         primaryAction: taskId ? "sync_task" : "retry_send",
       };
 
+    case "local_chat_format_rejected":
+    case "local_chat_thinking_unsupported":
+    case "local_chat_option_rejected": {
+      const title = code === "local_chat_format_rejected"
+        ? t("当前本地模型不兼容结构化回复协议","Local model does not support the structured reply format")
+        : code === "local_chat_thinking_unsupported"
+          ? t("当前本地模型不支持所选推理模式","Local model does not support the selected reasoning mode")
+          : t("本地模型服务拒绝本轮请求选项","Local model service rejected the requested options");
+      return {code,taskId,tone:"warning",title,codeTag:t("入口兼容性 · 400","Compatibility · 400"),
+        detail:t("请求未进入有效生成，这不是模型智能测评结果。原输入和用量记录保留，未自动重发、换模型或重复提交费用。可选择支持所需协议的模型、调整模型配置，或精简请求再明确提交。",
+          "The request did not produce a valid generation; this is not a measure of model intelligence. Input and usage history are retained. Nothing was automatically resent or switched. Choose a compatible model, adjust its settings, or simplify the request before explicitly submitting again."),
+        actions:["open_sidebar_models","open_settings"],primaryAction:"open_sidebar_models"};
+    }
     case "local_chat_context_limit": {
       const resumeInPlace = taskId && sharedResume;
       return {
@@ -587,6 +693,7 @@ export function buildCompanionTaskGuidance(
       if (
         code.startsWith("model_provider_") ||
         code.startsWith("antigravity_") ||
+        code.startsWith("native_cli_") ||
         code.startsWith("acp_") ||
         code === "operation_failed" ||
         code === "root_runtime_authorization_changed" ||

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { LlmConfig } from "@better-me/core";
 import type { FreeChatTask } from "@better-me/agent-contracts";
+import type { LiveReplyRender } from "../../lib/reply-render-binding";
 import type { ChatMessage, LocalRuntimeInfo } from "../../services/agent-client";
 import { AgentMarkdownRenderer } from "../AgentMarkdownRenderer";
 import type { AgentSnapshot } from "../../lib/betterme-agent/kernel";
@@ -127,11 +128,16 @@ export function AgentCompanionReply({
   content,
   blocks, documentOrder, documentFailure,
   animate,
+  renderProbe,
   isDark,
   skipLabel,
   messageId,
   scopeKey,
   onQuickPrompt,
+  onStageDraft,
+  onPartialRetry,
+  programTaskId,
+  programInteractive,
   interactiveDisabled,
   onComplete,
   onProgress,
@@ -141,11 +147,16 @@ export function AgentCompanionReply({
   documentOrder?: ChatMessage["documentOrder"];
   documentFailure?: ChatMessage["documentFailure"];
   animate: boolean;
+  renderProbe?: LiveReplyRender;
   isDark: boolean;
   skipLabel: string;
   messageId: string;
   scopeKey?: string;
   onQuickPrompt?: (prompt: string) => void;
+  onStageDraft?: (text:string)=>boolean;
+  onPartialRetry?: (prompt: string) => void;
+  programTaskId?: string;
+  programInteractive?: boolean;
   interactiveDisabled?: boolean;
   onComplete: (messageId: string) => void;
   onProgress: () => void;
@@ -206,12 +217,17 @@ export function AgentCompanionReply({
 
   return (
     <AgentMarkdownRenderer
+      renderProbe={renderProbe}
       content={content}
       replyBlocks={blocks} documentOrder={documentOrder} documentFailure={documentFailure}
       isDark={isDark}
       replyId={messageId}
       scopeKey={scopeKey}
       onQuickPrompt={onQuickPrompt}
+      onStageDraft={onStageDraft}
+      onPartialRetry={onPartialRetry}
+      programTaskId={programTaskId}
+      programInteractive={programInteractive}
       interactiveDisabled={interactiveDisabled}
     />
   );

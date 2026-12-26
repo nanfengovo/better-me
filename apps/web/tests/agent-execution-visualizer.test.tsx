@@ -230,7 +230,7 @@ test("applyExecutionEvent deterministically reduces all 9 event types and round-
   assert.equal(state.phase, "drafting");
   assert.equal(state.isThinkingActive, false);
   assert.equal(state.hasStartedOutput, true);
-  assert.equal(state.thoughtNodes.length, 3);
+  assert.equal(state.thoughtNodes.length, 0);
   assert.equal(state.thoughtTokens, 640);
   assert.equal(state.planEntries.length, 2);
   assert.equal(state.toolCalls.length, 1);
@@ -242,9 +242,10 @@ test("applyExecutionEvent deterministically reduces all 9 event types and round-
   const summary = summarizeExecutionState(state);
   const parsedSummary = AgentExecutionSummarySchema.parse(summary);
   assert.equal(parsedSummary.toolCount, 1);
-  assert.equal(parsedSummary.thoughtNodeCount, 3);
+  assert.equal(parsedSummary.thoughtNodeCount, undefined);
+  assert.equal(parsedSummary.thoughtPreview, undefined);
   assert.equal(parsedSummary.thoughtTokens, 640);
-  assert.match(parsedSummary.thoughtSummary ?? "", /3 个推理节点/);
+
   assert.match(parsedSummary.thoughtSummary ?? "", /640 tok/);
 
   // Apply final completed event
@@ -264,7 +265,7 @@ test("applyExecutionEvent deterministically reduces all 9 event types and round-
   const restored = executionStateFromSummary(summarizeExecutionState(completedState));
   assert.equal(restored.phase, "completed");
   assert.equal(restored.isThinkingActive, false);
-  assert.equal(restored.thoughtNodeCount, 3);
+  assert.equal(restored.thoughtNodeCount, 0);
   assert.equal(restored.toolCalls.length, 1);
 
   // Verify error & cancelled branches
@@ -321,7 +322,7 @@ test("ReasoningTracePanel streams expanded while thinking, auto-collapses when t
     assert.ok(toggle);
     assert.equal(toggle.getAttribute("aria-expanded"), "true", "expanded while actively thinking");
     assert.ok(dom.document.querySelector('[data-testid="reasoning-trace-body"]'));
-    assert.match(dom.document.body.textContent ?? "", /解析目标岗位 JD/);
+    assert.doesNotMatch(dom.document.body.textContent ?? "", /解析目标岗位 JD/);
 
     // Stream first text_delta at 2.6s -> ReasoningTracePanel MUST auto-collapse into crisp 1-line summary!
     state = applyExecutionEvent(state, {
@@ -343,13 +344,13 @@ test("ReasoningTracePanel streams expanded while thinking, auto-collapses when t
 
     assert.equal(toggle.getAttribute("aria-expanded"), "false", "auto-collapses when drafting text starts");
     assert.equal(dom.document.querySelector('[data-testid="reasoning-trace-body"]'), null);
-    assert.match(toggle.textContent ?? "", /已深度思考 2\.6s · 3 个推理节点 · 640 tok/);
+    assert.match(toggle.textContent ?? "", /已深度思考 2\.6s · 640 tok/);
 
     // Always 1-click re-expandable!
     await flush(() => toggle.click());
     assert.equal(toggle.getAttribute("aria-expanded"), "true", "1-click re-expands collapsed thoughts");
     assert.ok(dom.document.querySelector('[data-testid="reasoning-trace-body"]'));
-    assert.match(dom.document.body.textContent ?? "", /制定单页无损改写策略/);
+    assert.doesNotMatch(dom.document.body.textContent ?? "", /制定单页无损改写策略/);
   } finally {
     await flush(() => root.unmount());
   }
@@ -728,6 +729,7 @@ test("AgentReplyMeta supports provider === 'antigravity' with effort pill and fo
     await flush(() => postRunToggle.click());
     assert.equal(postRunToggle.getAttribute("aria-expanded"), "true");
     assert.ok(dom.document.querySelector('[data-testid="tool-card-tc_live_1"]'));
+    assert.doesNotMatch(dom.document.body.textContent??"",/核对指标/,"legacy private summary must not render");
   } finally {
     await flush(() => root.unmount());
   }

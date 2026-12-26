@@ -64,7 +64,7 @@ function modelCallLabel(step: ConversationActivity, t: UiTranslator) {
   }
   switch (step.skillCatalog) {
     case "offered": return t("调用模型 · 已提供技能目录", "Model called · Skill catalog offered");
-    case "model_budget": return t("调用模型 · 模型调用额度不足，未提供技能目录", "Model called · Too few calls left to offer skills");
+    case "model_budget": return t("调用模型 · 本轮调用预算保留给当前回复，未加载技能目录", "Model called · Turn call budget reserved for reply; skills omitted");
     case "context_budget": return t("调用模型 · 上下文余量不足，未提供技能目录", "Model called · Too little context left to offer skills");
     case "using_loaded": return t("调用模型 · 使用本轮已加载技能", "Model called · Using selected skills");
     default: return t("调用模型", "Model called");

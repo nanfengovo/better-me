@@ -326,6 +326,7 @@ test("AgentCompanion shows unbound refactor advice inline and opens only real re
     await flush(() => latestCard().querySelector<HTMLButtonElement>("button")!.click());
     assert.equal(openedEditor, 1);
     assert.equal(replies, 1, "opening the editor does not send another message");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-workflow-toggle"]')!.click());
     await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-stage="refactor"]')!.click());
     assert.ok(!canvas(), "the workflow must not reopen advice as a diff");
     assert.equal(saves, 0);
@@ -436,7 +437,13 @@ test("AgentCompanion slims chrome, keeps composer 2-row, fixes Step 2 state, and
     assert.ok(composeBar?.querySelector(".chatgpt-composer-menu"), "model selector lives in composer bottom action bar");
     assert.ok(composeBar?.querySelector(".agent-companion-chat-send"), "send button lives in composer bottom action bar");
 
-    // 3. Stepper shows honest Step 2 label before scan & supports collapsing cleanly
+    // 3. Free dialogue hides resume workflow by default; explicit opt-in retains its affordances.
+    assert.equal(dom.document.querySelector('[data-stage="audit"]'), null);
+    const workflowToggle = dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-workflow-toggle"]')!;
+    assert.equal(workflowToggle.getAttribute('aria-expanded'), 'false');
+    assert.match(dom.document.querySelector(".agent-companion-chat-empty small")?.textContent ?? "", /直接说你想学什么/);
+    await flush(() => workflowToggle.click());
+    assert.equal(workflowToggle.getAttribute('aria-expanded'), 'true');
     const auditBtn = dom.document.querySelector<HTMLButtonElement>('[data-stage="audit"]');
     assert.ok(auditBtn, "workflow stepper renders Step 2");
     assert.match(auditBtn.textContent ?? "", /待初诊扫描/);
@@ -515,8 +522,8 @@ test("the workflow request survives restore, retry and explicit consent but neve
   });
   try {
     await render("create");
-    await click('[data-stage="refactor"]');
-    const prompt = composer().value;
+    await click('[data-testid="agent-companion-workflow-toggle"]');
+    await click('[data-stage="refactor"]');    const prompt = composer().value;
     await render("restored");
     assert.equal(composer().value, prompt);
     await click('[aria-label="发送消息"]');
@@ -533,8 +540,8 @@ test("the workflow request survives restore, retry and explicit consent but neve
     assert.equal(continuation.messages.at(-1)?.requestedAction, "resume_refactor_plan");
     assert.equal(continuation.messages.at(-1)?.content, prompt);
     await click('[data-testid="agent-companion-new-chat"]');
-    await click('[data-stage="refactor"]');
-    await click('[data-testid="agent-companion-thread-history"]');
+    if (!dom.document.querySelector('[data-stage="refactor"]')) await click('[data-testid="agent-companion-workflow-toggle"]');
+    await click('[data-stage="refactor"]');    await click('[data-testid="agent-companion-thread-history"]');
     await click('[data-testid^="thread-history-item-"]');
     assert.equal(composer().value, "", "a pending action stays with its own conversation");
     await click('[data-testid="agent-companion-thread-history"]');
@@ -1049,7 +1056,9 @@ test("Sidebar Agent chat groups heading actions, renders compact context hint an
     assert.ok(dom.document.querySelector(".agent-companion-chat-heading-threads"), "threads control group must exist");
     assert.ok(dom.document.querySelector(".agent-companion-chat-heading-utils"), "utils control group must exist");
     assert.ok(dom.document.querySelector(".agent-companion-open-inline"), "inline workbench button must remain inside utils group");
-    assert.equal(dom.document.querySelectorAll(".agent-workflow-progress i").length, 4, "workflow stepper renders 4 progress segments");
+    assert.equal(dom.document.querySelectorAll(".agent-workflow-progress i").length, 0, "free dialogue does not render resume workflow by default");
+    await flush(() => dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-workflow-toggle"]')!.click());
+    assert.equal(dom.document.querySelectorAll(".agent-workflow-progress i").length, 4, "explicit workflow opt-in renders 4 progress segments");
 
     await flush(() => root.render(h(ContextLengthHintBar, {
       messagesCount: 18,
@@ -1214,6 +1223,7 @@ test("reopening a saved Agent turn shows live execution and does not replace a d
     return h("section", null,
       h("output", { id: "reopen-activity" }, state.recoveringReply ? state.recoveryExecutionState?.phase : "settled"),
       h("span", { id: "reopen-output" }, messages.at(-1)?.content),
+      h("output",{id:"reopen-host-history"},state.syncedTaskHistoryRef.current?.messages.map(message=>message.id).join(",")),
       h("input", { defaultValue: "未发送的新草稿" }),
     );
   }
@@ -1230,6 +1240,7 @@ test("reopening a saved Agent turn shows live execution and does not replace a d
     assert.equal(dom.document.querySelector("#reopen-activity")?.textContent, "thinking");
     await flush(() => end.resolve());
     assert.equal(dom.document.querySelector("#reopen-output")?.textContent, reply.content);
+    assert.equal(dom.document.querySelector("#reopen-host-history")?.textContent, user.id+","+reply.id,"reopened next turn reuses authoritative Host history, not interrupted local ledger");
     assert.equal(dom.document.querySelector("input")?.value, "未发送的新草稿");
   } finally {
     end.resolve();
@@ -1237,4 +1248,249 @@ test("reopening a saved Agent turn shows live execution and does not replace a d
     activatePrincipal(undefined);
     globalThis.fetch = previousFetch;
   }
+});
+
+test("active foreground submit owns the turn and suppresses reopen observer until it settles", async t => {
+  const { useCompanionStorageAndTasks } = await import("../src/components/agent-workspace/useCompanionStorageAndTasks");
+  const { useAgentTaskRuntime } = await import("../src/lib/agent-task-runtime");
+  const { useAgentRouting } = await import("../src/lib/agent-routing");
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const { defaultFreeChatTaskClient } = await import("../src/services/free-chat-task-client");
+  const { FREE_CHAT_DEFAULT_BUDGET, FreeChatTaskSchema } = await import("@better-me/agent-contracts");
+  const ownerId = "11111111-1111-4111-8111-111111111111";
+  const scope = "durable-renderer-fixture";
+  const id = "ct_" + "a".repeat(32);
+  const now = new Date().toISOString();
+  const user = { id: "original-u1", role: "user" as const, content: "原任务" };
+  const saved = FreeChatTaskSchema.parse({
+    id, ownerId, kind: "free_chat", workspaceKey: "companion:" + scope, rootScopeKey: scope,
+    objective: user.content, status: "running", revision: 1, createdAt: now, updatedAt: now,
+    sourceFingerprint: "synthetic", turn: 1, events: [], budget: FREE_CHAT_DEFAULT_BUDGET,
+    usage: { modelCalls: 0, toolCalls: 0, activeMs: 0 }, runtimeBinding: { id: "synthetic", label: "fixture", location: "local" },
+    conversation: { messages: [user] },
+  });
+  const reply = { id: "resume-reply", role: "assistant" as const, content: "后台续跑的结果" };
+  const end = Promise.withResolvers<void>();
+  const attached = t.mock.method(defaultFreeChatTaskClient, "reattach", async (request: Parameters<typeof defaultFreeChatTaskClient.reattach>[0]) => {
+    assert.equal(request.messageId, user.id);
+    request.onTask?.(saved);
+    request.onExecutionEvent?.({ type: "phase", taskId: id, seq: 1, timestamp: now, phase: "thinking" });
+    await end.promise;
+    return { ...saved, revision: 2, status: "awaiting_answer" as const, reply, conversation: { messages: [user, reply] } };
+  });
+  const repo = createMemoryAgentRepository();
+  const llmConfig = { provider: "ollama" as const, baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", model: "fixture", temperature: 0 };
+  const noop = () => {};
+  const translated = (zh: string) => zh;
+  function Probe() {
+    const [messages, setChatMessages] = React.useState<ChatMessage[]>([user]);
+    const routing = useAgentRouting();
+    const taskRuntime = useAgentTaskRuntime(llmConfig);
+    const state = useCompanionStorageAndTasks({
+      workspaceKey: scope, latestMessageId: messages.at(-1)?.id, llmConfig, open: true, routing, taskRuntime,
+      setChatMessages, setChatDraft: noop, setChatNotice: noop, setChatError: noop, t: translated,
+    });
+    state.activeSubmissionRef.current = new AbortController();
+    return h("section", null,
+      h("output", { id: "reopen-activity" }, state.recoveringReply ? state.recoveryExecutionState?.phase : "settled"),
+      h("span", { id: "reopen-output" }, messages.at(-1)?.content),
+      h("input", { defaultValue: "未发送的新草稿" }),
+    );
+  }
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ runtimes: [] });
+  activatePrincipal({ id: ownerId, username: "fixture", displayName: "Fixture" });
+  dom.document.body.innerHTML = '<div id="reopen-fixture"></div>';
+  const root = createRoot(dom.document.querySelector("#reopen-fixture")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, null,
+      h(BetterMeAgentProvider, { workspaceKey: scope, repository: repo }, h(Probe)))));
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 250)); });
+    assert.equal(attached.mock.callCount(), 0, "foreground submit already owns reply delivery");
+    assert.equal(dom.document.querySelector("#reopen-activity")?.textContent, "settled");
+    assert.equal(dom.document.querySelector("#reopen-output")?.textContent, user.content);
+    assert.equal(dom.document.querySelector("input")?.value, "未发送的新草稿");
+  } finally {
+    end.resolve();
+    await flush(() => root.unmount());
+    activatePrincipal(undefined);
+    globalThis.fetch = previousFetch;
+  }
+});
+
+test("a lost Host observation preserves the submitted input and exposes only reconnect/pause, not a new send", async () => {
+  const {FREE_CHAT_DEFAULT_BUDGET,FreeChatTaskSchema}=await import("@better-me/agent-contracts");
+  const {RecoveryMessageSchema}=await import("../src/lib/advisor-recovery");
+  const {chatMessagesForRequest}=await import("../src/services/agent-client");
+  const id="ct_"+"f".repeat(32);
+  globalThis.fetch=async()=>Response.json({runtimes:[]});
+  const repo=createMemoryAgentRepository(),doc=createInitialDocument("2026-12-06T09:00:00.000Z"),view=doc.resumeViews[0]!;
+  let calls=0;
+  dom.document.body.innerHTML='<div id="observation-fixture"></div>';
+  const root=createRoot(dom.document.querySelector("#observation-fixture")! as unknown as Element);
+  try{
+    await flush(()=>root.render(h(UiPreferencesProvider,{initialPreferences:{locale:"zh",theme:"light"}},
+      h(BetterMeAgentProvider,{workspaceKey:"observation-lost-ux",repository:repo},
+        h(AgentSidebarProvider,null,h(AgentCompanion,{
+          workspaceKey:"observation-lost-ux",llmConfig:{provider:"ollama",baseUrl:"http://127.0.0.1:11434/v1",apiKey:"",model:"fixture",temperature:0.3},
+          resume:projectResume(doc.factBase,view),factBase:doc.factBase,resumeView:view,document:doc,onOpenWorkspace:()=>{},onOpenAiConfig:()=>{},
+          sendChat:async(params:AgentChatRequest)=>{
+            calls++;
+            const now=new Date().toISOString();
+            params.onTask?.(FreeChatTaskSchema.parse({id,ownerId:"11111111-1111-4111-8111-111111111111",kind:"free_chat",workspaceKey:params.workspaceKey,rootScopeKey:params.rootScopeKey,
+              objective:"隔离任务",status:"running",revision:1,createdAt:now,updatedAt:now,sourceFingerprint:"synthetic",turn:1,events:[],budget:FREE_CHAT_DEFAULT_BUDGET,
+              usage:{modelCalls:1,toolCalls:0,activeMs:20},runtimeBinding:{id:"synthetic",label:"fixture",location:"local"},conversation:{messages:params.messages}}));
+            throw new FreeChatTaskError("连接暂失","task_observation_lost",id);
+          },
+        }))
+      )
+    )));
+    const textarea=dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    await flush(()=>{Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype,"value")!.set!.call(textarea,"隔离已提交的原问题");textarea.dispatchEvent(new dom.Event("input",{bubbles:true}));});
+    await flush(()=>dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
+    const banner=dom.document.querySelector('[data-task-guidance="task_observation_lost"]');
+    assert.ok(banner);assert.match(banner.textContent??"",/重新连接原任务/);assert.match(banner.textContent??"",/暂停原任务/);
+    assert.doesNotMatch(banner.textContent??"",/再试一次/);
+    assert.equal(textarea.value,"","already submitted text must not become retry draft");
+    assert.match(dom.document.body.textContent??"",/隔离已提交的原问题/);
+    const persisted=RecoveryMessageSchema.parse({id:"original",role:"user",content:"原问题",hostTaskId:id});
+    assert.equal(persisted.hostTaskId,id);
+    assert.equal(chatMessagesForRequest([persisted])[0]!.hostTaskId,undefined,"receipt is UI-only, not prompt data");
+    await flush(()=>{Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype,"value")!.set!.call(textarea,"误发送第二次");textarea.dispatchEvent(new dom.Event("input",{bubbles:true}));});
+    assert.equal(dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.disabled,true);
+    assert.equal(calls,1);
+  }finally{await flush(()=>root.unmount());globalThis.fetch=originalFetch;}
+});
+
+test("reload after a CAS conflict reattaches the acknowledged Host turn without resending or overwriting the other window", async t => {
+  const {useCompanionStorageAndTasks}=await import("../src/components/agent-workspace/useCompanionStorageAndTasks");
+  const {useBetterMeAgent}=await import("../src/lib/betterme-agent/react");
+  const {useAgentTaskRuntime}=await import("../src/lib/agent-task-runtime");
+  const {useAgentRouting}=await import("../src/lib/agent-routing");
+  const {activatePrincipal}=await import("../src/lib/identity");
+  const {defaultFreeChatTaskClient}=await import("../src/services/free-chat-task-client");
+  const {FREE_CHAT_DEFAULT_BUDGET,FreeChatTaskSchema,freeChatAgUiProjection}=await import("@better-me/agent-contracts");
+  const ownerId="11111111-1111-4111-8111-111111111111",scope="cas-host-recovery-fixture",taskId="ct_"+"d".repeat(32),now=new Date().toISOString();
+  const user={id:"accepted-user",role:"user" as const,content:"虚构稀释实验"};
+  const reply={id:"authoritative-host-reply",role:"assistant" as const,content:"后台已完成，浓度40g/L"};
+  const task=FreeChatTaskSchema.parse({id:taskId,ownerId,kind:"free_chat",workspaceKey:"companion:"+scope,rootScopeKey:scope,objective:user.content,status:"running",revision:1,createdAt:now,updatedAt:now,sourceFingerprint:"synthetic",turn:1,events:[],budget:FREE_CHAT_DEFAULT_BUDGET,usage:{modelCalls:1,toolCalls:0,activeMs:1},runtimeBinding:{id:"synthetic",label:"fixture",location:"local"},conversation:{messages:[user]}});
+  const done={...task,revision:2,status:"awaiting_answer" as const,reply,conversation:{messages:[user,reply]}};
+  const repo=createMemoryAgentRepository();
+  let hostDone=false, oldObserverAborted=false, sends=0;
+  const recap=Promise.withResolvers<void>();let terminalObserver: AbortSignal | undefined;
+  const attached=t.mock.method(defaultFreeChatTaskClient,"reattach",async(request:Parameters<typeof defaultFreeChatTaskClient.reattach>[0])=>{
+    if(request.messageId!==user.id)return;
+    assert.equal(request.taskId,taskId);assert.equal(request.workspaceKey,"companion:"+scope);assert.equal(request.rootScopeKey,scope);
+    if(hostDone){
+      terminalObserver=request.signal;
+      request.onAgUiState?.(freeChatAgUiProjection(done));
+      // The real client reads a saved terminal execution recap before it
+      // returns the authoritative reply. Progress may rerender the UI meanwhile.
+      await recap.promise;
+      request.signal?.throwIfAborted();
+      request.onTask?.(done);return done;
+    }
+    request.onTask?.(task);
+    await new Promise<void>(resolve=>request.signal?.addEventListener("abort",()=>{oldObserverAborted=true;resolve();},{once:true}));
+    return;
+  });
+  const llmConfig={provider:"ollama" as const,baseUrl:"http://127.0.0.1:11434/v1",apiKey:"",model:"fixture",temperature:0};
+  const noop=()=>{};const translated=(zh:string)=>zh;
+  let conflict:()=>void=()=>{};let reload:()=>Promise<void>=async()=>{};
+  function Probe(){
+    const {agent}=useBetterMeAgent();
+    const [messages,setChatMessages]=React.useState<ChatMessage[]>([{...user,hostTaskId:taskId}]);
+    const state=useCompanionStorageAndTasks({workspaceKey:scope,latestMessageId:messages.at(-1)?.id,latestHostTaskId:messages.at(-1)?.hostTaskId,llmConfig,open:true,routing:useAgentRouting(),taskRuntime:useAgentTaskRuntime(llmConfig),setChatMessages,setChatDraft:noop,setChatError:noop,setChatNotice:()=>{},t:translated});
+    conflict=()=>agent?.record({id:"local-conflicting-write",origin:"growth",role:"user",text:"本地冲突写入"});
+    reload=state.handleReloadAgentRecords;
+    return h("section",null,h("output",{id:"cas-status"},state.agentStorageAlert?.kind??"ready"),h("output",{id:"cas-messages"},messages.map(m=>m.id).join(",")),h("output",{id:"cas-history"},state.syncedTaskHistoryRef.current?.messages.map(m=>m.id).join(",")),h("input",{defaultValue:"未发送的新草稿"}));
+  }
+  const previousFetch=globalThis.fetch;globalThis.fetch=async(input,init)=>{if(init?.method==="POST")sends++;return Response.json({runtimes:[]});};
+  const previousConfirm=dom.window.confirm;dom.window.confirm=()=>true;
+  activatePrincipal({id:ownerId,username:"fixture",displayName:"Fixture"});
+  dom.document.body.innerHTML='<div id="cas-host-fixture"></div>';const root=createRoot(dom.document.querySelector("#cas-host-fixture")! as unknown as Element);
+  try{
+    await flush(()=>root.render(h(UiPreferencesProvider,null,h(BetterMeAgentProvider,{workspaceKey:scope,repository:repo},h(Probe)))));
+    await React.act(async()=>{await new Promise(resolve=>setTimeout(resolve,250));});
+    assert.equal(attached.mock.callCount(),1);
+    assert.equal(oldObserverAborted,false,"ordinary progress render must not interrupt the original GET observer");
+    const base=await repo.load(scope)??emptyAgentState(scope),revision=base.revision;
+    await repo.save({...base,revision:revision+1,messages:[...base.messages,{id:"other-window-winning-record",origin:"companion",role:"user",text:"另一窗口胜出记录",at:now,memoryIds:[]}]},revision);
+    await flush(()=>conflict());
+    assert.equal(dom.document.querySelector("#cas-status")?.textContent,"conflict");
+    assert.equal(oldObserverAborted,true);
+    hostDone=true;
+    await React.act(async()=>{await reload();await new Promise(resolve=>setTimeout(resolve,350));});
+    await React.act(async()=>{await new Promise(resolve=>setTimeout(resolve,250));});
+    assert.ok(terminalObserver,"the terminal snapshot starts a recap read");
+    assert.equal(terminalObserver.aborted,false,"rendering terminal progress must not abort a pending authoritative reply");
+    await flush(()=>recap.resolve());
+    assert.equal(dom.document.querySelector("#cas-status")?.textContent,"ready");
+    assert.ok(attached.mock.calls.filter(call=>call.arguments[0].messageId===user.id).length>=2,"reload must explicitly re-read acknowledged original Host task");
+    assert.equal(dom.document.querySelector("#cas-messages")?.textContent,user.id+","+reply.id);
+    assert.equal(dom.document.querySelector("#cas-history")?.textContent,user.id+","+reply.id);
+    assert.equal(dom.document.querySelector("input")?.value,"未发送的新草稿");
+    assert.equal(sends,0,"recovery performs no POST/model resubmit");
+    assert.ok((await repo.load(scope))?.messages.some(m=>m.id==="other-window-winning-record"));
+    const winning=await repo.load(scope);assert.ok(winning);
+    await repo.save({...winning,revision:winning.revision+1,messages:[...winning.messages,{id:"second-window-winning-record",origin:"growth",role:"user",text:"第二次窗口冲突",at:now,memoryIds:[]}]},winning.revision);
+    await flush(()=>conflict());
+    assert.equal(dom.document.querySelector("#cas-status")?.textContent,"conflict");
+    await React.act(async()=>{await reload();await new Promise(resolve=>setTimeout(resolve,350));});
+    assert.equal(dom.document.querySelector("#cas-status")?.textContent,"ready");
+    assert.equal(dom.document.querySelector("#cas-messages")?.textContent?.split(reply.id).length,2,"repeated reload cannot duplicate committed reply");
+    assert.equal(sends,0);
+    assert.ok((await repo.load(scope))?.messages.some(m=>m.id==="second-window-winning-record"));
+  }finally{
+    recap.resolve();await flush(()=>root.unmount());activatePrincipal(undefined);globalThis.fetch=previousFetch;dom.window.confirm=previousConfirm;
+  }
+});
+
+test("Companion +New chat explicitly reconciles a stale window before clearing visible messages", async t => {
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const { CompanionRecoverySchema } = await import("../src/lib/advisor-recovery");
+  const { defaultFreeChatTaskClient } = await import("../src/services/free-chat-task-client");
+  const ownerId = "33333333-3333-4333-8333-333333333333", scope = "companion-new-thread-cas";
+  const key = `betterme.owner.v1:${ownerId}:betterme.recovery.v1:companion:${scope}`;
+  const state = (id: string, draft: string) => CompanionRecoverySchema.parse({
+    messages: [{ id: id + "-u", role: "user", content: "合成任务" }, { id: id + "-r", role: "assistant", content: `已完成：${id}` }],
+    draft, references: [], attachments: [], prompt: "", pending: false, activeThreadId: id, threads: [],
+  });
+  const local = state("th_local", "原页未发送草稿"), other = state("th_other", "另一窗口未发送草稿");
+  const envelope = (value: ReturnType<typeof state>) => JSON.stringify({ version: 1, value });
+  activatePrincipal({ id: ownerId, username: "fixture", displayName: "Fixture" });
+  dom.localStorage.setItem(key, envelope(local));
+  t.mock.method(defaultFreeChatTaskClient, "reattach", async () => undefined);
+  const previousFetch = globalThis.fetch; let posts = 0, sends = 0;
+  globalThis.fetch = async (_input, init) => { if (init?.method === "POST") posts++; return Response.json({ runtimes: [] }); };
+  const repo = createMemoryAgentRepository();
+  dom.document.body.innerHTML = '<div id="companion-new-thread-cas"></div>';
+  const root = createRoot(dom.document.getElementById("companion-new-thread-cas")! as unknown as Element);
+  try {
+    await flush(() => root.render(h(UiPreferencesProvider, { initialPreferences: { locale: "zh", theme: "light" } },
+      h(BetterMeAgentProvider, { workspaceKey: scope, repository: repo }, h(AgentSidebarProvider, null, h(AgentCompanion, {
+        workspaceKey: scope, llmConfig: { provider: "ollama", baseUrl: "http://127.0.0.1:1/v1", apiKey: "", model: "fixture", temperature: 0 },
+        onOpenWorkspace: () => {}, onOpenAiConfig: () => {}, sendChat: async () => { sends++; return { id: "unexpected", role: "assistant", content: "不得发送" }; },
+      }))))));
+    assert.match(dom.document.body.textContent ?? "", /已完成：th_local/);
+    const textarea = dom.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="发送给 Agent"]')!;
+    dom.localStorage.setItem(key, envelope(other));
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "本窗 staged 草稿");
+      textarea.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    assert.equal(dom.localStorage.getItem(key), envelope(other));
+    assert.match(dom.document.body.textContent ?? "", /另一窗口/);
+    const button = dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-new-chat"]')!;
+    assert.ok(button && !button.disabled);
+    await flush(() => button.click());
+    assert.doesNotMatch(dom.document.querySelector(".agent-companion-chat-thread")?.textContent ?? "", /已完成：th_local/);
+    assert.match(dom.document.body.textContent ?? "", /已开启新对话/);
+    assert.equal(textarea.value, "本窗 staged 草稿");
+    const committed = CompanionRecoverySchema.parse(JSON.parse(dom.localStorage.getItem(key)!).value);
+    assert.deepEqual(committed.messages, []);
+    assert.equal(committed.threads.find(thread => thread.id === "th_local")?.inputMessage, "本窗 staged 草稿");
+    assert.equal(committed.threads.find(thread => thread.id === "th_other")?.inputMessage, other.draft);
+    assert.equal(posts, 0); assert.equal(sends, 0);
+  } finally { await flush(() => root.unmount()); activatePrincipal(undefined); globalThis.fetch = previousFetch; dom.localStorage.removeItem(key); }
 });

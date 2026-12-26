@@ -2,7 +2,6 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState, typ
 import {
   careerTaskSourceFingerprint,
   getJdMatchReadiness,
-  LlmConfigSchema,
   projectResume,
   careerDeliveryView,
   resolveResumeFactBase,
@@ -14,9 +13,9 @@ import {
 } from "@better-me/core";
 import type { BetterMeDocument, DocumentVersion } from "@better-me/storage";
 import { inventoryKey, type InventoryView } from "@better-me/agent-contracts";
-import { currentPrincipal, privateStorage as localStorage } from "../lib/identity";
+import { captureIdentityLease, currentPrincipal, privateStorage as localStorage, subscribeIdentityChange } from "../lib/identity";
 import { resolveUserAvatarInitial } from "../lib/user-display-name";
-import { DEFAULT_LLM_CONFIG, LLM_CONFIG_KEY, upgradeGeminiDefault } from "../lib/llm-config";
+import { DEFAULT_LLM_CONFIG, readSavedLlmConfig, pendingLlmConfig, hydrateSavedLlmConfig, migrateLegacyLlmConfig, saveActiveLlmConfig } from "../lib/llm-config";
 import { computeResumeWritingDerived, isCompleteBetterMeDocument } from "../lib/resume-agent-context";
 import { reviewResumeEdition } from "../lib/resume-editorial-review";
 import { derivePhoneResumeStack } from "../lib/phone-resume-stack";
@@ -103,7 +102,7 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     recommendationRequestRef,
   } = params;
 
-  const [llmConfig, setLlmConfig] = useState<LlmConfig>(DEFAULT_LLM_CONFIG);
+  const [llmConfig, setLlmConfig] = useState<LlmConfig>(() => readSavedLlmConfig() ?? pendingLlmConfig() ?? DEFAULT_LLM_CONFIG);
   const [agentDrawerJob, setAgentDrawerJob] = useState<DrawerJobContext | null>(null);
   const [replacementSelection, setReplacementSelection] = useState<{ viewId: string; job: DrawerJobContext }>();
   const [resumeDiscovery, setResumeDiscovery] = useState<ResumeDiscoverySelection>();
@@ -134,29 +133,21 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
   });
 
   useEffect(() => {
-    const readSavedLlmConfig = () => {
-      try {
-        const saved = localStorage.getItem(LLM_CONFIG_KEY);
-        if (saved) {
-          const parsed = LlmConfigSchema.safeParse(JSON.parse(saved));
-          if (parsed.success) setLlmConfig(upgradeGeminiDefault(parsed.data));
-        }
-      } catch {
-        /* Separate model configuration must not prevent opening the resume. */
-      }
+    let alive=true;
+    const sync=()=>{
+      const saved=readSavedLlmConfig();if(saved){setLlmConfig(previous=>JSON.stringify(previous)===JSON.stringify(saved)?previous:saved);void migrateLegacyLlmConfig().catch(()=>{/* Preserve the prior active configuration if migration cannot complete. */});return;}
+      const lease=captureIdentityLease();
+      // Clear prior account/config immediately; never route using a stale key.
+      setLlmConfig(pendingLlmConfig()??DEFAULT_LLM_CONFIG);
+      void hydrateSavedLlmConfig().then(config=>{lease.assert();if(alive&&config)setLlmConfig(config);}).catch(()=>{/* Fail closed; no legacy cross-account fallback. */});
     };
-    window.addEventListener("betterme:llm-config-changed", readSavedLlmConfig);
-    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
-      const idleId = window.requestIdleCallback(readSavedLlmConfig, { timeout: 450 });
-      return () => {
-        window.removeEventListener("betterme:llm-config-changed", readSavedLlmConfig);
-        window.cancelIdleCallback(idleId);
-      };
-    }
-    readSavedLlmConfig();
-    return () => {
-      window.removeEventListener("betterme:llm-config-changed", readSavedLlmConfig);
-    };
+    window.addEventListener("betterme:llm-config-changed",sync);
+    const onFocus=()=>{void migrateLegacyLlmConfig().catch(()=>{/* Retry on a later focus; preserve legacy on failure. */});};
+    window.addEventListener("focus",onFocus);
+    const storageChanged=(event:StorageEvent)=>{if(event.key?.endsWith(":better-me:llm-config"))sync();};
+    window.addEventListener("storage",storageChanged);
+    const unsubscribe=subscribeIdentityChange(sync);sync();
+    return()=>{alive=false;unsubscribe();window.removeEventListener("betterme:llm-config-changed",sync);window.removeEventListener("focus",onFocus);window.removeEventListener("storage",storageChanged);};
   }, []);
 
   const hasReadyDocument = Boolean(ready && doc);
@@ -408,20 +399,9 @@ export function useAppCareerOrchestration(params: UseAppCareerOrchestrationParam
     [bgDoc, bgEffectiveFactBase, bgActiveResume, issues, locale, desktopLiveCounts, llmConfig.provider, llmConfig.model, workspaceTab],
   );
 
-  const handleSaveLlmConfig = useCallback((config: LlmConfig) => {
-    const validated = LlmConfigSchema.parse(config);
-    try {
-      localStorage.setItem(LLM_CONFIG_KEY, JSON.stringify(validated));
-    } catch {
-      throw new Error(
-        t(
-          "配置未保存，表单仍在。请检查本机存储空间以及浏览器是否允许此站点保存数据，再点「保存配置」。",
-          "The settings were not saved. Your form is still here. Check available storage and this site's storage permissions, then choose Save configuration again.",
-        ),
-      );
-    }
-    setLlmConfig(validated);
-  }, [t]);
+  const handleSaveLlmConfig = useCallback(async (config: LlmConfig) => {
+    setLlmConfig(await saveActiveLlmConfig(config));
+  }, []);
 
   const openBackgroundWatch = useCallback((selection?: ResumeDiscoverySelection) => {
     const cur = docRef.current;

@@ -80,7 +80,7 @@ function unavailable({ task, t, canBranch, busy, playing }: ViewProps, hasCheckp
 function ConversationFields({ step, t }: { step: ConversationActivityData; t: UiTranslator }) {
   const catalog = {
     offered: t("已提供技能目录", "Skill catalog offered"), using_loaded: t("复用已加载的技能", "Loaded skills reused"),
-    model_budget: t("调用额度不足，已省略技能目录", "Skill catalog omitted due to call limits"),
+    model_budget: t("本轮调用预算保留给当前回复，已省略技能目录", "Turn call budget reserved for reply; skills omitted"),
     context_budget: t("输入余量不足，已省略技能目录", "Skill catalog omitted due to context limits"),
   };
   const reasons = {

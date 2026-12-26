@@ -2,6 +2,7 @@ import { z } from "zod";
 import { RefactorBindingSchema } from "./refactor-plan-source";
 import {
   ReplyDocumentBlocksSchema, ReplyDocumentOrderSchema, ReplyDocumentFailureSchema,
+  InteractiveUiModeSchema,
   A2uiCardSchema,
   AgentActionTypeSchema,
   AgentExecutionSummarySchema,
@@ -67,9 +68,11 @@ const RecoveryBoundRefactorModuleSchema = ResumeRefactorModuleItemSchema.extend(
 export const RecoveryMessageSchema: z.ZodType<ChatMessage> = z.object({
   id: z.string(), role: z.enum(["user", "assistant", "system"]), content: z.string(), createdAt: z.string().optional(),
   phoneCollectionSessionId: z.string().min(1).max(160).optional(),
+  hostTaskId: z.string().regex(/^ct_[a-f0-9]{32}$/).optional(),
   submittedA2ui: z.literal(true).optional(),
   interviewBriefing: InterviewBriefingRefSchema.optional(),
   requestedAction: AgentActionTypeSchema.optional(),
+  uiMode: InteractiveUiModeSchema.optional(),
   blocks: ReplyDocumentBlocksSchema.optional(),
   documentOrder:ReplyDocumentOrderSchema.optional(),documentFailure:ReplyDocumentFailureSchema.optional(),
   attachments: z.array(RecoveryImageSchema).optional(), references: z.array(RecoveryReferenceSchema).optional(),
@@ -286,7 +289,9 @@ function upsertThreadSnapshot(
   snapshot: ChatThreadSnapshot,
 ): ChatThreadSnapshot[] {
   const filtered = threads.filter((item) => !(item.id === snapshot.id && item.scopeTag === snapshot.scopeTag));
-  return [snapshot, ...filtered].slice(0, MAX_SAVED_CHAT_THREADS);
+  const next=[snapshot,...filtered];
+  // Account-synced companion history must never evict another device’s local-only draft or transcript. Advisor retains its existing limit.
+  return snapshot.scopeTag==="companion"?next:next.slice(0,MAX_SAVED_CHAT_THREADS);
 }
 
 export function archiveAndStartNewThread(params: {
@@ -334,6 +339,75 @@ export function archiveAndStartNewThread(params: {
     pendingAttachments: preserveDraft ? (params.pendingAttachments ?? []) : [],
     threads: nextThreads,
   };
+}
+
+type CompanionRecovery = z.infer<typeof CompanionRecoverySchema>;
+const sameRecoveryValue = (first: unknown, second: unknown) => JSON.stringify(first) === JSON.stringify(second);
+
+/** Explicit +New chat is a local thread operation, not a global Agent ledger
+ * archive. Combine only compatible snapshots by their original thread IDs. */
+export function reconcileCompanionNewThread(local: CompanionRecovery, saved: CompanionRecovery, options: {
+  preserveDraft: boolean; continueLastUserText?: boolean; fallbackTitle?: string;
+}): CompanionRecovery {
+  const localId = local.activeThreadId ?? "legacy", savedId = saved.activeThreadId ?? "legacy";
+  if (local.pending && local.messages.at(-1)?.role === "user") throw new Error("原任务尚未核对，请先恢复或暂停原任务。");
+  if (saved.pending && saved.messages.at(-1)?.role === "user" && !(savedId === localId && local.messages.at(-1)?.role === "assistant"
+      && saved.messages.every((message, index) => sameRecoveryValue(message, local.messages[index])))) {
+    throw new Error("另一窗口仍有未核对任务，已保留双方记录，请先核对原任务。");
+  }
+  const next = archiveAndStartNewThread({
+    currentThreadId: local.activeThreadId, scopeTag: "companion", messages: local.messages,
+    inputMessage: local.draft, pendingAction: local.pendingAction, pendingReferences: local.references,
+    pendingAttachments: local.attachments, threads: [], ...options,
+  });
+  const snapshots = new Map<string, ChatThreadSnapshot>();
+  const add = (snapshot: ChatThreadSnapshot) => {
+    const key = JSON.stringify([snapshot.scopeTag, snapshot.id]);
+    const existing = snapshots.get(key);
+    if (!existing) { snapshots.set(key, snapshot); return; }
+    const existingPrefix = existing.messages.every((message, index) => sameRecoveryValue(message, snapshot.messages[index]));
+    const snapshotPrefix = snapshot.messages.every((message, index) => sameRecoveryValue(message, existing.messages[index]));
+    if (!existingPrefix && !snapshotPrefix) throw new Error("同一会话存在不同记录，未覆盖任何原稿，请先备份并核对。");
+    const chosen = existingPrefix ? snapshot : existing;
+    const draft = (thread: ChatThreadSnapshot) => [thread.inputMessage, thread.pendingAction, thread.pendingReferences, thread.pendingAttachments];
+    const hasDraft = (thread: ChatThreadSnapshot) => Boolean(thread.inputMessage || thread.pendingAction || thread.pendingReferences.length || thread.pendingAttachments.length);
+    if (hasDraft(existing) && hasDraft(snapshot) && !sameRecoveryValue(draft(existing), draft(snapshot))) {
+      throw new Error("同一会话存在不同草稿，未覆盖任何原稿，请先备份并核对。");
+    }
+    const preserved = hasDraft(existing) ? existing : snapshot;
+    snapshots.set(key, { ...chosen, inputMessage: preserved.inputMessage, pendingAction: preserved.pendingAction,
+      pendingReferences: preserved.pendingReferences, pendingAttachments: preserved.pendingAttachments });
+  };
+  const active = (record: CompanionRecovery): ChatThreadSnapshot | undefined => {
+    if (!record.messages.length && !record.draft && !record.pendingAction && !record.references.length && !record.attachments.length) return;
+    return { id: record.activeThreadId ?? "legacy", scopeTag: "companion", title: deriveChatThreadTitle(record.messages, options.fallbackTitle),
+      updatedAt: new Date().toISOString(), messages: record.messages, inputMessage: record.draft, pendingAction: record.pendingAction,
+      pendingReferences: record.references, pendingAttachments: record.attachments };
+  };
+  for (const thread of saved.threads) add(thread);
+  for (const thread of local.threads) add(thread);
+  const savedActive = active(saved); if (savedActive) add(savedActive);
+  const localActive = active(local);
+  if (localActive) {
+    // If this exact active thread also exists in the winning window, its
+    // independent draft stays there. A plain local draft can safely move to
+    // the brand-new thread (including its references/attachments) rather than
+    // overwriting the other window's draft. Anchored draft conflicts still fail.
+    const winner = snapshots.get(JSON.stringify([localActive.scopeTag, localActive.id]));
+    const carried = options.preserveDraft && !local.pendingAction && !local.references.some(ref => ref.type === "assistant_text");
+    const otherDraft = winner && (winner.inputMessage || winner.pendingAction || winner.pendingReferences.length || winner.pendingAttachments.length);
+    const localDraft = localActive.inputMessage || localActive.pendingAction || localActive.pendingReferences.length || localActive.pendingAttachments.length;
+    add(carried && winner && otherDraft && localDraft && !sameRecoveryValue(
+      [winner.inputMessage, winner.pendingAction, winner.pendingReferences, winner.pendingAttachments],
+      [localActive.inputMessage, localActive.pendingAction, localActive.pendingReferences, localActive.pendingAttachments],
+    ) ? { ...localActive, inputMessage: "", pendingAction: undefined, pendingReferences: [], pendingAttachments: [] } : localActive);
+  }
+  // Companion histories may exceed the former per-browser 30-thread cap.
+  // The recovery CAS/quota error retains both histories rather than evicting.
+  const threads = [...snapshots.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return { ...saved, activeThreadId: next.activeThreadId, messages: [], draft: next.inputMessage, pendingAction: undefined,
+    references: next.pendingReferences ?? [], attachments: next.pendingAttachments ?? [], pending: false,
+    threads };
 }
 
 export function selectArchivedThread(params: {

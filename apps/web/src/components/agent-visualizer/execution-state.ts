@@ -8,6 +8,8 @@ import {
   type AgentPlanEntry,
   type AgentToolCallRecord,
 } from "@better-me/agent-contracts";
+import { applyBmuiPreview,boundBmuiEvent,retireBmuiPreview,type BmuiPreviewState } from "../../lib/bmui-static-preview";
+import { applyOfflineHtmlPreview,boundOfflineHtmlPreviewEvent,retireOfflineHtmlPreview,type OfflineHtmlPreviewState } from "../../lib/offline-html-preview-transport";
 
 export interface AgentExecutionErrorState {
   code: string;
@@ -17,6 +19,9 @@ export interface AgentExecutionErrorState {
 
 export interface AgentExecutionState {
   taskId?: string;
+  previewPrincipalId?: string;
+  previewIdentityGeneration?: string;
+  offlineHtmlPreview?:OfflineHtmlPreviewState;
   lastSeq: number;
   phase: AgentExecutionPhase;
   phaseDetail?: string;
@@ -48,6 +53,9 @@ export interface AgentExecutionState {
   cachedReadTokens?: number;
   textLength: number;
   rawOutputText: string;
+  progressiveBlocks?: readonly Extract<AgentExecutionEvent,{type:"reply_block_progress"}>[];
+  progressiveCompletedBlocks?: readonly Extract<AgentExecutionEvent,{type:"reply_block_progress"}>[];
+  bmuiStaticPreview?:BmuiPreviewState;
   streamingPreviewText: string;
   provisionalProse?: boolean;
   // Next unread UTF-16 index in a JSON reply string, or -1 once its closing quote arrived.
@@ -79,71 +87,6 @@ function parseTimestampMs(iso: string | undefined): number | undefined {
   if (!iso) return undefined;
   const parsed = Date.parse(iso);
   return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function normalizeThoughtLine(rawLine: string): string {
-  return rawLine.replace(/\r/g, "").replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim();
-}
-
-function appendThoughtDelta(
-  base: AgentExecutionState,
-  delta: string,
-): Pick<AgentExecutionState, "thoughtText" | "thoughtNodes" | "thoughtNodeCount" | "thoughtCompletedNodes" | "thoughtTail"> {
-  const thoughtText = base.thoughtText + delta;
-  let completed: readonly string[];
-  let prevTail: string;
-  if (base.thoughtCompletedNodes !== undefined && base.thoughtTail !== undefined) {
-    completed = base.thoughtCompletedNodes;
-    prevTail = base.thoughtTail;
-  } else if (base.thoughtText) {
-    const lastNl = base.thoughtText.lastIndexOf("\n");
-    if (lastNl >= 0) {
-      completed = extractThoughtNodes(base.thoughtText.slice(0, lastNl));
-      prevTail = base.thoughtText.slice(lastNl + 1);
-    } else {
-      completed = [];
-      prevTail = base.thoughtText;
-    }
-  } else {
-    completed = [];
-    prevTail = "";
-  }
-
-  const combinedTail = prevTail + delta;
-  let nextCompleted = completed;
-  let nextTail = combinedTail;
-
-  if (combinedTail.includes("\n")) {
-    const parts = combinedTail.split("\n");
-    const added: string[] = [];
-    for (let i = 0; i < parts.length - 1; i++) {
-      const normalized = normalizeThoughtLine(parts[i]!);
-      if (normalized) added.push(normalized);
-    }
-    if (added.length > 0) {
-      nextCompleted = [...completed, ...added];
-    }
-    nextTail = parts[parts.length - 1] ?? "";
-  }
-
-  const tailNode = normalizeThoughtLine(nextTail);
-  let thoughtNodes: string[];
-  if (tailNode) {
-    thoughtNodes = [...nextCompleted, tailNode];
-  } else if (nextCompleted.length > 0) {
-    thoughtNodes = [...nextCompleted];
-  } else {
-    const trimmed = thoughtText.trim();
-    thoughtNodes = trimmed ? [trimmed] : [];
-  }
-
-  return {
-    thoughtText,
-    thoughtNodes,
-    thoughtNodeCount: Math.max(base.thoughtNodeCount, thoughtNodes.length),
-    thoughtCompletedNodes: nextCompleted,
-    thoughtTail: nextTail,
-  };
 }
 
 /**
@@ -400,6 +343,20 @@ export function applyExecutionEvent(
   state: AgentExecutionState,
   event: AgentExecutionEvent,
 ): AgentExecutionState {
+  if(event.type==="offline_html_preview"){
+    const transport=boundOfflineHtmlPreviewEvent(event);
+    if(!transport||state.previewPrincipalId!==transport.ownerId||state.previewIdentityGeneration!==transport.generation||
+      state.taskId&&state.taskId!==event.taskId||state.lastSeq>=event.seq||
+      state.phase==="completed"||state.phase==="failed"||state.phase==="cancelled")return state;
+    return {...state,taskId:event.taskId,lastSeq:event.seq,offlineHtmlPreview:applyOfflineHtmlPreview(state.offlineHtmlPreview,event,transport)};
+  }
+  if(event.type==="bmui_static_preview"){
+    const binding=boundBmuiEvent(event);
+    if(!binding||state.previewPrincipalId!==binding.transport.ownerId||state.previewIdentityGeneration!==binding.transport.generation||
+      state.taskId&&state.taskId!==event.taskId||state.lastSeq>=event.seq||
+      state.phase==="completed"||state.phase==="failed"||state.phase==="cancelled")return state;
+    return {...state,taskId:event.taskId,lastSeq:event.seq,bmuiStaticPreview:applyBmuiPreview(state.bmuiStaticPreview,event,binding)};
+  }
   if (
     event.taskId &&
     state.taskId &&
@@ -417,6 +374,7 @@ export function applyExecutionEvent(
 
   const base: AgentExecutionState = {
     ...state,
+    ...(taskId !== state.taskId ? {progressiveBlocks:undefined,progressiveCompletedBlocks:undefined,bmuiStaticPreview:undefined,offlineHtmlPreview:undefined} : {}),
     ...(taskId ? { taskId } : {}),
     lastSeq: nextSeq,
     ...(startedAtMs !== undefined ? { startedAtMs } : {}),
@@ -432,6 +390,12 @@ export function applyExecutionEvent(
         return {
           ...base,
           ...clearProvisionalDraft(base),
+          progressiveBlocks:undefined,
+          // A new attempt invalidates all uncommitted interactions from the prior
+          // attempt, even if its provider call returned successfully.
+          progressiveCompletedBlocks:undefined,
+          bmuiStaticPreview:retireBmuiPreview(base.bmuiStaticPreview),
+          offlineHtmlPreview:retireOfflineHtmlPreview(base.offlineHtmlPreview),
           phase: "thinking",
           ...(event.detail !== undefined ? { phaseDetail: event.detail } : {}),
           isThinkingActive: !base.hasStartedOutput,
@@ -444,6 +408,8 @@ export function applyExecutionEvent(
         event.phase === "completed" ||
         event.phase === "failed" ||
         event.phase === "cancelled";
+      if (isTerminal){base.bmuiStaticPreview=retireBmuiPreview(base.bmuiStaticPreview);base.offlineHtmlPreview=retireOfflineHtmlPreview(base.offlineHtmlPreview);}
+      if (isTerminal && event.phase !== "completed") {base.progressiveBlocks=undefined;base.progressiveCompletedBlocks=undefined;}
       const finishedAtMs = isTerminal ? (eventMs ?? base.finishedAtMs) : base.finishedAtMs;
       const durationMs =
         isTerminal && finishedAtMs !== undefined && startedAtMs !== undefined
@@ -466,7 +432,7 @@ export function applyExecutionEvent(
 
     case "thought_delta": {
       if (!event.text) return base;
-      const incremental = appendThoughtDelta(base, event.text);
+      // Compatibility with older Hosts: retain observation time, never prose.
       const thoughtStartedAtMs = base.thoughtStartedAtMs ?? eventMs;
       const liveDuration =
         eventMs !== undefined && thoughtStartedAtMs !== undefined
@@ -480,7 +446,7 @@ export function applyExecutionEvent(
         ...base,
         phase: canActivateThinking ? "thinking" : base.phase,
         isThinkingActive: canActivateThinking ? true : base.isThinkingActive,
-        ...incremental,
+        thoughtText:"", thoughtNodes:[], thoughtNodeCount:0, thoughtCompletedNodes:undefined, thoughtTail:undefined,
         ...(thoughtStartedAtMs !== undefined ? { thoughtStartedAtMs } : {}),
         ...(liveDuration !== undefined ? { thoughtDurationMs: liveDuration } : {}),
       };
@@ -638,14 +604,35 @@ export function applyExecutionEvent(
       };
     }
 
+    case "reply_block_progress": {
+      if (!event.taskId) return base;
+      const existing=base.progressiveBlocks??[];
+      const current=existing[0]?.attemptId===event.attemptId?existing:[];
+      const previous=current.find(e=>e.blockIndex===event.blockIndex);
+      if(previous&&previous.status!=="declared"){
+        // A cumulative region frame supersedes only an already verified
+        // prefix within the same attempt and index, never a replay/downgrade.
+        if(previous.status!=="awaiting_commit"||event.status!=="awaiting_commit"||
+          previous.programRegionCount===undefined||event.programRegionCount===undefined||
+          event.programRegionCount<=previous.programRegionCount||!previous.programCandidateDigest||!event.programCandidateDigest||
+          previous.programCandidateDigest===event.programCandidateDigest)return base;
+      }
+      return {...base,progressiveBlocks:[...current.filter(e=>e.blockIndex!==event.blockIndex),event],
+        ...(base.progressiveCompletedBlocks?.some(e=>e.attemptId!==event.attemptId)?{progressiveCompletedBlocks:undefined}:{})};
+    }
     case "model_finished":
       // The next call has a new JSON envelope. Keep the turn's tool history
       // and the last readable preview until another call starts producing text.
       return {
         ...base, ...finalizeThinkingWindow(base, eventMs), phase: "executing",
+        bmuiStaticPreview:retireBmuiPreview(base.bmuiStaticPreview),
+          offlineHtmlPreview:retireOfflineHtmlPreview(base.offlineHtmlPreview),
         hasStartedOutput: false, rawOutputText: "", previewContentOffset: undefined,
         previewEscapeRemainder: undefined, previewIsPlain: undefined,
-        ...(!event.ok ? clearProvisionalDraft(base) : {}),
+        ...(event.ok && base.progressiveBlocks?.some(b=>b.status==="ready"&&b.code)
+          ? {progressiveCompletedBlocks:base.progressiveBlocks.filter(b=>b.status==="ready"&&b.code)}
+          : {}),
+        ...(!event.ok ? {...clearProvisionalDraft(base),progressiveBlocks:undefined,progressiveCompletedBlocks:undefined} : {}),
       };
 
     case "completed": {
@@ -656,16 +643,6 @@ export function applyExecutionEvent(
           ? Math.max(0, finishedAtMs - startedAtMs)
           : undefined;
       const summary = event.summary;
-      const thoughtText =
-        base.thoughtText || summary.thoughtPreview || "";
-      const extractedNodes = base.thoughtText
-        ? base.thoughtNodes
-        : extractThoughtNodes(thoughtText);
-      const thoughtNodeCount = Math.max(
-        summary.thoughtNodeCount ?? 0,
-        base.thoughtNodeCount,
-        extractedNodes.length,
-      );
       const mergedTools = mergeToolCalls(base.toolCalls, summary.toolCalls);
       const durationMs = summary.durationMs ?? base.durationMs ?? fallbackDuration;
       const thoughtDurationMs =
@@ -679,6 +656,9 @@ export function applyExecutionEvent(
         ...closedThinking,
         hasStartedOutput: true,
         phase: event.stopReason === "cancelled" ? "cancelled" : "completed",
+        bmuiStaticPreview:retireBmuiPreview(base.bmuiStaticPreview),
+          offlineHtmlPreview:retireOfflineHtmlPreview(base.offlineHtmlPreview),
+        ...(event.stopReason==="cancelled"?{progressiveBlocks:undefined,progressiveCompletedBlocks:undefined}:{}),
         ...(event.stopReason ? { stopReason: event.stopReason } : {}),
         ...(summary.providerLabel ?? base.providerLabel
           ? { providerLabel: summary.providerLabel ?? base.providerLabel }
@@ -691,12 +671,11 @@ export function applyExecutionEvent(
           : summary.effort,
         ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
-        thoughtText,
-        thoughtNodes: extractedNodes,
-        thoughtNodeCount,
-        ...(summary.thoughtSummary ?? base.thoughtSummary
-          ? { thoughtSummary: summary.thoughtSummary ?? base.thoughtSummary }
-          : {}),
+        thoughtText:"", thoughtNodes:[], thoughtNodeCount:0,
+        thoughtCompletedNodes:undefined, thoughtTail:undefined,
+        thoughtSummary: thoughtDurationMs!==undefined||thoughtTokens!==undefined
+          ? formatReasoningSummaryLine({thoughtDurationMs,thoughtTokens,thoughtNodeCount:0})
+          : undefined,
         ...(thoughtDurationMs !== undefined ? { thoughtDurationMs } : {}),
         ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
         toolCalls: mergedTools,
@@ -722,7 +701,11 @@ export function applyExecutionEvent(
         ...base,
         ...closedThinking,
         ...clearProvisionalDraft(base),
+        progressiveBlocks:undefined,
+        progressiveCompletedBlocks:undefined,
         phase: isCancelled ? "cancelled" : "failed",
+        bmuiStaticPreview:retireBmuiPreview(base.bmuiStaticPreview),
+          offlineHtmlPreview:retireOfflineHtmlPreview(base.offlineHtmlPreview),
         phaseDetail: event.message,
         ...(finishedAtMs !== undefined ? { finishedAtMs } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
@@ -773,25 +756,9 @@ export function summarizeExecutionState(
   const effort = state.appliedEffort !== undefined
     ? state.appliedEffort
     : state.phase === "completed" ? state.effort : undefined;
-  const nodeCount = Math.max(state.thoughtNodeCount, state.thoughtNodes.length);
-  const hasThought =
-    state.thoughtText.trim().length > 0 ||
-    nodeCount > 0 ||
-    (state.thoughtTokens ?? 0) > 0;
-
-  const generatedSummary = hasThought
-    ? (state.thoughtSummary ??
-      formatReasoningSummaryLine({
-        thoughtDurationMs: state.thoughtDurationMs,
-        thoughtNodeCount: nodeCount,
-        thoughtTokens: state.thoughtTokens,
-      })).slice(0, 500)
+  const generatedSummary = state.thoughtDurationMs!==undefined||state.thoughtTokens!==undefined
+    ? formatReasoningSummaryLine({thoughtDurationMs:state.thoughtDurationMs,thoughtTokens:state.thoughtTokens,thoughtNodeCount:0}).slice(0,500)
     : undefined;
-
-  const preview = state.thoughtText.trim()
-    ? state.thoughtText.trim().slice(0, 4000)
-    : undefined;
-
   return {
     ...(state.providerLabel ? { providerLabel: state.providerLabel.slice(0, 200) } : {}),
     ...(state.model ? { model: state.model.slice(0, 200) } : {}),
@@ -801,11 +768,9 @@ export function summarizeExecutionState(
       ? { thoughtDurationMs: Math.max(0, state.thoughtDurationMs) }
       : {}),
     ...(generatedSummary ? { thoughtSummary: generatedSummary } : {}),
-    ...(preview ? { thoughtPreview: preview } : {}),
     ...(state.thoughtTokens !== undefined
       ? { thoughtTokens: Math.max(0, Math.round(state.thoughtTokens)) }
       : {}),
-    ...(hasThought ? { thoughtNodeCount: nodeCount } : {}),
     toolCount: state.toolCalls.length,
     toolCalls: state.toolCalls.slice(0, 100),
     ...(state.usedTokens !== undefined
@@ -820,17 +785,6 @@ export function summarizeExecutionState(
 export function executionStateFromSummary(
   summary: AgentExecutionSummary,
 ): AgentExecutionState {
-  const thoughtText = summary.thoughtPreview ?? "";
-  const extractedNodes = extractThoughtNodes(thoughtText);
-  const fallbackNodes =
-    extractedNodes.length === 0 && summary.thoughtSummary
-      ? [summary.thoughtSummary]
-      : extractedNodes;
-  const thoughtNodeCount = Math.max(
-    summary.thoughtNodeCount ?? 0,
-    fallbackNodes.length,
-  );
-
   return {
     lastSeq: 0,
     phase: "completed",
@@ -838,10 +792,10 @@ export function executionStateFromSummary(
     ...(summary.model ? { model: summary.model } : {}),
     ...(summary.effort ? { effort: summary.effort } : {}),
     ...(summary.durationMs !== undefined ? { durationMs: summary.durationMs } : {}),
-    thoughtText,
-    thoughtNodes: fallbackNodes,
-    thoughtNodeCount,
-    ...(summary.thoughtSummary ? { thoughtSummary: summary.thoughtSummary } : {}),
+    thoughtText:"", thoughtNodes:[], thoughtNodeCount:0,
+    ...(summary.thoughtDurationMs!==undefined||summary.thoughtTokens!==undefined
+      ? {thoughtSummary:formatReasoningSummaryLine({thoughtDurationMs:summary.thoughtDurationMs,thoughtTokens:summary.thoughtTokens,thoughtNodeCount:0})}
+      : {}),
     ...(summary.thoughtDurationMs !== undefined
       ? { thoughtDurationMs: summary.thoughtDurationMs }
       : {}),

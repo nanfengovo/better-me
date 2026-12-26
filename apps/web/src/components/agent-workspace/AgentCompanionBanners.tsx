@@ -38,7 +38,7 @@ export interface AgentCompanionBannersProps {
   taskGuidance: CompanionTaskGuidance | null;
   taskBannerRef: RefObject<HTMLElement | null>;
   taskRecoveryBusy: boolean;
-  taskRecovery: "sync" | "resume" | null;
+  taskRecovery: "sync" | "resume" | "pause" | null;
   chatLoading: boolean;
   canRetrySend: boolean;
   canHandoff: boolean;
@@ -52,6 +52,8 @@ export interface AgentCompanionBannersProps {
   onRetrySend: () => void;
   onOpenModels: () => void;
   onSyncTaskHistory: (taskId: string) => void;
+  onPauseTask?: (taskId: string) => void;
+  onReattachTask?: () => void;
   onResumeTask: (taskId: string) => void;
   onHandoffTask: (taskId: string) => void;
   onStartNewChat: () => void;
@@ -90,6 +92,8 @@ export function AgentCompanionBanners({
   onRetrySend,
   onOpenModels,
   onSyncTaskHistory,
+  onPauseTask,
+  onReattachTask,
   onResumeTask,
   onHandoffTask,
   onStartNewChat,
@@ -193,6 +197,7 @@ export function AgentCompanionBanners({
               className="agent-companion-storage-link"
               aria-label={t("关闭提示", "Dismiss notice")}
               onClick={onDismissTaskGuidance}
+              disabled={taskGuidance.code === "task_observation_lost"}
             >
               <X size={12} aria-hidden="true" />
             </button>
@@ -251,6 +256,14 @@ export function AgentCompanionBanners({
                   <Cpu size={12} aria-hidden="true" />
                   <span>{t("切换模型", "Switch model")}</span>
                 </button>
+              )}
+              {taskGuidance.actions.includes("reattach_task") && onReattachTask && (
+                <button type="button" className="is-primary" disabled={taskRecoveryBusy || chatLoading}
+                  onClick={onReattachTask}><RefreshCw size={12} aria-hidden="true"/><span>{t("重新连接原任务","Reconnect task")}</span></button>
+              )}
+              {taskGuidance.actions.includes("pause_task") && taskGuidance.taskId && onPauseTask && (
+                <button type="button" disabled={taskRecovery !== null || chatLoading}
+                  onClick={() => onPauseTask(taskGuidance.taskId!)}><span>{taskRecovery === "pause" ? t("正在核对暂停…","Confirming pause…") : t("暂停原任务","Pause original task")}</span></button>
               )}
               {taskGuidance.actions.includes("sync_task") && taskGuidance.taskId && (
                 <button

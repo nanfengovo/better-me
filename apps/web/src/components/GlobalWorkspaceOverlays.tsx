@@ -74,7 +74,7 @@ export interface GlobalWorkspaceOverlaysProps {
   projected: ProjectedResume;
   personalStatements: PersonalStatement[] | undefined;
   llmConfig: LlmConfig;
-  onSaveLlmConfig: (config: LlmConfig) => void;
+  onSaveLlmConfig: (config: LlmConfig) => void | Promise<void>;
   evidenceWorkspace: EvidenceWorkspace;
   openGrowthRequirement: (job: DrawerJobContext, quote: string, itemId: string) => void;
   isNetworkSettingsOpen: boolean;
@@ -293,6 +293,7 @@ export function GlobalWorkspaceOverlays(props: GlobalWorkspaceOverlaysProps) {
             onClose={() => setIsAiConfigOpen(false)}
             config={llmConfig}
             onSave={onSaveLlmConfig}
+            profilesEnabled
             onChooseAgentSource={() => openSystemSettings("tools")}
             rootScopeKey={doc.documentId ?? activeResume.id}
           />

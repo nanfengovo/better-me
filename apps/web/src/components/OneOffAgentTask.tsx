@@ -1,6 +1,6 @@
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {z} from "zod";
-import type {FreeChatTask} from "@better-me/agent-contracts";
+import {careerRuntimeBinding,type FreeChatTask} from "@better-me/agent-contracts";
 import type {LlmConfig} from "@better-me/core";
 import {Check,Copy,Play,RefreshCw,Square} from "lucide-react";
 import {defaultFreeChatTaskClient,type createFreeChatTaskClient} from "../services/free-chat-task-client";
@@ -52,6 +52,7 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
   const [task,setTask]=useState<FreeChatTask>(),[busy,setBusy]=useState(false),[checked,setChecked]=useState(false);
   const [consent,setConsent]=useState(false),[error,setError]=useState(""),[copied,setCopied]=useState(false);
   const observer=useRef<AbortController|null>(null);
+  const currentProbeDispatch=useRef(false);
   const accept=useCallback((next:FreeChatTask)=>{
     assertTaskScope(next,rootScopeKey);
     if(!message||next.workspaceKey!==`one-off:${workspaceKey}`||next.conversation.messages[0]?.id!==message.id||next.conversation.messages[0]?.content!==message.content)
@@ -71,16 +72,17 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
   useEffect(()=>{setConsent(false);},[selected.key,prompt]);
   useEffect(()=>()=>observer.current?.abort(),[]);
   useEffect(()=>{
-    if(!configurationProbe||!onProbeStatus||!task)return;
+    if(!configurationProbe||!onProbeStatus||!task||!currentProbeDispatch.current)return;
+    try{if(task.runtimeBinding.id!==careerRuntimeBinding(probeRuntime).id)return;}catch{return;}
     const bindingLabel=task.runtimeBinding.label;
     const testedModel=(bindingLabel.includes(" · ")?bindingLabel.split(" · ").slice(1).join(" · "):bindingLabel).trim()||config.model;
     if(!testedModel)return;
-    if(task.status==="awaiting_answer"){
+    if(task.status==="awaiting_answer"&&task.usage.modelCalls>0){
       onProbeStatus({model:testedModel,state:"verified"});
     }else if(task.status==="failed"||task.status==="budget_exhausted"){
       onProbeStatus({model:testedModel,state:"failed",reason:task.error??task.status});
     }
-  },[configurationProbe,onProbeStatus,task,config.model]);
+  },[configurationProbe,onProbeStatus,task,config.model,probeRuntime]);
   const onRead=async()=>{
     if(observer.current)return;setBusy(true);setError("");
     const controller=new AbortController();observer.current=controller;
@@ -100,6 +102,7 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
     };
     try{
       selected.assertSelected();
+      if(configurationProbe)currentProbeDispatch.current=true;
       if(input.content!==prompt)throw new Error("本次任务已冻结原文，请先核对原任务；新内容须显式新建任务，仍使用原根账。");
       setSaved(current=>({...current,message:input}));
       if(task&&["paused","interrupted","failed","budget_exhausted"].includes(task.status)){
@@ -147,7 +150,7 @@ export function OneOffAgentTask({workspaceKey,rootScopeKey,config,prompt,onPromp
       <button type="button" className="agent-companion-run-button" onClick={()=>void run()} aria-describedby={configurationProbe?"model-probe-guidance":undefined} disabled={active||check.blocked||!consent||!checked||Boolean(done)||Boolean(selected.error)||Boolean(recovery.error)||!prompt.trim()}><Play size={13}/>{task&&task.status!=="ready"?t("继续原任务","Resume original task"):t("开始运行","Run now")}</button>
       {message&&<button type="button" onClick={()=>void onRead()} disabled={busy}><RefreshCw size={13}/>{t("读取现有任务","Read existing task")}</button>}
       {task?.status==="running"&&<button type="button" onClick={()=>void stop()} aria-label={t("停止单次任务","Stop one-off task")}><Square size={13}/></button>}
-      {message&&task&&!["ready","running"].includes(task.status)&&<button type="button" disabled={busy} onClick={()=>{setSaved({});setTask(undefined);setConsent(false);setError("");onPromptChange("");if(configurationProbe&&check.result.state==="first")check.refresh();}}>{t("新任务 · 沿用总额度","New task · same budget")}</button>}
+      {message&&task&&!["ready","running"].includes(task.status)&&<button type="button" disabled={busy} onClick={()=>{setSaved({});setTask(undefined);setConsent(false);setError("");currentProbeDispatch.current=false;onPromptChange("");if(configurationProbe&&check.result.state==="first")check.refresh();}}>{t("新任务 · 沿用总额度","New task · same budget")}</button>}
     </div>
     {selected.error&&<p role="alert">{selected.error}</p>}
     {(()=>{

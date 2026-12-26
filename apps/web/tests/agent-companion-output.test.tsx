@@ -95,7 +95,7 @@ test("the trace distinguishes the catalog offer, model choice, and actual respon
   ] }]);
   assert.match(directCard, /模型选择直接回答.*可选问题 1 个/s);
   const retried = render([offered, { stage: "retry" }, { stage: "generating", skillCatalog: "model_budget" }]);
-  assert.match(retried, /已提供技能目录.*模型调用额度不足/s);
+  assert.match(retried, /已提供技能目录.*本轮调用预算保留给当前回复/s);
   assert.doesNotMatch(retried, /模型选择直接回答/);
   assert.match(render([{ stage: "generating", skillCatalog: "context_budget" }]), /上下文余量不足/);
   assert.doesNotMatch(render([{ stage: "generating" }]), /技能目录|模型选择|纯文字回复/);
@@ -312,7 +312,7 @@ test("companion restores all saved turns and the unfinished question after remou
     await flush(() => thread.querySelector<HTMLButtonElement>(".agent-companion-history-more")!.click());
     assert.match(thread.textContent ?? "", /保留的第0轮/);
     assert.equal(thread.querySelectorAll("article").length, 90);
-    assert.match(dom.document.body.textContent ?? "", /上次请求已中断/);
+    assert.match(dom.document.body.textContent ?? "", /上次观察已断开.*原任务可能仍在后台运行.*不要重复发送/);
     assert.ok([...dom.document.querySelectorAll("textarea")].some(field => field.value === "尚未发送的伴侣草稿"));
     assert.equal(calls, 0);
     await flush(() => dom.document.querySelector<HTMLButtonElement>('[aria-label="发送消息"]')!.click());
@@ -599,7 +599,7 @@ test("Companion carries the original request into a clean authorized chat as an 
     const history = dom.document.querySelector<HTMLButtonElement>('[data-testid="agent-companion-thread-history"]');
     assert.ok(history, "revoking consent archives the resume-shared conversation into thread history");
     await flush(() => history.click());
-    assert.match(dom.document.querySelector('[data-testid="thread-history-item-legacy"]')?.textContent ?? "", /4 条消息/);
+    assert.match(dom.document.querySelector('[data-testid="thread-history-item-legacy"]')?.textContent ?? "", /4 条 · 本机/);
     await flush(() => history.click());
     await send("撤销后问题");
     assert.equal(requests.length, 3);

@@ -1,3 +1,6 @@
+import { captureIdentityLease, identityGenerationSnapshot } from "../../lib/identity";
+import { attachLiveReplyRender, shouldMeasureReplyRender, createLiveReplyRender, type LiveReplyAttachment, type LiveReplyRender } from "../../lib/reply-render-binding";
+import { adoptProgressiveReplyState } from "../../lib/reply-block-state";
 import type { BetterMeDocument } from "@better-me/storage";
 import { bindRefactorDraft } from "../../lib/refactor-plan-source";
 import { useLiveExecutionState } from "./useLiveExecutionState";
@@ -5,7 +8,7 @@ import { useChatInvestigation } from "./useChatInvestigation";
 import { investigationForMessage } from "../../services/chat-investigation";
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { FactBase, LlmConfig, ProjectedResume, ResumeView } from "@better-me/core";
-import { canContinueStoppedFreeChat, freeChatAgUiProjection, type AgentExecutionSummary, type AgentMessageReasoningEffort, type AgentToolCallRecord, type FreeChatTask, type HarvestedProjectEvidence } from "@better-me/agent-contracts";
+import { canContinueStoppedFreeChat, freeChatAgUiProjection, type AgentExecutionSummary, type AgentMessageReasoningEffort, type AgentToolCallRecord, type FreeChatTask, type HarvestedProjectEvidence, type InteractiveUiMode } from "@better-me/agent-contracts";
 import { readChatImage, chatImageErrorMessage, MAX_CHAT_IMAGES, type ChatImageAttachment } from "../../lib/chat-images";
 import { createCompanionResumeSummary, createResumeAgentContext, type ResumeProposalWrite } from "../../lib/resume-agent-context";
 import { sendAgentChat, pauseAgentChatTask, chatMessagesForRequest, continuedAction, hasInterviewBriefing, referenceOnlyPrompt, strategyBriefingData, type ChatMessage, type ChatReference } from "../../services/agent-client";
@@ -40,8 +43,11 @@ import {
 import { announceActiveSessionScope } from "../../services/agent-task-scope";
 import type { ImportedIntakeSignal } from "../AgentCompanion";
 import { mapFreeChatTaskMessages, mergeFreeChatTaskMessages } from "./companion-helpers";
-import { chatHandoffKey, currentA2uiReply } from "../../services/free-chat-task-client";
+import { chatHandoffKey, currentA2uiReply, FreeChatTaskError } from "../../services/free-chat-task-client";
 import { receiveReplayConversation } from "../../services/agent-task-replay";
+import { careerRuntimeBinding } from "@better-me/agent-contracts";
+import { useCompanionFollowupQueue } from "../../lib/useCompanionFollowupQueue";
+import { canSendCompanionFollowup, createCompanionFollowup, hasCompanionFollowupReceipt, type CompanionFollowup } from "../../lib/companion-followup-queue";
 
 type TranslateFn = (zh: string, en: string) => string;
 
@@ -66,6 +72,9 @@ export interface UseCompanionChatSessionArgs {
   saveRecoveryField: (field: "pending", value: boolean) => void;
   activeThreadId?: string;
   threads?: ChatThreadSnapshot[];
+  onCreateThread?: (options: { preserveDraft: boolean; continueLastUserText?: boolean; fallbackTitle?: string }) =>
+    { ok: true; draft: string } | { ok: false; message: string };
+  onOpenAccountThread?: (thread:ChatThreadSnapshot)=>{ok:true}|{ok:false;message:string};
   onApplyThreadPatch?: (patch: {
     activeThreadId?: string;
     messages?: ChatMessage[];
@@ -90,6 +99,7 @@ export interface UseCompanionChatSessionArgs {
   storageAndTasks: ReturnType<typeof useCompanionStorageAndTasks>;
   imageCapability: ModelImageCapability;
   activeEffort?: AgentMessageReasoningEffort;
+  interactiveUiMode?: InteractiveUiMode;
   t: TranslateFn;
   chatThreadRef: RefObject<HTMLDivElement | null>;
   chatAutoScrollRef: RefObject<boolean>;
@@ -117,7 +127,9 @@ export function useCompanionChatSession({
   saveRecoveryField,
   activeThreadId,
   threads = [],
+  onOpenAccountThread,
   onApplyThreadPatch,
+  onCreateThread,
   chatMessages,
   setChatMessages,
   chatDraft,
@@ -132,15 +144,16 @@ export function useCompanionChatSession({
   storageAndTasks,
   imageCapability,
   activeEffort,
+  interactiveUiMode,
   t,
   chatThreadRef,
   chatAutoScrollRef,
   chatComposerRef,
 }: UseCompanionChatSessionArgs) {
   const { agent, agentSnapshot, agentStorageAlert, storageBannerRef, setTaskGuidance, taskBannerRef, syncedTaskHistoryRef } = storageAndTasks;
-  const { clearTaskProgress, onTaskProgress, onReadingTask, clearReading } = storageAndTasks;
+  const { clearTaskProgress, onTaskProgress, onReadingTask, clearReading, activeSubmissionRef } = storageAndTasks;
   const selection = agentSnapshot?.data.selection;
-  const account = !routing?.enabled && selection?.kind === "chatgpt";
+  const account = taskRuntime.runtime.kind === "chatgpt";
   const accountReady = agentSnapshot?.chatGptReady ?? false;
 
   const [shareAgentMemory, setShareAgentMemory] = useState(false);
@@ -152,7 +165,7 @@ export function useCompanionChatSession({
   const [postRunSummaries, setPostRunSummaries] = useState<Record<string, AgentExecutionSummary>>({});
   const [stoppedRunTools, setStoppedRunTools] = useState<{ taskId: string; tools: AgentToolCallRecord[] }>();
   const [chatNotice, setChatNotice] = useState(
-    initialPending ? "上次请求已中断，问题和已完成的对话已保留；请核对后手动重试，未自动重发。" : "",
+    initialPending ? "上次观察已断开，原任务可能仍在后台运行；先同步现有任务，不要重复发送。" : "",
   );
   const [typingReplyId, setTypingReplyId] = useState<string | null>(null);
   const [chatError, setChatError] = useState("");
@@ -167,6 +180,8 @@ export function useCompanionChatSession({
 
   const agentTask = useRef<string | undefined>(undefined);
   const chatAbortRef = useRef<AbortController | null>(null);
+  const lastRenderProbe = useRef<LiveReplyRender | null>(null);
+  const [liveReplyAttachment,setLiveReplyAttachment] = useState<LiveReplyAttachment>();
   const kernelChatId = useRef<string | undefined>(undefined);
   const pendingChatRef = useRef<ChatMessage | null>(null);
   const sendRefactorProxyRef = useRef<(prompt: string, action: ChatMessage["requestedAction"]) => void>(() => {});
@@ -175,6 +190,34 @@ export function useCompanionChatSession({
   const sessionRootScopeKey = resolveSessionRootScopeKey(baseRootScopeKey, activeThreadId);
   const sessionWorkspaceKey = resolveSessionWorkspaceKey(`companion:${workspaceKey}`, activeThreadId);
   const investigation = useChatInvestigation(sessionWorkspaceKey, sessionRootScopeKey, chatMessages.at(-1)?.id, taskRuntime);
+  const followup = useCompanionFollowupQueue(sessionWorkspaceKey);
+  const sessionScopeRef = useRef(sessionWorkspaceKey);
+  sessionScopeRef.current=sessionWorkspaceKey;
+  useEffect(()=>()=>{lastRenderProbe.current?.dispose();lastRenderProbe.current=null;},[sessionWorkspaceKey]);
+  useEffect(()=>{
+    if(!storageAndTasks.recoveringReply&&!storageAndTasks.taskRecoveryBusy)return;
+    lastRenderProbe.current?.dispose();
+    lastRenderProbe.current=null;
+    setLiveReplyAttachment(undefined);
+  },[storageAndTasks.recoveringReply,storageAndTasks.taskRecoveryBusy]);
+  useEffect(()=>{
+    if(!initialPending)return;
+    const latest=chatMessages.at(-1);
+    const progress=storageAndTasks.taskProgress;
+    const observedId=latest?.role==="user"?latest.hostTaskId:latest?.meta?.taskId;
+    if(observedId && progress?.taskId===observedId && !["running","ready"].includes(progress.status)) {
+      pendingChatRef.current=null;
+      saveRecoveryField("pending",false);
+      return;
+    }
+    // A refresh may have persisted the message before the create receipt.
+    // Keep it marked unresolved until the GET-only reattachment finds it.
+    if(latest?.role==="user" && !chatAbortRef.current && !chatLoading &&
+      !storageAndTasks.recoveringReply && !storageAndTasks.taskGuidance) {
+      setTaskGuidance(buildCompanionTaskGuidance(new FreeChatTaskError(
+        "原任务状态尚未核对。","task_observation_lost",latest.hostTaskId),t)??null);
+    }
+  },[chatMessages,storageAndTasks.taskProgress,storageAndTasks.recoveringReply,storageAndTasks.taskGuidance,saveRecoveryField,initialPending,chatLoading,setTaskGuidance,t]);
 
   useEffect(() => {
     if (chatMessages.length > 0 || activeThreadId) {
@@ -210,6 +253,7 @@ export function useCompanionChatSession({
   useEffect(
     () => () => {
       chatAbortRef.current?.abort();
+      lastRenderProbe.current?.dispose();
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     },
     [],
@@ -255,7 +299,7 @@ export function useCompanionChatSession({
   const handleSendChat = useCallback(
     async (
       customPrompt?: string,
-      options?: { a2ui?: ChatMessage["a2ui"]; authorizeResumeShare?: boolean; harvestedProjectsOverride?: HarvestedProjectEvidence[]; clarificationReply?: boolean; clarificationReplyTo?: string; replyRetry?: boolean; interviewBriefing?: ChatMessage["interviewBriefing"]; handoffTaskId?: string; requestedAction?: ChatMessage["requestedAction"] },
+      options?: { a2ui?: ChatMessage["a2ui"]; authorizeResumeShare?: boolean; harvestedProjectsOverride?: HarvestedProjectEvidence[]; clarificationReply?: boolean; clarificationReplyTo?: string; replyRetry?: boolean; interviewBriefing?: ChatMessage["interviewBriefing"]; handoffTaskId?: string; requestedAction?: ChatMessage["requestedAction"]; queuedMessageId?: string },
     ): Promise<boolean> => {
       const a2ui = options?.a2ui;
       if (a2ui) {
@@ -268,7 +312,7 @@ export function useCompanionChatSession({
       const handoff = options?.handoffTaskId;
       const interviewBriefing = options?.interviewBriefing;
       const requestedAction = handoff ? undefined : customPrompt ? options?.requestedAction : pendingAction;
-      const isolatedFollowUp = Boolean(a2ui || interviewBriefing || options?.replyRetry || options?.requestedAction);
+      const isolatedFollowUp = Boolean(a2ui || interviewBriefing || options?.replyRetry || options?.requestedAction || options?.queuedMessageId);
       const consumesDraft = !customPrompt || Boolean(requestedAction && pendingAction === requestedAction && customPrompt === chatDraft);
       if (handoff && chatReferences.length) {
         setChatNotice(t("换模型交接仅支持纯文字。请先移除引用，或在当前对话中发送。", "Model handoff supports text only. Remove the quotes or send them in this chat."));
@@ -276,16 +320,32 @@ export function useCompanionChatSession({
       }
       const references = customPrompt ? [] : chatReferences;
       const attachments = customPrompt || handoff ? [] : chatAttachments;
+      if(options?.clarificationReply&&(a2ui||handoff||interviewBriefing||requestedAction||references.length||attachments.length)){
+        setChatNotice(t("澄清题只接受本卡片的文字答案。已有选择和草稿保留，请核对后提交。","Clarification only accepts this card's text answer. Your selections and draft are saved; review before submitting."));
+        return false;
+      }
       const typedText = customPrompt ?? chatDraft;
       const textToSend = typedText.trim()
         ? typedText
         : referenceOnlyPrompt(references, t);
+      const last = chatMessages.at(-1);
+      const unresolved = last?.role === "user" && last.hostTaskId &&
+        (storageAndTasks.taskProgress?.taskId !== last.hostTaskId || ["running","ready"].includes(storageAndTasks.taskProgress.status));
+      if (unresolved || (initialPending && last?.role==="user") || storageAndTasks.taskGuidance?.code === "task_observation_lost" || storageAndTasks.taskRecoveryBusy) {
+        setChatNotice(t("先核对已提交的原任务；未重复派送。","Check the submitted task before sending again. Nothing was re-dispatched."));
+        return false;
+      }
       if ((!textToSend && references.length === 0 && attachments.length === 0) || chatLoading || chatAbortRef.current || readingChatAttachments) {
         return false;
       }
 
       const answersOnly = options?.authorizeResumeShare === false;
       const effectiveShareResume = !handoff && (options?.authorizeResumeShare ?? shareResumeContext);
+      const localOnly=taskRuntime.runtime.kind==="native-local";
+      if(localOnly&&(taskRuntime.error||effectiveShareResume||shareAgentMemory||references.length||attachments.length||a2ui||requestedAction||interviewBriefing||handoff||investigation.selected.length)){
+        setChatNotice(taskRuntime.error??t("本地会话只支持无资料、无外部操作的普通文字对话。关闭资料共享、移除引用和附件，或新建对话；未改用云端模型。","Local sessions support ordinary text without private sources or external actions. Disable sharing, remove references/attachments, or start fresh. No cloud fallback."));
+        return false;
+      }
       if (options?.authorizeResumeShare && !shareResumeContext) {
         setShareResumeContext(true);
       }
@@ -310,6 +370,7 @@ export function useCompanionChatSession({
       }
       const search = !answersOnly && !includeFolders && !handoff && !requestedAction && !isolatedFollowUp && !options?.clarificationReply && !references.length && !attachments.length
         ? routeJobSearch(textToSend, !customPrompt, chatMessages) : undefined;
+      if(localOnly&&search){setChatNotice(t("本地会话不执行联网岗位检索。请选择普通文字练习；未改用云端模型。","Local sessions do not execute online job search. Use an ordinary text request; no cloud fallback."));return false;}
       if (search === "website" && onOpenJobSearch) {
         onOpenJobSearch(textToSend);
         if (!customPrompt) setChatDraft("");
@@ -328,9 +389,9 @@ export function useCompanionChatSession({
       }
       const phone = search && search !== "website" ? search : undefined;
       const userMessage: ChatMessage = {
-        id: handoff
+        id: options?.queuedMessageId ?? (handoff
           ? "handoff-" + await chatHandoffKey(handoff, taskRuntime.runtime, taskRuntime.preferredRuntimeId, textToSend)
-          : phone ? `phone-chat-${crypto.randomUUID()}` : `companion-user-${Date.now()}`,
+          : phone ? `phone-chat-${crypto.randomUUID()}` : `companion-user-${Date.now()}`),
         role: "user",
         content: textToSend,
         ...(a2ui ? { submittedA2ui: true } : {}),
@@ -338,6 +399,7 @@ export function useCompanionChatSession({
         ...(references.length ? { references } : {}),
         ...(interviewBriefing ? { interviewBriefing } : {}),
         ...(requestedAction ? { requestedAction } : {}),
+        ...(interactiveUiMode && !a2ui && !phone ? { uiMode: interactiveUiMode } : {}),
         createdAt: new Date().toISOString(),
       };
       if (chatAbortRef.current) return false;
@@ -346,7 +408,7 @@ export function useCompanionChatSession({
         setChatGptSendBlocked(true);
         return false;
       }
-      if (!phone && routing?.blocked) { setChatError("本账号底座状态尚未确认；请刷新模型与工具。未使用旧 API 配置补发。"); return false; }
+      if (!phone && !localOnly && routing?.blocked) { setChatError("本账号底座状态尚未确认；请刷新模型与工具。未使用旧 API 配置补发。"); return false; }
       if (routing?.enabled && attachments.length) { setChatAttachmentError("当前原生底座适配仅支持文本；请移除图片后发送，不会悄悄丢弃图片或改用付费 API。"); return false; }
       if (account && attachments.length) { setChatAttachmentError("当前账号通道仅接入文本对话，请移除图片后发送；不会回退到其他 API。"); return false; }
       if (attachments.length && imageCapability === "unsupported") {
@@ -362,6 +424,9 @@ export function useCompanionChatSession({
                 .reusableCompanionHistory(shareAgentMemory, effectiveShareResume, new Set(chatMessages.map(message => message.id)))
                 .map((msg) => chatMessages.find((item) => item.id === msg.id) ?? { id: msg.id, role: msg.role === "user" ? ("user" as const) : ("assistant" as const), content: msg.text })
             : chatMessages;
+      if(localOnly&&history.some(msg=>msg.references?.length||msg.attachments?.length||msg.actions?.length||msg.meta?.localInvestigation||msg.requestedAction||msg.interviewBriefing||msg.a2ui)){
+        setChatNotice(t("当前历史含受保护资料或操作；请新建空白对话使用本地会话。","This history contains protected sources or actions. Start a fresh chat for the local session."));return false;
+      }
       if (references.some(ref => ref.type === "assistant_text" && !history.some(msg => msg.role === "assistant" && !msg.meta?.localInvestigation && msg.id === ref.messageId))) {
         setChatNotice(t("当前可用对话中找不到引用来源。请移除引用或返回原会话。", "The quoted message is unavailable. Remove the quote or return to its conversation."));
         return false;
@@ -387,6 +452,7 @@ export function useCompanionChatSession({
       const requestMessages = chatMessagesForRequest([...history, outgoing]);
       const controller = new AbortController();
       chatAbortRef.current = controller;
+      activeSubmissionRef.current = controller;
       kernelChatId.current = undefined;
       pendingChatRef.current = outgoing;
       saveRecoveryField("pending", true);
@@ -401,8 +467,8 @@ export function useCompanionChatSession({
         phase: "thinking",
         startedAtMs: Date.now(),
         model: taskRuntime.label,
-        ...(taskRuntime.runtime.kind === "model" && taskRuntime.runtime.modelSettings.provider === "ollama" ? { providerLabel: "Ollama" } : {}),
-        ...(activeEffort ? { effort: activeEffort } : {}),
+        ...(localOnly || taskRuntime.runtime.kind === "model" && taskRuntime.runtime.modelSettings.provider === "ollama" ? { providerLabel: "Ollama" } : {}),
+        ...(!localOnly && activeEffort ? { effort: activeEffort } : {}),
       });
 
       setLiveExecutionState(phone ? null : initialExecState);
@@ -413,6 +479,15 @@ export function useCompanionChatSession({
       setChatNotice("");
       setChatLoading(true);
 
+      let confirmedTask: FreeChatTask | undefined;
+      const receiptRef: { probe: LiveReplyRender | null } = { probe: null };
+      let attachedProbe = false;
+      lastRenderProbe.current?.dispose();
+      lastRenderProbe.current = null;
+      setLiveReplyAttachment(undefined);
+      const diagnostics = shouldMeasureReplyRender();
+      const renderLease = diagnostics ? captureIdentityLease() : undefined;
+      const renderGeneration = diagnostics ? identityGenerationSnapshot() : undefined;
       try {
         if (phone) {
           const reply = await executePhoneJobSearch(phone, userMessage, chatMessages, controller.signal, t);
@@ -422,12 +497,11 @@ export function useCompanionChatSession({
           saveRecoveryField("pending", false);
           return true;
         }
-        let confirmedTask: FreeChatTask | undefined;
         let continuedStoppedTurn = false;
         const taskId = crypto.randomUUID();
         agentTask.current = taskId;
         const messageIds: { input: string; reply?: string } = { input: userMessage.id };
-        const produce = async (signal: AbortSignal, sharedText = ""): Promise<ChatMessage> => {
+        const produce = async (signal: AbortSignal, sharedText = "", acceptHostTask?: () => void): Promise<ChatMessage> => {
           taskRuntime.assertSelected();
           // Inventory summaries are shared only through the explicit intake submission.
           const effectiveProjects = effectiveShareResume ? options?.harvestedProjectsOverride ?? [] : [];
@@ -446,10 +520,21 @@ export function useCompanionChatSession({
             preferredRuntimeId: taskRuntime.preferredRuntimeId,
             handoffTaskId: handoff,
             clarificationReplyTo: options?.clarificationReplyTo,
+            onFinalReplyReceipt: diagnostics ? receipt => {
+              if (signal.aborted || chatAbortRef.current !== controller || sessionScopeRef.current!==sessionWorkspaceKey || !renderLease || !renderGeneration) return;
+              receiptRef.probe = createLiveReplyRender(receipt, renderLease, renderGeneration, ()=>sessionScopeRef.current===sessionWorkspaceKey ? identityGenerationSnapshot() : "stale");
+            } : undefined,
             onTask: (task) => {
               if (signal.aborted || chatAbortRef.current !== controller || (kernelChatId.current && kernelChatId.current !== task.id)) return;
               kernelChatId.current = task.id;
+              if (confirmedTask?.id !== task.id) {
+                // Acknowledged owner-bound ID is persisted in the user turn,
+                // never included in a prompt or fabricated assistant result.
+                setChatMessages(current => current.map(message => message.id === userMessage.id ? {...message, hostTaskId: task.id} : message));
+              }
               confirmedTask = task;
+              acceptHostTask?.();
+              onTaskProgress(freeChatAgUiProjection(task));
               continuedStoppedTurn ||= canContinueStoppedFreeChat(task);
               if (effectiveShareResume) onReadingTask(task, userMessage.id);
             },
@@ -485,7 +570,7 @@ export function useCompanionChatSession({
                 input: [textToSend, ...references.flatMap(ref => [
                   "引用：" + ref.text, ref.type === "assistant_text" ? ref.comment : undefined,
                 ])].filter(Boolean).join("\n"),
-                destination: routing?.enabled
+                destination: localOnly ? taskRuntime.label : routing?.enabled
                   ? agentBaseLabel(routing.policy)
                   : selection?.kind === "antigravity" || selection?.kind === "native"
                     ? taskRuntime.label
@@ -496,8 +581,8 @@ export function useCompanionChatSession({
                 resumeShared: effectiveShareResume,
                 messageIds,
               },
-              async (signal, shared) => {
-                const result = await produce(AbortSignal.any([signal, controller.signal]), answersOnly ? "" : shared.text);
+              async (signal, shared, acceptHostTask) => {
+                const result = await produce(AbortSignal.any([signal, controller.signal]), answersOnly ? "" : shared.text, acceptHostTask);
                 messageIds.reply = result.id;
                 return result;
               },
@@ -506,6 +591,7 @@ export function useCompanionChatSession({
           : await produce(controller.signal);
         if (controller.signal.aborted || chatAbortRef.current !== controller) return false;
         const accumulatedExec = liveExecutionRef.current;
+        adoptProgressiveReplyState(sessionRootScopeKey,[...(accumulatedExec?.progressiveBlocks??[]),...(accumulatedExec?.progressiveCompletedBlocks??[])],reply);
         if (accumulatedExec && hasMeaningfulExecutionTrace(accumulatedExec) && !getMessageExecutionSummary(reply.meta)) {
           setPostRunSummaries((prev) => ({ ...prev, [reply.id]: summarizeExecutionState(accumulatedExec) }));
         }
@@ -514,9 +600,20 @@ export function useCompanionChatSession({
           : null;
         setTaskGuidance(null);
         const transferredTask = handoff || continuedStoppedTurn ? confirmedTask : undefined;
+        // Explicit, ephemeral current-session capability. The recovery journal
+        // Zod-parses messages and creates new object identities, so an exact
+        // object WeakMap here would drop all normal live measurements.
+        const probe = receiptRef.probe;
+        const attachment = probe&&!transferredTask&&sessionScopeRef.current===sessionWorkspaceKey
+          ? attachLiveReplyRender(reply,probe,sessionRootScopeKey,controller.signal) : undefined;
+        if(attachment) {
+          attachedProbe=true;
+          lastRenderProbe.current=attachment.probe;
+          setLiveReplyAttachment(attachment);
+        }
         setChatMessages((current) => transferredTask
           ? mergeFreeChatTaskMessages(transferredTask, [...current, reply])
-          : [...current, reply]);
+          : [...current.filter(message=>message.id!==reply.id), reply]);
         if (handoff) {
           setShareResumeContext(false);
           setShareAgentMemory(false);
@@ -534,6 +631,22 @@ export function useCompanionChatSession({
         if (extractTaskClientError(error)?.code === "antigravity_auth_required") {
           notifyAntigravityStateChanged();
         }
+        const taskError = extractTaskClientError(error);
+        const unknownReceipt = taskError?.code === "task_observation_lost" || taskError?.code === "outcome_unknown" ||
+          (confirmedTask && ["running","ready"].includes(confirmedTask.status) && ["host_stopped","invalid_response","task_request_failed"].includes(taskError?.code ?? ""));
+        if (unknownReceipt) {
+          // Input already belongs to the submitted turn; do not remove it or
+          // return it as an editable retry. Reattach uses GET only.
+          const id = taskError?.taskId ?? kernelChatId.current;
+          const guidance = buildCompanionTaskGuidance(new FreeChatTaskError(
+            "原任务状态尚未核对，不会重复派送。","task_observation_lost",id),t);
+          if (guidance) setTaskGuidance(guidance);
+          setChatError("");
+          pendingChatRef.current = outgoing;
+          saveRecoveryField("pending", true);
+          queueMicrotask(() => taskBannerRef.current?.focus());
+          return false;
+        }
         if (a2ui) {
           // Never turn a failed form submission into a plain text retry, handoff or draft.
           setChatMessages(current => current.filter(item => item.id !== userMessage.id));
@@ -544,6 +657,17 @@ export function useCompanionChatSession({
         }
         const latestSnapshot = agent?.getSnapshot();
         const isStorageFailure = Boolean(latestSnapshot?.storageIssue || latestSnapshot?.error || error instanceof AgentStorageConflict || (error instanceof Error && /另一窗口/.test(error.message)));
+        if (isStorageFailure && kernelChatId.current) {
+          // A local persistence conflict is not cancellation of the Host
+          // operation. Keep the accepted receipt and visible user turn.
+          const guidance=buildCompanionTaskGuidance(new FreeChatTaskError("本地记录异常；原任务仍需核对。","task_observation_lost",kernelChatId.current),t);
+          if(guidance)setTaskGuidance(guidance);
+          setChatError("");
+          pendingChatRef.current=outgoing;
+          saveRecoveryField("pending",true);
+          queueMicrotask(()=>storageBannerRef.current?.focus());
+          return false;
+        }
         if (isStorageFailure) {
           setChatMessages((current) => current.filter((item) => item.id !== userMessage.id));
           if (!isolatedFollowUp || requestedAction) setChatDraft((current) => current || textToSend, requestedAction);
@@ -583,11 +707,13 @@ export function useCompanionChatSession({
         saveRecoveryField("pending", false);
         return false;
       } finally {
+        if (!attachedProbe) receiptRef.probe?.dispose();
         if (chatAbortRef.current === controller) {
           clearReading();
           const tools = liveExecutionRef.current?.toolCalls;
           if (kernelChatId.current && tools?.length) setStoppedRunTools({ taskId: kernelChatId.current, tools });
           chatAbortRef.current = null;
+          if (activeSubmissionRef.current === controller) activeSubmissionRef.current = null;
           agentTask.current = undefined;
 
           setLiveExecutionState(null);
@@ -595,46 +721,115 @@ export function useCompanionChatSession({
         }
       }
     },
-    [account, activeEffort, activeThreadId, investigation, appendExecutionEvent, liveExecutionRef, setLiveExecutionState, agent, agentSnapshot, agentStorageAlert, chatAttachments, chatAutoScrollRef, chatDraft, pendingAction, chatLoading, chatMessages, chatReferences, clearReading, clearTaskProgress, factBase, imageCapability, llmConfig, onOpenJobSearch, onReadingTask, onTaskProgress, readingChatAttachments, resume, resumeDoc, resumeView, routing, saveRecoveryField, selection, sendChat, sessionRootScopeKey, sessionWorkspaceKey, setChatAttachments, setChatDraft, setChatMessages, setChatReferences, setOpen, setTaskGuidance, shareAgentMemory, shareResumeContext, storageBannerRef, syncedTaskHistoryRef, t, taskBannerRef, taskRuntime, workflow],
+    [account, activeEffort, activeThreadId, activeSubmissionRef, interactiveUiMode, investigation, appendExecutionEvent, liveExecutionRef, setLiveExecutionState, agent, agentSnapshot, agentStorageAlert, chatAttachments, chatAutoScrollRef, chatDraft, pendingAction, chatLoading, chatMessages, chatReferences, clearReading, clearTaskProgress, factBase, imageCapability, initialPending, llmConfig, onOpenJobSearch, onReadingTask, onTaskProgress, readingChatAttachments, resume, resumeDoc, resumeView, routing, saveRecoveryField, selection, sendChat, sessionRootScopeKey, sessionWorkspaceKey, setChatAttachments, setChatDraft, setChatMessages, setChatReferences, setOpen, setTaskGuidance, shareAgentMemory, shareResumeContext, storageBannerRef, storageAndTasks.taskProgress, storageAndTasks.taskGuidance, storageAndTasks.taskRecoveryBusy, syncedTaskHistoryRef, t, taskBannerRef, taskRuntime, workflow],
   );
+
+  // Queue is intentionally local and manual: a visible running request is
+  // never rewritten, and a queued text cannot grant access to new sources.
+  let runtimeId = "";
+  try { runtimeId=careerRuntimeBinding(taskRuntime.runtime,taskRuntime.preferredRuntimeId).id; } catch { /* binding unavailable */ }
+  const plainFollowup = Boolean(runtimeId && !agentStorageAlert && !pendingAction && !readingChatAttachments && !chatAttachments.length && !chatReferences.length && !shareResumeContext && !shareAgentMemory && !investigation.selected.length && !chatMessages.some(m=>m.meta?.localInvestigation));
+  const queueParent = chatMessages.at(-1);
+  const queueProgress = storageAndTasks.taskProgress;
+  const queueRunning = queueParent?.role === "user" && queueParent.hostTaskId && queueProgress?.taskId === queueParent.hostTaskId && ["ready","running"].includes(queueProgress.status);
+  const canQueue = Boolean(followup.available && !followup.entry && !followup.busy && plainFollowup && queueRunning && chatDraft.trim());
+  const readyQueued=(entry:CompanionFollowup|undefined)=>Boolean(followup.available && plainFollowup && !chatLoading && !chatAbortRef.current && !initialPending && !storageAndTasks.taskRecoveryBusy && !storageAndTasks.recoveringReply && !storageAndTasks.taskGuidance && canSendCompanionFollowup(entry,chatMessages,runtimeId,queueProgress));
+  const canSendQueued = !followup.busy && readyQueued(followup.entry);
+  const queueCurrent=useRef({readyQueued,scope:sessionWorkspaceKey,chatDraft,handleSendChat});
+  queueCurrent.current={readyQueued,scope:sessionWorkspaceKey,chatDraft,handleSendChat};
+  const queueCurrentDraft=async()=>{
+    if(!canQueue || !queueParent?.hostTaskId)return false;
+    const lease=captureIdentityLease();
+    const text=chatDraft;let entry:CompanionFollowup;
+    try {entry=createCompanionFollowup({id:`companion-queued-${crypto.randomUUID()}`,text,taskId:queueParent.hostTaskId,parentMessageId:queueParent.id,runtimeId});}catch{return false;}
+    const saved=await followup.mutate(old=>old||queueCurrent.current.scope!==sessionWorkspaceKey||queueCurrent.current.chatDraft!==text?false:entry);
+    try {lease.assert();}catch{return false;}
+    if(saved&&sessionScopeRef.current===sessionWorkspaceKey){setChatDraft(current=>current===chatDraft?"":current);setChatNotice(t("引导已在本机排队；未发送给正在运行的模型。原回复完成后可确认发送。","Follow-up saved locally; not sent to the running model. Send after the current reply completes."));}
+    return saved;
+  };
+  const editQueued=async(text:string)=>{
+    const id=followup.entry?.id;if(!id||!text.trim()||text.length>32000)return false;
+    return followup.mutate(old=>old?.id===id&&old.state==="queued"?{...old,text}:false);
+  };
+  const cancelQueued=async()=>{
+    const id=followup.entry?.id;if(!id)return false;
+    const removed=await followup.mutate(old=>old?.id===id&&old.state==="queued"?undefined:false);
+    if(removed&&sessionScopeRef.current===sessionWorkspaceKey){
+      // Clear only the notice created by this local queue; preserve unrelated
+      // error, recovery or permission guidance.
+      setChatNotice(current=>current===t("引导已在本机排队；未发送给正在运行的模型。原回复完成后可确认发送。","Follow-up saved locally; not sent to the running model. Send after the current reply completes.")?"":current);
+    }
+    return removed;
+  };
+  const sendQueued=async()=>{
+    const entry=followup.entry;if(!canSendQueued||!entry)return false;
+    const lease=captureIdentityLease();
+    const claimed=await followup.mutate(old=>old?.id===entry.id&&old.state==="queued"&&old.text===entry.text&&queueCurrent.current.readyQueued(old)&&queueCurrent.current.scope===sessionWorkspaceKey?{...old,state:"dispatching"}:false);
+    if(!claimed)return false;
+    let confirmed=false,attempted=false;
+    try {
+      lease.assert();
+      if(sessionScopeRef.current===sessionWorkspaceKey&&queueCurrent.current.readyQueued(entry)){
+        attempted=true;confirmed=await queueCurrent.current.handleSendChat(entry.text,{queuedMessageId:entry.id});
+      }
+      lease.assert();
+    }catch{/* the attempt may have reached the Host; never automatically resend */}
+    if(sessionScopeRef.current!==sessionWorkspaceKey)return false;
+    await followup.mutate(old=>old?.id===entry.id&&old.state==="dispatching"?confirmed?undefined:{...old,state:attempted?"unconfirmed":"queued"}:false);
+    return confirmed;
+  };
+  const receivedFollowup=followup.entry&&hasCompanionFollowupReceipt(followup.entry,chatMessages)?followup.entry.id:undefined;
+  const mutateFollowup=followup.mutate;
+  useEffect(()=>{
+    if(receivedFollowup)void mutateFollowup(old=>old?.id===receivedFollowup&&old.state!=="queued"?undefined:false);
+  },[receivedFollowup,mutateFollowup]);
+  const followupQueue={entry:followup.entry,canQueue,canSend:canSendQueued,busy:followup.busy,queueCurrentDraft,edit:editQueued,cancel:cancelQueued,send:sendQueued};
 
   sendRefactorProxyRef.current = (prompt, requestedAction) => void handleSendChat(prompt, { authorizeResumeShare: true, requestedAction });
 
   const handleStartNewChat = useCallback(
     (preserveDraft = true, resumeSharing?: boolean) => {
       if (chatLoading || chatAbortRef.current) return;
-      agent?.archiveCompanionHistory();
-      syncedTaskHistoryRef.current = null;
-      const archived = archiveAndStartNewThread({
-        currentThreadId: activeThreadId,
-        scopeTag: "companion",
-        messages: chatMessages,
-        inputMessage: chatDraft,
-        pendingAction,
-        pendingReferences: chatReferences,
-        pendingAttachments: chatAttachments,
-        threads,
-        preserveDraft,
-        continueLastUserText: resumeSharing === true,
-        fallbackTitle: t("伴写对话", "Companion chat"),
-      });
-      if (onApplyThreadPatch) {
-        onApplyThreadPatch({
-          activeThreadId: archived.activeThreadId,
-          messages: archived.messages,
-          draft: archived.inputMessage,
-          pendingAction: undefined,
-          references: archived.pendingReferences,
-          attachments: archived.pendingAttachments,
-          threads: archived.threads,
-          pending: false,
-        });
+      const options = { preserveDraft, continueLastUserText: resumeSharing === true, fallbackTitle: t("伴写对话", "Companion chat") };
+      let nextDraft: string;
+      if (onCreateThread) {
+        const committed = onCreateThread(options);
+        if (!committed.ok) { setChatNotice(committed.message); return; }
+        nextDraft = committed.draft;
       } else {
-        setChatMessages(archived.messages);
-        setChatDraft(archived.inputMessage);
-        setChatReferences(archived.pendingReferences);
-        setChatAttachments(archived.pendingAttachments);
+        // Standalone hook consumers without a workspace journal retain the
+        // original local transition. The mounted product uses explicit rebase.
+        const archived = archiveAndStartNewThread({
+          currentThreadId: activeThreadId,
+          scopeTag: "companion",
+          messages: chatMessages,
+          inputMessage: chatDraft,
+          pendingAction,
+          pendingReferences: chatReferences,
+          pendingAttachments: chatAttachments,
+          threads,
+          ...options,
+        });
+        nextDraft = archived.inputMessage;
+        if (onApplyThreadPatch) {
+          onApplyThreadPatch({
+            activeThreadId: archived.activeThreadId,
+            messages: archived.messages,
+            draft: archived.inputMessage,
+            pendingAction: undefined,
+            references: archived.pendingReferences,
+            attachments: archived.pendingAttachments,
+            threads: archived.threads,
+            pending: false,
+          });
+        } else {
+          setChatMessages(archived.messages);
+          setChatDraft(archived.inputMessage);
+          setChatReferences(archived.pendingReferences);
+          setChatAttachments(archived.pendingAttachments);
+        }
       }
+      syncedTaskHistoryRef.current = null;
       setPostRunSummaries({});
       clearTaskProgress();
       setResumeShareRequestStates({});
@@ -643,14 +838,14 @@ export function useCompanionChatSession({
       workflow.resetWorkflowOverlays();
       proposalReview.reset();
       setShareResumeContext(resumeSharing === true);
-      setChatNotice(resumeSharing === true && archived.inputMessage.trim()
+      setChatNotice(resumeSharing === true && nextDraft.trim()
         ? t("已为本次简历授权开启新对话。请核对输入框里的请求后发送。", "Resume access is ready in a fresh chat. Review the request in the composer and send it.")
         : resumeSharing === false
           ? t("已撤销简历授权并开启干净新对话（含简历记录的原会话已保留在上方「会话」中）。", "Resume access revoked in a fresh chat (the earlier resume-shared thread is archived in Threads).")
           : t("已开启新对话（旧记录保留在上方「会话」及共识历史中；拥有独立干净上下文与会话护栏，草稿保留）。", "Started a new chat (previous thread archived in Threads & History; clean context & fresh session guard, draft kept)."));
       queueMicrotask(() => chatComposerRef.current?.focus());
     },
-    [activeThreadId, agent, chatAttachments, chatComposerRef, chatDraft, pendingAction, chatLoading, chatMessages, chatReferences, clearTaskProgress, onApplyThreadPatch, proposalReview, setChatAttachments, setChatDraft, setChatMessages, setChatReferences, setTaskGuidance, syncedTaskHistoryRef, t, threads, workflow],
+    [activeThreadId, chatAttachments, chatComposerRef, chatDraft, pendingAction, chatLoading, chatMessages, chatReferences, clearTaskProgress, onApplyThreadPatch, onCreateThread, proposalReview, setChatAttachments, setChatDraft, setChatMessages, setChatReferences, setTaskGuidance, syncedTaskHistoryRef, t, threads, workflow],
   );
 
   const handleToggleResumeSharing = () => {
@@ -735,10 +930,15 @@ export function useCompanionChatSession({
     sessionWorkspaceKey, storageAndTasks.recoveringReply, storageAndTasks.taskRecoveryBusy, syncedTaskHistoryRef, t, threads, workflow, workspaceKey]);
 
   const handleSelectThread = useCallback(
-    (threadId: string) => {
+    (threadId: string, accountThread?:ChatThreadSnapshot) => {
       if (chatLoading || chatAbortRef.current || readingChatAttachments ||
-          storageAndTasks.taskRecoveryBusy || storageAndTasks.recoveringReply) return;
-      const next = selectArchivedThread({
+          storageAndTasks.taskRecoveryBusy || storageAndTasks.recoveringReply) return false;
+      if(accountThread){
+        if(!onOpenAccountThread||accountThread.id!==threadId)return false;
+        const imported=onOpenAccountThread(accountThread);
+        if(!imported.ok){setChatNotice(imported.message);return false;}
+      }
+      const next = accountThread ? undefined : selectArchivedThread({
         targetThreadId: threadId,
         currentThreadId: activeThreadId,
         scopeTag: "companion",
@@ -750,7 +950,7 @@ export function useCompanionChatSession({
         threads,
         fallbackTitle: t("伴写对话", "Companion chat"),
       });
-      if (!next) return;
+      if (!next&&!accountThread) return false;
       workflow.resetWorkflowOverlays();
       workflow.setMountedProjects([]);
       proposalReview.reset();
@@ -759,7 +959,7 @@ export function useCompanionChatSession({
       setSubmittedClarifications({});
       clearTaskProgress();
       syncedTaskHistoryRef.current = null;
-      if (onApplyThreadPatch) {
+      if (next&&onApplyThreadPatch) {
         onApplyThreadPatch({
           activeThreadId: next.activeThreadId,
           messages: next.messages,
@@ -770,7 +970,7 @@ export function useCompanionChatSession({
           threads: next.threads,
           pending: false,
         });
-      } else {
+      } else if(next) {
         setChatMessages(next.messages);
         setChatDraft(next.inputMessage, next.pendingAction);
         setChatReferences(next.pendingReferences);
@@ -782,9 +982,10 @@ export function useCompanionChatSession({
       setChatError("");
       setChatNotice("");
       queueMicrotask(() => chatComposerRef.current?.focus());
+      return true;
     },
     [activeThreadId, chatAttachments, chatComposerRef, chatDraft, pendingAction, chatLoading, chatMessages, chatReferences,
-      clearTaskProgress, onApplyThreadPatch, proposalReview, readingChatAttachments, setChatAttachments, setChatDraft,
+      clearTaskProgress, onApplyThreadPatch, onOpenAccountThread, proposalReview, readingChatAttachments, setChatAttachments, setChatDraft,
       setChatMessages, setChatReferences, setTaskGuidance, storageAndTasks.recoveringReply, storageAndTasks.taskRecoveryBusy,
       syncedTaskHistoryRef, t, threads, workflow],
   );
@@ -803,17 +1004,40 @@ export function useCompanionChatSession({
     if (!controller) return;
     chatAbortRef.current = null;
     controller.abort();
+    if (activeSubmissionRef.current === controller) activeSubmissionRef.current = null;
     clearReading();
     const tools = liveExecutionRef.current?.toolCalls;
     if (kernelChatId.current && tools?.length) setStoppedRunTools({ taskId: kernelChatId.current, tools });
-    if (kernelChatId.current) void pauseAgentChatTask(kernelChatId.current).then(task => {
-      if (task && !chatAbortRef.current) onTaskProgress(freeChatAgUiProjection(task));
-    }).catch((err) => setChatNotice(err instanceof Error ? err.message : "停止结果尚未确认，请读取任务。"));
+    const submittedTaskId = kernelChatId.current;
+    if (submittedTaskId) {
+      const guidance = buildCompanionTaskGuidance(new FreeChatTaskError(
+        "正在核对原任务暂停回执。","task_observation_lost",submittedTaskId),t);
+      if (guidance) setTaskGuidance(guidance);
+      setChatNotice(t("正在请求暂停原任务，尚未确认。","Pause requested; awaiting Host confirmation."));
+      void pauseAgentChatTask(submittedTaskId).then(task => {
+        if (chatAbortRef.current || kernelChatId.current !== submittedTaskId || sessionScopeRef.current!==sessionWorkspaceKey) return;
+        onTaskProgress(freeChatAgUiProjection(task));
+        if (!["running","ready"].includes(task.status)) {
+          pendingChatRef.current = null;
+          saveRecoveryField("pending",false);
+          if(task.status==="paused")syncedTaskHistoryRef.current={taskId:task.id,messages:mapFreeChatTaskMessages(task,true,task.reply?.id)};
+          const next = buildCompanionTaskGuidance(new FreeChatTaskError(
+            task.error ?? "原任务已停止。", task.status === "paused" ? "chat_turn_paused" : task.error ?? "outcome_unknown", submittedTaskId),t);
+          if (next) setTaskGuidance(next);
+          setChatNotice(task.status === "paused"
+            ? t("Host已确认暂停，问题和原记录保留。","Host confirmed pause; original input and record retained.")
+            : t("Host返回新的终态，请同步原对话核对结果。","Host returned a terminal state. Sync the saved thread to inspect the result."));
+        }
+      }).catch(() => { if(sessionScopeRef.current===sessionWorkspaceKey && kernelChatId.current===submittedTaskId)
+        setChatNotice(t("暂停结果尚未确认，请同步原任务，未重复派送。","Pause has not been confirmed. Sync the saved task; nothing was re-dispatched.")); });
+    }
     if (agent && agentTask.current) void agent.stop(agentTask.current);
     const pending = pendingChatRef.current;
-    pendingChatRef.current = null;
-    saveRecoveryField("pending", false);
-    if (pending) {
+    if (!submittedTaskId) {
+      pendingChatRef.current = null;
+      saveRecoveryField("pending", false);
+    }
+    if (pending && !submittedTaskId) {
       setChatMessages((current) => current.filter((message) => message.id !== pending.id));
       if (!pending.a2ui) {
         if (!pending.interviewBriefing) setChatDraft((current) => current || pending.content, pending.requestedAction);
@@ -821,7 +1045,7 @@ export function useCompanionChatSession({
       }
     }
     setChatError("");
-    setChatNotice(pending?.a2ui
+    if (!submittedTaskId) setChatNotice(pending?.a2ui
       ? t("已停止，请核对原任务的交互结果。", "Stopped. Check the result on the original task.")
       : pending?.interviewBriefing
       ? t("已停止。可从原策略画布修改需求后重试。", "Stopped. Reopen the original strategy canvas to edit your request and try again.")
@@ -830,7 +1054,7 @@ export function useCompanionChatSession({
     setLiveExecutionState(null);
     setChatLoading(false);
     queueMicrotask(() => chatComposerRef.current?.focus());
-  }, [agent, chatComposerRef, clearReading, liveExecutionRef, onTaskProgress, saveRecoveryField, setLiveExecutionState, setChatDraft, setChatMessages, setChatReferences, t]);
+  }, [agent, activeSubmissionRef, chatComposerRef, clearReading, liveExecutionRef, onTaskProgress, saveRecoveryField, setLiveExecutionState, setChatDraft, setChatMessages, setChatReferences, setTaskGuidance, sessionWorkspaceKey, syncedTaskHistoryRef, t]);
 
   const handleAddChatImages = useCallback(
     async (files: File[]) => {
@@ -892,11 +1116,13 @@ export function useCompanionChatSession({
     proposalReview,
     handleCopyAction,
     handleSendChat,
+    followupQueue,
     handleStartNewChat,
     handleToggleResumeSharing,
     handleSelectThread,
     handleDeleteThread,
     sessionRootScopeKey,
+    liveReplyAttachment:storageAndTasks.recoveringReply||storageAndTasks.taskRecoveryBusy||liveReplyAttachment?.scope!==sessionRootScopeKey?undefined:liveReplyAttachment,
     handleStopChat,
     handleAddChatImages,
     finishReplyTyping,
