@@ -1,8 +1,23 @@
 import { z } from "zod";
+import hash from "hash.js";
 import {
-  MAX_REPLY_BLOCK_STATES, ReplyBlockIdSchema, ReplyBlockInteractionStateSchema,
+  MAX_REPLY_BLOCK_STATES, ReplyBlockIdSchema, ReplyBlockInteractionStateSchema, deriveReplyBlockId,
+  type ReplyUiBlock,
   type ReplyBlockInteractionState,
 } from "./reply-document.js";
+
+const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const committedBlockSchema = z.object({
+  index: z.number().int().min(0).max(5),
+  blockId: ReplyBlockIdSchema,
+  digest: digestSchema,
+  program: z.object({artifactId: ReplyBlockIdSchema, revision:z.number().int().positive(),codeHash:digestSchema,
+    candidateDigest:digestSchema.optional()}).strict().optional(),
+}).strict();
+const committedManifestSchema = z.object({
+  documentDigest: digestSchema,
+  blocks: z.array(committedBlockSchema).max(6),
+}).strict();
 
 /** Only an identity receipt for the authorized durable task snapshot, never document contents. */
 export const ReplyPresentationReceiptSchema = z.object({
@@ -14,8 +29,49 @@ export const ReplyPresentationReceiptSchema = z.object({
   documentRevision: z.number().int().positive(),
   sequence: z.number().int().nonnegative(),
   blockCount: z.number().int().nonnegative().max(128),
-}).strict();
+  // Optional for wire compatibility with older hosts. New committed snapshots
+  // provide this manifest, never their uncommitted content.
+  manifest: committedManifestSchema.optional(),
+}).strict().refine(receipt => !receipt.manifest ||
+  receipt.manifest.blocks.length === receipt.blockCount &&
+  receipt.manifest.blocks.every((block, i) =>
+    block.index === i && block.blockId === deriveReplyBlockId(receipt.replyId, i, "structured")));
 export type ReplyPresentationReceipt = z.infer<typeof ReplyPresentationReceiptSchema>;
+
+type DocumentIdentity = { id: string; role: string; content: string; blocks?: readonly ReplyUiBlock[]; documentOrder?: unknown; documentFailure?: unknown };
+function canonical(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  const record = value as Record<string, unknown>;
+  return "{" + Object.keys(record).filter(key => record[key] !== undefined).sort()
+    .map(key => JSON.stringify(key) + ":" + canonical(record[key])).join(",") + "}";
+}
+function digest(value: unknown): string { return hash.sha256().update(canonical(value)).digest("hex"); }
+
+/** Content is read exclusively from the already authorized task snapshot. A
+ * digest binds exact content and identity; it is not a proof of permissions. */
+export function committedReplyManifest(taskId: string, turn: number, reply: DocumentIdentity) {
+  const blocks = (reply.blocks ?? []).map((block, index) => {
+    const blockId = deriveReplyBlockId(reply.id, index, "structured");
+    return { index, blockId, digest: digest(["reply-block-v1", taskId, turn, reply.id, blockId, block]),
+      ...(block.kind==="program"?{program:{artifactId:block.artifact.artifactId,revision:block.artifact.revision,codeHash:block.artifact.codeHash,
+        ...(block.artifact.modelDraftDigest?{candidateDigest:block.artifact.modelDraftDigest}:{})}}:{}) };
+  });
+  const documentDigest = digest(["reply-document-v1", taskId, turn, reply.id, reply.role, reply.content,
+    blocks, reply.documentOrder ?? null, reply.documentFailure ?? null]);
+  return committedManifestSchema.parse({ documentDigest, blocks });
+}
+
+export function matchesCommittedReplyManifest(receipt: ReplyPresentationReceipt, taskId: string, turn: number, reply: DocumentIdentity): boolean {
+  if (!receipt.manifest || reply.role !== "assistant" || receipt.replyId !== reply.id || receipt.documentRevision !== turn
+    || receipt.blockCount !== (reply.blocks?.length ?? 0)) return false;
+  const actual = committedReplyManifest(taskId, turn, reply);
+  return actual.documentDigest === receipt.manifest.documentDigest
+    && actual.blocks.every((block, index) => block.digest === receipt.manifest!.blocks[index]?.digest
+      && block.blockId === receipt.manifest!.blocks[index]?.blockId
+      && canonical(block.program) === canonical(receipt.manifest!.blocks[index]?.program));
+}
+
 
 const entrySchema = z.object({
   documentRevision: z.number().int().positive(),

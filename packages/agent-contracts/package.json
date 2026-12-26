@@ -18,6 +18,16 @@
       "import": "./src/career-studio.ts",
       "default": "./dist/career-studio.js"
     },
+    "./program-ui-worker": {
+      "types": "./src/program-ui-worker-entry.ts",
+      "import": "./src/program-ui-worker-entry.ts",
+      "default": "./dist/program-ui-worker-entry.js"
+    },
+    "./interactive-ui-worker": {
+      "types": "./src/interactive-ui-worker-entry.ts",
+      "import": "./src/interactive-ui-worker-entry.ts",
+      "default": "./dist/interactive-ui-worker-entry.js"
+    },
     "./social-login": {
       "types": "./src/social-login.ts",
       "import": "./src/social-login.ts",

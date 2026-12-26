@@ -16,7 +16,7 @@ import {
 } from "./antigravity-acp.js";
 
 import {
-  NativeRuntimeModelSchema,
+  NativeRuntimeModelSchema, NativeLocalRuntimeSchema, type NativeLocalRuntime,
   type NativeRuntimeModel,
 } from "./multi-account-hub.js";
 import {
@@ -63,12 +63,17 @@ export const CareerRuntimeBindingSchema = z.object({
 export type CareerRuntimeBinding = z.infer<typeof CareerRuntimeBindingSchema>;
 export type PublicRuntime =
   | { kind: "model"; modelSettings: { provider?: string; model: string; baseUrl?: string } }
+  | NativeLocalRuntime
   | { kind: "native"; runtimeId: string; model?: NativeRuntimeModel; effort?: AntigravityEffortLevel }
   | { kind: "chatgpt"; profileId: string; model: string; effort?: AntigravityEffortLevel }
   | { kind: "antigravity"; profileId?: AntigravityProfileId; model: string; effort?: AntigravityEffortLevel; permissionMode?: AntigravityPermissionMode }
   | { kind: "unified"; expectedRevision: number };
 /** Display/consent identity only. Host must separately pin actual endpoint/account/auth generation. Local CLI does not mean local inference. */
 export function careerRuntimeBinding(runtime: PublicRuntime, preferredRuntimeId?: string): CareerRuntimeBinding {
+  if(runtime.kind==="native-local"){
+    const selected=NativeLocalRuntimeSchema.parse(runtime);
+    return {id:`native-local:${selected.executorId}:${selected.model}`.slice(0,300),label:`${selected.executorId} · ${selected.model}（本地）`.slice(0,300),location:"unknown",model:selected.model};
+  }
   if (runtime.kind === "native") {
     const model = runtime.model !== undefined ? NativeRuntimeModelSchema.parse(runtime.model) : undefined;
     const effort = runtime.effort !== undefined ? AntigravityEffortLevelSchema.parse(runtime.effort) : undefined;
@@ -338,6 +343,64 @@ export const CareerPublicToolInvocationSchema = z.discriminatedUnion("name", [
 ]);
 export type CareerPublicToolInvocation = z.infer<typeof CareerPublicToolInvocationSchema>;
 
+/** Actual monotonic wall intervals measured at validation call sites. A
+ * sync_wall interval does not await I/O, but may include GC/preemption; an
+ * async_probe_wall interval includes sandbox setup/wait as well as execution. */
+export const ConversationValidationStageSchema = z.enum([
+  "wire_parse", "source_binding", "text_patch_anchor", "program_probe",
+  "partial_document", "draft_normalize", "document_candidate", "document_order",
+  "reply_schema", "intent_decision", "resume_read_validation", "delivery_verify",
+  "delivery_draft", "delivery_plan", "free_chat_wire", "resume_scope",
+  "authority_scope", "presentation_semantics", "business_contract", "chat_cards",
+]);
+export type ConversationValidationStage = z.infer<typeof ConversationValidationStageSchema>;
+export const ConversationValidationStageTimingSchema = z.strictObject({
+  stage: ConversationValidationStageSchema,
+  elapsedMs: z.number().nonnegative(),
+  basis: z.enum(["sync_wall", "async_probe_wall"]),
+  outcome: z.enum(["returned", "threw"]),
+});
+export type ConversationValidationStageTiming = z.infer<typeof ConversationValidationStageTimingSchema>;
+
+/** One speculative program probe on the same monotonic clock as the
+ * reasoner invocation. These spans overlap model wall time and MUST NOT
+ * be summed into ordinary post-return validation totals. */
+export const ProgramCandidateTimingSchema = z.strictObject({
+  basis: z.literal("monotonic_reasoner_interval_v1"),
+  disposition: z.enum(["reused", "rejected", "discarded"]),
+  probeStartedMs: z.number().finite().nonnegative(),
+  probeFinishedMs: z.number().finite().nonnegative(),
+  reasonerReturnedMs: z.number().finite().nonnegative(),
+  finalTakeWaitMs: z.number().finite().nonnegative().optional(),
+}).refine(t => t.probeFinishedMs >= t.probeStartedMs
+  && (t.disposition === "discarded" ? t.finalTakeWaitMs === undefined : t.finalTakeWaitMs !== undefined));
+export type ProgramCandidateTiming = z.infer<typeof ProgramCandidateTimingSchema>;
+
+/** Safe local CLI process/CONNECT observations. A tunnel is not a provider result. */
+export const NativeCliFailureReceiptSchema = z.strictObject({
+  version: z.literal(1),
+  executorId: z.enum(["opencode","codex","claude-code","gemini-cli"]),
+  reason: z.enum(["timeout", "cancelled"]),
+  progress: z.enum(["none","session_initialized","step_started","provider_stream_started","assistant_frame","reasoning_frame","text_frame","answer_fragment","terminal_frame"]),
+  localProcessClose: z.enum(["observed", "unknown"]),
+  localExitSignal: z.enum(["sigterm", "sigkill", "other", "none", "unknown"]),
+  stdoutObserved: z.boolean().nullable(),
+  remoteTermination: z.literal("unknown"),
+  retryable: z.literal(false),
+  timeoutKind: z.enum(["hard_deadline", "no_observed_progress"]).optional(),
+  proxyConnect: z.enum(["no_connect_observed", "connect_requested", "tunnel_established", "blocked_non_public", "connection_failed"]).optional(),
+});
+export type NativeCliFailureReceipt = z.infer<typeof NativeCliFailureReceiptSchema>;
+/** Finite decoder diagnosis, not a transcript or provider response. */
+export const NativeCliProtocolIssueReceiptSchema=z.strictObject({
+  version:z.literal(1),executorId:z.literal("claude-code"),
+  stage:z.enum(["invalid_json","postterminal","invalid_session","startup_metadata","duplicate_init","init_tools","init_mcp","init_plugins","preinit_event","rate_limit_metadata","stream_event","stream_envelope","stream_payload","stream_replay","stream_sequence","stream_message_id","assistant_content","user_result","system_subtype","final_result","unknown_event","missing_initialization","missing_terminal","empty_answer"]),
+  eventType:z.enum(["system","assistant","user","result","rate_limit_event","stream_event","unknown","none"]),
+  systemSubtype:z.enum(["init","ui_invalidate","thinking_tokens","status","compact_boundary","unknown","none"]),
+});
+export type NativeCliProtocolIssueReceipt=z.infer<typeof NativeCliProtocolIssueReceiptSchema>;
+
+
 /** Public telemetry plus owner-visible digests. Prompts, credentials and replay state stay on the host. */
 export const CareerTaskEventTraceSchema = z.object({
   publicTool: CareerPublicToolInvocationSchema.optional(),
@@ -345,6 +408,11 @@ export const CareerTaskEventTraceSchema = z.object({
   memory: CareerTraceMemoryRecallSchema.optional(),
   compaction: CareerTraceCompactionSchema.optional(),
   localTiming: LocalInferenceTimingSchema.optional(),
+  nativeFailure: NativeCliFailureReceiptSchema.optional(),
+  nativeProtocolIssue: NativeCliProtocolIssueReceiptSchema.optional(),
+  validationStages: z.array(ConversationValidationStageTimingSchema).max(24).optional(),
+  programCandidateTiming: ProgramCandidateTimingSchema.optional(),
+  validationOutcome: z.enum(["accepted", "rejected", "partial"]).optional(),
   generation: traceCount,
   turn: traceSequence.optional(),
   parentSequence: traceSequence.optional(),

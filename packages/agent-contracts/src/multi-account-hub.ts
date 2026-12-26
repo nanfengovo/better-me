@@ -71,6 +71,16 @@ export const NativeRuntimeSchema = z.object({
 }).strict();
 export type NativeRuntime = z.infer<typeof NativeRuntimeSchema>;
 export type NativeRuntimeInput = z.input<typeof NativeRuntimeSchema>;
+/** Explicit ephemeral local inference, separate from all saved account slots. */
+export const NativeLocalModelSchema=NativeRuntimeModelSchema.refine(value=>value.includes(":")&&!value.includes("..")&&!value.startsWith("/")&&!value.endsWith(":")&&!/(?:-cloud|:cloud)(?:$|[:/])/i.test(value));
+export const NativeLocalExecutorSchema=z.union([NativeProviderIdSchema,z.literal("os-agent")]);
+export type NativeLocalExecutor=z.infer<typeof NativeLocalExecutorSchema>;
+export const NativeLocalRuntimeSchema=z.object({kind:z.literal("native-local"),executorId:NativeLocalExecutorSchema,leaseId:z.uuid(),model:NativeLocalModelSchema}).strict();
+export type NativeLocalRuntime=z.infer<typeof NativeLocalRuntimeSchema>;
+export const NativeLocalStartSchema=z.object({model:NativeLocalModelSchema,expectedDigest:z.string().regex(/^[a-f0-9]{64}$/i),consent:z.literal(true)}).strict();
+export const NativeLocalLeaseSchema=z.object({id:z.uuid(),model:NativeLocalModelSchema,expiresAt:z.number().int().nonnegative()}).strict();
+export const NativeLocalStatusSchema=z.object({available:z.boolean(),models:z.array(z.object({model:NativeLocalModelSchema,digest:z.string().regex(/^[a-f0-9]{64}$/i)}).strict()).max(2000),lease:NativeLocalLeaseSchema.optional()}).strict();
+
 
 export const NativeAuthorizationModeSchema = z.enum(["native", "api-key"]);
 export type NativeAuthorizationMode = z.infer<typeof NativeAuthorizationModeSchema>;
@@ -95,6 +105,7 @@ export const NativeAccountProfileSchema = z.object({
   authorizationMode: NativeAuthorizationModeSchema.optional(),
   status: NativeAccountProfileStatusSchema,
   model: z.string().max(120).optional(),
+  effortMode: z.literal("provider-default").optional(),
   verifiedAt: z.string().max(80).optional(),
   rateLimitedAt: z.string().max(80).optional(),
   lastError: z.string().max(500).optional(),

@@ -1,5 +1,6 @@
 import { ReplyDocumentOrderSchema, ReplyDocumentFailureSchema } from "./reply-document-order.js";
 import { ReplyDocumentBlocksSchema } from "./reply-document.js";
+import { InteractiveUiModeSchema } from "./ui-catalog-registry.js";
 import { A2uiCardSchema, A2uiSubmissionSchema, validA2uiSubmission } from "./a2ui.js";
 import { z } from "zod";
 import { InterviewBriefingRefSchema } from "./interview-scripts.js";
@@ -304,6 +305,8 @@ export const ChatMessageSchema = z.object({
   interviewBriefing: InterviewBriefingRefSchema.optional(),
   // An output requested by a trusted UI affordance is a constraint, never a grant.
   requestedAction: AgentActionTypeSchema.optional(),
+  // Optional user UI preference selected in the composer ("auto" | "interactive" | "text").
+  uiMode: InteractiveUiModeSchema.optional(),
   a2ui: A2uiSubmissionSchema.optional(),
   actions:z.array(AgentActionCardSchema).optional(), blocks:ReplyDocumentBlocksSchema.optional(),documentOrder:ReplyDocumentOrderSchema.optional(),documentFailure:ReplyDocumentFailureSchema.optional(), meta:AgentMessageMetaSchema.optional(), createdAt:z.string().optional(),
 });
@@ -345,6 +348,7 @@ export function validChatMaterial(value:{messages:ChatMessage[];context?:AgentCh
   for (const [index, message] of value.messages.entries()) {
     if (message.a2ui && (message.role !== "user" || message.content !== "A2UI" || !validA2uiSubmission(value.messages[index - 1], message.a2ui))) return false;
     if (message.requestedAction && message.role !== "user") return false;
+    if (message.uiMode && message.role !== "user") return false;
     if (message.references?.some(reference => reference.type === "assistant_text"
       && (message.role !== "user" || !priorReplies.has(reference.messageId)))) return false;
     if (message.interviewBriefing) {

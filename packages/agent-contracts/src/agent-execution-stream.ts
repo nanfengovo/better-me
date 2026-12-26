@@ -1,6 +1,9 @@
 import { LocalInferenceTimingSchema, LocalChatBudgetReceiptSchema, ResumeReadingProgressSchema } from "./local-chat-context.js";
 import { ChatSkillIdsSchema } from "./chat-skills.js";
 import { z } from "zod";
+import { BMUI_GRAMMAR_VERSION, BMUI_CATALOG_VERSION } from "./bmui-author-stream.js";
+import { ProgramUiOutputSchema } from "./program-ui.js";
+import { OfflineHtmlPreviewReadIdentitySchema } from "./offline-html-app.js";
 
 /**
  * Provider-agnostic live Agent Execution Stream & Post-Run Summary contracts.
@@ -79,12 +82,26 @@ export type AgentPlanEntry = z.infer<typeof AgentPlanEntrySchema>;
 
 export const AgentExecutionEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
 
+/** First nonempty observations after the adapter created its recorder. This
+ * includes SDK/adapter processing before the callback; never call it provider
+ * socket TTFT, visibility/paint or provider thinking duration. */
+export const AgentFragmentTimingSchema = z.strictObject({
+  recorderStartedAt: z.string().datetime(),
+  recorderElapsedMs: z.number().nonnegative(),
+  firstObservedFragmentMs: z.number().nonnegative().optional(),
+  firstObservedTextMs: z.number().nonnegative().optional(),
+  firstObservedProvisionalProseMs: z.number().nonnegative().optional(),
+  firstObservedReplyWireMs: z.number().nonnegative().optional(),
+  firstObservedThoughtMs: z.number().nonnegative().optional(),
+});
+export type AgentFragmentTiming = z.infer<typeof AgentFragmentTimingSchema>;
 export const AgentExecutionSummarySchema = z.object({
   providerLabel: z.string().max(200).optional(),
   model: z.string().max(200).optional(),
   effort: AgentExecutionEffortSchema.optional(),
   durationMs: z.number().nonnegative().optional(),
   thoughtDurationMs: z.number().nonnegative().optional(),
+  fragmentTiming: AgentFragmentTimingSchema.optional(),
   thoughtSummary: z.string().max(500).optional(),
   thoughtPreview: z.string().max(4000).optional(),
   thoughtTokens: z.number().int().nonnegative().optional(),
@@ -186,6 +203,26 @@ const eventEnvelope = {
   taskId: z.string().min(1).max(120).optional(),
 };
 
+/** Volatile static author preview, never an executable program or a final
+ * presentation manifest. Metadata-only replay does not confer readiness. */
+export const BmuiStaticPreviewFieldsSchema=z.object({
+  turnRevision:z.number().int().positive(),
+  attemptId:z.string().uuid(),
+  responseId:z.string().uuid(),
+  surfaceId:z.string().uuid(),
+  grammarVersion:z.literal(BMUI_GRAMMAR_VERSION),
+  catalogVersion:z.literal(BMUI_CATALOG_VERSION),
+  unitId:z.string().regex(/^unit-(?:[1-9]|1[0-6])$/u),
+  unitRevision:z.number().int().min(1).max(1024),
+  status:z.enum(["declared","preview","sealed","degraded","revoked"]),
+  projection:ProgramUiOutputSchema.refine(output=>output.state===null&&output.draw.length===0&&
+    output.view.nodes.every(node=>["stack","grid","text","metric"].includes(node.kind))).optional(),
+  projectionDigest:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  reason:z.enum(["syntax","unknown_tag","invalid_prop","duplicate_key","tree_budget","invalid_projection",
+    "truncated","logic_not_supported","stream_budget","superseded","lease_invalid","model_finished","task_finished","final_mismatch","provider_error"]).optional(),
+}).strict();
+export type BmuiStaticPreviewFields=z.infer<typeof BmuiStaticPreviewFieldsSchema>;
+
 export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
   z.object({
     ...eventEnvelope,
@@ -244,8 +281,40 @@ export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...eventEnvelope,
+    type: z.literal("reply_block_progress"),
+    attemptId: z.string().regex(/^[a-f0-9-]{36}$/),
+    blockIndex: z.number().int().min(0).max(5),
+    status: z.enum(["declared","ready","degraded","awaiting_commit"]),
+    // Only the live projection contains content; durable journal stores metadata.
+    code: z.string().max(32768).optional(),
+    programCandidateDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    programRegionCount: z.number().int().min(1).max(4).optional(),
+  }).strict().refine(event=>(!event.programCandidateDigest || event.status==="awaiting_commit" && event.code===undefined)
+    &&(event.programRegionCount===undefined||event.blockIndex===0&&event.status==="awaiting_commit"&&!!event.programCandidateDigest)),
+  z.object({
+    ...eventEnvelope,
+    taskId:z.string().min(1).max(120),
+    type:z.literal("bmui_static_preview"),
+    ...BmuiStaticPreviewFieldsSchema.shape,
+  }).strict().refine(event=>{
+    const projected=event.status==="preview"||event.status==="sealed";
+    const invalid=event.status==="degraded"||event.status==="revoked";
+    return (projected?!!event.projectionDigest:!event.projectionDigest&&!event.projection)&&
+      (invalid?!!event.reason:!event.reason);
+  }),
+  // Volatile author readiness, never contains the projection/source. Other
+  // sessions receive redacted metadata for cursor continuity only.
+  z.object({
+    ...eventEnvelope,
+    type:z.literal("offline_html_preview"),
+    status:z.enum(["ready","revoked"]),
+    identity:OfflineHtmlPreviewReadIdentitySchema.optional(),
+  }).strict().refine(event=>!event.identity||event.status==="ready"&&event.identity.taskId===event.taskId),
+  z.object({
+    ...eventEnvelope,
     type: z.literal("model_finished"),
     ok: z.boolean(),
+    fragmentTiming: AgentFragmentTimingSchema.optional(),
   }).strict(),
   z.object({
     ...eventEnvelope,
@@ -256,6 +325,7 @@ export const AgentExecutionEventSchema = z.discriminatedUnion("type", [
   z.object({
     ...eventEnvelope,
     type: z.literal("error"),
+    fragmentTiming: AgentFragmentTimingSchema.optional(),
     code: z.string().min(1).max(160),
     message: z.string().min(1).max(1000),
     retryable: z.boolean().optional(),

@@ -1,4 +1,13 @@
+import { compositionStepperFields, projectCompositionStepper } from "./reply-composition-stepper.js";
+export { projectCompositionStepper, type CompositionStepperProjection } from "./reply-composition-stepper.js";
+import { TextReviewBlockSchema } from "./text-review.js";
+import { compositionEditorFields, compositionTextInsertFields, compositionTextResetFields, compositionTextCheckFields, compositionDraftButtonFields, compositionEditorLimit, MAX_COMPOSITION_EDITORS, hasCompositionTextEditor, compositionTextResetTargets } from "./reply-composition-text.js";
+export { compositionEditorLimit, MAX_COMPOSITION_EDITOR_LENGTH, MAX_COMPOSITION_EDITORS, hasCompositionTextEditor, compositionTextResetTargets, applyCompositionTextInsert, applyCompositionTextReset, applyCompositionTextResetGroup, evaluateCompositionTextChecks, buildCompositionDraftPrompt } from "./reply-composition-text.js";
 import { z } from "zod";
+import { ProgramUiBlockSchema, ProgramUiModelDraftSchema } from "./program-ui.js";
+import { CompositionToneSchema, compositionLayoutFields, compositionSceneFields, compositionLocalButtonFields,
+  compositionSceneFormulas, compositionLocalReferences, projectCompositionScene, checkCompositionSceneRelations, MAX_BOUND_PATH_COORDINATES } from "./reply-composition-primitives.js";
+export { checkCompositionSceneRelations, projectCompositionScene, applyCompositionLocalButton, isSafeCompositionPath, compositionSceneFormulas, compositionLocalReferences, type CompositionSceneProjection, type ProjectedCompositionShape } from "./reply-composition-primitives.js";
 
 /**
  * Versioned declarative presentation contract (`ReplyDocument v1.0`).
@@ -30,7 +39,7 @@ export type ReplyBlockId = z.infer<typeof ReplyBlockIdSchema>;
 
 const RESERVED_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const REPLY_UI_FENCE_LANGS = new Set(["bm-ui", "betterme-ui", "reply-ui"]);
-const SAFE_FORMULA_FUNCS = new Set(["min", "max", "round", "floor", "ceil", "abs", "clamp", "gt", "gte", "eq", "choose"]);
+const SAFE_FORMULA_FUNCS = new Set(["min", "max", "round", "floor", "ceil", "abs", "sin", "cos", "sqrt", "clamp", "gt", "gte", "eq", "choose"]);
 const SAFE_VAR_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,47}$/;
 
 const textEncoder = new TextEncoder();
@@ -247,6 +256,9 @@ export function validateSafeFormula(
           case "floor":
           case "ceil":
           case "abs":
+          case "sin":
+          case "cos":
+          case "sqrt":
             if (argCount !== 1) return `${tok.value} requires 1 argument`;
             break;
           case "gt":
@@ -422,6 +434,15 @@ function evaluateFormulaTokens(tokens:readonly Token[],vars:Readonly<Record<stri
           case "abs":
             if (args.length !== 1) return null;
             out = Math.abs(args[0]!);
+            break;
+          case "sin":
+          case "cos":
+          case "sqrt":
+            if (args.length !== 1) return null;
+            // Angles use radians. Invalid real roots fail closed; the
+            // existing lazy choose branch may guard an inactive domain.
+            if (tok.value === "sqrt" && args[0]! < 0) return null;
+            out = tok.value === "sin" ? Math.sin(args[0]!) : tok.value === "cos" ? Math.cos(args[0]!) : Math.sqrt(args[0]!);
             break;
           case "gt":
           case "gte":
@@ -672,6 +693,8 @@ const SimulationShape = z.discriminatedUnion("kind", [
 export const SimulationBlockSchema = z.object({
   ...blockMetaShape, kind: z.literal("simulation"),
   steps: z.number().int().min(2).max(80),
+  // Optional fixed logical sample interval; playback speed never changes formulas.
+  samplePeriodMs: z.number().int().min(20).max(5000).optional(),
   stepLabel: z.string().min(1).max(24).optional(),
   assumptions: z.string().trim().min(1).max(800),
   inputs: z.array(SimInput).max(8),
@@ -844,14 +867,25 @@ const PrimitiveReplyUiBlockSchema = z.discriminatedUnion("kind", [
   ComparisonBlockSchema, ChartBlockSchema, TimelineBlockSchema, CalculatorBlockSchema,
 ]);
 const CompositionIdSchema = z.string().regex(SAFE_VAR_NAME_RE).refine(id => !RESERVED_KEYS.has(id));
-const nodeShape = { id: CompositionIdSchema, title: z.string().trim().min(1).max(120).optional() };
+const nodeShape = { id: CompositionIdSchema, title: z.string().trim().min(1).max(120).optional(), columnSpan:z.number().int().min(1).max(3).optional() };
 const children = z.array(CompositionIdSchema).min(1).max(12);
 const CompositionNodeSchema = z.discriminatedUnion("kind", [
-  z.object({ ...nodeShape, kind: z.literal("stack"), children }).strict(),
-  z.object({ ...nodeShape, kind: z.literal("grid"), children, columns: z.number().int().min(1).max(3).optional() }).strict(),
-  z.object({ ...nodeShape, kind: z.literal("section"), children }).strict(),
+  z.object({ ...nodeShape, kind: z.literal("stack"), children, direction:z.enum(["column","row"]).optional(), ...compositionLayoutFields }).strict(),
+  z.object({ ...nodeShape, kind: z.literal("grid"), children, columns: z.number().int().min(1).max(3).optional(), columnWidths:z.array(z.number().int().min(1).max(12)).min(1).max(3).optional(), ...compositionLayoutFields }).strict(),
+  z.object({ ...nodeShape, kind: z.literal("section"), children, ...compositionLayoutFields }).strict(),
   z.object({ ...nodeShape, kind: z.literal("tabs"), children }).strict(),
-  z.object({ ...nodeShape, kind: z.literal("text"), text: z.string().trim().min(1).max(2000) }).strict(),
+  z.object({ ...nodeShape, kind: z.literal("stepper"), ...compositionStepperFields }).strict(),
+  z.object({ ...nodeShape, kind: z.literal("text"), text: z.string().trim().min(1).max(2000), variant:z.enum(["body","caption","muted"]).optional() }).strict(),
+  z.object({...nodeShape,kind:z.literal("editor"),...compositionEditorFields}).strict(),
+  z.object({...nodeShape,kind:z.literal("textInsert"),...compositionTextInsertFields}).strict(),
+  z.object({...nodeShape,kind:z.literal("textReset"),...compositionTextResetFields}).strict(),
+  z.object({...nodeShape,kind:z.literal("textCheck"),...compositionTextCheckFields}).strict(),
+  z.object({...nodeShape,kind:z.literal("draftButton"),...compositionDraftButtonFields}).strict(),
+  z.object({...nodeShape,kind:z.literal("heading"),text:z.string().trim().min(1).max(240),level:z.number().int().min(1).max(4).optional()}).strict(),
+  z.object({...nodeShape,kind:z.literal("divider")}).strict(),
+  z.object({...nodeShape,kind:z.literal("badge"),text:z.string().trim().min(1).max(120),tone:CompositionToneSchema.optional()}).strict(),
+  z.object({...nodeShape,kind:z.literal("scene"),...compositionSceneFields}).strict(),
+  z.object({...nodeShape,kind:z.literal("localButton"),...compositionLocalButtonFields}).strict(),
   z.object({ ...nodeShape, kind: z.literal("metric"), label: z.string().trim().min(1).max(64), formula: z.string().trim().min(1).max(MAX_REPLY_FORMULA_LENGTH), unit: z.string().max(24).optional() }).strict(),
   z.object({ ...nodeShape, kind: z.literal("slider"), input: CompositionIdSchema }).strict(),
   z.object({ ...nodeShape, kind: z.literal("select"), input: CompositionIdSchema, options: z.array(z.object({ label: z.string().trim().min(1).max(64), value: z.number().finite() }).strict()).min(2).max(12) }).strict(),
@@ -870,7 +904,7 @@ export const CompositionBlockSchema = z.object({
   kind: z.literal("composition"),
   root: CompositionIdSchema,
   nodes: z.array(CompositionNodeSchema).min(1).max(32),
-  inputs: CalculatorBlockSchema.shape.inputs.optional(),
+  inputs: z.array(CalculatorBlockSchema.shape.inputs.element).max(12).optional(),
 }).strict().superRefine((block, ctx) => {
   const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
   const byId = new Map<string, CompositionNode>();
@@ -879,7 +913,26 @@ export const CompositionBlockSchema = z.object({
     if (inputIds.has(input.id) || RESERVED_KEYS.has(input.id)) issue(["inputs", i, "id"], "input IDs must be unique and safe");
     inputIds.add(input.id);
   }
+  const editors=block.nodes.filter(node=>node.kind==="editor");
+  if(editors.length>MAX_COMPOSITION_EDITORS)issue(["nodes"],"too many independent editors");
+  const editorIds=new Set(editors.map(node=>node.id));
+  // Bound the total new path work before sampling reachable interaction states.
+  const boundPathCoordinates=block.nodes.reduce((total,node)=>node.kind==="scene"?total+node.shapes.reduce((sum,shape)=>shape.kind==="boundPath"?sum+shape.segments.reduce((n,segment)=>n+segment.length-1,0):sum,0):total,0);
+  if(boundPathCoordinates>MAX_BOUND_PATH_COORDINATES)issue(["nodes"],"bound path coordinate budget exceeded");
+
   for (const [i, node] of block.nodes.entries()) {
+    if(node.kind==="editor"&&(node.initial??"").length>compositionEditorLimit(node))issue(["nodes",i,"initial"],"initial draft must fit its declared editor maxLength");
+    if((node.kind==="textInsert"||node.kind==="textCheck"||node.kind==="draftButton")&&!editorIds.has(node.target))issue(["nodes",i,"target"],"text controls must target an editor in this same block");
+    if(node.kind==="textReset"){
+      const targets=compositionTextResetTargets(node);
+      if(!targets.length||new Set(targets).size!==targets.length||targets.some(id=>!editorIds.has(id)))issue(["nodes",i,"targets"],"reset must name one target or a unique list of same-block editor targets");
+      if(node.resetInputs&&(new Set(node.resetInputs).size!==node.resetInputs.length||node.resetInputs.some(id=>!inputIds.has(id))))issue(["nodes",i,"resetInputs"],"resetInputs must contain unique declared input IDs");
+    }
+    if(node.kind==="textInsert"){
+      const editor=editors.find(item=>item.id===node.target);
+      if(editor&&node.text.length>compositionEditorLimit(editor))issue(["nodes",i,"text"],"inserted literal must fit its declared editor maxLength");
+    }
+    if(node.kind==="textCheck"&&new Set(node.checks.map(check=>check.id)).size!==node.checks.length)issue(["nodes",i,"checks"],"text check IDs must be unique");
     if (byId.has(node.id)) issue(["nodes", i, "id"], "node IDs must be unique");
     byId.set(node.id, node);
     if ((node.kind === "slider" || node.kind === "select") && !inputIds.has(node.input)) issue(["nodes", i, "input"], "control must reference a declared input");
@@ -887,6 +940,24 @@ export const CompositionBlockSchema = z.object({
       const input = block.inputs?.find(item => item.id === node.input);
       const values = new Set(node.options.map(option => option.value));
       if (!input || values.size !== node.options.length || !values.has(input.defaultValue) || node.options.some(option => option.value < input.min || option.value > input.max)) issue(["nodes", i, "options"], "options must be unique, within range and include default");
+    }
+    if(node.kind==="grid"&&node.columnWidths&&node.columnWidths.length!==(node.columns??node.columnWidths.length))issue(["nodes",i,"columnWidths"],"column widths must match declared columns");
+    if(node.kind==="scene"){
+      const shapes=new Set<string>();
+      node.shapes.forEach((shape,j)=>{
+        if(shapes.has(shape.id))issue(["nodes",i,"shapes",j,"id"],"shape IDs must be unique");
+        shapes.add(shape.id);
+        if(compositionSceneFormulas(shape).some(formula=>!validateSafeFormula(formula,inputIds).ok))issue(["nodes",i,"shapes",j],"scene formulas must reference declared inputs and safe arithmetic");
+      });
+    }
+    if(node.kind==="localButton"){
+      const targets=new Set<string>();
+      node.updates.forEach((update,j)=>{
+        if(!inputIds.has(update.input)||targets.has(update.input))issue(["nodes",i,"updates",j,"input"],"targets must be unique declared inputs");
+        targets.add(update.input);
+        if(!validateSafeFormula(update.formula,inputIds).ok)issue(["nodes",i,"updates",j,"formula"],"update formula must reference declared inputs and safe arithmetic");
+      });
+      if(node.disabledWhen&&!validateSafeFormula(node.disabledWhen,inputIds).ok)issue(["nodes",i,"disabledWhen"],"disabled condition must reference declared inputs and safe arithmetic");
     }
     if (node.kind === "metric" && !validateSafeFormula(node.formula, inputIds).ok) issue(["nodes", i, "formula"], "metric formula must reference declared inputs and safe arithmetic");
     if (node.kind === "boundChart") {
@@ -907,15 +978,46 @@ export const CompositionBlockSchema = z.object({
     if (depth > 5 || seen.has(id) || !byId.has(id)) { issue(["nodes"], "tree must have unique reachable children, no cycles and depth at most 5"); return; }
     seen.add(id);
     const node = byId.get(id)!;
-    if ("children" in node) node.children.forEach(child => walk(child, depth + 1));
+    if ("children" in node) node.children.forEach(child => {
+      if(node.kind==="grid"&&(byId.get(child)?.columnSpan??1)>(node.columns??node.columnWidths?.length??2))issue(["nodes"],"grid child span cannot exceed its declared columns");
+      walk(child, depth + 1);
+    });
   }
   walk(block.root, 1);
+  const mutableInputs=new Set(block.nodes.flatMap(node=>node.kind==="slider"||node.kind==="select"?[node.input]:node.kind==="localButton"?node.updates.map(update=>update.input):[]));
+  function subtree(root:string){const visited=new Set<string>();const pending=[root];while(pending.length&&visited.size<32){const id=pending.pop()!;if(visited.has(id))continue;visited.add(id);const item=byId.get(id);if(item&&"children" in item)pending.push(...item.children);}return visited;}
+  for(const [index,node] of block.nodes.entries())if(node.kind==="stepper"){
+    if(node.children.some(child=>!byId.get(child)?.title))issue(["nodes",index,"children"],"stepper children must have visible titles");
+    if(node.completion){
+      if(node.completion.length!==node.children.length||node.completion.some((item,i)=>item.child!==node.children[i]))issue(["nodes",index,"completion"],"completion must bind every direct step once in child order");
+      for(const [j,item] of node.completion.entries()){
+        const condition=item.condition;
+        if(condition.kind==="formula"){
+          const refs=replyFormulaVariables(condition.formula);
+          if(!validateSafeFormula(condition.formula,inputIds).ok||!refs.some(ref=>mutableInputs.has(ref)))issue(["nodes",index,"completion",j,"condition","formula"],"completion needs a safe formula that reads a declared locally mutable input and returns 0 or 1");
+        }else{
+          const check=byId.get(condition.target);const members=subtree(item.child);
+          if(check?.kind!=="textCheck"||!members.has(check.id)||!members.has(check.target))issue(["nodes",index,"completion",j,"condition","target"],"completion check and its editor must belong to the same step subtree");
+        }
+      }
+    }
+  }
   if (seen.size !== block.nodes.length) issue(["nodes"], "every node must be reachable from root exactly once");
 });
 export type CompositionBlock = z.infer<typeof CompositionBlockSchema>;
 
-export const ReplyUiBlockSchema = z.discriminatedUnion("kind", [
+export const DeclarativeReplyUiBlockSchema = z.discriminatedUnion("kind", [
   ComparisonBlockSchema, ChartBlockSchema, TimelineBlockSchema, CalculatorBlockSchema, CompositionBlockSchema, SimulationBlockSchema,
+]);
+// The model authors only a draft; the Host alone replaces it with a sealed block.
+// Keep the provider schema separate: no model may author receipts or snapshots.
+export const ReplyUiModelBlockSchema = z.discriminatedUnion("kind", [
+  ComparisonBlockSchema, ChartBlockSchema, TimelineBlockSchema, CalculatorBlockSchema, CompositionBlockSchema, SimulationBlockSchema, ProgramUiModelDraftSchema,
+]);
+export const ReplyDocumentModelBlocksSchema = z.array(ReplyUiModelBlockSchema).max(6);
+export const DeclarativeReplyDocumentBlocksSchema = z.array(DeclarativeReplyUiBlockSchema).max(6);
+export const ReplyUiBlockSchema = z.discriminatedUnion("kind", [
+  ComparisonBlockSchema, ChartBlockSchema, TimelineBlockSchema, CalculatorBlockSchema, CompositionBlockSchema, SimulationBlockSchema, ProgramUiBlockSchema, TextReviewBlockSchema,
 ]);
 export type ReplyUiBlock = z.infer<typeof ReplyUiBlockSchema>;
 
@@ -1006,7 +1108,7 @@ export function replyDocumentSemanticIssues(blocks: readonly ReplyUiBlock[]): st
       if(!computed.ok) add("state", "invalid simulation at step "+computed.step+": "+computed.reason);
     } else if (block.kind === "composition") {
       const values=Object.fromEntries((block.inputs??[]).map(input=>[input.id,input.defaultValue]));
-      const referenced=new Set(block.nodes.flatMap(node=>node.kind==="metric"?replyFormulaVariables(node.formula):node.kind==="boundChart"?node.series.flatMap(series=>series.data.flatMap(point=>replyFormulaVariables(point.formula))):[]));
+      const referenced=new Set(block.nodes.flatMap(node=>node.kind==="metric"?replyFormulaVariables(node.formula):node.kind==="boundChart"?node.series.flatMap(series=>series.data.flatMap(point=>replyFormulaVariables(point.formula))):compositionLocalReferences(node)));
       const forwardsInputs=block.nodes.some(node=>node.kind==="button"&&node.includeInputs);
       (block.inputs??[]).forEach((input,i)=>{ if(!Number.isFinite(input.max-input.min)) add("inputs["+i+"]","input range exceeds finite numeric range"); });
       block.nodes.forEach((node, i) => {
@@ -1018,6 +1120,13 @@ export function replyDocumentSemanticIssues(blocks: readonly ReplyUiBlock[]): st
           const finite=numbers.filter((value):value is number=>value!==null);
           if(finite.length&&!Number.isFinite(Math.max(0,...finite)-Math.min(0,...finite))) add("nodes["+i+"].series","bound chart domain exceeds finite numeric range");
         }
+        if(node.kind==="scene"){
+          const projected=projectCompositionScene(node,values);
+          if(!projected)add("nodes["+i+"].shapes","scene initial geometry must be finite and bounded");
+          else if(checkCompositionSceneRelations(node,projected).some(status=>status==="failed"||status==="invalid"))add("nodes["+i+"].relations","declared relation must match actual visible projected geometry and valid shape references");
+        }
+        if(node.kind==="stepper"&&!projectCompositionStepper(block,node,values,{})) add("nodes["+i+"].completion","stepper completion must resolve to binary 0 or 1 at initial numeric values");
+        if(node.kind==="localButton"&&node.disabledWhen&&evaluateSafeFormula(node.disabledWhen,values)===null) add("nodes["+i+"].disabledWhen","disabled condition must be finite at initial values");
         if(node.kind==="metric"&&evaluateSafeFormula(node.formula,values)===null) add("nodes["+i+"].formula","formula must be finite at the declared initial values");
       });
     }
@@ -1027,8 +1136,9 @@ export function replyDocumentSemanticIssues(blocks: readonly ReplyUiBlock[]): st
 }
 
 export function riskTierForReplyUiBlock(block: ReplyUiBlock): InteractionRiskTier {
-  if (block.kind === "composition" && block.nodes.some(node =>
-    node.kind === "button" || node.kind === "block" && riskTierForReplyUiBlock(node.block) === "continue_turn")) {
+  if (block.kind === "textReview") return "continue_turn";
+  if (block.kind === "composition" && (hasCompositionTextEditor(block)||block.nodes.some(node =>
+    node.kind === "button" || node.kind === "block" && riskTierForReplyUiBlock(node.block) === "continue_turn"))) {
     return "continue_turn";
   }
   if (block.kind === "comparison" && block.rows.some((row) => Boolean(row.prompt))) {
@@ -1063,7 +1173,7 @@ export type ParsedReplyUiBlock =
       raw: string;
     };
 
-const STREAM_KIND_RE = /"kind"\s*:\s*"(comparison|chart|timeline|calculator|composition|simulation)"/u;
+const STREAM_KIND_RE = /"kind"\s*:\s*"(comparison|chart|timeline|calculator|composition|simulation|program|textReview)"/u;
 const STREAM_TITLE_RE = /"title"\s*:\s*"([^"\\]{1,80})/u;
 
 export function parseReplyUiBlock(
@@ -1122,7 +1232,7 @@ export function parseReplyUiBlock(
   }
 
   const validated = ReplyUiBlockSchema.safeParse(parsedJson);
-  if (!validated.success) {
+  if (!validated.success || validated.data.kind === "textReview") {
     return {
       status: "degraded",
       blockId: safeFallback,

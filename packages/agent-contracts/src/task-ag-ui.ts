@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CareerTaskEventSchema, CareerTaskStatusSchema, type CareerTaskEvent } from "./career-task.js";
 import { conversationActivities, conversationStopReason, ConversationActivitiesSchema } from "./agent-execution-stream.js";
 import type { FreeChatTask } from "./agent-task.js";
-import { ReplyPresentationReceiptSchema } from "./reply-presentation-runtime.js";
+import { committedReplyManifest, matchesCommittedReplyManifest, ReplyPresentationReceiptSchema } from "./reply-presentation-runtime.js";
 export * from "./reply-presentation-runtime.js";
 
 export const TaskAgUiProjectionSchema = z.object({
@@ -59,8 +59,19 @@ export function freeChatAgUiProjection(task: FreeChatTask): TaskAgUiProjection {
   const action = bundle || resumeShare ? "answer"
     : ["paused", "interrupted", "budget_exhausted"].includes(task.status) ? "resume" : null;
   const cursor = task.events.at(-1)?.sequence ?? 0;
-  const presentation = reply && (reply.blocks?.length || reply.documentOrder?.length || reply.documentFailure) && task.conversation.messages.some(message => message.id === reply.id && message.role === "assistant")
-    ? ReplyPresentationReceiptSchema.safeParse({ version: 1, phase: "committed", replyId: reply.id, documentRevision: task.turn, sequence: cursor, blockCount: reply.blocks?.length ?? 0, ...(reply.documentFailure || reply.meta?.completeness === "partial" ? { partial: true } : {}) }) : undefined;
+  // Never confirm a preview or mismatched copy by message ID alone. The
+  // durable conversation must contain exactly one assistant record of the same
+  // document, including accepted blocks/order and partial failure metadata.
+  const records = reply ? task.conversation.messages.filter(message => message.id === reply.id) : [];
+  const manifest = reply && (reply.blocks?.length || reply.documentOrder?.length || reply.documentFailure) && records.length === 1
+    ? committedReplyManifest(task.id, task.turn, reply) : undefined;
+  const candidate = manifest && reply ? ReplyPresentationReceiptSchema.safeParse({
+    version: 1, phase: "committed", replyId: reply.id, documentRevision: task.turn, sequence: cursor,
+    blockCount: reply.blocks?.length ?? 0, manifest,
+    ...(reply.documentFailure || reply.meta?.completeness === "partial" ? { partial: true } : {}),
+  }) : undefined;
+  const presentation = candidate?.success && matchesCommittedReplyManifest(candidate.data, task.id, task.turn, records[0]!)
+    ? candidate : undefined;
   return {
     taskId: task.id, status: task.status, revision: task.revision, usage: task.usage,
     ...(presentation?.success ? { presentation: presentation.data } : {}),
