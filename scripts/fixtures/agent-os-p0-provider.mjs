@@ -31,6 +31,15 @@ const recovery = surface(
 );
 
 export const scenarios = {
+  ...Object.fromEntries([402, 429, 503].map(status => ["http" + status, {
+    prompt: "请解释虚构订单编号 X-" + status + " 的用途。", body: "", status,
+  }])),
+  textOnly: {
+    prompt: "请用纯文本回答，解释一次操作。",
+    prose: "The status changed only once.",
+    body: JSON.stringify({ kind: "reply", content:
+      "The status changed only once.\n\n\x60\x60\x60bm-form\n{\"label\":\"HIDDEN_INPUT\"}\n\x60\x60\x60" }),
+  },
   reading: {
     prompt: "阅读这段虚构通知：Testing starts Thursday. The update ships Friday. 出一道可选答案的交互题，提交后显示原文依据，允许重新作答。只用题内信息。",
     prose: "Read the short release note before choosing a day.",
@@ -129,13 +138,22 @@ export async function startProvider(wire = "bm-form") {
       calls.push(record);
       assert.equal(record.intent, false, "Unexpected planner dispatch");
       assert.equal(record.stream, true, "Ordinary chat should request streaming");
+      if (scenario.status) {
+        record.sent = record.released = true;
+        record.status = scenario.status;
+        res.writeHead(scenario.status, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ error: { message: "SYNTH_PRIVATE_UPSTREAM", code: "synthetic" } }));
+      }
       res.setHeader("Content-Type", "text/event-stream");
       res.flushHeaders();
       const send = (text, finish = null) => res.write("data: " + JSON.stringify({
         id: "completion-" + name, object: "chat.completion.chunk", created: 1, model,
         choices: [{ index: 0, delta: { content: text }, finish_reason: finish }],
       }) + "\n\n");
-      send(scenario.prose + "\n\n");
+      if (name === "textOnly") {
+        assert.match(instructions, /text-only/i);
+        assert.doesNotMatch(instructions, /bm-form/i);
+      } else send(scenario.prose + "\n\n");
       send(reply + "\n");
       record.sent = true;
       if (barrier) {

@@ -313,6 +313,57 @@ async function history() {
   checkpoint("history restored prior interaction without a duplicate task");
 }
 
+async function failuresAndTextOnly() {
+  await newThread();
+  const banner = page.getByRole("alert");
+  for (const code of [402, 429, 503]) {
+    const before = activity();
+    const name = "http" + code;
+    const { prompt } = scenarios[name];
+    provider.expect(name);
+    await composer.fill(prompt);
+    await composer.press("Enter");
+    await provider.waitForUi(banner.locator(".agent-companion-banner-code").filter({ hasText: "· " + code }).waitFor());
+    await page.getByTestId("agent-companion-live-stream").waitFor({ state: "hidden" });
+    await until(async () => await composer.inputValue() === prompt, "Retained draft for HTTP " + code);
+    assert.doesNotMatch(await page.locator("body").innerText(), /SYNTH_PRIVATE_UPSTREAM/);
+    await snapshot(name);
+    await banner.getByRole("button", { name: "关闭提示" }).click();
+    assert.equal(await composer.inputValue(), prompt);
+    assert.equal(activity().providerCalls, before.providerCalls + 1);
+    assert.equal(activity().taskWrites, before.taskWrites + 2);
+    assert.deepEqual(provider.failures, []);
+    await composer.fill("");
+    if (await page.getByTestId("agent-companion-new-chat").isEnabled()) await newThread();
+    checkpoint("HTTP " + code + " retained the prompt without an automatic retry");
+  }
+
+  const verify = async container => {
+    assert.doesNotMatch(await container.innerText(), /bm-form|bm-ui|HIDDEN_INPUT|\x60\x60\x60/);
+    assert.equal(await container.locator("textarea, [role=radio], [role=slider]").count(), 0);
+  };
+  const release = provider.expect("textOnly", true);
+  try {
+    await composer.fill(scenarios.textOnly.prompt);
+    await composer.press("Enter");
+    const live = page.getByTestId("agent-companion-live-stream");
+    await provider.waitForUi(live.getByText(scenarios.textOnly.prose, { exact: false }).first().waitFor());
+    await verify(live);
+    assert.equal(provider.calls.at(-1).released, false);
+    await snapshot("text-live");
+  } finally { release(); }
+  const answer = page.locator("article.agent-companion-chat-message.is-assistant").last();
+  await provider.waitForUi(answer.getByText(scenarios.textOnly.prose, { exact: false }).first().waitFor());
+  await page.getByTestId("agent-companion-live-stream").waitFor({ state: "hidden" });
+  await verify(answer);
+  assert.equal(await page.locator('[data-document-status="partial"]').count(), 0);
+  assert.deepEqual(provider.calls.slice(5).map(c => c.name), ["http402", "http429", "http503", "textOnly"]);
+  assert.deepEqual(report.taskInputs.slice(3), Array(4).fill({ kind: "free_chat", location: "cloud", contextKeys: [] }));
+  assert.deepEqual(report.taskWrites.slice(8), [4, 5, 6, 7].flatMap(n => ["create", "T" + n + "/start"]));
+  await snapshot("text-final");
+  checkpoint("text-only stayed free of controls and field data through preview and final delivery");
+}
+
 async function studio() {
   const before = activity();
   await page.getByRole("button", { name: "收起 BetterMe Agent", exact: true }).click();
@@ -375,7 +426,6 @@ try {
   await writing();
   await partialRecovery();
   await history();
-  await studio();
   assert.deepEqual(provider.calls.map(c => c.name), ["reading", "writing", "review", "partial", "recovery"]);
   assert.deepEqual(provider.calls.map(c => c.format), [wire, wire, "text", "bm-ui", "bm-ui"]);
   assert.deepEqual(report.taskInputs, Array(3).fill({ kind: "free_chat", location: "cloud", contextKeys: [] }));
@@ -387,6 +437,8 @@ try {
   assert.deepEqual(report.partial, { rejectedPosition: 2, retainedCount: 1 },
     "The partial notice must identify the rejected second component and one retained sibling");
   checkpoint("partial notice reported the correct positions and retained count");
+  await failuresAndTextOnly();
+  await studio();
   report.passed = true;
 } catch (error) {
   process.exitCode = 1;
