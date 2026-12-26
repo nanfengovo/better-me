@@ -14,17 +14,9 @@ import { registerIphoneMirrorIpc } from "./iphone-mirror-bridge.js";
 import { probeMirrorPermissions } from "./mirror-permission-probe.js";
 import { createRecruitmentBrowserHost } from "./recruitment-browser.js";
 import { registerGitWorktree } from "./git-worktree-ipc.js";
+import { packagedRuntimeEnv } from "./packaged-runtime-env.js";
 
-const STRIPPED_RUNTIME_ENV_RE =
-  /^(?:NODE_OPTIONS|NODE_PATH|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE|ESBUILD_BINARY_PATH|TSX_TSCONFIG_PATH|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_.*)$/i;
-
-export function sanitizePackagedRuntimeEnv(sourceEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const environment = { ...sourceEnv };
-  for (const key of Object.keys(environment)) {
-    if (STRIPPED_RUNTIME_ENV_RE.test(key)) delete environment[key];
-  }
-  return environment;
-}
+export { sanitizePackagedRuntimeEnv } from "./packaged-runtime-env.js";
 
 export function startPackagedApp() {
   let launch: ReturnType<typeof packagedSmokeLaunch>;
@@ -111,7 +103,7 @@ export function startPackagedApp() {
 
   async function runtime() {
     trace("runtime-spawn");
-    const environment = sanitizePackagedRuntimeEnv(process.env);
+    const environment = packagedRuntimeEnv(process.env, process.resourcesPath);
     environment.BETTERME_DESKTOP_INTERACTIVE_SMOKE = interactive ? "1" : "0";
     if (interactive) delete environment.BETTERME_DESKTOP_WEB_ROOT;
     child = spawn(process.execPath, [path.join(app.getAppPath(), "dist/runtime/server.mjs")], {
