@@ -149,6 +149,15 @@ test("draft instructions reserve the literal label key instead of illustrating i
   assert.doesNotMatch(instructions,/what the user should write/i);
 });
 
+test("writing practice preserves the requested task and leaves the first answer to the learner",()=>{
+  const {instructions}=careerTaskProtocol("free_chat",undefined,{mode:"cloud_presentation",program:false,uiMode:"auto",responseControl:"draft"});
+  assert.match(instructions,/preserve the requested writing task/i);
+  assert.match(instructions,/no sample answer/i);
+  assert.match(instructions,/strings, never nested/i);
+  const context={kind:"draft" as const,request:"Give me a fictional museum scenario. Let me edit my response and submit it for feedback."};
+  assert.throws(()=>parseSourceFreeMarkdownReply(wire({label:{"Your response":"A completed solution"}}),context));
+});
+
 test("complete draft descriptions render as literal instructions beside an empty, localized editor",async()=>{
   const engine=await getQuickJS();
   const recorded="Please provide the code snippet you would like me to review for a fictional project. Once you have written it, send it to me, and I will provide feedback based on code quality, style, and architectural alignment with industry best practices.";
