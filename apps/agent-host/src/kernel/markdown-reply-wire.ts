@@ -11,7 +11,7 @@ export function stripLeadingMarkdownReasoning(raw:string):string{
  while(/^<think>[\s\S]*?<\/think>/iu.test(s)){
   s=s.replace(/^<think>[\s\S]*?<\/think>\s*/iu,"");
  }
- const firstFence=s.indexOf("```");
+ const firstFence=s.search(/(?:\x60{3}|~{3})/u);
  const head=firstFence>=0?s.slice(0,firstFence):s;
  let lastChannelEnd=-1;
  for(const match of head.matchAll(/<channel\|>/giu)){

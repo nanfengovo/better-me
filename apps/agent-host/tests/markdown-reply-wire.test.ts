@@ -5,13 +5,25 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {careerRuntimeBinding,FreeChatTaskSchema} from "@better-me/agent-contracts";
 import {AgentTaskKernel} from "../src/kernel/service.js";
-import {parseSourceFreeMarkdownReply} from "../src/kernel/markdown-reply-wire.js";
+import {parseSourceFreeMarkdownReply,stripLeadingMarkdownReasoning} from "../src/kernel/markdown-reply-wire.js";
+import {normalizeControlWire} from "../src/kernel/response-controls.js";
 import {careerTaskProtocol,careerProtocolInstructions} from "../src/kernel/model-protocol.js";
 import {createCareerTaskRuntimeResolver} from "../src/tasks/runtime.js";
 import {NativeAccountTools} from "../src/native-tools/service.js";
 import {RuntimeRegistry,BUILTIN_RUNTIME_DEFINITIONS} from "../src/runtime/registry.js";
 import {FixtureNativeProcess} from "./fixtures/native-process.js";
 import type {AgentRouting} from "../src/routing/service.js";
+
+test("a channel marker inside an example cannot turn a nested draft into a live field",()=>{
+  const inner='<channel|>\nReview this.\n\x60\x60\x60bm-form\n{"label":"Review"}';
+  for(const outer of ["~~~markdown","~~~~text","\x60\x60\x60\x60markdown"]){
+    const raw=outer+"\n"+inner;
+    const stripped=stripLeadingMarkdownReasoning(raw);
+    assert.equal(stripped,raw);
+    assert.equal(normalizeControlWire(stripped,"draft","stop"),raw);
+  }
+  assert.equal(stripLeadingMarkdownReasoning("internal<channel|>\nVisible only.\n~~~text\nExample\n~~~"),"Visible only.\n~~~text\nExample\n~~~");
+});
 const raw="# Interactive practice\n\nChoose a value.\n\n```bm-ui\nconst [v,setV]=useState(2); return <Stack><Text text={v}/><Button label=\"Next\" onClick={()=>setV(v+1)}/></Stack>;\n```";
 const html="# Example\n\n```bm-html\n<!doctype html><html><body><button>Test</button></body></html>\n```";
 test("raw Markdown and advertised JSX/HTML are canonical reply text; malformed structure and unsafe fences never downgrade",()=>{
