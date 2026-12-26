@@ -279,6 +279,7 @@ export function mapFreeChatTaskMessages(task: FreeChatTask, includeCompleteness 
             provider: msg.meta?.provider ?? "custom",
             providerLabel: msg.meta?.providerLabel ?? "Agent Host",
             model: msg.meta?.model ?? "selected runtime",
+            ...(msg.meta?.modelReport ? { modelReport: msg.meta.modelReport } : {}),
             source: "agent-host",
             status: msg.meta?.status ?? "ready",
             observedAt: msg.meta?.observedAt ?? task.updatedAt,
@@ -305,6 +306,7 @@ export function mergeFreeChatTaskMessages(task: FreeChatTask, visible: ChatMessa
     if (message.documentOrder || previous?.documentOrder || message.documentFailure || previous?.documentFailure || message.blocks?.length || previous?.blocks?.length || message.meta?.localInvestigation || previous?.a2ui || previous?.submittedA2ui !== message.submittedA2ui ||
         message.actions?.some(action => action.type === "a2ui") || previous?.actions?.some(action => action.type === "a2ui")) return message;
     if (previous?.interviewBriefing || message.interviewBriefing || previous?.requestedAction !== message.requestedAction) return message;
+    if (message.role === "assistant" && previous?.meta?.modelReport !== message.meta?.modelReport) return message;
     return previous?.content === message.content && previous.role === message.role ? previous : message;
   });
 }
