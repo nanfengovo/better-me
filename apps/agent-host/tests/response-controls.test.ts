@@ -137,6 +137,55 @@ test("a draft is editable, resettable and staged exactly, never auto-sent or gra
   assert.throws(()=>validateExplicitPresentation(draft,{content:passage}),/requested_/);
 });
 
+const labelHint="what the user should write";
+test("draft instructions reserve the literal label key instead of illustrating it with a schema hint",()=>{
+  const {instructions}=careerTaskProtocol("free_chat",undefined,{mode:"cloud_presentation",program:false,uiMode:"interactive",responseControl:"draft"});
+  assert.match(instructions,/required (?:JSON )?key (?:is )?"label"/i);
+  assert.doesNotMatch(instructions,/what the user should write/i);
+});
+
+test("a complete empty draft keyed by the old label hint preserves the original task and interactive proof",async()=>{
+  const prompt="Here is a concrete task: You need to write a multi-line piece of English code review feedback for a fictional project, specifically focusing on the issue of missing tenant identifiers in cache keys.";
+  const label="Write a multi-line English code review comment addressing the issue of missing tenant identifiers in cache keys.";
+  const placeholder="Draft your code review feedback here...";
+  const raw=prompt+"\n\n\x60\x60\x60bm-form\n"+JSON.stringify({[labelHint]:label,placeholder},null,2)+"\n\x60\x60\x60";
+  const context={kind:"draft" as const,request:draft};
+  const result=parseSourceFreeMarkdownReply(normalizeControlWire(raw,"draft"),context);
+  assert.deepEqual(result,parseSourceFreeMarkdownReply(raw.replace(labelHint,"label"),context));
+  assert.ok(result.content.startsWith(prompt));
+  assert.doesNotMatch(result.content,/what the user should write|bm-form/);
+  assert.deepEqual(parseSourceFreeMarkdownReply(wire({[labelHint]:label}),context),parseSourceFreeMarkdownReply(wire({label}),context));
+  const proof=await probeCatalogInteraction(result.content,draft,signal);
+  assert.ok(proof?.valid&&proof.edited===1&&proof.reset&&proof.stageDraft,JSON.stringify(proof));
+  assert.doesNotThrow(()=>validateExplicitPresentation(draft,result,proof));
+});
+
+test("the draft hint cannot authorize a prefill, extra keys, another control or an unsafe field",()=>{
+  const context={kind:"draft" as const,request:draft};
+  const field={[labelHint]:"Your reply"};
+  for(const data of [
+    {...field,label:"Your reply"},{...field,initial:""},{...field,initial:draft},{...field,actions:[]},
+    {...field,command:"send"},{...field,stageDraft:"send"},{...field,other:true},{...field,items:[first]},
+    {...field,placeholder:{action:"send"}},{...field,placeholder:"I accessed your private files."},
+    {[labelHint]:"I accessed your private files."},{[labelHint]:" "},{[labelHint]:"a".repeat(241)},
+    {[labelHint]:{label:"Nested"}},{"What the user should write":"Wrong key"},
+  ])assert.throws(()=>parseSourceFreeMarkdownReply(wire(data),context),/invalid_plain_chat_reply/);
+  const raw=wire(field);
+  for(const malformed of [raw.slice(0,-1),raw+"\n"+raw,raw.replace("}","} trailing")])
+    assert.throws(()=>parseSourceFreeMarkdownReply(malformed,context),/invalid_plain_chat_reply/);
+  for(const transport of [JSON.stringify(field),raw.slice(passage.length+2).replaceAll("\x60","\\\x60")]){
+    assert.equal(normalizeControlWire(transport,"draft"),transport);
+    assert.throws(()=>parseSourceFreeMarkdownReply(transport,context),/invalid_plain_chat_reply/);
+  }
+  const injected='"; return <Button label="Untrusted" />; // \x60\x60\x60';
+  const escaped=parseSourceFreeMarkdownReply(wire({[labelHint]:injected}),context);
+  assert.doesNotMatch(escaped.content,/<Button label="Untrusted"/);
+  assert.deepEqual(escaped,parseSourceFreeMarkdownReply(wire({label:injected}),context));
+  assert.throws(()=>parseSourceFreeMarkdownReply(raw),/invalid_plain_chat_reply/);
+  assert.throws(()=>parseSourceFreeMarkdownReply(raw,{kind:"choice",request:choice}),/invalid_plain_chat_reply/);
+  assert.doesNotThrow(()=>parseSourceFreeMarkdownReply(wire({label:"Original",initial:draft}),context));
+});
+
 test("a missing evidence field may use one literal, complete quotation from the user's source",()=>{
   const context={kind:"choice" as const,request:"根据原文给我一道可作答的单选题，提交后解释原文依据。"+passage};
   const quoted={...first,evidence:undefined,explanation:"The announcement says: 'The exhibit opens Monday.'"};

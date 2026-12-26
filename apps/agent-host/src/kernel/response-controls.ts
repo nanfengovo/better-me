@@ -12,7 +12,7 @@ export type ResponseControlContext = {kind:ResponseControl; request:string};
 export function responseControlGuidance(kind:ResponseControl):string {
   const action=kind==="choice"
     ? 'The user wants to answer before seeing feedback. Provide the material first. Put ALL questions in one JSON object {"items":[{"prompt":"question","options":["choice 1","choice 2"],"answer":"exact option text","explanation":"why","evidence":"verbatim phrase from the supplied or displayed material"}]}. Match the requested number (1-6), use 2-6 distinct options each. Copy the full correct option into answer. Never reveal the key in prose. Omit evidence only where no text is being cited. The app handles selection, submit, explanations and reset.'
-    : 'Give a concrete task or helpful context in prose. Then provide {"label":"what the user should write","placeholder":"short hint"} for one editable response. Optional initial is the original text only when editing supplied text. The app provides character count, reset, and user-confirmed review. Never include an action, grading code, or pretend the user has answered.';
+    : 'Give a concrete task or helpful context in prose. Then provide one editable response. The required JSON key is "label". Keep the key names exactly as in {"label":"Your response","placeholder":"Start writing here."} and adapt only the text values. Use "placeholder" for an optional short hint. Include "initial" only for editing text supplied by the user and copy it verbatim. No other keys are allowed. The app provides character count, reset, and user-confirmed review. Never include an action, grading code, or pretend the user has answered.';
   return ["Reply directly with concise Markdown, then one separate fenced block opened by \x60\x60\x60bm-form and closed by \x60\x60\x60 on its own line. Inside use only JSON data, no code, comments or tools.",action,
     "Use the user's language. Keep the supplied facts, label fictional material and do not invent user facts. If information is genuinely missing ask a brief question without a form."].join("\n");
 }
@@ -29,6 +29,16 @@ const item=z.object({prompt:scalar(600),options:z.array(scalar(240)).min(2).max(
   .refine(q=>new Set(q.options).size===q.options.length&&q.options.includes(q.answer));
 const choice=z.object({items:z.array(item).min(1).max(6)}).strict();
 const draft=z.object({label:scalar(240),placeholder:scalar(360).optional(),initial:z.string().max(3000).optional()}).strict();
+
+// A model copied the former example value as a key. Only a closed, negotiated
+// draft may use that exact spelling, with no prefill or competing fields.
+const oldLabelHint="what the user should write";
+function normalizeEmptyDraftLabel(data:unknown):unknown {
+  if(!data||typeof data!=="object"||Array.isArray(data)||!Object.hasOwn(data,oldLabelHint))return data;
+  if(Object.keys(data).some(key=>key!==oldLabelHint&&key!=="placeholder"))return;
+  const field=data as Record<string,unknown>;
+  return {label:field[oldLabelHint],placeholder:field.placeholder};
+}
 
 // Data is inserted only as a JSON literal outside JSX. No author string enters
 // a tag, code path, template expression, comment, or Markdown delimiter.
@@ -161,7 +171,7 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
     }
     source=choiceSource(decoded.data);
   }else{
-    const decoded=draft.safeParse(data);
+    const decoded=draft.safeParse(normalizeEmptyDraftLabel(data));
     if(!decoded.success||Object.values(decoded.data).some(v=>v!==undefined&&unsafe(v)))return;
     if(decoded.data.initial&&!context.request.includes(decoded.data.initial))return;
     source=draftSource(decoded.data);
