@@ -510,6 +510,7 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
   const copilotSessionKey = `${doc.documentId ?? "legacy"}:${previewResume.id}:${previewResume.targetJdId ?? ""}`;
   const forceCopilotNow = Boolean(sidebar?.open || currentInventorySession || inventoryOpen);
   const [copilotIdleReady, setCopilotIdleReady] = useState(() => hasSavedOpenWritingNotes(copilotSessionKey));
+  const [dismissedPersistenceNoticeKey, setDismissedPersistenceNoticeKey] = useState<string | null>(null);
   const shouldMountCopilot = forceCopilotNow || copilotIdleReady;
   const previewPanel = useRef<HTMLDivElement>(null);
 
@@ -756,43 +757,61 @@ function ResumeStudioPaneImpl(props: ResumeStudioPaneProps) {
         onSetPage={setPage}
       />
       <div className="studio-notices no-print">
-        {(status.kind === "error" ||
-          (status.kind === "draft" && hasIncompleteDraft) ||
-          status.historyError ||
-          isRestoring ||
-          actionError ||
-          status.rawDraftRecovery ||
-          status.rawOfficialRecovery ||
-          status.rawPreviousDraftRecovery ||
-          loadError) && (
-          <div className={`persistence-notice ${status.kind === "error" ? "error" : ""}`} role="status" aria-live="polite">
-            <span>
-              {isRestoring
-                ? t("正在读取备份，继续编辑会取消本次恢复。", "Reading backup. Continuing to edit will cancel this restoration.")
-                : actionError || loadError || status.message}
-              {status.historyError && ` ${status.historyError}`}
-            </span>
-            <div>
-              {status.kind === "error" && <button onClick={() => void flush()}>{t("重试保存", "Retry save")}</button>}
-              {status.rawDraftRecovery && (
-                <button onClick={() => onDownloadRawJson(status.rawDraftRecovery!, "better-me-draft-recovery.json")}>
-                  {t("下载原始草稿", "Download original draft")}
+        {(() => {
+          const showPersistenceNotice = Boolean(
+            status.kind === "error" ||
+              (status.kind === "draft" && hasIncompleteDraft) ||
+              status.historyError ||
+              isRestoring ||
+              actionError ||
+              status.rawDraftRecovery ||
+              status.rawOfficialRecovery ||
+              status.rawPreviousDraftRecovery ||
+              loadError,
+          );
+          if (!showPersistenceNotice) return null;
+          const persistenceNoticeText = isRestoring
+            ? t("正在读取备份，继续编辑会取消本次恢复。", "Reading backup. Continuing to edit will cancel this restoration.")
+            : actionError || loadError || status.message;
+          const persistenceNoticeKey = `${status.kind}|${persistenceNoticeText}|${status.historyError ?? ""}|${Boolean(status.rawDraftRecovery)}|${Boolean(status.rawOfficialRecovery)}|${Boolean(status.rawPreviousDraftRecovery)}|${isRestoring}`;
+          if (dismissedPersistenceNoticeKey === persistenceNoticeKey) return null;
+          return (
+            <div className={`persistence-notice ${status.kind === "error" ? "error" : ""}`} role="status" aria-live="polite">
+              <span>
+                {persistenceNoticeText}
+                {status.historyError && ` ${status.historyError}`}
+              </span>
+              <div>
+                {status.kind === "error" && <button type="button" onClick={() => void flush()}>{t("重试保存", "Retry save")}</button>}
+                {status.rawDraftRecovery && (
+                  <button type="button" onClick={() => onDownloadRawJson(status.rawDraftRecovery!, "better-me-draft-recovery.json")}>
+                    {t("下载原始草稿", "Download original draft")}
+                  </button>
+                )}
+                <button type="button" onClick={handleExportBackup}>{t("下载备份", "Download backup")}</button>
+                {status.rawOfficialRecovery && (
+                  <button type="button" onClick={() => onDownloadRawJson(status.rawOfficialRecovery!, "better-me-backup-recovery.json")}>
+                    {t("下载原始文档", "Download original document")}
+                  </button>
+                )}
+                {status.rawPreviousDraftRecovery && (
+                  <button type="button" onClick={() => onDownloadRawJson(status.rawPreviousDraftRecovery!, "better-me-draft-before-switch.json")}>
+                    {t("下载切换前草稿", "Download pre-switch draft")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="persistence-notice-dismiss"
+                  onClick={() => setDismissedPersistenceNoticeKey(persistenceNoticeKey)}
+                  aria-label={t("关闭提示", "Dismiss notice")}
+                  title={t("关闭提示", "Dismiss notice")}
+                >
+                  <X size={13} aria-hidden="true" />
                 </button>
-              )}
-              <button onClick={handleExportBackup}>{t("下载备份", "Download backup")}</button>
-              {status.rawOfficialRecovery && (
-                <button onClick={() => onDownloadRawJson(status.rawOfficialRecovery!, "better-me-backup-recovery.json")}>
-                  {t("下载原始文档", "Download original document")}
-                </button>
-              )}
-              {status.rawPreviousDraftRecovery && (
-                <button onClick={() => onDownloadRawJson(status.rawPreviousDraftRecovery!, "better-me-draft-before-switch.json")}>
-                  {t("下载切换前草稿", "Download pre-switch draft")}
-                </button>
-              )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
         {inventoryInvite && inventoryInvite === doc.documentId && (
           <section className="iv-invite" aria-label={t("导入后的下一步", "Next step after import")}>
             <div className="iv-invite-copy">
