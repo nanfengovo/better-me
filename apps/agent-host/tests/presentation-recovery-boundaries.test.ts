@@ -1,14 +1,61 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { explicitPresentationKind, hasExplicitPresentationRequest, ReplyDocumentValidationError, validateReplyDocumentCandidate } from "../src/kernel/reply-document-acceptance.js";
-import { acceptsSelfContainedPresentation, asksForExternalEvidence } from "../src/kernel/presentation-coverage.js";
+import { acceptsSelfContainedPresentation, asksForExternalEvidence, isSourceFreeReplyCandidate } from "../src/kernel/presentation-coverage.js";
 import { CLOUD_SOURCEFREE_GUIDANCE } from "../src/chat/cloud-sourcefree-guidance.js";
 import { canAuthorProgramUi } from "../src/kernel/program-reply.js";
+import { admitsCloudPresentation } from "../src/kernel/conversation-preparation.js";
 import { careerRuntimeBinding, type FreeChatTask } from "@better-me/agent-contracts";
 
 const p01="请用一个能在回答中直接操作的交互式可视化，教我理解理想小球抛物线运动。小球从地面出发，重力加速度固定 9.8 m/s²，不计空气阻力。初始速度 20 m/s、角度 45°；可调整初速度和角度，轨迹、飞行时间、最大高度、水平射程实时联动，并能查看关键原理。请自主设计表现形式、界面和交互，不使用固定业务场景；数据和实验均为虚构物理示例，不读取简历、不读取个人记忆、不联网、不调用工具、不自动发送。";
 const noSurface="不要在回答中生成交互式可视化。只解释相关概念。不读取简历、不联网、不调用工具。";
 const holdout="请做一个能在本次回答里直接操作的交互式可视化，解释虚构仓储库存补充。默认5件，可调整入库量和出库量并实时更新余额。不读取简历、不联网、不调用工具。";
+const chat=(...turns:string[])=>({id:"synthetic-delivery",kind:"free_chat",turn:turns.length,events:[],
+ runtimeBinding:careerRuntimeBinding({kind:"native",runtimeId:"codex"}),
+ conversation:{messages:turns.map((content,i)=>({id:"u"+i,role:"user",content}))}} as unknown as FreeChatTask);
+const directCloudReply=(content:string)=>admitsCloudPresentation({...chat(content),runtimeBinding:
+ careerRuntimeBinding({kind:"model",modelSettings:{provider:"openai-compatible",model:"fixture",baseUrl:"https://example.invalid/v1"}})},undefined,undefined);
+
+for(const request of ["帮我发邮件给老师","帮我发给招聘方","Send my draft to the recruiter."]){
+ test("external delivery requires the regular planner: "+request,()=>{
+  assert.equal(asksForExternalEvidence(request),true);
+  assert.equal(isSourceFreeReplyCandidate(chat(request)),false);
+  assert.equal(directCloudReply(request),false);
+  assert.equal(isSourceFreeReplyCandidate(chat(request,"继续。")),false);
+  assert.equal(canAuthorProgramUi(chat(holdout+request)),false);
+  assert.equal(acceptsSelfContainedPresentation(holdout+request,"canvas"),false);
+ });
+}
+
+test("an actual recipient or later dispatch survives drafting and no-tool clauses",()=>{
+ for(const request of [
+  "请给老师发一封邮件。","请帮我给招聘方发一封跟进邮件。","把润色后的版本发给同事。","帮我把草稿发到项目群。","确认后再发给对方。","转发给客户。",
+  "我自己把草稿发给招聘方。","这次只写邮件，但之后帮我发给老师。","不要发邮件，但帮我发给招聘方。",
+  "先练习给老师写邮件，再帮我发邮件。","再由我手动发给你并发给客户。","练习给老师发邮件再帮我发邮件。",
+  "不要发邮件给老师并发给招聘方。","不要发给对方并上传文档。",
+  "让我写完再手动发给招聘方点评。","我手动发给你点评并转发给主管。","请你把草稿发给我老师修改。",
+  "Please send it to my teacher.","Forward this draft to the team.","Email the draft to HR.","Please email my teacher.",
+  "Send the recruiter my draft.","Draft an email and send it.","Do not send my draft to the teacher and forward it to the recruiter.",
+  "Don't send the email, but send my draft to the recruiter.","Do not use external tools. Send the revised version to the client.",
+ ])assert.equal(isSourceFreeReplyCandidate(chat(request)),false,request);
+});
+
+test("manual chat handoff, writing practice and draft-only instructions stay local",()=>{
+ for(const request of [
+  "我自己发给你。","我来发给你。","再由我手动发送给你。","最后我自己把草稿发回当前对话。","给我一段练习文字，我自己发到本次对话。",
+  "给我一个可编辑的多行写作区，让我写完再手动发给你点评。","我写完后自己发给你批改。",
+  "先让我写一份草稿，再由我点击发送给你。","让我修改后再发给你看看。",
+  "帮我给老师写封邮件。","我想练习给老师发邮件，只提供一份虚构范文。","帮我拟一封给招聘方的邮件，不要发邮件。",
+  "只拟邮件不发。","只拟邮件，不要发给对方。","不要发邮件给老师，只要草稿。","解释从车站出发到学校的路线。","我正在练习用英语给国际研发团队发更新通知。",
+  "Draft an email to my teacher. Do not send the email.","Just a writing exercise. Don't send my draft to the recruiter.",
+  "Practice writing an email to a recruiter.","I will send the draft back to you in this chat.",
+ ]){
+  assert.equal(asksForExternalEvidence(request),false,request);
+  assert.equal(isSourceFreeReplyCandidate(chat(request)),true,request);
+  assert.equal(directCloudReply(request),true,request);
+ }
+});
+
 test("explicit interactive medium in an answer is recognized across domains without granting external authority",()=>{
  for(const request of [p01,holdout]){
   assert.equal(explicitPresentationKind(request),"canvas");

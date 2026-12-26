@@ -68,7 +68,18 @@ const explicitResumeSource=/(?:用|根据|基于|按|结合|引用)(?:当前|我
 // A first-person click on this same conversation is a user action.
 // Match the whole clause so another recipient, a file or an automatic
 // action still goes through the ordinary evidence/authorization planner.
-const userSendsDraft=/^(?:再|最后|然后)?(?:由)?(?:我|本人|用户)(?:自己|自行|手动)(?:点击|确认后|点击确认后)?发送(?:给你|下一条消息|到当前对话)$/u;
+const userSendsDraft=/^(?:再|最后|然后)?(?:由|让)?(?:我|本人|用户)(?:(?:写完|修改|编辑|完成)(?:后|以后)?再?)?(?:自己|自行|手动|来|会)?(?:把(?:这段|这份)?(?:草稿|内容|文字|回复))?(?:点击|确认后|点击确认后)?发(?:送)?(?:给你(?:点评|批改|评阅|看看|修改|检查)?|下一条消息|(?:回到?|到)(?:当前|本次|本轮|这次)(?:对话|聊天))$/u;
+const userSendsDraftEn=/^i(?:\s+will|['’]ll)\s+(?:manually\s+)?send\s+(?:it|(?:my|the|this)\s+(?:draft|reply|message))\s+(?:back\s+)?(?:to\s+you\s+)?in\s+(?:this|the current)\s+(?:chat|conversation)$/iu;
+// Distinguish delivery from the noun in "draft an email to …". These
+// signals only route to the planner, never authorize a send. Keep local
+// exceptions clause-bound so a subsequent operation is still checked.
+const zhDelivery=/(?:(?<![出研开触启])发|寄)\s*(?:给|到|至|往|(?:(?:一|这|那|几|\d+)?(?:封|条|份|个)[\p{L}]{0,6}\s*)?(?:(?:电子)?邮件|短信|私信|消息|通知))/iu;
+const enDelivery=/\b(?:send|forward)\s+(?:(?:\S+\s+){0,16}to\s+\S|(?:\S+\s+){0,4}(?:my|this|that|the)\s+(?:draft|reply|e-?mail|message|file)\b|it$)|(?:^|\b(?:please|kindly|then|also|you|and)\s+)e-?mail\s+(?:(?:my|the|our|this|that)\s+\S|(?:\S+\s+){0,8}to\s+\S|\S+@\S)/iu;
+const noEnglishDelivery=/^(?:please\s+)?(?:do not|don['’]t|never|no need to)\s+(?:actually\s+)?(?:send|forward)\s+(?:it|(?:(?:an?|the|my|this|that)\s+)?(?:e-?mail|draft|reply|message|notification))(?:\s+to\s+(?:(?:the|my|our)\s+)?[\p{L}-]+)?$/iu;
+// Remove just the first negated verb and object. Never strip the recipient,
+// another verb in the same clause, or any file/tool access from the checks.
+const noChineseDelivery=/^(?:请)?(?:不|不要|不用|无需|禁止)(?:实际|自动)?(?:发|寄)(?:给|到|电子邮件|邮件|消息|短信|私信|通知)/u;
+const mailWritingPractice=/^(?:我)?(?:正在|想要?|要)?(?:练习|学习)(?:如何|怎么)?(?:用(?:英文|英语|中文))?(?:(?:向|给)(?:(?!发|寄|再|并|请|帮我|代我|替我)[\p{L}\d]){1,12})?发(?:一封)?(?:电子)?邮件$/iu;
 const explicitManualContinuation=/^(?:仅|只有|必须等)(?:用户|我|本人)(?:明确|主动|手动)?(?:点击|确认|提交|发送)(?:后|时)?才(?:发送|触发|开启|开始)(?:下一轮|后续对话|反馈|模型调用)$/iu;
 // An explicit referent and supplied measurement (某查询耗时从800ms...)
 // describe an existing operation; they do not command a new search. Only
@@ -84,9 +95,11 @@ const suppliedCheckEvent=/\b((?:after|before|during|following)\s+(?:the|a|an|thi
 const languageCheck=/\bcheck(?=\s+(?:(?:my|the|its)\s+)?(?:grammar|spelling|tone|wording|punctuation|style|clarity)(?:\s+and\s+(?:grammar|spelling|tone|wording|punctuation|style|clarity))?(?:\s+(?:of|in)\s+(?:this|my|the above|the following)\s+(?:question|answer|draft|response|sentence|paragraph|text|message))?\s*$)/iu;
 export function asksForExternalEvidence(text:string){
  return sourceClauses(text).some(clause=>{
-  if(isNegativeSourceOnly(clause)||explicitManualContinuation.test(clause)||userSendsDraft.test(clause))return false;
-  const operations=clause.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1").replace(languageCheck,"");
-  return needsOperation.test(operations)||explicitResumeSource.test(clause);
+  if(isNegativeSourceOnly(clause)||explicitManualContinuation.test(clause)||userSendsDraft.test(clause)||userSendsDraftEn.test(clause))return false;
+  const directive=noEnglishDelivery.test(clause)?clause.replace(/\b(?:send|forward)\b/iu,""):clause;
+  const operations=directive.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1").replace(languageCheck,"");
+  return needsOperation.test(operations)||explicitResumeSource.test(clause)||enDelivery.test(directive)
+    || (zhDelivery.test(clause.replace(noChineseDelivery,""))&&!mailWritingPractice.test(clause));
  });
 }
 /** Strict reviewed text delivery is a product workflow, not a numeric range,
