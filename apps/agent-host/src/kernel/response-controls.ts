@@ -88,6 +88,29 @@ function draftSource(data:z.infer<typeof draft>):string{
   ].join("\n");
 }
 
+/** Some providers always wrap pure JSON in a json fence. Accept only a
+ * single data object for the control already chosen by the Host. A legacy
+ * reply, action, example nested in code or unclosed transport stays inert. */
+export function normalizeControlWire(raw:string,kind:ResponseControl):string {
+  if(raw.length>126000||raw.includes("bm-form"))return raw;
+  const text=raw.trim();
+  let prefix="",body=text;
+  if(!text.startsWith("{")){
+    const fence=/(?:^|\n) {0,3}\x60{3}json[ \t]*\r?\n([\s\S]+?)\r?\n {0,3}\x60{3}$/iu.exec(text);
+    if(!fence)return raw;
+    prefix=text.slice(0,fence.index);
+    if(/(?:^|\n) {0,3}(?:\x60{3,}|~{3,})/u.test(prefix))return raw;
+    body=fence[1]!;
+  }
+  if(body.length>24000)return raw;
+  try{
+    const data:unknown=JSON.parse(body);
+    if(!data||typeof data!=="object"||Array.isArray(data)||"kind" in data)return raw;
+    if(!(kind==="choice"?Object.hasOwn(data,"items"):Object.hasOwn(data,"label")))return raw;
+    return (prefix?prefix+"\n":"")+"\x60\x60\x60bm-form\n"+body+"\n\x60\x60\x60";
+  }catch{return raw;}
+}
+
 /** Parse exactly one closed top-level data fence, leaving ordinary examples
  * inert. Its result still passes the normal Markdown, scope and guest gates. */
 export function expandResponseControl(raw:string,context:ResponseControlContext,unsafe:(s:string)=>boolean):string|undefined {
@@ -112,7 +135,6 @@ export function expandResponseControl(raw:string,context:ResponseControlContext,
   if(open)return;
   if(!field)return raw;
   const prose=[...lines.slice(0,field.start),...lines.slice(field.end+1)].join("\n").trim();
-  if(!prose)return;
   const body=lines.slice(field.start+1,field.end).join("\n");
   if(body.length>24_000)return;
   let data:unknown;

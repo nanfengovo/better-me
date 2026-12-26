@@ -90,3 +90,16 @@ test("a natural question is negotiated on the real Host and plain prose cannot s
     assert.doesNotMatch(result.reply!.content,/bm-form|answer|function/);
   }
 });
+
+test("only exact data for a specifically requested control can be lowered from a JSON-only provider",async()=>{
+  const request="展览周一开始，出一道可作答的题，提交后再解释原文依据。";
+  const data={items:[{prompt:"何时开放？",options:["周一","周二"],answer:"周一",explanation:"通知说明了开放时间。",evidence:"展览周一开始"}]};
+  const raw=JSON.stringify(data);
+  for(const wire of [raw,"```json\n"+raw+"\n```","请根据通知作答。\n\n```json\n"+raw+"\n```"]){
+    const result=await deliver(wire,request);
+    assert.equal(result.status,"awaiting_answer",result.error);
+    assert.match(result.reply?.content??"",/```bm-ui/);
+    assert.doesNotMatch(result.reply!.content,/```json/);
+    assert.notEqual(result.reply?.meta?.completeness,"partial");
+  }
+});

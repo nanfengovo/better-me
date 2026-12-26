@@ -1,5 +1,6 @@
+import {normalizeControlWire} from "./response-controls.js";
 import {probeCatalogInteraction,independentlyValidCatalogSiblings,type CatalogInteractionProof} from "./catalog-interaction-proof.js";
-import {parseSourceFreeMarkdownReply,failedMarkdownFenceDelivery} from "./markdown-reply-wire.js";
+import {parseSourceFreeMarkdownReply,failedMarkdownFenceDelivery,stripLeadingMarkdownReasoning} from "./markdown-reply-wire.js";
 import { authorProtocolVersion, lowerProgramBodyReply } from "./cloud-ui-author-profile.js";
 import { ProgramRegionCandidateAttempt } from "./program-region-attempt.js";
 import { candidateUiRoute, type ShadowCandidateRoute, type ShadowAuthorReceipt } from "./ui-capability-shadow.js";
@@ -212,6 +213,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
     let rawMarkdownAttempted=false,rawMarkdownAccepted=false;
     let catalogFenceCandidate:string|undefined;
     let missingControlProse:string|undefined;
+    let normalizedForm:string|undefined;
     let catalogProofCandidate:CatalogInteractionProof|undefined;
     let patchFailureCode:string|undefined;
     let partialDocument: number[] | undefined;
@@ -254,6 +256,17 @@ export async function executeConversationTask(id: string, host: ConversationExec
             const markdownWire=planned.cloudPresentation&&!planned.cloudUiAuthorProfile&&(planned.cloudUiMode==="auto"||planned.cloudUiMode==="interactive");
             try{
               if(markdownWire){
+                if(responseControl){
+                  const clean=stripLeadingMarkdownReasoning(output);
+                  const normalized=normalizeControlWire(clean,responseControl.kind);
+                  if(normalized!==clean){
+                    normalizedForm=normalized;
+                    rawMarkdownAttempted=true;
+                    const accepted=parseSourceFreeMarkdownReply(normalized,responseControl);
+                    rawMarkdownAccepted=true;
+                    return accepted;
+                  }
+                }
                 const fencedJson=/^\s*```json\s*\r?\n([\s\S]+?)\r?\n```\s*$/iu.exec(output);
                 const jsonCandidate=fencedJson?.[1]??output;
                 if(fencedJson||/^\s*(?:<think>[\s\S]*?<\/think>\s*|[\s\S]*?<channel\|>\s*)?\{/iu.test(output)){
@@ -680,7 +693,7 @@ export async function executeConversationTask(id: string, host: ConversationExec
       // No legacy JSON/structured/business path participates in this branch.
       let rawFenceFailure=error instanceof ReplyDocumentValidationError&&
         (rawMarkdownAttempted&&code==="invalid_plain_chat_reply"||(rawMarkdownAccepted||catalogFenceCandidate!==undefined)&&/^(?:requested_|invalid_reply_document_|invalid_presentation_layout)/u.test(code))
-        ?failedMarkdownFenceDelivery(catalogFenceCandidate??output):undefined;
+        ?failedMarkdownFenceDelivery(catalogFenceCandidate??normalizedForm??output):undefined;
       if(!rawFenceFailure&&missingControlProse&&(code==="requested_surface_control_missing"||code==="requested_text_control_missing")){
         rawFenceFailure={rejected:[0],prose:missingControlProse};
       }
