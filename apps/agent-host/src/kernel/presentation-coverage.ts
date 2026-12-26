@@ -93,11 +93,15 @@ const suppliedCheckEvent=/\b((?:after|before|during|following)\s+(?:the|a|an|thi
 // Language feedback can be answered from the chat. Only strip the verb
 // for a complete local object, preserving any other operation in the clause.
 const languageCheck=/\bcheck(?=\s+(?:(?:my|the|its)\s+)?(?:grammar|spelling|tone|wording|punctuation|style|clarity)(?:\s+and\s+(?:grammar|spelling|tone|wording|punctuation|style|clarity))?(?:\s+(?:of|in)\s+(?:this|my|the above|the following)\s+(?:question|answer|draft|response|sentence|paragraph|text|message))?\s*$)/iu;
+// A date or time being explained is a noun phrase. Require the language
+// task and a complete object, so "部署日期服务" and any other operations
+// in the same request remain visible to the ordinary planner.
+const describedDeploymentTime=/((?:解释|说明|概括|复述|翻译|总结)\s*(?:(?:文中|原文|通知中|材料中)的?)?)部署(?=的?(?:日期|时间)(?:$|[\s、和及与]))/gu;
 export function asksForExternalEvidence(text:string){
  return sourceClauses(text).some(clause=>{
   if(isNegativeSourceOnly(clause)||explicitManualContinuation.test(clause)||userSendsDraft.test(clause)||userSendsDraftEn.test(clause))return false;
   const directive=noEnglishDelivery.test(clause)?clause.replace(/\b(?:send|forward)\b/iu,""):clause;
-  const operations=directive.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1").replace(languageCheck,"");
+  const operations=directive.replace(suppliedOperationMeasurement,"").replace(suppliedCheckEvent,"$1").replace(languageCheck,"").replace(describedDeploymentTime,"$1");
   return needsOperation.test(operations)||explicitResumeSource.test(clause)||enDelivery.test(directive)
     || (zhDelivery.test(clause.replace(noChineseDelivery,""))&&!mailWritingPractice.test(clause));
  });

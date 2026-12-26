@@ -16,6 +16,29 @@ const chat=(...turns:string[])=>({id:"synthetic-delivery",kind:"free_chat",turn:
 const directCloudReply=(content:string)=>admitsCloudPresentation({...chat(content),runtimeBinding:
  careerRuntimeBinding({kind:"model",modelSettings:{provider:"openai-compatible",model:"fixture",baseUrl:"https://example.invalid/v1"}})},undefined,undefined);
 
+test("explaining a deployment date in supplied text is safe for a single read-free turn",()=>{
+ for(const request of [
+  "The deployment is scheduled for Friday. QA cannot start regression testing until Thursday. No customer data was lost. 用一句英文和一句中文解释部署日期、测试的前提。",
+  "通知里说星期二更新。请概括部署时间和限制。",
+  "版本窗口为明早。复述文中的部署日期。",
+ ]){
+  assert.equal(asksForExternalEvidence(request),false,request);
+  assert.equal(isSourceFreeReplyCandidate(chat(request)),true,request);
+  assert.equal(directCloudReply(request),true,request);
+  assert.equal(isSourceFreeReplyCandidate(chat(request,"继续。")),true,request);
+ }
+ for(const request of [
+  "请直接部署。","请部署日期服务。","解释部署时间服务的方法，再部署。","查询实际部署日期。",
+  "解释部署日期并部署新版本。","解释部署日期和重启服务。","解释部署日期并读取我的文件。",
+  "先部署日期转换组件，再解释部署时间。","解释部署日期，但请随后访问外部链接。",
+ ]){
+  assert.equal(asksForExternalEvidence(request),true,request);
+  assert.equal(isSourceFreeReplyCandidate(chat(request)),false,request);
+  assert.equal(directCloudReply(request),false,request);
+  assert.equal(isSourceFreeReplyCandidate(chat(request,"继续。")),false,request);
+ }
+});
+
 for(const request of ["帮我发邮件给老师","帮我发给招聘方","Send my draft to the recruiter."]){
  test("external delivery requires the regular planner: "+request,()=>{
   assert.equal(asksForExternalEvidence(request),true);
