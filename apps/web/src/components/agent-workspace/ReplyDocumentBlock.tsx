@@ -8,7 +8,10 @@ import {
   Calculator,
   CalendarClock,
   PlayCircle,
+  LayoutGrid,
   Download,
+  Edit3,
+  Info,
   RotateCcw,
   Table2,
 } from "lucide-react";
@@ -20,6 +23,9 @@ import {
   formatReplyNumber,
   replyFormulaVariables,
   deriveReplyBlockId,
+  REPLY_DOCUMENT_VERSION,
+  TextReviewBlockSchema,
+  type TextReviewBlock,
   parseReplyUiBlock,
   type CalculatorBlock,
   type ChartBlock,
@@ -27,9 +33,13 @@ import {
   type ReplyBlockInteractionState,
   type ReplyUiBlock,
   type TimelineBlock,
+  type ProgramUiBlock,
 } from "@better-me/agent-contracts";
 import { ReplySimulationView } from "./ReplySimulationView";
 import { ReplyCompositionView } from "./ReplyCompositionView";
+import { TextReviewView } from "./TextReviewView";
+import { ProgramUiHostView } from "./ProgramUiHostView";
+import type { ProgramUiBinding } from "../../services/program-ui-client";
 import { currentPrincipal, identityGenerationSnapshot, subscribeIdentityChange } from "../../lib/identity";
 import { useReplyBlockState } from "../../lib/reply-block-state";
 import { exportSvgElementToPng } from "../../lib/svg-export";
@@ -50,9 +60,34 @@ function blockKindLabel(kind?: ReplyUiBlock["kind"]): string {
       return "交互模拟";
     case "composition":
       return "动态工作台";
+    case "program":
+      return "程序界面";
+    case "textReview":
+      return "文本审阅";
     default:
       return "交互组件";
   }
+}
+
+// A program can supply its own visible title. Remove only an exact match
+// with the leading, accepted projection heading; never rewrite the artifact
+// or infer a title from arbitrary body content further down the view.
+export function programRepeatsLeadingTitle(block: ProgramUiBlock): boolean {
+  if (!block.title) return false;
+  const { root, nodes } = block.snapshot.output.view;
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  const visited = new Set<string>();
+  let cursor = byId.get(root);
+  const normalize = (text: string) => text.normalize("NFC").trim().replace(/\s+/gu, " ");
+  while (cursor && !visited.has(cursor.id)) {
+    visited.add(cursor.id);
+    if (cursor.kind === "text") {
+      return cursor.variant === "heading" && normalize(cursor.text) === normalize(block.title);
+    }
+    if (cursor.kind !== "stack" && cursor.kind !== "grid") return false;
+    cursor = byId.get(cursor.children[0] ?? "");
+  }
+  return false;
 }
 
 function formatNumber(value: number, precision = 1): string {
@@ -969,8 +1004,14 @@ export interface ReplyDocumentBlockProps {
   scopeKey?: string;
   principalId?: string;
   onQuickPrompt?: (prompt: string) => void;
+  onStageDraft?: (text:string)=>boolean;
+  committedEditorReply?: {taskId:string;replyId:string};
+  committedTextReview?: TextReviewBlock;
   interactiveDisabled?: boolean;
-  verificationState?: "provisional" | "verified" | "failed";
+  localPreview?: boolean;
+  programBinding?: ProgramUiBinding;
+  programInteractive?: boolean;
+  verificationState?: "provisional" | "verified" | "failed" | "local_failed";
 }
 
 export function ReplyDocumentBlock({
@@ -981,15 +1022,30 @@ export function ReplyDocumentBlock({
   scopeKey,
   principalId,
   onQuickPrompt,
+  onStageDraft,
+  committedEditorReply,
+  committedTextReview,
   interactiveDisabled = false,
   verificationState = "verified",
+  localPreview = false,
+  programBinding,
+  programInteractive = false,
 }: ReplyDocumentBlockProps) {
   const identityGeneration=useSyncExternalStore(subscribeIdentityChange,identityGenerationSnapshot,identityGenerationSnapshot);
   const initialPrincipal=useRef(currentPrincipal()?.id);
   const boundPrincipal=principalId??initialPrincipal.current;
   const principalChanged=boundPrincipal!==currentPrincipal()?.id;
-  const parsed = useMemo(() => parseReplyUiBlock(code, closed, blockId), [code, closed, blockId]);
-  const isVerifiedReady = verificationState === "verified" && parsed.status === "ready" && !principalChanged;
+  const parsed = useMemo<ReturnType<typeof parseReplyUiBlock>>(() => {
+    // The raw parser deliberately rejects source-bound review artifacts. Only
+    // the separately typed committed structured Host reply may supply one.
+    if(committedTextReview&&committedEditorReply&&closed&&!localPreview&&verificationState==="verified"){
+      const review=TextReviewBlockSchema.safeParse(committedTextReview);
+      if(review.success)return {status:"ready",blockId,version:REPLY_DOCUMENT_VERSION,riskTier:"continue_turn",data:review.data};
+    }
+    return parseReplyUiBlock(code,closed,blockId);
+  },[code,closed,blockId,committedTextReview,committedEditorReply,localPreview,verificationState]);
+  const localPreviewAllowed=!localPreview||(Boolean(boundPrincipal&&scopeKey)&&parsed.status==="ready"&&parsed.riskTier==="local_only"&&["calculator","simulation"].includes(parsed.data.kind));
+  const isVerifiedReady = localPreviewAllowed && verificationState === "verified" && parsed.status === "ready" && !principalChanged;
   const [blockState, updateBlockState, resetBlockState] = useReplyBlockState(
     scopeKey,
     parsed.blockId,
@@ -1001,7 +1057,7 @@ export function ReplyDocumentBlock({
 
   if (principalChanged) return <section className="bm-rui-card" data-block-status="unavailable" aria-label="会话身份已变化">此组件不属于当前会话，请重新打开对话。</section>;
 
-  if (verificationState === "failed") {
+  if (verificationState === "failed" || verificationState === "local_failed") {
     return (
       <section
         className={`bm-rui-card ${isDark ? "is-dark" : ""}`}
@@ -1013,14 +1069,14 @@ export function ReplyDocumentBlock({
         <div className="bm-rui-degraded">
           <div className="bm-rui-title-row">
             <AlertCircle size={14} aria-hidden="true" />
-            <span>本条回复未通过校验，交互组件已停用。</span>
+            <span>{verificationState==="local_failed"?"此组件未通过局部校验，其他内容不受影响。":"本条回复未通过校验，交互组件已停用。"}</span>
           </div>
         </div>
       </section>
     );
   }
 
-  if (verificationState === "provisional" || parsed.status === "placeholder") {
+  if (!localPreviewAllowed || verificationState === "provisional" || parsed.status === "placeholder") {
     const labelTitle = parsed.status === "ready"
       ? parsed.data.title
       : parsed.status === "placeholder"
@@ -1081,6 +1137,7 @@ export function ReplyDocumentBlock({
   }
 
   const { data } = parsed;
+  const ownsHeading = data.kind === "program" && Boolean(programBinding && boundPrincipal && !localPreview) && programRepeatsLeadingTitle(data);
   const Icon =
     data.kind === "comparison"
       ? Table2
@@ -1088,7 +1145,7 @@ export function ReplyDocumentBlock({
         ? BarChart3
         : data.kind === "timeline"
           ? CalendarClock
-          : data.kind === "simulation" ? PlayCircle : Calculator;
+          : data.kind === "simulation" ? PlayCircle : data.kind === "textReview" ? Edit3 : (data.kind === "composition" || data.kind === "program") ? LayoutGrid : Calculator;
 
   const handleExport = async () => {
     if (!svgRef.current || exporting) return;
@@ -1106,11 +1163,11 @@ export function ReplyDocumentBlock({
       data-testid="reply-ui-block"
       data-block-id={parsed.blockId}
       data-block-kind={data.kind}
-      data-block-status="ready"
+      data-block-status={localPreview?"local-ready":"ready"}
       data-risk-tier={parsed.riskTier}
       aria-label={data.title ?? blockKindLabel(data.kind)}
     >
-      <header className="bm-rui-header">
+      {!ownsHeading && <header className="bm-rui-header">
         <div className="bm-rui-heading">
           <div className="bm-rui-title-row">
             <span className="bm-rui-icon" aria-hidden="true">
@@ -1118,10 +1175,11 @@ export function ReplyDocumentBlock({
             </span>
             <h4 className="bm-rui-title">{data.title ?? blockKindLabel(data.kind)}</h4>
           </div>
-          {data.subtitle && <p className="bm-rui-subtitle">{data.subtitle}</p>}
+          {"subtitle" in data && data.subtitle && <p className="bm-rui-subtitle">{data.subtitle}</p>}
         </div>
         <div className="bm-rui-header-actions">
-          <span className="bm-rui-status-badge">{blockKindLabel(data.kind)}</span>
+          {localPreview?<span className="bm-rui-status-badge">局部已校验 · 回复生成中</span>
+            :<details className="bm-rui-type-details"><summary aria-label="组件详情"><Info size={14} aria-hidden="true"/></summary><span>{blockKindLabel(data.kind)}</span></details>}
           {data.kind === "chart" && (
             <button
               type="button"
@@ -1134,7 +1192,8 @@ export function ReplyDocumentBlock({
             </button>
           )}
         </div>
-      </header>
+      </header>}
+      {ownsHeading && "subtitle" in data && data.subtitle && <p className="bm-rui-artifact-subtitle">{data.subtitle}</p>}
       {data.kind === "comparison" && (
         <ComparisonBlockView
           data={data}
@@ -1156,16 +1215,27 @@ export function ReplyDocumentBlock({
       {data.kind === "timeline" && (
         <TimelineBlockView data={data} state={blockState} onState={updateBlockState} />
       )}
+      {data.kind === "program" && (programBinding && !localPreview
+        ? <ProgramUiHostView block={data} binding={programBinding} isDark={isDark} scopeKey={scopeKey}
+            interactive={programInteractive} interactiveDisabled={interactiveDisabled}/>
+        : <div className="bm-rui-degraded" role="status">程序界面未绑定已提交的 Host 回复，不能运行或交互。</div>)}
+      {data.kind === "textReview" && (committedEditorReply&&boundPrincipal&&scopeKey&&!localPreview&&verificationState==="verified"
+        ? <TextReviewView key={JSON.stringify([boundPrincipal,identityGeneration,scopeKey,committedEditorReply.taskId,committedEditorReply.replyId,parsed.blockId,parsed.version,data.source.sha256])}
+            block={data} binding={{owner:boundPrincipal,generation:identityGeneration,scopeKey,taskId:committedEditorReply.taskId,replyId:committedEditorReply.replyId,blockId:parsed.blockId,revision:parsed.version}}
+            active={!interactiveDisabled} onStageDraft={programInteractive?onStageDraft:undefined}/>
+        : <div className="bm-rui-degraded" role="status">文本审阅未绑定已提交的 Host 原稿，不能应用建议。</div>)}
       {data.kind === "simulation" && <ReplySimulationView key={JSON.stringify([boundPrincipal,identityGeneration,scopeKey,parsed.blockId])} data={data} state={blockState} onState={updateBlockState} interactiveDisabled={interactiveDisabled} />}
       {data.kind === "composition" && (
-        <ReplyCompositionView data={data} state={blockState} onState={updateBlockState}
-          onQuickPrompt={onQuickPrompt} interactiveDisabled={interactiveDisabled}
+        <ReplyCompositionView key={JSON.stringify([boundPrincipal,identityGeneration,scopeKey,committedEditorReply?.taskId,committedEditorReply?.replyId,parsed.blockId,data.version])} data={data} state={blockState} onState={updateBlockState}
+          editorBinding={committedEditorReply&&boundPrincipal&&scopeKey&&!localPreview&&verificationState==="verified"?{owner:boundPrincipal,generation:identityGeneration,scopeKey,taskId:committedEditorReply.taskId,replyId:committedEditorReply.replyId,blockId:parsed.blockId,revision:data.version??REPLY_DOCUMENT_VERSION}:undefined}
+          onStageDraft={committedEditorReply&&!localPreview?onStageDraft:undefined} onQuickPrompt={onQuickPrompt} interactiveDisabled={interactiveDisabled}
           renderBlock={(block, index) => <ReplyDocumentBlock
             blockId={deriveReplyBlockId(parsed.blockId.slice(0,40) + ":" + parsed.blockId.slice(-32), index, "child")}
             code={JSON.stringify(block)} closed isDark={isDark} scopeKey={scopeKey} principalId={boundPrincipal}
             onQuickPrompt={onQuickPrompt} interactiveDisabled={interactiveDisabled} verificationState={verificationState} />}
         />
       )}
+      {ownsHeading && <footer className="bm-rui-artifact-details"><details className="bm-rui-type-details"><summary aria-label="组件详情"><Info size={14} aria-hidden="true"/></summary><span>{blockKindLabel(data.kind)}</span></details></footer>}
       {data.kind === "calculator" && (
         <CalculatorBlockView
           data={data}

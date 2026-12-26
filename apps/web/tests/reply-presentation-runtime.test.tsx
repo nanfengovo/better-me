@@ -122,3 +122,27 @@ test("legacy preferences migrate only for an authenticated owner and a verified 
     el.remove(); dom.localStorage.clear(); clearReplyBlockStateMemoryForTests();
   }
 });
+
+test("committed presentation identities bind exact ordered content, task and revision, and never include raw block data",async()=>{
+  const {committedReplyManifest,matchesCommittedReplyManifest,ReplyPresentationReceiptSchema}=await import("@better-me/agent-contracts");
+  const reply={id:"durable",role:"assistant",content:"Private synthetic prose",blocks:[{kind:"calculator" as const,title:"Synthetic test",inputs:[{id:"x",label:"X",min:0,max:10,defaultValue:2}],outputs:[{label:"Y",formula:"x*2"}]}]};
+  const manifest=committedReplyManifest("task-a",2,reply);
+  const receipt=ReplyPresentationReceiptSchema.parse({version:1,phase:"committed",replyId:reply.id,documentRevision:2,sequence:7,blockCount:1,manifest});
+  assert.ok(matchesCommittedReplyManifest(receipt,"task-a",2,reply));
+  assert.equal(matchesCommittedReplyManifest(receipt,"task-b",2,reply),false);
+  assert.equal(matchesCommittedReplyManifest(receipt,"task-a",3,reply),false);
+  assert.equal(matchesCommittedReplyManifest(receipt,"task-a",2,{...reply,blocks:[{...reply.blocks[0]!,title:"changed"}]}),false);
+  assert.equal(matchesCommittedReplyManifest(receipt,"task-a",2,{...reply,content:"changed"}),false);
+  assert.equal(matchesCommittedReplyManifest({...receipt,manifest:undefined},"task-a",2,reply),false);
+  assert.doesNotMatch(JSON.stringify(receipt),/Private synthetic|Synthetic test|x\*2/);
+  assert.equal(ReplyPresentationReceiptSchema.safeParse({...receipt,manifest:{...manifest,blocks:[{...manifest.blocks[0]!,index:1}]}}).success,false);
+  const base={taskId:"task-a",status:"awaiting_answer",revision:4,cursor:7,action:null,usage:{modelCalls:1,toolCalls:0,activeMs:0}};
+  const changed=committedReplyManifest("task-a",2,{...reply,content:"different"});
+  const stream=new ReadableStream<Uint8Array>({start(controller){
+    for(const presentation of [receipt,{...receipt,manifest:changed}]) controller.enqueue(new TextEncoder().encode("data: "+JSON.stringify({type:"STATE_SNAPSHOT",snapshot:{...base,presentation}})+"\n\n"));
+    controller.close();
+  }});
+  const seen:string[]=[];
+  await assert.rejects(()=>observeTaskAgUi(stream,"task-a",()=>undefined,async state=>{seen.push(state.presentation!.manifest!.documentDigest);}),/ag_ui_conflicting_presentation_receipt/);
+  assert.deepEqual(seen,[manifest.documentDigest]);
+});

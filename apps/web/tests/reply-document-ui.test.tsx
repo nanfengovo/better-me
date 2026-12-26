@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { Window } from "happy-dom";
+import type { ProgramUiBlock } from "@better-me/agent-contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 
 registerHooks({
@@ -584,4 +585,268 @@ test("composition renders a shared numeric model with tabs, restores local state
     assert.match(container.querySelector('[data-composition-metric="b"]')?.textContent??"",/400/);
     assert.ok(Array.from(container.querySelectorAll("button")).some(b=>b.textContent==="Ask follow-up"));
   } finally { await React.act(async()=>root.unmount()); container.remove(); }
+});
+
+test("Host local-ready calculator opens before final reply, keeps local edits and adopts only identical final block",async()=>{
+ const {activatePrincipal}=await import("../src/lib/identity");
+ const {createInitialExecutionState,applyExecutionEvent}=await import("../src/components/agent-visualizer/execution-state");
+ const {progressivePreviewBlockId,adoptProgressiveReplyState}=await import("../src/lib/reply-block-state");
+ const {progressiveLocalBlocks,deriveReplyBlockId}=await import("@better-me/agent-contracts");
+ const owner={id:"33333333-3333-4333-8333-333333333333",username:"fixture",displayName:"Fixture"};
+ const block={kind:"calculator" as const,title:"Progressive fixture",inputs:[{id:"x",label:"X",min:0,max:10,defaultValue:2}],outputs:[{label:"Y",formula:"x*2"}]};
+ const code=progressiveLocalBlocks(JSON.stringify({kind:"reply",blocks:[block]}))[0]!.code;
+ const receipt={type:"reply_block_progress" as const,status:"ready" as const,seq:2,taskId:"fixture-task",timestamp:new Date().toISOString(),attemptId:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",blockIndex:0,code};
+ const scope="fixture-thread";
+ const el=dom.document.createElement("div");dom.document.body.append(el);
+ const root=createRoot(el as unknown as HTMLElement);
+ const state=applyExecutionEvent(createInitialExecutionState({taskId:receipt.taskId}),receipt);
+ const render=(variant:"companion"|"advisor"="companion")=>root.render(<LiveStreamingReplyPreview variant={variant} state={state} isDark={false} scopeKey={scope} t={zh=>zh}/>);
+ try {
+   await React.act(async()=>{activatePrincipal(owner);render();});
+   assert.ok(el.querySelector('[data-block-status="local-ready"] input'));
+   assert.ok(!el.querySelector('[data-block-status="local-ready"]')?.closest("[inert]"));
+   assert.equal(applyExecutionEvent(state,receipt),state,"duplicate replay suppressed");
+   await React.act(async()=>saveReplyBlockState(scope,progressivePreviewBlockId(receipt),{inputs:{x:7}}));
+   assert.match(el.textContent??"",/14/);
+   assert.ok(!Object.keys(dom.localStorage).some(key=>key.startsWith("betterme.replyBlocks")),"uncommitted preference must remain memory-only");
+   const completed=applyExecutionEvent(state,{type:"model_finished",ok:true,taskId:receipt.taskId,seq:3,timestamp:receipt.timestamp});
+   const newAttempt=applyExecutionEvent(completed,{type:"phase",phase:"thinking",taskId:receipt.taskId,seq:4,timestamp:receipt.timestamp});
+   assert.equal(newAttempt.progressiveBlocks,undefined,"subsequent attempt cannot interact with stale preview");
+   assert.equal(newAttempt.progressiveCompletedBlocks,undefined,"retry discards uncommitted prior interactions even after successful model return");
+   assert.equal(completed.progressiveCompletedBlocks?.length,1,"same accepted attempt still transfers to exact final");
+   const replacement=applyExecutionEvent(completed,{...receipt,seq:4,attemptId:"cccccccc-cccc-4ccc-8ccc-cccccccccccc"});
+   assert.equal(replacement.progressiveCompletedBlocks,undefined,"new attempt receipt without phase also discards old interactions");
+   await React.act(async()=>{render("advisor");});
+   assert.match(el.textContent??"",/14/);
+   const reply={id:"msg_fixture",blocks:[block],meta:{source:"agent-host",status:"ready",taskId:receipt.taskId}};
+   await React.act(async()=>adoptProgressiveReplyState(scope,[receipt],{...reply,blocks:[{...block,title:"changed"}]}));
+   const finalId=deriveReplyBlockId(reply.id,0,"structured");
+   assert.equal(loadReplyBlockStates(scope).blocks[finalId],undefined);
+   await React.act(async()=>adoptProgressiveReplyState(scope,[receipt],reply));
+   assert.equal(loadReplyBlockStates(scope).blocks[finalId]?.inputs?.x,7);
+   const shifted={...receipt,attemptId:"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",blockIndex:1};
+   await React.act(async()=>saveReplyBlockState(scope,progressivePreviewBlockId(shifted),{inputs:{x:8}}));
+   const partial={...reply,id:"msg_partial",documentFailure:{kind:"partial" as const,rejected:[0]}};
+   await React.act(async()=>adoptProgressiveReplyState(scope,[shifted],partial));
+   assert.equal(loadReplyBlockStates(scope).blocks[deriveReplyBlockId(partial.id,0,"structured")]?.inputs?.x,8,"Host rejection compacts original block indexes");
+
+   await React.act(async()=>activatePrincipal({...owner,id:"44444444-4444-4444-8444-444444444444"}));
+   assert.equal(el.querySelector("input"),null);
+   adoptProgressiveReplyState(scope,[receipt],reply);
+   assert.equal(loadReplyBlockStates(scope).blocks[finalId],undefined);
+ }finally{await React.act(async()=>{root.unmount();activatePrincipal(undefined);});el.remove();}
+});
+
+test("model-defined composition combines responsive weighted layout, safe vectors and atomic local controls", async () => {
+  const code=JSON.stringify({
+    kind:"composition",root:"root",title:"Movement lab",
+    inputs:[{id:"x",label:"Position",min:2,max:8,step:2,defaultValue:2},{id:"level",label:"Level",min:0,max:8,step:2,defaultValue:0}],
+    nodes:[
+      {id:"root",kind:"stack",direction:"column",gap:"sm",children:["heading","row","grid","divider","move","note"]},
+      {id:"heading",kind:"heading",text:"Trajectory inspector",level:2},
+      {id:"row",kind:"stack",direction:"row",align:"center",justify:"between",gap:"xs",children:["badge","caption"]},
+      {id:"badge",kind:"badge",text:"Local only",tone:"success"},
+      {id:"caption",kind:"text",variant:"caption",text:"Drag or advance"},
+      {id:"grid",kind:"grid",columns:3,columnWidths:[2,1,1],gap:"md",children:["scene","m"]},
+      {id:"scene",kind:"scene",title:"Position graph",columnSpan:2,viewBox:[0,0,12,12],shapes:[
+        {id:"body",kind:"rect",x:"x",y:2,width:2,height:2,tone:"accent"},
+        {id:"point",kind:"circle",cx:"x",cy:6,r:1,tone:"success"},
+        {id:"line",kind:"line",x1:0,y1:0,x2:"x",y2:"level",tone:"info"},
+        {id:"label",kind:"text",x:1,y:10,text:"Position",value:"x",unit:"m"},
+        {id:"tri",kind:"polygon",points:[[1,1],[2,1],[2,2]],tone:"neutral"},
+        {id:"track",kind:"path",d:"M 0 1 L 10 1",tone:"neutral"},
+        {id:"curve",kind:"boundPath",segments:[["M",0,0],["Q","x/2","level","x",2]],stroke:"strong",tone:"accent"},
+      ]},
+      {id:"m",kind:"metric",label:"Level",formula:"level"},
+      {id:"divider",kind:"divider"},
+      {id:"move",kind:"localButton",label:"Advance",updates:[{input:"x",formula:"x+2"},{input:"level",formula:"x"}]},
+      {id:"note",kind:"text",variant:"muted",text:"Both values use the previous state."},
+    ]
+  });
+  const container=document.createElement("div");document.body.append(container);
+  let root=createRoot(container);
+  const prompts:string[]=[];
+  const render=(verificationState:"verified"|"provisional"="verified",interactiveDisabled=false)=><ReplyDocumentBlock blockId="dynamic-lab:structured:0:v1_0" code={code} closed isDark scopeKey="dynamic-composition-fixture" verificationState={verificationState} interactiveDisabled={interactiveDisabled} onQuickPrompt={prompt=>prompts.push(prompt)}/>;
+  try {
+    await React.act(async()=>root.render(render("provisional")));
+    assert.equal(container.querySelectorAll("input,button,svg[role=img]").length,0);
+    await React.act(async()=>root.render(render()));
+    assert.ok(container.querySelector('[data-composition-node="root"][data-composition-kind="stack"][data-layout-direction="column"]'));
+    assert.ok(container.querySelector('[data-composition-node="root"] > [data-group-kind="stack"]'));
+    assert.ok(container.querySelector('[data-composition-node="grid"][data-composition-kind="grid"] > [data-group-kind="grid"]'));
+    assert.ok(container.querySelector('[data-composition-node="row"][data-layout-align="center"][data-layout-justify="between"]'));
+    assert.equal(container.querySelector('[data-composition-metric="m"] output[aria-label="Level"]')?.textContent,"0");
+    assert.ok(container.querySelector('[data-composition-node="scene"][data-column-span="2"]'));
+    assert.ok(container.querySelector('[data-composition-node="badge"][data-semantic-tone="success"]'));
+    assert.equal(container.querySelector('svg[aria-label="Position graph"]')?.getAttribute("viewBox"),"0 0 12 12");
+    assert.equal(container.querySelector('[data-composition-shape="body"]')?.getAttribute("x"),"2");
+    assert.equal(container.querySelector('[data-composition-shape="point"]')?.getAttribute("cx"),"2");
+    assert.equal(container.querySelector('[data-composition-shape="line"]')?.getAttribute("x2"),"2");
+    assert.match(container.querySelector('[data-composition-shape="label"]')?.textContent??"",/Position 2m/);
+    assert.equal(container.querySelector('[data-composition-shape="tri"]')?.getAttribute("points"),"1,1 2,1 2,2");
+    assert.equal(container.querySelector('[data-composition-shape="track"]')?.getAttribute("d"),"M 0 1 L 10 1");
+    assert.equal(container.querySelector('[data-composition-shape="curve"]')?.getAttribute("d"),"M 0 0 Q 1 0 2 2");
+    assert.match(container.querySelector('[data-composition-node="grid"] .bm-compose-grid')?.getAttribute("style")??"",/2fr/);
+    const advance=()=>Array.from(container.querySelectorAll("button")).find(b=>b.textContent==="Advance")!;
+    await React.act(async()=>advance().click());
+    assert.equal(container.querySelector('[data-composition-shape="body"]')?.getAttribute("x"),"4");
+    assert.equal(container.querySelector('[data-composition-metric="m"] output[aria-label="Level"]')?.textContent,"2");
+    assert.equal(container.querySelector('[data-composition-shape="line"]')?.getAttribute("y2"),"2");
+    assert.equal(container.querySelector('[data-composition-shape="curve"]')?.getAttribute("d"),"M 0 0 Q 2 2 4 2");
+    assert.equal(container.querySelector('[data-composition-shape="track"]')?.getAttribute("d"),"M 0 1 L 10 1");
+    assert.match(container.querySelector('[data-composition-shape="label"]')?.textContent??"",/Position 4m/);
+    await React.act(async()=>advance().click());
+    await React.act(async()=>advance().click());
+    assert.equal(container.querySelector('[data-composition-shape="body"]')?.getAttribute("x"),"8");
+    assert.ok(advance().disabled,"an update outside declared input range is rejected atomically");
+    assert.deepEqual(prompts,[],"local state changes cannot submit a follow-up");
+    await React.act(async()=>root.unmount());root=createRoot(container);
+    await React.act(async()=>root.render(render()));
+    assert.equal(container.querySelector('[data-composition-shape="body"]')?.getAttribute("x"),"8");
+    assert.match(container.querySelector('[data-composition-metric="m"]')?.textContent??"",/6/);
+    await React.act(async()=>root.render(render("verified",true)));
+    assert.ok(advance().disabled);
+  }finally{await React.act(async()=>root.unmount());container.remove();}
+});
+
+test("a different model-composed scene can change visibility and degrade bad runtime geometry without affecting sibling metrics",async()=>{
+  const code=JSON.stringify({
+    kind:"composition",title:"Budget scenario",root:"root",
+    inputs:[{id:"x",label:"Allowance",min:0,max:2,defaultValue:2,step:1}],
+    nodes:[
+      {id:"root",kind:"grid",columns:2,children:["scene","metric","show","hide"]},
+      {id:"scene",kind:"scene",title:"Balance projection",columnSpan:2,shapes:[
+        {id:"bar",kind:"rect",x:0,y:0,width:"80/x",height:12},
+        {id:"flag",kind:"text",x:0,y:20,text:"Scenario A",visible:"x-1"},
+      ]},
+      {id:"metric",kind:"metric",label:"Remaining",formula:"x*10"},
+      {id:"show",kind:"localButton",label:"Toggle scenario",updates:[{input:"x",formula:"1"}]},
+      {id:"hide",kind:"localButton",label:"Zero allowance",updates:[{input:"x",formula:"0"}]},
+    ],
+  });
+  const container=document.createElement("div");document.body.append(container);
+  const root=createRoot(container);const prompts:string[]=[];
+  try{
+    await React.act(async()=>root.render(<ReplyDocumentBlock blockId="budget-lab" code={code} closed isDark={false} scopeKey="budget" onQuickPrompt={prompt=>prompts.push(prompt)}/>));
+    const button=(name:string)=>Array.from(container.querySelectorAll("button")).find(item=>item.textContent===name)!;
+    assert.ok(container.querySelector('[data-composition-shape="flag"]'));
+    assert.equal(container.querySelector("[data-scene-validation]")?.getAttribute("data-scene-validation"),"structure-only");
+    assert.match(container.querySelector("[data-scene-validation]")?.textContent??"",/关系未独立校验/);
+    await React.act(async()=>button("Toggle scenario").click());
+    assert.equal(container.querySelector('[data-composition-shape="flag"]'),null);
+    assert.equal(container.querySelector('[data-composition-shape="bar"]')?.getAttribute("width"),"80");
+    await React.act(async()=>button("Zero allowance").click());
+    assert.equal(container.querySelector('.bm-compose-vector'),null,"nonfinite geometry must not render");
+    assert.match(container.querySelector('.bm-compose-scene-invalid')?.textContent??"",/无法绘制/);
+    assert.equal(container.querySelector('[data-composition-metric="metric"] strong')?.textContent,"0");
+    assert.deepEqual(prompts,[]);
+  }finally{await React.act(async()=>root.unmount());container.remove();}
+});
+
+test("composition visual grammar emits bounded semantic fill, stroke, radius, dash, text and scene attributes without changing legacy defaults",async()=>{
+  const code=JSON.stringify({
+    kind:"composition",root:"scene",title:"Visual grammar",
+    nodes:[{id:"scene",kind:"scene",title:"Styled vector",viewBox:[0,0,100,60],height:320,background:"none",shapes:[
+      {id:"legacy",kind:"rect",x:1,y:1,width:8,height:8,tone:"accent"},
+      {id:"styled",kind:"rect",x:12,y:1,width:25,height:8,cornerRadius:2,fill:"solid",fillTone:"success",stroke:"strong",strokeTone:"warning",strokeWidth:1.5,dash:"dashed"},
+      {id:"arrow",kind:"line",x1:1,y1:15,x2:40,y2:15,stroke:"muted",strokeTone:"info",dash:"dotted"},
+      {id:"closed",kind:"path",d:"M 1 22 L 10 22 L 10 28 Z",fill:"subtle",fillTone:"danger",stroke:"none"},
+      {id:"label",kind:"text",x:30,y:42,text:"Styled label",anchor:"middle",textSize:5,weight:"bold",fillTone:"warning"},
+    ]}],
+  });
+  const container=document.createElement("div");document.body.append(container);const root=createRoot(container);
+  try{
+    await React.act(async()=>root.render(<ReplyDocumentBlock blockId="styled" code={code} closed isDark scopeKey="styled-fixture"/>));
+    const shape=(id:string)=>container.querySelector(`[data-composition-shape="${id}"]`)!;
+    const legacy=shape("legacy"),styled=shape("styled");
+    assert.equal(legacy.getAttribute("data-fill"),null);assert.equal(legacy.getAttribute("data-stroke"),null);
+    assert.equal(legacy.getAttribute("vector-effect"),"non-scaling-stroke");
+    assert.equal(styled.getAttribute("data-fill"),"solid");assert.equal(styled.getAttribute("data-fill-tone"),"success");
+    assert.equal(styled.getAttribute("data-stroke"),"strong");assert.equal(styled.getAttribute("data-stroke-tone"),"warning");
+    assert.equal(styled.getAttribute("stroke-width"),"1.5");assert.equal(styled.getAttribute("rx"),"2");
+    assert.equal(styled.getAttribute("vector-effect"),null,"explicit widths use viewBox units");
+    assert.equal(styled.getAttribute("stroke-dasharray"),"4 3");
+    assert.equal(shape("arrow").getAttribute("stroke-dasharray"),"1 3");
+    assert.equal(shape("closed").getAttribute("data-stroke"),"none");assert.equal(shape("closed").getAttribute("data-fill-tone"),"danger");
+    assert.equal(shape("label").getAttribute("text-anchor"),"middle");assert.equal(shape("label").getAttribute("font-size"),"5");
+    assert.equal(shape("label").getAttribute("data-text-weight"),"bold");
+    const scene=container.querySelector('.bm-compose-scene')!;
+    assert.equal(scene.getAttribute("data-background"),"none");
+    assert.equal(scene.getAttribute("data-scene-height"),"320");
+    assert.match(scene.getAttribute("style")??"",/--bm-compose-scene-height:\s*320px/);
+  }finally{await React.act(async()=>root.unmount());container.remove();}
+});
+
+test("partial delivery precedes model prose, preserves accepted local controls, and only explicitly requests missing presentation",async()=>{
+  const container=document.createElement("div");document.body.append(container);const root=createRoot(container);
+  const requests:string[]=[];
+  const block={kind:"calculator" as const,title:"Accepted control",inputs:[{id:"x",label:"X",min:0,max:10,defaultValue:5}],outputs:[{label:"Value",formula:"x*2"}]};
+  const render=(disabled=false,repair=true)=><AgentMarkdownRenderer content="下面是可互动的答复。" replyBlocks={[block]} documentFailure={{kind:"partial",rejected:[1]}} isDark replyId="partial-reply" scopeKey="partial-fixture" interactiveDisabled={disabled} onPartialRetry={repair?prompt=>requests.push(prompt):undefined}/>;
+  try{
+    await React.act(async()=>root.render(render()));
+    const body=container.querySelector('[data-chat-reply="partial-reply"]')!;
+    const notice=body.querySelector('[data-document-status="partial"]')!;
+    assert.equal(body.firstElementChild,notice,"delivery gap must be visible before model promises");
+    assert.match(notice.textContent??"",/第 2 个组件未通过校验/);
+    assert.match(notice.textContent??"",/未交付的交互不可用/);
+    assert.ok(body.querySelector('[data-block-status="ready"] input'));
+    assert.deepEqual(requests,[]);
+    const retry=Array.from(notice.querySelectorAll("button")).find(b=>b.textContent?.includes("补齐"))!;
+    assert.ok(retry);
+    await React.act(async()=>retry.click());
+    assert.equal(requests.length,1);assert.match(requests[0],/第 2 个/);assert.match(requests[0],/不要再次执行/);
+    await React.act(async()=>root.render(render(true)));
+    assert.ok(notice.querySelector("button")?.disabled);
+    await React.act(async()=>root.render(render(false,false)));
+    assert.equal(notice.querySelector("button"),null);
+    await React.act(async()=>root.render(<AgentMarkdownRenderer content="" replyBlocks={[]} documentFailure={{kind:"partial",rejected:[0]}} isDark replyId="all-rejected"/>));
+    assert.match(container.textContent??"",/未交付的交互不可用/,"all-rejected document must not disappear");
+  }finally{await React.act(async()=>root.unmount());container.remove();}
+});
+
+
+test("closed program candidate presents a truthful verification status, not failed code or active controls",async()=>{
+  const {activatePrincipal}=await import("../src/lib/identity");
+  const {createInitialExecutionState,applyExecutionEvent}=await import("../src/components/agent-visualizer/execution-state");
+  const owner={id:"33333333-3333-4333-8333-333333333333",username:"fixture",displayName:"Fixture"};
+  const el=dom.document.createElement("div");dom.document.body.append(el);
+  const root=createRoot(el as unknown as HTMLElement);
+  const receipt={type:"reply_block_progress" as const,status:"awaiting_commit" as const,seq:1,taskId:"fixture-program",timestamp:new Date().toISOString(),attemptId:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",blockIndex:0,programCandidateDigest:"a".repeat(64)};
+  const state=applyExecutionEvent(createInitialExecutionState({taskId:receipt.taskId}),receipt);
+  try{
+    await React.act(async()=>{activatePrincipal(owner);root.render(<LiveStreamingReplyPreview variant="companion" state={state} isDark={false} scopeKey="fixture" t={zh=>zh}/>);});
+    assert.match(el.querySelector('[data-testid="program-candidate-pending"]')?.textContent??"",/正在验证/);
+    assert.equal(el.querySelector("button,input,iframe"),null);
+    assert.doesNotMatch(el.textContent??"",/aaaa|源代码/);
+  }finally{await React.act(async()=>{root.unmount();activatePrincipal(undefined);});el.remove();}
+});
+
+test("committed program shows a repeated leading title once while preserving details and unique headings", async () => {
+  const { activatePrincipal } = await import("../src/lib/identity");
+  const owner = {id:"33333333-3333-4333-8333-333333333333",username:"fixture",displayName:"Fixture"};
+  const identity = {artifactId:"heading_fixture",revision:1,codeHash:"a".repeat(64)};
+  const block: ProgramUiBlock = {
+    kind: "program" as const, title: "Practice workspace",
+    artifact:{...identity,kind:"program" as const,runtime:"quickjs-ui-v1" as const,source:"source fixture",initialState:null,resources:[],capabilities:[]},
+    snapshot:{...identity,sequence:0,output:{state:null,view:{root:"root",nodes:[
+      {id:"root",kind:"stack" as const,direction:"column" as const,children:["heading","body"]},
+      {id:"heading",kind:"text" as const,variant:"heading" as const,text:"Practice workspace"},
+      {id:"body",kind:"text" as const,variant:"body" as const,text:"An explanation for a learner"},
+    ]},draw:[]}},
+    receipt:{...identity,runtime:"quickjs-ui-v1" as const,status:"init_checked" as const},
+  };
+  const el=dom.document.createElement("div");dom.document.body.append(el);
+  const root=createRoot(el as unknown as HTMLElement);
+  const render=(title:string)=> <AgentMarkdownRenderer content="" isDark={false} replyBlocks={[{...block,title}]} replyId="heading_reply" scopeKey="heading_scope" programTaskId="ct_heading_fixture" programInteractive />;
+  try {
+    await React.act(async()=>{activatePrincipal(owner);root.render(render(block.title!));});
+    const headings=()=>Array.from(el.querySelectorAll("h4,h5")).map(node=>node.textContent);
+    assert.deepEqual(headings(),["Practice workspace"]);
+    const card=el.querySelector('[data-block-kind="program"]')!;
+    assert.equal(card.getAttribute("aria-label"),"Practice workspace");
+    const summary=card.querySelector('summary[aria-label="组件详情"]')!;
+    assert.ok(summary,"artifact details remain available");
+    await React.act(async()=>root.render(render("Different title")));
+    assert.deepEqual(headings(),["Different title","Practice workspace"]);
+  } finally {await React.act(async()=>{root.unmount();activatePrincipal(undefined);});el.remove();}
 });

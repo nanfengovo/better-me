@@ -1,0 +1,35 @@
+.bm-compose-stepper { min-width:0;container-type:inline-size; }
+.bm-stepper-layout { display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;min-width:0; }
+.bm-stepper-nav { min-width:0;display:grid;gap:.75rem;align-content:start;padding:.75rem;background:var(--bm-compose-inset,var(--ui-surface-soft));border:1px solid var(--bm-compose-border,var(--ui-border));border-radius:var(--bm-compose-radius,10px); }
+.bm-stepper-nav header {display:grid;gap:.5rem;min-width:0;}
+.bm-stepper-nav h5 {font-size:.875rem;margin:0;line-height:1.4;font-weight:650;}
+.bm-stepper-progress {display:grid;gap:.375rem;}
+.bm-stepper-progress > div {display:flex;justify-content:space-between;align-items:center;gap:.5rem;font-size:.75rem;}
+.bm-stepper-progress strong{font-variant-numeric:tabular-nums;color:var(--ui-text);}
+.bm-stepper-progress progress{display:block;width:100%;height:7px;appearance:none;border:0;border-radius:7px;overflow:hidden;background:var(--bm-compose-border,var(--ui-border));accent-color:var(--ui-accent);}
+.bm-stepper-progress progress::-webkit-progress-bar{background:var(--bm-compose-border,var(--ui-border));}
+.bm-stepper-progress progress::-webkit-progress-value{background:var(--ui-accent);}
+.bm-stepper-progress progress::-moz-progress-bar{background:var(--ui-accent);}
+.bm-stepper-progress small,.bm-stepper-no-progress,.bm-stepper-copy small {font-size:.6875rem;color:var(--ui-text-secondary,var(--ui-text));line-height:1.45;overflow-wrap:anywhere;}
+.bm-stepper-items {list-style:none;margin:0;padding:0;display:grid;gap:.375rem;grid-auto-flow:column;grid-auto-columns:minmax(136px,1fr);overflow-x:auto;scrollbar-width:thin;scroll-padding-inline:.25rem;}
+.bm-stepper-items li {min-width:0;}
+.bm-stepper-items button {width:100%;min-height:48px;padding:.5rem;display:flex;align-items:center;gap:.5rem;min-width:0;color:var(--ui-text);font:inherit;text-align:start;background:transparent;border:1px solid transparent;border-radius:8px;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease;}
+.bm-stepper-items button[aria-current="step"] {background:var(--bm-compose-surface,var(--ui-surface));border-color:var(--ui-accent);}
+.bm-stepper-items button:focus-visible,.bm-stepper-actions button:focus-visible {outline:2px solid var(--ui-focus,var(--ui-accent));outline-offset:-2px;}
+.bm-stepper-items button:disabled {cursor:default;opacity:.85;}
+.bm-stepper-marker {display:grid;place-items:center;flex:none;width:26px;height:26px;border-radius:50%;border:1px solid var(--bm-compose-border,var(--ui-border));font-size:.6875rem;font-weight:650;font-variant-numeric:tabular-nums;}
+.bm-stepper-items [data-step-status="met"] .bm-stepper-marker {color:var(--bm-compose-success,var(--ui-accent));border-color:currentColor;}
+.bm-stepper-copy {display:grid;gap:2px;min-width:0;font-size:.8125rem;line-height:1.35;font-weight:550;overflow-wrap:anywhere;}
+.bm-stepper-copy small {font-weight:400;}
+.bm-stepper-content {display:grid;gap:.75rem;min-width:0;align-content:start;}
+.bm-stepper-content-header {display:flex;justify-content:space-between;gap:.5rem;flex-wrap:wrap;color:var(--ui-text-secondary,var(--ui-text));font-size:.6875rem;letter-spacing:.01em;font-variant-numeric:tabular-nums;}
+.bm-stepper-content-header [data-step-status="met"] {color:var(--bm-compose-success,var(--ui-accent));}
+.bm-stepper-unavailable {margin:0;padding:.5rem;border:1px solid var(--ui-warning-border,var(--ui-border));color:var(--ui-warning,var(--ui-text));font-size:.75rem;}
+.bm-stepper-actions {display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;border-top:1px solid var(--bm-compose-border,var(--ui-border));padding-top:.75rem;}
+.bm-stepper-actions button {min-height:32px;}
+@container (min-width:610px) {
+ .bm-stepper-layout {grid-template-columns:minmax(160px,1fr) minmax(0,2.6fr);align-items:start;}
+ .bm-stepper-items {grid-auto-flow:row;grid-auto-columns:auto;overflow-x:visible;}
+}
+@media(hover:hover){.bm-stepper-items button:not(:disabled):hover{background:var(--bm-compose-surface,var(--ui-surface));border-color:var(--bm-compose-border,var(--ui-border));}}
+@media(prefers-reduced-motion:reduce){.bm-stepper-items button{transition:none;}}

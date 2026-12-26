@@ -1,12 +1,18 @@
 /** @jsxRuntime automatic */
+import { ReplyRenderMeasurement } from "./agent-workspace/ReplyRenderMeasurement";
+import type { LiveReplyRender } from "../lib/reply-render-binding";
 import { useReplyBlockStates } from "../lib/reply-block-state";
 import { currentPrincipal, identityGenerationSnapshot, subscribeIdentityChange } from "../lib/identity";
 import { createContext, useContext, memo, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Check, Copy, Terminal, Sparkles } from "lucide-react";
-import { deriveReplyBlockId, isReplyUiFenceLang, REPLY_DOCUMENT_VERSION, validateReplyDocumentOrder, resolveReplyDataReference, type ReplyDocumentOrder, type ReplyDocumentFailure, type ReplyUiBlock } from "@better-me/agent-contracts";
+import { AlertTriangle, Check, Copy, RefreshCw, Terminal, Sparkles } from "lucide-react";
+import { deriveReplyBlockId, isInteractiveHtmlFenceLang, isInteractiveUiFenceLang, isInteractiveUiJsxBlock, isReplyUiFenceLang, REPLY_DOCUMENT_VERSION, validateReplyDocumentOrder, resolveReplyDataReference, type ReplyDocumentOrder, type ReplyDocumentFailure, type ReplyUiBlock } from "@better-me/agent-contracts";
 import { normalizeDisplayMarkdown } from "../lib/clarification-normalize";
 import { AgentMermaidDiagram } from "./AgentMermaidDiagram";
 import { ReplyDocumentBlock } from "./agent-workspace/ReplyDocumentBlock";
+import { InteractiveUiFenceBlock, InteractiveUiReplyProvider } from "./agent-workspace/InteractiveUiCatalogRenderer";
+import { InteractiveHtmlAppBlock } from "./agent-workspace/InteractiveHtmlAppBlock";
+import type { InteractiveUiBlockDraft } from "../services/interactive-ui-session";
+import "./agent-reply-meta.css";
 
 type InlineDatum = ReturnType<typeof resolveReplyDataReference>;
 const InlineData = createContext<readonly InlineDatum[]>([]);
@@ -23,6 +29,7 @@ function renderDataText(text:string) { return text.includes("\uE000") ? <DataTex
 
 interface AgentMarkdownRendererProps {
   content: string;
+  renderProbe?: LiveReplyRender;
   replyBlocks?: readonly ReplyUiBlock[];
   documentOrder?: ReplyDocumentOrder;
   documentFailure?: ReplyDocumentFailure;
@@ -30,15 +37,27 @@ interface AgentMarkdownRendererProps {
   replyId?: string;
   scopeKey?: string;
   onQuickPrompt?: (prompt: string) => void;
+  onStageDraft?: (text:string)=>boolean;
+  onPartialRetry?: (prompt: string) => void;
+  programTaskId?: string;
+  programInteractive?: boolean;
   interactiveDisabled?: boolean;
   verificationState?: "provisional" | "verified" | "failed";
+  /** Nested structured parts cannot independently certify reply-wide motion. */
+  allowLocalMetricMotion?: boolean;
 }
 
 /**
  * Editorial-grade Markdown renderer with inline ReplyDocument v1.0 blocks,
  * isolated Mermaid diagrams, and streaming-safe frozen block memoization.
  */
-export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({
+export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer(props: AgentMarkdownRendererProps) {
+  const { renderProbe, ...renderer } = props;
+  return renderProbe && props.replyId === renderProbe.binding.replyId && props.verificationState !== "provisional" && props.verificationState !== "failed"
+    ? <ReplyRenderMeasurement probe={renderProbe}><MarkdownContent {...renderer}/></ReplyRenderMeasurement>
+    : <MarkdownContent {...renderer}/>;
+});
+const MarkdownContent = memo(function MarkdownContent({
   content,
   replyBlocks,
   documentOrder,
@@ -47,8 +66,13 @@ export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({
   replyId,
   scopeKey,
   onQuickPrompt,
+  onStageDraft,
+  onPartialRetry,
+  programTaskId,
+  programInteractive = false,
   interactiveDisabled = false,
   verificationState = "verified",
+  allowLocalMetricMotion = true,
 }: AgentMarkdownRendererProps) {
   useSyncExternalStore(subscribeIdentityChange,identityGenerationSnapshot,identityGenerationSnapshot);
   const boundPrincipal=useRef(currentPrincipal()?.id).current;
@@ -91,13 +115,35 @@ export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({
     return parsedFull.blocks;
   }, [content]);
 
+  const interactiveMapping = useMemo(() => {
+    const drafts: InteractiveUiBlockDraft[] = [];
+    const indexByBlock = new Map<number, number>();
+    let seq = 0;
+    blocks.forEach((block, idx) => {
+      if (block.type !== "code") return;
+      const isJsx =
+        isInteractiveUiJsxBlock(block.lang, block.code) ||
+        (!block.closed && isInteractiveUiFenceLang(block.lang) && !block.code.trim().startsWith("{"));
+      if (isJsx) {
+        indexByBlock.set(idx, seq);
+        drafts.push({ blockIndex: seq, code: block.code, closed: block.closed });
+        seq++;
+      }
+    });
+    return { drafts, indexByBlock };
+  }, [blocks]);
+
   const acceptedOrder = useMemo(()=>documentOrder && !validateReplyDocumentOrder(documentOrder,replyBlocks??[]) ? documentOrder : undefined,[documentOrder,replyBlocks]);
   const liveStates = useReplyBlockStates(scopeKey, boundPrincipal, !principalChanged && verificationState === "verified" && Boolean(acceptedOrder?.some(p=>p.kind==="value")));
   const blockId = (index:number) => deriveReplyBlockId(replyId ?? "provisional", index, "structured", REPLY_DOCUMENT_VERSION);
   const states = Object.fromEntries((replyBlocks??[]).map((_,index)=>[index,liveStates.blocks[blockId(index)]]));
   const renderStructured=(block:ReplyUiBlock,index:number) => <ReplyDocumentBlock key={blockId(index)} blockId={blockId(index)}
     code={JSON.stringify(block)} closed isDark={isDark} scopeKey={scopeKey} principalId={boundPrincipal} onQuickPrompt={onQuickPrompt}
-    interactiveDisabled={interactiveDisabled} verificationState={verificationState}/>;
+    interactiveDisabled={interactiveDisabled} verificationState={verificationState}
+    programBinding={block.kind==="program"&&verificationState==="verified"&&programTaskId&&replyId?{taskId:programTaskId,replyId,blockIndex:index}:undefined}
+    committedEditorReply={(block.kind==="composition"||block.kind==="textReview")&&verificationState==="verified"&&programTaskId&&replyId&&scopeKey?{taskId:programTaskId,replyId}:undefined}
+    committedTextReview={block.kind==="textReview"&&verificationState==="verified"&&programTaskId&&replyId&&scopeKey?block:undefined}
+    onStageDraft={programInteractive?onStageDraft:undefined} programInteractive={programInteractive}/>;
   const groups: Array<{kind:"block";index:number}|{kind:"prose";text:string;lastText:boolean;values:InlineDatum[]}> = [];
   for(const part of acceptedOrder??[]) {
     if(part.kind==="block"){groups.push(part);continue;}
@@ -107,32 +153,68 @@ export const AgentMarkdownRenderer = memo(function AgentMarkdownRenderer({
     else { group.text+="\uE000"+group.values.length+"\uE001";group.values.push(resolveReplyDataReference(replyBlocks??[],part.ref,states));group.lastText=false;}
   }
   if (principalChanged) return null;
-  if (!content && !replyBlocks?.length && !acceptedOrder?.length) return null;
+  const acceptedFailure = verificationState === "verified" ? documentFailure : undefined;
+  if (!content && !replyBlocks?.length && !acceptedOrder?.length && !acceptedFailure) return null;
 
   return (
     <div data-chat-reply={replyId} className="agent-markdown-content space-y-2.5 text-[13.5px] leading-[1.68] font-sans select-text">
+      {acceptedFailure && <PartialDeliveryNotice failure={acceptedFailure} retained={replyBlocks?.length ?? 0}
+        disabled={interactiveDisabled} onRetry={onPartialRetry}/>}
       {acceptedOrder ? groups.map((part, i) => {
         if (part.kind === "block") return renderStructured(replyBlocks![part.index]!,part.index);
         return <InlineData.Provider key={"text:"+i} value={part.values}><AgentMarkdownRenderer content={part.text} isDark={isDark} replyId={(replyId??"reply")+":part:"+i}
-          scopeKey={scopeKey} interactiveDisabled={interactiveDisabled} verificationState={verificationState}/></InlineData.Provider>;
-      }) : blocks.map((block, idx) => (
-        <BlockRenderer
-          key={idx}
-          block={block}
-          blockIndex={idx}
-          replyId={replyId}
-          scopeKey={scopeKey}
+          scopeKey={scopeKey} interactiveDisabled={interactiveDisabled} verificationState={verificationState} allowLocalMetricMotion={false}/></InlineData.Provider>;
+      }) : (
+        <InteractiveUiReplyProvider
+          replyKey={`${boundPrincipal ?? "anon"}:${replyId ?? "inline"}`}
+          storageKey={replyId ? `${boundPrincipal ?? "anon"}:${scopeKey ?? "default"}:${replyId}` : undefined}
+          handoffStorageKey={programTaskId ? `${boundPrincipal ?? "anon"}:${scopeKey ?? "default"}:stream:${programTaskId}` : undefined}
+          blocks={interactiveMapping.drafts}
           isDark={isDark}
-          onQuickPrompt={onQuickPrompt}
-          interactiveDisabled={interactiveDisabled}
-          verificationState={verificationState}
-        />
-      ))}
+        >
+          {blocks.map((block, idx) => (
+            <BlockRenderer
+              key={idx}
+              block={block}
+              blockIndex={idx}
+              interactiveBlockIndex={interactiveMapping.indexByBlock.get(idx)}
+              replyId={replyId}
+              scopeKey={scopeKey}
+              isDark={isDark}
+              onQuickPrompt={onQuickPrompt}
+              onStageDraft={onStageDraft}
+              interactiveDisabled={interactiveDisabled}
+              allowLocalMetricMotion={allowLocalMetricMotion && verificationState === "verified" && !documentFailure && !replyBlocks?.length}
+              verificationState={verificationState}
+            />
+          ))}
+        </InteractiveUiReplyProvider>
+      )}
       {!acceptedOrder && replyBlocks?.map(renderStructured)}
-      {documentFailure && <p role="status" data-document-status="partial">部分交付：第 {documentFailure.rejected.map(i=>i+1).join("、")} 个组件未通过校验。其余内容已保留。</p>}
     </div>
   );
 });
+
+/** A Host receipt describes what was actually admitted, independent of the
+ * model's prose. Retry requests only the missing presentation in a new turn. */
+function PartialDeliveryNotice({ failure, retained, disabled, onRetry }: {
+  failure: ReplyDocumentFailure; retained: number; disabled: boolean; onRetry?: (prompt: string) => void;
+}) {
+  const positions=[...new Set(failure.rejected)].sort((a,b)=>a-b).map(index=>index+1).join("、");
+  const detail=`第 ${positions} 个组件未通过校验。`;
+  return <aside className="agent-reply-partial-notice" data-document-status="partial" aria-label="部分交付">
+    <div role="status" className="agent-reply-partial-detail">
+      <AlertTriangle size={16} aria-hidden="true"/>
+      <div><strong>部分交付</strong><p>{detail} {retained>0?`已保留 ${retained} 个通过校验的组件及正文。`:"已保留可用正文。"}未交付的交互不可用。</p></div>
+    </div>
+    {onRetry && <div className="agent-reply-partial-actions">
+      <button type="button" disabled={disabled} onClick={()=>onRetry(`请仅补齐上一条回复中未通过校验的第 ${positions} 个交互组件，保留已通过的内容，不要重复已完成的正文，并且不要再次执行任何外部工具或业务操作。如果无法生成可校验的组件，请直接说明限制。`)}>
+        <RefreshCw size={12} aria-hidden="true"/>补齐未通过组件
+      </button>
+      <small>将发起新的生成请求</small>
+    </div>}
+  </aside>;
+}
 
 // ── Types ────────────────────────────────────────────────────────────
 type TableAlignment = "left" | "center" | "right";
@@ -393,11 +475,14 @@ function areStringArraysEqual(a: readonly string[], b: readonly string[]): boole
 interface BlockRendererProps {
   block: BlockType;
   blockIndex: number;
+  interactiveBlockIndex?: number;
   replyId?: string;
   scopeKey?: string;
   isDark: boolean;
   onQuickPrompt?: (prompt: string) => void;
+  onStageDraft?: (text: string) => boolean;
   interactiveDisabled?: boolean;
+  allowLocalMetricMotion?: boolean;
   verificationState?: "provisional" | "verified" | "failed";
 }
 
@@ -408,11 +493,14 @@ function areBlocksEqual(
   if (
     prev.isDark !== next.isDark ||
     prev.blockIndex !== next.blockIndex ||
+    prev.interactiveBlockIndex !== next.interactiveBlockIndex ||
     prev.replyId !== next.replyId ||
     prev.scopeKey !== next.scopeKey ||
     prev.interactiveDisabled !== next.interactiveDisabled ||
+    prev.allowLocalMetricMotion !== next.allowLocalMetricMotion ||
     prev.verificationState !== next.verificationState ||
-    prev.onQuickPrompt !== next.onQuickPrompt
+    prev.onQuickPrompt !== next.onQuickPrompt ||
+    prev.onStageDraft !== next.onStageDraft
   ) {
     return false;
   }
@@ -455,11 +543,14 @@ function areBlocksEqual(
 const BlockRenderer = memo(function BlockRenderer({
   block,
   blockIndex,
+  interactiveBlockIndex,
   replyId,
   scopeKey,
   isDark,
   onQuickPrompt,
+  onStageDraft,
   interactiveDisabled,
+  allowLocalMetricMotion,
   verificationState,
 }: BlockRendererProps) {
   switch (block.type) {
@@ -619,6 +710,28 @@ const BlockRenderer = memo(function BlockRenderer({
     }
 
     case "code": {
+      if (interactiveBlockIndex !== undefined) {
+        return (
+          <InteractiveUiFenceBlock
+            blockIndex={interactiveBlockIndex}
+            isDark={isDark}
+            interactiveDisabled={interactiveDisabled}
+            metricMotionApproved={allowLocalMetricMotion === true}
+            closed={block.closed}
+            onStageDraft={onStageDraft}
+          />
+        );
+      }
+      if (isInteractiveHtmlFenceLang(block.lang)) {
+        return (
+          <InteractiveHtmlAppBlock
+            code={block.code}
+            closed={block.closed}
+            isDark={isDark}
+            verificationState={verificationState}
+          />
+        );
+      }
       if (isReplyUiFenceLang(block.lang)) {
         return (
           <ReplyDocumentBlock

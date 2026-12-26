@@ -1,12 +1,14 @@
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { jdExtractorPlugin } from "./server/jd-extractor";
 import { opportunitySourcesPlugin } from "./server/opportunity-sources";
 import { isTrustedLocalRequest, networkProxyPlugin } from "./server/network-proxy";
+import { stampOfflineHtmlDevRead } from "./server/offline-html-dev-origin";
 import { atlasAssetsPlugin } from "./server/atlas-assets";
 import { mapTileCachePlugin } from "./server/map-tile-cache";
 import { atlasDevIndexPlugin } from "./server/atlas-dev-index";
@@ -87,6 +89,11 @@ function simpleIconsSubsetPlugin(): Plugin {
 
 const isWin = process.platform === "win32";
 const appDir = path.dirname(fileURLToPath(import.meta.url));
+// Resolve exactly the locked QuickJS release-sync asset via its owning
+// dependency, not relative to Vite's relocated prebundled JS chunks.
+const requireFromWeb=createRequire(import.meta.url);
+const requireFromQuickJs=createRequire(requireFromWeb.resolve("quickjs-emscripten/package.json"));
+const quickJsReleaseWasm=requireFromQuickJs.resolve("@jitl/quickjs-wasmfile-release-sync/wasm");
 
 const configured = loadEnv('development', appDir, 'VITE_ATLAS_').VITE_ATLAS_PREVIEW_ORIGIN;
 const previewOrigin = process.env.V0_WORKSPACE_ROOT && /^https:\/\/workspace-[a-z0-9-]+\.v0\.build$/.test(configured ?? '') ? configured : undefined;
@@ -110,6 +117,9 @@ const trustedDevProxyOrigins = new Set([...trustedLocalDevOrigins, ...trustedHtt
 const devProxyAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 15_000 });
 
 export default defineConfig({
+  // All bundled workers are instantiated as module workers. QuickJS loads its
+  // WASM engine lazily, requiring ES chunks instead of single-file IIFE.
+  worker: { format: "es" },
   plugins: [simpleIconsSubsetPlugin(), react(), tailwindcss(), atlasAssetsPlugin(), cesiumAssetsPlugin(), localAgentArtPlugin(), agentHostDevPlugin(), atlasDevIndexPlugin({ previewOrigin }), networkProxyPlugin(), mapTileCachePlugin(), jdExtractorPlugin({ useNativeLiepin: isWin, useNativeBoss: isWin, useNative51Job: isWin }), opportunitySourcesPlugin(), portfolioPreviewPlugin()],
   optimizeDeps: {
     exclude: [
@@ -123,6 +133,8 @@ export default defineConfig({
       "react",
       "react-dom",
       "react-dom/client",
+      // Lazy scene motion must not discover new optimizer chunks mid-conversation.
+      "motion/mini",
       "lucide-react",
       "zod",
       "swr",
@@ -130,9 +142,12 @@ export default defineConfig({
     ],
   },
   resolve: {
-    alias: {
-      "@": path.resolve(appDir, "./src"),
-    },
+    // Keep the application and package peer imports on the same React instance.
+    dedupe: ["react", "react-dom"],
+    alias: [
+      {find:"@",replacement:path.resolve(appDir,"./src")},
+      {find:/^betterme-quickjs-release-wasm(?=\?|$)/,replacement:quickJsReleaseWasm},
+    ],
   },
   server: {
     port: 5173,
@@ -158,6 +173,7 @@ export default defineConfig({
           const isSameLoopbackHost = Boolean(
             host && /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host) && reqOrigin === `http://${host}`,
           );
+          stampOfflineHtmlDevRead(proxyReq,incomingReq,process.env.BETTERME_OFFLINE_HTML_AUTHOR_DEV==="1");
           proxyReq.removeHeader("x-betterme-local-employer");
           if (isSameLoopbackHost && isTrustedLocalRequest(incomingReq)
             && !Object.keys(incomingReq.headers).some(k => /^(?:forwarded|x-forwarded-.+|x-real-ip)$/i.test(k))) {

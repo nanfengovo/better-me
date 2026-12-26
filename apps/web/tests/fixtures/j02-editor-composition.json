@@ -1,0 +1,207 @@
+{
+  "kind": "composition",
+  "title": "虚构技术英语训练夹具（合成测试）",
+  "root": "root",
+  "nodes": [
+    {
+      "id": "root",
+      "kind": "stack",
+      "children": [
+        "scenarios",
+        "masterySlider",
+        "unrelatedSlider",
+        "resetAll",
+        "masteryValue",
+        "unrelatedValue"
+      ],
+      "direction": "column"
+    },
+    {
+      "id": "scenarios",
+      "kind": "tabs",
+      "title": "练习场景",
+      "children": [
+        "fms",
+        "sql"
+      ]
+    },
+    {
+      "id": "fms",
+      "kind": "section",
+      "title": "FMS 延期通知",
+      "children": [
+        "fmsDraft",
+        "fmsInsert",
+        "fmsCheck",
+        "fmsReset",
+        "fmsStage"
+      ]
+    },
+    {
+      "id": "fmsDraft",
+      "kind": "editor",
+      "label": "FMS 延期通知草稿",
+      "initial": "",
+      "maxLength": 600,
+      "rows": 5
+    },
+    {
+      "id": "fmsInsert",
+      "kind": "textInsert",
+      "target": "fmsDraft",
+      "label": "插入 FMS 词块",
+      "text": "postponed from Wednesday to Friday",
+      "separator": "space"
+    },
+    {
+      "id": "fmsCheck",
+      "kind": "textCheck",
+      "target": "fmsDraft",
+      "title": "本地要点自检",
+      "checks": [
+        {
+          "id": "fmsFact",
+          "label": "包含事实",
+          "kind": "contains",
+          "text": "Friday"
+        },
+        {
+          "id": "fmsWords",
+          "label": "至少三个词",
+          "kind": "wordCountMin",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "id": "fmsReset",
+      "kind": "textReset",
+      "target": "fmsDraft",
+      "label": "清空 FMS 草稿",
+      "mode": "empty"
+    },
+    {
+      "id": "fmsStage",
+      "kind": "draftButton",
+      "target": "fmsDraft",
+      "label": "将 FMS 草稿放入输入框",
+      "context": "FMS 延期通知：仅评阅当前草稿，不调用外部工具。"
+    },
+    {
+      "id": "sql",
+      "kind": "section",
+      "title": "SQL 性能日报",
+      "children": [
+        "sqlDraft",
+        "sqlInsert",
+        "sqlCheck",
+        "sqlReset",
+        "sqlStage"
+      ]
+    },
+    {
+      "id": "sqlDraft",
+      "kind": "editor",
+      "label": "SQL 性能日报草稿",
+      "initial": "",
+      "maxLength": 600,
+      "rows": 5
+    },
+    {
+      "id": "sqlInsert",
+      "kind": "textInsert",
+      "target": "sqlDraft",
+      "label": "插入 SQL 词块",
+      "text": "execution plan and indexes",
+      "separator": "space"
+    },
+    {
+      "id": "sqlCheck",
+      "kind": "textCheck",
+      "target": "sqlDraft",
+      "title": "本地要点自检",
+      "checks": [
+        {
+          "id": "sqlFact",
+          "label": "包含事实",
+          "kind": "contains",
+          "text": "2.4 s"
+        },
+        {
+          "id": "sqlWords",
+          "label": "至少三个词",
+          "kind": "wordCountMin",
+          "count": 3
+        }
+      ]
+    },
+    {
+      "id": "sqlReset",
+      "kind": "textReset",
+      "target": "sqlDraft",
+      "label": "清空 SQL 草稿",
+      "mode": "empty"
+    },
+    {
+      "id": "sqlStage",
+      "kind": "draftButton",
+      "target": "sqlDraft",
+      "label": "将 SQL 草稿放入输入框",
+      "context": "SQL 性能日报：仅评阅当前草稿，不调用外部工具。"
+    },
+    {
+      "id": "masterySlider",
+      "kind": "slider",
+      "input": "mastery"
+    },
+    {
+      "id": "unrelatedSlider",
+      "kind": "slider",
+      "input": "unrelated"
+    },
+    {
+      "id": "resetAll",
+      "kind": "textReset",
+      "targets": [
+        "fmsDraft",
+        "sqlDraft"
+      ],
+      "resetInputs": [
+        "mastery"
+      ],
+      "mode": "empty",
+      "label": "重置整体训练"
+    },
+    {
+      "id": "masteryValue",
+      "kind": "metric",
+      "label": "当前掌握进度",
+      "formula": "mastery",
+      "unit": "项"
+    },
+    {
+      "id": "unrelatedValue",
+      "kind": "metric",
+      "label": "独立参数读数",
+      "formula": "unrelated"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "mastery",
+      "label": "掌握进度",
+      "min": 0,
+      "max": 2,
+      "step": 1,
+      "defaultValue": 0
+    },
+    {
+      "id": "unrelated",
+      "label": "独立参数",
+      "min": 0,
+      "max": 5,
+      "step": 1,
+      "defaultValue": 1
+    }
+  ]
+}

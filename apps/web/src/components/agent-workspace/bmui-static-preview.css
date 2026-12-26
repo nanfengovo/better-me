@@ -1,0 +1,79 @@
+/* Native static author rendering: quiet reading hierarchy, not dashboard
+   chrome. All colour, spacing and layout choices belong to the host. */
+.bm-bmui-static-preview {
+  container-type:inline-size;
+  min-width:0;
+  display:grid;
+  gap:14px;
+  color:var(--ui-text,#202124);
+  padding:16px;
+  margin-block:8px;
+  border:1px solid var(--ui-border,#e1e4e7);
+  border-radius:12px;
+  background:var(--ui-surface,#fff);
+}
+.bm-bmui-static-preview.is-dark {
+  color:var(--ui-text,#f4f4f5);
+  background:var(--ui-surface,#151516);
+  border-color:var(--ui-border,#343437);
+}
+.bm-bmui-preview-label {
+  font-size:11px;
+  letter-spacing:.015em;
+  color:var(--ui-text-secondary,#6b7280);
+}
+.bm-bmui-static-preview.is-dark .bm-bmui-preview-label { color:var(--ui-text-secondary,#b0b0b5); }
+.bm-bmui-unit,.bm-bmui-stack,.bm-bmui-grid { min-width:0; }
+.bm-bmui-stack {
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.bm-bmui-stack.is-row { flex-direction:row; flex-wrap:wrap; align-items:flex-start; }
+.bm-bmui-stack.is-row > * { flex:1 1 140px; min-width:0; }
+.bm-bmui-grid {
+  display:grid;
+  grid-template-columns:repeat(var(--bmui-columns,1),minmax(0,1fr));
+  gap:10px 16px;
+}
+.bm-bmui-heading,.bm-bmui-text,.bm-bmui-metric dt,.bm-bmui-metric dd {
+  margin:0;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.bm-bmui-heading {
+  font-size:clamp(17px,4cqi,24px);
+  line-height:1.35;
+  font-weight:650;
+  letter-spacing:-.018em;
+}
+.bm-bmui-text { font-size:14px; line-height:1.65; }
+.bm-bmui-text.is-caption,.bm-bmui-metric dt {
+  font-size:12px;
+  color:var(--ui-text-secondary,#6b7280);
+  line-height:1.5;
+}
+.bm-bmui-static-preview.is-dark :is(.bm-bmui-text.is-caption,.bm-bmui-metric dt) { color:var(--ui-text-secondary,#b0b0b5); }
+.bm-bmui-metric {
+  margin:0;
+  min-width:0;
+  display:grid;
+  align-content:start;
+  gap:4px;
+  padding-block:7px;
+}
+.bm-bmui-metric dd {
+  font-size:clamp(17px,4.8cqi,28px);
+  font-weight:650;
+  font-variant-numeric:tabular-nums;
+  line-height:1.22;
+  letter-spacing:-.02em;
+}
+@container (max-width:540px) {
+  .bm-bmui-grid:is([data-columns="3"],[data-columns="4"],[data-columns="5"],[data-columns="6"]) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container (max-width:320px) {
+  .bm-bmui-grid { grid-template-columns:minmax(0,1fr); }
+  .bm-bmui-stack.is-row { flex-direction:column; }
+  .bm-bmui-stack.is-row > * { flex:0 0 auto; }
+}

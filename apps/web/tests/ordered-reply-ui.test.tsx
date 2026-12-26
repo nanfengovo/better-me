@@ -14,11 +14,14 @@ test("prose and derived values are continuous Markdown in reading order, without
  const dom=new Window();dom.document.body.innerHTML=renderToStaticMarkup(<AgentMarkdownRenderer content="Legacy fallback" replyBlocks={[donut]} documentOrder={documentOrder} documentFailure={{kind:"partial",rejected:[1]}} replyId="test-doc"/>);
  const root=dom.document.querySelector("[data-chat-reply=test-doc]")!;
  assert.doesNotMatch(root.textContent!,/Legacy fallback/);
- assert.match(root.firstElementChild!.textContent!,/Rent covers 50% of all costs/);
- assert.equal(root.firstElementChild!.querySelector("strong output")?.textContent,"50%");
- assert.equal(root.children[1]?.getAttribute("data-block-status"),"ready");
- assert.match(root.children[2]!.textContent!,/Then compare/);
- assert.match(root.querySelector("[data-document-status=partial]")!.textContent!,/第 2 个组件/);
+ // The trusted partial warning precedes prose; the original reading order
+ // and derived inline data must remain unchanged after it.
+ assert.equal(root.firstElementChild!.getAttribute("data-document-status"),"partial");
+ assert.match(root.firstElementChild!.textContent!,/第 2 个组件/);
+ assert.match(root.children[1]!.textContent!,/Rent covers 50% of all costs/);
+ assert.equal(root.children[1]!.querySelector("strong output")?.textContent,"50%");
+ assert.equal(root.children[2]?.getAttribute("data-block-status"),"ready");
+ assert.match(root.children[3]!.textContent!,/Then compare/);
  await dom.happyDOM.close();
 });
 test("legacy history without documentOrder still renders its complete text then exactly one component",()=>{
@@ -26,3 +29,15 @@ test("legacy history without documentOrder still renders its complete text then 
  assert.ok(html.indexOf("Legacy fallback") < html.indexOf("data-block-status=\"ready\""));
  assert.equal((html.match(/data-block-status="ready"/g)??[]).length,1);
 });
+
+ test("a text-first partial reply with no admitted component keeps useful prose and the authoritative warning",async()=>{
+  const dom=new Window();const prose="A costs less than B.";
+  dom.document.body.innerHTML=renderToStaticMarkup(<AgentMarkdownRenderer content={prose} documentOrder={[{kind:"text",text:prose}]} replyBlocks={[]} documentFailure={{kind:"partial",rejected:[0]}} replyId="zero-block"/>);
+  const root=dom.document.querySelector("[data-chat-reply=zero-block]")!;
+  assert.equal(root.firstElementChild!.getAttribute("data-document-status"),"partial");
+  assert.match(root.firstElementChild!.textContent!,/第 1 个组件未通过校验.*未交付的交互不可用/);
+  assert.equal(root.children[1]!.textContent,prose);
+  assert.equal(root.querySelectorAll("[data-block-status]").length,0);
+  assert.equal(root.querySelectorAll("[data-document-status=partial]").length,1);
+  await dom.happyDOM.close();
+ });
